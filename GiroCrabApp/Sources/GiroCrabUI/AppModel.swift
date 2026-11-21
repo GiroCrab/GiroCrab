@@ -395,6 +395,9 @@ public final class AppModel {
     /// Accounts whose subscription bookings wait for the next reload (all of them when the flag is set).
     @ObservationIgnored var pendingSubscriptionReload: Set<Int64>?
     @ObservationIgnored var reloadsAllSubscriptionAccounts = false
+    var showDuplicatesSheet = false
+    /// Pairs offered in "Mögliche Doppel …" (bank booking vs. imported MoneyMoney row).
+    var possibleDuplicates: [PossibleDuplicate] = []
     var showAddBank = false
     /// Series hidden with "Nicht wiederkehrend" (can be shown again).
     var recurringHidden: [IgnoredRecurring] = []
