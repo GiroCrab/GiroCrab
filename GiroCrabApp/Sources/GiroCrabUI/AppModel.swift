@@ -398,6 +398,9 @@ public final class AppModel {
     var showDuplicatesSheet = false
     /// Pairs offered in "Mögliche Doppel …" (bank booking vs. imported MoneyMoney row).
     var possibleDuplicates: [PossibleDuplicate] = []
+    /// Vault the shown pairs were loaded from (actions refuse any other).
+    var duplicatesPin: VaultPin?
+    var duplicatesTask: Task<Void, Never>?
     var showAddBank = false
     /// Series hidden with "Nicht wiederkehrend" (can be shown again).
     var recurringHidden: [IgnoredRecurring] = []
@@ -1997,6 +2000,7 @@ public final class AppModel {
         enableBankingUploadGate.close()
         enableBankingUploadGate = EnableBankingUploadGate()
         enableBankingLoginConflicts = []
+        closeDuplicates()
         scopeLoadTask?.cancel()
         categoryRefreshTask?.cancel()
         dashboardTask?.cancel()
