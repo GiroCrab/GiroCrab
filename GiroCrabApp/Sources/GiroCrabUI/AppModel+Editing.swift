@@ -110,7 +110,7 @@ extension AppModel {
         let generation = listGeneration
         let filter = listFilter
         let (from, to) = periodRange
-        let sums = categorySumFilter
+        let sums = categorySumsRequest
         let uncategorizedQuery = uncategorizedCountFilter(sums)
         let listHasFlow = filter.listHasFlow || kpiFollowsList
         categoryRefreshTask = Task { [weak self] in
@@ -131,7 +131,7 @@ extension AppModel {
                     return CategoryRefresh(
                         page: page,
                         flow: flow,
-                        categories: try vault.listCategoriesFilteredAmount(dateFrom: from, dateTo: to, accountIds: sums.accounts, checked: sums.checked, direction: sums.direction, amountMinCents: sums.amount.minCents, amountMaxCents: sums.amount.maxCents, tagIds: [], untaggedOnly: false),
+                        categories: try vault.categorySums(sums),
                         uncategorized: Int(try vault.countTransactions(filter: uncategorizedQuery)),
                         groups: try vault.listAccountGroups(),
                         userGroups: try vault.listUserGroups()
@@ -144,8 +144,8 @@ extension AppModel {
                     self.publish(r.page, filter: filter)
                 }
                 let (nowFrom, nowTo) = self.periodRange
-                let nowSums = self.categorySumFilter
-                if nowFrom == from, nowTo == to, nowSums.accounts == sums.accounts, nowSums.checked == sums.checked, nowSums.direction == sums.direction, nowSums.amount == sums.amount {
+                let nowSums = self.categorySumsRequest
+                if nowFrom == from, nowTo == to {
                     // same calculation context as the captured filter, not only
                     // the same accounts: the totals switch changes the KPIs
                     // without changing the account list (#337)
@@ -153,6 +153,9 @@ extension AppModel {
                        self.currentFilter.respectInTotal == filter.respectInTotal {
                         self.selectionFlow = (r.flow.consumptionCents, r.flow.investedCents, r.flow.incomeCents)
                     }
+                }
+                // the sums follow their own request: a changed one (the switch, a pin) loads them again by itself (#1469)
+                if nowFrom == from, nowTo == to, nowSums == sums {
                     self.categories = r.categories
                     self.uncategorizedFilteredCount = r.uncategorized
                     self.categoryTree = Self.buildTree(r.categories)
