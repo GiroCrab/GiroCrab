@@ -115,6 +115,15 @@ struct StreamHeaderCard: View {
                 .fixedSize(horizontal: false, vertical: stacked)
             if !compactHeader {
                 Text(hb.label).appFont(.caption).foregroundStyle(BandText.secondary)
+                // credit line the issuer reports (#1143): available of the whole line
+                if let a = account, let limit = a.creditLimitCents {
+                    Text("Verfügbar \(Money.format(max(0, limit + a.balanceCents), currency: a.currency)) von \(Money.format(limit, currency: a.currency))")
+                        .sensitive(.amounts)
+                        .appFont(.caption, monospacedDigit: true)
+                        .foregroundStyle(BandText.secondary)
+                        .lineLimit(stacked ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: stacked)
+                }
                 if showLastFetch, let a = account, let fetch = model.lastFetchText(for: a) {
                     Text(fetch.text)
                         .sensitive()
