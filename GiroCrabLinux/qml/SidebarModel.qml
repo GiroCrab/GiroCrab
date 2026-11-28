@@ -41,27 +41,18 @@ QtObject {
     function setDensity(id) { prefs.sidebarDensity = id }
     /// SidebarDensity.initials(of:): first and last name ("Erika Mustermann" → "EM"). Skips titles and
     /// other abbreviations ("Dr."), words without a leading letter ("&") and reads "Mustermann, Erika"
-    /// as "Erika Mustermann" (a comma between two single words only).
+    /// as "Erika Mustermann" (a comma between two single words only). In Rust (`owner_initials`): the
+    /// letter test is Unicode's like `Character.isLetter`, the QML engine has no `\p{L}`. Owners repeat
+    /// across accounts, so each one is asked once.
+    property var initialsCache: ({})
     function initials(owner) {
         const text = owner || ""
-        const comma = text.indexOf(",")
-        const parts = comma < 0 ? [text] : [text.slice(0, comma), text.slice(comma + 1)]
-        const singleWords = parts.length === 2 && parts.every(p => p.trim().split(/\s+/).filter(w => w).length === 1)
-        const ordered = singleWords ? parts[1] + " " + parts[0] : text
-        const words = ordered.split(/\s+/).filter(w => w !== "" && startsWithLetter(w) && !w.endsWith("."))
-        if (!words.length) return ""
-        const first = String.fromCodePoint(words[0].codePointAt(0))
-        const last = String.fromCodePoint(words[words.length - 1].codePointAt(0))
-        return (words.length > 1 ? first + last : first).toUpperCase()
-    }
-    /// Character.isLetter like the Mac, also for scripts without case (CJK, Arabic, Hebrew …;
-    /// the QML engine has no `\p{L}`): a cased character, or anything from Hebrew on outside the
-    /// punctuation, symbol and emoji blocks.
-    function startsWithLetter(w) {
-        const c = w.codePointAt(0), ch = String.fromCodePoint(c)
-        if (ch.toLowerCase() !== ch.toUpperCase()) return true
-        return c >= 0x0590 && !(c >= 0x2000 && c <= 0x2BFF) && !(c >= 0x3000 && c <= 0x303F)
-            && !(c >= 0xFE30 && c <= 0xFE4F) && !(c >= 0xFF00 && c <= 0xFF20) && !(c >= 0x1F000)
+        if (!(text in initialsCache)) {
+            let result = ""
+            try { result = AppModel.core("owner_initials", { owner: text }) } catch (e) {}
+            initialsCache[text] = result
+        }
+        return initialsCache[text]
     }
 
     // MARK: layout (SidebarView.swift › DisclosureChevron, rowInsets)
