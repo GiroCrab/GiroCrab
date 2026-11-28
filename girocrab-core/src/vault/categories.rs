@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Vault;
 use crate::error::{CoreError, CoreResult};
-use crate::i18n::{role_name, tr};
+use crate::i18n::{role_name, tr, trf};
 use crate::models::*;
 
 /// Classification metadata never passes through a booking's display fields.
@@ -24,6 +24,7 @@ pub(crate) type CategoryRow = (
     String,
     i32,
     Option<i64>,
+    Option<CategoryRole>,
     String,
 );
 
@@ -35,6 +36,7 @@ type RawCategoryRow = (
     String,
     i32,
     Option<i64>,
+    Option<CategoryRole>,
     Option<String>,
 );
 
@@ -44,28 +46,32 @@ fn disambiguate_category_rows(mut rows: Vec<RawCategoryRow>) -> Vec<CategoryRow>
     // Use UUID order so peers assign the same suffixes even when their
     // local IDs and sort orders differ. Reserve real names first so a
     // literal name such as "Savings (2)" remains distinguishable.
-    rows.sort_by(|a, b| a.7.cmp(&b.7).then(a.0.cmp(&b.0)));
+    rows.sort_by(|a, b| a.8.cmp(&b.8).then(a.0.cmp(&b.0)));
     let mut reserved: HashSet<_> = rows
         .iter()
         .map(|r| (r.1, r.2.trim().to_lowercase()))
         .collect();
     let mut seen = HashSet::new();
     rows.into_iter()
-        .map(|(id, parent, edit_name, symbol, color, order, budget, _)| {
-            let folded = edit_name.trim().to_lowercase();
-            let name = if seen.insert((parent, folded.clone())) {
-                edit_name.clone()
-            } else {
-                (2..)
-                    .find_map(|n| {
-                        reserved
-                            .insert((parent, format!("{folded} ({n})")))
-                            .then(|| format!("{} ({n})", edit_name.trim()))
-                    })
-                    .unwrap_or_else(|| edit_name.clone())
-            };
-            (id, parent, name, symbol, color, order, budget, edit_name)
-        })
+        .map(
+            |(id, parent, edit_name, symbol, color, order, budget, role, _)| {
+                let folded = edit_name.trim().to_lowercase();
+                let name = if seen.insert((parent, folded.clone())) {
+                    edit_name.clone()
+                } else {
+                    (2..)
+                        .find_map(|n| {
+                            reserved
+                                .insert((parent, format!("{folded} ({n})")))
+                                .then(|| format!("{} ({n})", edit_name.trim()))
+                        })
+                        .unwrap_or_else(|| edit_name.clone())
+                };
+                (
+                    id, parent, name, symbol, color, order, budget, role, edit_name,
+                )
+            },
+        )
         .collect()
 }
 
@@ -75,10 +81,13 @@ impl Vault {
             "SELECT id, parent_id, name, sf_symbol, color_hex, sort_order, budget_cents, builtin_role, uuid
                FROM categories WHERE deleted_ms IS NULL",
         )?;
+        let explicit = Self::explicit_roles(conn)?;
         let rows = stmt
             .query_map([], |r| {
+                let id = r.get::<_, i64>(0)?;
+                let role = explicit.get(&id).and_then(|e| e.0);
                 Ok((
-                    r.get::<_, i64>(0)?,
+                    id,
                     r.get::<_, Option<i64>>(1)?,
                     role_name(
                         &r.get::<_, String>(2)?,
@@ -88,11 +97,31 @@ impl Vault {
                     r.get::<_, String>(4)?,
                     r.get::<_, i32>(5)?,
                     r.get::<_, Option<i64>>(6)?,
+                    role,
                     r.get::<_, Option<String>>(8)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(disambiguate_category_rows(rows))
+    }
+
+    /// Explicit financial role and edit stamp of every live category (#931).
+    /// `None` inherits from the parent.
+    pub(crate) fn explicit_roles(
+        conn: &Connection,
+    ) -> CoreResult<HashMap<i64, (Option<CategoryRole>, i64)>> {
+        let mut stmt =
+            conn.prepare("SELECT id, role, role_ms FROM categories WHERE deleted_ms IS NULL")?;
+        let rows = stmt
+            .query_map([], |r| {
+                let role = r
+                    .get::<_, Option<String>>(1)?
+                    .as_deref()
+                    .and_then(CategoryRole::from_str);
+                Ok((r.get::<_, i64>(0)?, (role, r.get::<_, i64>(2)?)))
+            })?
+            .collect::<Result<HashMap<_, _>, _>>()?;
+        Ok(rows)
     }
 
     pub(super) fn category_flows(conn: &Connection) -> CoreResult<HashMap<i64, CategoryFlow>> {
@@ -598,6 +627,32 @@ impl Vault {
         Ok(())
     }
 
+    /// Sets (or clears with `None`, to inherit from parent) the financial role
+    /// of a category (#931). Stamps `role_ms` monotonically for iCloud sync.
+    pub fn set_category_role(
+        &self,
+        category_id: i64,
+        role: Option<CategoryRole>,
+    ) -> Result<(), CoreError> {
+        let mut db = self.db()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let n = tx.execute(
+            "UPDATE categories SET role = ?1, role_ms = MAX(?3, role_ms + 1) WHERE id = ?2 AND deleted_ms IS NULL",
+            params![
+                role.map(CategoryRole::as_str),
+                category_id,
+                crate::dates::now_ms()
+            ],
+        )?;
+        if n == 0 {
+            return Err(CoreError::NotFound {
+                what: trf("Kategorie {0}", &[&category_id]),
+            });
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Deletes a category and its sub-categories (soft: the rows stay with a
     /// deletion stamp, so a sync does not bring them back); their rules go
     /// too and their transactions and splits become uncategorised. The
@@ -768,6 +823,7 @@ impl Vault {
             parent: Option<i64>,
             depth: u32,
             prefix: &str,
+            inherited_role: CategoryRole,
             children: &HashMap<Option<i64>, Vec<&CategoryRow>>,
             totals: &HashMap<Option<i64>, (i64, u32)>,
             out: &mut Vec<Category>,
@@ -784,11 +840,12 @@ impl Vault {
                     };
                     let own = totals.get(&Some(k.0)).copied().unwrap_or((0, 0));
                     let (total, count) = subtotal(k.0, children, totals, 0);
+                    let effective_role = k.7.unwrap_or(inherited_role);
                     out.push(Category {
                         id: k.0,
                         parent_id: k.1,
                         name: k.2.clone(),
-                        edit_name: k.7.clone(),
+                        edit_name: k.8.clone(),
                         sf_symbol: k.3.clone(),
                         color_hex: k.4.clone(),
                         sort_order: k.5,
@@ -798,12 +855,30 @@ impl Vault {
                         total_cents: total,
                         transaction_count: count,
                         budget_cents: k.6,
+                        role: k.7,
+                        effective_role,
                     });
-                    walk(Some(k.0), depth + 1, &path, children, totals, out);
+                    walk(
+                        Some(k.0),
+                        depth + 1,
+                        &path,
+                        effective_role,
+                        children,
+                        totals,
+                        out,
+                    );
                 }
             }
         }
-        walk(None, 0, "", &children, &totals, &mut out);
+        walk(
+            None,
+            0,
+            "",
+            CategoryRole::Consumption,
+            &children,
+            &totals,
+            &mut out,
+        );
         Ok(out)
     }
 }
