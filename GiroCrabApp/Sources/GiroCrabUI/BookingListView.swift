@@ -124,6 +124,8 @@ struct BookingStreamView: View {
                     #endif
                 }
                 .coordinateSpace(name: StreamDayTracker.space)
+                // anchor for the navigation UI tests (GiroCrabApp/Xcode/UITests)
+                .accessibilityIdentifier("bookings.list")
                 .frame(minHeight: 0, maxHeight: .infinity)
                 .scrollBounceBehavior(.basedOnSize)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
