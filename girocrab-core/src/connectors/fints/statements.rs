@@ -314,7 +314,7 @@ impl FinTsConnector {
     }
 
     /// HKKKU / DKKKU (`tx`): bookings and balance of a credit card account, all pages, and
-    /// whether every booking group could be read.
+    /// whether the list is complete (every booking group read, no partial reply).
     pub(super) async fn statements_card(
         &mut self,
         ctx: &ConnectContext,
@@ -337,6 +337,8 @@ impl FinTsConnector {
         let mut txs = Vec::new();
         let mut balance = None;
         let mut read = kku::CardRead::default();
+        // 3997: the bank executed only part of the request
+        let mut partial = false;
         for page in 0..50 {
             let seg = Self::card_request(
                 tx,
@@ -348,6 +350,7 @@ impl FinTsConnector {
                 touchdown.as_deref(),
             );
             let r = self.request(ctx, tx, seg).await?;
+            partial |= r.has("3997");
             let (t, bal) = kku::parse(r.all(&reply_id), label, currency, &mut read);
             if crate::depot_debug::enabled() {
                 let groups: Vec<usize> = r
@@ -377,7 +380,7 @@ impl FinTsConnector {
         }
         // unread pages may list holds (#2113): the stored ones stay
         self.truncated_statements |= touchdown.is_some();
-        Ok((txs, balance, !read.unreadable))
+        Ok((txs, balance, !read.unreadable && !partial))
     }
 
     pub(super) async fn statements_mt940(
