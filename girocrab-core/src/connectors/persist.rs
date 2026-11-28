@@ -149,9 +149,11 @@ fn switched_source_candidates(
     };
     // Purpose and name differ in form between the two formats, so they are
     // compared normalised here instead of in SQL (`switch_purpose`, `same_party`).
+    // `+external_id`: the GLOB's prefix (`c`) would otherwise range-scan the
+    // `(account_id, external_id)` key, which also holds every `camt:` row.
     let mut candidates = tx.prepare_cached(
         "SELECT id, external_id, counterparty, purpose, counterparty_iban FROM transactions
-          WHERE account_id = ?1 AND external_id GLOB ?2
+          WHERE account_id = ?1 AND +external_id GLOB ?2
             AND booking_date = ?3 AND value_date = ?4 AND amount_cents = ?5
           ORDER BY id",
     )?;
@@ -962,6 +964,9 @@ fn adopt_legacy_content_id(
 
 #[cfg(test)]
 mod legacy_adoption_tests;
+
+mod switch_repair;
+pub(crate) use switch_repair::merge_switched_duplicates;
 
 /// The row stored under a fetched booking's `(account_id, external_id)`,
 /// soft-deleted ones included: the one read that decides whether the booking
