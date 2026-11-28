@@ -410,6 +410,22 @@ async fn sync_dialog_3938_reports_the_locked_access_and_sends_nothing_more() {
 }
 
 #[tokio::test]
+async fn sync_dialog_3938_in_the_hktab_reply_ends_the_login() {
+    // HKSYN passes, only the answer to HKTAB reports the lock: no HKEND, no login after it
+    let hktab_locked: &'static str = format!(
+        "HNHBK:1:3+000000000000+300+DIALOG1+2'HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'HIRMS:3:2:3{LOCKED_3938}'"
+    )
+    .leak();
+    let (url, seen) = mock_bank(vec![SYNCED, hktab_locked, ACCEPT, ACCEPT]);
+    let state = serde_json::json!({"system_id": "", "sec_func": "", "tan_method_name": "", "tan_medium": "", "versions": {}, "tan_required": {}});
+    let mut c = two_step_connector(&url, state);
+    assert_access_locked(c.login(&test_ctx()).await);
+    c.finish(&test_ctx()).await;
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert_eq!(c.st.system_id, "NEWSYS");
+}
+
+#[tokio::test]
 async fn dialog_init_3938_reports_the_locked_access_and_is_not_retried() {
     // a saved login skips the sync: the init answer carries the warning, alone or with a 9110
     // for the HKTAN, or only the answer to the first HKTAN fallback does

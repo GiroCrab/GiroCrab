@@ -659,6 +659,12 @@ impl FinTsConnector {
                 .await
         {
             self.learn_bpd(&r);
+            // a lock reported only here: neither HKEND nor the login may follow (both carry
+            // the PIN); the system ID from HISYN stays valid
+            if let Some(e) = self.refused_login(&r) {
+                self.st.system_id = assigned;
+                return Err(e);
+            }
         }
         self.end_dialog(ctx, "999").await;
         self.st.system_id = assigned;
