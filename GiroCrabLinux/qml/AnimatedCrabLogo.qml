@@ -125,9 +125,15 @@ Item {
         onTriggered: {
             const spring = { response: 0.32, damping: 0.7 }
             crab.animate("cardTiltDegrees", 0, spring)
-            crab.animate("eyebrowOffsetY", 0, spring)
-            crab.animate("pupilX", 0, spring)
-            crab.animate("pupilY", 0, spring)
+            // Linux only: the busy toss repeats while the keyring waits. If the phase changed
+            // meanwhile ("failed", "unlocking"), keep that face instead of resetting it.
+            if (crab.phase === "failed" || crab.phase === "unlocking") {
+                crab.applyPhaseFace(crab.phase)
+            } else {
+                crab.animate("eyebrowOffsetY", 0, spring)
+                crab.animate("pupilX", 0, spring)
+                crab.animate("pupilY", 0, spring)
+            }
             tossDone.start()
         }
     }
@@ -156,12 +162,9 @@ Item {
             animate("pupilX", 0, spring); animate("pupilY", 0, spring); animate("eyebrowOffsetY", 0, spring)
             break
         }
-        case "unlocking": {
-            // looking up at the keyring prompt
-            const ease = { curve: easeInOut, duration: 0.25 }
-            animate("pupilX", 0, ease); animate("pupilY", -10, ease); animate("eyebrowOffsetY", -8, ease)
+        case "unlocking":
+            applyPhaseFace(newPhase)
             break
-        }
         case "unlocked": {
             // "unlock hop"
             const spring = { response: 0.26, damping: 0.52 }
@@ -173,13 +176,22 @@ Item {
             hopLand.start()
             break
         }
-        case "failed": {
+        case "failed":
+            applyPhaseFace(newPhase)
+            break
+        }
+    }
+    /// The face of the phases that hold an expression: "unlocking" and "failed".
+    function applyPhaseFace(p) {
+        if (p === "unlocking") {
+            // looking up at the keyring prompt
+            const ease = { curve: easeInOut, duration: 0.25 }
+            animate("pupilX", 0, ease); animate("pupilY", -10, ease); animate("eyebrowOffsetY", -8, ease)
+        } else if (p === "failed") {
             // questioning look
             const spring = { response: 0.28, damping: 0.55 }
             animate("eyebrowOffsetY", 8, spring)
             animate("pupilX", -6, spring); animate("pupilY", 4, spring)
-            break
-        }
         }
     }
     Timer {
