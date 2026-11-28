@@ -176,6 +176,10 @@ QtObject {
     // streamItems[index]. Only the count is synced, so paging appends rows instead of
     // resetting the view (which would jump back to the top).
     readonly property ListModel streamModel: ListModel {}
+    /// Around the rows a page appends to `streamModel`: the list steps out of its estimated
+    /// part meanwhile (BookingStreamView › parkedY).
+    signal streamAppending()
+    signal streamAppended()
     property var page: null
     property var selectionFlow: null
     property var history: []
@@ -841,7 +845,11 @@ QtObject {
         streamItems = items
         const n = items.length, have = streamModel.count
         if (n < have) streamModel.remove(n, have - n)
-        else if (n > have) streamModel.append(Array.from({ length: n - have }, () => ({ s: 0 })))
+        else if (n > have) {
+            streamAppending()
+            streamModel.append(Array.from({ length: n - have }, () => ({ s: 0 })))
+            streamAppended()
+        }
     }
 
     /// NewBookings.sections: the loaded bookings by account, known accounts in sidebar order,

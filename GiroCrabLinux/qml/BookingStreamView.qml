@@ -203,6 +203,7 @@ Rectangle {
             // bookings not loaded yet, so the total length (and the scroll bar handle) stays put
             // while pages arrive. Whenever that space comes into view, the bookings up to the
             // visible position are loaded (also when the handle is dragged to the bottom).
+            property var parkedY: null      // see onStreamAppending
             property real estItemHeight: 48   // measured after each page, see measureItems()
             readonly property real placeholderHeight: {
                 const n = AppModel.bookings.length
@@ -378,6 +379,24 @@ Rectangle {
                 }
                 // a new list: the element at the top edge changes without a scroll
                 function onStreamItemsChanged() { Qt.callLater(list.trackTopDay) }
+                // A page appended while the view shows the estimated part below the loaded rows
+                // (scroll bar dragged far down): every appended row would sit above the view's
+                // bottom edge, so the ListView would create a delegate for each of them (thousands,
+                // the GUI stood still for seconds). Parked at the end of the loaded rows, it creates
+                // only the rows in view; back at the old position it skips ahead to the rows there.
+                function onStreamAppending() {
+                    const f = list.footerItem
+                    if (!f || !f.visible || list.contentY + list.height <= f.y) return
+                    list.parkedY = list.contentY
+                    list.contentY = Math.max(list.originY, f.y - list.height)
+                }
+                function onStreamAppended() {
+                    if (list.parkedY === null) return
+                    const y = list.parkedY
+                    list.parkedY = null
+                    list.forceLayout()   // the insertion is applied while parked, not at `y`
+                    list.contentY = y
+                }
                 // click in the balance chart: that day's card to the top, its first booking selected
                 function onScrollToDay(day) {
                     const i = AppModel.streamItems.findIndex(x => x.type === "header" && x.day.date === day)
