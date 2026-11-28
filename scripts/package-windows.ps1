@@ -45,7 +45,10 @@ $commit = ""
 if ($env:GITHUB_SHA -and $env:GITHUB_SHA.Length -ge 8) {
     $commit = $env:GITHUB_SHA.Substring(0, 8)
 } else {
-    $commit = (git rev-parse --short=8 HEAD 2>$null)
+    # Ohne Git (oder ohne Arbeitskopie) ist das kein Fehler: der Ausweis steht dann als
+    # "unbekannt" da. Mit $ErrorActionPreference = "Stop" würde der Aufruf sonst die
+    # Paketierung abbrechen, nachdem das Ausgabeverzeichnis schon geleert ist.
+    $commit = try { (git rev-parse --short=8 HEAD 2>$null) } catch { "" }
 }
 if (-not $commit) { $commit = "unbekannt" }
 # Bei pull_request ist GITHUB_SHA der Zusammenführungs-Commit (refs/pull/N/merge); die Referenz

@@ -18,7 +18,8 @@ Strg+N Überweisung, Esc Dialog schließen.
 Wenn etwas nicht klappt
 -----------------------
 Neben dem Tresor liegt ein Protokoll: %LOCALAPPDATA%\GiroCrab\girocrab.log
-Die erste Zeile nennt Version und Tresorpfad ("app: start v0.9.0 tresor=..."), danach steht jeder
+Die erste Zeile nennt Version und den Ort des Tresors mit Platzhalter statt des Benutzernamens
+("app: start v0.9.0 tresor=%LOCALAPPDATA%\GiroCrab\vault.sqlite"), danach steht jeder
 Vorgang mit Zeitstempel darin. Kontonummern und Namen der Gegenparteien werden vor dem Schreiben
 durch Platzhalter ersetzt. Mehr Ausführlichkeit für eine Sitzung:
 

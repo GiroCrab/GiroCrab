@@ -96,7 +96,9 @@ impl Log {
     pub fn install_panic_hook(&self) {
         let path = self.path.clone();
         std::panic::set_hook(Box::new(move |info| {
-            let text = panic_line(info);
+            // Dieselbe Maskierung wie jede andere Zeile: eine Panic-Meldung kann Werte aus dem
+            // Aufruf tragen, und die Datei geht an Fehlerberichte (#2032 review).
+            let text = sanitized(&panic_line(info), &known_terms());
             if let Ok(mut file) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -105,7 +107,7 @@ impl Log {
                 let _ = writeln!(file, "{text}");
             }
             // Zusätzlich auf stderr, falls jemand mit Konsole gestartet hat.
-            eprintln!("{text}");
+            stderr_best_effort(&text);
         }));
     }
 }
@@ -121,7 +123,7 @@ pub fn init(path: impl Into<PathBuf>) -> &'static Log {
         std::thread::spawn(move || {
             while let Ok(line) = rx.recv() {
                 // Konsole zuerst: sie ist der Weg, der auch ohne Datei sofort etwas zeigt.
-                eprintln!("{line}");
+                stderr_best_effort(&line);
                 sink.write_line(&line);
             }
         });
@@ -132,6 +134,18 @@ pub fn init(path: impl Into<PathBuf>) -> &'static Log {
 
 /// Setzt die Begriffe, die auf Konsole und in der Datei maskiert werden. Aufruf nach dem
 /// Entsperren; vorher wird unverändert geschrieben, weil es dann nichts zu verbergen gibt.
+/// Die gesetzten Begriffe, kopiert: das Schreiben hält den Lock nicht.
+fn known_terms() -> Vec<String> {
+    TERMS.read().map(|t| t.clone()).unwrap_or_default()
+}
+
+/// stderr ohne Panic. `eprintln!` panict, wenn der Schreibvorgang scheitert — eine umgeleitete
+/// Konsole, die mitten im Lauf zumacht, würde damit den Protokollfaden (und über den Hook den
+/// Prozess) beenden. Die Datei bekommt die Zeile trotzdem.
+fn stderr_best_effort(text: &str) {
+    let _ = writeln!(std::io::stderr(), "{text}");
+}
+
 pub fn set_known_terms(terms: Vec<String>) {
     if let Ok(mut current) = TERMS.write() {
         *current = terms;
@@ -178,15 +192,14 @@ fn emit(level: Level, category: &str, message: &str) {
     if level > threshold() {
         return;
     }
-    let terms = TERMS.read().map(|t| t.clone()).unwrap_or_default();
-    let text = format_line(level, category, message, &terms);
+    let text = format_line(level, category, message, &known_terms());
     match WRITER.get() {
         // Voll oder Faden weg: die Zeile fällt weg, der Aufrufer läuft weiter.
         Some(tx) => {
             let _ = tx.try_send(text);
         }
         // Vor `init` gibt es keine Datei; dann bleibt die Konsole.
-        None => eprintln!("{text}"),
+        None => stderr_best_effort(&text),
     }
 }
 
@@ -309,6 +322,24 @@ mod tests {
             "Zeitstempel fehlt: {line}"
         );
         assert_eq!(rest, "INFO  bank-add: choice=0 demo");
+    }
+
+    /// Der Panic-Hook geht durch dieselbe Bereinigung wie jede andere Zeile — Meldung und
+    /// Backtrace. Geprüft wird die reine Funktion, weil `TERMS` global ist und ein Test, der es
+    /// setzt, die anderen Tests desselben Prozesses mitverändert.
+    #[test]
+    fn a_panic_text_is_masked_like_a_log_line() {
+        let text = "2026-11-28 21:41:00.000Z PANIC  panic: src\\main.rs:12: Konto Girokonto, Signatur DE02120300000000202051\n   0: std::panicking::begin_panic";
+        let masked = sanitized(text, &["Girokonto".into(), "DE02120300000000202051".into()]);
+        assert!(!masked.contains("Girokonto"), "unerwartet: {masked}");
+        assert!(
+            !masked.contains("DE02120300000000202051"),
+            "unerwartet: {masked}"
+        );
+        assert!(
+            masked.contains("PANIC") && masked.contains("begin_panic"),
+            "Kontext muss bleiben: {masked}"
+        );
     }
 
     #[test]

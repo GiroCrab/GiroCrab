@@ -93,6 +93,23 @@ fn vault_path() -> PathBuf {
     })
 }
 
+/// Der Tresorpfad fürs Protokoll: der Benutzerordner wird zum Platzhalter. `C:\Users\Alice\…`
+/// schreibt einen Namen in eine Datei, die an Fehlerberichte geht (#2032 review, CWE-532) — die
+/// Zeile soll sagen, *wo* der Tresor liegt, nicht *wer* ihn benutzt.
+fn vault_path_for_log() -> String {
+    let name = vault_path()
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if std::env::var_os("LOCALAPPDATA").is_some() {
+        format!("%LOCALAPPDATA%\\GiroCrab\\{name}")
+    } else if std::env::var_os("XDG_DATA_HOME").is_some() {
+        format!("$XDG_DATA_HOME/GiroCrab/{name}")
+    } else {
+        format!("~/.local/share/GiroCrab/{name}")
+    }
+}
+
 /// Identity of the vault of the current, unlocked session (0 = locked). Background
 /// workers hold their own `Arc<Vault>` and finish after the user locked the app;
 /// they must not redraw real data nor reopen the window then, so every completion
@@ -2319,7 +2336,7 @@ fn main() -> Result<(), slint::PlatformError> {
     diag::init(vault_path().with_file_name("girocrab.log"));
     diag::info(
         "app",
-        &format!("start v{VERSION} tresor={}", vault_path().display()),
+        &format!("start v{VERSION} tresor={}", vault_path_for_log()),
     );
     views_ui::purge_stale_documents();
     let screenshot = screenshot_path_from_args(std::env::args().skip(1));
@@ -3652,6 +3669,26 @@ mod tests {
                 let mut side = self.0.clone().into_os_string();
                 side.push(suffix);
                 let _ = std::fs::remove_file(std::path::PathBuf::from(side));
+            }
+        }
+    }
+
+    #[test]
+    fn the_start_line_names_the_vault_without_the_user_name() {
+        let line = vault_path_for_log();
+        assert!(
+            line.ends_with("vault.sqlite") || line.ends_with("demo-vault.sqlite"),
+            "unerwartet: {line}"
+        );
+        // Kein Benutzername in einer Zeile, die mit dem Fehlerbericht reist — auch nicht als
+        // Teil eines Ordnerpfads.
+        for key in ["USER", "USERNAME", "HOME", "USERPROFILE"] {
+            let Ok(value) = std::env::var(key) else {
+                continue;
+            };
+            let name = value.rsplit(['/', '\\']).next().unwrap_or("");
+            if name.len() > 2 {
+                assert!(!line.contains(name), "{key} steht im Protokollpfad: {line}");
             }
         }
     }
