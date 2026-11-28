@@ -4,10 +4,10 @@ import QtQuick.Layouts
 
 // RootView.swift › LockView: the vault is locked (or failed to open).
 // Touch ID / Face ID become the keyring prompt (KWallet / GNOME Schlüsselbund).
-Rectangle {
+// Mac window look (standardBody): MacLaunchBackground, MacHeroIcon, spacing 16, padding 40.
+LaunchBackground {
     id: lock
     property string error: ""
-    color: Theme.canvas
     /// The unlock has been waiting for a while: most likely a keyring prompt the
     /// user hasn't noticed (behind the window, other screen).
     property bool waitingLong: false
@@ -18,13 +18,17 @@ Rectangle {
     ColumnLayout {
         anchors.centerIn: parent
         width: Math.min(parent.width - 80, 520)
-        spacing: 18
-        AnimatedCrabLogo {
+        spacing: 16
+        HeroIcon {
             Layout.alignment: Qt.AlignHCenter
-            size: 120
+            // .padding(.bottom, -22)
+            Layout.preferredHeight: implicitHeight - 22
+            // 270 like the Mac; smaller only when the window is too low for it
+            size: Math.max(120, Math.min(270, (lock.height - 80 - 330) / 1.3))
             phase: AppModel.unlockCelebrating ? "unlocked" : lock.error !== "" ? "failed"
                  : lock.unlocking ? "unlocking" : "idle"
-            busy: lock.unlocking
+            busy: lock.unlocking && AppModel.unlockPhase !== "loading"
+            loading: lock.unlocking && AppModel.unlockPhase === "loading"
         }
         Text { Layout.alignment: Qt.AlignHCenter; text: qsTr("GiroCrab ist gesperrt"); font.pixelSize: Theme.title + 2; font.weight: Font.Bold; color: Theme.text }
         Text {
@@ -32,6 +36,7 @@ Rectangle {
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: qsTr("Ihre Buchungen liegen in einem verschlüsselten Tresor.\nDer Schlüssel verlässt nie den Schlüsselbund dieses Geräts.")
             font.pixelSize: Theme.body + 1; color: Theme.secondary
+            Layout.bottomMargin: 6
         }
         Button {
             Layout.alignment: Qt.AlignHCenter
@@ -45,13 +50,17 @@ Rectangle {
         ColumnLayout {
             visible: lock.unlocking
             Layout.alignment: Qt.AlignHCenter
-            spacing: 10
-            Spinner { Layout.alignment: Qt.AlignHCenter; size: 36 }
-            Text {
+            spacing: 6
+            // HStack(spacing: 8) { ProgressView().controlSize(.small); Text(…).foregroundStyle(Theme.secondary) }
+            RowLayout {
                 Layout.alignment: Qt.AlignHCenter
-                text: AppModel.unlockPhase === "loading" ? qsTr("Tresor wird geöffnet – Buchungen werden geladen …")
-                                                         : qsTr("Warte auf den Schlüsselbund …")
-                color: Theme.text; font.pixelSize: Theme.body + 1; font.weight: Font.Medium
+                spacing: 8
+                Spinner { size: 16 }
+                Text {
+                    text: AppModel.unlockPhase === "loading" ? qsTr("Tresor wird geöffnet – Buchungen werden geladen …")
+                                                             : qsTr("Warte auf den Schlüsselbund …")
+                    color: Theme.secondary; font.pixelSize: Theme.body + 1
+                }
             }
             Text {
                 visible: AppModel.unlockPhase === "loading"

@@ -273,16 +273,14 @@ ApplicationWindow {
         currentIndex: AppModel.vaultState === "open" ? 2 : AppModel.vaultState === "starting" ? 0 : 1
 
         // splash (starting)
-        Rectangle {
-            color: Theme.canvas
-            // RootView.swift › StartLogo: square #263040 backdrop, crab on top, spinner 96 below the centre
-            Rectangle {
+        // RootView.swift › SplashView (Mac window): MacLaunchBackground, MacHeroIcon(.idle) and a spinner
+        LaunchBackground {
+            ColumnLayout {
                 anchors.centerIn: parent
-                width: 120; height: 120
-                color: "#263040"
-                AnimatedCrabLogo { size: 120; showBackgroundSquircle: false; busy: true }
+                spacing: 20
+                HeroIcon { Layout.alignment: Qt.AlignHCenter }
+                Spinner { Layout.alignment: Qt.AlignHCenter; size: 32 }
             }
-            BusyIndicator { anchors.centerIn: parent; anchors.verticalCenterOffset: 96; running: true }
         }
 
         // LockView / LockView(error:)
