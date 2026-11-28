@@ -28,6 +28,32 @@ QtObject {
     property bool documentsCollapsed: String(store.value("documentsCollapsed", false)) === "true"
     onDocumentsCollapsedChanged: store.setValue("documentsCollapsed", documentsCollapsed)
 
+    // MARK: SidebarDensity.swift (#884): layout of the account rows, `sidebarDensity` like the Mac's
+    // UserDefaults key (GiroCrab.conf, never in the vault)
+    readonly property Settings prefs: Settings { property string sidebarDensity: "spacious" }
+    readonly property var densities: [
+        { id: "spacious", title: qsTr("Großzügig") },
+        { id: "compact", title: qsTr("Kompakt") }]
+    /// "spacious" (default: name, owner initials, count and balance in one line) or "compact"
+    /// (smaller signet and title); unknown values count as the default.
+    readonly property string density: prefs.sidebarDensity === "compact" ? "compact" : "spacious"
+    readonly property bool compact: density === "compact"
+    function setDensity(id) { prefs.sidebarDensity = id }
+    /// SidebarDensity.initials(of:): first and last name ("Erika Mustermann" → "EM"). Skips titles and
+    /// other abbreviations ("Dr."), words without a leading letter ("&") and reads "Mustermann, Erika"
+    /// as "Erika Mustermann" (a comma between two single words only).
+    function initials(owner) {
+        const text = owner || ""
+        const comma = text.indexOf(",")
+        const parts = comma < 0 ? [text] : [text.slice(0, comma), text.slice(comma + 1)]
+        const singleWords = parts.length === 2 && parts.every(p => p.trim().split(/\s+/).filter(w => w).length === 1)
+        const ordered = singleWords ? parts[1] + " " + parts[0] : text
+        const words = ordered.split(/\s+/).filter(w => w !== "" && w[0].toLowerCase() !== w[0].toUpperCase() && !w.endsWith("."))   // starts with a letter
+        if (!words.length) return ""
+        const first = words[0][0]
+        return (words.length > 1 ? first + words[words.length - 1][0] : first).toUpperCase()
+    }
+
     // MARK: layout (SidebarView.swift › DisclosureChevron, rowInsets)
     /// The one leading column of the sidebar: every chevron sits in it, rows without one reserve it.
     readonly property int slot: 14
