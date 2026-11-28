@@ -1218,6 +1218,43 @@ QtObject {
         if (at >= 0) next.splice(at, 1); else next.push(id)
         setCategoryAccountFilter(next.length === accountFilterCandidates.length ? [] : next)
     }
+    /// AppModel+Loading.swift › accountFilterGroups: the filter's choices grouped like the sidebar's
+    /// account section (#357): by user group (top-level groups with their subgroups, then „Ohne Gruppe“),
+    /// by bank or by account type. Only groups that hold accounts the filter offers; none while the
+    /// sidebar selection already is one group, bank or user group.
+    /// [{ id, name, symbol, accounts }]
+    readonly property var accountFilterGroups: {
+        const s = sidebarSelection
+        if (s.startsWith("group:") || s.startsWith("bank:") || s.startsWith("userGroup:")) return []
+        const offered = accountFilterCandidates
+        // the candidates' order (sidebar order) inside every group
+        const pick = ids => offered.filter(a => ids.indexOf(a.id) >= 0)
+        let out
+        if (accountView === "byBank")
+            out = bankGroups.map(g => ({ id: "bank:" + g.id, name: g.name, symbol: g.sf_symbol, accounts: pick(g.accounts.map(a => a.id)) }))
+        else if (accountView === "byKind")
+            out = groups.map(g => ({ id: "kind:" + g.id, name: g.name, symbol: g.sf_symbol, accounts: pick(g.accounts.map(a => a.id)) }))
+        else
+            out = userGroups.filter(g => g.depth === 0).map(g => ({
+                id: "group:" + g.uuid, name: g.name ? g.name : qsTr("Ohne Gruppe"),
+                symbol: g.sf_symbol ? g.sf_symbol : "folder", accounts: pick(userGroupAccountIDs(g.uuid)) }))
+        return out.filter(g => g.accounts.length > 0)
+    }
+    /// isCategoryGroupChosen: every account of the group is chosen (an empty filter, „Alle Konten“,
+    /// chooses none on its own, like the single accounts).
+    function isCategoryGroupChosen(group) {
+        const chosen = categoryAccountIDs
+        return chosen.length > 0 && group.accounts.every(a => chosen.indexOf(a.id) >= 0)
+    }
+    /// toggleCategoryGroup: adds all accounts of the group, or removes them when all of them are
+    /// chosen already; like `toggleCategoryAccount`, choosing every account means no filter.
+    function toggleCategoryGroup(group) {
+        const ids = group.accounts.map(a => a.id)
+        let next = categoryAccountIDs.slice()
+        if (isCategoryGroupChosen(group)) next = next.filter(id => ids.indexOf(id) < 0)
+        else for (const id of ids) if (next.indexOf(id) < 0) next.push(id)
+        setCategoryAccountFilter(next.length === accountFilterCandidates.length ? [] : next)
+    }
     /// AppModel+Loading.swift › categorySumFilter: what the sidebar's category sums count besides the
     /// period (#621): the same status, type and amount range as the booking list (#357), and its accounts
     /// only in the category views (#406).
