@@ -17,7 +17,7 @@ Alle Einträge kommen aus einer Quelle (`AppMenuItems`), damit sie sich nicht au
 
 ## iPad
 
-Die Menüleiste und die Tastatur bieten „Einstellungen …“ (⌘,), „Privatmodus“ und „Tresor sperren“ (⌃⌘L, wie unter macOS).
+Die Menüleiste und die Tastatur bieten „Einstellungen …“ (⌘,), „Privatmodus“ (⇧⌘H) und „Tresor sperren“ (⌃⌘L), wie unter macOS. „Tresor sperren“ bleibt ohne eigenen Tresor sichtbar, ist dann aber deaktiviert.
 
 ## Seitenleiste
 

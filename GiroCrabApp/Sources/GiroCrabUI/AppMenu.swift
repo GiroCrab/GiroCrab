@@ -53,10 +53,10 @@ struct AppMenuCommands: Commands {
             Button("Einstellungen …") { model.showSettings = true }
                 .keyboardShortcut(",", modifiers: .command)
             Toggle("Privatmodus", isOn: $privacyMode)
-            if model.hasOwnVault {
-                Button("Tresor sperren") { model.lock() }
-                    .keyboardShortcut("l", modifiers: [.command, .control])
-            }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+            Button("Tresor sperren") { model.lock() }
+                .keyboardShortcut("l", modifiers: [.command, .control])
+                .disabled(!model.hasOwnVault)
         }
     }
 }
