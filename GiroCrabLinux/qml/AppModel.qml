@@ -1667,8 +1667,9 @@ QtObject {
     /// The booking list's own model (BookingListModel), set by BookingStreamView while it pages
     /// through every booking of the filter (all views but „Neue Umsätze“); null otherwise.
     /// `booking(id)`, `neighbor(id, delta)`, `idsBetween(a, b)` reach every booking of the list,
-    /// not only the first page in `bookings`; `keeps(id)`: the list still shows it after a reload
-    /// with the same filter (an edit), so the selection stays.
+    /// not only the first page in `bookings` (`idsBetween` null: the range is selected later);
+    /// `keeps(id)`: the list still holds it after a reload with the same filter (an edit), so
+    /// the selection stays.
     property var listSource: null
     /// The listed booking with this id, or the sticky one (see stickyBooking).
     function bookingByID(id) {
@@ -1788,8 +1789,10 @@ QtObject {
     function selectBooking(id, toggle, extend, fromListClick) {
         const list = bookings.map(b => b.id)
         if (extend && selectedBookingID !== null && listSource) {
-            selectedBookingIDs = listSource.idsBetween(selectedBookingID, id)
-            selectedBookingID = id
+            // null: rows in between are not loaded yet; the list selects the whole range
+            // once their ids are there, never a part of it
+            const ids = listSource.idsBetween(selectedBookingID, id)
+            if (ids) { selectedBookingIDs = ids; selectedBookingID = id }
         } else if (extend && selectedBookingID !== null) {
             const a = list.indexOf(selectedBookingID), b = list.indexOf(id)
             const ids = {}

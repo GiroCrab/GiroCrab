@@ -15,7 +15,12 @@ Rectangle {
     onPagedChanged: AppModel.listSource = paged ? pagedSource : null
     Component.onCompleted: AppModel.listSource = paged ? pagedSource : null
     readonly property var pagedSource: ({
-        booking: id => { const r = pagedRows.rowOf(id); const j = r >= 0 ? pagedRows.bookingAt(r) : ""; return j ? JSON.parse(j) : null },
+        // reads `selectedRevision`: the inspector follows a deep booking whose page was reloaded
+        booking: id => {
+            const r = stream.selectedRevision >= 0 ? pagedRows.rowOf(id) : -1
+            const j = r >= 0 ? pagedRows.bookingAt(r) : ""
+            return j ? JSON.parse(j) : null
+        },
         // `delta` may be ±Infinity (Pos1/Ende); nothing selected counts as just above the first row.
         // A row whose page is not loaded yet is scrolled to and selected once it is there.
         neighbor: (id, delta) => {
@@ -28,12 +33,23 @@ Rectangle {
             list.wantVisible()
             return null
         },
-        keeps: id => stream.pagedFilterNow() === stream.pagedFilter && pagedRows.rowOf(id) >= 0,
+        // also a booking whose page left the cache; `checkMembers` drops what an edit moved out
+        keeps: id => stream.pagedFilterNow() === stream.pagedFilter && (pagedRows.rowOf(id) >= 0 || pagedRows.knows(id)),
+        // null: rows in between are not loaded, the whole range is selected once its ids are
+        // there (`onIdsReady`)
         idsBetween: (a, b) => {
             const ids = {}
             const ra = pagedRows.rowOf(a), rb = pagedRows.rowOf(b)
             if (ra < 0 || rb < 0) { ids[b] = true; return ids }
-            for (let r = Math.min(ra, rb); r <= Math.max(ra, rb); r++) { const j = pagedRows.bookingAt(r); if (j) ids[JSON.parse(j).id] = true }
+            for (let r = Math.min(ra, rb); r <= Math.max(ra, rb); r++) {
+                const j = pagedRows.bookingAt(r)
+                if (!j) {
+                    stream.pendingRange = { first: Math.min(ra, rb), last: Math.max(ra, rb), focus: b }
+                    pagedRows.requestIds(ra, rb)
+                    return null
+                }
+                ids[JSON.parse(j).id] = true
+            }
             return ids
         }
     })
@@ -42,20 +58,66 @@ Rectangle {
         onBalances: json => ListBalances.merge(JSON.parse(json))
         onPageLoaded: {
             Qt.callLater(list.trackTopDay)
+            // the bubble at the scroll bar gets its date once the page in view is there
+            if (vbar.pressed || list.moving) scrollDate.show()
+            // a deep selected booking reloaded (an edit): the inspector shows the new state
+            const id = AppModel.selectedBookingID
+            if (id !== null && !AppModel.bookings.some(b => b.id === id)) {
+                const r = pagedRows.rowOf(id), j = r >= 0 ? pagedRows.bookingAt(r) : ""
+                if (j && j !== stream.selectedJson) { stream.selectedJson = j; stream.selectedRevision++ }
+            }
             if (stream.selectRowWhenLoaded < 0) return
-            const j = pagedRows.bookingAt(stream.selectRowWhenLoaded)
-            if (j) { stream.selectRowWhenLoaded = -1; AppModel.selectBooking(JSON.parse(j).id, false, false) }
+            const k = pagedRows.bookingAt(stream.selectRowWhenLoaded)
+            if (k) { stream.selectRowWhenLoaded = -1; AppModel.selectBooking(JSON.parse(k).id, false, false) }
+        }
+        onIdsReady: (first, last, json) => {
+            const p = stream.pendingRange
+            if (!p || p.first !== first || p.last !== last) return
+            stream.pendingRange = null
+            const ids = {}
+            for (const id of JSON.parse(json)) ids[id] = true
+            if (!ids[p.focus]) return   // the list changed meanwhile
+            AppModel.selectedBookingIDs = ids
+            AppModel.selectedBookingID = p.focus
+        }
+        onMembersChecked: json => {
+            const r = JSON.parse(json), gone = {}
+            for (const id of r.checked) gone[id] = true
+            for (const id of r.present) delete gone[id]
+            const kept = {}
+            let dropped = false
+            for (const k of Object.keys(AppModel.selectedBookingIDs)) {
+                // the focused booking stays (like the sticky booking of the old list)
+                if (gone[k] && Number(k) !== AppModel.selectedBookingID) dropped = true
+                else kept[k] = true
+            }
+            if (dropped) AppModel.selectedBookingIDs = kept
         }
     }
-    /// row to select once its page is loaded (day jump from the balance chart)
+    /// row to select once its page is loaded (Pos1/Ende, day jump from the balance chart);
+    /// another selection or a new filter cancels it
     property int selectRowWhenLoaded: -1
+    /// Umschalt-Klick over rows not loaded: `{ first, last, focus }` until their ids are there
+    property var pendingRange: null
+    /// the selected deep booking as last shown, and a counter the inspector's binding reads
+    property string selectedJson: ""
+    property int selectedRevision: 0
     /// the filter the model holds; the old list's limit must not make an edit look like a new filter
     property string pagedFilter: ""
     function pagedFilterNow() { const f = ListBalances.listFilter(); f.limit = 0; f.offset = 0; return JSON.stringify(f) }
     function reloadPaged() {
         if (!stream.paged || !AppModel.isUnlocked) return
-        stream.pagedFilter = stream.pagedFilterNow()
-        pagedRows.setFilter(stream.pagedFilter)
+        const now = stream.pagedFilterNow()
+        if (now === stream.pagedFilter) {
+            // an edit: the selected bookings it moved out of the list leave the selection
+            const ids = Object.keys(AppModel.selectedBookingIDs).map(Number)
+            if (ids.length > 1) pagedRows.checkMembers(JSON.stringify(ids))
+        } else {
+            stream.selectRowWhenLoaded = -1
+            stream.pendingRange = null
+        }
+        stream.pagedFilter = now
+        pagedRows.setFilter(now)
         Qt.callLater(list.wantVisible)
     }
     Connections {
@@ -371,6 +433,9 @@ Rectangle {
             Component { id: pagedDelegate
             Item {
                 id: pd
+                // like the old list: out of sight and reach while a slow selection load runs
+                opacity: AppModel.isLoadingSelection ? 0 : 1
+                enabled: !AppModel.isLoadingSelection
                 required property int index
                 required property bool loaded
                 required property string bookingJson
@@ -496,6 +561,9 @@ Rectangle {
                 function onScopeChanged() { list.pinnedTop = true; list.positionViewAtBeginning() }
                 // SelectionScroller: keep the selected booking visible.
                 function onSelectedBookingIDChanged() {
+                    // the user chose another booking: a selection still waiting for its rows is dropped
+                    stream.selectRowWhenLoaded = -1
+                    stream.pendingRange = null
                     if (AppModel.scrollOnSelect) Qt.callLater(list.revealSelection)
                     Qt.callLater(list.followSelection)
                 }
