@@ -223,6 +223,9 @@ struct SidebarView: View {
         .refreshable { await model.refreshCurrentView() }
         .background(Theme.sidebar)
         .navigationTitle("GiroCrab")
+        #if os(iOS)
+        .modifier(AppMenuToolbar())
+        #endif
         .safeAreaInset(edge: .bottom) {
             HStack(spacing: 6) {
                 // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
