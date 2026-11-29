@@ -1017,8 +1017,10 @@ QtObject {
             const b = bookingByID(selectedBookingID)
             if (!b || !b.merchant.key) return null
             return { calls: [["merchant_history", { merchant_key: b.merchant.key, account_id: b.account_id }]],
-                     ctx: { key: b.merchant.key, accountId: b.account_id } }
+                     ctx: { key: b.merchant.key, accountId: b.account_id, revision: merchantSettingsRevision } }
         }, (r, ctx) => {
+            // asked before a merchant change (merchantsChanged): its counts are outdated
+            if (ctx.revision !== merchantSettingsRevision) return
             merchantStatsCache[ctx.key] = r[0].all
             merchantStatsCache[ctx.accountId + "|" + ctx.key] = r[0].account
             const now = bookingByID(selectedBookingID)
