@@ -1010,12 +1010,16 @@ fn range_between(
     };
     let ends_linger = |id: i64| linger.is_some_and(|(_, l, _)| *l == id);
     let (lo, hi) = (ra.min(rb), ra.max(rb));
-    // a lingering end counts as the slot before core row `row`: the core rows end one earlier
-    let hi_core = if ends_linger(if ra > rb { a.0 } else { b.0 }) {
-        hi - 1
+    // the lingering booking stands before the core row of the same rank: it is the later end
+    // only when its rank is higher, so either order of the same two ends gives the same range
+    let place = |id: i64, r: i32| 2 * r - i32::from(ends_linger(id));
+    let later = if place(a.0, ra) > place(b.0, rb) {
+        a.0
     } else {
-        hi
+        b.0
     };
+    // a lingering end counts as the slot before core row `row`: the core rows end one earlier
+    let hi_core = if ends_linger(later) { hi - 1 } else { hi };
     let mut out = if hi_core >= lo {
         fetch_ids(vault, filter, lo, hi_core - lo + 1).unwrap_or_default()
     } else {
@@ -1441,6 +1445,21 @@ mod tests {
         let up_to_it = ids(range_between(&v, list, end(3), (l.1, &l.2), Some(&l)));
         assert_eq!(up_to_it.last(), Some(&l.1));
         assert_eq!(up_to_it.len(), 8, "rows 3..=9 and the lingering one");
+        // the core booking right after it (core row 10): both, in list order, from either end
+        let pair = vec![l.1, all[10].0];
+        assert_eq!(
+            ids(range_between(&v, list, (l.1, &l.2), end(10), Some(&l))),
+            pair
+        );
+        assert_eq!(
+            ids(range_between(&v, list, end(10), (l.1, &l.2), Some(&l))),
+            pair
+        );
+        assert_eq!(
+            ids(range_between(&v, list, (l.1, &l.2), (l.1, &l.2), Some(&l))),
+            vec![l.1],
+            "the lingering booking alone"
+        );
         // outside the range it stays out
         assert!(!ids(range_between(&v, list, end(12), end(20), Some(&l))).contains(&l.1));
         // a booking that is not in the list: no range
