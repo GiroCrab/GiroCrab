@@ -19,7 +19,11 @@ Rectangle {
         // the selected one also when its page left the cache (`selectedJson`)
         booking: id => {
             const r = stream.selectedRevision >= 0 ? pagedRows.rowOf(id) : -1
-            const j = r >= 0 ? pagedRows.bookingAt(r) : id === AppModel.selectedBookingID ? stream.selectedJson : ""
+            // a current page first; for the selected booking its snapshot (read by id after every
+            // edit) rather than a page from before the refresh
+            const j = r >= 0 && pagedRows.freshAt(r) ? pagedRows.bookingAt(r)
+                    : id === AppModel.selectedBookingID && stream.selectedJson !== "" ? stream.selectedJson
+                    : r >= 0 ? pagedRows.bookingAt(r) : ""
             const b = j ? JSON.parse(j) : null
             return b && b.id === id ? b : null
         },
@@ -40,20 +44,17 @@ Rectangle {
         selectionStarted: () => { stream.selectRowWhenLoaded = -1; stream.pendingRange = null; stream.oldestDayPending = false },
         // also a booking whose page left the cache; `checkMembers` drops what an edit moved out
         keeps: id => stream.pagedFilterNow() === stream.pagedFilter && (pagedRows.rowOf(id) >= 0 || pagedRows.knows(id)),
-        // null: rows in between are not loaded, the whole range is selected once its ids are
-        // there (`onIdsReady`)
+        // null: a row in between is not loaded or from before a refresh; the whole range is
+        // then read from the current list by the two ids (`onRangeReady`)
         idsBetween: (a, b) => {
             const ids = {}
             const ra = stream.rowOfSelected(a), rb = pagedRows.rowOf(b)
             if (ra < 0 || rb < 0) { ids[b] = true; return ids }
             for (let r = Math.min(ra, rb); r <= Math.max(ra, rb); r++) {
-                // a row not loaded, or from before a refresh (it may have moved): the range
-                // comes from the current list
                 const j = pagedRows.freshAt(r) ? pagedRows.bookingAt(r) : ""
                 if (!j) {
-                    const first = Math.min(ra, rb), last = Math.max(ra, rb)
-                    stream.pendingRange = { first: first, last: last, focus: b }
-                    pagedRows.requestIds(first, last)
+                    stream.pendingRange = { anchor: a, focus: b }
+                    pagedRows.requestRange(a, b)
                     return null
                 }
                 ids[JSON.parse(j).id] = true
@@ -71,7 +72,7 @@ Rectangle {
             // a deep selected booking reloaded (an edit): the inspector shows the new state
             const id = AppModel.selectedBookingID
             if (id !== null && !AppModel.bookings.some(b => b.id === id)) {
-                const r = pagedRows.rowOf(id), j = r >= 0 ? pagedRows.bookingAt(r) : ""
+                const r = pagedRows.rowOf(id), j = r >= 0 && pagedRows.freshAt(r) ? pagedRows.bookingAt(r) : ""
                 if (j && j !== stream.selectedJson) { stream.selectedJson = j; stream.selectedRevision++ }
             }
             if (id !== null) { const r = pagedRows.rowOf(id); if (r >= 0) stream.selectedRow = r }
@@ -87,13 +88,14 @@ Rectangle {
             const k = pagedRows.bookingAt(stream.selectRowWhenLoaded)
             if (k) { stream.selectRowWhenLoaded = -1; AppModel.selectBooking(JSON.parse(k).id, false, false) }
         }
-        onIdsReady: (first, last, json) => {
+        onRangeReady: (anchor, focus, json) => {
             const p = stream.pendingRange
-            if (!p || p.first !== first || p.last !== last) return
+            if (!p || p.anchor !== anchor || p.focus !== focus) return
             stream.pendingRange = null
             const ids = {}
             for (const id of JSON.parse(json)) ids[id] = true
-            if (!ids[p.focus]) return   // the list changed meanwhile
+            // both ends must be in it: otherwise the list changed under the range
+            if (!ids[p.focus] || !ids[p.anchor]) return
             AppModel.selectedBookingIDs = ids
             AppModel.selectedBookingID = p.focus
         }
@@ -114,7 +116,7 @@ Rectangle {
     /// row to select once its page is loaded (Pos1/Ende, day jump from the balance chart);
     /// another selection or a new filter cancels it
     property int selectRowWhenLoaded: -1
-    /// Umschalt-Klick over rows not loaded: `{ first, last, focus }` until their ids are there
+    /// Umschalt-Klick over rows not loaded: `{ anchor, focus }` (booking ids) until the range is there
     property var pendingRange: null
     /// the selected deep booking as last shown, and a counter the inspector's binding reads
     property string selectedJson: ""
@@ -131,6 +133,9 @@ Rectangle {
     /// `row` to the top, its booking selected (once its page is there)
     function jumpToRow(r) {
         if (r < 0) return
+        // a newer jump replaces one still waiting
+        stream.oldestDayPending = false
+        stream.selectRowWhenLoaded = -1
         list.pinnedTop = false
         list.positionViewAtIndex(r, ListView.Beginning)
         const j = pagedRows.freshAt(r) ? pagedRows.bookingAt(r) : ""
@@ -157,13 +162,17 @@ Rectangle {
             // an edit: the selected bookings it moved out of the list leave the selection
             const ids = Object.keys(AppModel.selectedBookingIDs).map(Number)
             if (ids.length > 1) pagedRows.checkMembers(JSON.stringify(ids))
-            // a range still on its way was read from the list before the edit: its rows may
-            // have moved, so it is dropped (the Umschalt-Klick has no effect, rather than a
-            // wrong range)
-            stream.pendingRange = null
-            // the selected booking with its page out of the cache: read again by id
+            // a range still on its way is asked for again on the new revision, by its two ids
+            const p = stream.pendingRange
+            if (p) pagedRows.requestRange(p.anchor, p.focus)
+            // a waiting row target (Pos1/Ende, day jump) may not exist any more or hold another
+            // booking: it is dropped
+            stream.selectRowWhenLoaded = -1
+            stream.oldestDayPending = false
+            // the selected deep booking is read again by id, also while a page from before the
+            // edit still holds it (it may have left the list, e.g. given a category)
             const id = AppModel.selectedBookingID
-            if (id !== null && pagedRows.rowOf(id) < 0 && stream.selectedJson !== "") {
+            if (id !== null && stream.selectedJson !== "" && !AppModel.bookings.some(b => b.id === id)) {
                 const fresh = AppModel.freshBooking(JSON.parse(stream.selectedJson))
                 if (fresh && fresh.id === id) { stream.selectedJson = JSON.stringify(fresh); stream.selectedRevision++ }
             }
