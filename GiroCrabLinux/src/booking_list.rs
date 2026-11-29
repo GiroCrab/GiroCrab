@@ -57,6 +57,32 @@ pub mod qobject {
         fn end_reset_model(self: Pin<&mut BookingListModel>);
 
         #[inherit]
+        #[cxx_name = "beginInsertRows"]
+        fn begin_insert_rows(
+            self: Pin<&mut BookingListModel>,
+            parent: &QModelIndex,
+            first: i32,
+            last: i32,
+        );
+
+        #[inherit]
+        #[cxx_name = "endInsertRows"]
+        fn end_insert_rows(self: Pin<&mut BookingListModel>);
+
+        #[inherit]
+        #[cxx_name = "beginRemoveRows"]
+        fn begin_remove_rows(
+            self: Pin<&mut BookingListModel>,
+            parent: &QModelIndex,
+            first: i32,
+            last: i32,
+        );
+
+        #[inherit]
+        #[cxx_name = "endRemoveRows"]
+        fn end_remove_rows(self: Pin<&mut BookingListModel>);
+
+        #[inherit]
         fn index(
             self: &BookingListModel,
             row: i32,
@@ -129,8 +155,9 @@ pub mod qobject {
         #[cxx_name = "dateAt"]
         fn date_at(self: &BookingListModel, row: i32) -> QString;
 
-        /// Row of the first booking on `date` (YYYY-MM-DD) or before it; before every booking the
-        /// first booking of the oldest day.
+        /// Row of the first booking on `date` (YYYY-MM-DD) or before it; -2 before every booking
+        /// (the oldest day: `rowForDate(dateAt(count - 1))` once that row is loaded), -1 when the
+        /// vault could not count.
         #[qinvokable]
         #[cxx_name = "rowForDate"]
         fn row_for_date(self: &BookingListModel, date: &QString) -> i32;
@@ -151,6 +178,18 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "checkMembers"]
         fn check_members(self: &BookingListModel, ids_json: &QString);
+
+        /// The booking `booking_json` (just edited, it leaves the filter) stays at `row` until
+        /// `clearLinger`: the rows around it are fetched past it (the „Neu“ status filter keeps a
+        /// checked booking in place until the selection moves, like the first page does).
+        #[qinvokable]
+        #[cxx_name = "setLinger"]
+        fn set_linger(self: Pin<&mut BookingListModel>, row: i32, booking_json: &QString);
+
+        /// The lingering row leaves the list.
+        #[qinvokable]
+        #[cxx_name = "clearLinger"]
+        fn clear_linger(self: Pin<&mut BookingListModel>);
     }
 
     impl cxx_qt::Threading for BookingListModel {}
@@ -161,8 +200,10 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{
     QByteArray, QHash, QHashPair_i32_QByteArray, QList, QModelIndex, QString, QVariant,
 };
+use girocrab_core::Vault;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 /// Rows per page: about two screens.
 const PAGE: i32 = 100;
@@ -209,6 +250,10 @@ pub struct Pages {
     failures: HashMap<i32, u32>,
     /// booking date of every booking loaded under this filter (membership checks, `knows`)
     dates: HashMap<i64, String>,
+    /// the rows of the last view: fetched again after a refresh
+    view: Option<(i32, i32)>,
+    /// a booking that left the filter but stays at its row (`set_linger`)
+    linger: Option<(i32, Row)>,
 }
 
 /// What `Pages::arrived` asks of the model.
@@ -218,9 +263,12 @@ struct Arrived {
     next: Vec<i32>,
     /// pages dropped from the cache: their rows are placeholders again
     evicted: Vec<i32>,
+    /// rows the page held before (a shorter replacement leaves its tail to be told)
+    replaced: i32,
 }
 
 impl Pages {
+    /// A new list (another filter or vault); the loads still running keep their slots.
     fn reset(&mut self, count: i32) {
         *self = Pages {
             count,
@@ -237,6 +285,61 @@ impl Pages {
         self.stale = self.pages.keys().copied().collect();
     }
 
+    /// The same list with another number of rows (an edit or a sync added or removed some):
+    /// refreshed, pages past the new end dropped.
+    fn resize(&mut self, count: i32) {
+        self.count = count;
+        let last_page = (count - 1).max(-1) / PAGE;
+        self.pages.retain(|&p, _| p <= last_page && count > 0);
+        self.lru.retain(|&p| p <= last_page && count > 0);
+        if self.linger.as_ref().is_some_and(|(r, _)| *r >= count) {
+            self.linger = None;
+        }
+        self.refresh();
+    }
+
+    /// The pages of the last view to fetch again (after `refresh`).
+    fn rewant(&mut self) -> Vec<i32> {
+        match self.view {
+            Some((a, b)) => self.want(a, b),
+            None => Vec::new(),
+        }
+    }
+
+    /// The core rows behind `page`: `(offset, limit, row of the lingering booking in it)`.
+    /// Past the lingering row every page starts one core row earlier.
+    fn core_range(&self, page: i32) -> (i32, i32, Option<usize>) {
+        let start = page * PAGE;
+        match &self.linger {
+            Some((r, _)) if *r < start => (start - 1, PAGE, None),
+            Some((r, _)) if *r < start + PAGE => (start, PAGE - 1, Some((r - start) as usize)),
+            _ => (start, PAGE, None),
+        }
+    }
+
+    fn set_linger(&mut self, row: i32, booking: Row) {
+        if (0..self.count).contains(&row) {
+            self.linger = Some((row, booking));
+        }
+    }
+
+    /// Drops the lingering row (the list is one row shorter); returns its row. The page it
+    /// sat in loses it, the pages after it no longer start one core row earlier: all fetched again.
+    fn clear_linger(&mut self) -> Option<i32> {
+        let (row, booking) = self.linger.take()?;
+        let page = row / PAGE;
+        if let Some(rows) = self.pages.get_mut(&page)
+            && rows
+                .get((row - page * PAGE) as usize)
+                .is_some_and(|r| r.id == booking.id)
+        {
+            rows.remove((row - page * PAGE) as usize);
+        }
+        self.count -= 1;
+        self.refresh();
+        Some(row)
+    }
+
     fn touch(&mut self, page: i32) {
         self.lru.retain(|&p| p != page);
         self.lru.push_back(page);
@@ -250,6 +353,7 @@ impl Pages {
         if self.count == 0 {
             return Vec::new();
         }
+        self.view = Some((first, last));
         let clamp = |r: i32| r.clamp(0, self.count - 1);
         let (a, b) = (clamp(first.min(last)) / PAGE, clamp(first.max(last)) / PAGE);
         let mid = (a + b) / 2;
@@ -296,13 +400,20 @@ impl Pages {
     fn arrived(&mut self, page: i32, rows: Option<Vec<Row>>) -> Arrived {
         self.pending.remove(&page);
         let mut evicted = Vec::new();
+        let mut replaced = 0;
         match rows {
-            Some(rows) => {
+            Some(mut rows) => {
                 self.failures.remove(&page);
                 self.stale.remove(&page);
                 for r in &rows {
                     self.dates.insert(r.id, r.date.clone());
                 }
+                if let (_, _, Some(at)) = self.core_range(page)
+                    && let Some((_, booking)) = &self.linger
+                {
+                    rows.insert(at.min(rows.len()), booking.clone());
+                }
+                replaced = self.pages.get(&page).map_or(0, |r| r.len() as i32);
                 self.pages.insert(page, rows);
                 self.touch(page);
                 while self.lru.len() > MAX_PAGES {
@@ -324,12 +435,18 @@ impl Pages {
         Arrived {
             next: self.next(),
             evicted,
+            replaced,
         }
     }
 
-    /// Failed attempts of `page` so far (the pause before the next one grows with them).
+    /// Failed attempts of `page` so far (the pause before the next one grows with them, up to
+    /// `MAX_ATTEMPTS`: a page asked for again and again never holds a slot for long).
     fn attempts(&self, page: i32) -> u32 {
-        self.failures.get(&page).copied().unwrap_or(0)
+        self.failures
+            .get(&page)
+            .copied()
+            .unwrap_or(0)
+            .min(MAX_ATTEMPTS)
     }
 
     /// Rows whose roles change when `page` (`n` rows) arrives or leaves: its own rows and the
@@ -396,8 +513,17 @@ impl Pages {
 pub struct BookingListRust {
     count: i32,
     filter: String,
+    /// the list revision: every new filter and every refresh (an edit) counts up; answers of
+    /// an older one are dropped
     generation: u64,
+    /// the vault the rows come from (`vault_id`): another one starts a new list
+    vault: usize,
     pages: RefCell<Pages>,
+}
+
+/// Identity of a vault (its `Arc`), 0 when locked.
+fn vault_id(v: &Option<Arc<Vault>>) -> usize {
+    v.as_ref().map_or(0, |v| Arc::as_ptr(v) as usize)
 }
 
 impl qobject::BookingListModel {
@@ -441,16 +567,26 @@ impl qobject::BookingListModel {
         self.fetch(start);
     }
 
-    /// Fetches `pages` on worker threads; each answer comes back through `page_arrived`.
+    /// Fetches `pages` on worker threads, from the vault on screen now; each answer comes back
+    /// through `page_arrived`.
     fn fetch(&self, pages: Vec<i32>) {
+        let vault = crate::dispatch::shown_vault();
         for page in pages {
             let (filter, generation) = (self.rust().filter.clone(), self.rust().generation);
-            let pause = 400 * u64::from(self.rust().pages.borrow().attempts(page));
+            let pages = self.rust().pages.borrow();
+            let pause = 400 * u64::from(pages.attempts(page));
+            let (offset, limit, _) = pages.core_range(page);
+            drop(pages);
+            let (vault, from) = (vault.clone(), vault_id(&vault));
             let thread = self.qt_thread();
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(pause));
-                let fetched = fetch(&filter, page);
-                let _ = thread.queue(move |model| model.page_arrived(generation, page, fetched));
+                let fetched = match &vault {
+                    Some(v) => fetch(v, &filter, offset, limit),
+                    None => Err("locked".into()),
+                };
+                let _ =
+                    thread.queue(move |model| model.page_arrived(generation, from, page, fetched));
             });
         }
     }
@@ -458,12 +594,14 @@ impl qobject::BookingListModel {
     fn page_arrived(
         mut self: Pin<&mut Self>,
         generation: u64,
+        vault: usize,
         page: i32,
         fetched: Result<Fetched, String>,
     ) {
         self.rust().pages.borrow_mut().done();
-        if generation != self.rust().generation {
-            // an answer for an older filter or from before a refresh: only its slot counts
+        let shown = vault_id(&crate::dispatch::shown_vault());
+        if generation != self.rust().generation || vault != shown || vault != self.rust().vault {
+            // an answer for an older list or another vault: only its slot counts
             let next = self.rust().pages.borrow_mut().next();
             self.fetch(next);
             return;
@@ -483,8 +621,10 @@ impl qobject::BookingListModel {
             .iter()
             .map(|&p| self.rust().pages.borrow().changed_rows(p, PAGE))
             .collect();
-        if n > 0 {
-            changed.push(self.rust().pages.borrow().changed_rows(page, n));
+        // a shorter replacement: its old tail is told too
+        let told = n.max(arrived.replaced);
+        if told > 0 {
+            changed.push(self.rust().pages.borrow().changed_rows(page, told));
         }
         let root = QModelIndex::default();
         for (first, last) in changed {
@@ -520,20 +660,17 @@ impl qobject::BookingListModel {
     fn row_for_date(&self, date: &QString) -> i32 {
         let (filter, count) = (&self.rust().filter, self.rust().count);
         let day = date.to_string();
-        // bookings on that day or later, minus those on that day: the rows above it
-        let on_or_after = count_rows(&narrowed(filter, Some(&day), None)).unwrap_or(0);
-        let on = count_rows(&narrowed(filter, Some(&day), Some(&day))).unwrap_or(0);
+        // bookings on that day or later, minus those on that day: the rows above it (counts
+        // only, no booking is loaded)
+        let (Some(on_or_after), Some(on)) = (
+            count_rows(&narrowed(filter, Some(&day), None)),
+            count_rows(&narrowed(filter, Some(&day), Some(&day))),
+        ) else {
+            return -1;
+        };
         let above = on_or_after - on;
-        if above >= count && count > 0 {
-            // before every booking: the oldest day's first booking
-            let oldest = fetch_ids(filter, count - 1, 1)
-                .ok()
-                .and_then(|r| r.into_iter().next())
-                .map(|(_, d)| d);
-            if let Some(d) = oldest {
-                let on_oldest = count_rows(&narrowed(filter, Some(&d), Some(&d))).unwrap_or(1);
-                return (count - on_oldest).clamp(0, count - 1);
-            }
+        if count > 0 && above >= count {
+            return -2;
         }
         above.clamp(0, (count - 1).max(0))
     }
@@ -543,19 +680,33 @@ impl qobject::BookingListModel {
     }
 
     fn request_ids(&self, first: i32, last: i32) {
-        let filter = self.rust().filter.clone();
-        let (a, b) = (first.min(last).max(0), first.max(last));
+        let (filter, generation) = (self.rust().filter.clone(), self.rust().generation);
+        // the range within the list; an empty one is answered at once (limit 0 would mean all)
+        let (a, b) = (
+            first.min(last).max(0),
+            first.max(last).min(self.rust().count - 1),
+        );
+        let vault = crate::dispatch::shown_vault();
         let thread = self.qt_thread();
         std::thread::spawn(move || {
-            let ids: Vec<i64> = fetch_ids(&filter, a, b - a + 1)
-                .map(|r| r.into_iter().map(|(id, _)| id).collect())
-                .unwrap_or_default();
-            let json = serde_json::to_string(&ids).unwrap_or_default();
+            let found = match (&vault, a <= b) {
+                (Some(v), true) => fetch_ids(v, &filter, a, b - a + 1).unwrap_or_default(),
+                _ => Vec::new(),
+            };
             let _ = thread.queue(move |mut model| {
-                // the same list (an edit in between does not matter, a new filter does)
-                if model.rust().filter == filter {
-                    model.as_mut().ids_ready(a, b, QString::from(&json));
+                // read from this very list revision: an edit since may have moved rows
+                if model.rust().generation != generation {
+                    return;
                 }
+                let ids: Vec<i64> = {
+                    let mut pages = model.rust().pages.borrow_mut();
+                    for (id, date) in &found {
+                        pages.dates.insert(*id, date.clone());
+                    }
+                    found.iter().map(|(id, _)| *id).collect()
+                };
+                let json = serde_json::to_string(&ids).unwrap_or_default();
+                model.as_mut().ids_ready(first, last, QString::from(&json));
             });
         });
     }
@@ -572,17 +723,18 @@ impl qobject::BookingListModel {
                 }
             }
         }
-        let filter = self.rust().filter.clone();
+        let (filter, generation) = (self.rust().filter.clone(), self.rust().generation);
+        let vault = crate::dispatch::shown_vault();
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let (mut checked, mut present) = (Vec::new(), Vec::new());
             for (day, ids) in by_day {
-                let Some(n) = count_rows(&narrowed(&filter, Some(&day), Some(&day))) else {
-                    continue; // unknown: left out, so kept
-                };
-                let Ok(on_day) = fetch_ids(&narrowed(&filter, Some(&day), Some(&day)), 0, n.max(1))
+                // the whole day in one read (limit 0: all of it)
+                let Some(Ok(on_day)) = vault
+                    .as_ref()
+                    .map(|v| fetch_ids(v, &narrowed(&filter, Some(&day), Some(&day)), 0, 0))
                 else {
-                    continue;
+                    continue; // unknown: left out, so kept
                 };
                 let on_day: HashSet<i64> = on_day.into_iter().map(|(id, _)| id).collect();
                 for id in ids {
@@ -594,29 +746,96 @@ impl qobject::BookingListModel {
             }
             let json = serde_json::json!({ "checked": checked, "present": present }).to_string();
             let _ = thread.queue(move |mut model| {
-                model.as_mut().members_checked(QString::from(&json));
+                // only for the list revision it read (a newer check follows every edit)
+                if model.rust().generation == generation {
+                    model.as_mut().members_checked(QString::from(&json));
+                }
             });
         });
     }
 
     fn set_filter(mut self: Pin<&mut Self>, filter_json: &QString) {
         let filter = filter_json.to_string();
-        let count = count_rows(&filter).unwrap_or(0);
-        if filter == self.rust().filter && count == self.rust().count {
-            let mut rust = self.as_mut().rust_mut();
-            rust.generation += 1;
-            rust.pages.borrow_mut().refresh();
+        let vault = vault_id(&crate::dispatch::shown_vault());
+        let same = filter == self.rust().filter && vault == self.rust().vault && vault != 0;
+        let counted = count_rows(&filter);
+        if same {
+            // an edit or a sync: the rows stay on screen and are fetched again; a changed
+            // number of rows is added or taken at the end, the view does not jump. A failed
+            // count keeps the list as it is.
+            let lingering = i32::from(self.rust().pages.borrow().linger.is_some());
+            let count = counted.map_or(self.rust().count, |c| c + lingering);
+            self.as_mut().resize(count);
+            self.as_mut().rust_mut().generation += 1;
+            let start = self.rust().pages.borrow_mut().rewant();
+            self.fetch(start);
             return;
         }
+        let count = counted.unwrap_or(0);
+        // a new filter, or the same one of another vault: a new list
         self.as_mut().begin_reset_model();
         {
             let mut rust = self.as_mut().rust_mut();
             rust.filter = filter;
+            rust.vault = vault;
             rust.generation += 1;
             rust.pages.borrow_mut().reset(count);
         }
         self.as_mut().set_count(count);
         self.as_mut().end_reset_model();
+    }
+
+    /// The same list with `count` rows: added or taken at the end, the rest refreshed.
+    fn resize(mut self: Pin<&mut Self>, count: i32) {
+        let old = self.rust().count;
+        let root = QModelIndex::default();
+        if count > old {
+            self.as_mut().begin_insert_rows(&root, old, count - 1);
+        } else if count < old {
+            self.as_mut().begin_remove_rows(&root, count, old - 1);
+        }
+        self.rust().pages.borrow_mut().resize(count);
+        self.as_mut().rust_mut().count = count;
+        self.as_mut().set_count(count);
+        if count > old {
+            self.as_mut().end_insert_rows();
+        } else if count < old {
+            self.as_mut().end_remove_rows();
+        }
+    }
+
+    fn set_linger(self: Pin<&mut Self>, row: i32, booking_json: &QString) {
+        let json = booking_json.to_string();
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) else {
+            return;
+        };
+        let (Some(id), Some(date)) = (v["id"].as_i64(), v["booking_date"].as_str()) else {
+            return;
+        };
+        let cents = v["amount_cents"].as_i64().unwrap_or(0);
+        let booking = Row {
+            id,
+            date: date.to_string(),
+            cents,
+            json,
+        };
+        self.rust().pages.borrow_mut().set_linger(row, booking);
+    }
+
+    fn clear_linger(mut self: Pin<&mut Self>) {
+        let Some(row) = self.rust().pages.borrow().linger.as_ref().map(|(r, _)| *r) else {
+            return;
+        };
+        let root = QModelIndex::default();
+        self.as_mut().begin_remove_rows(&root, row, row);
+        self.rust().pages.borrow_mut().clear_linger();
+        let count = self.rust().pages.borrow().count;
+        self.as_mut().rust_mut().count = count;
+        self.as_mut().rust_mut().generation += 1;
+        self.as_mut().set_count(count);
+        self.as_mut().end_remove_rows();
+        let start = self.rust().pages.borrow_mut().rewant();
+        self.fetch(start);
     }
 }
 
@@ -656,9 +875,13 @@ fn parse_filter(filter: &str, offset: i32, limit: i32) -> Option<girocrab_core::
     serde_json::from_value(v).ok()
 }
 
-/// Ids and dates of rows `offset..offset + limit`.
-fn fetch_ids(filter: &str, offset: i32, limit: i32) -> Result<Vec<(i64, String)>, String> {
-    let vault = crate::dispatch::shown_vault().ok_or("locked")?;
+/// Ids and dates of rows `offset..offset + limit` (limit 0: all).
+fn fetch_ids(
+    vault: &Vault,
+    filter: &str,
+    offset: i32,
+    limit: i32,
+) -> Result<Vec<(i64, String)>, String> {
     let f = parse_filter(filter, offset, limit).ok_or("filter")?;
     let p = vault.list_transactions(f).map_err(|e| e.to_string())?;
     Ok(p.transactions
@@ -673,9 +896,8 @@ fn count_rows(filter: &str) -> Option<i32> {
     vault.count_transactions(f).ok().map(|n| n as i32)
 }
 
-fn fetch(filter: &str, page: i32) -> Result<Fetched, String> {
-    let vault = crate::dispatch::shown_vault().ok_or("locked")?;
-    let f = parse_filter(filter, page * PAGE, PAGE).ok_or("filter")?;
+fn fetch(vault: &Vault, filter: &str, offset: i32, limit: i32) -> Result<Fetched, String> {
+    let f = parse_filter(filter, offset, limit).ok_or("filter")?;
     let p = vault.list_transactions(f).map_err(|e| e.to_string())?;
     let rows = p
         .transactions
@@ -865,6 +1087,65 @@ mod tests {
         assert!(p.knows(510));
         p.reset(1_000);
         assert!(!p.knows(510));
+    }
+
+    #[test]
+    fn a_lingering_booking_stays_at_its_row_and_the_pages_after_it_start_a_row_earlier() {
+        let mut p = Pages::default();
+        p.reset(300);
+        let gone = rows(9_999, &[("2026-03-01", -500)]).remove(0);
+        p.set_linger(150, gone.clone());
+        assert_eq!(p.core_range(0), (0, PAGE, None));
+        assert_eq!(p.core_range(1), (100, PAGE - 1, Some(50)));
+        assert_eq!(p.core_range(2), (199, PAGE, None));
+        // page 1 from the core has 99 rows: the lingering booking goes back to row 150
+        p.arrived(1, Some(rows(1_000, &vec![("2026-03-01", 1); 99])));
+        assert_eq!(p.row_of(9_999), Some(150));
+        assert_eq!(p.row(151).map(|r| r.id), Some(1_050));
+        // the selection moved on: the row leaves, the list is one shorter and fetched again
+        assert_eq!(p.clear_linger(), Some(150));
+        assert_eq!(p.count, 299);
+        assert_eq!(p.row(150).map(|r| r.id), Some(1_050));
+        assert!(p.stale.contains(&1));
+        assert_eq!(p.core_range(2), (200, PAGE, None));
+        assert_eq!(p.clear_linger(), None);
+    }
+
+    #[test]
+    fn a_new_row_count_keeps_the_list_and_fetches_the_last_view_again() {
+        let mut p = Pages::default();
+        p.reset(500);
+        for page in 0..5 {
+            p.arrived(page, Some(page_of(100, "2026-01-01")));
+        }
+        p.want(420, 440);
+        p.resize(350);
+        assert!(!p.pages.contains_key(&4), "past the new end");
+        assert!(p.row(10).is_some(), "still shown until fetched again");
+        assert_eq!(
+            p.rewant(),
+            vec![3, 2],
+            "the last view (clamped), then the page before"
+        );
+    }
+
+    #[test]
+    fn a_shorter_replacement_reports_the_length_it_had() {
+        let mut p = Pages::default();
+        p.reset(1_000);
+        p.arrived(2, Some(page_of(100, "2026-01-01")));
+        p.refresh();
+        assert_eq!(p.arrived(2, Some(page_of(90, "2026-01-01"))).replaced, 100);
+    }
+
+    #[test]
+    fn the_pause_before_a_retry_stays_short() {
+        let mut p = Pages::default();
+        p.reset(1_000);
+        for _ in 0..50 {
+            p.arrived(0, None);
+        }
+        assert_eq!(p.attempts(0), MAX_ATTEMPTS);
     }
 
     #[test]
