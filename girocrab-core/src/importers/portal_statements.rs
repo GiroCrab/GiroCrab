@@ -241,7 +241,7 @@ pub fn parse_portal_statement_listing(body: &str) -> PortalStatementListing {
     // failure as a whole, its PDFs are no statements of ours
     let rejected = if readable {
         let mut rejected = HashSet::new();
-        rejected_entries(&v, false, &mut rejected);
+        rejected_entries(&v, false, false, &mut rejected);
         rejected.len() as u32
     } else {
         0
@@ -303,36 +303,54 @@ fn field_name(k: &str) -> String {
         .collect()
 }
 
+/// Whether the object carries a PDF at all — in a direct string field or
+/// nested (`pdf_in`), the same shape `entry` reads a PDF from.
+fn has_pdf(m: &serde_json::Map<String, serde_json::Value>) -> bool {
+    m.values()
+        .filter_map(|s| s.as_str())
+        .find_map(pdf_link)
+        .is_some()
+        || m.values().find_map(pdf_in).is_some()
+}
+
 /// The PDF links of `v` that no dated entry claims (`under_entry` when beneath
 /// a dated one): each unidentified statement is a failure, like an undated
 /// visible link — one link once, and PDFs of a dated entry belong to its date.
 /// String items of arrays are PDF links too (`pdf_in` reads them as well).
-/// A direct `documentId` without a closing date is an unidentified statement
-/// as well: it counts once, like an undated PDF link — but only when the
-/// object carries no PDF of its own (that one is counted instead, so an
-/// entry is never two failures).
-fn rejected_entries(v: &serde_json::Value, under_entry: bool, out: &mut HashSet<String>) {
+/// A `documentId` without a closing date is an unidentified statement as well:
+/// as a direct element of a list it counts even under a dated envelope — the
+/// envelope's date covers PDF links and nested objects, not a bare id. Only
+/// when the dated envelope itself yields a statement (`in_item`, its PDF or
+/// its id) are ids beneath it attachments of that statement, not rejections.
+/// An entry is never two failures: with a PDF of its own the PDF counts, not
+/// the id.
+fn rejected_entries(
+    v: &serde_json::Value,
+    under_entry: bool,
+    in_item: bool,
+    out: &mut HashSet<String>,
+) {
     match v {
         serde_json::Value::Object(m) => {
-            let under = under_entry || own_date(m).is_some();
+            let dated = own_date(m).is_some();
+            let under = under_entry || dated;
             for path in m.values().filter_map(|s| s.as_str()).filter_map(pdf_link) {
                 if !under {
                     out.insert(path.to_string());
                 }
             }
-            let has_pdf = m
-                .values()
-                .filter_map(|s| s.as_str())
-                .find_map(pdf_link)
-                .is_some()
-                || m.values().find_map(pdf_in).is_some();
-            if !under
-                && !has_pdf
+            let has_pdf = has_pdf(m);
+            if !has_pdf
                 && let Some(id) = document_id(m)
+                && (!under || (!in_item && !dated))
             {
                 out.insert(id.to_string());
             }
-            m.values().for_each(|val| rejected_entries(val, under, out));
+            // a dated entry with a statement of its own (PDF or id): ids
+            // beneath it belong to that statement
+            let in_item = in_item || (dated && (has_pdf || document_id(m).is_some()));
+            m.values()
+                .for_each(|val| rejected_entries(val, under, in_item, out));
         }
         serde_json::Value::Array(a) => {
             for item in a.iter().filter_map(|i| i.as_str()) {
@@ -340,8 +358,17 @@ fn rejected_entries(v: &serde_json::Value, under_entry: bool, out: &mut HashSet<
                     out.insert(path.to_string());
                 }
             }
-            a.iter()
-                .for_each(|val| rejected_entries(val, under_entry, out));
+            for val in a.iter() {
+                if let serde_json::Value::Object(m) = val {
+                    // one rejection per element: with a PDF of its own the PDF
+                    // counts (elsewhere), not the id
+                    let id = document_id(m).filter(|_| own_date(m).is_none() && !has_pdf(m));
+                    if !in_item && let Some(id) = id {
+                        out.insert(id.to_string());
+                    }
+                }
+                rejected_entries(val, under_entry, in_item, out);
+            }
         }
         _ => {}
     }
@@ -860,6 +887,18 @@ mod statement_list_tests {
             r#"{"statements":[{"documentId":"d1"},{"documentId":"d2"}]}"#,
         );
         assert!(l.readable && l.items.is_empty() && l.rejected == 2, "{l:?}");
+        // an undated id element under a DATED envelope that yields no statement
+        // of its own: the envelope's date covers PDFs, not a bare id element
+        let l = parse_portal_statement_listing(
+            r#"{"statements":[{"statementDate":"2026-10-31","entries":[{"documentId":"d1"}]}]}"#,
+        );
+        assert!(l.readable && l.items.is_empty() && l.rejected == 1, "{l:?}");
+        // control: the same id element inside a dated entry that yields a
+        // statement (its PDF) is an attachment of it — nothing rejected
+        let l = parse_portal_statement_listing(
+            r#"{"statements":[{"statementDate":"2026-10-31","url":"/ok.pdf","files":[{"documentId":"d1"}]}]}"#,
+        );
+        assert!(l.items.len() == 1 && l.rejected == 0, "{l:?}");
         // an undated entry whose PDF the listing carries anyway counts its
         // PDF, not its documentId — one statement, one failure
         let l = parse_portal_statement_listing(
