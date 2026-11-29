@@ -10,6 +10,7 @@ import java.time.LocalDate
 import uniffi.girocrab_core.Account as CoreAccount
 import uniffi.girocrab_core.AssetItem as CoreAssetItem
 import uniffi.girocrab_core.Mandate as CoreMandate
+import uniffi.girocrab_core.ManualLoan as CoreManualLoan
 import uniffi.girocrab_core.StandingOrderInfo as CoreStandingOrder
 import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
 import uniffi.girocrab_core.Booking as CoreBooking
@@ -206,6 +207,9 @@ class NativeVaultOpener {
                 emptyList<Long>(),
             ) as? List<CorePlannedPayment>
                 ?: throw IllegalStateException("listPlannedPayments did not return a list")
+            // Manual loans: an account plus a Stand and the core's own status; no argument needed.
+            val loans = callNoArgs("listManualLoans") as? List<CoreManualLoan>
+                ?: throw IllegalStateException("listManualLoans did not return a list")
             return VaultSnapshotMapper.map(
                 groups = groups,
                 accounts = accounts,
@@ -219,6 +223,7 @@ class NativeVaultOpener {
                 mandates = mandates,
                 standingOrders = standingOrders,
                 planned = planned,
+                loans = loans,
             )
         }
 

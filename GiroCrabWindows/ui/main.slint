@@ -810,6 +810,22 @@ component Dialog inherits Rectangle {
     }
 }
 
+// One column on the start screen: heading plus one line per way in. Text only — while the vault is
+// locked there is nothing to click, and a dead button would be worse than no button.
+component CapBlock inherits VerticalLayout {
+    in property <string> title;
+    in property <[string]> lines;
+    width: 200px;
+    spacing: 4px;
+    Text { text: root.title; font-size: 12px; font-weight: 600; color: Theme.text; }
+    for line in root.lines : Text {
+        text: line;
+        font-size: 11px;
+        color: Theme.muted;
+        wrap: word-wrap;
+    }
+}
+
 export component MainWindow inherits Window {
     /// "Letzten Abruf anzeigen" (#815): off by default, as in the reference app.
     in-out property <bool> show-fetched: false;
@@ -895,6 +911,8 @@ export component MainWindow inherits Window {
     in-out property <int> bank-choice: -1;
     in-out property <string> add-status;
     in property <bool> add-busy: false;
+    // first-fetch period (#1767): 0 = 90 Tage, 1 = 1 Jahr, 2 = 2 Jahre, 3 = Maximum
+    in-out property <int> add-period: 3;
 
     // daily driver: filter bar, inspector, privacy, import, transfer
     in-out property <bool> privacy: false;
@@ -1286,7 +1304,8 @@ export component MainWindow inherits Window {
     callback amount-filter-apply(string, string, int);
     callback amount-filter-reset();
     callback bank-search(string);
-    callback bank-add(int, string);
+    callback bank-add(int, string, int);
+    callback add-period-reset();
     callback tan-submit(string);
     callback tan-cancel();
 
@@ -1342,6 +1361,53 @@ export component MainWindow inherits Window {
             Button { text: first-run ? "Tresor anlegen" : "Entsperren"; primary: true; clicked => { root.unlock(); } }
             Button { text: "Demo-Modus"; clicked => { root.demo(); } }
         }
+        // What this client actually does, said on the locked window. The macOS client has no
+        // counterpart: its empty-vault card (Onboarding.swift › EmptyVaultCard) offers setup steps
+        // and buttons, not a list of features. So this overview is a Windows addition — as four
+        // columns, because the locked window has no vault to hang buttons on.
+        Rectangle { width: 640px; height: 1px; background: Theme.border; }
+        Text { text: "Was dieser Client kann"; font-size: 13px; font-weight: 600; color: Theme.text; horizontal-alignment: center; }
+        Text {
+            text: "Der Tresor liegt als Datei auf diesem Rechner; der Abruf geht an deine Bank oder an den PSD2-Dienst.";
+            width: 620px;
+            font-size: 11px;
+            color: Theme.muted;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 24px;
+            CapBlock {
+                title: "Bankabruf (PIN/TAN)";
+                lines: [
+                    "FinTS mit photoTAN, pushTAN und chipTAN, u. a. 1822direkt",
+                    "Eigene Zugänge für comdirect und Trade Republic",
+                ];
+            }
+            CapBlock {
+                title: "PSD2 im Browser";
+                lines: [
+                    "American Express, Amazon Visa, Enable Banking",
+                    "Freigabe im Browser statt Passwort im Client",
+                ];
+            }
+            CapBlock {
+                title: "Ohne Bankzugang";
+                lines: [
+                    "Kontoauszug importieren: CSV, XML, CAMT.053, MT940",
+                    "Offline-Konto für Bargeld und Konten ohne Abruf",
+                    "PayPal über API-Signatur, Finpension per Exportdatei",
+                ];
+            }
+            CapBlock {
+                title: "Tresor";
+                lines: [
+                    "Verschlüsselte Datei, Schlüssel in der Windows-Anmeldeinformationsverwaltung",
+                    "Sicherung mit eigenem Passwort schreiben und einspielen",
+                ];
+            }
+        }
         Text { text: root.message; color: Theme.negative; horizontal-alignment: center; wrap: word-wrap; }
     }
 
@@ -1388,7 +1454,7 @@ export component MainWindow inherits Window {
                     MenuEntry { text: "Regeln …"; clicked => { root.rules-request(); } }
                     MenuEntry { text: "Tags verwalten …"; clicked => { root.tags-request(); } }
                     MenuEntry { text: "Kategorien …"; clicked => { root.categories-open(); } }
-                    MenuEntry { text: "Bankverbindungen …"; clicked => { root.add-open = true; } }
+                    MenuEntry { text: "Bankverbindungen …"; clicked => { root.add-status = ""; root.bank-search(""); root.add-period-reset(); root.add-open = true; } }
                     MenuEntry { text: "Tresor wechseln / Neuer Tresor …"; clicked => { root.vaults-open = true; } }
                     MenuEntry { text: "Tresor-Synchronisation …"; clicked => { root.vaults-open = true; } }
                     MenuSep {}
@@ -1524,6 +1590,7 @@ export component MainWindow inherits Window {
                             add => {
                                 root.add-status = "";
                                 root.bank-search("");
+                                root.add-period-reset();
                                 root.add-open = true;
                             }
                         }
@@ -1538,6 +1605,7 @@ export component MainWindow inherits Window {
                         clicked => {
                             root.add-status = "";
                             root.bank-search("");
+                            root.add-period-reset();
                             root.add-open = true;
                         }
                     }
@@ -2290,6 +2358,7 @@ export component MainWindow inherits Window {
                 }
                 Rectangle {
                     vertical-stretch: 1;
+                    min-height: 96px;
                     border-width: 1px;
                     border-color: Theme.border;
                     border-radius: 8px;
@@ -2309,14 +2378,37 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-                login := LineEdit {
-                    placeholder-text: "Zugangskennung / Login (bei der Demo-Bank leer lassen)";
+                // Growing form body scrolls; the buttons below stay reachable.
+                add-form-scroll := ScrollView {
+                    vertical-stretch: 0;
+                    min-height: 96px;
+                    preferred-height: add-form.preferred-height;
+                    max-height: 200px;
+                    add-form := VerticalLayout {
+                        width: add-form-scroll.visible-width;
+                        spacing: 10px;
+                        login := LineEdit {
+                            placeholder-text: "Zugangskennung / Login (bei der Demo-Bank leer lassen)";
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "Zeitraum beim ersten Abruf"; color: Theme.text; font-size: 12px; vertical-alignment: center; }
+                            ComboBox {
+                                model: ["90 Tage", "1 Jahr", "2 Jahre", "Maximum"];
+                                current-index <=> root.add-period;
+                            }
+                        }
+                        Text {
+                            text: "„Maximum“ reicht so weit zurück, wie Bank und Anbindung es zulassen. Für mehr als 90 Tage verlangen viele Banken eine TAN.";
+                            color: Theme.muted; font-size: 11px; wrap: word-wrap;
+                        }
+                        Text {
+                            text: "PIN und TAN werden erst beim Abruf abgefragt, nur im Speicher gehalten und nie gespeichert.";
+                            color: Theme.muted; font-size: 11px; wrap: word-wrap;
+                        }
+                        if root.add-status != "": Text { text: root.add-status; color: Theme.negative; font-size: 12px; wrap: word-wrap; }
+                    }
                 }
-                Text {
-                    text: "PIN und TAN werden erst beim Abruf abgefragt, nur im Speicher gehalten und nie gespeichert.";
-                    color: Theme.muted; font-size: 11px; wrap: word-wrap;
-                }
-                if root.add-status != "": Text { text: root.add-status; color: Theme.negative; font-size: 12px; wrap: word-wrap; }
                 HorizontalLayout {
                     alignment: end;
                     spacing: 8px;
@@ -2326,7 +2418,7 @@ export component MainWindow inherits Window {
                         text: root.add-busy ? "Bitte warten …" : "Hinzufügen";
                         primary: true;
                         enabled: root.bank-choice >= 0 && !root.add-busy;
-                        clicked => { root.bank-add(root.bank-choice, login.text); }
+                        clicked => { root.bank-add(root.bank-choice, login.text, root.add-period); }
                     }
                 }
             }

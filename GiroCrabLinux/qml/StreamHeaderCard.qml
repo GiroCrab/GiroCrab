@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Qt.labs.qmlmodels
 
 // BalanceHeaderView.swift › StreamHeaderCard: title, balance, chart, KPI tiles, filter row.
 Card {
@@ -11,8 +12,12 @@ Card {
     readonly property bool isTangible: account !== null && AppModel.isTangible(account.id)
     readonly property var selectedItem: account !== null ? AppModel.selectedAssetItem(account.id) : null
     /// The selected item's value instead of the account's.
+    /// AppModel+Loading.swift › headerBalance (#1981): an offline loan shows its remaining debt as a positive "Restschuld".
+    readonly property bool isOfflineLoan: account !== null && account.kind === "Loan" && OfflineAccounts.isOffline(account.id) && account.balance_cents <= 0
     readonly property var balance: selectedItem
         ? { label: selectedItem.sold ? qsTr("Verkauft") : qsTr("Wert heute"), cents: selectedItem.holding.value_cents }
+        : isOfflineLoan && AppModel.headerBalance && !AppModel.headerTotalSplit
+        ? { label: qsTr("Restschuld"), cents: -account.balance_cents }
         : AppModel.headerBalance
     /// Sachwerte: "Sachwerte · Auto (Kombi)" while an item is selected, else "Sachwerte · Gesamt".
     readonly property string headerTitle: isTangible ? AppModel.title + " · " + (selectedItem ? selectedItem.setup.name : qsTr("Gesamt")) : AppModel.title
@@ -292,7 +297,8 @@ Card {
                 }
             }
             MenuLabel {
-                symbol: AppModel.statusFilter === "all" && AppModel.directionFilter === "All" ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
+                symbol: AppModel.statusFilter === "all" && AppModel.directionFilter === "All" && !ListFilters.excludesSubcategories
+                        ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
                 text: AppModel.filterTitle
                 onClicked: filterMenu.popup()
                 AppMenu {
@@ -308,6 +314,14 @@ Card {
                         model: AppModel.directions
                         AppMenuItem { required property var modelData; text: modelData.title; checkable: true
                                    checked: AppModel.directionFilter === modelData.id; onTriggered: AppModel.directionFilter = modelData.id }
+                    }
+                    // Toggle("Unterkategorien einbeziehen") in a category's list (#1494)
+                    AppMenuSeparator { visible: ListFilters.showsSubcategoryFilter; height: visible ? implicitHeight : 0 }
+                    AppMenuItem {
+                        visible: ListFilters.showsSubcategoryFilter; height: visible ? implicitHeight : 0
+                        text: qsTr("Unterkategorien einbeziehen"); checkable: true; checked: ListFilters.includeSubcategories
+                        // the click flipped `checked`: back to the binding (Filter zurücksetzen sets it too)
+                        onTriggered: { ListFilters.includeSubcategories = checked; checked = Qt.binding(() => ListFilters.includeSubcategories) }
                     }
                 }
             }
@@ -334,16 +348,41 @@ Card {
                     AppMenuItem { text: qsTr("Alle Konten"); checkable: true
                                   checked: AppModel.categoryAccountIDs.length === 0
                                   onTriggered: { checked = Qt.binding(() => AppModel.categoryAccountIDs.length === 0); AppModel.setCategoryAccountFilter([]) } }
-                    AppMenuSeparator {}
+                    // Grouped like the sidebar (#357): a group's entry chooses all its accounts at
+                    // once, its accounts stay choosable below it; with one group the flat list stays.
+                    readonly property var entries: {
+                        const groups = AppModel.accountFilterGroups
+                        if (groups.length <= 1)
+                            return [{ type: "separator" }].concat(AppModel.accountFilterCandidates.map(a => ({ type: "account", account: a })))
+                        const out = []
+                        for (const g of groups) {
+                            out.push({ type: "separator" }, { type: "group", group: g })
+                            for (const a of g.accounts) out.push({ type: "account", account: a })
+                        }
+                        return out
+                    }
                     Repeater {
-                        model: AppModel.accountFilterCandidates
-                        AppMenuItem {
-                            required property var modelData
-                            text: !modelData.bank_name || modelData.name.toLowerCase().indexOf(modelData.bank_name.toLowerCase()) >= 0
-                                  ? modelData.name : modelData.name + " · " + modelData.bank_name
-                            checkable: true
-                            checked: AppModel.categoryAccountIDs.indexOf(modelData.id) >= 0
-                            onTriggered: { checked = Qt.binding(() => AppModel.categoryAccountIDs.indexOf(modelData.id) >= 0); AppModel.toggleCategoryAccount(modelData.id) }
+                        model: accountMenu.entries
+                        delegate: DelegateChooser {
+                            role: "type"
+                            DelegateChoice { roleValue: "separator"; delegate: AppMenuSeparator {} }
+                            DelegateChoice { roleValue: "group"; delegate: AppMenuItem {
+                                required property var modelData
+                                text: modelData.group.name
+                                icon.name: SF.icon(modelData.group.symbol)
+                                checkable: true
+                                checked: AppModel.isCategoryGroupChosen(modelData.group)
+                                onTriggered: { checked = Qt.binding(() => AppModel.isCategoryGroupChosen(modelData.group)); AppModel.toggleCategoryGroup(modelData.group) }
+                            } }
+                            DelegateChoice { roleValue: "account"; delegate: AppMenuItem {
+                                required property var modelData
+                                readonly property var a: modelData.account
+                                text: !a.bank_name || a.name.toLowerCase().indexOf(a.bank_name.toLowerCase()) >= 0
+                                      ? a.name : a.name + " · " + a.bank_name
+                                checkable: true
+                                checked: AppModel.categoryAccountIDs.indexOf(a.id) >= 0
+                                onTriggered: { checked = Qt.binding(() => AppModel.categoryAccountIDs.indexOf(a.id) >= 0); AppModel.toggleCategoryAccount(a.id) }
+                            } }
                         }
                     }
                 }
@@ -376,7 +415,7 @@ Card {
                 symbol: "xmark.circle"; text: qsTr("Filter zurücksetzen"); chevron: false
                 onClicked: ListFilters.reset()
                 ToolTip.visible: hovered; ToolTip.delay: 600
-                ToolTip.text: qsTr("Status, Buchungsart, Tags, Konten, Betrag und Suche zurücksetzen")
+                ToolTip.text: qsTr("Alle Buchungsfilter zurücksetzen")
             }
             MenuLabel { visible: card.account !== null; symbol: "doc.text"; text: qsTr("Dokumente"); chevron: false
                         onClicked: AppModel.openAccountDocuments(card.account) }
