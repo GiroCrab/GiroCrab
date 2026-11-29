@@ -108,6 +108,10 @@ struct DocumentsCard: View {
     @State private var targeted = false
     @State private var exporting = false
     @State private var docToDelete: DocumentInfo?
+    @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
+
+    /// Privacy mode or a locked vault: no decrypted copy leaves the app (Finder, pasteboard).
+    private var fileActionsOff: Bool { privacyMode || !model.isUnlocked }
 
     var body: some View {
         let docs = model.documents(for: booking)
@@ -134,7 +138,9 @@ struct DocumentsCard: View {
                     Menu {
                         #if os(macOS)
                         Button("Im Finder anzeigen") { model.showInFinder(d) }
+                            .disabled(fileActionsOff)
                         Button("Pfad kopieren") { model.copyDocumentPath(d) }
+                            .disabled(fileActionsOff)
                         #endif
                         Button("Zuordnung aufheben") { model.linkDocument(d, to: nil) }
                             .disabled(d.bookingId == nil)
@@ -233,6 +239,10 @@ struct DocumentsView: View {
     @State private var targeted = false
     @State private var docsToDelete: [DocumentInfo] = []
     @State private var previewDoc: DocumentInfo?
+    @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
+
+    /// Privacy mode or a locked vault: no decrypted copy leaves the app (Finder, pasteboard).
+    private var fileActionsOff: Bool { privacyMode || !model.isUnlocked }
     #if os(macOS)
     /// The list has the focus: only then macOS draws its selection in the accent colour (`DocumentRow`).
     @FocusState private var listFocused: Bool
@@ -382,10 +392,14 @@ struct DocumentsView: View {
                     }
                 }
         }
-        .confirmationDialog(docsToDelete.count == 1 ? "Beleg löschen?" : "\(docsToDelete.count) Belege löschen?",
+        .confirmationDialog(docsToDelete.count == 1 ? LocalizedStringKey("Beleg löschen?") : LocalizedStringKey("\(docsToDelete.count) Belege löschen?"),
                             isPresented: Binding(get: { !docsToDelete.isEmpty }, set: { if !$0 { docsToDelete = [] } }),
                             presenting: docsToDelete) { list in
-            Button("Löschen", role: .destructive) { Task { await model.deleteDocuments(list.map(\.id)) } }
+            Button("Löschen", role: .destructive) {
+                // bound to the vault open now: the IDs were confirmed for it, not for one opened meanwhile
+                let pin = model.pinVault()
+                Task { await model.deleteDocuments(list.map(\.id), in: pin) }
+            }
             Button("Abbrechen", role: .cancel) {}
         } message: { list in
             if list.count == 1, let d = list.first {
@@ -424,9 +438,9 @@ struct DocumentsView: View {
             .disabled(single == nil)
             #if os(macOS)
             Button("Im Finder anzeigen") { if let single { model.showInFinder(single) } }
-                .disabled(single == nil)
+                .disabled(single == nil || fileActionsOff)
             Button("Pfad kopieren") { if let single { model.copyDocumentPath(single) } }
-                .disabled(single == nil)
+                .disabled(single == nil || fileActionsOff)
             #endif
             Button("Zuordnung aufheben") { Task { await model.unlinkDocuments(linked) } }
                 .disabled(linked.isEmpty)
@@ -443,7 +457,8 @@ struct DocumentsView: View {
                 }
             }
             Divider()
-            Button(single == nil ? "\(chosen.count) Belege löschen …" : "Beleg löschen …", role: .destructive) { docsToDelete = chosen }
+            Button(single == nil ? LocalizedStringKey("\(chosen.count) Belege löschen …") : LocalizedStringKey("Beleg löschen …"),
+                   role: .destructive) { docsToDelete = chosen }
         }
     }
 
