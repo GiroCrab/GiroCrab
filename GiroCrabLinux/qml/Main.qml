@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtCore
+import GiroCrab
 
 // RootView.swift: GiroCrabScenes (window + menu commands), GiroCrabRootView
 // (vault state) and MainSplitView (sidebar | booking column | inspector).
@@ -32,9 +33,24 @@ ApplicationWindow {
     readonly property QtObject externalAccess: ExternalAccess
     readonly property bool showLanguagePrompt: languageQuestion === "choose" && !languagePromptDone
     Component.onCompleted: {
+        // `girocrab girocrab://transfer?…` (desktop file, %u): the link waits for the open
+        // vault (AppModel.openLink); links of later starts come through `Core.linkReceived`.
+        Core.listenForLinks()
+        const link = Qt.application.arguments.slice(1).find(a => /^girocrab:/i.test(a))
+        if (link !== undefined) AppModel.openLink(link)
         if (showLanguagePrompt) return   // the vault opens after the language screen
         Qt.callLater(AppModel.bootstrap)
         if (languageQuestion.startsWith("changed:")) Qt.callLater(systemLanguageChanged.open)
+    }
+    /// A link opened while GiroCrab runs: the open main window takes it and comes to the front.
+    Connections {
+        target: Core
+        function onLinkReceived(url) {
+            if (window.visibility === Window.Minimized || !window.visible) window.showNormal()
+            window.raise()
+            window.requestActivate()
+            AppModel.openLink(url)
+        }
     }
     /// Bearbeiten › Suchen …: after the menu has closed (it hands the focus back to the
     /// item that had it before), so the search field keeps it.
@@ -212,7 +228,7 @@ ApplicationWindow {
             Action { text: qsTr("Nächste Buchung"); shortcut: "Ctrl+Meta+Down"; onTriggered: AppModel.moveSelection(1) }
             Action { text: qsTr("Vorherige Buchung"); shortcut: "Ctrl+Meta+Up"; onTriggered: AppModel.moveSelection(-1) }
             AppMenuSeparator {}
-            // AccountPresentation.menuTitle: booking scopes or the depot tabs (#564)
+            // AccountPresentation.menuTitle: booking scopes, the depot tabs (#564) or nothing for Sachwerte
             Action { text: DepotState.menuTitle(0, qsTr("Alle Buchungen")); shortcut: "Ctrl+1"; onTriggered: DepotState.applyScopeShortcut(0, "All") }
             Action { text: DepotState.menuTitle(1, qsTr("Alltag && Konsum")); shortcut: "Ctrl+2"; onTriggered: DepotState.applyScopeShortcut(1, "Everyday") }
             Action { text: DepotState.menuTitle(2, qsTr("Sparpläne && Perks")); shortcut: "Ctrl+3"; onTriggered: DepotState.applyScopeShortcut(2, "Investments") }
@@ -259,7 +275,7 @@ ApplicationWindow {
         }
     }
 
-    property real sidebarWidth: 260
+    property real sidebarWidth: 300
 
     ColumnLayout {
     id: rootLayout
@@ -273,16 +289,14 @@ ApplicationWindow {
         currentIndex: AppModel.vaultState === "open" ? 2 : AppModel.vaultState === "starting" ? 0 : 1
 
         // splash (starting)
-        Rectangle {
-            color: Theme.canvas
-            // RootView.swift › StartLogo: square #263040 backdrop, crab on top, spinner 96 below the centre
-            Rectangle {
+        // RootView.swift › SplashView (Mac window): MacLaunchBackground, MacHeroIcon(.idle) and a spinner
+        LaunchBackground {
+            ColumnLayout {
                 anchors.centerIn: parent
-                width: 120; height: 120
-                color: "#263040"
-                AnimatedCrabLogo { size: 120; showBackgroundSquircle: false; busy: true }
+                spacing: 20
+                HeroIcon { Layout.alignment: Qt.AlignHCenter }
+                Spinner { Layout.alignment: Qt.AlignHCenter; size: 32 }
             }
-            BusyIndicator { anchors.centerIn: parent; anchors.verticalCenterOffset: 96; running: true }
         }
 
         // LockView / LockView(error:)
@@ -297,14 +311,14 @@ ApplicationWindow {
             }
             SidebarView {
                 id: sidebarPane
-                SplitView.minimumWidth: 240 * Theme.textScale; SplitView.preferredWidth: 260 * Theme.textScale; SplitView.maximumWidth: 480 * Theme.textScale
+                SplitView.minimumWidth: 240 * Theme.textScale; SplitView.preferredWidth: 300 * Theme.textScale; SplitView.maximumWidth: 480 * Theme.textScale
                 onWidthChanged: window.sidebarWidth = width
             }
             // bookingColumn: Belege, Vermögen, Geplant or Lastschriften replace the booking list
             StackLayout {
                 SplitView.minimumWidth: Math.max(360, Math.min(560, window.width - sidebarPane.width - (inspectorPane.visible ? 280 : 0) - 2))
                 SplitView.fillWidth: true
-                currentIndex: DepotState.presentation === "securities" ? 5
+                currentIndex: DepotState.presentation === "securities" ? 5 : DepotState.presentation === "tangible" ? 6
                               : ({ documents: 1, wealth: 2, planned: 3, directDebits: 4 })[AppModel.sidebarSelection] ?? 0
                 BookingStreamView {}
                 DocumentsView {}
@@ -312,12 +326,18 @@ ApplicationWindow {
                 Loader { active: AppModel.sidebarSelection === "wealth"; sourceComponent: Component { WealthView {} } }
                 Loader { active: AppModel.sidebarSelection === "planned"; sourceComponent: Component { PlannedPaymentsView {} } }
                 Loader { active: AppModel.sidebarSelection === "directDebits"; sourceComponent: Component { DirectDebitsView {} } }
-                // accountColumn (RootView.swift, #564): a securities depot has its own view; one instance
-                // per account (`.id(account.id)`), so no state of another account stays
+                // accountColumn (RootView.swift, #564): a securities depot and a Sachwerte account each have their
+                // own view; one instance per account (`.id(account.id)`), so no state of another account stays
                 Item {
                     Repeater {
                         model: DepotState.selectedSecuritiesDepot ? [DepotState.selectedSecuritiesDepot.id] : []
                         DepotDetailView { required property var modelData; anchors.fill: parent; account: AppModel.account(modelData) }
+                    }
+                }
+                Item {
+                    Repeater {
+                        model: DepotState.selectedTangibleAccount ? [DepotState.selectedTangibleAccount.id] : []
+                        TangibleAccountDetailView { required property var modelData; anchors.fill: parent; account: AppModel.account(modelData) }
                     }
                 }
             }
@@ -362,7 +382,7 @@ ApplicationWindow {
                 HoverHandler { id: docScopeHover }
                 ToolTip.text: qsTr("Alle Dokumente, eigene Belege oder Bankdokumente anzeigen"); ToolTip.visible: docScopeHover.hovered; ToolTip.delay: 600
             }
-            // DepotTabPicker (DepotDetailView.swift, #564)
+            // DepotTabPicker (DepotDetailView.swift, #564); Sachwerte have neither booking scopes nor depot tabs
             Segmented {
                 visible: DepotState.presentation === "securities"
                 options: DepotState.depotTabs

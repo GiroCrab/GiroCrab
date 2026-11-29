@@ -228,10 +228,13 @@ extension AppModel {
     }
 
     /// The account menu of "Belege & Postbox", narrowed to the chosen bank connection (#1042).
+    /// Archived (hidden) accounts are left out (#2015), except the one currently selected.
     var documentsAccountSections: [AccountMenuSection] {
-        guard let cid = documentsConnectionFilter, cid != Self.documentsWithoutAccount else { return accountMenuSections }
+        let cid = documentsConnectionFilter.flatMap { $0 == Self.documentsWithoutAccount ? nil : $0 }
         return accountMenuSections.compactMap { section in
-            let accounts = section.accounts.filter { $0.connectionId == cid }
+            let accounts = section.accounts.filter {
+                ($0.id == documentsAccountFilter || !$0.isArchived) && (cid == nil || $0.connectionId == cid)
+            }
             return accounts.isEmpty ? nil : AccountMenuSection(id: section.id, title: section.title, accounts: accounts)
         }
     }
@@ -282,7 +285,8 @@ extension AppModel {
     /// documents of those that have any, from the vault open now (`dragDocuments`).
     func dragItem(for booking: Booking) -> BookingDragItem {
         let pin = pinVault()
-        return BookingDragItem(bookings: categorizeTargets(for: booking), accounts: accountsByID) { [weak self] ids in
+        return BookingDragItem(bookings: categorizeTargets(for: booking), accounts: accountsByID,
+                               allowed: { [weak self] in self?.exportAllowed == true }) { [weak self] ids in
             await self?.dragDocuments(for: ids, from: pin) ?? [:]
         }
     }
@@ -314,7 +318,7 @@ extension AppModel {
             let result = try await pin.run { try $0.resortPortalDocuments(connectionId: id) }
             guard isCurrent(pin) else { return }
             let message = String(localized: "\(Int(result.resorted)) Dokumente neu einsortiert · \(Int(result.linked)) Buchungen verknüpft")
-            toast = message
+            showToast(message)
             logSync(connectionID: id, source: .manual, outcome: .ok, message: message)
             if result.resorted > 0 || result.linked > 0 { documentsChanged() }
         } catch {
@@ -344,7 +348,9 @@ extension AppModel {
             guard let data = try? Data(contentsOf: url) else { continue }
             runCore { _ = try vault.attachDocumentToBooking(bookingId: booking.id, fileName: url.lastPathComponent, bytes: data); n += 1 }
         }
-        if n > 0 { toast = String(localized: "\(n) Belege an „\(booking.merchantName)“ angehängt") }
+        if n > 0 {
+            showToast(String(localized: "\(n) Belege an „\(booking.merchantName)“ angehängt"), hiding: [booking.merchantName])
+        }
         documentsChanged()
         return true
     }
@@ -383,11 +389,13 @@ extension AppModel {
                 showError(String(localized: "Beleg konnte nicht zugeordnet werden"), describe(failure))
             }
             if !linked.isEmpty {
-                toast = String(localized: "Beleg zugeordnet: \(linked.joined(separator: ", "))")
+                showToast(String(localized: "Beleg zugeordnet: \(linked.joined(separator: ", "))"), hiding: linked)
             } else if unmatched > 0 {
-                toast = account.flatMap { accountsByID[$0]?.name }.map {
-                    String(localized: "Kein passender Umsatz gefunden – beim Konto „\($0)“ abgelegt")
-                } ?? String(localized: "Kein passender Umsatz gefunden – in „Belege & Postbox“ abgelegt")
+                if let name = account.flatMap({ accountsByID[$0]?.name }) {
+                    showToast(String(localized: "Kein passender Umsatz gefunden – beim Konto „\(name)“ abgelegt"), hiding: [name])
+                } else {
+                    showToast(String(localized: "Kein passender Umsatz gefunden – in „Belege & Postbox“ abgelegt"))
+                }
             }
             documentsChanged()
         }
@@ -405,7 +413,7 @@ extension AppModel {
         var linked = false
         runCore { try vault.linkDocument(docId: doc.id, bookingId: booking?.id); linked = true }
         documentsChanged()
-        if linked && booking == nil { toast = String(localized: "Zuordnung aufgehoben") }
+        if linked && booking == nil { showToast(String(localized: "Zuordnung aufgehoben")) }
     }
 
     /// Moves a document to another account, or to none (#838).
@@ -466,7 +474,7 @@ extension AppModel {
         guard let url = writeTemporaryFile(for: doc) else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(url.path, forType: .string)
-        toast = String(localized: "Pfad kopiert")
+        showToast(String(localized: "Pfad kopiert"))
     }
     #endif
 
@@ -504,7 +512,7 @@ extension AppModel {
         runCore {
             let n = try vault.exportDocuments(destDir: folder.path, docIds: ids ?? [], subfolder: subfolder ?? "")
             let target = subfolder.map { "\(folder.lastPathComponent)/\($0)" } ?? folder.lastPathComponent
-            toast = String(localized: "\(n) Belege nach „\(target)“ exportiert")
+            showToast(String(localized: "\(n) Belege nach „\(target)“ exportiert"), hiding: [target])
         }
     }
 }

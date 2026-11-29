@@ -91,6 +91,12 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
   run against a demo vault: `AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))`,
   pattern in `Tests/GiroCrabUITests/SelectionLoadTests.swift`. Run them before pushing.
 - Tests, die `UserDefaults.standard` nutzen, tragen `// test: serial-defaults` (läuft seriell nach der parallelen Phase, `scripts/swift-test-split.sh`). Eigene Suites immer mit `\(UUID().uuidString)` (`scripts/lint-test-defaults.sh`).
+- **Fix-Proof** (CI job `fix-proof`, `tools/fix_proof.py`, `docs/fix-proof.md`): a `fix:` PR that changes Rust production
+  code of the root workspace needs a Rust test that FAILS on the base without the fix and passes with it (Swift and port
+  fixes are not checked yet). Before pushing: `python3 -I tools/fix_proof.py check --base upstream/main`.
+  A test that is also green without the fix proves nothing; rewrite it. Test through an interface that already existed:
+  a test that only compiles with the fix is weak proof and not enough on its own. Untestable fix:
+  `Fix-Proof: skip – <reason>` in the PR body (editing the body re-runs the check).
 - Rust: `cargo test -q -p girocrab-core --lib <module>` for one module; whole `--lib` run ~10 s. It stays
   that fast only because unit tests skip `cipher_memory_security` (`cfg!(test)` in `Vault::apply_key`) and
   `.cargo/config.toml` builds SQLite with `SQLITE_DEFAULT_MEMSTATUS=0`: both make parallel test threads
@@ -274,3 +280,9 @@ whenever `README.md`, `docs/screenshots/**`, `docs/assets/**` or a release chang
   3. FFI-Anbindung (`girocrab-core` / UniFFI)
   4. UI-Einrichtung & Tests in `GiroCrabApp`
 - Vor jedem PR `bash scripts/lint-connectors.sh` ausführen (und bei Nacharbeit an `finpension` / `paypal_nvp` deren Eintrag aus der Allowlist entfernen).
+
+### UI-Änderungen in Pull Requests (Pflicht: Vorher / Nachher)
+
+- Jeder PR, der sichtbare Oberflächen ändert (`GiroCrabApp/**/*.swift`, `GiroCrabLinux/qml/**`, `GiroCrabWindows/ui/**`, `GiroCrabAndroid/**`), **muss** in der PR-Beschreibung:
+  1. **konkret beschreiben**, was sich sichtbar und im Verhalten ändert (Ansicht, Element, Vorher vs. Nachher),
+  2. **Vorher- und Nachher-Screenshots** nebeneinander zeigen (ausschließlich mit Demo-Daten – macOS/Linux `--demo-seed`, Windows `GIROCRAB_DEMO_SEED=1`, Android „Demo-Bank ausprobieren“ –, niemals echte Bank-/Personendaten).
