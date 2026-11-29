@@ -177,7 +177,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `z
 | `crypto-primes` | `0.7.2` | `Apache-2.0 OR MIT` | [Repo](https://github.com/entropyxyz/crypto-primes) |
 | `csscolorparser` | `0.8.4` | `MIT OR Apache-2.0` | [Repo](https://github.com/mazznoer/csscolorparser-rs) (Nor Khasyatillah <mazznoer@ymail.com>) |
 | `ctutils` | `0.4.8` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/utils) (RustCrypto Developers) |
-| `curve25519-dalek` | `5.0.0` | `BSD-3-Clause` | [Repo](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek) (Isis Lovecruft <isis@patternsinthevoid.net>, Henry de Valenc) |
+| `curve25519-dalek` | `5.1.0` | `BSD-3-Clause` | [Repo](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek) (Isis Lovecruft <isis@patternsinthevoid.net>, Henry de Valenc) |
 | `curve25519-dalek-derive` | `0.1.1` | `MIT/Apache-2.0` | [Repo](https://github.com/dalek-cryptography/curve25519-dalek) |
 | `data-encoding` | `2.11.1` | `MIT` | [Repo](https://github.com/ia0/data-encoding) |
 | `der` | `0.8.3` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/formats) (RustCrypto Developers) |
