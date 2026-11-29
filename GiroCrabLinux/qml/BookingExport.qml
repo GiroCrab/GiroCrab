@@ -351,7 +351,8 @@ QtObject {
         const assets = AppModel.core("print_web_assets")
         const tmp = AppModel.localPath(StandardPaths.writableLocation(StandardPaths.TempLocation))
         AppModel.printJob = {
-            pages: PrintReport.pageEstimate(report.rows.length),
+            // the rows the PDF holds: the income / expense choice leaves the others out
+            pages: PrintReport.pageEstimate(report.rows.filter(r => PrintReport.includes(o.direction, r.amount_cents)).length),
             html: PrintReport.html(report, asPrintOptions(o), "", assets),
             path: tmp + "/girocrab-export-" + Date.now() + ".pdf",
             job_name: "",

@@ -1300,7 +1300,7 @@ fn print_web_assets() -> R {
 
 /// The report WebPrinter.qml lays out, as a file only the user can read (it holds bookings):
 /// `loadHtml` would pass it as a data: URL, which Chromium limits to 2 MB – a report of a few
-/// thousand bookings is more. Returns the path; `remove_print_html` removes it once loaded.
+/// thousand bookings is more. Returns `{ path, url }`; `remove_print_html` removes it once loaded.
 fn print_html_file(a: &Value) -> R {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -1317,8 +1317,28 @@ fn print_html_file(a: &Value) -> R {
         .mode(0o600)
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    f.write_all(html.as_bytes()).map_err(|e| e.to_string())?;
-    ok(path.display().to_string())
+    if let Err(e) = f.write_all(html.as_bytes()) {
+        // e.g. a full temp folder: no half report stays behind
+        drop(f);
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("{}: {e}", path.display()));
+    }
+    ok(serde_json::json!({ "path": path.display().to_string(), "url": file_url(&path) }))
+}
+
+/// `file://` URL of a local path, every byte outside the unreserved set percent-encoded
+/// (a temp folder may hold `#`, `?`, `%` or spaces).
+fn file_url(path: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut url = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            url.push(b as char);
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    url
 }
 
 const PRINT_HTML_PREFIX: &str = "girocrab-druck-";
@@ -4085,8 +4105,9 @@ mod tests {
             "<html><body>{}</body></html>",
             "<p>Buchung</p>".repeat(300_000)
         );
-        let path = print_html_file(&json!({ "html": html })).unwrap();
-        let path = path.as_str().unwrap().to_string();
+        let written = print_html_file(&json!({ "html": html })).unwrap();
+        let path = written["path"].as_str().unwrap().to_string();
+        assert!(written["url"].as_str().unwrap().starts_with("file:///"));
         assert_eq!(
             std::fs::read_to_string(&path).unwrap().len(),
             html.len(),
@@ -4094,7 +4115,7 @@ mod tests {
         );
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "only the user may read it");
-        let other = print_html_file(&json!({ "html": "x" })).unwrap();
+        let other = print_html_file(&json!({ "html": "x" })).unwrap()["path"].clone();
         assert_ne!(other.as_str().unwrap(), path, "every report its own file");
         // a path outside the prefix (or outside the temp folder) stays
         let foreign = std::env::temp_dir().join(format!("fremd-{}.html", std::process::id()));
@@ -4106,6 +4127,21 @@ mod tests {
         remove_print_html(other.as_str().unwrap());
         assert!(!std::path::Path::new(&path).exists());
         assert!(!std::path::Path::new(other.as_str().unwrap()).exists());
+    }
+
+    /// A temp folder with `#`, `?`, `%` or a space still gives the URL of the file itself.
+    #[test]
+    fn print_report_file_url() {
+        assert_eq!(
+            file_url(std::path::Path::new(
+                "/tmp/a b#c?d%e/girocrab-druck-1-0.html"
+            )),
+            "file:///tmp/a%20b%23c%3Fd%25e/girocrab-druck-1-0.html"
+        );
+        assert_eq!(
+            file_url(std::path::Path::new("/tmp/Bericht ä.html")),
+            "file:///tmp/Bericht%20%C3%A4.html"
+        );
     }
 
     #[test]

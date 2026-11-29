@@ -11,6 +11,8 @@ WebEngineView {
     property string targetPath: ""
     /// the report as a private temp file (print_html_file), removed once it is loaded
     property string htmlPath: ""
+    /// why rendering failed before the page could load ("": the general message)
+    property string failure: ""
     /// Rendering is done: `ok` = the PDF is at `targetPath`.
     signal finished(bool ok)
 
@@ -26,13 +28,16 @@ WebEngineView {
     // Chromium refuses those above 2 MB, a few thousand bookings.
     function render(html, path) {
         targetPath = path
+        let file
         try {
-            htmlPath = AppModel.core("print_html_file", { html: html })
+            file = AppModel.core("print_html_file", { html: html })
         } catch (e) {
+            failure = e.message   // e.g. a full temp folder, instead of the general message
             finished(false)
             return
         }
-        url = "file://" + encodeURI(htmlPath)
+        htmlPath = file.path
+        url = file.url
     }
     function removeHtml() {
         if (htmlPath === "") return

@@ -580,7 +580,7 @@ ApplicationWindow {
         onStatusChanged: if (status === Loader.Error)
             Qt.callLater(AppModel.finishPrintJob, false, qsTr("Zum Drucken fehlt QtWebEngine (Paket „qml6-module-qtwebengine“)."))
         onLoaded: {
-            item.finished.connect(ok => Qt.callLater(AppModel.finishPrintJob, ok, ""))
+            item.finished.connect(ok => Qt.callLater(AppModel.finishPrintJob, ok, item.failure))
             item.render(AppModel.printJob.html, AppModel.printJob.path)
         }
     }
