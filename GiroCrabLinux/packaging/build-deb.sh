@@ -96,7 +96,8 @@ shlibs="$(cd "$tmp" && dpkg-shlibdeps -O "$stage/usr/bin/girocrab" 2>/dev/null |
 qml_deps="qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-templates,
  qml6-module-qtquick-layouts, qml6-module-qtquick-shapes, qml6-module-qtquick-dialogs,
  qml6-module-qtquick-window, qml6-module-qtqml-workerscript, qml6-module-qtqml-models,
- qml6-module-qtcore, qml6-module-qt-labs-qmlmodels, qml6-module-org-kde-kirigami"
+ qml6-module-qtcore, qml6-module-qt-labs-qmlmodels, qml6-module-qtquick-effects,
+ qml6-module-org-kde-kirigami"
 depends="$(echo "$shlibs, $qml_deps" | tr -s ' \n' ' ')"
 
 installed_kb="$(du -sk "$stage/usr" | cut -f1)"

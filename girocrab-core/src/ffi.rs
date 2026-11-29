@@ -121,6 +121,21 @@ fn bank_name_for_iban(iban: String) -> Option<String> {
 }
 
 #[uniffi::export]
+fn institution_domain(
+    connector: Option<ConnectorKind>,
+    kind: AccountKind,
+    iban: String,
+    bank_name: String,
+) -> Option<String> {
+    crate::institutions::institution_domain(connector, kind, iban, bank_name)
+}
+
+#[uniffi::export]
+fn institution_domain_for_connection(connector: ConnectorKind) -> Option<String> {
+    crate::institutions::institution_domain_for_connection(connector)
+}
+
+#[uniffi::export]
 fn validate_iban(iban: String) -> bool {
     crate::connectors::validate_iban(iban)
 }

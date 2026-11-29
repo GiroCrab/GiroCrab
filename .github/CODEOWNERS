@@ -12,5 +12,6 @@
 /GiroCrabApp/Sources/GiroCrabUI/TransferSheetView.swift    @dr-prinz
 /.github/CODEOWNERS                                        @dr-prinz
 /.github/workflows/                                        @dr-prinz
+/tools/fix_proof.py                                        @dr-prinz
 /scripts/                                                  @dr-prinz
 /policy/                                                   @dr-prinz

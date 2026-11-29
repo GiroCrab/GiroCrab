@@ -343,7 +343,7 @@ fn uuid_backfill_v7_takes_path_keys_and_never_reuses_one() {
     assert_eq!(uuid(1), category_uuid_for_path(&["Hobby"]));
     assert_eq!(uuid(2), category_uuid_for_path(&["Hobby", "Modellbau"]));
 
-    // same-named starter siblings (allowed since v46) and a custom row already
+    // same-named starter siblings (allowed since v47) and a custom row already
     // holding the key of a later starter row's path
     db.execute_batch(&format!(
         "INSERT INTO categories(id, parent_id, name, builtin_role) VALUES
@@ -3136,8 +3136,8 @@ fn booking_on_deleted_category_ends_uncategorised() {
 
 /// Review of #1833, finding 1, decided: a redirect from an older build's snapshot is followed
 /// like any other, so every device converges; this vault's own bookings move to the survivor.
-/// Builds before v46 still combine same-named categories by themselves. An older build refuses
-/// v46 snapshots (`SchemaTooNew`), so it only gets a same-named pair to combine from another
+/// Builds before v47 still combine same-named categories by themselves. An older build refuses
+/// v47 snapshots (`SchemaTooNew`), so it only gets a same-named pair to combine from another
 /// device that is also still on the old version: with three or more devices on mixed
 /// versions, an automatic combination can still reach updated devices until all are updated.
 #[test]
