@@ -1,7 +1,7 @@
 # Homebrew distribution
 
 GiroCrab for macOS is distributed through a Homebrew Cask that installs the **signed and
-notarized stable release** from GitHub (Apple Silicon only, macOS 15 Sequoia or later).
+notarized stable release** from GitHub (Apple Silicon only, macOS 14 Sonoma or later).
 
 **Release artifact:** a Developer-ID-signed, notarized and stapled disk image
 `GiroCrab-macOS-arm64.dmg` (introduced with the Sparkle PR, GiroCrab/GiroCrab#120). Releases
