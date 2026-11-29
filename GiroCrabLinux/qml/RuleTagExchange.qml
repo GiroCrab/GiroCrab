@@ -90,8 +90,9 @@ Item {
         /// Ticked rule positions and tag names ({ key: true }).
         property var rules: ({})
         property var tags: ({})
+        // name-keyed maps without a prototype: a tag named "__proto__" or "toString" is a key like any other
         onAboutToShow: {
-            const r = {}, t = {}
+            const r = Object.create(null), t = Object.create(null)
             for (const x of preview.rules) r[x.index] = true
             for (const x of preview.tags) t[x.name] = true
             rules = r; tags = t
@@ -100,7 +101,7 @@ Item {
         readonly property var ruleIndices: Object.keys(rules).map(Number).sort((a, b) => a - b)
         /// requiredTags: tag keys a ticked rule that will be imported adds (a skipped one brings none).
         readonly property var required: {
-            const keys = {}
+            const keys = Object.create(null)
             for (const r of preview.rules) if (rules[r.index] && r.problem === null)
                 for (const name of r.tags) keys[TagsModel.tagKey(name)] = true
             return keys
@@ -109,12 +110,12 @@ Item {
         function isTicked(tag) { return tags[tag.name] === true || isLocked(tag) }
         readonly property var tickedTags: preview.tags.filter(t => isTicked(t)).map(t => t.name)
         function setAll(kind, on) {
-            const s = {}
+            const s = Object.create(null)
             if (on) for (const x of preview[kind]) s[kind === "rules" ? x.index : x.name] = true
             if (kind === "rules") rules = s; else tags = s
         }
         function toggle(kind, key, on) {
-            const s = Object.assign({}, kind === "rules" ? rules : tags)
+            const s = Object.assign(Object.create(null), kind === "rules" ? rules : tags)
             if (on) s[key] = true; else delete s[key]
             if (kind === "rules") rules = s; else tags = s
         }
@@ -122,8 +123,8 @@ Item {
         ColumnLayout {
             width: selectionSheet.availableWidth
             spacing: 12
-            Text { text: qsTr("Import auswählen"); font.pixelSize: Theme.body + 2; font.weight: Font.Bold; color: Theme.text }
-            Text { text: qsTr("Alles ist ausgewählt. Was nicht importiert werden soll, abwählen.")
+            Text { textFormat: Text.PlainText; text: qsTr("Import auswählen"); font.pixelSize: Theme.body + 2; font.weight: Font.Bold; color: Theme.text }
+            Text { textFormat: Text.PlainText; text: qsTr("Alles ist ausgewählt. Was nicht importiert werden soll, abwählen.")
                    font.pixelSize: Theme.callout; color: Theme.secondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
             Flickable {
                 id: selectionFlick
@@ -168,15 +169,15 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: 1
                                     // rule names are mostly payees
-                                    Text { text: ruleRow.modelData.name; font.pixelSize: Theme.body; color: Theme.text
+                                    Text { textFormat: Text.PlainText; text: ruleRow.modelData.name; font.pixelSize: Theme.body; color: Theme.text
                                            wrapMode: Text.WordWrap; Layout.fillWidth: true; Sensitive {} }
-                                    Text { visible: ruleRow.modelData.category_path !== ""; text: "→ " + ruleRow.modelData.category_path
+                                    Text { textFormat: Text.PlainText; visible: ruleRow.modelData.category_path !== ""; text: "→ " + ruleRow.modelData.category_path
                                            font.pixelSize: Theme.caption; color: Theme.secondary; wrapMode: Text.WordWrap; Layout.fillWidth: true
                                            Sensitive { labels: true } }
-                                    Text { visible: ruleRow.modelData.tags.length > 0; text: ruleRow.modelData.tags.map(t => "#" + t).join(" ")
+                                    Text { textFormat: Text.PlainText; visible: ruleRow.modelData.tags.length > 0; text: ruleRow.modelData.tags.map(t => "#" + t).join(" ")
                                            font.pixelSize: Theme.caption; color: Theme.secondary; wrapMode: Text.WordWrap; Layout.fillWidth: true
                                            Sensitive {} }
-                                    Text { visible: text !== ""
+                                    Text { textFormat: Text.PlainText; visible: text !== ""
                                            text: ruleRow.modelData.problem !== null ? qsTr("Wird übersprungen: %1").arg(ruleRow.modelData.problem)
                                                  : (ruleRow.modelData.note || "")
                                            font.pixelSize: Theme.caption; color: Theme.warning; wrapMode: Text.WordWrap; Layout.fillWidth: true
@@ -217,9 +218,9 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: 1
                                     // tag names are always covered in a report (#228)
-                                    Text { text: "#" + tagRow.modelData.name; font.pixelSize: Theme.body; color: Theme.text
+                                    Text { textFormat: Text.PlainText; text: "#" + tagRow.modelData.name; font.pixelSize: Theme.body; color: Theme.text
                                            wrapMode: Text.WordWrap; Layout.fillWidth: true; Sensitive {} }
-                                    Text { text: tagRow.modelData.problem !== null ? qsTr("Wird übersprungen: %1").arg(tagRow.modelData.problem)
+                                    Text { textFormat: Text.PlainText; text: tagRow.modelData.problem !== null ? qsTr("Wird übersprungen: %1").arg(tagRow.modelData.problem)
                                                  : tagRow.locked ? qsTr("von einer ausgewählten Regel verwendet")
                                                  : tagRow.modelData.exists ? qsTr("bereits vorhanden, wird übernommen") : qsTr("neu")
                                            font.pixelSize: Theme.caption; color: tagRow.modelData.problem !== null ? Theme.warning : Theme.secondary
@@ -255,7 +256,7 @@ Item {
         signal all()
         signal none()
         Layout.fillWidth: true
-        Text { text: sh.title; font.pixelSize: Theme.subheadline; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true }
+        Text { textFormat: Text.PlainText; text: sh.title; font.pixelSize: Theme.subheadline; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true }
         Button { flat: true; text: qsTr("Alle"); onClicked: sh.all() }
         Button { flat: true; text: qsTr("Keine"); onClicked: sh.none() }
     }
@@ -294,26 +295,35 @@ Item {
         ColumnLayout {
             width: reportSheet.availableWidth
             spacing: 12
-            Text { text: qsTr("Import abgeschlossen"); font.pixelSize: Theme.body + 2; font.weight: Font.Bold; color: Theme.text }
+            Text { textFormat: Text.PlainText; text: qsTr("Import abgeschlossen"); font.pixelSize: Theme.body + 2; font.weight: Font.Bold; color: Theme.text }
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 4
                 Repeater {
                     model: reportSheet.summaryLines
-                    Text { required property string modelData
+                    Text { textFormat: Text.PlainText; required property string modelData
                            text: modelData; font.pixelSize: Theme.body; color: Theme.text; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                 }
             }
             // DisclosureGroup „Details“
             Item {
+                id: detailsToggle
                 visible: reportSheet.sections.length > 0
                 Layout.fillWidth: true
                 implicitHeight: 24
+                // also with the keyboard (Tab, Return / Space) and a screen reader
+                activeFocusOnTab: true
+                Keys.onReturnPressed: e => { reportSheet.showDetails = !reportSheet.showDetails; e.accepted = true }
+                Keys.onEnterPressed: e => { reportSheet.showDetails = !reportSheet.showDetails; e.accepted = true }
+                Keys.onSpacePressed: e => { reportSheet.showDetails = !reportSheet.showDetails; e.accepted = true }
+                Accessible.onPressAction: reportSheet.showDetails = !reportSheet.showDetails
+                Rectangle { visible: detailsToggle.activeFocus; anchors.fill: parent; anchors.margins: -2; radius: 4
+                            color: "transparent"; border.color: Theme.accent }
                 RowLayout {
                     anchors.fill: parent
                     spacing: 6
                     SFIcon { symbol: reportSheet.showDetails ? "chevron.down" : "chevron.right"; size: 10; color: Theme.secondary }
-                    Text { text: qsTr("Details"); font.pixelSize: Theme.body; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true }
+                    Text { textFormat: Text.PlainText; text: qsTr("Details"); font.pixelSize: Theme.body; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true }
                 }
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: reportSheet.showDetails = !reportSheet.showDetails }
                 Accessible.role: Accessible.Button
@@ -339,11 +349,11 @@ Item {
                             required property var modelData
                             Layout.fillWidth: true
                             spacing: 2
-                            Text { text: section.modelData.title; font.pixelSize: Theme.caption; font.weight: Font.DemiBold; color: Theme.secondary }
+                            Text { textFormat: Text.PlainText; text: section.modelData.title; font.pixelSize: Theme.caption; font.weight: Font.DemiBold; color: Theme.secondary }
                             Repeater {
                                 model: section.modelData.lines
                                 // rule, account and tag names
-                                Text { required property string modelData
+                                Text { textFormat: Text.PlainText; required property string modelData
                                        text: modelData; font.pixelSize: Theme.callout; color: Theme.text; wrapMode: Text.WordWrap
                                        Layout.fillWidth: true; Sensitive {} }
                             }

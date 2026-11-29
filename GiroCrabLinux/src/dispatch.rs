@@ -1766,8 +1766,13 @@ fn preview_rules_tags_file(v: &Vault, a: &Value) -> R {
     if bytes.len() as u64 > RULES_TAGS_MAX_BYTES {
         return Err(unreadable());
     }
-    // not UTF-8: the core refuses it as no GiroCrab file
-    let json = String::from_utf8_lossy(&bytes).into_owned();
+    // not UTF-8: refused as it is (a lossy decode would turn a broken byte into U+FFFD, which
+    // the core would then import as part of a name)
+    let json = String::from_utf8(bytes).map_err(|_| {
+        core_error_json(&girocrab_core::CoreError::InvalidInput {
+            message: "UTF-8".into(),
+        })
+    })?;
     let preview = v
         .preview_rules_and_tags(json.clone())
         .map_err(|e| core_error_json(&e))?;
@@ -3016,6 +3021,19 @@ mod tests {
 
         let foreign = dir.join("fremd.json");
         std::fs::write(&foreign, r#"{"format":"etwas-anderes","version":1}"#).unwrap();
+        let e = dispatch_vault(
+            &v,
+            "preview_rules_tags_file",
+            &json!({ "path": foreign.display().to_string() }),
+        )
+        .unwrap()
+        .unwrap_err();
+        assert!(e.contains("InvalidInput"), "{e}");
+        // a broken byte in a name is refused, not turned into U+FFFD and imported
+        let mut broken = std::fs::read(&tags_file).unwrap();
+        let at = broken.windows(4).position(|w| w == b"Nur ").unwrap();
+        broken[at + 1] = 0xFF;
+        std::fs::write(&foreign, broken).unwrap();
         let e = dispatch_vault(
             &v,
             "preview_rules_tags_file",
