@@ -313,9 +313,17 @@ impl FinTsConnector {
         b.build()
     }
 
+    /// First day (ISO) a card request asks for; empty when the bank takes no period.
+    pub(super) fn card_since(&self, ctx: &ConnectContext) -> String {
+        if self.st.kku_no_date_range {
+            return String::new();
+        }
+        // Never ask for more than the bank keeps: an older start date is an error.
+        stored_since(&ctx.since, &today(), self.st.kku_storage_days)
+    }
+
     /// HKKKU / DKKKU (`tx`): bookings and balance of a credit card account, all pages, and
-    /// when the list is complete (every booking group read, no partial reply) the first
-    /// day its request covered (empty: the bank's whole storage, no period asked).
+    /// whether the list is complete (every booking group read, no partial reply).
     pub(super) async fn statements_card(
         &mut self,
         ctx: &ConnectContext,
@@ -323,22 +331,16 @@ impl FinTsConnector {
         acc: &SepaAccount,
         label: &str,
         currency: &str,
-    ) -> CoreResult<(
-        Vec<RemoteTransaction>,
-        Option<kku::CardBalance>,
-        Option<String>,
-    )> {
+    ) -> CoreResult<(Vec<RemoteTransaction>, Option<kku::CardBalance>, bool)> {
         let v = self.version(tx);
         // HIKKU / DIKKU
         let reply_id = format!("{}I{}", &tx[..1], &tx[2..]);
-        let (since, to) = if self.st.kku_no_date_range {
-            (String::new(), String::new())
+        let from = self.card_since(ctx).replace('-', "");
+        let to = if self.st.kku_no_date_range {
+            String::new()
         } else {
-            // Never ask for more than the bank keeps: an older start date is an error.
-            let since = stored_since(&ctx.since, &today(), self.st.kku_storage_days);
-            (since, today().replace('-', ""))
+            today().replace('-', "")
         };
-        let from = since.replace('-', "");
         let mut touchdown: Option<String> = None;
         let mut txs = Vec::new();
         let mut balance = None;
@@ -386,8 +388,7 @@ impl FinTsConnector {
         }
         // unread pages may list holds (#2113): the stored ones stay
         self.truncated_statements |= touchdown.is_some();
-        let complete = !read.unreadable && !partial;
-        Ok((txs, balance, complete.then_some(since)))
+        Ok((txs, balance, !read.unreadable && !partial))
     }
 
     pub(super) async fn statements_mt940(

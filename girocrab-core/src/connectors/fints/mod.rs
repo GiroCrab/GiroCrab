@@ -769,7 +769,7 @@ impl BankConnector for FinTsConnector {
                     .statements_card(ctx, card_tx, acc, label, &currency)
                     .await
                 {
-                    Ok((t, bal, covered)) => {
+                    Ok((t, bal, all_read)) => {
                         // card holds ("Vorgemerkt", #2113) share the FinTS hold list; an
                         // incomplete card list keeps only the card's holds (#2155)
                         holds_listed = true;
@@ -777,12 +777,13 @@ impl BankConnector for FinTsConnector {
                         if truncated {
                             errors.push(statements::truncated_warning(label));
                         }
-                        match covered.filter(|_| !truncated) {
-                            Some(since) if !since.is_empty() => {
+                        if all_read && !truncated {
+                            let since = self.card_since(ctx);
+                            if !since.is_empty() {
                                 result.holds_since.insert(label.clone(), since);
                             }
-                            Some(_) => {}
-                            None => result.holds_incomplete.push(label.clone()),
+                        } else {
+                            result.holds_incomplete.push(label.clone());
                         }
                         txs = t;
                         if let Some(b) = bal {
