@@ -4097,28 +4097,35 @@ QtObject {
 
     // Printing (GitHub #53)
 
-    /// Everything the list shows (account, period, search, scope, status) without the list limit.
-    function printSource() {
-        if (!isUnlocked) return null
+    /// Everything the list shows (account, period, search, scope, status) without the list limit,
+    /// handed to `done` (null: nothing to print). Linux: loaded off the GUI thread, a list over
+    /// years held the window for seconds.
+    function printSource(done) {
+        if (!isUnlocked) { done(null); return }
         const filter = currentFilter()
         filter.limit = 0
-        try {
-            const rows = core("list_transactions", { filter: filter }).transactions.map(b => PrintReport.rowFromBooking(b))
-            const accounts = allAccounts.map(a => ({ id: a.id, name: a.name, iban: a.iban, balance_cents: a.balance_cents,
-                                                     balance_date: a.balance_date, currency: a.currency }))
-            // The list's own income/expense filter is named in the printout header.
-            const notes = directionFilter === "Income" ? [PrintReport.directionTitle("income")]
-                        : directionFilter === "Expense" ? [PrintReport.directionTitle("expenses")] : []
-            // and the tag filter (#228), as far as this list applies it
-            const tagNote = TagFilter.noteFor(filter)
-            if (tagNote !== "") notes.push(tagNote)
-            return { title: title, period_label: periodTitle, rows: rows, accounts: accounts, daily_balances: ({}),
-                     generated_at: new Date(), filter_notes: notes }
-        } catch (e) {
+        const gen = vaultGeneration
+        coreAsync("list_transactions", { filter: filter }, page => {
+            if (gen !== vaultGeneration) { done(null); return }
+            done(printReportOf(page, filter))
+        }, err => {
             errorTitle = qsTr("Drucken nicht möglich")
-            errorMessage = e.message
-            return null
-        }
+            errorMessage = parseCoreError(err).message
+            done(null)
+        })
+    }
+    function printReportOf(page, filter) {
+        const rows = page.transactions.map(b => PrintReport.rowFromBooking(b))
+        const accounts = allAccounts.map(a => ({ id: a.id, name: a.name, iban: a.iban, balance_cents: a.balance_cents,
+                                                 balance_date: a.balance_date, currency: a.currency }))
+        // The list's own income/expense filter is named in the printout header.
+        const notes = directionFilter === "Income" ? [PrintReport.directionTitle("income")]
+                    : directionFilter === "Expense" ? [PrintReport.directionTitle("expenses")] : []
+        // and the tag filter (#228), as far as this list applies it
+        const tagNote = TagFilter.noteFor(filter)
+        if (tagNote !== "") notes.push(tagNote)
+        return { title: title, period_label: periodTitle, rows: rows, accounts: accounts, daily_balances: ({}),
+                 generated_at: new Date(), filter_notes: notes }
     }
 
     /// End-of-day balances since `from` for each account (key = id) and combined (key 0).
@@ -4141,9 +4148,19 @@ QtObject {
     /// lays it out like WebKit on the Mac (Main.qml › WebPrinter.qml renders `printJob`
     /// into a PDF), then finishPrintJob() hands the PDF to the print dialog.
     property var printJob: null   // { html, path, job_name } while the report is rendered
+    /// Linux: the notice of the report on its way is drawn first (`printJob` without html),
+    /// then the report is built (seconds for some thousand bookings).
     function printReport(report, options) {
-        // it runs after the sheet closed: privacy mode or a lock since then builds no report
+        // never a report of hidden data (AppModel.exportAllowed), also when switched on meanwhile
         if (!exportAllowed) return
+        printJob = { pages: PrintReport.pageEstimate(report.rows.length) }
+        printBuildTimer.args = [report, options]
+        printBuildTimer.restart()
+    }
+    property Timer printBuildTimer: Timer { property var args; interval: 60; onTriggered: model.buildPrintJob(args[0], args[1]) }
+    function buildPrintJob(report, options) {
+        // it runs after the sheet closed: privacy mode or a lock since then builds no report
+        if (!exportAllowed) { printJob = null; return }
         const r = Object.assign({}, report, { generated_at: new Date() })
         if (options.show_daily_balance && r.rows.length) {
             const earliest = r.rows.map(x => x.date).reduce((a, b) => (a < b ? a : b))
@@ -4154,10 +4171,12 @@ QtObject {
         try {
             assets = core("print_web_assets")
         } catch (e) {
+            printJob = null
             errorTitle = qsTr("Drucken nicht möglich"); errorMessage = e.message
             return null
         }
         if (!assets.pdf_supported) {
+            printJob = null
             errorTitle = qsTr("Drucken nicht möglich")
             errorMessage = qsTr("Zum Drucken fehlt das PDF-Modul von Qt (Paket „qt6-image-formats-plugin-pdf“).")
             return null

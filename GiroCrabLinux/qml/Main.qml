@@ -575,7 +575,7 @@ ApplicationWindow {
 
     // Printing: QtWebEngine lays the report out (optional at runtime, loaded per job).
     Loader {
-        active: AppModel.printJob !== null
+        active: AppModel.printJob !== null && AppModel.printJob.html !== undefined
         source: "WebPrinter.qml"
         onStatusChanged: if (status === Loader.Error)
             Qt.callLater(AppModel.finishPrintJob, false, qsTr("Zum Drucken fehlt QtWebEngine (Paket „qml6-module-qtwebengine“)."))

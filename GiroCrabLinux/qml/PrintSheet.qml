@@ -12,6 +12,8 @@ Sheet {
     sheetWidth: 960
     padding: 0
     property var report: null
+    /// the bookings are on their way (AppModel.printSource loads them off the GUI thread)
+    property bool loading: false
     /// id -> true
     property var selected: ({})
 
@@ -42,11 +44,19 @@ Sheet {
     readonly property var selectionTotals: PrintReport.totals(selectedRows)
 
     onAboutToShow: {
+        report = null
+        selected = ({})
         // never a report of hidden data (AppModel.exportAllowed), whatever opened the sheet
-        report = AppModel.exportAllowed ? AppModel.printSource() : null
-        const s = {}
-        if (report) for (const r of report.rows) s[r.id] = true
-        selected = s
+        if (!AppModel.exportAllowed) { loading = false; return }
+        loading = true
+        AppModel.printSource(r => {
+            if (!sheet.visible) return
+            const s = {}
+            if (r) for (const row of r.rows) s[row.id] = true
+            selected = s
+            report = r
+            loading = false
+        })
     }
 
     function setSelected(rows, on) {
@@ -171,8 +181,12 @@ Sheet {
                 }
                 Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
                 // ContentUnavailableView
+                BusyIndicator {
+                    visible: sheet.loading; running: visible
+                    Layout.alignment: Qt.AlignCenter; Layout.fillHeight: true
+                }
                 ColumnLayout {
-                    visible: sheet.visibleRows.length === 0
+                    visible: sheet.visibleRows.length === 0 && !sheet.loading
                     Layout.fillWidth: true; Layout.fillHeight: true
                     Item { Layout.fillHeight: true }
                     SFIcon { symbol: "doc.text"; size: 40; Layout.alignment: Qt.AlignHCenter }
