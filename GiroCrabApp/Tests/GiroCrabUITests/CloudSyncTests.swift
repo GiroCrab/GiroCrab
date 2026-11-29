@@ -536,6 +536,44 @@ final class CloudSyncTests: XCTestCase {
         XCTAssertEqual(c?.location, .container)
     }
 
+    /// #1703: an unreachable picked folder is reported (auto-sync too), but not as a
+    /// permission problem: no "open System Settings" for a folder that is just not there yet.
+    func test_an_unreachable_picked_folder_is_no_permission_error() {
+        let e = CloudSyncManager.folderUnreachableError(URL(fileURLWithPath: "/x/Picked", isDirectory: true))
+        XCTAssertTrue(CloudSyncManager.isPickedFolderError(e))
+        XCTAssertFalse(CloudSyncManager.isFolderAccessError(e))
+        XCTAssertTrue(e.localizedDescription.contains("Picked"))
+        XCTAssertTrue(CloudSyncManager.folderUnreachableError(nil).localizedDescription.contains("…"))
+    }
+
+    #if os(macOS)
+    /// #1703: a picked folder that can't be reached stays the sync folder. Automatic
+    /// sync reports it instead of skipping in silence or writing anywhere else, and
+    /// the message goes once the folder is back.
+    @MainActor
+    func test_an_unreachable_picked_folder_is_kept_reported_and_cleared() async throws {
+        let picked = try tempDir()
+        let sync = CloudSyncManager.shared
+        try sync.setFolder(picked, chosen: true)
+        defer { sync.useContainerAgain(); sync.stopAutoSync() }
+        let (v, _) = try device(try tempDir(), seeded: true)
+        sync.prepareAutoSyncForTesting(vault: v)
+        try FileManager.default.removeItem(at: picked)
+
+        await sync.runForTesting(write: true, poll: false)
+        XCTAssertTrue(sync.lastError?.contains(picked.lastPathComponent) == true, "unreachable folder is reported")
+        XCTAssertFalse(sync.folderAccessDenied, "not a permission problem")
+        XCTAssertTrue(sync.folderChosen, "the picked folder stays chosen")
+        XCTAssertNotNil(AppDefaults.store.data(forKey: "girocrab.sync.bookmark"), "its bookmark is kept")
+
+        try FileManager.default.createDirectory(at: picked, withIntermediateDirectories: true)
+        await sync.runForTesting(write: true, poll: false)
+        XCTAssertNil(sync.lastError, "the message goes once the folder is back")
+        let written = try FileManager.default.contentsOfDirectory(atPath: picked.path).filter { $0.hasPrefix("tresor-") }
+        XCTAssertEqual(written.count, 1, "the snapshot went to the picked folder")
+    }
+    #endif
+
     func test_without_container_the_chosen_folder_then_the_default_is_used() {
         XCTAssertEqual(CloudSyncManager.syncLocation(override: nil, container: nil, bookmark: bookmark, fallback: fallback)?.url, bookmark)
         let d = CloudSyncManager.syncLocation(override: nil, container: nil, bookmark: nil, fallback: fallback)
