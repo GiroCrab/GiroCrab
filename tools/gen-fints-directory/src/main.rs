@@ -23,11 +23,13 @@ const ATRUVIA_1: &str = "https://fints1.atruvia.de/cgi-bin/hbciservlet";
 
 /// Hosts whose rows stay out of the table: comdirect is listed by the core itself
 /// (`fints_directory::COMDIRECT`, once instead of once per bank code), and Commerzbank
-/// (with the former Dresdner Bank codes) is offered through PSD2.
+/// (with the former Dresdner Bank codes) is offered through PSD2. The Wüstenrot Bank
+/// has no FinTS any more (`fints_directory::FINTS_DISCONTINUED`, #2020).
 const EXCLUDED_HOSTS: &[&str] = &[
     "fints.comdirect.de",
     "fints.commerzbank.de",
     "hbci.dresdner-bank.de",
+    "fints.wuestenrot.de",
 ];
 
 /// Rows written as listed, over the dataset: (blz, name, url); `None` keeps the
