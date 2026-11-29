@@ -17,7 +17,7 @@ Browserfenster, Auswertung der Abrechnungsliste in
 `girocrab-core/src/importers/portal_statements.rs`, Portal-Logik in
 `GiroCrabApp/Sources/GiroCrabUI/PortalUI.swift`.
 Issues: [#1500](https://github.com/GiroCrab/GiroCrab/issues/1500) (Implementierung),
-[#1924](https://github.com/GiroCrab/GiroCrab/pull/1924) (Zugangscode-Speicherung),
+[#1924](https://github.com/GiroCrab/GiroCrab/pull/1924) (Speicherung der Anmeldedaten),
 [#1925](https://github.com/GiroCrab/GiroCrab/pull/1925) (PDF-Abruf).
 
 Die Amazon-Visa-Karte wird von OpenBank herausgegeben. Das Kundenportal liegt unter
@@ -29,9 +29,10 @@ Regeln, keine echten Werte.
 ## Zugang
 
 * Die Anmeldung (Benutzername, Passwort, gegebenenfalls zweiter Faktor) läuft im
-  eingebetteten Browser. Auf Wunsch (Option „Passwort/PIN im Tresor speichern“)
-  legt GiroCrab Portal-Benutzername und Passwort (PIN) verschlüsselt im Tresor
-  ab; im Klartext werden Zugangsdaten nie gespeichert.
+  eingebetteten Browser. Der Benutzername ist der Login der Verbindung. Mit dem
+  Schalter „Anmeldedaten im Tresor speichern“ in den Einstellungen der
+  Verbindung (jederzeit änderbar) legt GiroCrab zusätzlich das Passwort (PIN)
+  verschlüsselt im Tresor ab; im Klartext werden Zugangsdaten nie gespeichert.
 * Nach dem Login zeigt die SPA die Abrechnungsliste unter der Route
   `/amazon/card-settings/card-statements`.
 
@@ -41,10 +42,13 @@ Regeln, keine echten Werte.
   JavaScript-Fetches nutzen `credentials: 'include'` und damit die
   Session-Cookies des Portals. Eine zusätzliche Header-Behandlung ist nicht
   implementiert.
-* Die Anfragen sind an den Host gebunden, von dem der Kontoauszug-Schlüssel
-  stammt (`location.host`-Prüfung im Skript); der Abruf bricht ab, wenn die
-  Seite inzwischen woanders steht. Cookie- und Header-Werte werden nie geloggt
-  oder gespeichert.
+* Vor jedem einzelnen Download prüft die App, dass die Portalseite noch auf
+  dem Host steht, auf dem der Abruf begonnen hat, und nicht auf der
+  Login-Seite; sonst bricht der Abruf ab. Das Skript für direkte PDF-Links
+  prüft zusätzlich `location.host` und den Host des Links gegen diesen Host.
+  Das Skript für den `documentId`-Abruf fragt den API-Host der
+  Abrechnungsliste (nur HTTPS) und lädt nur eine `https:`-`documentUri`.
+  Cookie- und Header-Werte werden nie geloggt oder gespeichert.
 
 ## Abrechnungsliste
 
@@ -54,8 +58,8 @@ Regeln, keine echten Werte.
   (`rejected`) — ob er seinen PDF-Link oder eine `documentId` ohne Datum trägt;
   undatierte sichtbare Links ebenso. Das gilt auch für direkte Listenelemente
   unter einer datierten Umschlag-Liste, solange diese keine eigene Abrechnung
-  liefert; ein `documentId` tiefer innerhalb einer datierten Eintrags gehört —
-  wie PDF-Links — zu deren Datum.
+  liefert; eine `documentId` tiefer innerhalb eines datierten Eintrags gehört —
+  wie PDF-Links — zu dessen Datum.
 * Datei-Objekte (z. B. im `files`-Array) sind keine Anhänge mehr: Ohne eigenes
   erkanntes Schlussdatum gehören sie zum umgebenden Eintrag (bloße Metadaten
   wie `created` zählen nicht als Schlussdatum), mit eigenem erkannten
@@ -81,10 +85,10 @@ werden; Einträge ohne nutzbares Schlussdatum gelten als Fehlschlag.
 
 * Die Signed-URLs sind nicht persistent speicherbar: Sie rotieren und laufen ab.
   Der Abruf erfolgt daher immer frisch über `documentId` → `documentUri` → Download.
-* Portal-Benutzername und Portal-Passwort (PIN) können im Tresor gespeichert
-  werden — nur, wenn die Speicherung beim Anlegen der Verbindung eingeschaltet
-  ist (Option „Passwort/PIN im Tresor speichern“). Im Klartext werden
-  Zugangsdaten nie abgelegt, Signed-URLs nie gespeichert.
+* Das Portal-Passwort (PIN) wird nur im Tresor gespeichert, wenn der Schalter
+  „Anmeldedaten im Tresor speichern“ in den Einstellungen der Verbindung
+  eingeschaltet ist; der Benutzername ist der Login der Verbindung. Im
+  Klartext werden Zugangsdaten nie abgelegt, Signed-URLs nie gespeichert.
 * Die Session-Cookies des Portals bleiben im Standard-Datenspeicher des WebView
   (persistenter `WKWebsiteDataStore`) über App-Neustarts erhalten — daher
   klappt der erneute Abruf ohne neue Anmeldung. Das Abmelden im Connector

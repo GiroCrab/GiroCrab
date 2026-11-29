@@ -214,7 +214,8 @@ fn entry(v: &serde_json::Value) -> Option<(String, String)> {
 /// empty one. An unreadable or unrelated response (a balance summary that
 /// only carries "statement" in its URL) is no list: the download must count
 /// it as a failure instead of "nothing new". `rejected` counts its PDF links
-/// that no dated entry claims — an incomplete retrieval, no "nothing new".
+/// and `documentId`s that no dated entry claims — an incomplete retrieval, no
+/// "nothing new".
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PortalStatementListing {
@@ -225,8 +226,9 @@ pub struct PortalStatementListing {
 
 /// `parse_portal_statement_list` plus the response's shape: `readable` tells
 /// a verifiably empty statement list (no failure) apart from an unrelated
-/// captured response (a failure), `rejected` counts the captured PDFs without
-/// a usable closing date (failures, like undated visible links).
+/// captured response (a failure), `rejected` counts the captured PDFs and
+/// document ids without a usable closing date (failures, like undated visible
+/// links).
 pub fn parse_portal_statement_listing(body: &str) -> PortalStatementListing {
     let Some(v) = serde_json::from_str::<serde_json::Value>(body).ok() else {
         return PortalStatementListing {
@@ -255,7 +257,8 @@ pub fn parse_portal_statement_listing(body: &str) -> PortalStatementListing {
 
 /// A recognized statements list: an array whose items are all objects — empty
 /// (a real, empty list) or with an entry-shaped item (a statement-named field
-/// date, a PDF link). Other answers (balances, notifications, errors) are not.
+/// date, a `documentId`, a PDF link). Other answers (balances, notifications,
+/// errors) are not.
 /// A bare empty array is a list only at the root or under a statement-named
 /// field (`statements`): `{"error": "session expired", "details": []}` is no
 /// list, no matter how empty.
