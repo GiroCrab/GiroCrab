@@ -1650,18 +1650,6 @@ impl EnableBankingConnector {
                 balances.len(),
                 balance_cents.signum()
             ));
-            let acct_idx = out.accounts.len();
-            out.accounts.push(RemoteAccount {
-                external_ref: external_ref.clone(),
-                name: name.clone(),
-                owner: String::new(),
-                iban: iban.clone(),
-                account_number: String::new(),
-                currency: currency.clone(),
-                kind: AccountKind::CreditCard,
-                balance_cents,
-                balance_date: ref_date.unwrap_or_else(super::today),
-            });
             // Card cycles span months: look back at least 180 days.
             let floor = crate::dates::iso(crate::dates::today() - crate::dates::days(180));
             let since = if ctx.since > floor {
@@ -1680,6 +1668,20 @@ impl EnableBankingConnector {
             let listed = self
                 .list_transactions(&uid, &format!("date_from={since}"), TX_MAX_PAGES)
                 .await?;
+            // Only now deliver the card: if the listing fails (e.g. daily limit), a partial
+            // sync must not report it without holds, which would remove its stored holds.
+            let acct_idx = out.accounts.len();
+            out.accounts.push(RemoteAccount {
+                external_ref: external_ref.clone(),
+                name: name.clone(),
+                owner: String::new(),
+                iban: iban.clone(),
+                account_number: String::new(),
+                currency: currency.clone(),
+                kind: AccountKind::CreditCard,
+                balance_cents,
+                balance_date: ref_date.unwrap_or_else(super::today),
+            });
             let booked = listed.items;
             // a cut-off listing may lack pending entries of its later pages
             let listed_complete = listed.stopped.is_none();
@@ -1793,7 +1795,7 @@ impl EnableBankingConnector {
                     out.holds_incomplete.push(external_ref.clone());
                     out.warnings.push(trf(
                         "{0}: Die Vormerkungen konnten nicht vollständig abgerufen werden. Bereits gespeicherte Vormerkungen bleiben bis zum nächsten Abruf stehen.",
-                        &[&external_ref],
+                        &[&name],
                     ));
                 }
                 res.map(|p| p.items).unwrap_or_default()
