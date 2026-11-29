@@ -762,6 +762,8 @@ fn call(method: &str, a: &Value) -> R {
         "literal_search_term" => ok(crate::search_terms::literal_search_term(&arg::<String>(
             a, "text",
         )?)),
+        // SidebarDensity.initials(of:) with Unicode's letter test (SidebarModel.initials)
+        "owner_initials" => ok(crate::initials::owner_initials(&arg::<String>(a, "owner")?)),
         "set_connection_account_choices" => set_connection_account_choices(&vault()?, a),
         // catalog / directory (free functions of the core)
         "bank_catalog" => ok(girocrab_core::bank_catalog()),

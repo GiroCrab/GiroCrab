@@ -259,7 +259,7 @@ ApplicationWindow {
         }
     }
 
-    property real sidebarWidth: 260
+    property real sidebarWidth: 300
 
     ColumnLayout {
     id: rootLayout
@@ -297,7 +297,7 @@ ApplicationWindow {
             }
             SidebarView {
                 id: sidebarPane
-                SplitView.minimumWidth: 240 * Theme.textScale; SplitView.preferredWidth: 260 * Theme.textScale; SplitView.maximumWidth: 480 * Theme.textScale
+                SplitView.minimumWidth: 240 * Theme.textScale; SplitView.preferredWidth: 300 * Theme.textScale; SplitView.maximumWidth: 480 * Theme.textScale
                 onWidthChanged: window.sidebarWidth = width
             }
             // bookingColumn: Belege, Vermögen, Geplant or Lastschriften replace the booking list

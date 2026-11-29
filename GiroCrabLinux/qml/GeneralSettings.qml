@@ -82,6 +82,19 @@ ScrollView {
             }
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
                    text: qsTr("Kompakt öffnet die aktive Buchung mit allen Details. Standard zeigt einen kurzen Verwendungszweck. Großzügig zeigt alle Buchungen ausführlich.") }
+            // SidebarDensity.swift (#884): layout of the sidebar's account rows
+            SettingsFormRow {
+                label: qsTr("Seitenleiste")
+                AppComboBox {
+                    Layout.preferredWidth: 200 * Theme.textScale
+                    model: SidebarModel.densities
+                    textRole: "title"; valueRole: "id"
+                    currentIndex: SidebarModel.densities.findIndex(d => d.id === SidebarModel.density)
+                    onActivated: SidebarModel.setDensity(currentValue)
+                }
+            }
+            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
+                   text: qsTr("Der Saldo steht in beiden Ansichten neben dem Kontonamen. Großzügig zeigt zusätzlich die Initialen des Kontoinhabers. Kompakt verwendet kleinere Kontosymbole.") }
             // TextSize.swift (#343): Schriftgröße
             SettingsFormRow {
                 label: qsTr("Schriftgröße")

@@ -213,8 +213,8 @@ Rectangle {
                 DelegateChoice { roleValue: "allAccounts"; delegate: SidebarRow {
                     id: allRow
                     selectionKey: "all"
-                    // the height of a two-line account row, text centred (#658)
-                    rowHeight: 34
+                    // the height of an account row, text centred (#658); SidebarView.swift › AccountRowHeight (#884)
+                    rowHeight: Math.round((SidebarModel.compact ? 26 : 34) * Theme.textScale)
                     TapHandler { acceptedButtons: Qt.RightButton; onTapped: allMenu.popup() }
                     RowLayout {
                         anchors.fill: parent; anchors.leftMargin: SidebarModel.rowLeading; anchors.rightMargin: SidebarModel.rowTrailing

@@ -9,6 +9,7 @@ mod bridge;
 mod bug_report;
 mod dispatch;
 mod i18n;
+mod initials;
 mod local_api;
 mod ocr;
 mod qr_scan;
