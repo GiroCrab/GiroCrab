@@ -10,7 +10,8 @@ use super::*;
 /// ([`switched_source_candidates`], one-to-one): same account, booking and
 /// value date, amount, purpose and counterparty. The MT940 row (`c…`) goes and
 /// the camt row stays, unless only the MT940 row carries data a merge cannot
-/// move (split parts, documents, refund or loan links): then the camt row goes.
+/// move (split parts, documents, refund, loan or securities links): then the
+/// camt row goes.
 /// If both carry such data, both stay. A later fetch skips the deleted id, so
 /// the booking is not stored again, from either format.
 /// Category, note, check mark and tags move like a sync merge moves them: the
@@ -20,6 +21,8 @@ pub(crate) fn merge_switched_duplicates(conn: &Connection) -> CoreResult<()> {
     let mt940 = format!("{CONTENT_ID_PREFIX}{}", "[0-9a-f]".repeat(16));
     // `+m.external_id`: the GLOB's prefix `c` would otherwise range-scan the
     // `(account_id, external_id)` key, which also holds every `camt:` row.
+    // Ordered by external id, which unlike the row id is the same on every
+    // device, so devices pair identical twins alike.
     let mut camt_rows = conn.prepare(
         "SELECT c.id, c.account_id, c.external_id, c.booking_date, c.value_date,
                 c.amount_cents, c.counterparty, c.counterparty_iban, c.purpose
@@ -29,7 +32,7 @@ pub(crate) fn merge_switched_duplicates(conn: &Connection) -> CoreResult<()> {
                          WHERE m.account_id = c.account_id AND m.booking_date = c.booking_date
                            AND m.value_date = c.value_date AND m.amount_cents = c.amount_cents
                            AND m.deleted_ms IS NULL AND +m.external_id GLOB ?2)
-          ORDER BY c.id",
+          ORDER BY c.external_id",
     )?;
     let camt: Vec<(i64, i64, RemoteTransaction)> = camt_rows
         .query_map(params![format!("{CAMT_ID_PREFIX}*"), mt940], |r| {
@@ -51,18 +54,8 @@ pub(crate) fn merge_switched_duplicates(conn: &Connection) -> CoreResult<()> {
         .collect::<rusqlite::Result<_>>()?;
     let mut lists = Vec::with_capacity(camt.len());
     for (_, account_id, t) in &camt {
-        let mut rows = Vec::new();
-        for (id, _) in switched_source_candidates(conn, *account_id, t, &HashSet::new())? {
-            let live: bool = conn.query_row(
-                "SELECT deleted_ms IS NULL FROM transactions WHERE id = ?1",
-                [id],
-                |r| r.get(0),
-            )?;
-            if live {
-                rows.push(id);
-            }
-        }
-        lists.push(rows);
+        let rows = switched_source_candidates(conn, *account_id, t, &HashSet::new())?;
+        lists.push(rows.into_iter().map(|(id, _)| id).collect::<Vec<_>>());
     }
     for ((camt_id, ..), mt940_id) in camt.iter().zip(assign_one_to_one(&lists)) {
         let Some(mt940_id) = mt940_id else { continue };
@@ -84,49 +77,82 @@ fn fixed_data(conn: &Connection, id: i64) -> CoreResult<bool> {
                          WHERE (refund_id = ?1 OR original_id = ?1) AND deleted_ms IS NULL)
              OR EXISTS (SELECT 1 FROM loan_links WHERE transaction_id = ?1)
              OR EXISTS (SELECT 1 FROM offline_loan_payments
-                         WHERE payment_id = ?1 OR source_id = ?1)",
+                         WHERE payment_id = ?1 OR source_id = ?1)
+             OR EXISTS (SELECT 1 FROM security_transactions WHERE cash_transaction_id = ?1)",
         [id],
         |r| r.get(0),
     )?)
 }
 
+/// Field groups with their edit stamp, and when `from` (`f`) also wins at an
+/// equal stamp: only where `to` (`t`) has nothing of its own, or only an
+/// automatic category against a manual one. Older versions wrote these values
+/// without a stamp (0), so equal stamps are common.
+const GROUPS: [(&str, &str, &str); 4] = [
+    (
+        "category_id, category_source, rule_id, category_ms",
+        "category_ms",
+        "f.category_id IS NOT NULL AND (t.category_id IS NULL
+             OR (f.category_source = 'manual' AND t.category_source != 'manual'))",
+    ),
+    (
+        "note, note_ms",
+        "note_ms",
+        "trim(t.note) = '' AND trim(f.note) != ''",
+    ),
+    (
+        "checked, checked_ms",
+        "checked_ms",
+        "t.checked = 0 AND f.checked = 1",
+    ),
+    (
+        "tags_ms",
+        "tags_ms",
+        "NOT EXISTS (SELECT 1 FROM transaction_tags WHERE transaction_id = t.id)
+             AND EXISTS (SELECT 1 FROM transaction_tags WHERE transaction_id = f.id)",
+    ),
+];
+
 /// Moves the user's edits of booking `from` to `to` where `from`'s stamp is
-/// newer, then soft-deletes `from`.
+/// newer or wins the tie ([`GROUPS`]), then soft-deletes `from`.
 fn merge_into(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
-    let newer_tags: bool = conn.query_row(
-        "SELECT f.tags_ms > t.tags_ms FROM transactions f, transactions t
-          WHERE f.id = ?1 AND t.id = ?2",
-        params![from, to],
-        |r| r.get(0),
-    )?;
-    if newer_tags {
-        conn.execute(
-            "DELETE FROM transaction_tags WHERE transaction_id = ?1",
-            [to],
-        )?;
-        conn.execute(
-            "INSERT INTO transaction_tags(transaction_id, tag_id)
-             SELECT ?2, tag_id FROM transaction_tags WHERE transaction_id = ?1",
+    for (columns, stamp, tie) in GROUPS {
+        let takes: bool = conn.query_row(
+            &format!(
+                "SELECT f.{stamp} > t.{stamp} OR (f.{stamp} = t.{stamp} AND ({tie}))
+                   FROM transactions f, transactions t WHERE f.id = ?1 AND t.id = ?2"
+            ),
             params![from, to],
+            |r| r.get(0),
         )?;
-    }
-    for (columns, stamp) in [
-        (
-            "category_id, category_source, rule_id, category_ms",
-            "category_ms",
-        ),
-        ("note, note_ms", "note_ms"),
-        ("checked, checked_ms", "checked_ms"),
-        ("tags_ms", "tags_ms"),
-    ] {
+        if !takes {
+            continue;
+        }
+        if stamp == "tags_ms" {
+            conn.execute(
+                "DELETE FROM transaction_tags WHERE transaction_id = ?1",
+                [to],
+            )?;
+            conn.execute(
+                "INSERT INTO transaction_tags(transaction_id, tag_id)
+                 SELECT ?2, tag_id FROM transaction_tags WHERE transaction_id = ?1",
+                params![from, to],
+            )?;
+        }
         conn.execute(
             &format!(
                 "UPDATE transactions SET ({columns}) = (SELECT {columns} FROM transactions WHERE id = ?1)
-                  WHERE id = ?2 AND {stamp} < (SELECT {stamp} FROM transactions WHERE id = ?1)"
+                  WHERE id = ?2"
             ),
             params![from, to],
         )?;
     }
+    // The salary override has no stamp: the kept row takes it when it has none.
+    conn.execute(
+        "UPDATE transactions SET salary_flag = (SELECT salary_flag FROM transactions WHERE id = ?1)
+          WHERE id = ?2 AND salary_flag IS NULL",
+        params![from, to],
+    )?;
     crate::sync_merge::soft_delete_booking(conn, from)
 }
 
@@ -276,6 +302,40 @@ mod tests {
         assert_eq!(row, "7 manual 100 Jahresabo 110 0 200 130 5");
     }
 
+    /// Unstamped values (0) of the MT940 row move where the camt row has none;
+    /// a manual category beats an automatic one; the camt row's own note stays.
+    #[test]
+    fn unstamped_mt940_values_fill_what_the_camt_row_lacks() {
+        let conn = vault();
+        let m = mt940(&conn, 1);
+        let m2 = mt940(&conn, 2);
+        let c = camt(&conn, "R1");
+        let c2 = camt(&conn, "R2");
+        conn.execute_batch(&format!(
+            "UPDATE transactions SET category_id = 7, category_source = 'manual', checked = 1,
+                 note = 'Alt' WHERE id IN ({m}, {m2});
+             INSERT INTO transaction_tags(transaction_id, tag_id) VALUES ({m}, 5);
+             UPDATE transactions SET category_id = 8, category_source = 'rule' WHERE id = {c};
+             UPDATE transactions SET note = 'Eigene' WHERE id = {c2};"
+        ))
+        .unwrap();
+        merge_switched_duplicates(&conn).unwrap();
+        assert_eq!(live(&conn), [c, c2]);
+        let row = |id: i64| -> String {
+            conn.query_row(
+                "SELECT category_id || ' ' || category_source || ' ' || checked || ' ' || note
+                        || ' ' || ifnull((SELECT group_concat(tag_id) FROM transaction_tags
+                                          WHERE transaction_id = transactions.id), '-')
+                   FROM transactions WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(row(c), "7 manual 1 Alt 5");
+        assert_eq!(row(c2), "7 manual 1 Eigene -");
+    }
+
     #[test]
     fn mt940_row_with_a_document_stays_and_the_camt_row_goes() {
         let conn = vault();
@@ -283,6 +343,22 @@ mod tests {
         camt(&conn, "R1");
         conn.execute(
             "INSERT INTO booking_documents(booking_id, account_id, pdf_bytes) VALUES (?1, 1, x'00')",
+            [m],
+        )
+        .unwrap();
+        merge_switched_duplicates(&conn).unwrap();
+        assert_eq!(live(&conn), [m]);
+    }
+
+    /// A securities transaction's cash booking stays: the link keeps a live row.
+    #[test]
+    fn mt940_row_linked_to_a_securities_transaction_stays() {
+        let conn = vault();
+        let m = mt940(&conn, 1);
+        camt(&conn, "R1");
+        conn.execute(
+            "INSERT INTO security_transactions(account_id, external_id, booking_date,
+                 cash_transaction_id) VALUES (1, 'wp-1', '2026-11-20', ?1)",
             [m],
         )
         .unwrap();
@@ -305,5 +381,69 @@ mod tests {
         .unwrap();
         merge_switched_duplicates(&conn).unwrap();
         assert_eq!(live(&conn), [c]);
+    }
+
+    /// The user's salary override ("never salary") moves to the kept row.
+    #[test]
+    fn salary_override_moves_to_the_kept_row() {
+        let conn = vault();
+        let m = mt940(&conn, 1);
+        let c = camt(&conn, "R1");
+        conn.execute("UPDATE transactions SET salary_flag = 0 WHERE id = ?1", [m])
+            .unwrap();
+        merge_switched_duplicates(&conn).unwrap();
+        let flag: Option<i64> = conn
+            .query_row(
+                "SELECT salary_flag FROM transactions WHERE id = ?1",
+                [c],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(flag, Some(0));
+    }
+
+    /// Identical twins pair by external id, not by local row order: another
+    /// device that stored the camt rows the other way round pairs them alike.
+    #[test]
+    fn identical_twins_pair_by_external_id() {
+        let conn = vault();
+        let m1 = mt940(&conn, 1);
+        mt940(&conn, 2);
+        let r2 = camt(&conn, "R2");
+        let r1 = camt(&conn, "R1");
+        conn.execute(
+            "UPDATE transactions SET note = 'Erste', note_ms = 5 WHERE id = ?1",
+            [m1],
+        )
+        .unwrap();
+        merge_switched_duplicates(&conn).unwrap();
+        let note = |id: i64| -> String {
+            conn.query_row("SELECT note FROM transactions WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!((note(r1), note(r2)), ("Erste".into(), String::new()));
+    }
+
+    /// After the repair a new identical camt booking finds no row to take: the
+    /// deleted MT940 row is no candidate, so a fetch stores the booking as new.
+    #[test]
+    fn new_identical_camt_booking_does_not_take_the_deleted_row() {
+        let conn = vault();
+        mt940(&conn, 1);
+        camt(&conn, "R1");
+        merge_switched_duplicates(&conn).unwrap();
+        let new = RemoteTransaction {
+            external_id: "camt:R2".into(),
+            booking_date: "2026-11-20".into(),
+            value_date: "2026-11-20".into(),
+            amount_cents: -1299,
+            counterparty: "Muster Versand GmbH Niederlassung Nord".into(),
+            purpose: "EREF+E2 SVWZ+Abo 11/2026".into(),
+            ..Default::default()
+        };
+        let rows = switched_source_candidates(&conn, 1, &new, &HashSet::new()).unwrap();
+        assert!(rows.is_empty(), "{rows:?}");
     }
 }

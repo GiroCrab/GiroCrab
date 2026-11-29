@@ -129,6 +129,10 @@ const CAMT_ID_PREFIX: &str = "camt:";
 /// current id. Rows whose id the same account delivers in this fetch are
 /// skipped (`fetched` holds `(account id, external id)`; content ids do not
 /// include the account), so two real, identical bookings stay two rows.
+/// Deleted rows are no candidates: the repair step (#2114) leaves the MT940
+/// row of a merged pair deleted, its booking lives on under its camt id, and a
+/// new identical camt booking must not take that row (it would stay hidden).
+/// The MT940 id keeps its deleted row, so an MT940 fetch still skips it.
 /// The other way round is never a switch: a stored `camt:<AcctSvcrRef>` is the
 /// only copy of the bank reference (the camt export writes it from there), so a
 /// fetched MT940 booking must not rename that row.
@@ -153,9 +157,9 @@ fn switched_source_candidates(
     // `(account_id, external_id)` key, which also holds every `camt:` row.
     let mut candidates = tx.prepare_cached(
         "SELECT id, external_id, counterparty, purpose, counterparty_iban FROM transactions
-          WHERE account_id = ?1 AND +external_id GLOB ?2
+          WHERE account_id = ?1 AND +external_id GLOB ?2 AND deleted_ms IS NULL
             AND booking_date = ?3 AND value_date = ?4 AND amount_cents = ?5
-          ORDER BY id",
+          ORDER BY external_id",
     )?;
     let rows = candidates.query_map(
         params![
@@ -197,7 +201,8 @@ fn switched_source_candidates(
             found.push((rank, id, external_id));
         }
     }
-    // Stable: equal ranks keep the id order of the query.
+    // Stable: equal ranks keep the external id order of the query (the same
+    // on every device, unlike row ids).
     found.sort_by_key(|(rank, _, _)| *rank);
     Ok(found
         .into_iter()
@@ -348,6 +353,7 @@ mod switch_planning_tests {
             "CREATE TABLE transactions(id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL,
                external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
+               deleted_ms INTEGER,
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -585,6 +591,7 @@ mod joint_planning_tests {
             "CREATE TABLE transactions(id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL,
                external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
+               deleted_ms INTEGER,
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -793,6 +800,7 @@ mod source_switch_tests {
             "CREATE TABLE transactions(id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL,
                 external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                 amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
+                deleted_ms INTEGER,
                 UNIQUE(account_id, external_id))",
         )
         .unwrap();
