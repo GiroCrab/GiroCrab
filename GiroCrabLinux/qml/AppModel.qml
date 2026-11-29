@@ -515,6 +515,7 @@ QtObject {
         vaultLoaded = true
         afterAccountsQueue = []
         afterBookingsQueue = []
+        accountsLoaded = false   // a waiting payment link waits for this vault's accounts
         selectionNeeds = ({ recurring: false, categories: false })
         selectFirstBookingOnLoad = false
         endSelectionLoad()
@@ -601,6 +602,7 @@ QtObject {
     /// they are there (the main view can show), the rest fills in off the GUI thread.
     function reloadAll(then, failed) {
         refundLinksRevision++
+        merchantSettingsRevision++   // Einstellungen › Händler reads its list again (#1373)
         reloadSettings()
         // the list is replaced from now on, though no list load is queued before the accounts are in (#1696)
         reloadAllPending = vaultLoaded
@@ -647,6 +649,9 @@ QtObject {
                 sidebarSelection = "all"
             rebuildAccountIndex()
             applyAssets(r[3], r[4])
+            accountsLoaded = true
+            // After unlocking or a sync: a transfer link that came meanwhile.
+            resumePaymentLink()
             const queue = afterAccountsQueue
             afterAccountsQueue = []
             for (const e of queue) e.fn()
@@ -658,6 +663,8 @@ QtObject {
             if (reloadAllPending) { reloadAllPending = false; selectAllAfterReload = false }
             afterAccountsQueue = []
             if (failed) failed(err); else errorMessage = parseCoreError(err).message
+            // a link that waited for this load uses the list loaded before
+            resumePaymentLink()
         })
     }
     function rebuildAccountIndex() {
@@ -1096,8 +1103,10 @@ QtObject {
             const b = bookingByID(selectedBookingID)
             if (!b || !b.merchant.key) return null
             return { calls: [["merchant_history", { merchant_key: b.merchant.key, account_id: b.account_id }]],
-                     ctx: { key: b.merchant.key, accountId: b.account_id } }
+                     ctx: { key: b.merchant.key, accountId: b.account_id, revision: merchantSettingsRevision } }
         }, (r, ctx) => {
+            // asked before a merchant change (merchantsChanged): its counts are outdated
+            if (ctx.revision !== merchantSettingsRevision) return
             merchantStatsCache[ctx.key] = r[0].all
             merchantStatsCache[ctx.accountId + "|" + ctx.key] = r[0].account
             const now = bookingByID(selectedBookingID)
@@ -1299,6 +1308,43 @@ QtObject {
         const next = categoryAccountIDs.slice()
         const at = next.indexOf(id)
         if (at >= 0) next.splice(at, 1); else next.push(id)
+        setCategoryAccountFilter(next.length === accountFilterCandidates.length ? [] : next)
+    }
+    /// AppModel+Loading.swift › accountFilterGroups: the filter's choices grouped like the sidebar's
+    /// account section (#357): by user group (top-level groups with their subgroups, then „Ohne Gruppe“),
+    /// by bank or by account type. Only groups that hold accounts the filter offers; none while the
+    /// sidebar selection already is one group, bank or user group.
+    /// [{ id, name, symbol, accounts }]
+    readonly property var accountFilterGroups: {
+        const s = sidebarSelection
+        if (s.startsWith("group:") || s.startsWith("bank:") || s.startsWith("userGroup:")) return []
+        const offered = accountFilterCandidates
+        // the candidates' order (sidebar order) inside every group
+        const pick = ids => offered.filter(a => ids.indexOf(a.id) >= 0)
+        let out
+        if (accountView === "byBank")
+            out = bankGroups.map(g => ({ id: "bank:" + g.id, name: g.name, symbol: g.sf_symbol, accounts: pick(g.accounts.map(a => a.id)) }))
+        else if (accountView === "byKind")
+            out = groups.map(g => ({ id: "kind:" + g.id, name: g.name, symbol: g.sf_symbol, accounts: pick(g.accounts.map(a => a.id)) }))
+        else
+            out = userGroups.filter(g => g.depth === 0).map(g => ({
+                id: "group:" + g.uuid, name: g.name ? g.name : qsTr("Ohne Gruppe"),
+                symbol: g.sf_symbol ? g.sf_symbol : "folder", accounts: pick(userGroupAccountIDs(g.uuid)) }))
+        return out.filter(g => g.accounts.length > 0)
+    }
+    /// isCategoryGroupChosen: every account of the group is chosen (an empty filter, „Alle Konten“,
+    /// chooses none on its own, like the single accounts).
+    function isCategoryGroupChosen(group) {
+        const chosen = categoryAccountIDs
+        return chosen.length > 0 && group.accounts.every(a => chosen.indexOf(a.id) >= 0)
+    }
+    /// toggleCategoryGroup: adds all accounts of the group, or removes them when all of them are
+    /// chosen already; like `toggleCategoryAccount`, choosing every account means no filter.
+    function toggleCategoryGroup(group) {
+        const ids = group.accounts.map(a => a.id)
+        let next = categoryAccountIDs.slice()
+        if (isCategoryGroupChosen(group)) next = next.filter(id => ids.indexOf(id) < 0)
+        else for (const id of ids) if (next.indexOf(id) < 0) next.push(id)
         setCategoryAccountFilter(next.length === accountFilterCandidates.length ? [] : next)
     }
     /// AppModel+Loading.swift › categorySumFilter: what the sidebar's category sums count besides the
@@ -1558,12 +1604,18 @@ QtObject {
         return d === "" ? a.name : a.name + " · " + d
     }
     /// Combo box entries: "Alle Konten", then each section title and its accounts (`label(a)`).
-    function accountMenuOptions(label, withoutAccount) {
+    /// `withoutAccount` ("Belege & Postbox", documentsAccountSections): archived accounts are left
+    /// out (#2015), except the one currently selected (`documentsAccountFilter`).
+    /// `sections` defaults to `accountMenuSections` („Belege & Postbox“ passes the ones of a bank login, #1042).
+    function accountMenuOptions(label, withoutAccount, sections) {
         const out = [{ id: null, title: qsTr("Alle Konten") }]
         if (withoutAccount) out.push({ id: documentsWithoutAccount, title: qsTr("Ohne Konto") })
-        for (const s of accountMenuSections) {
+        for (const s of (sections || accountMenuSections)) {
+            const accounts = withoutAccount ? s.accounts.filter(a => a.id === documentsAccountFilter || a.archived_unix === null) : s.accounts
+            if (!accounts.length) continue
+
             out.push({ id: undefined, title: s.title, header: true })
-            for (const a of s.accounts) out.push({ id: a.id, title: label(a) })
+            for (const a of accounts) out.push({ id: a.id, title: label(a) })
         }
         return out
     }
@@ -1979,7 +2031,8 @@ QtObject {
     // MARK: - Settings (vault/settings.rs)
     property var settings: []
     function reloadSettings() { run(() => { settings = core("list_settings"); fintsProductIDSource = core("fints_product_id_source")
-                                            netRefundsInStats = core("net_refunds_in_stats") }) }
+                                            netRefundsInStats = core("net_refunds_in_stats")
+                                            merchantRecognitionEnabled = core("merchant_recognition_enabled") }) }
     property string fintsProductIDSource: ""
     function settingEntry(key) { return settings.find(e => e.key === key) || null }
     function saveSetting(key, value) { run(() => core("set_setting", { key: key, value: value })); reloadSettings() }
@@ -2003,7 +2056,18 @@ QtObject {
         if (isMagicDemoLogin(c.login_name)) return []
         const d = descriptor(c.connector)
         if (!d) return []
+        if (c.connector === "PayPal" && payPalUsesSignature()) return missingPayPalSignatureKeys()
         return userRequiredKeys(d.required_settings).filter(key => { const e = settingEntry(key); return !(e && e.has_value) })
+    }
+    /// PayPal via API signature (classic NVP API, #752): all three are required.
+    readonly property var payPalSignatureKeys: ["paypal.api_username", "paypal.api_password", "paypal.api_signature"]
+    /// One of the API signature fields is filled in: PayPal is set up that way, not via a REST app.
+    function payPalUsesSignature() { return payPalSignatureKeys.some(k => { const e = settingEntry(k); return !!e && e.has_value }) }
+    /// The API signature fields still empty (none: complete).
+    function missingPayPalSignatureKeys() { return payPalSignatureKeys.filter(k => { const e = settingEntry(k); return !(e && e.has_value) }) }
+    /// A setting to enter masked: the core's flag, else guessed from the key (not loaded yet).
+    function isSecretSetting(key, entry) {
+        return entry ? entry.is_secret : (key.indexOf("secret") >= 0 || key.endsWith("password") || key.endsWith("signature"))
     }
     /// Settings the core lists as required that are only an optional override for the user.
     /// A custom FinTS product ID is one: GiroCrab ships its own, and a value entered once is a
@@ -2190,6 +2254,12 @@ QtObject {
         })
     }
     function requestSyncChecked(connection) {
+        // Finpension: no sync, the export file is imported from the connection's sheet.
+        if (usesFileImport(connection)) {
+            resetSyncBatch()
+            toast = qsTr("%1: Bitte den Export in den Einstellungen der Verbindung importieren.").arg(connection.display_name)
+            return
+        }
         if (usesPortal(connection)) { webLoginConnection = connection; return }
         const magicDemo = isMagicDemoLogin(connection.login_name)
         if (!isDemo && !magicDemo && connection.connector === "TradeRepublic") {
@@ -2210,7 +2280,7 @@ QtObject {
         else pendingLogin = connection
     }
     function requestSyncAll() {
-        requestSyncBatch(connections.filter(c => !usesPortal(c) && !c.all_accounts_archived))
+        requestSyncBatch(connections.filter(c => !usesPortal(c) && !usesFileImport(c) && !c.all_accounts_archived))
     }
     function requestSyncBatch(batch) {
         if (syncingConnectionID !== null || !batch.length) return
@@ -2356,12 +2426,12 @@ QtObject {
             } else if (postboxConnectionID === connection.id) {
                 postboxConnectionID = null
                 documentsVersion++
-                toast = syncNotice(connection, s) + " · " + postboxNote(s)
+                toast = syncNotice(connection, s) + " · " + postboxNote(s, connection)
             } else {
                 // scheduled syncs only speak up when something changed
                 if (quietSyncConnectionID !== connection.id || s.transactions_imported > 0 || s.new_accounts.length || s.revoked_accounts.length) {
                     toast = syncNotice(connection, s)
-                    if (s.postbox_documents > 0) toast += " · " + postboxNote(s)
+                    if (s.postbox_documents > 0) toast += " · " + postboxNote(s, connection)
                 }
                 if (s.postbox_documents > 0) documentsVersion++
             }
@@ -2424,6 +2494,12 @@ QtObject {
     function settleForeignPoll() {
         if (activeChallenge && activeChallenge.polling && sessionPollsInFlight === 0)
             activeChallenge = Object.assign({}, activeChallenge, { polling: false })
+    }
+    /// Consorsbank Online-Archiv (#1024): the approval dialog's link switches between the
+    /// app approval and a typed TAN ("TAN" / "APP", handled in `consorsbank_archive.rs`).
+    function switchApproval(word) {
+        pollTimer.stop()
+        submitCode(word)
     }
     function submitCode(code) {
         if (activeTransfer !== null && activeChallenge) { submitTransferCode(code); return }
@@ -2677,6 +2753,100 @@ QtObject {
         const e = settingEntry("enablebanking.redirect_url")
         const v = e ? (e.value || "").trim() : ""
         return v || "https://localhost/girocrab/callback"
+    }
+
+    // MARK: - Händlererkennung (AppModel+Merchants.swift, Einstellungen › Händler, #1373)
+    /// Off, bookings show their counterparty without merchant name or logo: no logo domain to
+    /// edit, no logo tip.
+    property bool merchantRecognitionEnabled: true
+    /// Bumped when the merchant settings may have changed (own change, reload, sync):
+    /// Einstellungen › Händler reads its list again.
+    property int merchantSettingsRevision: 0
+    /// Merchant setting changes queued so far; only the newest reloads the views (`changeMerchants`).
+    property int merchantWriteCount: 0
+    /// Changes waiting behind the running one: quick toggles reach the vault in order.
+    property var merchantWrites: []
+    property bool merchantWriteRunning: false
+    /// Master switch, the bundled merchants with their switches and the own merchants, off the
+    /// GUI thread. `done(null)` when the vault was locked or switched meanwhile; `failed(message)`.
+    function merchantRecognition(done, failed) {
+        if (!isUnlocked) { done(null); return }
+        const gen = vaultGeneration
+        coreAsync("merchant_recognition", {}, r => done(gen === vaultGeneration && isUnlocked ? r : null),
+                  err => { if (gen === vaultGeneration) failed(parseCoreError(err).message) })
+    }
+    /// Switches the whole recognition on or off; `failed(message)` for the pane to show (an
+    /// alert of the main window could hide behind the Settings window).
+    function setMerchantRecognitionEnabled(enabled, done, failed) {
+        changeMerchants("set_merchant_recognition_enabled", { enabled: enabled }, done, failed)
+    }
+    /// Switches a bundled merchant on or off.
+    function setBuiltinMerchantEnabled(key, enabled, done, failed) {
+        changeMerchants("set_builtin_merchant_enabled", { key: key, enabled: enabled }, done, failed)
+    }
+    /// Creates (`uuid` null) or changes an own merchant. `basedOn` (creating only) copies a
+    /// bundled merchant, which the copy then replaces while it lives.
+    function saveCustomMerchant(uuid, name, needles, basedOn, done, failed) {
+        changeMerchants("save_custom_merchant", { uuid: uuid, name: name, needles: needles, based_on: basedOn }, done, failed)
+    }
+    /// Deletes an own merchant; once no copy of a bundled merchant is left, that one is
+    /// recognised again (unless switched off).
+    function deleteCustomMerchant(uuid, done, failed) {
+        changeMerchants("delete_custom_merchant", { uuid: uuid }, done, failed)
+    }
+    /// The search words of the editor's text field: separated by commas, semicolons or line
+    /// breaks, blanks dropped.
+    function merchantNeedles(text) { return text.split(/[,;\n\r]/).map(t => t.trim()).filter(t => t !== "") }
+    /// The editor's text for stored search words.
+    function merchantNeedlesText(needles) { return needles.join(", ") }
+    /// One change of the recognition, off the GUI thread and queued behind the ones before it.
+    /// Only the last of several queued changes reloads; a failed last one reloads too, for the
+    /// ones before it. A lock or vault switch meanwhile drops the rest.
+    function changeMerchants(method, args, done, failed) {
+        if (!isUnlocked) { if (failed) failed(qsTr("Tresor ist gesperrt")); return }
+        const number = ++merchantWriteCount, gen = vaultGeneration
+        const finish = (err, result, on) => {
+            merchantWriteRunning = false
+            const next = merchantWrites.shift()
+            if (next) { merchantWriteRunning = true; next() }
+            if (gen !== vaultGeneration) return   // nothing of the old vault to show
+            if (on === true || on === false) merchantRecognitionEnabled = on
+            if (number === merchantWriteCount) merchantsChanged()
+            if (err !== null) { if (failed) failed(parseCoreError(err).message) }
+            else if (done) done(result)
+        }
+        const step = () => {
+            if (gen !== vaultGeneration || !isUnlocked) { finish(qsTr("Tresor ist gesperrt"), null, null); return }
+            coreAsync(method, args, result => {
+                coreAsync("merchant_recognition_enabled", {}, on => finish(null, result, on), () => finish(null, result, null))
+            }, err => finish(err, null, null))
+        }
+        if (merchantWriteRunning) merchantWrites.push(step)
+        else { merchantWriteRunning = true; step() }
+    }
+    /// Everything that shows merchant names, logos or a merchant's history loads again in the
+    /// background; the shown data stays until then. Flows, totals, recurring series and the
+    /// sidebar read the bundled table and stay as they are.
+    function merchantsChanged() {
+        merchantSettingsRevision++
+        // counts per merchant key from before the change must not come back (loadMerchantStats)
+        merchantStatsCache = ({})
+        reloadDashboard()
+        // a merchant filter that names nobody any more would show an empty list; the list
+        // (with the selected booking's history and a sticky booking) follows
+        leaveStaleMerchantFocus(() => reloadBookings())
+    }
+    /// Leaves the merchant filter when its key names no booking any more (a copy has its own
+    /// key, the recognition off gives `x:` keys); then the list reloads. Otherwise `then()`.
+    function leaveStaleMerchantFocus(then) {
+        const focus = MerchantFocus.focus
+        if (focus === null) { then(); return }
+        const gen = vaultGeneration
+        coreAsync("merchant_history", { merchant_key: focus.key, account_id: 0 }, h => {
+            if (gen !== vaultGeneration) return
+            if (h && h.all.count === 0 && MerchantFocus.focus === focus) MerchantFocus.leave()   // reloads the list
+            else then()
+        }, () => { if (gen === vaultGeneration) then() })
     }
 
     // MARK: - Depot, loans, investment dashboard
@@ -2944,12 +3114,39 @@ QtObject {
         if (!b || !isUnlocked || b.document_count === 0) return []
         return run(() => core("list_documents_for_booking", { booking_id: b.id })) || []
     }
-    function allDocuments(search, unlinkedOnly, accountId) {
+    function allDocuments(search, unlinkedOnly, accountId, connectionId) {
         void documentsVersion
         if (!isUnlocked) return []
-        const withoutAccount = accountId === documentsWithoutAccount
-        const docs = run(() => core("list_all_documents", { filter: { account_id: withoutAccount ? null : accountId, doc_type: null, search: search || null, unlinked_only: unlinkedOnly } })) || []
+        const noConnection = connectionId === undefined || connectionId === null || connectionId === documentsWithoutAccount
+        const withoutAccount = accountId === documentsWithoutAccount || connectionId === documentsWithoutAccount
+        const docs = run(() => core("list_all_documents", { filter: { account_id: accountId === documentsWithoutAccount ? null : accountId, doc_type: null, search: search || null,
+                                                                      unlinked_only: unlinkedOnly, connection_id: noConnection ? null : connectionId } })) || []
         return withoutAccount ? docs.filter(d => d.account_id === null || d.account_id === undefined) : docs
+    }
+    /// „Belege & Postbox“ filtered to one bank login (#1042); null = all, `documentsWithoutAccount` =
+    /// documents without an account (they have no bank login). Set it with `selectDocumentsConnection`.
+    property var documentsConnectionFilter: null
+    /// Bank logins to offer in that filter: those with at least one account.
+    readonly property var documentsFilterConnections: {
+        const used = {}
+        for (const a of allAccounts) if (a.connection_id !== null) used[a.connection_id] = true
+        return connections.filter(c => used[c.id])
+    }
+    /// The account menu of „Belege & Postbox“, narrowed to the chosen bank login (#1042).
+    readonly property var documentsAccountSections: {
+        const cid = documentsConnectionFilter
+        if (cid === null || cid === documentsWithoutAccount) return accountMenuSections
+        return accountMenuSections.map(s => ({ id: s.id, title: s.title, accounts: s.accounts.filter(a => a.connection_id === cid) }))
+                                  .filter(s => s.accounts.length > 0)
+    }
+    /// Picks the bank login of the document list. An account filter that does not belong to it
+    /// (or „Ohne Konto“) is reset, otherwise the list would be empty.
+    function selectDocumentsConnection(id) {
+        documentsConnectionFilter = id
+        const account = documentsAccountFilter
+        if (id === null || account === null) return
+        if (id === documentsWithoutAccount || !accountsByID[account] || accountsByID[account].connection_id !== id)
+            documentsAccountFilter = null
     }
     function accountDocuments(accountID) { return allDocuments("", false, accountID) }
     function documentsChanged() { documentsVersion++; reloadBookings() }
@@ -3057,7 +3254,11 @@ QtObject {
         next(0)
     }
     function canFetchStatements(a) {
-        return a && a.connector && (a.kind !== "Loan" || a.connector === "Bhw") && ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "Easybank", "FordMoney", "OpelDirektbank", "Bhw"].indexOf(a.connector) >= 0
+        // BHW: the Bausparvertrag (a loan) has statements too
+        if (!a || !a.connector || (a.kind === "Loan" && a.connector !== "Bhw")) return false
+        // switched off per connection (bank connection dialog, #954): the core would refuse it
+        if (a.connection_id !== null && documentsOffConnectionIDs.indexOf(a.connection_id) >= 0) return false
+        return ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "Easybank", "FordMoney", "OpelDirektbank", "Ffb", "Bhw"].indexOf(a.connector) >= 0
     }
     function fetchStatements(a) {
         if (syncingConnectionID !== null) return
@@ -3072,14 +3273,58 @@ QtObject {
     /// comdirect via FinTS: also fetch the Postbox through comdirect's API (#838).
     function comdirectPostbox(id) { return run(() => core("comdirect_postbox_enabled", { connection_id: id })) || false }
     function setComdirectPostbox(id, on) { run(() => core("set_comdirect_postbox", { connection_id: id, enabled: on })) }
+    /// AppModel+Connections.swift (#954): the connection's bank delivers documents (the switch
+    /// „Dokumente abrufen“ is offered only then) and whether its syncs fetch them (default on).
+    function documentsFetchSupported(id) { return coreOrNull("documents_fetch_supported", { connection_id: id }) === true }
+    function documentsFetchEnabled(id) { return coreOrNull("documents_fetch_enabled", { connection_id: id }) !== false }
+    /// False when the switch was not stored (the error is shown), like `setFullHistory`.
+    function setDocumentsFetch(id, on) {
+        let ok = true
+        try { core("set_documents_fetch", { connection_id: id, enabled: on }) }
+        catch (e) { errorMessage = e.message; ok = false }
+        refreshDocumentsOff()
+        return ok
+    }
+    /// Connections whose bank delivers documents but whose retrieval is switched off. Read once on
+    /// a change of the connections and of the switch, so views never ask the core while they render.
+    property var documentsOffConnectionIDs: []
+    onConnectionsChanged: refreshDocumentsOff()
+    // an unlock publishes the connections before `vaultState` turns "open"
+    onIsUnlockedChanged: refreshDocumentsOff()
+    function refreshDocumentsOff() {
+        documentsOffConnectionIDs = isUnlocked
+            ? connections.filter(c => documentsFetchSupported(c.id) && !documentsFetchEnabled(c.id)).map(c => c.id) : []
+    }
+    /// AppModel+Documents.swift › connectionsWithDocumentsOff: for the whole list, the one account
+    /// on screen (`accountFilter`) or the chosen bank login (`connectionFilter`, #1042).
+    function connectionsWithDocumentsOff(accountFilter, connectionFilter) {
+        let ids = null
+        if (accountFilter !== null && accountFilter !== undefined) {
+            if (accountFilter === documentsWithoutAccount) return []
+            const a = accountsByID[accountFilter]
+            if (!a || a.connection_id === null) return []
+            ids = [a.connection_id]
+        } else if (connectionFilter !== null && connectionFilter !== undefined) {
+            if (connectionFilter === documentsWithoutAccount) return []
+            ids = [connectionFilter]
+        }
+        return connections.filter(c => (ids === null || ids.indexOf(c.id) >= 0) && documentsOffConnectionIDs.indexOf(c.id) >= 0)
+    }
     /// "Postbox jetzt abrufen": syncs the login with the Postbox, however recent the last fetch.
     function fetchComdirectPostbox(c) {
         if (syncingConnectionID !== null) return
         postboxConnectionID = c.id
         requestSync(c)
     }
-    /// Toast suffix of a sync with the comdirect Postbox.
-    function postboxNote(s) {
+    /// Toast suffix of a sync with the comdirect Postbox (#838) or the Consorsbank Online-Archiv (#1024).
+    function postboxNote(s, c) {
+        const n = s.postbox_documents
+        if (c && c.connector === "FinTsGeneric" && c.bank_code === "76030080") {
+            if (n === null || n === undefined)
+                return qsTr("Online-Archiv nicht abgerufen. Bitte PIN und Freigabe in der Consorsbank App prüfen.")
+            return n === 0 ? qsTr("keine neuen Dokumente aus dem Online-Archiv")
+                : qsTr("%1 neue Dokumente aus dem Online-Archiv").arg(n)
+        }
         if (s.postbox_documents === null || s.postbox_documents === undefined)
             return qsTr("Postbox nicht abgerufen. Bitte Client-ID und Client-Secret der comdirect-API prüfen.")
         return s.postbox_documents === 0 ? qsTr("keine neuen Postbox-Dokumente")
@@ -3311,7 +3556,7 @@ QtObject {
         const ids = {}
         for (const x of userGroupSubtree(g.uuid))
             for (const a of x.accounts) if (a.archived_unix === null && a.connection_id !== null) ids[a.connection_id] = true
-        return connections.filter(c => ids[c.id] && !usesPortal(c))
+        return connections.filter(c => ids[c.id] && !usesPortal(c) && !usesFileImport(c))
     }
     function requestSyncGroup(g) { requestSyncBatch(groupSyncConnections(g)) }
     /// "Ohne Gruppe" for the group manager: always there, also when every account is in a group.
@@ -3952,7 +4197,10 @@ QtObject {
                  // SEPA Instant: off by default; if the bank declines, nothing is sent automatically.
                  instant: false,
                  // Terminüberweisung: `executionDate` (YYYY-MM-DD) is sent when on (FinTS only).
-                 scheduled: false, executionDate: Fmt.iso(t) }
+                 scheduled: false, executionDate: Fmt.iso(t),
+                 // Filled from a `girocrab://transfer` link: the form warns that another app or a
+                 // web page chose the recipient. A new draft starts without it.
+                 fromLink: false }
     }
     property var transferDraft: newTransferDraft(null)
     function setDraft(patch) { transferDraft = Object.assign({}, transferDraft, patch) }
@@ -3967,6 +4215,28 @@ QtObject {
     property bool transferBusy: false
     /// Handle of the running TransferSession (src/sessions.rs).
     property var activeTransfer: null
+    onActiveTransferChanged: activeTransferComparison = null
+    /// TanComparisonHint.swift › TanComparison (#949): amount and recipient IBAN as sent to the
+    /// bank, frozen when the order was sent: { iban, ibanPrefix, endCharacters, amount }.
+    property var activeTransferComparison: null
+    /// What the TAN sheet asks the user to compare (#949): only for the TAN of a single transfer or
+    /// of a standing order that was sent (#1475), never for its login SCA, a batch, a direct debit
+    /// or a sync's challenge.
+    readonly property var tanComparison: activeChallenge !== null && activeChallenge.orderApproval === true
+        && !activeTransferIsBatch && !activeTransferIsDebit ? activeTransferComparison : null
+    /// `TanComparison(iban:amountCents:)`: null for an IBAN shorter than its compared end.
+    function makeTanComparison(iban, cents) {
+        const grouped = groupedIBAN(iban)
+        const compact = grouped.replace(/ /g, "")
+        if (compact.length < 4) return null
+        // the grouped IBAN without its last four characters (spaces do not count)
+        let remaining = 4, prefix = grouped
+        while (remaining > 0 && prefix.length) {
+            if (prefix[prefix.length - 1] !== " ") remaining--
+            prefix = prefix.slice(0, -1)
+        }
+        return { iban: grouped, ibanPrefix: prefix.trimEnd(), endCharacters: compact.slice(-4), amount: Fmt.money(cents) }
+    }
     /// Name check (Verification of Payee) awaiting the user's decision: { connection, check, busy }.
     property var payeeCheck: null
     /// The running session is a Sammelüberweisung / a Dauerauftrag (Payments.qml), not the
@@ -4077,6 +4347,78 @@ QtObject {
         p.ownTransfer = false
         setDraft(p)
     }
+
+    // MARK: Überweisungs-Link (girocrab://transfer, src/payment_link.rs, docs/payment-link.md)
+    /// A `girocrab://transfer` link that came while the form could not open (vault locked,
+    /// accounts still loading, a sync running, a form open): shown once that is over.
+    property var pendingPaymentLink: null
+    /// The open vault's accounts have been loaded once (`reloadAccounts`): an empty list then
+    /// means no accounts, not "not loaded yet". Reset with the vault (`vaultSwitched`).
+    property bool accountsLoaded: false
+    /// A `girocrab://` link from the command line or a later start (Main.qml). A transfer link
+    /// fills a new form (never sends); while the form cannot open it waits. The link's
+    /// content is never logged.
+    function openLink(url) {
+        let payment
+        try { payment = core("parse_payment_link", { url: url }) }
+        catch (e) { errorTitle = qsTr("Link nicht übernommen"); errorMessage = e.message; return }
+        if (payment === null) return
+        // A newer link replaces one still waiting: the last one opened is what the user
+        // asked for, and nothing of the earlier one was shown yet.
+        pendingPaymentLink = payment
+        presentPendingPaymentLink()
+    }
+    /// Opens the form for `pendingPaymentLink` once the vault is open, its accounts are loaded
+    /// (also not while they load again, e.g. after a sync: the source account comes from the new list), no sync or bank order is running and no form is open (also not one on its result step:
+    /// the link waits until it is closed, never replaces it). Nor while a cancellation is unsettled
+    /// (`transferCancelsPending`): its result reopens the form with the cancelled draft; nor while
+    /// the bank has not confirmed one (`transferCancelNotice`): "Status erneut prüfen" can still
+    /// confirm it and reopen that form.
+    /// Later changes retry (`resumePaymentLink`).
+    function presentPendingPaymentLink() {
+        const payment = pendingPaymentLink
+        if (payment === null || !vaultLoaded || vaultState !== "open" || !accountsLoaded || isLoadPending("accounts")
+            || syncingConnectionID !== null || activeTransfer !== null || transferCancelsPending > 0
+            || transferCancelNotice !== null
+            || Payments.transferKindSwitching
+            || showTransferSheet || Payments.showBatchSheet || Payments.showStandingSheet) return
+        pendingPaymentLink = null
+        // The link names a recipient, and a savings account books only to own accounts:
+        // without a checking account to send from, the link's recipient would be lost.
+        const checking = transferAccounts.concat(giroCodeAccounts)
+        if (!canTransfer || checking.length === 0) {
+            errorTitle = qsTr("Link nicht übernommen")
+            errorMessage = qsTr("Es gibt kein Girokonto mit IBAN, von dem aus überwiesen werden kann.")
+            return
+        }
+        transferDraft = newTransferDraft(transferDraft.account_id)
+        presentTransfer()
+        const source = account(transferDraft.account_id)
+        if (source && source.kind === "Savings") setDraft({ account_id: checking[0].id })
+        const patch = { iban: groupedIBAN(payment.iban) }
+        if (payment.name !== null) patch.name = payment.name
+        if (payment.bic !== null) patch.bic = payment.bic
+        if (payment.amount_cents !== null) patch.amountText = Fmt.plain(payment.amount_cents)
+        if (payment.purpose !== null) patch.purpose = payment.purpose
+        fillTransferDraft(patch)
+        setDraft({ fromLink: true })
+    }
+    /// After unlocking, a sync, a bank order or a closed form: a link that came meanwhile
+    /// (later, so the rest of that change is in place before the form picks its account).
+    function resumePaymentLink() { if (pendingPaymentLink !== null) Qt.callLater(presentPendingPaymentLink) }
+    property Connections paymentLinkResume: Connections {
+        target: model
+        function onVaultStateChanged() { if (model.vaultState === "open") model.resumePaymentLink() }
+        function onSyncingConnectionIDChanged() { if (model.syncingConnectionID === null) model.resumePaymentLink() }
+        function onActiveTransferChanged() { if (model.activeTransfer === null) model.resumePaymentLink() }
+        function onShowTransferSheetChanged() { if (!model.showTransferSheet) model.resumePaymentLink() }
+    }
+    property Connections paymentLinkResumeOrders: Connections {
+        target: Payments
+        function onShowBatchSheetChanged() { if (!Payments.showBatchSheet) model.resumePaymentLink() }
+        function onShowStandingSheetChanged() { if (!Payments.showStandingSheet) model.resumePaymentLink() }
+    }
+
     /// AppModel+Batch.swift: any own account other than a sender can receive an Umbuchung.
     readonly property bool hasOwnTransferTargets: allAccounts.filter(a => a.iban !== "" && a.archived_unix === null).length > 1
     /// The kind switch of both transfer sheets: "single" | "own" | "batch".
@@ -4092,7 +4434,8 @@ QtObject {
     }
     /// Sammelüberweisung / Dauerauftrag (Payments.qml): the TransferSession `session` of the
     /// core runs through the same steps as a single transfer. `kind` = "batch" | "standing".
-    function runPaymentSession(session, connection, kind) {
+    /// `comparison`: a standing order's amount and IBAN for the TAN sheet (#949, #1475).
+    function runPaymentSession(session, connection, kind, comparison) {
         transferError = ""
         transferInstantDeclined = null
         transferBusy = true
@@ -4100,6 +4443,7 @@ QtObject {
         activeTransferIsStanding = kind === "standing"
         activeTransferIsDebit = kind === "debit"
         activeTransfer = session
+        activeTransferComparison = comparison || null
         coreAsync("session_start", { session: session }, step => { if (activeTransfer === session) handleTransfer(step, connection) },
                   err => { if (activeTransfer === session) finishTransfer(err) })
     }
@@ -4142,6 +4486,8 @@ QtObject {
         transferBusy = true
         showTransferSheet = false
         activeTransfer = session
+        // the TAN sheet asks to compare what was sent: amount and the end of the recipient IBAN (#949)
+        activeTransferComparison = makeTanComparison(request.recipient_iban, cents)
         coreAsync("session_start", { session: session }, step => { if (activeTransfer === session) handleTransfer(step, connection) },
                   err => { if (activeTransfer === session) finishTransfer(err) })
     }
@@ -4154,12 +4500,16 @@ QtObject {
             payeeCheck = { connection: connection, check: step.NeedsPayeeConfirmation.check, busy: false }
         } else if (step.NeedsChallenge) {
             const c = step.NeedsChallenge.challenge
-            activeChallenge = { connection: connection, challenge: c, waiting: false, busy: false, error: "" }
+            // TransferSession.awaitsOrderApproval, read by dispatch.rs right after this step (#949):
+            // it belongs to this reply, not to whatever the session does when the reply arrives
+            activeChallenge = { connection: connection, challenge: c, waiting: false, busy: false, error: "",
+                                orderApproval: step.order_approval === true }
             if (c.kind === "DecoupledPush" || c.kind === "Progress") schedulePoll(connection, c.poll_interval_seconds)
         } else if (step.StillWaiting) {
             const c = step.StillWaiting.challenge
-            if (activeChallenge === null) activeChallenge = { connection: connection, challenge: c, waiting: true, busy: false, error: "" }
-            else activeChallenge = Object.assign({}, activeChallenge, { challenge: c, waiting: true, busy: false })
+            const orderApproval = step.order_approval === true
+            if (activeChallenge === null) activeChallenge = { connection: connection, challenge: c, waiting: true, busy: false, error: "", orderApproval: orderApproval }
+            else activeChallenge = Object.assign({}, activeChallenge, { challenge: c, waiting: true, busy: false, orderApproval: orderApproval })
             schedulePoll(connection, c.poll_interval_seconds)
         } else if (step.Finished) {
             pollTimer.stop()
@@ -4210,12 +4560,26 @@ QtObject {
     }
     /// schedulePoll / submitCode / cancelSync: transfer branches.
     function pollTransfer(connection) {
-        const t = activeTransfer
-        coreAsync("session_poll", { session: t }, step => { if (activeTransfer === t) handleTransfer(step, connection) },
-                  err => { if (activeTransfer === t) finishTransfer(err) })
+        // No poll while a TAN is on its way: the core may run it before the submit, and its
+        // reply (arriving after the submit's) would put the login's challenge back over the
+        // order's one (#949). The submit's reply schedules the next poll itself.
+        if (activeChallenge !== null && activeChallenge.busy) return
+        const t = activeTransfer, gen = transferSubmitGeneration
+        coreAsync("session_poll", { session: t }, step => {
+            if (activeTransfer !== t) return
+            // A TAN sent after this poll started (or still on its way) owns the sheet: an older
+            // poll reply must not put the login's challenge back over the order's one (#949).
+            // A last step (Finished, …) still ends the transfer, as in pollSession.
+            const stale = gen !== transferSubmitGeneration || (activeChallenge !== null && activeChallenge.busy)
+            if (stale && (step.NeedsChallenge || step.StillWaiting)) return
+            handleTransfer(step, connection)
+        }, err => { if (activeTransfer === t) finishTransfer(err) })
     }
+    /// Counts the TANs sent in transfer sessions: a poll reply older than the latest one is stale.
+    property int transferSubmitGeneration: 0
     function submitTransferCode(code) {
         const t = activeTransfer, ch = activeChallenge
+        transferSubmitGeneration++
         activeChallenge = Object.assign({}, ch, { busy: true, error: "" })
         // cancelled while the TAN was on its way: the cancel notice owns the sheet
         coreAsync("session_submit", { session: t, code: code }, step => { if (activeTransfer === t) handleTransfer(step, ch.connection) },
@@ -4250,15 +4614,22 @@ QtObject {
     // AppModelTypes.swift › UnconfirmedTransferCancel, RootView "Stornierung nicht bestätigt")
     /// `{ session, outcome, busy }` while the bank has not confirmed a cancellation.
     property var transferCancelNotice: null
+    // the notice closed (or locking ended it): a link that waited for it comes now
+    onTransferCancelNoticeChanged: if (transferCancelNotice === null) resumePaymentLink()
+    /// Cancellations whose result has not come back yet: a waiting transfer link holds until
+    /// then, so it cannot take the draft the result's sheet shows (`presentPendingPaymentLink`).
+    property int transferCancelsPending: 0
     /// Cancels the session and tells apart a confirmed cancellation from one the bank has
     /// not confirmed. `confirmedMessage` replaces the sheet's error line only when confirmed.
     function cancelTransferSession(session, confirmedMessage) {
         if (session === null || session === undefined) return
+        transferCancelsPending++
         coreAsync("session_cancel", { session: session },
                   r => settleTransferCancel(session, r ? r.outcome : null, confirmedMessage),
                   () => settleTransferCancel(session, null, confirmedMessage))
     }
     function settleTransferCancel(session, outcome, confirmedMessage) {
+        transferCancelsPending = Math.max(0, transferCancelsPending - 1)
         if (outcome === null || outcome === undefined || outcome === "Cancelled") {
             transferCancelNotice = null
             if (confirmedMessage) { transferError = confirmedMessage; showTransferSheet = true }
@@ -4266,6 +4637,9 @@ QtObject {
             transferError = ""
             transferCancelNotice = { session: session, outcome: outcome, busy: false }
         }
+        // Without a reopened sheet no close hook fires: a link that waited for this result
+        // comes now (later; a reopened sheet keeps it waiting until it is closed).
+        resumePaymentLink()
     }
     /// "Status erneut prüfen": cancel again; the core re-queries before it resends anything.
     function recheckTransferCancel() {
@@ -4412,6 +4786,9 @@ QtObject {
     readonly property int redaction: reportRedaction | launchRedaction | PrivacyMode.redaction
     /// `ReportRedaction.effective`: what is actually hidden, `.personal` implies `.amounts`.
     readonly property int effectiveRedaction: (redaction & redactPersonal) !== 0 ? redaction | redactAmounts : redaction
+    /// `ReportRedaction.allowsBookingCopy`: the booking list's copy commands export the original
+    /// values, so they are off while anything is hidden (privacy mode, bug report screenshot).
+    readonly property bool allowsBookingCopy: redaction === 0
     /// `ReportRedaction.masking(_:_:)`: `text`, or the placeholder while `kind` (default
     /// personal) is hidden – for tooltips and other parameter texts with names or amounts.
     function masking(text, kind) {
@@ -4757,7 +5134,9 @@ QtObject {
                 // the group editor is a sheet of the main window (Swift: showGroupManager)
                 showGroupManager = true
             } else {
-                const tabs = { general: "general", banks: "banks", security: "security", external: "externalAccess" }
+                // "logos": the merchant logos are a section of „Händler“ (#1373)
+                const tabs = { general: "general", banks: "banks", merchants: "merchants", logos: "merchants",
+                               security: "security", external: "externalAccess" }
                 settingsTab = tabs[parts[0]] || "general"
                 demoSettingsSheet = parts.length > 1 ? parts[1] : ""
                 showSettings = true
@@ -5073,6 +5452,33 @@ QtObject {
                 errorMessage = e.message
             }
         }
+    }
+    /// PortalUI.swift › usesFileImport (#975): connections fed by an export file the user picks (no login, no sync).
+    function usesFileImport(c) { return c.connector === "Finpension" && !isDemo && !isMagicDemoLogin(c.login_name) }
+    /// PortalUI.swift › importFinpension (#975): the Finpension export (CSV or JSON) of this connection.
+    function importFinpension(c, fileUrl) {
+        const path = localPath(fileUrl)
+        const name = path.split("/").pop()
+        const gen = vaultGeneration
+        // like `pinVault()`: the worker refuses the import once another vault is in front
+        const identity = run(() => core("refund_vault_identity"))
+        if (identity === undefined) return
+        coreAsync("import_finpension_file", { connection_id: c.id, path: path, vault_identity: identity }, s => {
+            if (gen !== vaultGeneration) return
+            toast = qsTr("%1: %2 neue Buchungen aus %3").arg(c.display_name).arg(s.transactions_imported).arg(name)
+            reloadAll()
+        }, e => {
+            // locked or switched vault meanwhile: no error over another vault
+            if (gen !== vaultGeneration) return
+            const err = parseCoreError(e)
+            if (err.kind === "InvalidInput") {
+                errorTitle = qsTr("Nichts erkannt")
+                errorMessage = qsTr("In %1 wurden keine Finpension-Positionen oder -Buchungen erkannt. Erwartet: CSV oder JSON-Export mit ISIN, Anzahl, Kurs, Marktwert bzw. Datum, Beschreibung, Betrag.").arg(name)
+            } else {
+                errorTitle = qsTr("Finpension-Import fehlgeschlagen")
+                errorMessage = err.message
+            }
+        })
     }
     /// AmazonUI.swift › importAmazonOrders. Returns true when orders were recognised.
     function importAmazonOrders(c, json) {

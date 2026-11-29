@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Qt.labs.qmlmodels
 
 // BalanceHeaderView.swift › StreamHeaderCard: title, balance, chart, KPI tiles, filter row.
 Card {
@@ -347,16 +348,41 @@ Card {
                     AppMenuItem { text: qsTr("Alle Konten"); checkable: true
                                   checked: AppModel.categoryAccountIDs.length === 0
                                   onTriggered: { checked = Qt.binding(() => AppModel.categoryAccountIDs.length === 0); AppModel.setCategoryAccountFilter([]) } }
-                    AppMenuSeparator {}
+                    // Grouped like the sidebar (#357): a group's entry chooses all its accounts at
+                    // once, its accounts stay choosable below it; with one group the flat list stays.
+                    readonly property var entries: {
+                        const groups = AppModel.accountFilterGroups
+                        if (groups.length <= 1)
+                            return [{ type: "separator" }].concat(AppModel.accountFilterCandidates.map(a => ({ type: "account", account: a })))
+                        const out = []
+                        for (const g of groups) {
+                            out.push({ type: "separator" }, { type: "group", group: g })
+                            for (const a of g.accounts) out.push({ type: "account", account: a })
+                        }
+                        return out
+                    }
                     Repeater {
-                        model: AppModel.accountFilterCandidates
-                        AppMenuItem {
-                            required property var modelData
-                            text: !modelData.bank_name || modelData.name.toLowerCase().indexOf(modelData.bank_name.toLowerCase()) >= 0
-                                  ? modelData.name : modelData.name + " · " + modelData.bank_name
-                            checkable: true
-                            checked: AppModel.categoryAccountIDs.indexOf(modelData.id) >= 0
-                            onTriggered: { checked = Qt.binding(() => AppModel.categoryAccountIDs.indexOf(modelData.id) >= 0); AppModel.toggleCategoryAccount(modelData.id) }
+                        model: accountMenu.entries
+                        delegate: DelegateChooser {
+                            role: "type"
+                            DelegateChoice { roleValue: "separator"; delegate: AppMenuSeparator {} }
+                            DelegateChoice { roleValue: "group"; delegate: AppMenuItem {
+                                required property var modelData
+                                text: modelData.group.name
+                                icon.name: SF.icon(modelData.group.symbol)
+                                checkable: true
+                                checked: AppModel.isCategoryGroupChosen(modelData.group)
+                                onTriggered: { checked = Qt.binding(() => AppModel.isCategoryGroupChosen(modelData.group)); AppModel.toggleCategoryGroup(modelData.group) }
+                            } }
+                            DelegateChoice { roleValue: "account"; delegate: AppMenuItem {
+                                required property var modelData
+                                readonly property var a: modelData.account
+                                text: !a.bank_name || a.name.toLowerCase().indexOf(a.bank_name.toLowerCase()) >= 0
+                                      ? a.name : a.name + " · " + a.bank_name
+                                checkable: true
+                                checked: AppModel.categoryAccountIDs.indexOf(a.id) >= 0
+                                onTriggered: { checked = Qt.binding(() => AppModel.categoryAccountIDs.indexOf(a.id) >= 0); AppModel.toggleCategoryAccount(a.id) }
+                            } }
                         }
                     }
                 }

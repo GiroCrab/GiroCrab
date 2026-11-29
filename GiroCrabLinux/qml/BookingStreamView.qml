@@ -11,13 +11,10 @@ Rectangle {
     readonly property bool isOverview: AppModel.sidebarSelection === "all"
     readonly property bool isNewBookings: AppModel.sidebarSelection === "newBookings"
     /// Cashflow and budget cards: overview always, a single account only when toggled on; never in „Neue Umsätze“
-    /// and never for a depot (BookingListView.swift, #611). Each card follows its own switch
+    /// (BookingListView.swift, #611; depots have their own view since #564). Each card follows its own switch
     /// (ViewLayout.cards, #544): the budgets stay when „Auswertungen anzeigen“ is off.
     readonly property bool showsAnalytics: (AppModel.showStatistics || AppModel.showBudgets) && !isNewBookings && AppModel.allAccounts.length > 0
-                                           && (isOverview || showAnalytics) && AppModel.scope !== "Investments" && !isDepot
-    readonly property bool isDepot: AppModel.selectedAccount !== null
-        && (AppModel.selectedAccount.kind === "Brokerage" || AppModel.selectedAccount.name.toLowerCase().indexOf("depot") >= 0)
-    readonly property bool isTangible: AppModel.selectedAccount !== null && AppModel.isTangible(AppModel.selectedAccount.id)
+                                           && (isOverview || showAnalytics) && AppModel.scope !== "Investments"
     /// @AppStorage("showAccountAnalytics")
     readonly property bool showAnalytics: AppModel.uiDefaults.showAccountAnalytics
     /// No accounts in the personal vault: the welcome card replaces header and placeholder.
@@ -39,8 +36,8 @@ Rectangle {
         }
         if (AppModel.screenshotMode || AppModel.selectedBooking === null) return
         const b = AppModel.selectedBooking
-        // Strg+C copies the selected booking (Bearbeiten › Kopieren)
-        if (e.matches(StandardKey.Copy)) { AppModel.copyToClipboard(AppModel.clipboardLine(b)); e.accepted = true; return }
+        // Strg+C copies the selected booking (Bearbeiten › Kopieren); not in privacy mode (039a8b97)
+        if (e.matches(StandardKey.Copy)) { if (AppModel.allowsBookingCopy) AppModel.copyToClipboard(AppModel.clipboardLine(b)); e.accepted = true; return }
         if (e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
         // C: categorise, R: rule for this merchant
         if (e.key === Qt.Key_C) { AppModel.showCategorizer = true; e.accepted = true }
@@ -81,7 +78,7 @@ Rectangle {
             DemoBanner { visible: AppModel.demoActive && !AppModel.screenshotMode; Layout.fillWidth: true }
             StreamHeaderCard { visible: !stream.emptyVault; Layout.fillWidth: true }
             RowLayout {
-                visible: !stream.emptyVault && AppModel.showStatistics && !stream.isOverview && !stream.isDepot && AppModel.scope !== "Investments" && AppModel.allAccounts.length > 0
+                visible: !stream.emptyVault && AppModel.showStatistics && !stream.isOverview && AppModel.scope !== "Investments" && AppModel.allAccounts.length > 0
                 Rectangle {
                     implicitWidth: an.implicitWidth + 20; implicitHeight: an.implicitHeight + 8; radius: height / 2
                     color: stream.showAnalytics ? Theme.withAlpha(Theme.accent, 0.18) : Theme.withAlpha(Theme.secondary, 0.12)
@@ -162,13 +159,6 @@ Rectangle {
                     visible: stream.showsAnalytics && AppModel.showBudgets
                     Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                 }
-                // DepotPositionsView (Sachwerte, #87): held and sold items instead of bookings
-                Loader {
-                    active: stream.isTangible
-                    visible: active
-                    Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
-                    sourceComponent: Component { AssetPositionsView { account: AppModel.selectedAccount } }
-                }
                 // ProgressView while a slow selection load runs (AppModel.isLoadingSelection)
                 BusyIndicator {
                     visible: AppModel.isLoadingSelection
@@ -176,20 +166,8 @@ Rectangle {
                     Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 40
                     implicitWidth: 24; implicitHeight: 24; padding: 0
                 }
-                // ContentUnavailableView "Keine Buchungen im Depot", in the middle of the visible area
                 ColumnLayout {
-                    visible: AppModel.dayGroups.length === 0 && stream.isDepot && !stream.isTangible && AppModel.searchText === "" && !AppModel.isLoadingSelection
-                    Layout.alignment: Qt.AlignHCenter // the column is only as wide as its texts
-                    Layout.topMargin: Math.max(40, (list.height - implicitHeight) / 2 - 20)
-                    spacing: 6
-                    SFIcon { Layout.alignment: Qt.AlignHCenter; symbol: "chart.line.uptrend.xyaxis"; size: 32 }
-                    Text { Layout.alignment: Qt.AlignHCenter; text: qsTr("Keine Buchungen im Depot"); font.pixelSize: Theme.title2; font.weight: Font.Bold; color: Theme.text }
-                    Text { Layout.alignment: Qt.AlignHCenter; Layout.maximumWidth: Math.min(460, list.width - 40); horizontalAlignment: Text.AlignHCenter
-                           wrapMode: Text.WordWrap; color: Theme.secondary; font.pixelSize: Theme.body
-                           text: qsTr("Ein Depot zeigt seine Positionen oben. Käufe, Verkäufe und Sparpläne stehen als Buchungen im Verrechnungskonto.") }
-                }
-                ColumnLayout {
-                    visible: AppModel.dayGroups.length === 0 && !(stream.isDepot && AppModel.searchText === "") && !stream.emptyVault && !stream.isNewBookings && !AppModel.isLoadingSelection
+                    visible: AppModel.dayGroups.length === 0 && !stream.emptyVault && !stream.isNewBookings && !AppModel.isLoadingSelection
                     Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 40
                     spacing: 6
                     SFIcon { Layout.alignment: Qt.AlignHCenter; symbol: AppModel.searchText ? "magnifyingglass" : "tray"; size: 32 }
@@ -623,12 +601,15 @@ Rectangle {
                 // the Amazon drill-down chevron sits below this area
                 const c = row.chevron
                 if (c.visible && c.contains(c.mapFromItem(dc, m.x, m.y))) { stream.toggleAmazonExpanded(dc.booking.id); return }
+                // .bookingRowControl(): the category label opens its picker and leaves the selection alone
+                const t = row.categoryTriggerAt(dc, m.x, m.y)
+                if (t) { t.openPicker(); return }
                 // BookingNoteIndicator: the note icon opens the note in the inspector
                 const n = row.noteIcon
                 if (n.visible && n.contains(n.mapFromItem(dc, m.x, m.y))) { n.clicked = true; AppModel.editNote(dc.booking); return }
                 dc.primaryActivate(m.modifiers & Qt.ControlModifier, m.modifiers & Qt.ShiftModifier)
             }
-            onDoubleClicked: m => { if (m.button === Qt.LeftButton) AppModel.editNote(dc.booking) }
+            onDoubleClicked: m => { if (m.button === Qt.LeftButton && !row.categoryTriggerAt(dc, m.x, m.y)) AppModel.editNote(dc.booking) }
             // .draggable(BookingDrag.payload(…)): onto a sidebar category (#366)
             DragHandler {
                 target: null
@@ -648,6 +629,8 @@ Rectangle {
     // shown for the row that was right-clicked. A menu per row was rebuilt with every list
     // reload and made switching accounts slow with many bookings.
     property var menuBooking: null
+    // BookingCategoryLabel's popover (#1857): one for the whole list, opened at the clicked label
+    readonly property BookingCategoryPicker categoryPicker: BookingCategoryPicker { parent: stream }
     function openRowMenu(booking, item, x, y) {
         menuBooking = booking
         rowMenu.popup(item, x, y)
@@ -729,8 +712,8 @@ Rectangle {
                    onTriggered: AppModel.openTransferFrom(stream.menuBooking) }
         AppMenuItem { text: qsTr("Als Dauerauftrag anlegen …"); icon.name: SF.icon("repeat"); enabled: Payments.canMakeStandingOrder(stream.menuBooking)
                    onTriggered: Payments.openStandingOrder("fromBooking", stream.menuBooking) }
-        AppMenuItem { text: qsTr("Umsatz kopieren"); icon.name: SF.icon("doc.on.doc")
-                   onTriggered: AppModel.copyToClipboard(AppModel.clipboardLine(stream.menuBooking)) }
+        AppMenuItem { text: qsTr("Umsatz kopieren"); icon.name: SF.icon("doc.on.doc"); enabled: AppModel.allowsBookingCopy
+                   onTriggered: if (AppModel.allowsBookingCopy) AppModel.copyToClipboard(AppModel.clipboardLine(stream.menuBooking)) }
         // exportMenuButton(for:)
         AppMenuItem {
             readonly property int count: AppModel.isMultiSelection && stream.menuBooking !== null && !!AppModel.selectedBookingIDs[stream.menuBooking.id]
@@ -789,6 +772,17 @@ Rectangle {
         readonly property bool hasRefund: booking !== null && ["refund", "original", "both"].includes(booking.refund_marker)
         readonly property real refundRoom: hasRefund ? refundBadge.implicitWidth + 8 : 0
         property alias chevron: chevron
+        /// The category label's trigger under (x, y) of `item`, or null (the row's MouseArea lies above it).
+        function categoryTriggerAt(item, x, y) {
+            for (const l of [singleLineCategory, lineCategory]) {
+                const t = l.trigger
+                if (l.visible && t.contains(t.mapFromItem(item, x, y))) return l
+            }
+            // the expanded rows show the category among the details
+            const f = detailsLoader.item ? detailsLoader.item.categoryField : null
+            if (f && f.visible && f.contains(f.mapFromItem(item, x, y))) return { openPicker: () => stream.categoryPicker.show(booking, f) }
+            return null
+        }
         property alias noteIcon: noteIcon
         /// BookingNoteIndicator.preview(of:): the first three lines of at most 240 characters.
         function notePreview(note) {
@@ -831,13 +825,23 @@ Rectangle {
                     Layout.preferredWidth: 80 * Theme.textScale
                     Layout.alignment: br.isSingleLine ? Qt.AlignVCenter : Qt.AlignTop
                 }
-                MerchantSignet {
-                    size: br.signetSize
+                Item {
                     Layout.alignment: br.isSingleLine ? Qt.AlignVCenter : Qt.AlignTop
-                    merchant: br.booking ? br.booking.merchant : null
-                    categorySymbol: br.booking ? br.booking.category_symbol : ""
-                    showNewDot: br.booking ? !br.booking.checked : false
-                    opacity: br.booking && br.booking.is_pending ? 0.7 : 1
+                    implicitWidth: rowSignet.width; implicitHeight: rowSignet.height
+                    MerchantSignet {
+                        id: rowSignet
+                        size: br.signetSize
+                        merchant: br.booking ? br.booking.merchant : null
+                        categorySymbol: br.booking ? br.booking.category_symbol : ""
+                        showNewDot: br.booking ? !br.booking.checked : false
+                        opacity: br.booking && br.booking.is_pending ? 0.7 : 1
+                    }
+                    // not booked yet: dashed outline instead of a solid tile (not dimmed, .overlay after .opacity)
+                    DashedFrame {
+                        anchors.fill: rowSignet
+                        visible: br.booking !== null && !!br.booking.is_pending
+                        radius: br.signetSize * 0.28; lineWidth: 1.5; dash: [3, 3]; strokeColor: Theme.secondary
+                    }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -904,7 +908,7 @@ Rectangle {
                             symbol: br.booking ? AppModel.accountSymbol(br.booking.account_id) : ""
                         }
                         // category with the sidebar's icon and colour (unless hidden for this account, #336)
-                        BookingCategoryLabel { booking: br.booking; visible: br.showsCategoryChip }
+                        BookingCategoryLabel { id: lineCategory; booking: br.booking; visible: br.showsCategoryChip }
                         BookingTagMarkers { tags: br.booking ? (br.booking.tags || []) : [] }
                         // a transfer to an own account or pocket names it (#523), else the payment method
                         Text {
@@ -1087,10 +1091,11 @@ Rectangle {
                 Sensitive {}
             }
             Loader {
+                id: detailsLoader
                 active: br.showsDetails
                 visible: active
                 Layout.fillWidth: true; Layout.leftMargin: br.detailInset; Layout.topMargin: 4
-                sourceComponent: BookingInlineDetails { booking: br.booking }
+                sourceComponent: BookingInlineDetails { booking: br.booking; onCategoryActivated: f => stream.categoryPicker.show(br.booking, f) }
             }
             // drill-down: every item on its own line, indented under the signet
             ColumnLayout {
@@ -1120,13 +1125,36 @@ Rectangle {
     }
 
     component BookingCategoryLabel: RowLayout {
+        id: cl
         property var booking
         readonly property bool none: !booking || booking.category_name === ""
         readonly property color tint: none ? Theme.warning : Theme.readable(booking.category_color_hex)
+        /// The button part (label + chevron); the suggestion hint behind it is not part of it.
+        property alias trigger: trigger
+        function openPicker() { stream.categoryPicker.show(booking, trigger) }
+        // a reused row shows another booking: .onChange(of: booking.id) { showsPicker = false };
+        // a reload of the same booking keeps the picker open
+        readonly property var bookingID: booking ? booking.id : null
+        onBookingIDChanged: if (stream.categoryPicker.parent === trigger) stream.categoryPicker.close()
         spacing: 3
-        SFIcon { symbol: none ? "questionmark.folder" : (booking.category_symbol || "tag.fill"); size: 11; color: parent.tint }
-        Text { text: none ? SidebarModel.uncategorizedLabel : booking.category_name; font.pixelSize: Theme.callout + 1; font.weight: Font.Medium; color: parent.tint; elide: Text.ElideRight
-               Sensitive { labels: true } }   // also a custom „Ohne Kategorie“ label (#597)
+        // Button { showsPicker = true }: the row's MouseArea passes clicks on it to openPicker()
+        RowLayout {
+            id: trigger
+            spacing: 3
+            Accessible.role: Accessible.Button
+            Accessible.name: AppModel.masking(cl.none ? SidebarModel.uncategorizedLabel : cl.booking.category_name, AppModel.redactLabels)
+            Accessible.onPressAction: cl.openPicker()
+            // reachable with Tab, opened with Return or Space
+            activeFocusOnTab: true
+            Keys.onReturnPressed: e => { cl.openPicker(); e.accepted = true }
+            Keys.onEnterPressed: e => { cl.openPicker(); e.accepted = true }
+            Keys.onSpacePressed: e => { cl.openPicker(); e.accepted = true }
+            SFIcon { symbol: cl.none ? "questionmark.folder" : (cl.booking.category_symbol || "tag.fill"); size: 11; color: cl.tint }
+            Text { text: cl.none ? SidebarModel.uncategorizedLabel : cl.booking.category_name; font.pixelSize: Theme.callout + 1; font.weight: Font.Medium; color: cl.tint; elide: Text.ElideRight
+                   font.underline: trigger.activeFocus   // where the keyboard focus is
+                   Sensitive { labels: true } }   // also a custom „Ohne Kategorie“ label (#597)
+            SFIcon { symbol: "chevron.down"; size: 9; color: cl.tint }
+        }
         // BookingListView.swift › BookingSuggestionHint (#664): the history's suggestion behind
         // „Ohne Kategorie“, in the secondary colour so it never reads as assigned
         readonly property var suggested: none ? CategorySuggestions.category(CategorySuggestions.forBooking(booking)) : null
