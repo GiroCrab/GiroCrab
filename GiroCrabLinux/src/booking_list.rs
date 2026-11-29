@@ -102,10 +102,16 @@ pub mod qobject {
         #[cxx_name = "pageLoaded"]
         fn page_loaded(self: Pin<&mut BookingListModel>);
 
-        /// The ids of rows `first..=last` (JSON array) that `requestIds` asked for.
+        /// The ids from booking `anchor` to booking `focus` (JSON array, list order) that
+        /// `requestRange` asked for; empty when one of them is no longer in the list.
         #[qsignal]
-        #[cxx_name = "idsReady"]
-        fn ids_ready(self: Pin<&mut BookingListModel>, first: i32, last: i32, ids_json: QString);
+        #[cxx_name = "rangeReady"]
+        fn range_ready(
+            self: Pin<&mut BookingListModel>,
+            anchor: i64,
+            focus: i64,
+            ids_json: QString,
+        );
 
         /// The answer to `checkMembers`: `{"checked": [ids], "present": [ids]}` – of the checked
         /// bookings, those still in the list.
@@ -172,11 +178,12 @@ pub mod qobject {
         #[qinvokable]
         fn knows(self: &BookingListModel, id: i64) -> bool;
 
-        /// Loads the ids of rows `first..=last` off the GUI thread, also where no page is loaded;
-        /// the answer comes as `idsReady`.
+        /// Loads the ids between two bookings off the GUI thread, also where no page is loaded
+        /// (Umschalt-Klick); their places are looked up in the current list by id (a page from
+        /// before a refresh may show them a row off). The answer comes as `rangeReady`.
         #[qinvokable]
-        #[cxx_name = "requestIds"]
-        fn request_ids(self: &BookingListModel, first: i32, last: i32);
+        #[cxx_name = "requestRange"]
+        fn request_range(self: &BookingListModel, anchor: i64, focus: i64);
 
         /// Checks off the GUI thread which of the bookings `ids_json` (JSON array) the list still
         /// holds, e.g. after an edit; bookings never loaded under this filter are left out. The
@@ -360,20 +367,6 @@ impl Pages {
         self.row(row).is_some() && !self.stale.contains(&(row / PAGE))
     }
 
-    /// The core rows behind the list rows `first..=last`: `(offset, limit)` (limit 0: none) and
-    /// where the lingering booking goes in between.
-    fn core_span(&self, first: i32, last: i32) -> (i32, i32, Option<usize>) {
-        match &self.linger {
-            Some((r, _)) => {
-                let core = |x: i32, up: bool| if x < *r || (x == *r && up) { x } else { x - 1 };
-                let (a, b) = (core(first, true), core(last, false));
-                let at = (first..=last).contains(r).then(|| (r - first) as usize);
-                (a, (b - a + 1).max(0), at)
-            }
-            None => (first, last - first + 1, None),
-        }
-    }
-
     /// The list row of the first booking on or before a day, from the core rows after it
     /// (`above`) and whether the lingering booking lies after the day too.
     fn row_for_rank(&self, above: i32, day: &str) -> i32 {
@@ -507,6 +500,15 @@ impl Pages {
             last += 1;
         }
         (first, last)
+    }
+
+    /// First row of the day `row` belongs to, as far as the loaded rows tell.
+    fn day_run_start(&self, row: i32) -> i32 {
+        let mut first = row;
+        while first > 0 && self.same_day(first - 1, first) {
+            first -= 1;
+        }
+        first
     }
 
     fn same_day(&self, a: i32, b: i32) -> bool {
@@ -733,41 +735,30 @@ impl qobject::BookingListModel {
         self.rust().pages.borrow().knows(id)
     }
 
-    fn request_ids(&self, first: i32, last: i32) {
+    fn request_range(&self, anchor: i64, focus: i64) {
         let (filter, generation) = (self.rust().filter.clone(), self.rust().generation);
-        // the range within the list; an empty one is answered at once (limit 0 would mean all)
-        let (a, b) = (
-            first.min(last).max(0),
-            first.max(last).min(self.rust().count - 1),
-        );
-        // list rows to core rows: a lingering booking is not in the core list, it goes in
-        // between at its row
-        let (offset, limit, at) = if a <= b {
-            self.rust().pages.borrow().core_span(a, b)
-        } else {
-            (0, 0, None)
+        let (dates, linger) = {
+            let pages = self.rust().pages.borrow();
+            let date = |id: i64| pages.dates.get(&id).cloned();
+            (
+                (date(anchor), date(focus)),
+                pages
+                    .linger
+                    .as_ref()
+                    .map(|(r, b)| (*r, b.id, b.date.clone())),
+            )
         };
-        let linger = at.and(
-            self.rust()
-                .pages
-                .borrow()
-                .linger
-                .as_ref()
-                .map(|(_, r)| (r.id, r.date.clone())),
-        );
         let vault = crate::dispatch::shown_vault();
         let from = vault_id(&vault);
         let thread = self.qt_thread();
         std::thread::spawn(move || {
-            let mut found = match (&vault, limit > 0) {
-                (Some(v), true) => fetch_ids(v, &filter, offset, limit).unwrap_or_default(),
+            let found = match (&vault, dates) {
+                (Some(v), (Some(da), Some(df))) => {
+                    range_between(v, &filter, (anchor, &da), (focus, &df), linger.as_ref())
+                }
                 _ => Vec::new(),
             };
-            if let (Some(i), Some(l)) = (at, linger) {
-                found.insert(i.min(found.len()), l);
-            }
             let _ = thread.queue(move |mut model| {
-                // read from this very list revision and vault: an edit since may have moved rows
                 let shown = vault_id(&crate::dispatch::shown_vault());
                 if model.rust().generation != generation
                     || from != shown
@@ -783,7 +774,9 @@ impl qobject::BookingListModel {
                     found.iter().map(|(id, _)| *id).collect()
                 };
                 let json = serde_json::to_string(&ids).unwrap_or_default();
-                model.as_mut().ids_ready(first, last, QString::from(&json));
+                model
+                    .as_mut()
+                    .range_ready(anchor, focus, QString::from(&json));
             });
         });
     }
@@ -929,8 +922,10 @@ impl qobject::BookingListModel {
         self.as_mut().rust_mut().generation += 1;
         self.as_mut().set_count(count);
         self.as_mut().end_remove_rows();
-        // the rows from the lingering one on are placeholders until fetched again
-        if count > 0 && row < count {
+        // the rows from the lingering one on are placeholders until fetched again, and the day
+        // before it lost a booking (day end, day sum, header) – also when it was the last row
+        if count > 0 {
+            let first = self.rust().pages.borrow().day_run_start((row - 1).max(0));
             let last = dropped
                 .iter()
                 .map(|p| (p + 1) * PAGE - 1)
@@ -938,7 +933,7 @@ impl qobject::BookingListModel {
                 .unwrap_or(row)
                 .max((row / PAGE + 1) * PAGE - 1);
             let (tl, br) = (
-                self.index(row, 0, &root),
+                self.index(first.min(count - 1), 0, &root),
                 self.index(last.min(count - 1), 0, &root),
             );
             self.as_mut()
@@ -983,6 +978,61 @@ fn parse_filter(filter: &str, offset: i32, limit: i32) -> Option<girocrab_core::
     v["limit"] = serde_json::json!(limit);
     v["whole_days"] = serde_json::json!(false);
     serde_json::from_value(v).ok()
+}
+
+/// Place of booking `id` (dated `date`) in the core list: the bookings after its day plus its
+/// place within the day (newest first, as the list sorts). None when it is not in the list.
+fn core_rank(vault: &Vault, filter: &str, id: i64, date: &str) -> Option<i32> {
+    let after = count_rows_in(vault, &narrowed(filter, Some(date), None))?
+        - count_rows_in(vault, &narrowed(filter, Some(date), Some(date)))?;
+    let day = fetch_ids(vault, &narrowed(filter, Some(date), Some(date)), 0, 0).ok()?;
+    day.iter()
+        .position(|(x, _)| *x == id)
+        .map(|i| after + i as i32)
+}
+
+/// The ids and dates from `a` to `b` in list order, looked up by id; a lingering booking
+/// (`(row, id, date)`, not in the core list) goes in at its row. Empty when an end is missing.
+fn range_between(
+    vault: &Vault,
+    filter: &str,
+    a: (i64, &str),
+    b: (i64, &str),
+    linger: Option<&(i32, i64, String)>,
+) -> Vec<(i64, String)> {
+    let rank = |(id, date): (i64, &str)| match linger {
+        // the lingering booking stands between core rows row - 1 and row
+        Some((row, lid, _)) if *lid == id => Some(*row),
+        _ => core_rank(vault, filter, id, date),
+    };
+    let (Some(ra), Some(rb)) = (rank(a), rank(b)) else {
+        return Vec::new();
+    };
+    let ends_linger = |id: i64| linger.is_some_and(|(_, l, _)| *l == id);
+    let (lo, hi) = (ra.min(rb), ra.max(rb));
+    // a lingering end counts as the slot before core row `row`: the core rows end one earlier
+    let hi_core = if ends_linger(if ra > rb { a.0 } else { b.0 }) {
+        hi - 1
+    } else {
+        hi
+    };
+    let mut out = if hi_core >= lo {
+        fetch_ids(vault, filter, lo, hi_core - lo + 1).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    // inside: after core row `row - 1` and up to core row `hi`, or one of the ends itself
+    if let Some((row, id, date)) = linger
+        && (ends_linger(a.0) || ends_linger(b.0) || (lo < *row && *row <= hi))
+    {
+        out.insert(((row - lo) as usize).min(out.len()), (*id, date.clone()));
+    }
+    out
+}
+
+fn count_rows_in(vault: &Vault, filter: &str) -> Option<i32> {
+    let f = parse_filter(filter, 0, 0)?;
+    vault.count_transactions(f).ok().map(|n| n as i32)
 }
 
 /// Ids and dates of rows `offset..offset + limit` (limit 0: all).
@@ -1228,20 +1278,11 @@ mod tests {
     }
 
     #[test]
-    fn list_rows_map_to_core_rows_around_a_lingering_booking() {
+    fn the_day_jump_counts_a_lingering_booking_after_the_day() {
         let mut p = Pages::default();
         p.reset(10);
-        assert_eq!(p.core_span(2, 5), (2, 4, None));
-        // list [0 1 L 3 4 …]: L at row 2 is not in the core list
+        assert_eq!(p.row_for_rank(5, "2026-03-01"), 5);
         p.set_linger(2, rows(99, &[("2026-03-02", 1)]).remove(0));
-        assert_eq!(
-            p.core_span(1, 3),
-            (1, 2, Some(1)),
-            "rows 1 and 3 from the core, L between"
-        );
-        assert_eq!(p.core_span(2, 2), (2, 0, Some(0)), "only L: no core row");
-        assert_eq!(p.core_span(3, 5), (2, 3, None));
-        assert_eq!(p.core_span(0, 1), (0, 2, None));
         // the day jump: L lies after 2026-03-01 (one row further), not after 2026-03-02
         assert_eq!(p.row_for_rank(5, "2026-03-01"), 6);
         assert_eq!(p.row_for_rank(5, "2026-03-02"), 5);
@@ -1363,6 +1404,49 @@ mod tests {
             (4_200, PAGE as u32, false)
         );
         assert!(f.with_balances, "the rest stays as the list asks");
+    }
+
+    /// requestRange: the bookings between two ids in list order, also with a lingering booking
+    /// between them, at its row – from a real (demo) vault, as the core sorts.
+    #[test]
+    fn a_range_between_two_bookings_is_read_by_id() {
+        let path =
+            std::env::temp_dir().join(format!("girocrab-range-{}.girocrab", std::process::id()));
+        let v = Vault::open(path.display().to_string(), vec![7; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let list = r#"{"account_ids":[],"category_id":null,"include_subcategories":true,
+            "uncategorized_only":false,"search":null,"date_from":null,"date_to":null,"limit":0,
+            "offset":0,"scope":"All","merchant_key":null,"direction":"All","checked":null,
+            "whole_days":true,"amount_min_cents":null,"amount_max_cents":null,"with_balances":false}"#;
+        let all = fetch_ids(&v, list, 0, 0).unwrap();
+        assert!(all.len() > 40, "the demo has enough bookings");
+        let end = |i: usize| (all[i].0, all[i].1.as_str());
+        let ids = |r: Vec<(i64, String)>| r.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        let want: Vec<i64> = all[3..=30].iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids(range_between(&v, list, end(3), end(30), None)), want);
+        assert_eq!(
+            ids(range_between(&v, list, end(30), end(3), None)),
+            want,
+            "either order"
+        );
+        // a booking lingering at row 10: rows before it as in the core, after it one further
+        let l = (10, 999_999_999i64, all[10].1.clone());
+        let mut with = all[3..10].iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        with.push(l.1);
+        with.extend(all[10..=29].iter().map(|(id, _)| *id));
+        assert_eq!(
+            ids(range_between(&v, list, end(3), end(29), Some(&l))),
+            with
+        );
+        let up_to_it = ids(range_between(&v, list, end(3), (l.1, &l.2), Some(&l)));
+        assert_eq!(up_to_it.last(), Some(&l.1));
+        assert_eq!(up_to_it.len(), 8, "rows 3..=9 and the lingering one");
+        // outside the range it stays out
+        assert!(!ids(range_between(&v, list, end(12), end(20), Some(&l))).contains(&l.1));
+        // a booking that is not in the list: no range
+        assert!(range_between(&v, list, end(3), (-1, all[5].1.as_str()), None).is_empty());
+        drop(v);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
