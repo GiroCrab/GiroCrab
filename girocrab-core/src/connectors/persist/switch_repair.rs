@@ -134,6 +134,34 @@ fn merge_into(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
 mod tests {
     use super::*;
 
+    /// A fetch decides through `Stored::read` whether a booking is new, deleted
+    /// or known (`store_fetch` skips `deleted`). After the repair the removed
+    /// MT940 id reads as deleted and the camt id as live, so neither format
+    /// stores the booking again.
+    #[test]
+    fn later_fetch_sees_the_removed_id_as_deleted() {
+        let conn = vault();
+        conn.execute_batch(
+            "INSERT INTO accounts(id, group_id, external_ref, name)
+                 VALUES (90, 1, 'switch-repair-fetch', 'Fetch');
+             INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                                      amount_cents, counterparty, purpose)
+                 VALUES (90, 'c0123456789abcdef', '2026-03-02', '2026-03-02', -1999,
+                         'Stadtwerke', 'Abschlag Maerz'),
+                        (90, 'camt:REF-FETCH-1', '2026-03-02', '2026-03-02', -1999,
+                         'Stadtwerke', 'Abschlag Maerz');",
+        )
+        .unwrap();
+        merge_switched_duplicates(&conn).unwrap();
+        let deleted = |external_id: &str| {
+            super::super::Stored::read(&conn, 90, external_id)
+                .unwrap()
+                .map(|s| s.deleted)
+        };
+        assert_eq!(deleted("c0123456789abcdef"), Some(true));
+        assert_eq!(deleted("camt:REF-FETCH-1"), Some(false));
+    }
+
     fn vault() -> Connection {
         let mut conn = Connection::open_in_memory().unwrap();
         crate::schema::migrate(&mut conn).unwrap();
