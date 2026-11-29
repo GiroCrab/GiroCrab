@@ -278,7 +278,7 @@ extension AppModel {
         scopeLoadTask?.cancel()
         dropPendingPage()
         guard let vault else { return }
-        if keepingShown { categoriesAwaitRefresh = true }
+        if keepingShown { categoriesAwaitRefresh = true; scopeCategoriesAwaitRefresh = true }
         let ids = selectionAccountIDs
         let month = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: Date())
         var placeholderDelay: Duration?
@@ -360,7 +360,8 @@ extension AppModel {
                 self.recurringHidden = loaded.recurring.ignored
                 self.recurringMonth = loaded.recurring.month
                 // A sync or merge (`keepingShown`) may have filled a category of the booking filter,
-                // also outside the period the category list counts, so it always reloads the set.
+                // also outside the period the category list counts, so it always reloads the set; a
+                // search that replaced its load does so too (`scopeCategoriesAwaitRefresh`).
                 // The set depends on the scope only, not on period or accounts: a plain selection
                 // change (other amounts, same categories) skips the full scan; only a changed set of
                 // categories reloads it. Edits reload it themselves.
@@ -368,7 +369,7 @@ extension AppModel {
                 self.categories = loaded.categories
                 self.uncategorizedFilteredCount = loaded.uncategorized
                 self.categoryTree = Self.buildTree(loaded.categories)
-                if keepingShown || categoriesChanged { self.loadScopeCategories() }
+                if self.scopeCategoriesAwaitRefresh || categoriesChanged { self.loadScopeCategories() }
                 self.history = Self.trimmedHistory(loaded.history, from: from, to: to)
                 self.categoryHistory = loaded.categoryHistory
                 self.categoryOtherCurrencies = loaded.otherCurrencies

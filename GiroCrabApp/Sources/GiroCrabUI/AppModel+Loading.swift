@@ -159,6 +159,7 @@ extension AppModel {
     /// account change (only the amounts differ) must not scan every booking again.
     /// A failed load keeps the list empty (no fallback to every category) and reports the error.
     func loadScopeCategories() {
+        scopeCategoriesAwaitRefresh = false
         scopeCategoryTask?.cancel()
         let scope = scope
         guard scope != .all, let vault else {

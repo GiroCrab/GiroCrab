@@ -91,6 +91,27 @@ final class SyncFinishedReloadTests: XCTestCase {
         XCTAssertEqual(model.categorySuggestion?.bookingId, booking.id)
     }
 
+    /// The scope filter's category set follows the sync, also when a search replaced the sync's reload:
+    /// a category the sync filled outside the shown period must not stay hidden in the sidebar.
+    func testSearchDuringTheSyncReloadStillRefreshesTheScopeCategories() async throws {
+        let connection = try XCTUnwrap(model.connections.first)
+        model.selectScope(.investments)
+        for _ in 0..<1500 where model.scopeCategoryIDs == nil { try await Task.sleep(for: .milliseconds(2)) }
+        try await awaitSelectionLoaded()
+        let expected = try XCTUnwrap(model.scopeCategoryIDs)
+        XCTAssertFalse(expected.isEmpty)
+        // a stale set, as before the sync filled further categories
+        model.scopeCategoryIDs = []
+
+        model.handle(finished(imported: 1), connection: connection)
+        XCTAssertNotNil(model.selectionLoadTask)
+        model.reloadListInBackground()
+        try await awaitSelectionLoaded()
+
+        for _ in 0..<1500 where model.scopeCategoryIDs != expected { try await Task.sleep(for: .milliseconds(2)) }
+        XCTAssertEqual(model.scopeCategoryIDs, expected)
+    }
+
     /// Pull-to-refresh keeps its spinner until the synced bookings are shown, not only until the sync ends.
     func testRefreshWaitsForTheReloadAfterTheSync() async throws {
         // the sync is over, the reload it started still runs: set before the wait starts, so
