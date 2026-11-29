@@ -342,8 +342,13 @@ def _item_end(toks, j):
     return len(toks) - 1
 
 
+# Tokens before the keyword that names an item's kind (`pub(crate) unsafe impl …`).
+ITEM_MODIFIERS = ("pub", "(", ")", "crate", "super", "self", "in", "unsafe", "default")
+
+
 def rust_items(src):
-    """Top-level items -> [{start, end, key, test}]; `test` = gated on cfg(test) / #[test]."""
+    """Top-level items -> [{start, end, key, test, body}]; `test` = gated on cfg(test) / #[test];
+    `body` = (start, end) of the inside of an inline `mod x { … }` or `impl … { … }`, else None."""
     toks = lex_rust(src)
     items, i = [], 0
     while i < len(toks):
@@ -362,29 +367,45 @@ def rust_items(src):
         while k <= end and not (toks[k][0] == "punct" and toks[k][1] in "{;="):
             head.append(toks[k][1])
             k += 1
+        kind = next((w for w in head if w not in ITEM_MODIFIERS), "")
+        body = None
+        if kind in ("mod", "impl") and k <= end and _is_p(toks[k], "{"):
+            body = (toks[k][3], toks[_match(toks, k)][2])
         items.append({"start": toks[start_tok][2], "end": toks[end][3], "key": " ".join(head),
-                      "test": any(is_test_attr(a) for a in attrs)})
+                      "test": any(is_test_attr(a) for a in attrs), "body": body})
         i = end + 1
     return items
 
 
 def splice_tests(base_src, head_src):
-    """Base source with its test-only items replaced by the head's: the production code stays
-    as it was before the fix, the test code is the PR's."""
-    base_items = [it for it in rust_items(base_src) if it["test"]]
-    head_items = [it for it in rust_items(head_src) if it["test"]]
-    pool = {}
+    """Base source with its test-only items replaced by the head's, also inside inline modules
+    and impl blocks that exist on both sides: the production code stays as it was before the
+    fix, the test code is the PR's."""
+    base_all, head_all = rust_items(base_src), rust_items(head_src)
+    head_items = [it for it in head_all if it["test"]]
+    pool, nested = {}, {}
     for it in head_items:
         pool.setdefault(it["key"], []).append(it)
+    for it in head_all:
+        if not it["test"] and it["body"]:
+            nested.setdefault(it["key"], []).append(it)
     out, pos, used = [], 0, set()
-    for it in base_items:
-        out.append(base_src[pos:it["start"]])
-        cands = pool.get(it["key"]) or []
-        if cands:
-            h = cands.pop(0)
-            used.add(id(h))
-            out.append(head_src[h["start"]:h["end"]])
-        pos = it["end"]
+    for it in base_all:
+        if it["test"]:
+            out.append(base_src[pos:it["start"]])
+            cands = pool.get(it["key"]) or []
+            if cands:
+                h = cands.pop(0)
+                used.add(id(h))
+                out.append(head_src[h["start"]:h["end"]])
+            pos = it["end"]
+        elif it["body"] and nested.get(it["key"]):
+            # a production module or impl: keep its production items, splice its tests
+            h = nested[it["key"]].pop(0)
+            (bs, be), (hs, he) = it["body"], h["body"]
+            out.append(base_src[pos:bs])
+            out.append(splice_tests(base_src[bs:be], head_src[hs:he]))
+            pos = be
     out.append(base_src[pos:])
     rest = [h for h in head_items if id(h) not in used]
     text = "".join(out)
@@ -450,9 +471,15 @@ def workspace_members(root):
     their own toolchain and are left to their CI jobs)."""
     text = (Path(root) / "Cargo.toml").read_text(encoding="utf-8", errors="replace") \
         if (Path(root) / "Cargo.toml").is_file() else ""
-    m = re.search(r"^members\s*=\s*\[(.*?)\]", text, re.M | re.S)
-    members = {p.relative_to(root).as_posix() for pattern in re.findall(r'"([^"]+)"', m.group(1) if m else "")
-               for p in Path(root).glob(pattern) if (p / "Cargo.toml").is_file()}  # also `crates/*`
+    ws = re.search(r"^\[workspace\][ \t]*$(.*?)(?=^\[|\Z)", text, re.M | re.S)
+    section = ws.group(1) if ws else ""  # `exclude` under [package] means something else
+
+    def listed(key):  # paths of `members` / `exclude`, globs such as `crates/*` resolved
+        m = re.search(rf"^{key}\s*=\s*\[(.*?)\]", section, re.M | re.S)
+        return {p.relative_to(root).as_posix() for pattern in re.findall(r'"([^"]+)"', m.group(1) if m else "")
+                for p in Path(root).glob(pattern)}
+
+    members = {d for d in listed("members") - listed("exclude") if (Path(root) / d / "Cargo.toml").is_file()}
     if re.search(r"^\[package\]", text, re.M):
         members.add(".")
     return members

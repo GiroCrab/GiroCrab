@@ -108,6 +108,21 @@ class Splice(unittest.TestCase):
         src = "fn main() {}\n"
         self.assertEqual(fp.splice_tests(src, "fn main() { changed() }\n"), src)
 
+    def test_tests_inside_production_modules_and_impls_are_spliced(self):
+        base = ("mod parser {\n    pub fn parse() -> i32 { 1 }\n    #[cfg(test)]\n    mod tests {\n"
+                "        #[test]\n        fn p() { assert_eq!(super::parse(), 1); }\n    }\n}\n"
+                "impl S {\n    fn f(&self) {}\n    #[cfg(test)]\n    fn probe() -> i32 { 0 }\n}\n"
+                "fn g() -> impl Iterator { std::iter::empty() }\n")
+        head = (base.replace("{ 1 }", "{ 2 }").replace("parse(), 1)", "parse(), 2)")
+                .replace("{ 0 }", "{ 5 }").replace("fn f(&self) {}", "fn f(&self) { g(); }"))
+        out = fp.splice_tests(base, head)
+        self.assertIn("pub fn parse() -> i32 { 1 }", out)      # production code stays at base
+        self.assertNotIn("pub fn parse() -> i32 { 2 }", out)
+        self.assertIn("assert_eq!(super::parse(), 2)", out)    # the PR's nested test module
+        self.assertIn("fn f(&self) {}", out)
+        self.assertIn("fn probe() -> i32 { 5 }", out)          # cfg(test) helper in an impl
+        self.assertEqual(fp.splice_tests(base, base), base)
+
     def test_cfg_any_test_is_production_code(self):
         items = fp.rust_items('#[cfg(any(test, feature = "x"))]\nfn f() {}\n#[cfg(all(test, unix))]\nfn g() {}\n'
                               '#[cfg(all(unix, any(test, feature = "x")))]\nfn h() {}\n#[cfg(not(test))]\nfn i() {}\n'
@@ -210,6 +225,19 @@ class RustTestDiscovery(unittest.TestCase):
         changed = {p: fp.rust_production_change("M", p, p, tree, tree, root)
                    for p in ("Cargo.toml", "crates/b/Cargo.toml", "README.md")}
         self.assertEqual(changed, {"Cargo.toml": True, "crates/b/Cargo.toml": True, "README.md": False})
+
+    def test_workspace_exclude(self):
+        root = pathlib.Path(tempfile.mkdtemp(prefix="fix-proof-ws-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        files = {"Cargo.toml": '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/old"]\n\n'
+                               '[package]\nname = "app"\nexclude = ["crates/a"]\n',
+                 "crates/a/Cargo.toml": '[package]\nname = "a"\n',
+                 "crates/old/Cargo.toml": '[package]\nname = "old"\n'}
+        for path, text in files.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text, encoding="utf-8")
+        # only [workspace] excludes members; the package's `exclude` is about publishing
+        self.assertEqual(fp.workspace_members(str(root)), {".", "crates/a"})
 
 
 CARGO_OUT = textwrap.dedent('''

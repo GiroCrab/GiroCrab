@@ -89,10 +89,11 @@ Cargo-Workspace.
   „Nachweis“ des PRs.
 - Ausgewählt werden Tests, deren eigener Text sich ändert. Eine geänderte Hilfsfunktion allein wählt
   keinen Test aus.
-- `#[cfg(test)]`-Elemente in `impl`-Blöcken oder in Modulen, die selbst kein Testmodul sind, und
-  Hilfsmodule von Integrationstests werden nicht einzeln übertragen. Solche Tests können ohne den
-  Fix nur fehlen oder in ihrer alten Fassung laufen. Das ergibt „nicht gelaufen“ oder „grün → grün“:
-  Der Check wird rot, statt einen Beweis vorzutäuschen.
+- Testcode in Inline-Modulen und `impl`-Blöcken wird an seiner Stelle übertragen; der
+  Produktionscode daneben bleibt auf dem Stand der Base. Nicht einzeln übertragen werden Tests in
+  Modulen oder `impl`-Blöcken, die es auf der Base noch nicht gibt, und Hilfsmodule von
+  Integrationstests. Solche Tests können ohne den Fix nur fehlen oder in ihrer alten Fassung laufen.
+  Das ergibt „nicht gelaufen“ oder „grün → grün“: Der Check wird rot, statt einen Beweis vorzutäuschen.
 - Rot zählt, gleich woran der Test ohne den Fix scheitert. Ob er an der Assertion scheitert oder
   vorher, etwa an einer Spalte, die erst der Fix anlegt, zeigt die Spalte „ohne den Fix“ der
   Job-Summary. Im Review dort hinsehen.
