@@ -1463,18 +1463,9 @@ fn add_bank(
     if login.is_empty() {
         return Err("Bitte die Zugangskennung (Login) eingeben.".into());
     }
-    // Zweimal hinzufügen legt sonst zwei gleiche Verbindungen an — der Weg über eine
-    // Zeitüberschreitung (Faden läuft weiter) macht das besonders leicht.
-    let already = vault
-        .list_bank_connections()
-        .unwrap_or_default()
-        .iter()
-        .any(|c| {
-            c.display_name.eq_ignore_ascii_case(&r.name) && c.login_name.eq_ignore_ascii_case(login)
-        });
-    if already {
-        return Ok(format!("{} ist bereits eingerichtet.", r.name));
-    }
+    // Kein eigener Dublettenschutz: der Core aktualisiert eine Verbindung mit gleichem Anbieter
+    // und Login, statt eine zweite anzulegen (URL, Anzeigename, Abrufzeitraum). Ein zweiter
+    // Versuch nach einer Zeitüberschreitung legt deshalb nichts doppelt an.
     let id = match (r.mode, r.connector) {
         (BankAccessMode::FinTs, _) => vault
             .add_fints_connection(
@@ -1711,15 +1702,15 @@ fn show(win: &MainWindow, vault: &Arc<Vault>, selected: Option<i64>) {
         win.set_busy(false);
     }
     win.set_unlocked(true);
-    // Einmal je Sitzung: was im Protokoll und auf der Konsole maskiert wird.
-    if !diag::has_known_terms() {
-        if let (Ok(accounts), Ok(counterparties)) = (
-            vault.list_accounts(),
-            vault.counterparty_names(bug_report_ui::MAX_COUNTERPARTY_TERMS),
-        ) {
-            let accounts = accounts.into_iter().map(|a| [a.name, a.owner, a.iban]);
-            diag::set_known_terms(bug_report_ui::known_terms(accounts, counterparties));
-        }
+    // Bei jedem Anzeigen neu: Konten und Gegenparteien, die in der Sitzung dazukommen (Bank
+    // angelegt, Abruf), werden ab dann im Protokoll und auf der Konsole maskiert. Nach dem
+    // Sperren bleiben die Begriffe stehen: lieber zu viel maskiert als zu wenig.
+    if let (Ok(accounts), Ok(counterparties)) = (
+        vault.list_accounts(),
+        vault.counterparty_names(bug_report_ui::MAX_COUNTERPARTY_TERMS),
+    ) {
+        let accounts = accounts.into_iter().map(|a| [a.name, a.owner, a.iban]);
+        diag::set_known_terms(bug_report_ui::known_terms(accounts, counterparties));
     }
     refresh_dashboard(win, vault.clone());
     match render_header(win, vault, selected) {
@@ -2604,27 +2595,33 @@ fn main() -> Result<(), slint::PlatformError> {
                     if ADD_GENERATION.load(Ordering::SeqCst) != generation {
                         return; // locked meanwhile: stale completion
                     }
-                    diag::debug("bank-add", "ui closure");
+                    // Stufe info: genau diese Wegmarken braucht ein Bericht über einen Dialog,
+                    // der stehen bleibt, und ohne GIROCRAB_LOG=debug fehlten sie.
+                    diag::info("bank-add", "ui closure");
                     win.set_add_busy(false);
                     match result {
                         Ok(msg) => {
                             let sel = Some(win.get_selected() as i64).filter(|s| *s >= 0);
                             views_ui::invalidate_planned_count();
-                            diag::debug("bank-add", "show start");
+                            diag::info("bank-add", "show start");
                             show(&win, &v, sel);
                             win.set_sync_status(msg.into());
                             win.set_add_open(false);
-                            diag::debug("bank-add", "show done");
+                            diag::info("bank-add", "show done");
                         }
                         Err(e) => win.set_add_status(e.into()),
                     }
                 });
                 // Erst nach dem Einreihen protokollieren: ein hängendes Schreiben auf der Platte
                 // darf den Abschluss in der Oberfläche nicht aufhalten.
-                diag::info(
-                    "bank-add",
-                    &format!("worker done, queued={}", queued.is_ok()),
-                );
+                match queued {
+                    Ok(()) => diag::info("bank-add", "worker done, queued"),
+                    // Die Ereignisschleife läuft nicht mehr (Programm endet): es gibt kein Fenster,
+                    // das die Meldung noch zeigen könnte, also wenigstens eine Warnung im Protokoll.
+                    Err(err) => {
+                        diag::warn("bank-add", &format!("worker done, not queued: {err:?}"))
+                    }
+                }
             });
         });
     }
@@ -3698,9 +3695,7 @@ mod tests {
         let result = run_guarded(Duration::from_secs(5), || -> Result<(), String> {
             panic!("kaputt")
         });
-        let err = result
-            .err()
-            .expect("ein Panic muss als Fehler zurückkommen");
+        let err = result.expect_err("ein Panic muss als Fehler zurückkommen");
         assert!(err.contains("Interner Fehler"), "unerwartet: {err}");
     }
 
@@ -3711,9 +3706,7 @@ mod tests {
             std::thread::sleep(Duration::from_secs(5));
             Ok(())
         });
-        let err = result
-            .err()
-            .expect("eine Zeitüberschreitung muss als Fehler zurückkommen");
+        let err = result.expect_err("eine Zeitüberschreitung muss als Fehler zurückkommen");
         assert!(err.contains("Zeitüberschreitung"), "unerwartet: {err}");
         assert!(started.elapsed() < Duration::from_secs(2));
     }

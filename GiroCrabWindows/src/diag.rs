@@ -19,8 +19,8 @@
 //! keine Spur: der Dialog bleibt auf „Bank wird eingerichtet …“ stehen.
 
 use std::io::Write;
-use std::path::PathBuf;
-use std::sync::mpsc::{sync_channel, SyncSender};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{OnceLock, RwLock};
 
 use girocrab_core::report_sanitizer::sanitize_report_text;
@@ -112,10 +112,28 @@ impl Log {
     }
 }
 
+/// Ab dieser Größe wird das Protokoll beim Start beiseitegelegt. Ohne Grenze wächst die Datei
+/// mit jeder Sitzung, und ein Fehlerbericht hängt Megabytes alter Läufe an.
+const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+
+/// Verschiebt `path` nach `<path>.1`, wenn die Datei größer als `limit` ist. Eine Vorgängerdatei,
+/// die ältere wird ersetzt. Fehler werden geschluckt wie beim Schreiben.
+fn rotate_if_large(path: &Path, limit: u64) {
+    let too_big = std::fs::metadata(path)
+        .map(|m| m.len() > limit)
+        .unwrap_or(false);
+    if too_big {
+        let mut old = path.as_os_str().to_owned();
+        old.push(".1");
+        let _ = std::fs::rename(path, PathBuf::from(old));
+    }
+}
+
 /// Richtet das Protokoll einmalig ein (erster Aufruf gewinnt) und setzt den Panic-Hook.
 pub fn init(path: impl Into<PathBuf>) -> &'static Log {
     LOG.get_or_init(|| {
         let path = path.into();
+        rotate_if_large(&path, MAX_LOG_BYTES);
         let log = Log::new(path.clone());
         log.install_panic_hook();
         let (tx, rx) = sync_channel::<String>(WRITER_QUEUE);
@@ -132,8 +150,6 @@ pub fn init(path: impl Into<PathBuf>) -> &'static Log {
     })
 }
 
-/// Setzt die Begriffe, die auf Konsole und in der Datei maskiert werden. Aufruf nach dem
-/// Entsperren; vorher wird unverändert geschrieben, weil es dann nichts zu verbergen gibt.
 /// Die gesetzten Begriffe, kopiert: das Schreiben hält den Lock nicht.
 fn known_terms() -> Vec<String> {
     TERMS.read().map(|t| t.clone()).unwrap_or_default()
@@ -146,14 +162,13 @@ fn stderr_best_effort(text: &str) {
     let _ = writeln!(std::io::stderr(), "{text}");
 }
 
+/// Setzt die Begriffe, die auf Konsole und in der Datei maskiert werden. Aufruf bei jedem
+/// Anzeigen des entsperrten Tresors, damit neue Konten und Gegenparteien dazukommen; vor dem
+/// ersten Entsperren wird unverändert geschrieben, weil es dann nichts zu verbergen gibt.
 pub fn set_known_terms(terms: Vec<String>) {
     if let Ok(mut current) = TERMS.write() {
         *current = terms;
     }
-}
-
-pub fn has_known_terms() -> bool {
-    TERMS.read().map(|t| !t.is_empty()).unwrap_or(false)
 }
 
 /// Schwelle aus `GIROCRAB_LOG`, sonst `info`.
@@ -167,25 +182,12 @@ fn threshold() -> Level {
     })
 }
 
-pub fn error(category: &str, message: &str) {
-    emit(Level::Error, category, message);
-}
-
 pub fn warn(category: &str, message: &str) {
     emit(Level::Warn, category, message);
 }
 
 pub fn info(category: &str, message: &str) {
     emit(Level::Info, category, message);
-}
-
-pub fn debug(category: &str, message: &str) {
-    emit(Level::Debug, category, message);
-}
-
-/// Kurzform für Zeilen ohne eigenen Bereich.
-pub fn note(message: &str) {
-    emit(Level::Info, "app", message);
 }
 
 fn emit(level: Level, category: &str, message: &str) {
@@ -404,5 +406,33 @@ mod tests {
             text.starts_with("20") && text.contains(" INFO "),
             "Zeitstempel oder Stufe fehlt: {text}"
         );
+    }
+
+    /// Über der Grenze wandert das Protokoll nach `.1`, darunter bleibt es, wo es ist.
+    #[test]
+    fn a_log_over_the_limit_moves_aside_at_start() {
+        let dir = std::env::temp_dir().join(format!(
+            "girocrab-diag-rotate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("girocrab.log");
+        std::fs::write(&path, "x".repeat(64)).unwrap();
+
+        rotate_if_large(&path, 1024);
+        let kept = path.exists();
+
+        rotate_if_large(&path, 16);
+        let moved = !path.exists();
+        let old = std::fs::read_to_string(dir.join("girocrab.log.1")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(kept, "unter der Grenze bleibt die Datei");
+        assert!(moved, "über der Grenze wird sie verschoben");
+        assert_eq!(old.len(), 64, "der Inhalt liegt in girocrab.log.1");
     }
 }

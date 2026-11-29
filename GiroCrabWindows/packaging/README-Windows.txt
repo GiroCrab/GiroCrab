@@ -20,8 +20,10 @@ Wenn etwas nicht klappt
 Neben dem Tresor liegt ein Protokoll: %LOCALAPPDATA%\GiroCrab\girocrab.log
 Die erste Zeile nennt Version und den Ort des Tresors mit Platzhalter statt des Benutzernamens
 ("app: start v0.9.0 tresor=%LOCALAPPDATA%\GiroCrab\vault.sqlite"), danach steht jeder
-Vorgang mit Zeitstempel darin. Kontonummern und Namen der Gegenparteien werden vor dem Schreiben
-durch Platzhalter ersetzt. Mehr Ausführlichkeit für eine Sitzung:
+Vorgang mit Zeitstempel darin. Sobald der Tresor entsperrt ist, werden Kontonamen, Inhaber,
+IBANs und bekannte Gegenparteien vor dem Schreiben durch Platzhalter ersetzt, auch für Konten,
+die während der Sitzung dazukommen. Ist das Protokoll beim Start größer als 5 MB, wird es nach
+girocrab.log.1 verschoben. Mehr Ausführlichkeit für eine Sitzung:
 
     set GIROCRAB_LOG=debug
     girocrab.exe 2>&1 | more
