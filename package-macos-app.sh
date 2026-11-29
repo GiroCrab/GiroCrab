@@ -3,7 +3,7 @@
 #   dist/GiroCrab.app
 #   dist/GiroCrab-macOS-arm64.zip
 #
-# Requirements: macOS 15+, Xcode 15+, rustup (aarch64-apple-darwin)
+# Requirements: macOS 15+, Xcode 16+, rustup (aarch64-apple-darwin)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

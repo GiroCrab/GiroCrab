@@ -294,7 +294,7 @@ Eine neue Bank anzubinden dauert meist unter 100 Zeilen: siehe
 
 ### Schnellstart
 
-Voraussetzungen: **macOS 15+ auf Apple Silicon (`arm64`)**, Xcode 15+, [rustup](https://rustup.rs). iOS-Geräte benötigen **iOS 18+**.
+Voraussetzungen: **macOS 15+ auf Apple Silicon (`arm64`)**, Xcode 16+, [rustup](https://rustup.rs). iOS-Geräte benötigen **iOS 18+**.
 
 ```bash
 ./build-xcframework.sh          # Rust-Kern + Swift-Bindings (macOS / XCFramework)
@@ -584,7 +584,7 @@ The pre-built disk image [`GiroCrab-macOS-arm64.dmg`](https://github.com/GiroCra
 
 ### Quickstart
 
-Requirements: **macOS 15+ on Apple Silicon (`arm64`)**, Xcode 15+, [rustup](https://rustup.rs). iOS devices need **iOS 18+**.
+Requirements: **macOS 15+ on Apple Silicon (`arm64`)**, Xcode 16+, [rustup](https://rustup.rs). iOS devices need **iOS 18+**.
 
 ```bash
 ./build-xcframework.sh          # Rust core + Swift bindings (macOS / XCFramework)

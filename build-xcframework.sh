@@ -27,7 +27,7 @@
 # checkout, merge or rebase, so stale bindings show up before `swift build`
 # fails with misleading errors.
 #
-# Requirements: Xcode 15+, rustup with the targets
+# Requirements: Xcode 16+, rustup with the targets
 #   aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
 set -euo pipefail
 

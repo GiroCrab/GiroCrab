@@ -4,7 +4,7 @@
   # Xcode itself (Swift toolchain, xcodebuild, iconutil, codesign, xcrun
   # xcstringstool, ditto, install_name_tool, the macOS/iOS SDKs) cannot be
   # provided by Nix for licensing reasons and must already be installed on
-  # the Mac (App Store or developer.apple.com, Xcode 15+). This flake only
+  # the Mac (App Store or developer.apple.com, Xcode 16+). This flake only
   # covers the Rust side: the exact toolchain + targets `build-xcframework.sh`
   # needs, and the native build tools the dependency tree needs to compile
   # the vendored SQLCipher/OpenSSL and AWS-LC (rustls' default crypto
@@ -119,7 +119,7 @@
                 ''
                   if ! xcode-select -p >/dev/null 2>&1; then
                     echo "warning: no Xcode found (xcode-select -p fails)." >&2
-                    echo "         The SwiftUI app (swift build / xcodebuild) needs Xcode 15+" >&2
+                    echo "         The SwiftUI app (swift build / xcodebuild) needs Xcode 16+" >&2
                     echo "         (App Store or developer.apple.com); the Command Line Tools alone" >&2
                     echo "         are NOT enough, even though 'xcode-select --install' offers them." >&2
                   fi
@@ -132,7 +132,7 @@
                 ''
                   echo "note: Linux shell: only girocrab-core builds and tests here" >&2
                   echo "      (cargo check -p girocrab-core / cargo test -p girocrab-core)." >&2
-                  echo "      The full GiroCrab app (SwiftUI) needs macOS 15+ and Xcode 15+." >&2
+                  echo "      The full GiroCrab app (SwiftUI) needs macOS 15+ and Xcode 16+." >&2
                 '';
           };
         }
