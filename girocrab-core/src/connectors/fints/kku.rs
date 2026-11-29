@@ -41,9 +41,17 @@ pub struct CardBalance {
     pub date: String,
 }
 
+/// `YYYYMMDD` as `YYYY-MM-DD`, only for a real calendar day (month lengths, leap
+/// years): a group without a readable date then counts as unreadable.
 fn iso_date(d: &str) -> Option<String> {
-    (d.len() == 8 && d.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| format!("{}-{}-{}", &d[..4], &d[4..6], &d[6..]))
+    if d.len() != 8 || !d.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let year = d[..4].parse::<i16>().ok()?;
+    let month = d[4..6].parse::<i8>().ok()?;
+    let day = d[6..].parse::<i8>().ok()?;
+    jiff::civil::Date::new(year, month, day).ok()?;
+    Some(format!("{}-{}-{}", &d[..4], &d[4..6], &d[6..]))
 }
 
 /// Splits a group at unescaped ':' and removes the '?' escapes.
@@ -468,6 +476,38 @@ mod tests {
         assert!(!is_hold_text("Erstattung Vorgemerkt"));
         assert!(!is_hold_text("Vorg"));
         assert!(!is_hold_text("Vörgemerkt"));
+    }
+
+    #[test]
+    fn iso_date_accepts_only_real_calendar_days() {
+        assert_eq!(iso_date("20260228").as_deref(), Some("2026-02-28"));
+        assert_eq!(iso_date("20280229").as_deref(), Some("2028-02-29"));
+        assert_eq!(iso_date("20000229").as_deref(), Some("2000-02-29"));
+        assert_eq!(iso_date("20260229"), None);
+        assert_eq!(iso_date("21000229"), None);
+        assert_eq!(iso_date("20260230"), None);
+        assert_eq!(iso_date("20260431"), None);
+        assert_eq!(iso_date("20261301"), None);
+        assert_eq!(iso_date("20261000"), None);
+        assert_eq!(iso_date("2026101"), None);
+    }
+
+    #[test]
+    fn a_booking_without_a_real_date_marks_the_list_incomplete() {
+        let bad = group(&[
+            (0, CARD),
+            (1, "20260230"),
+            (2, "20260230"),
+            (9, "7,00"),
+            (10, "EUR"),
+            (11, "D"),
+            (12, "Vorgemerkt 1 MUSTERSTADT DEU"),
+        ]);
+        let segs = parse_response(segment(&[purchase(), bad]).as_bytes()).unwrap();
+        let mut read = CardRead::default();
+        let (txs, _) = parse(segs.iter(), "card", "EUR", &mut read);
+        assert_eq!(txs.len(), 1);
+        assert!(read.unreadable, "an impossible date must not count as read");
     }
 
     #[test]
