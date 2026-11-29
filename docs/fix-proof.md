@@ -21,10 +21,11 @@ einem nachprüfbaren Ergebnis, gleich ob ein Mensch oder ein KI-Agent den Test g
    die erst der Fix anlegt, beweist das nichts über den Fehler.
 2. **Über eine Schnittstelle testen, die es vor dem Fix schon gab** (die aufrufende Funktion, einen
    Integrationstest). Ein Test, der eine erst mit dem Fix eingeführte Funktion aufruft, kompiliert
-   auf der Base nicht und gilt nur als schwacher Beleg.
+   auf der Base nicht. Er gilt nur als schwacher Beleg und reicht allein nicht.
 3. **Vor dem Push lokal prüfen:** `python3 -I tools/fix_proof.py check --base upstream/main`.
 4. **Nicht automatisch testbar** (Log-Text, Verhalten nur gegen ein echtes Bankportal): im PR-Body
-   `Fix-Proof: skip – <Grund>` schreiben und den Job neu starten. Ohne Grund gilt die Ausnahme nicht.
+   `Fix-Proof: skip – <Grund>` schreiben; der Check läuft beim Bearbeiten des PRs neu. Ohne Grund gilt
+   die Ausnahme nicht.
 
 ## Ablauf
 
@@ -54,14 +55,16 @@ einem nachprüfbaren Ergebnis, gleich ob ein Mensch oder ein KI-Agent den Test g
 | Urteil für den `fix:`-PR | Bedingung | Check |
 |---|---|---|
 | Fix bewiesen | mindestens ein Test rot → grün | grün |
-| schwach belegt | nur „ohne Fix nicht baubar“ | grün |
+| nur schwach belegt | nur „ohne Fix nicht baubar“ | rot |
 | nicht bewiesen | Tests vorhanden, keiner ohne den Fix rot | rot |
 | ohne Test | Produktionscode geändert, kein neuer oder geänderter Test | rot |
 | nicht gelaufen | Tests geplant, aber kein Ergebnis | rot |
 | Ausnahme | `Fix-Proof: skip – <Grund>` im PR-Body | grün |
 | nicht anwendbar | kein Rust-Produktionscode des Root-Workspaces geändert | grün |
 
-PRs, die keine Fixes sind, durchlaufen nur den Plan; es wird nichts gebaut.
+PRs, die keine Fixes sind, durchlaufen nur den Plan; es wird nichts gebaut. Der Check läuft auch
+neu, wenn Titel oder Beschreibung bearbeitet werden (eigener Workflow `fix-proof.yml`, damit das
+nicht die ganze CI neu startet).
 
 ## Lokal ausführen
 
@@ -86,13 +89,15 @@ Cargo-Workspace.
   „Nachweis“ des PRs.
 - Ausgewählt werden Tests, deren eigener Text sich ändert. Eine geänderte Hilfsfunktion allein wählt
   keinen Test aus.
-- `#[cfg(test)]`-Elemente in `impl`-Blöcken und Hilfsmodule von Integrationstests werden nicht
-  einzeln übertragen. Kompiliert die Base deswegen nicht, gilt der Test als schwacher Beleg.
+- `#[cfg(test)]`-Elemente in `impl`-Blöcken oder in Modulen, die selbst kein Testmodul sind, und
+  Hilfsmodule von Integrationstests werden nicht einzeln übertragen. Solche Tests können ohne den
+  Fix nur fehlen oder in ihrer alten Fassung laufen. Das ergibt „nicht gelaufen“ oder „grün → grün“:
+  Der Check wird rot, statt einen Beweis vorzutäuschen.
 - Rot zählt, gleich woran der Test ohne den Fix scheitert. Ob er an der Assertion scheitert oder
   vorher, etwa an einer Spalte, die erst der Fix anlegt, zeigt die Spalte „ohne den Fix“ der
   Job-Summary. Im Review dort hinsehen.
 - Fix-Proof zeigt, dass ein Test den Fehler erkennt, nicht, dass der Fix vollständig ist.
-- Ändert ein PR `tools/fix_proof.py` oder `.github/workflows/ci.yml`, prüft er sich mit dem eigenen
+- Ändert ein PR `tools/fix_proof.py` oder `.github/workflows/fix-proof.yml`, prüft er sich mit dem eigenen
   Code; die Job-Summary weist darauf hin.
 - Der Check blockiert Merges erst, wenn er in den Branch-Regeln als erforderlich eingetragen ist.
 
@@ -103,6 +108,7 @@ every new or changed Rust test twice: on the base commit without the fix, where 
 the PR, where it must pass. The base is a `git worktree` that receives only the PR's test code. If a
 test needs an API that only the fix adds, the files rustc names are reset and the base is rebuilt,
 so the other tests still get a real result. The job summary shows how each test failed without the
-fix. The check fails unless at least one test goes from red to green, or the PR body states
-`Fix-Proof: skip – <reason>`. Fixes to the Swift app, the Linux, Windows or Android ports, CI or docs
+fix. The check fails unless at least one test goes from red to green (a test that only compiles
+with the fix is not enough), or the PR body states `Fix-Proof: skip – <reason>`. Editing the PR
+title or description re-runs the check. Fixes to the Swift app, the Linux, Windows or Android ports, CI or docs
 are not judged. Run it locally with `python3 -I tools/fix_proof.py check --base upstream/main`.

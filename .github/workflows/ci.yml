@@ -142,59 +142,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo deny --manifest-path GiroCrabWindows/Cargo.toml --workspace check
 
-  # Fix-Proof (docs/fix-proof.md): for a `fix:` PR that changes Rust production code of the root
-  # workspace, every new or changed Rust test runs on the base WITHOUT the fix (must fail) and on
-  # the PR (must pass). It fails unless at least one test proves the fix, or the PR body says
-  # `Fix-Proof: skip – <reason>`. Other PRs only run the cheap plan step.
-  fix-proof:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2 # HEAD = the PR merged into its base, HEAD^1 = the base it is proven against
-          persist-credentials: false
-      # Title and body come from the API, not from the event: re-running the job then picks up an
-      # edited title or a `Fix-Proof: skip – <reason>` added after the push.
-      - name: Plan (new or changed tests, fix or not, exemption)
-        id: plan
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          mkdir -p fix-proof
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$RUNNER_TEMP/pr.json"
-          jq -r '.body // ""' "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/pr-body.md"
-          python3 -I tools/fix_proof.py plan --base HEAD^1 --head HEAD --title "$(jq -r .title "$RUNNER_TEMP/pr.json")" \
-            --body-file "$RUNNER_TEMP/pr-body.md" --out fix-proof/plan.json --github-output "$GITHUB_OUTPUT"
-      - if: steps.plan.outputs.rust == 'true'
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-      # Restores the cache main's `rust` job writes; never saves.
-      - if: steps.plan.outputs.rust == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: rust
-          save-if: false
-      - name: Tests on the base (must fail) and on the PR (must pass)
-        if: steps.plan.outputs.rust == 'true'
-        run: python3 -I tools/fix_proof.py run --plan fix-proof/plan.json --out fix-proof/rust.json --logs fix-proof/logs
-      - name: Verdict
-        run: |
-          python3 -I tools/fix_proof.py verdict --plan fix-proof/plan.json --results fix-proof/rust.json \
-            --json fix-proof/fix-proof.json --summary "$GITHUB_STEP_SUMMARY" --enforce
-      - name: Upload result and logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: fix-proof
-          path: fix-proof/
-          retention-days: 30
-          if-no-files-found: ignore
-
   # `rust` and `swift` deliberately run in parallel and independently: a red
   # fmt/Clippy/Rust test run must not hide the Swift build, and vice versa.
   # The job names stay unchanged so existing required checks keep matching.

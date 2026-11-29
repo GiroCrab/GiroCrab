@@ -109,8 +109,11 @@ class Splice(unittest.TestCase):
         self.assertEqual(fp.splice_tests(src, "fn main() { changed() }\n"), src)
 
     def test_cfg_any_test_is_production_code(self):
-        items = fp.rust_items('#[cfg(any(test, feature = "x"))]\nfn f() {}\n#[cfg(all(test, unix))]\nfn g() {}\n')
-        self.assertEqual([i["test"] for i in items], [False, True])
+        items = fp.rust_items('#[cfg(any(test, feature = "x"))]\nfn f() {}\n#[cfg(all(test, unix))]\nfn g() {}\n'
+                              '#[cfg(all(unix, any(test, feature = "x")))]\nfn h() {}\n#[cfg(not(test))]\nfn i() {}\n'
+                              '#[cfg(all(not(unix), test))]\nfn j() {}\n')
+        # test-only means: false in every build without `test`
+        self.assertEqual([i["test"] for i in items], [False, True, False, False, True])
 
     def test_external_test_module_declaration(self):
         items = fp.rust_items("#[cfg(test)]\nmod tests;\npub(crate) fn x() {}\n")
@@ -135,6 +138,11 @@ class RustTestDiscovery(unittest.TestCase):
         self.assertEqual(sorted(before), ["gone_tests::removed", "tests::old"])
         self.assertEqual(sorted(after), ["extra_tests::later", "tests::adds", "tests::old"])
         self.assertEqual(before["tests::old"], after["tests::old"])
+
+    def test_a_test_changes_with_its_tokens_not_its_formatting(self):
+        old = fp.rust_tests_in('#[test]\nfn t() { assert_eq!(f(), "a b"); }\n')["t"]
+        self.assertNotEqual(old, fp.rust_tests_in('#[test]\nfn t() { assert_eq!(f(), "a  b"); }\n')["t"])
+        self.assertEqual(old, fp.rust_tests_in('#[test]\nfn t() {\n    // why\n    assert_eq!( f(), "a b" );\n}\n')["t"])
 
     def test_nested_modules_and_attributes(self):
         src = textwrap.dedent('''
@@ -257,7 +265,8 @@ class Classification(unittest.TestCase):
         self.assertEqual(c("ok", "ok", False, False), "not_red")
         self.assertEqual(c(None, "ok", True, False), "proven_build")
         self.assertEqual(c(None, "ok", False, True), "not_run")          # a hang is no proof
-        self.assertEqual(c(None, "ok", False, False), "proven_build")   # absent on base
+        self.assertEqual(c(None, "ok", False, False), "not_run")        # no base result, no compile error
+        self.assertEqual(c(None, "ok", False, False, True), "proven_build")  # its file was taken back
         self.assertEqual(c("FAILED", "FAILED", False, False), "head_failed")
         self.assertEqual(c("ok", None, False, False), "not_run")
         self.assertEqual(c("ok", "ignored", False, False), "not_run")
@@ -274,6 +283,7 @@ class Classification(unittest.TestCase):
         self.assertIsNone(fp.find_exemption("Fix-Proof: skip", ""))          # a reason is required
         self.assertIsNone(fp.find_exemption("<!-- Dann (mit Grund):\nFix-Proof: skip – <Grund aus der Vorlage>\n-->", ""))
         self.assertIsNone(fp.find_exemption("Fix-Proof: skip – kurz", ""))
+        self.assertIsNone(fp.find_exemption("Fix-Proof: skip\n\n## Testergebnisse der Woche", ""))
         self.assertEqual(fp.find_exemption("", "fix: x\n\nFix-Proof: skip: Timing nur auf echter Hardware\x00"),
                          "Timing nur auf echter Hardware")
 
@@ -295,7 +305,10 @@ class Verdict(unittest.TestCase):
 
     def test_verdicts(self):
         self.assertEqual(self.verdict([("a", "proven"), ("b", "not_red")]), ("proven", False))
-        self.assertEqual(self.verdict([("a", "proven_build")]), ("proven_weak", False))
+        self.assertEqual(self.verdict([("a", "proven_build")]), ("proven_weak", True))
+        self.assertEqual(self.verdict([("a", "proven_build"), ("b", "proven")]), ("proven", False))
+        self.assertEqual(self.verdict([("a", "proven_build")], exempt="Test braucht die neue Schnittstelle"),
+                         ("skipped", False))
         self.assertEqual(self.verdict([("a", "not_red")]), ("not_red", True))
         self.assertEqual(self.verdict([]), ("missing", True))
         self.assertEqual(self.verdict([], is_fix=False), ("not_applicable", False))
@@ -311,6 +324,11 @@ class Verdict(unittest.TestCase):
         self.assertEqual(self.verdict([], is_fix=False, production=()), ("not_applicable", False))
         s = fp.combine(plan_with([], production=()), [])
         self.assertIn("Nachweis", fp.render_summary(s))
+
+    def test_weak_proof_says_how_to_turn_it_into_a_proof(self):
+        md = fp.render_summary(fp.combine(plan_with([("a", None)]), results_with([("a", "proven_build")])))
+        self.assertIn("❌ Fix nur schwach belegt", md)
+        self.assertIn("Schnittstelle, die es vor dem Fix schon gab", md)
 
     def test_missing_language_results_count_as_not_run(self):
         s = fp.combine(plan_with([("a", None)]), [])
@@ -333,6 +351,10 @@ class EndToEnd(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = pathlib.Path(tempfile.mkdtemp(prefix="fix-proof-e2e-"))
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, True)
+        previous = os.environ.get("CARGO_TARGET_DIR")
+        cls.addClassCleanup(lambda: os.environ.pop("CARGO_TARGET_DIR", None) if previous is None
+                            else os.environ.update(CARGO_TARGET_DIR=previous))
         cls.repo = cls.tmp / "repo"
         cls.repo.mkdir()
         cls.env = dict(os.environ, CARGO_TARGET_DIR=str(cls.tmp / "target"), GIT_AUTHOR_NAME="t",
@@ -385,11 +407,6 @@ class EndToEnd(unittest.TestCase):
         cls.head = cls.git("rev-parse", "HEAD").strip()
 
     @classmethod
-    def tearDownClass(cls):
-        os.environ.pop("CARGO_TARGET_DIR", None)
-        shutil.rmtree(cls.tmp, ignore_errors=True)
-
-    @classmethod
     def write(cls, files):
         for rel, text in files.items():
             p = cls.repo / rel
@@ -427,6 +444,7 @@ class EndToEnd(unittest.TestCase):
     def test_assertion_red_without_new_api(self):
         """Same fix without the new function: the unit test itself must be red on the base."""
         self.git("checkout", "-q", "-b", "lean", self.base)
+        self.addCleanup(self.git, "checkout", "-q", "main")
         self.write({"calc/src/lib.rs": (self.repo / "calc/src/lib.rs").read_text().replace("a - b", "a + b").replace(
             "#[test]\n    fn zero()", "#[test]\n    fn adds() { assert_eq!(add(2, 2), 4); }\n    #[test]\n    fn same() { assert_eq!(double(1), 2); }\n    #[test]\n    fn zero()")})
         self.git("commit", "-qam", "fix: add adds (lean)")
@@ -437,12 +455,12 @@ class EndToEnd(unittest.TestCase):
         res = fp.run_rust(plan, self.repo, logs, timeout=600, log=lambda *_: None)
         status = {t["path"]: t["status"] for t in res["tests"]}
         self.assertEqual(status, {"tests::adds": "proven", "tests::same": "not_red"})
-        self.git("checkout", "-q", "main")
 
     def test_non_compiling_test_file_does_not_hide_a_real_proof(self):
         """One test file needs the new API (base cannot compile it), another proves the fix with
         an assertion: the first is taken back and counts as weak, the second stays a real proof."""
         self.git("checkout", "-q", "-b", "mixed", self.base)
+        self.addCleanup(self.git, "checkout", "-q", "main")
         lib = (self.repo / "calc/src/lib.rs").read_text()
         self.write({"calc/src/lib.rs": lib.replace("#[cfg(test)]\nmod tests {", "#[cfg(test)]\nmod checks;\n#[cfg(test)]\nmod tests {")})
         self.write({"calc/src/checks.rs": "#[test]\nfn old_check() { assert_eq!(super::double(1), 2); }\n"})
@@ -451,7 +469,8 @@ class EndToEnd(unittest.TestCase):
         base = self.git("rev-parse", "HEAD").strip()
         fixed = (self.repo / "calc/src/lib.rs").read_text().replace("a - b", "a + b").replace(
             "pub fn double", "pub fn triple(a: i32) -> i32 { a * 3 }\npub fn double").replace(
-            "#[test]\n    fn zero()", "#[test]\n    fn triples() { assert_eq!(triple(1), 3); }\n    #[test]\n    fn zero()")
+            "#[test]\n    fn zero()", "#[test]\n    fn triples() { assert_eq!(triple(1), 3); }\n    #[test]\n    fn zero()").replace(
+            "fn zero() { assert_eq!(add(0, 0), 0); }", "fn zero() { assert_eq!(add(0, 0), 0); assert_eq!(add(2, 3), 5); }")
         self.write({"calc/src/lib.rs": fixed,
                     "calc/src/checks.rs": "#[test]\nfn old_check() { assert_eq!(super::double(1), 2); }\n"
                                           "#[test]\nfn adds() { assert_eq!(super::add(2, 2), 4); }\n"})
@@ -462,9 +481,21 @@ class EndToEnd(unittest.TestCase):
         logs.mkdir(exist_ok=True)
         res = fp.run_rust(plan, self.repo, logs, timeout=600, log=lambda *_: None)
         status = {t["path"]: t["status"] for t in res["tests"]}
-        self.assertEqual(status, {"checks::adds": "proven", "tests::triples": "proven_build"})
+        # lib.rs is taken back, so its tests ran in their base version: weak, never judged by the old
+        # `zero` (which passes on the base and would read as "not red")
+        self.assertEqual(status, {"checks::adds": "proven", "tests::triples": "proven_build",
+                                  "tests::zero": "proven_build"})
         self.assertEqual(res["reverted"], ["calc/src/lib.rs"])
-        self.git("checkout", "-q", "main")
+
+    def test_paths_with_unusual_characters_reach_the_plan_unquoted(self):
+        self.git("checkout", "-q", "-b", "names", self.head)
+        self.addCleanup(self.git, "checkout", "-q", "main")
+        self.write({"calc/tests/fixtures/Überweisung café.csv": "a;b\n"})
+        self.git("add", "-A")
+        self.git("commit", "-qm", "test: fixture")
+        head = self.git("rev-parse", "HEAD").strip()
+        self.assertEqual(fp.changed_files(self.repo, self.head, head),
+                         [("A", "calc/tests/fixtures/Überweisung café.csv", "calc/tests/fixtures/Überweisung café.csv")])
 
     def test_production_files_in_plan(self):
         plan = fp.build_plan(self.repo, self.base, self.head, "fix: add adds", "")
@@ -479,6 +510,7 @@ class EndToEnd(unittest.TestCase):
     def test_fix_that_changes_no_production_code_is_not_judged(self):
         """Only tests, docs and files outside the workspace crates change: no cargo run, no red."""
         self.git("checkout", "-q", "-b", "tests-only", self.head)
+        self.addCleanup(self.git, "checkout", "-q", "main")
         lib = (self.repo / "calc/src/lib.rs").read_text()
         self.write({"calc/src/lib.rs": lib.replace("fn zero() { assert_eq!(add(0, 0), 0); }",
                                                    "fn zero() { assert_eq!(add(0, 1), 1); }  // clearer"),
@@ -496,10 +528,10 @@ class EndToEnd(unittest.TestCase):
         s = fp.combine(plan, [res])
         self.assertEqual(s["verdict"], "not_covered")
         self.assertFalse(fp.fails(s))
-        self.git("checkout", "-q", "main")
 
     def test_fix_without_red_test_fails(self):
         self.git("checkout", "-q", "-b", "weak", self.base)
+        self.addCleanup(self.git, "checkout", "-q", "main")
         self.write({"calc/src/lib.rs": (self.repo / "calc/src/lib.rs").read_text().replace("a - b", "a + b").replace(
             "#[test]\n    fn zero()", "#[test]\n    fn same() { assert_eq!(double(1), 2); }\n    #[test]\n    fn zero()")})
         self.git("commit", "-qam", "fix: claims a fix, proves nothing")
@@ -510,7 +542,6 @@ class EndToEnd(unittest.TestCase):
         s = fp.combine(plan, [fp.run_rust(plan, self.repo, logs, timeout=600, log=lambda *_: None)])
         self.assertEqual(s["verdict"], "not_red")
         self.assertTrue(fp.fails(s))
-        self.git("checkout", "-q", "main")
 
 
 if __name__ == "__main__":

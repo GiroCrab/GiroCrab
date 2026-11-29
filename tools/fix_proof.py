@@ -36,10 +36,10 @@ from pathlib import Path
 SCHEMA = 1
 FIX_TITLE_RE = re.compile(r"^\s*fix(\([^)]*\))?!?\s*:", re.I)
 # `Fix-Proof: skip – <reason>` in the PR body or a commit message. The reason is required.
-SKIP_RE = re.compile(r"^\s*(?:[-*]\s*)?\**Fix-Proof\**\s*:\**\s*skip\b[\s:–—-]*(.*?)\s*$", re.I | re.M)
+SKIP_RE = re.compile(r"^[ \t]*(?:[-*][ \t]*)?\**Fix-Proof\**[ \t]*:\**[ \t]*skip\b[ \t:–—-]*(.*?)[ \t]*$", re.I | re.M)
 MIN_SKIP_REASON = 8
 # A PR that changes the verifier itself cannot prove anything with it (the card says so).
-VERIFIER_PATHS = ("tools/fix_proof.py", ".github/workflows/ci.yml")
+VERIFIER_PATHS = ("tools/fix_proof.py", ".github/workflows/fix-proof.yml")
 RUST_TEST_DIR_RE = re.compile(r"(^|/)(tests|test_support|fixtures)(/|$)|(^|/)(tests|test_support)\.rs$|_tests?\.rs$")
 STRONG = ("proven",)
 WEAK = ("proven_build",)
@@ -53,7 +53,7 @@ LABELS = {
 }
 VERDICTS = {
     "proven": "✅ Fix bewiesen",
-    "proven_weak": "🟧 Fix schwach belegt: die Tests brauchen eine API, die erst der Fix einführt",
+    "proven_weak": "❌ Fix nur schwach belegt: die Tests brauchen eine API, die erst der Fix einführt",
     "not_red": "❌ Fix nicht bewiesen: kein neuer Test schlägt ohne den Fix fehl",
     "missing": "❌ Fix ohne neuen oder geänderten Test",
     "not_run": "⚪️ Tests nicht gelaufen",
@@ -61,7 +61,7 @@ VERDICTS = {
     "not_covered": "➖ Fix ohne Rust-Produktionscode des Root-Workspaces: Fix-Proof prüft hier nichts",
     "not_applicable": "➖ kein Fix: nichts zu beweisen",
 }
-FAILING_VERDICTS = ("not_red", "missing", "not_run")
+FAILING_VERDICTS = ("proven_weak", "not_red", "missing", "not_run")
 
 
 # --------------------------------------------------------------------------- shell + git
@@ -110,21 +110,23 @@ class Tree:
 
 def changed_files(root, base, head):
     """[(status, path, old_path)] between base and head (head None = working tree incl. untracked)."""
-    args = ["diff", "--name-status", "-M", base]
+    args = ["diff", "--name-status", "-z", "-M", base]
     if head:
         args.append(head)
-    out = git(root, *args)
-    rows = []
-    for line in out.splitlines():
-        parts = line.split("\t")
-        st = parts[0][:1]
+    fields, rows, i = git(root, *args).split("\0"), [], 0
+    while i < len(fields) and fields[i]:
+        st = fields[i][:1]
         if st == "R":
-            rows.append(("R", parts[2], parts[1]))
-        elif st in "AMDT":
-            rows.append(("M" if st == "T" else st, parts[1], parts[1]))
+            rows.append(("R", fields[i + 2], fields[i + 1]))
+            i += 3
+            continue
+        if st in "AMDT":
+            rows.append(("M" if st == "T" else st, fields[i + 1], fields[i + 1]))
+        i += 2
     if head is None:
-        for p in git(root, "ls-files", "--others", "--exclude-standard").splitlines():
-            rows.append(("A", p, p))
+        for p in git(root, "ls-files", "-z", "--others", "--exclude-standard").split("\0"):
+            if p:
+                rows.append(("A", p, p))
     return rows
 
 
@@ -271,13 +273,42 @@ def _attr_text(src, toks, i):
     return src[toks[i + 1][3]:toks[end][2]], end + 1
 
 
+CFG_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def cfg_without_test(pred, i=0):
+    """Value of a cfg predicate (no whitespace) in a build without `test`: False, True or None
+    when it depends on other options. Kleene logic over all/any/not. -> (value, next index)"""
+    name = CFG_NAME_RE.match(pred, i).group(0)
+    i += len(name)
+    if name in ("all", "any", "not") and pred[i:i + 1] == "(":
+        i, vals = i + 1, []
+        while pred[i] != ")":
+            v, i = cfg_without_test(pred, i)
+            vals.append(v)
+            i += pred[i] == ","
+        if name == "not":
+            return (None if vals[0] is None else not vals[0]), i + 1
+        if name == "all":
+            return (False if False in vals else True if all(v is True for v in vals) else None), i + 1
+        return (True if True in vals else False if all(v is False for v in vals) else None), i + 1
+    if pred[i:i + 1] == "=":  # key = "value"
+        i = pred.index('"', pred.index('"', i) + 1) + 1
+        return None, i
+    return (False if name == "test" else None), i
+
+
 def is_test_attr(text):
+    """#[test] / #[tokio::test], or a #[cfg(...)] that is false whenever `test` is off."""
     a = re.sub(r"\s+", "", text)
-    if a in ("test", "cfg(test)") or re.match(r"(tokio::)?test(\(|$)", a):
+    if is_test_fn_attr(a):
         return True
-    if a.startswith("cfg(all(") and re.search(r"[(,]test[,)]", a[len("cfg(all"):]):
-        return True
-    return False
+    if not (a.startswith("cfg(") and a.endswith(")")):
+        return False
+    try:
+        return cfg_without_test(a[4:-1])[0] is False
+    except (AttributeError, IndexError, ValueError):
+        return False  # unparsable: treat as production code
 
 
 def is_test_fn_attr(text):
@@ -384,7 +415,7 @@ def rust_tests_in(src):
             end = _match(toks, k) if k < len(toks) and _is_p(toks[k], "{") else k
             path = "::".join([m for m, _ in stack] + [name])
             body = src[attr_start if attr_start is not None else t[2]:toks[min(end, len(toks) - 1)][3]]
-            found[path] = " ".join(body.split())
+            found[path] = [tok[1] for tok in lex_rust(body)]
             attrs, attr_start = [], None
             i = end + 1
             continue
@@ -774,7 +805,7 @@ def cargo_cmd(tests, package, crate_has_lib, base_members=()):
     return ["cargo", *cfg, "test", "-p", package, *dict.fromkeys(flags), "--no-fail-fast", "--", "--exact", *names]
 
 
-def classify(base_status, head_status, base_build_failed, base_timed_out):
+def classify(base_status, head_status, base_build_failed, base_timed_out, reverted=False):
     if head_status is None or head_status == "ignored":
         return "not_run"
     if head_status == "FAILED":
@@ -785,7 +816,9 @@ def classify(base_status, head_status, base_build_failed, base_timed_out):
         return "not_red"
     if base_timed_out or base_status == "ignored":
         return "not_run"
-    return "proven_build"  # build failed, or the test file was taken back: needs the fix to compile
+    if base_build_failed or reverted:
+        return "proven_build"  # the base does not compile with this test: it needs the fix to compile
+    return "not_run"  # no base result and no compile error: nothing was proven
 
 
 def run_rust(plan, root, out_dir, timeout=1800, keep=False, log=print):
@@ -828,6 +861,9 @@ def run_rust(plan, root, out_dir, timeout=1800, keep=False, log=print):
                                         "results": len(results), "attempt": attempt})
                     if side == "head" or not build_failed:
                         break
+                    if attempt == MAX_REVERT_ROUNDS:
+                        log(f"fix-proof: base still does not compile after {MAX_REVERT_ROUNDS} rounds; giving up")
+                        break
                     # Some test code needs what only the fix adds, so the base does not compile.
                     # Take back the overlay of exactly those files and build again: their tests
                     # count as weak proof, every other test still gets a real red/green answer.
@@ -845,10 +881,13 @@ def run_rust(plan, root, out_dir, timeout=1800, keep=False, log=print):
         hr = head_res.get((t["package"], t["target"]), ({},))[0]
         br, bfail, btime, why = base_res.get((t["package"], t["target"]), ({}, False, False, {}))
         key = (t["target"], t["path"])
-        status = classify(br.get(key), hr.get(key), bfail, btime)
-        out["tests"].append({**t, "status": status, "base": br.get(key), "head": hr.get(key),
+        # A file taken back ran its base version: its base results belong to the old tests.
+        restored = t["file"] in out["reverted"]
+        base = None if restored else br.get(key)
+        status = classify(base, hr.get(key), bfail, btime, restored)
+        out["tests"].append({**t, "status": status, "base": base, "head": hr.get(key),
                              "reason": why.get(t["path"], "") if status == "proven" else "",
-                             "overlay_reverted": t["file"] in out["reverted"]})
+                             "overlay_reverted": restored})
     out["status"] = "ran"
     return out
 
@@ -906,7 +945,7 @@ def render_summary(s):
     if s["exempt"]:
         lines += [f"Ausnahme: {s['exempt']}", ""]
     if s["verifier_changed"]:
-        lines += ["⚠️ Dieser PR ändert den Prüfer selbst (`tools/fix_proof.py` oder `ci.yml`): "
+        lines += ["⚠️ Dieser PR ändert den Prüfer selbst (`tools/fix_proof.py` oder `fix-proof.yml`): "
                   "sein Ergebnis ist kein unabhängiger Beleg.", ""]
     if s["verdict"] == "not_covered":
         lines += ["Fix-Proof prüft bisher nur Rust-Code des Root-Workspaces (`girocrab-core`, `girocrab-mcp`, …). "
@@ -920,6 +959,10 @@ def render_summary(s):
         if s["tests_total"] > len(s["tests"]):
             lines.append(f"| … {s['tests_total'] - len(s['tests'])} weitere | | |")
         lines.append("")
+        if s["verdict"] == "proven_weak":
+            lines += ["Ohne den Fix kompilieren diese Tests nicht, also zeigen sie den Fehler nicht. Ein Test über "
+                      "eine Schnittstelle, die es vor dem Fix schon gab (aufrufende Funktion, Integrationstest), "
+                      "macht daraus einen Beweis.", ""]
     elif s["is_fix"] and s["verdict"] != "skipped":
         lines += ["Ein Fix braucht einen Test, der ohne den Fix fehlschlägt (rot) und mit ihm besteht (grün). "
                   "Ausnahme nur mit Begründung: `Fix-Proof: skip – <Grund>` im PR-Body.", ""]

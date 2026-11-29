@@ -95,7 +95,8 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
   code of the root workspace needs a Rust test that FAILS on the base without the fix and passes with it (Swift and port
   fixes are not checked yet). Before pushing: `python3 -I tools/fix_proof.py check --base upstream/main`.
   A test that is also green without the fix proves nothing; rewrite it. Test through an interface that already existed:
-  a test that only compiles with the fix is weak proof. Untestable fix: `Fix-Proof: skip – <reason>` in the PR body.
+  a test that only compiles with the fix is weak proof and not enough on its own. Untestable fix:
+  `Fix-Proof: skip – <reason>` in the PR body (editing the body re-runs the check).
 - Rust: `cargo test -q -p girocrab-core --lib <module>` for one module; whole `--lib` run ~10 s. It stays
   that fast only because unit tests skip `cipher_memory_security` (`cfg!(test)` in `Vault::apply_key`) and
   `.cargo/config.toml` builds SQLite with `SQLITE_DEFAULT_MEMSTATUS=0`: both make parallel test threads
