@@ -38,6 +38,16 @@ QtObject {
     /// (smaller signet and title); unknown values count as the default.
     readonly property string density: prefs.sidebarDensity === "compact" ? "compact" : "spacious"
     readonly property bool compact: density === "compact"
+    /// SidebarDensity.hasSeveralOwners (#2076): the owner initials tell accounts apart only when
+    /// the accounts have more than one owner
+    readonly property bool severalOwners: {
+        const owners = new Set()
+        for (const a of AppModel.allAccounts) {
+            const o = (a.owner || "").trim().toLowerCase()
+            if (o !== "") owners.add(o)
+        }
+        return owners.size > 1
+    }
     function setDensity(id) { prefs.sidebarDensity = id }
     /// SidebarDensity.initials(of:): first and last name ("Erika Mustermann" → "EM"). Skips titles and
     /// other abbreviations ("Dr."), words without a leading letter ("&") and reads "Mustermann, Erika"
