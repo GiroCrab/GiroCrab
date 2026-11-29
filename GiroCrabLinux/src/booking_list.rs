@@ -368,11 +368,20 @@ impl Pages {
     }
 
     /// The list row of the first booking on or before a day, from the core rows after it
-    /// (`above`) and whether the lingering booking lies after the day too.
+    /// (`above`): that core row moves one down when the lingering booking stands before it (its
+    /// slot, not its date: a refresh can put newer core rows behind it). The lingering booking
+    /// itself counts when it is on or before the day and stands earlier.
     fn row_for_rank(&self, above: i32, day: &str) -> i32 {
         match &self.linger {
-            Some((_, b)) if b.date.as_str() > day => above + 1,
-            _ => above,
+            Some((row, b)) => {
+                let core = if *row <= above { above + 1 } else { above };
+                if b.date.as_str() <= day {
+                    core.min(*row)
+                } else {
+                    core
+                }
+            }
+            None => above,
         }
     }
 
@@ -574,8 +583,13 @@ fn vault_id(v: &Option<Arc<Vault>>) -> usize {
 }
 
 impl qobject::BookingListModel {
-    fn row_count(&self, _parent: &QModelIndex) -> i32 {
-        self.rust().count
+    /// Bookings are leaves: a valid parent has no rows (QAbstractListModel::hasChildren).
+    fn row_count(&self, parent: &QModelIndex) -> i32 {
+        if parent.is_valid() {
+            0
+        } else {
+            self.rust().count
+        }
     }
 
     fn role_names(&self) -> QHash<QHashPair_i32_QByteArray> {
@@ -1286,10 +1300,16 @@ mod tests {
         let mut p = Pages::default();
         p.reset(10);
         assert_eq!(p.row_for_rank(5, "2026-03-01"), 5);
-        p.set_linger(2, rows(99, &[("2026-03-02", 1)]).remove(0));
-        // the day jump: L lies after 2026-03-01 (one row further), not after 2026-03-02
+        p.set_linger(5, rows(99, &[("2026-03-02", 1)]).remove(0));
+        // the day jump: L (row 5) lies after 2026-03-01, so that day starts one row further;
+        // on 2026-03-02 L itself is the first booking
         assert_eq!(p.row_for_rank(5, "2026-03-01"), 6);
         assert_eq!(p.row_for_rank(5, "2026-03-02"), 5);
+        // a refresh put two newer core rows behind L: core rank 7 is display row 8, L comes first
+        assert_eq!(p.row_for_rank(7, "2026-03-01"), 8);
+        assert_eq!(p.row_for_rank(7, "2026-03-02"), 5);
+        // L further down than the day's first core row: that row keeps its place
+        assert_eq!(p.row_for_rank(3, "2026-03-02"), 3);
     }
 
     #[test]
