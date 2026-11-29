@@ -75,6 +75,17 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "pageLoaded"]
         fn page_loaded(self: Pin<&mut BookingListModel>);
+
+        /// The ids of rows `first..=last` (JSON array) that `requestIds` asked for.
+        #[qsignal]
+        #[cxx_name = "idsReady"]
+        fn ids_ready(self: Pin<&mut BookingListModel>, first: i32, last: i32, ids_json: QString);
+
+        /// The answer to `checkMembers`: `{"checked": [ids], "present": [ids]}` – of the checked
+        /// bookings, those still in the list.
+        #[qsignal]
+        #[cxx_name = "membersChecked"]
+        fn members_checked(self: Pin<&mut BookingListModel>, result_json: QString);
     }
 
     unsafe extern "RustQt" {
@@ -118,10 +129,28 @@ pub mod qobject {
         #[cxx_name = "dateAt"]
         fn date_at(self: &BookingListModel, row: i32) -> QString;
 
-        /// Row of the first booking on `date` (YYYY-MM-DD) or before it.
+        /// Row of the first booking on `date` (YYYY-MM-DD) or before it; before every booking the
+        /// first booking of the oldest day.
         #[qinvokable]
         #[cxx_name = "rowForDate"]
         fn row_for_date(self: &BookingListModel, date: &QString) -> i32;
+
+        /// The booking `id` was loaded under the current filter (its row may be evicted since).
+        #[qinvokable]
+        fn knows(self: &BookingListModel, id: i64) -> bool;
+
+        /// Loads the ids of rows `first..=last` off the GUI thread, also where no page is loaded;
+        /// the answer comes as `idsReady`.
+        #[qinvokable]
+        #[cxx_name = "requestIds"]
+        fn request_ids(self: &BookingListModel, first: i32, last: i32);
+
+        /// Checks off the GUI thread which of the bookings `ids_json` (JSON array) the list still
+        /// holds, e.g. after an edit; bookings never loaded under this filter are left out. The
+        /// answer comes as `membersChecked`.
+        #[qinvokable]
+        #[cxx_name = "checkMembers"]
+        fn check_members(self: &BookingListModel, ids_json: &QString);
     }
 
     impl cxx_qt::Threading for BookingListModel {}
@@ -141,6 +170,8 @@ const PAGE: i32 = 100;
 const MAX_PAGES: usize = 40;
 /// Pages fetched at the same time (the core serves one vault call at a time anyway).
 const IN_FLIGHT: usize = 2;
+/// Attempts of a page in view that failed to load (a short pause before each further one).
+const MAX_ATTEMPTS: u32 = 3;
 
 const ROLE_LOADED: i32 = 0x100;
 const ROLE_JSON: i32 = 0x101;
@@ -169,12 +200,31 @@ pub struct Pages {
     queue: VecDeque<i32>,
     /// from before a refresh: still shown, fetched again when in view
     stale: HashSet<i32>,
+    /// loads on their way, also those of an older filter or before a refresh: the bound of
+    /// `IN_FLIGHT` holds across both
+    running: usize,
+    /// the pages of the last view (with the page beyond each end): a failed one is tried again
+    wanted: HashSet<i32>,
+    /// failed attempts per page
+    failures: HashMap<i32, u32>,
+    /// booking date of every booking loaded under this filter (membership checks, `knows`)
+    dates: HashMap<i64, String>,
+}
+
+/// What `Pages::arrived` asks of the model.
+#[derive(Debug, Default, PartialEq)]
+struct Arrived {
+    /// pages to fetch now
+    next: Vec<i32>,
+    /// pages dropped from the cache: their rows are placeholders again
+    evicted: Vec<i32>,
 }
 
 impl Pages {
     fn reset(&mut self, count: i32) {
         *self = Pages {
             count,
+            running: self.running,
             ..Pages::default()
         };
     }
@@ -183,6 +233,7 @@ impl Pages {
     fn refresh(&mut self) {
         self.pending.clear();
         self.queue.clear();
+        self.failures.clear();
         self.stale = self.pages.keys().copied().collect();
     }
 
@@ -210,6 +261,7 @@ impl Pages {
                 .into_iter()
                 .filter(|p| (0..=last_page).contains(p)),
         );
+        self.wanted = wanted.iter().copied().collect();
         for p in wanted {
             if self.pages.contains_key(&p) && !self.stale.contains(&p) {
                 self.touch(p);
@@ -223,32 +275,80 @@ impl Pages {
     /// Queued pages that may start now.
     fn next(&mut self) -> Vec<i32> {
         let mut out = Vec::new();
-        while self.pending.len() < IN_FLIGHT {
+        while self.running < IN_FLIGHT {
             let Some(p) = self.queue.pop_front() else {
                 break;
             };
             self.pending.insert(p);
+            self.running += 1;
             out.push(p);
         }
         out
     }
 
-    /// A page came back (`None`: the fetch failed, the page is asked for again when in view).
-    /// Returns the pages to fetch next.
-    fn arrived(&mut self, page: i32, rows: Option<Vec<Row>>) -> Vec<i32> {
+    /// A load ended, whatever its filter: its slot is free.
+    fn done(&mut self) {
+        self.running = self.running.saturating_sub(1);
+    }
+
+    /// A page of the current filter came back (`None`: the fetch failed; a page still in view
+    /// is tried again up to `MAX_ATTEMPTS` times, otherwise once it is wanted again).
+    fn arrived(&mut self, page: i32, rows: Option<Vec<Row>>) -> Arrived {
         self.pending.remove(&page);
-        if let Some(rows) = rows {
-            self.stale.remove(&page);
-            self.pages.insert(page, rows);
-            self.touch(page);
-            while self.lru.len() > MAX_PAGES {
-                if let Some(old) = self.lru.pop_front() {
-                    self.pages.remove(&old);
-                    self.stale.remove(&old);
+        let mut evicted = Vec::new();
+        match rows {
+            Some(rows) => {
+                self.failures.remove(&page);
+                self.stale.remove(&page);
+                for r in &rows {
+                    self.dates.insert(r.id, r.date.clone());
+                }
+                self.pages.insert(page, rows);
+                self.touch(page);
+                while self.lru.len() > MAX_PAGES {
+                    if let Some(old) = self.lru.pop_front() {
+                        self.pages.remove(&old);
+                        self.stale.remove(&old);
+                        evicted.push(old);
+                    }
+                }
+            }
+            None => {
+                let n = self.failures.entry(page).or_insert(0);
+                *n += 1;
+                if *n < MAX_ATTEMPTS && self.wanted.contains(&page) && !self.queue.contains(&page) {
+                    self.queue.push_front(page);
                 }
             }
         }
-        self.next()
+        Arrived {
+            next: self.next(),
+            evicted,
+        }
+    }
+
+    /// Failed attempts of `page` so far (the pause before the next one grows with them).
+    fn attempts(&self, page: i32) -> u32 {
+        self.failures.get(&page).copied().unwrap_or(0)
+    }
+
+    /// Rows whose roles change when `page` (`n` rows) arrives or leaves: its own rows and the
+    /// rest of the day reaching in from either neighbour (day start / end, day sum, header).
+    fn changed_rows(&self, page: i32, n: i32) -> (i32, i32) {
+        let (start, end) = (page * PAGE, (page * PAGE + n - 1).min(self.count - 1));
+        let mut first = (start - 1).max(0);
+        while first > 0 && self.same_day(first - 1, first) {
+            first -= 1;
+        }
+        let mut last = (end + 1).min(self.count - 1);
+        while last < self.count - 1 && self.same_day(last, last + 1) {
+            last += 1;
+        }
+        (first, last)
+    }
+
+    fn same_day(&self, a: i32, b: i32) -> bool {
+        matches!((self.row(a), self.row(b)), (Some(x), Some(y)) if x.date == y.date)
     }
 
     fn row(&self, row: i32) -> Option<&Row> {
@@ -277,6 +377,10 @@ impl Pages {
         let up = (0..row).rev().map_while(same).sum::<i64>();
         let down = (row..self.count).map_while(same).sum::<i64>();
         up + down
+    }
+
+    fn knows(&self, id: i64) -> bool {
+        self.dates.contains_key(&id)
     }
 
     fn row_of(&self, id: i64) -> Option<i32> {
@@ -341,8 +445,10 @@ impl qobject::BookingListModel {
     fn fetch(&self, pages: Vec<i32>) {
         for page in pages {
             let (filter, generation) = (self.rust().filter.clone(), self.rust().generation);
+            let pause = 400 * u64::from(self.rust().pages.borrow().attempts(page));
             let thread = self.qt_thread();
             std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(pause));
                 let fetched = fetch(&filter, page);
                 let _ = thread.queue(move |model| model.page_arrived(generation, page, fetched));
             });
@@ -355,7 +461,11 @@ impl qobject::BookingListModel {
         page: i32,
         fetched: Result<Fetched, String>,
     ) {
+        self.rust().pages.borrow_mut().done();
         if generation != self.rust().generation {
+            // an answer for an older filter or from before a refresh: only its slot counts
+            let next = self.rust().pages.borrow_mut().next();
+            self.fetch(next);
             return;
         }
         let (rows, balances) = match fetched {
@@ -363,22 +473,28 @@ impl qobject::BookingListModel {
             Err(_) => (None, String::new()),
         };
         let n = rows.as_ref().map_or(0, |r| r.len() as i32);
-        let next = self.rust().pages.borrow_mut().arrived(page, rows);
-        self.fetch(next);
+        let arrived = self.rust().pages.borrow_mut().arrived(page, rows);
+        self.fetch(arrived.next);
         if !balances.is_empty() {
             self.as_mut().balances(QString::from(&balances));
         }
-        if n == 0 {
-            return;
+        let mut changed: Vec<(i32, i32)> = arrived
+            .evicted
+            .iter()
+            .map(|&p| self.rust().pages.borrow().changed_rows(p, PAGE))
+            .collect();
+        if n > 0 {
+            changed.push(self.rust().pages.borrow().changed_rows(page, n));
         }
-        // the neighbours' edge rows too: their day start / end and day sums depend on this page
-        let count = self.rust().count;
-        let (first, last) = ((page * PAGE - 1).max(0), (page * PAGE + n).min(count - 1));
         let root = QModelIndex::default();
-        let (tl, br) = (self.index(first, 0, &root), self.index(last, 0, &root));
-        self.as_mut()
-            .data_changed(&tl, &br, &QList::<i32>::default());
-        self.as_mut().page_loaded();
+        for (first, last) in changed {
+            let (tl, br) = (self.index(first, 0, &root), self.index(last, 0, &root));
+            self.as_mut()
+                .data_changed(&tl, &br, &QList::<i32>::default());
+        }
+        if n > 0 {
+            self.as_mut().page_loaded();
+        }
     }
 
     fn row_of(&self, id: i64) -> i32 {
@@ -407,7 +523,80 @@ impl qobject::BookingListModel {
         // bookings on that day or later, minus those on that day: the rows above it
         let on_or_after = count_rows(&narrowed(filter, Some(&day), None)).unwrap_or(0);
         let on = count_rows(&narrowed(filter, Some(&day), Some(&day))).unwrap_or(0);
-        (on_or_after - on).clamp(0, (count - 1).max(0))
+        let above = on_or_after - on;
+        if above >= count && count > 0 {
+            // before every booking: the oldest day's first booking
+            let oldest = fetch_ids(filter, count - 1, 1)
+                .ok()
+                .and_then(|r| r.into_iter().next())
+                .map(|(_, d)| d);
+            if let Some(d) = oldest {
+                let on_oldest = count_rows(&narrowed(filter, Some(&d), Some(&d))).unwrap_or(1);
+                return (count - on_oldest).clamp(0, count - 1);
+            }
+        }
+        above.clamp(0, (count - 1).max(0))
+    }
+
+    fn knows(&self, id: i64) -> bool {
+        self.rust().pages.borrow().knows(id)
+    }
+
+    fn request_ids(&self, first: i32, last: i32) {
+        let filter = self.rust().filter.clone();
+        let (a, b) = (first.min(last).max(0), first.max(last));
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let ids: Vec<i64> = fetch_ids(&filter, a, b - a + 1)
+                .map(|r| r.into_iter().map(|(id, _)| id).collect())
+                .unwrap_or_default();
+            let json = serde_json::to_string(&ids).unwrap_or_default();
+            let _ = thread.queue(move |mut model| {
+                // the same list (an edit in between does not matter, a new filter does)
+                if model.rust().filter == filter {
+                    model.as_mut().ids_ready(a, b, QString::from(&json));
+                }
+            });
+        });
+    }
+
+    fn check_members(&self, ids_json: &QString) {
+        let ids: Vec<i64> = serde_json::from_str(&ids_json.to_string()).unwrap_or_default();
+        // by day: one small query per booking date instead of the whole list
+        let mut by_day: HashMap<String, Vec<i64>> = HashMap::new();
+        {
+            let pages = self.rust().pages.borrow();
+            for id in ids {
+                if let Some(d) = pages.dates.get(&id) {
+                    by_day.entry(d.clone()).or_default().push(id);
+                }
+            }
+        }
+        let filter = self.rust().filter.clone();
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let (mut checked, mut present) = (Vec::new(), Vec::new());
+            for (day, ids) in by_day {
+                let Some(n) = count_rows(&narrowed(&filter, Some(&day), Some(&day))) else {
+                    continue; // unknown: left out, so kept
+                };
+                let Ok(on_day) = fetch_ids(&narrowed(&filter, Some(&day), Some(&day)), 0, n.max(1))
+                else {
+                    continue;
+                };
+                let on_day: HashSet<i64> = on_day.into_iter().map(|(id, _)| id).collect();
+                for id in ids {
+                    checked.push(id);
+                    if on_day.contains(&id) {
+                        present.push(id);
+                    }
+                }
+            }
+            let json = serde_json::json!({ "checked": checked, "present": present }).to_string();
+            let _ = thread.queue(move |mut model| {
+                model.as_mut().members_checked(QString::from(&json));
+            });
+        });
     }
 
     fn set_filter(mut self: Pin<&mut Self>, filter_json: &QString) {
@@ -457,11 +646,25 @@ fn narrowed(filter: &str, from: Option<&str>, to: Option<&str>) -> String {
     v.to_string()
 }
 
+/// The list filter for exactly the rows `offset..offset + limit` (`whole_days` of the list
+/// would add the rest of the last day: rows of the next page, or ids beyond a range).
 fn parse_filter(filter: &str, offset: i32, limit: i32) -> Option<girocrab_core::BookingFilter> {
     let mut v: serde_json::Value = serde_json::from_str(filter).ok()?;
     v["offset"] = serde_json::json!(offset);
     v["limit"] = serde_json::json!(limit);
+    v["whole_days"] = serde_json::json!(false);
     serde_json::from_value(v).ok()
+}
+
+/// Ids and dates of rows `offset..offset + limit`.
+fn fetch_ids(filter: &str, offset: i32, limit: i32) -> Result<Vec<(i64, String)>, String> {
+    let vault = crate::dispatch::shown_vault().ok_or("locked")?;
+    let f = parse_filter(filter, offset, limit).ok_or("filter")?;
+    let p = vault.list_transactions(f).map_err(|e| e.to_string())?;
+    Ok(p.transactions
+        .into_iter()
+        .map(|t| (t.id, t.booking_date))
+        .collect())
 }
 
 fn count_rows(filter: &str) -> Option<i32> {
@@ -541,7 +744,11 @@ mod tests {
             p.queue
         );
         // the old answers start the new view's pages
-        assert_eq!(p.arrived(0, Some(page_of(100, "2026-01-01"))), vec![90]);
+        p.done();
+        assert_eq!(
+            p.arrived(0, Some(page_of(100, "2026-01-01"))).next,
+            vec![90]
+        );
     }
 
     #[test]
@@ -566,13 +773,98 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_page_is_asked_for_again() {
+    fn a_failed_page_in_view_is_tried_again_a_few_times_then_when_wanted_again() {
         let mut p = Pages::default();
         p.reset(1_000);
-        p.want(0, 10);
-        p.arrived(0, None);
+        assert_eq!(p.want(0, 10), vec![0, 1]);
+        for attempt in 1..MAX_ATTEMPTS {
+            p.done();
+            assert_eq!(p.arrived(0, None).next, vec![0], "attempt {attempt}");
+            assert_eq!(p.attempts(0), attempt);
+        }
+        p.done();
+        assert!(p.arrived(0, None).next.is_empty(), "no endless retries");
         assert!(!p.pages.contains_key(&0));
-        assert!(p.want(0, 10).contains(&0));
+        p.done();
+        assert!(
+            p.want(0, 10).contains(&0),
+            "asked for again when the view moves"
+        );
+    }
+
+    #[test]
+    fn a_failed_page_out_of_view_waits_until_it_is_wanted() {
+        let mut p = Pages::default();
+        p.reset(10_000);
+        p.want(0, 10);
+        p.want(5_000, 5_010);
+        p.done();
+        let a = p.arrived(0, None);
+        assert!(!a.next.contains(&0) && !p.queue.contains(&0));
+    }
+
+    #[test]
+    fn at_most_two_loads_run_also_across_a_refresh_or_a_new_filter() {
+        let mut p = Pages::default();
+        p.reset(1_000);
+        assert_eq!(p.want(0, 10).len(), IN_FLIGHT);
+        p.refresh();
+        assert!(p.want(0, 10).is_empty(), "the earlier loads still run");
+        p.reset(2_000);
+        assert!(p.want(0, 10).is_empty());
+        p.done();
+        assert_eq!(p.next().len(), 1, "a slot freed by an old load");
+    }
+
+    #[test]
+    fn an_evicted_page_is_reported() {
+        let mut p = Pages::default();
+        p.reset(100_000);
+        let mut evicted = Vec::new();
+        for page in 0..(MAX_PAGES as i32 + 2) {
+            evicted.extend(p.arrived(page, Some(page_of(100, "2026-01-01"))).evicted);
+        }
+        assert_eq!(evicted, vec![0, 1]);
+    }
+
+    #[test]
+    fn the_changed_rows_reach_the_neighbours_day() {
+        let mut p = Pages::default();
+        p.reset(300);
+        // rows 97..=99 and 100..=101 are one day; 199/200 too
+        let mut a = page_of(97, "2026-03-04");
+        a.extend(rows(97, &[("2026-03-03", 1); 3]));
+        let mut b = rows(100, &[("2026-03-03", 1); 2]);
+        b.extend(rows(102, &vec![("2026-03-02", 1); 98]));
+        let c = rows(200, &[("2026-03-02", 1); 100]);
+        p.pages.insert(0, a);
+        p.pages.insert(1, b);
+        p.pages.insert(2, c);
+        // the header of row 97 shows the day sum that page 1 changes
+        assert_eq!(p.changed_rows(1, 100), (97, 299));
+        assert_eq!(p.changed_rows(0, 100), (0, 101));
+        p.pages.remove(&2);
+        assert_eq!(
+            p.changed_rows(1, 100),
+            (97, 200),
+            "unknown beyond: the next row only"
+        );
+    }
+
+    #[test]
+    fn loaded_bookings_stay_known_until_the_filter_changes() {
+        let mut p = Pages::default();
+        p.reset(1_000);
+        p.arrived(0, Some(rows(500, &[("2026-01-01", 1); 100])));
+        for page in 1..=(MAX_PAGES as i32) {
+            p.arrived(page, Some(page_of(100, "2026-01-01")));
+        }
+        assert!(p.row_of(510).is_none(), "evicted");
+        assert!(p.knows(510));
+        p.refresh();
+        assert!(p.knows(510));
+        p.reset(1_000);
+        assert!(!p.knows(510));
     }
 
     #[test]
@@ -614,6 +906,20 @@ mod tests {
         assert_eq!(p.row_of(7_042), Some(342));
         assert_eq!(p.row_of(1), None);
         assert!(p.row(-1).is_none() && p.row(42).is_none());
+    }
+
+    #[test]
+    fn a_page_asks_for_exactly_its_rows() {
+        let list = r#"{"account_ids":[],"category_id":null,"include_subcategories":true,
+            "uncategorized_only":false,"search":null,"date_from":null,"date_to":null,"limit":300,
+            "offset":0,"scope":"All","merchant_key":null,"direction":"All","checked":null,
+            "whole_days":true,"amount_min_cents":null,"amount_max_cents":null,"with_balances":true}"#;
+        let f = parse_filter(list, 4_200, PAGE).expect("the list filter parses");
+        assert_eq!(
+            (f.offset, f.limit, f.whole_days),
+            (4_200, PAGE as u32, false)
+        );
+        assert!(f.with_balances, "the rest stays as the list asks");
     }
 
     #[test]
