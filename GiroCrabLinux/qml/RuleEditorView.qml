@@ -14,6 +14,8 @@ Sheet {
     property var draft: null       // Rule being edited
     /// Rule waiting for the delete confirmation.
     property var ruleToDelete: null
+    /// The rule of „Speichern & anwenden“ while its scope question is open.
+    property var ruleToSave: null
     /// The list filter (#435): tokens with * and ?.
     property string searchText: ""
     readonly property bool isFiltering: searchText.trim() !== ""
@@ -36,10 +38,28 @@ Sheet {
     // a rule that only sets tags (#580) has no category (id 0)
     function categoryName(id) { if (id === 0) return qsTr("Nur Tags"); const c = AppModel.categoryByID(id); return c ? c.path : "?" }
     function tagNames(ids) { return TagsModel.tags.filter(t => ids.indexOf(t.id) >= 0).map(t => "#" + t.name).join(" ") }
+
+    // MARK: tag counts (#580): matching bookings that carry all of a rule's tags, off the GUI thread
+    /// rule id → count; absent: no tags, paused, or not counted yet.
+    property var tagCounts: ({})
+    /// Changes whenever the counts may have: a rule's tags, state or hits, or a tag's bookings.
+    readonly property string tagCountsKey: {
+        if (!visible) return ""
+        const key = []
+        for (const r of AppModel.rules) if (r.tag_ids && r.tag_ids.length)
+            key.push([r.id, r.enabled ? 1 : 0, r.match_count, r.pattern, r.field, r.match_kind].concat(r.tag_ids).join(","))
+        for (const t of TagsModel.tags) key.push(t.id + ":" + t.booking_count)
+        return key.join(";")
+    }
+    onTagCountsKeyChanged: if (tagCountsKey !== "") AppModel.loadOffMain("ruleTagCounts", () => [["rule_tag_counts"]], r => {
+        const map = {}
+        for (const row of r[0]) if (map[row.rule_id] === undefined) map[row.rule_id] = row.booking_count
+        editor.tagCounts = map
+    }, () => {})
     function select(rule) { selection = rule.id; draft = Object.assign({}, rule) }
     function newRule() { selection = null; draft = AppModel.newRuleDraft(null) }
-    function save(rule) {
-        const id = AppModel.saveRule(rule)
+    function save(rule, onlyUncategorized) {
+        const id = AppModel.saveRule(rule, onlyUncategorized)
         if (id !== null) {
             selection = id
             const r = AppModel.rules.find(r => r.id === id)
@@ -174,7 +194,7 @@ Sheet {
                             required property int index
                             readonly property bool selected: editor.selection === modelData.id
                             readonly property int rank: AppModel.rules.findIndex(r => r.id === modelData.id) + 1
-                            width: ListView.view.width; height: 44
+                            width: ListView.view.width; height: Math.max(rr.modelData.tag_ids && rr.modelData.tag_ids.length ? 58 : 44, ruleText.implicitHeight + 12)
                             opacity: list.dragID === modelData.id ? 0.5 : 1
                             Rectangle {
                                 anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6
@@ -221,23 +241,33 @@ Sheet {
                                 SFIcon { symbol: rr.modelData.enabled ? "wand.and.stars" : "pause.circle"; size: 16
                                          color: rr.modelData.enabled ? Theme.readable(editor.color(rr.modelData)) : Theme.secondary
                                          Accessible.name: rr.modelData.enabled ? "" : qsTr("Pausiert") }
-                                ColumnLayout {
+                                ColumnLayout { id: ruleText
                                     spacing: 1; Layout.fillWidth: true
                                     // rule names are mostly payees ("Miete Müller")
-                                    Text { text: rr.modelData.name; font.pixelSize: Theme.body; color: Theme.text; elide: Text.ElideRight; Layout.fillWidth: true; Sensitive {} }
+                                    Text { text: rr.modelData.name; font.pixelSize: Theme.body; color: Theme.text; elide: Text.ElideRight; Layout.fillWidth: true
+                                           wrapMode: Text.Wrap; maximumLineCount: 2; Sensitive {} }   // lineLimit(2) (#650)
                                     Text { text: "→ " + editor.categoryName(rr.modelData.category_id); font.pixelSize: Theme.caption; color: Theme.secondary; elide: Text.ElideRight; Layout.fillWidth: true
-                                           Sensitive { labels: true } }
+                                           wrapMode: Text.Wrap; maximumLineCount: 2; Sensitive { labels: true } }
                                     // tag names are always covered in a report (#228)
                                     Text { visible: (rr.modelData.tag_ids || []).length > 0; text: editor.tagNames(rr.modelData.tag_ids || [])
                                            font.pixelSize: Theme.caption; color: Theme.secondary; elide: Text.ElideRight; Layout.fillWidth: true; Sensitive {} }
                                 }
-                                Rectangle {
-                                    implicitWidth: cnt.implicitWidth + 12; implicitHeight: cnt.implicitHeight + 2; radius: height / 2
-                                    color: Theme.withAlpha(Theme.secondary, 0.15)
-                                    Accessible.name: qsTr("%1 Treffer").arg(rr.modelData.match_count)
-                                    Text { id: cnt; anchors.centerIn: parent; text: rr.modelData.match_count; font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.text }
-                                }
+                                RuleCountBadge { rule: rr.modelData; tagged: editor.tagCounts[rr.modelData.id] ?? null }
                             }
+                        }
+                    }
+                    // exchangeBar: rules (with their tags) to and from a file (#1057), the same
+                    // menu button as in the tag manager
+                    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 10; Layout.rightMargin: 10; Layout.topMargin: 4; Layout.bottomMargin: 4
+                        Item { Layout.fillWidth: true }
+                        IconButton {
+                            id: exchangeButton
+                            symbol: "square.and.arrow.up.on.square"
+                            ToolTip.text: qsTr("Regeln importieren oder exportieren")
+                            onClicked: exchangeMenu.popup(exchangeButton, 0, exchangeButton.height)
                         }
                     }
                 }
@@ -251,7 +281,7 @@ Sheet {
                         visible: editor.draft !== null
                         rule: editor.draft
                         onEdited: r => editor.draft = r
-                        onSaveRequested: r => editor.save(r)
+                        onSaveRequested: r => editor.ruleToSave = r
                         onDeleteRequested: r => editor.ruleToDelete = r
                     }
                     // ContentUnavailableView
@@ -273,6 +303,34 @@ Sheet {
         }
     }
 
+    // RuleEditorView.swift › RuleCountBadge (#580): bookings the rule categorised and, for a rule
+    // that adds tags, its matching bookings that carry all of them – "8", "1 | 3", "– | 2". Which
+    // rule gave a tag is not stored, so the second number counts every matching booking with them.
+    component RuleCountBadge: Rectangle {
+        id: badge
+        property var rule
+        /// null: no tags, paused, or not counted yet.
+        property var tagged: null
+        readonly property string categorised: rule.category_id === 0 ? "" : String(rule.match_count)
+        readonly property string label: categorised !== "" && tagged !== null ? categorised + " | " + tagged
+            : categorised !== "" ? categorised : tagged !== null ? "– | " + tagged : ""
+        readonly property string explanation: {
+            const parts = []
+            if (rule.category_id !== 0) parts.push(qsTr("Von dieser Regel kategorisiert: %1").arg(rule.match_count))
+            if (tagged !== null) parts.push(qsTr("Passend und mit ihren Tags: %1").arg(tagged))
+            return parts.join("\n")
+        }
+        visible: label !== ""
+        implicitWidth: cnt.implicitWidth + 12; implicitHeight: cnt.implicitHeight + 2; radius: height / 2
+        color: Theme.withAlpha(Theme.secondary, 0.15)
+        Accessible.name: explanation
+        Text { id: cnt; anchors.centerIn: parent; text: badge.label; font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.text }
+        HoverHandler { id: badgeHover }
+        ToolTip.visible: badgeHover.hovered
+        ToolTip.delay: 600
+        ToolTip.text: explanation
+    }
+
     // the context menu of a rule row
     AppMenu {
         id: ruleMenu
@@ -285,8 +343,22 @@ Sheet {
         AppMenuItem { text: qsTr("Ans Ende"); icon.name: SF.icon("arrow.down.to.line"); enabled: editor.menuIndex >= 0 && editor.menuIndex < AppModel.rules.length - 1
                       onTriggered: editor.moveRule(editor.menuRule.id, AppModel.rules.length - 1) }
         AppMenuSeparator {}
+        AppMenuItem { text: qsTr("Exportieren …"); icon.name: SF.icon("square.and.arrow.up"); onTriggered: exchange.exportRules([editor.menuRule.id]) }
+        AppMenuSeparator {}
         AppMenuItem { text: qsTr("Regel löschen …"); icon.name: SF.icon("trash"); onTriggered: editor.ruleToDelete = editor.menuRule }
     }
+
+    // the menu of the exchange bar (#1057)
+    AppMenu {
+        id: exchangeMenu
+        AppMenuItem { text: qsTr("Regeln importieren …"); onTriggered: exchange.startImport() }
+        AppMenuSeparator {}
+        AppMenuItem { text: qsTr("Alle Regeln exportieren …"); enabled: AppModel.rules.length > 0; onTriggered: exchange.exportRules([]) }
+        AppMenuItem { text: qsTr("Ausgewählte Regel exportieren …"); enabled: editor.selection !== null
+                      onTriggered: exchange.exportRules([editor.selection]) }
+    }
+    // .ruleTagExchange(export:importing:)
+    RuleTagExchange { id: exchange }
 
     // .confirmationDialog("Regel löschen?")
     ConfirmDialog {
@@ -300,5 +372,27 @@ Sheet {
         message: qsTr("Buchungen, die diese Regel kategorisiert hat, sind danach wieder ohne Kategorie. Das lässt sich nicht widerrufen.")
         actionTitle: qsTr("Löschen")
         onConfirmed: editor.remove(current)
+    }
+
+    // RuleForm: .confirmationDialog("Auf welche Buchungen soll die Regel angewendet werden?")
+    // { "Nur unkategorisierte Buchungen"; "Alle Buchungen" (.destructive with a category); "Abbrechen" }
+    ConfirmDialog {
+        id: saveScope
+        property var current: null
+        visible: editor.ruleToSave !== null
+        parent: Overlay.overlay
+        onAboutToShow: current = editor.ruleToSave
+        onClosed: editor.ruleToSave = null
+        heading: qsTr("Auf welche Buchungen soll die Regel angewendet werden?")
+        // only a category can overwrite one set by hand; a tag-only rule (#580) just adds tags
+        message: current !== null && current.category_id !== 0
+                 ? qsTr("Bei „Alle Buchungen“ kann die Regel auch manuell gesetzte Kategorien überschreiben.") : ""
+        secondaryTitle: qsTr("Nur unkategorisierte Buchungen")
+        // three long choices: a vertical list as on the Mac, fits at any text size
+        stackedButtons: true
+        actionTitle: qsTr("Alle Buchungen")
+        destructive: current !== null && current.category_id !== 0
+        onSecondary: editor.save(current, true)
+        onConfirmed: editor.save(current, false)
     }
 }

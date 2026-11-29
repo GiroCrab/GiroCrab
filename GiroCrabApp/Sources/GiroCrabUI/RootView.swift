@@ -32,6 +32,9 @@ public struct GiroCrabScenes: Scene {
         let model = AppModel(options: options)
         sharedModel = model
         GiroCrabTips.configure(options)
+        #if os(macOS)
+        MacAutoLock.install(for: model)
+        #endif
         return model
     }
 
@@ -47,6 +50,10 @@ public struct GiroCrabScenes: Scene {
                 .modifier(AutoLockOnBackground(model: model))
                 .privacyModeEnvironment()
                 .listSettingsEnvironment()
+                // `girocrab://transfer?…` from another app or a web page (PaymentLink); the
+                // open main window takes it instead of a new one being made for it.
+                .onOpenURL { model.openLink($0) }
+                .handlesExternalEvents(preferring: [PaymentLink.scheme], allowing: ["*"])
                 #if os(macOS)
                 .appTextSize(textSize.effective)
                 .modifier(MenuBarBridge(model: model))
@@ -54,6 +61,10 @@ public struct GiroCrabScenes: Scene {
                 .frame(minHeight: 480, maxHeight: .infinity)
                 #endif
         }
+        .handlesExternalEvents(matching: [PaymentLink.scheme])
+        #if os(iOS)
+        .commands { AppMenuCommands(model: model) }
+        #endif
         #if os(macOS)
         // Fits a 13" MacBook Air (1470 × 956 pt) with room for the Dock.
         .defaultSize(width: 1280, height: 820)
@@ -63,12 +74,22 @@ public struct GiroCrabScenes: Scene {
             BookingCommands(model: model)
             AppCommands(model: model, openWindow: openWindow)
             SidebarCommands()
-            ToolbarCommands()
+            MainToolbarCommands(model: model)
             ViewCommands(model: model)
         }
         #endif
 
         #if os(macOS)
+        Window("Regeln", id: RuleEditorWindow.id) {
+            RuleEditorWindow()
+                .environment(model)
+                .appTextSize(textSize.effective)
+                .preferredColorScheme(appearance.colorScheme)
+        }
+        .defaultSize(width: 920, height: 660)
+        .windowResizability(.contentMinSize)
+        .commandsRemoved()
+
         Window("Mitteilungen", id: "announcements") {
             AnnouncementsListView()
                 .appTextSize(textSize.effective)
@@ -180,6 +201,10 @@ public struct GiroCrabRootView: View {
                     .transformEnvironment(\.reportRedaction) { $0.formUnion(model.reportRedaction.union(LaunchOptions.current.redaction)) }
                     .onAppear { StartupClock.mark("MainSplitView appear") }
                     #if os(macOS)
+                    .onChange(of: model.ruleEditorRequest, initial: true) {
+                        guard model.showRuleEditor else { return }
+                        openWindow(id: RuleEditorWindow.id)
+                    }
                     // screenshots: --demo-sheet report[:<sheet>] captures the open
                     // view or demo sheet, as "Problem melden" would; once, also
                     // after a lock/unlock brings this view back
@@ -450,16 +475,22 @@ struct MainSplitView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(EnableBankingKeySync.noticeSuppressedKey) private var enableBankingNoticeSuppressed = false
     @Environment(\.textScale) private var textScale
+    @AppStorage(ViewLayout.inspectorKey) private var showInspector = true
     #if os(macOS)
     @State private var columns: NavigationSplitViewVisibility = .all
-    @AppStorage(ViewLayout.inspectorKey) private var showInspector = true
     @State private var inspectorWidth: CGFloat = InspectorWidth.standard
     @State private var inspectorDragStart: CGFloat?
     @State private var splitterHovered = false
     @State private var splitterCursorPushed = false
     @Environment(\.openSettings) private var openSettings
     #else
-    @State private var columns: NavigationSplitViewVisibility = .automatic
+    /// The sidebar opens on request (toolbar button): next to the detail column
+    /// the booking column needs the width.
+    @State private var columns: NavigationSplitViewVisibility = .detailOnly
+    @Environment(\.horizontalSizeClass) private var hSize
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var span = WindowSpan()
     #endif
 
     private var sidebar: some View {
@@ -475,14 +506,17 @@ struct MainSplitView: View {
             case .documents: DocumentsView()
             case .planned: PlannedPaymentsView()
             case .directDebits: DirectDebitsView()
+            case .subscriptions: SubscriptionsView()
             case .wealth: WealthView()
             case .bookings: AccountColumn()
             }
         }
-        #if os(macOS)
-        // The customizable toolbar belongs to the column, not to the view in
-        // it: its items must stay when Belege replaces the booking list
-        // (AppKit crashes on customizable items that come and go).
+        #if os(iOS)
+        // the booking list and the asset account bring their own ⋯ menu (`MainToolbar`)
+        .modifier(ColumnAppMenu(column: model.mainColumn))
+        #else
+        // The toolbar belongs to the column, not to the view in it: its items
+        // stay when Belege replaces the booking list.
         .modifier(MainToolbar())
         // Window title for both views here too, so the toolbar keeps the same
         // compact style (and height) when switching to Belege.
@@ -502,9 +536,9 @@ struct MainSplitView: View {
         } detail: {
             HStack(spacing: 0) {
                 bookingColumn
-                // Belege & PostBox has its own preview; the booking inspector would show whatever
-                // booking was selected last, whichever document is open.
-                if showInspector, model.mainColumn != .documents {
+                // Belege & Postbox has its own preview and Vermögen no booking list (#1808): the booking
+                // inspector has nothing to show there.
+                if showInspector, model.mainColumn.hasInspector {
                     inspectorSplitter
                     InspectorView()
                         .frame(width: inspectorWidth * textScale)
@@ -515,10 +549,11 @@ struct MainSplitView: View {
             // min widths: 240 (sidebar) + 560 + 280 (inspector) keep the minimum window size.
             // Must not depend on `inspectorWidth`: the split view re-lays out whenever these
             // change, which made the column jump while the splitter was dragged (#828).
-            .macColumnWidth(min: showInspector && model.mainColumn != .documents ? 560 + InspectorWidth.minimum * textScale : 560,
-                            ideal: showInspector && model.mainColumn != .documents ? 700 + InspectorWidth.standard * textScale : 700)
+            .macColumnWidth(min: showInspector && model.mainColumn.hasInspector ? 560 + InspectorWidth.minimum * textScale : 560,
+                            ideal: showInspector && model.mainColumn.hasInspector ? 700 + InspectorWidth.standard * textScale : 700)
         }
         .navigationSplitViewStyle(.balanced)
+        .sidebarDividerToTop()
     }
 
     /// Draggable grip between the booking column and the inspector; the system
@@ -526,7 +561,7 @@ struct MainSplitView: View {
     private var inspectorSplitter: some View {
         ZStack {
             Color.clear.frame(width: 10)
-            Color(nsColor: .separatorColor).frame(width: 1).frame(maxHeight: .infinity)
+            Theme.systemSeparator.frame(width: 1).frame(maxHeight: .infinity)
         }
         .contentShape(Rectangle())
         .frame(width: 10)
@@ -570,23 +605,164 @@ struct MainSplitView: View {
         }
     }
     #else
+    /// iOS/iPadOS: the booking column is the main area at every width, the
+    /// booking detail sits next to it when the window is wide enough and opens
+    /// as a sheet otherwise. The width decides, not the size class: a
+    /// three-column split shows only its (empty) detail column in a regular
+    /// but narrow window such as an unfolded iPhone Duo held upright, and the
+    /// system `.inspector` shows neither column nor sheet there.
+    @Environment(\.reportRedaction) private var reportRedaction
+
+    /// An iPhone inspector title reflects the current detail type. Booking titles use
+    /// the merchant or the same booking text as the list row.
+    private var bookingSheetTitle: String {
+        if model.mainColumn == .planned {
+            return model.plannedPayments.first { $0.id == model.selectedPlannedID }?.kindText ?? String(localized: "Geplant")
+        }
+        if model.mainColumn == .directDebits { return String(localized: "Mandat") }
+        if model.mainColumn == .subscriptions { return String(localized: "Vertrag") }
+        guard let b = model.selectedBooking else { return String(localized: "Buchung") }
+        let name = b.merchant.name.isEmpty ? b.bookingText : b.merchant.name
+        return name.isEmpty ? String(localized: "Buchung") : name
+    }
+
     private var splitView: some View {
-        NavigationSplitView(columnVisibility: $columns) {
-            sidebar
-        } content: {
-            bookingColumn
-        } detail: {
-            if model.mainColumn == .documents {
-                // the documents view has its own preview
-                Color.clear
-            } else {
+        HStack(spacing: 0) {
+            NavigationSplitView(columnVisibility: $columns) {
+                sidebar
+            } detail: {
+                bookingColumn
+                    .toolbar {
+                        // Only where the column has room: in a narrower window the
+                        // detail is a sheet anyway and the switch would do nothing.
+                        if inspectorFits {
+                            ToolbarItem(placement: .primaryAction) { inspectorToggle }
+                        }
+                    }
+            }
+            .navigationSplitViewStyle(.balanced)
+            if inspectorShown {
+                Divider().ignoresSafeArea()
                 InspectorView()
+                    .frame(width: inspectorWidth)
                     .frame(minHeight: 0, maxHeight: .infinity)
+                    .background(Theme.systemBackground.ignoresSafeArea())
             }
         }
-        .navigationSplitViewStyle(.balanced)
+        .onGeometryChange(for: WindowSpan.self) {
+            WindowSpan(width: $0.size.width, leading: $0.safeAreaInsets.leading, trailing: $0.safeAreaInsets.trailing)
+        } action: { span = $0 }
+        .capturableSheet(isPresented: Binding(
+            get: { !inspectorShown && model.showBookingSheet && hasDetailSelection },
+            // Only a dismissal by the user ends it: when the window gets wide
+            // enough the sheet gives way to the column and returns with the
+            // same booking once the window is narrow again.
+            set: { if !$0, !inspectorShown { model.showBookingSheet = false } }
+        )) {
+            // The booking title can contain the merchant. Generic detail titles
+            // can stay visible in the bug report.
+            NavigationStack {
+                InspectorView()
+                    .navigationTitle(model.mainColumn == .bookings ? reportRedaction.masking(bookingSheetTitle) : bookingSheetTitle)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Fertig") { model.showBookingSheet = false }
+                        }
+                    }
+            }
+            // The presentation can retain the dark launch appearance while
+            // the booking list has already switched to its effective scheme.
+            .preferredColorScheme(colorScheme)
+            .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        // Unfolding or widening the window (compact → regular) would otherwise
+        // bring the sidebar back as an overlay on top of the booking column.
+        .onChange(of: hSize) { _, new in
+            if new == .regular { columns = .detailOnly }
+        }
+        // Turning an iPad upright keeps a sidebar that was open as a column of its own,
+        // which leaves the booking column too little room next to the detail column.
+        .onChange(of: span.full < 1000) { _, narrow in
+            if narrow { columns = .detailOnly }
+        }
+        // In such a window the open sidebar takes its width from the main column (the
+        // documents view no longer fits beside it), so choosing an entry closes it again,
+        // as the push to the detail does on an iPhone.
+        .background(SidebarSelectionWatcher {
+            if span.full < 1000 { columns = .detailOnly }
+        })
+    }
+
+    /// Room for the booking column (about a phone's width) next to the detail
+    /// column. The documents view has its own preview, and „Vermögen“ has nothing to
+    /// select: the column would show the booking picked last in another list.
+    private var inspectorFits: Bool {
+        model.mainColumn != .documents && model.mainColumn != .wealth && span.full >= 760 * textScale
+    }
+
+    /// The detail column is on screen: there is room for it and the user has not
+    /// hidden it. Hidden, the detail opens as a sheet like in a narrow window (#1746).
+    private var inspectorShown: Bool { showInspector && inspectorFits }
+
+    /// Hides or shows the detail column; the choice is kept like on the Mac
+    /// (`ViewLayout.inspectorKey`, the same switch as „Informationen ausblenden“ there).
+    private var inspectorToggle: some View {
+        Button {
+            // A booking tapped while the column was showing asked for no sheet:
+            // hiding the column must not open one for it.
+            if showInspector { model.showBookingSheet = false }
+            showInspector.toggle()
+        } label: {
+            Label(showInspector ? "Informationen ausblenden" : "Informationen einblenden", systemImage: "sidebar.trailing")
+        }
+    }
+
+    /// The list in the booking column has a selection the detail sheet can show.
+    private var hasDetailSelection: Bool {
+        switch model.mainColumn {
+        case .bookings: model.selectedBookingID != nil
+        case .planned: model.selectedPlannedID != nil
+        case .directDebits: model.selectedMandateID != nil
+        case .subscriptions: model.selectedSubscriptionID != nil
+        case .documents, .wealth: false
+        }
+    }
+
+    /// Up to about 1000 pt the two columns meet on the centre line of the window,
+    /// which is the fold of an open iPhone Duo; wider windows give the list more.
+    private var inspectorWidth: CGFloat {
+        if span.full < 1000 { return span.width - (span.full / 2 - span.leading) }
+        return min(max(span.width * 0.4, 320 * textScale), 440 * textScale)
+    }
+
+    /// Reports a new sidebar selection without making the split view read it: a body that
+    /// depends on the selection re-lays out every column on each change (`AppModel.mainColumn`).
+    private struct SidebarSelectionWatcher: View {
+        @Environment(AppModel.self) private var model
+        let changed: () -> Void
+
+        var body: some View {
+            Color.clear.onChange(of: model.sidebarSelection) { changed() }
+        }
+    }
+
+    /// Width inside the safe area plus the horizontal insets around it.
+    private struct WindowSpan: Equatable {
+        var width: CGFloat = 0
+        var leading: CGFloat = 0
+        var trailing: CGFloat = 0
+        var full: CGFloat { width + leading + trailing }
     }
     #endif
+
+    /// A sync prompt presented from the main window only outside "Alle abrufen": during a
+    /// run the sync window hosts it, and a dismissal there must not clear it here.
+    private func outsideSyncRun<T>(_ key: ReferenceWritableKeyPath<AppModel, T?>) -> Binding<T?> {
+        Binding(get: { model.syncRun == nil ? model[keyPath: key] : nil },
+                set: { if model.syncRun == nil { model[keyPath: key] = $0 } })
+    }
 
     var body: some View {
         @Bindable var model = model
@@ -597,10 +773,11 @@ struct MainSplitView: View {
         .manualLoanSheets(model)
         .openingBalanceSheet(model)
         .offlineAccountSheets(model)
+        .cryptoHoldingSheets(model)
         .tangibleAssetSheets(model)
         .modifier(AdvanziaBackgroundModifier())
         #if os(macOS)
-        // AppModel.openSettings(_:), e.g. the merchant-logo tip → Settings › Händler-Logos
+        // AppModel.openSettings(_:), e.g. the merchant-logo tip → Settings › Allgemein › Logos
         .onChange(of: model.settingsRequested) { _, requested in
             guard requested else { return }
             model.settingsRequested = false
@@ -612,6 +789,9 @@ struct MainSplitView: View {
                 .environment(model)
         }
         #if os(macOS)
+        .capturableSheet(isPresented: Bindable(ToolbarLayoutStore.shared).isCustomizing) {
+            ToolbarCustomizeSheet()
+        }
         // the draft is stored once the sheet is really gone, not when another
         // sheet opens on top of it
         .capturableSheet(isPresented: $model.showTagManager, onDismiss: { model.applyTagDraft() }) {
@@ -619,10 +799,12 @@ struct MainSplitView: View {
                 .environment(model)
         }
         #endif
+        #if os(iOS)
         .capturableSheet(isPresented: $model.showRuleEditor) {
-            RuleEditorView(initialDraft: model.ruleDraft)
+            RuleEditorView()
                 .environment(model)
         }
+        #endif
         .capturableSheet(isPresented: $model.showCommandPalette, onDismiss: {
             // Follow-up sheet/popover chosen in the palette: opened once the
             // palette is really gone, instead of after a guessed delay.
@@ -680,40 +862,62 @@ struct MainSplitView: View {
                 .interactiveDismissDisabled(model.transferBusy)
         }
         .capturableSheet(isPresented: Binding(get: { model.splitBooking != nil }, set: { if !$0 { model.splitBooking = nil } })) {
-            if let b = model.splitBooking { SplitSheet(booking: b).environment(model) }
+            if let b = model.splitBooking { SplitSheet(booking: b, presetPercent: model.splitPresetPercent).environment(model) }
+        }
+        .capturableSheet(isPresented: Binding(get: { model.refundPickerBooking != nil }, set: { if !$0 { model.refundPickerBooking = nil } })) {
+            if let booking = model.refundPickerBooking {
+                RefundPickerSheet(booking: booking).environment(model).id("\(model.vaultRevision)|\(booking.id)")
+            }
         }
         .capturableSheet(item: $model.payeeCheck) { _ in
             PayeeCheckSheet()
                 .environment(model)
                 .interactiveDismissDisabled()
         }
-        .capturableSheet(item: $model.activeChallenge) { _ in
+        // "Alle abrufen" over several logins: one window for the whole run, which hosts
+        // the prompts below (docs/ABRUF_UI.md); they show here only outside a run.
+        .capturableSheet(isPresented: Binding(get: { model.syncRun != nil },
+                                              set: { if !$0 { model.closeSyncRun() } })) {
+            SyncRunSheet()
+                .environment(model)
+                .interactiveDismissDisabled()
+        }
+        .capturableSheet(item: outsideSyncRun(\.activeChallenge)) { _ in
             TwoFactorSheet()
                 .environment(model)
                 .interactiveDismissDisabled()
         }
-        .capturableSheet(item: $model.webLoginConnection) { c in
-            Group {
-                if c.connector == .tradeRepublic { WebLoginSheet(connection: c) }
-                else if c.connector == .amazonOrders { AmazonWebSheet(connection: c) }
-                else if c.connector == .fnz { FnzWebSheet(connection: c) }
-                else if c.connector == .equatePlus { EquatePlusWebSheet(connection: c) }
-                else if c.connector == .quirion { QuirionWebSheet(connection: c) }
-                else if c.connector == .schwaebischHall { SchwaebischHallWebSheet(connection: c) }
-                else { PortalWebSheet(connection: c) }
-            }
-            .environment(model)
+        .capturableSheet(item: outsideSyncRun(\.webLoginConnection), onDismiss: {
+            // "Alle Konten abrufen": the next login once this window is really gone
+            let next = model.afterWebLoginDismiss
+            model.afterWebLoginDismiss = nil
+            next?()
+        }) { c in
+            WebLoginContent(connection: c)
+                // "Alle Konten abrufen": where the batch stands, and a way to end it from here
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if model.isPortalInSyncBatch(c) {
+                        HStack {
+                            SyncBatchProgressLabel()
+                            Spacer()
+                            Button("Alle abbrechen") { model.cancelAllSync() }
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.bar)
+                    }
+                }
+                .environment(model)
         }
-        .capturableSheet(item: $model.setupRequest) { req in
+        .capturableSheet(item: outsideSyncRun(\.setupRequest)) { req in
             BankSetupSheet(request: req)
                 .environment(model)
         }
-        .capturableSheet(item: $model.pendingLogin) { login in
+        .capturableSheet(item: outsideSyncRun(\.pendingLogin)) { login in
             PinSheet(connection: login.connection)
                 .environment(model)
         }
         #if os(iOS)
-        .capturableSheet(isPresented: $model.showSettings) {
+        .capturableSheet(isPresented: $model.showSettings, onDismiss: { model.settingsDismissed() }) {
             NavigationStack { SettingsView() }
                 .environment(model)
         }
@@ -731,22 +935,8 @@ struct MainSplitView: View {
         } message: {
             Text(model.transferCancelNotice?.message ?? "")
         }
-        .alert(model.errorTitle ?? String(localized: "Etwas ist schiefgelaufen"),
-               isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
-            if let retry = model.errorRetry {
-                Button("Erneut versuchen") { model.errorOnClose = nil; model.errorMessage = nil; retry() }
-            }
-            ForEach(Array(model.errorAlternatives.enumerated()), id: \.offset) { _, alt in
-                Button(alt.title) { model.errorOnClose = nil; model.errorMessage = nil; alt.action() }
-            }
-            if let close = model.errorCloseTitle {
-                Button(close, role: .cancel) { model.errorMessage = nil }
-            } else {
-                Button("OK", role: .cancel) { model.errorMessage = nil }
-            }
-        } message: {
-            Text(model.errorMessage ?? "")
-        }
+        // while the sync window is open, its own copy of the alert shows instead
+        .modifier(ModelErrorAlert(enabled: model.syncRun == nil))
         // After the upgrade: GiroCrab's own FinTS registration or keep the user's (asked once).
         .alert("Welche FinTS-Registrierung soll GiroCrab verwenden?",
                isPresented: Binding(get: { model.offerProductIDChoice }, set: { _ in })) {
@@ -763,6 +953,19 @@ struct MainSplitView: View {
                        isPresented: Binding(get: { model.enableBankingAdoptNotice != nil },
                                             set: { if !$0 { model.enableBankingAdoptNotice = nil } }),
                        presenting: model.enableBankingAdoptNotice) { _ in
+                    Button("OK") {}
+                } message: { notice in
+                    Text(notice.message)
+                }
+                .dialogSuppressionToggle(isSuppressed: $enableBankingNoticeSuppressed)
+        }
+        .background {
+            Color.clear
+                .alert("Enable-Banking-Anwendung synchronisiert",
+                       // after the default application's notice, never on top of it
+                       isPresented: Binding(get: { model.enableBankingLoginNotice != nil && model.enableBankingAdoptNotice == nil },
+                                            set: { if !$0 { model.enableBankingLoginNotice = nil } }),
+                       presenting: model.enableBankingLoginNotice) { _ in
                     Button("OK") {}
                 } message: { notice in
                     Text(notice.message)
@@ -842,6 +1045,7 @@ enum ToolbarSearch {
     @MainActor
     static func focus() {
         let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.toolbar != nil }
+        // A view without search has no search item: ⌘F does nothing there.
         guard let window, let item = window.toolbar?.items.compactMap({ $0 as? NSSearchToolbarItem }).first else {
             FileHandle.standardError.write("ToolbarSearch: no search field\n".data(using: .utf8)!)
             return
@@ -850,3 +1054,4 @@ enum ToolbarSearch {
     }
 }
 #endif
+

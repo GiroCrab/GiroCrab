@@ -1,8 +1,8 @@
 # easybank-Anbindung (ehemals Barclays Deutschland)
 
 <!-- sync:connector-note:start -->
-> **Hinweis / Note:** Dieser Connector ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zur easybank. Schnittstelle: inoffiziell. Bei inoffiziellen Schnittstellen kann die Nutzung gegen die Nutzungsbedingungen der Bank verstoßen.
-> This connector is an independent community project and is not affiliated with easybank. Interface: unofficial. Using unofficial interfaces may violate the bank's terms of service.
+> **Hinweis / Note:** Dieser Connector ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zum Anbieter easybank. Schnittstelle: inoffiziell. Bei inoffiziellen Schnittstellen kann die Nutzung gegen die Nutzungsbedingungen des Anbieters verstoßen.
+> This connector is an independent community project and is not affiliated with easybank. Interface: unofficial. Using unofficial interfaces may violate the provider's terms of service.
 <!-- sync:connector-note:end -->
 
 Status: **funktioniert** (live getestet 2026-11-14: Login, SMS-TAN, Karten, Umsätze) –
@@ -89,8 +89,8 @@ Mapping: `AccountKind::CreditCard`, `external_ref` = `Number`, Saldo = `CurrentB
   `Skip` = `PageIndex*50`, solange `HasMore`. Sortierung: neueste zuerst (trotz `Ascending`).
 * **TAN für lange Zeiträume:** Die Web-App verlangte bei „180 Tage“ eine SMS-TAN
   (`OTPRequired: true` → `SendOTP` → erneut mit `TwoFactorAuthentication.Password = <mTAN>`).
-  Zeitraum wie bei allen Banken: erster Abruf `sync.days_back` (Standard 90 Tage), danach ab der
-  neuesten Buchung − 10 Tage; Obergrenze 730 Tage (Portal). Bei `OTPRequired` fällt der Connector
+  Zeitraum wie bei allen Banken: erster Abruf `sync.days_back` (Standard „max“, hier 730 Tage,
+  `connectors/history.rs`), danach ab der neuesten Buchung − 10 Tage; Obergrenze 730 Tage (Portal). Bei `OTPRequired` fällt der Connector
   auf 89 Tage zurück.
 
 ### Felder je Buchung → `RemoteTransaction`

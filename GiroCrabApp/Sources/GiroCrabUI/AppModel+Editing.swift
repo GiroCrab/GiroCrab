@@ -18,6 +18,12 @@ extension AppModel {
         return selectedBookingIDs.compactMap(self.booking(withID:))
     }
 
+    /// Keep a booking's category source intact when it already has the chosen category.
+    func setCategoryFromPicker(_ categoryID: Int64?, for booking: Booking) {
+        let changed = categorizeTargets(for: booking).filter { $0.categoryId != categoryID }
+        setCategory(categoryID, for: changed)
+    }
+
     /// Bookings dragged onto a sidebar category (#366); false when `items`
     /// carry no loaded booking.
     func dropBookings(_ items: [String], onCategory categoryID: Int64) -> Bool {
@@ -32,16 +38,20 @@ extension AppModel {
     /// So the rows show the new category at once and everything derived from it
     /// (totals, counts, KPIs) follows from a background refresh.
     func setCategory(_ categoryID: Int64?, for bookings: [Booking]) {
-        guard let vault, !bookings.isEmpty else { return }
+        setCategory(categoryID, forBookingIDs: bookings.map(\.id))
+    }
+
+    private func setCategory(_ categoryID: Int64?, forBookingIDs bookingIDs: [Booking.ID]) {
+        guard let vault, !bookingIDs.isEmpty else { return }
         do {
-            for b in bookings { try vault.setTransactionCategory(transactionId: b.id, categoryId: categoryID) }
+            for id in bookingIDs { try vault.setTransactionCategory(transactionId: id, categoryId: categoryID) }
         } catch {
             // Partly written: show the database state as before (synchronous).
             errorMessage = describe(error)
             reloadAfterCategoryChange()
             return
         }
-        showCategory(categoryID, on: Set(bookings.map(\.id)))
+        showCategory(categoryID, on: Set(bookingIDs))
         // Merchant histories count categories: keep the shown one until the new one is in.
         refreshSelectedBookingHistory()
         // Rule counts and the investment dashboard: reload only when on screen,
@@ -121,16 +131,17 @@ extension AppModel {
                     return CategoryRefresh(
                         page: page,
                         flow: flow,
-                        categories: try vault.listCategoriesFilteredAmount(dateFrom: from, dateTo: to, accountIds: sums.accounts, checked: sums.checked, direction: sums.direction, amountMinCents: sums.amount.minCents, amountMaxCents: sums.amount.maxCents),
-                        uncategorized: try uncategorizedQuery.map { Int(try vault.countTransactions(filter: $0)) },
+                        categories: try vault.listCategoriesFilteredAmount(dateFrom: from, dateTo: to, accountIds: sums.accounts, checked: sums.checked, direction: sums.direction, amountMinCents: sums.amount.minCents, amountMaxCents: sums.amount.maxCents, tagIds: [], untaggedOnly: false),
+                        uncategorized: Int(try vault.countTransactions(filter: uncategorizedQuery)),
                         groups: try vault.listAccountGroups(),
                         userGroups: try vault.listUserGroups()
                     )
                 }
                 guard !Task.isCancelled, let self, self.vault === vault else { return }
+                self.categoryRefreshTask = nil // done (a newer edit cancels this one first)
                 if generation == self.listGeneration {
                     self.dropPendingPage()
-                    self.publish(r.page)
+                    self.publish(r.page, filter: filter)
                 }
                 let (nowFrom, nowTo) = self.periodRange
                 let nowSums = self.categorySumFilter
@@ -145,6 +156,8 @@ extension AppModel {
                     self.categories = r.categories
                     self.uncategorizedFilteredCount = r.uncategorized
                     self.categoryTree = Self.buildTree(r.categories)
+                    // the edit may have put a booking of the filter into another category
+                    self.loadScopeCategories()
                 }
                 self.applyAccountGroups(r.groups, r.userGroups)
             } catch {
@@ -309,10 +322,14 @@ extension AppModel {
         patchLoadedRows([booking.id]) { $0.note = note }
     }
 
-    func createCategory(name: String, parent: Int64?, symbol: String, color: String) {
+    func createCategory(name: String, parent: Int64?, symbol: String, color: String,
+                        assigning bookingIDs: [Booking.ID] = []) {
         guard let vault else { return }
-        runCore { _ = try vault.createCategory(name: name, parentId: parent, sfSymbol: symbol, colorHex: color) }
-        reloadCategories()
+        runCore {
+            let id = try vault.createCategory(name: name, parentId: parent, sfSymbol: symbol, colorHex: color)
+            reloadCategories()
+            setCategory(id, forBookingIDs: bookingIDs)
+        }
     }
 
     /// Changes one property of a category and keeps the others (#168) –
@@ -321,7 +338,7 @@ extension AppModel {
         guard let vault, var c = categories.first(where: { $0.id == id }) else { return }
         change(&c)
         runCore {
-            try vault.updateCategory(id: c.id, name: c.name, parentId: c.parentId,
+            try vault.updateCategory(id: c.id, name: c.editName, parentId: c.parentId,
                                      sfSymbol: c.sfSymbol, colorHex: c.colorHex)
         }
         reloadCategories()
@@ -332,7 +349,7 @@ extension AppModel {
     func renameCategory(_ id: Int64, to name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        editCategory(id) { $0.name = trimmed }
+        editCategory(id) { $0.editName = trimmed }
     }
 
     /// "Verschieben nach ▸" of a category: under another category, or to the
@@ -492,20 +509,26 @@ extension AppModel {
     func openRuleEditor(draft: Rule?) {
         ruleDraft = draft
         showRuleEditor = true
+        #if os(macOS)
+        ruleEditorRequest &+= 1
+        #endif
     }
 
-    @discardableResult
-    func saveRule(_ rule: Rule) -> Int64? {
-        guard let vault else { return nil }
+    func saveRule(_ rule: Rule, onlyUncategorized: Bool) async throws -> (id: Int64, application: Result<UInt32, Error>)? {
+        guard let pin = pinVault() else { throw CoreError.Database(message: "vault locked") }
+        let result: (id: Int64, application: Result<UInt32, Error>)
         do {
-            let id = try vault.saveRule(rule: rule)
-            _ = try vault.applyRules(onlyUncategorized: false)
-            reloadAll()
-            return id
+            result = try await pin.run { vault in
+                let id = try vault.saveRule(rule: rule)
+                return (id, Result { try vault.applyRule(ruleId: id, onlyUncategorized: onlyUncategorized) })
+            }
         } catch {
-            showError(String(localized: "Regel konnte nicht gespeichert werden"), describe(error))
-            return nil
+            guard isCurrent(pin) else { return nil }
+            throw error
         }
+        guard isCurrent(pin) else { return nil }
+        reloadAll()
+        return result
     }
 
     func deleteRule(_ id: Int64) {

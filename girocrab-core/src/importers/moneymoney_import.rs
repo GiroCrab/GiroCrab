@@ -24,7 +24,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::fnv::fnv1a64;
 use crate::i18n::{tr, trf};
 use crate::iban::{normalize_iban, validate_iban};
-use crate::merchants::{FlowKind, MerchantResolver};
+use crate::merchants::{FlowKind, MerchantResolver, MerchantRules};
 use crate::models::*;
 use crate::money::parse_cents;
 use crate::text::parse_bool_loose;
@@ -130,6 +130,58 @@ pub fn fingerprint(date: &str, cents: i64, iban: &str, name: &str, purpose: &str
     format!("{:016x}", fnv1a64(key))
 }
 
+/// Key without the purpose (see `Existing::weak`). Without name and IBAN that
+/// would be date and amount only and join unrelated bookings (#1995), so it
+/// keeps the purpose then, minus the references MoneyMoney appends.
+fn weak_key(date: &str, cents: i64, iban: &str, name: &str, purpose: &str) -> String {
+    let bare = norm(iban).is_empty() && norm(name).is_empty();
+    let purpose = if bare {
+        purpose_text(purpose)
+    } else {
+        String::new()
+    };
+    fingerprint(date, cents, iban, name, &purpose)
+}
+
+/// The purpose without the SEPA references of MoneyMoney's exports (CSV
+/// ", Mandatsref: …, Gläubiger: …", camt `EREF+…`/`MREF+…`/`CRED+…` and `SVWZ+`)
+/// and of [`MmRow::stored_purpose`] (`EREF: …`).
+fn purpose_text(p: &str) -> String {
+    let cut = ["Mandatsref:", "Gläubiger:"]
+        .iter()
+        .filter_map(|m| p.find(m))
+        .filter(|&i| i == 0 || p[..i].ends_with(", "))
+        .min()
+        .unwrap_or(p.len());
+    purpose_without_refs(p[..cut].trim_end_matches([',', ' ']))
+        .split(' ')
+        .filter(|w| !["EREF+", "MREF+", "CRED+"].iter().any(|t| w.starts_with(t)))
+        .map(|w| w.strip_prefix("SVWZ+").unwrap_or(w))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A SEPA end-to-end reference (first word); `NOTPROVIDED` counts as none.
+fn e2e_ref(s: &str) -> Option<&str> {
+    let s = s.split_whitespace().next()?;
+    (!s.eq_ignore_ascii_case("NOTPROVIDED")).then_some(s)
+}
+
+/// The end-to-end reference inside a stored purpose (`EREF: …` from
+/// [`MmRow::stored_purpose`], `EREF+…` from camt).
+fn e2e_in_purpose(p: &str) -> Option<&str> {
+    let mut words = p.split_whitespace();
+    while let Some(w) = words.next() {
+        if w == "EREF:" {
+            return e2e_ref(words.next()?);
+        }
+        if let Some(v) = w.strip_prefix("EREF+") {
+            return e2e_ref(v);
+        }
+    }
+    None
+}
+
 impl MmRow {
     /// Category path parts (empty = uncategorised).
     pub(crate) fn category_path(&self) -> Vec<String> {
@@ -150,15 +202,22 @@ impl MmRow {
         )
     }
 
-    /// Key without the purpose (see `Existing::weak`).
+    /// See [`weak_key`].
     fn weak_fp(&self) -> String {
-        fingerprint(
+        weak_key(
             &self.booking_date,
             self.amount_cents,
             &self.iban,
             &self.name,
-            "",
+            &self.purpose,
         )
+    }
+
+    /// End-to-end reference: the EREF column, else an `EREF:` in the purpose
+    /// (same fallback as `load_existing`), so a CSV without that column keeps
+    /// conflicting references apart (#1995).
+    fn e2e(&self) -> Option<&str> {
+        e2e_ref(&self.end_to_end).or_else(|| e2e_in_purpose(&self.purpose))
     }
 
     /// Date, amount and name (see `Existing::named`); only for a row without
@@ -215,26 +274,13 @@ fn decode(data: &[u8]) -> String {
     }
 }
 
+/// Amount cell; a currency code or symbol next to the number is ignored.
 fn amount(s: &str) -> Option<i64> {
     let cleaned: String = s
         .chars()
-        .filter(|c| !matches!(c, '€' | '$' | '£') && !c.is_alphabetic())
+        .filter(|c| !matches!(c, '$' | '£') && !c.is_alphabetic())
         .collect();
-    let t = cleaned.trim();
-    if t.is_empty() {
-        return None;
-    }
-    if let Ok(v) = parse_cents(t) {
-        return Some(v);
-    }
-    // "1.234" / "-1.234.567": German grouping without decimals.
-    static GROUPED: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^([+-]?)(\d{1,3}(?:\.\d{3})+)$").unwrap());
-    GROUPED.captures(t).and_then(|c| {
-        let digits: String = c[2].chars().filter(|c| c.is_ascii_digit()).collect();
-        let v: i64 = digits.parse::<i64>().ok()?.checked_mul(100)?;
-        Some(if &c[1] == "-" { -v } else { v })
-    })
+    parse_cents(&cleaned).ok()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -589,8 +635,11 @@ pub(crate) struct Existing {
     fp: String,
     /// Without the purpose: MoneyMoney's exports append the SEPA references
     /// to the purpose (CSV ", Mandatsref: …", camt "EREF+… SVWZ+…"), while
-    /// the database keeps them apart.
+    /// the database keeps them apart. Keeps the purpose without name and IBAN
+    /// ([`weak_key`]).
     weak: String,
+    /// End-to-end reference (column, else from the stored purpose).
+    e2e: Option<String>,
     /// Date, amount and name only: the database import fills in the own IBAN
     /// for transfers that MoneyMoney only knows by account number (#94), the
     /// export leaves it empty.
@@ -621,7 +670,7 @@ pub(crate) fn load_existing(conn: &Connection, account_id: i64) -> CoreResult<Ve
         "SELECT id, booking_date, amount_cents, counterparty_iban, counterparty, purpose,
                 import_fp, category_source, note, deleted_ms IS NOT NULL, external_id,
                 splits_ms != 0 OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = transactions.id),
-                external_id LIKE 'mm-%', external_id LIKE 'mm-%' OR import_fp != ''
+                external_id LIKE 'mm-%', external_id LIKE 'mm-%' OR import_fp != '', end_to_end_id
          FROM transactions WHERE account_id = ?1
            AND NOT (deleted_ms IS NOT NULL
                     AND (external_id LIKE 'pending-%' OR external_id LIKE 'mm-switch-pending-hold-%'
@@ -642,12 +691,15 @@ pub(crate) fn load_existing(conn: &Connection, account_id: i64) -> CoreResult<Ve
             } else {
                 fp
             },
-            weak: fingerprint(&date, cents, &iban, &name, ""),
+            weak: weak_key(&date, cents, &iban, &name, &purpose),
+            e2e: e2e_ref(&r.get::<_, String>(14)?)
+                .or_else(|| e2e_in_purpose(&purpose))
+                .map(str::to_string),
             named: fingerprint(&date, cents, "", &name, ""),
             category_source: r.get(7)?,
             note: r.get(8)?,
             deleted: r.get(9)?,
-            bare_bank_purpose: bare.then(|| fold(&purpose)),
+            bare_bank_purpose: bare.then(|| fold(&purpose_without_refs(&purpose))),
             iban_norm: norm(&iban),
             name_fold: fold(&name),
             booking_date: date.clone(),
@@ -757,9 +809,16 @@ fn write_splits(
         if preserve_notes && !s.note.trim().is_empty() {
             st.notes += 1;
         }
-        lines.push((cat, s.amount_cents, split_note(s, preserve_notes)));
+        lines.push(crate::models::TransactionSplitInput {
+            uuid: None,
+            category_id: cat,
+            amount_cents: s.amount_cents,
+            note: split_note(s, preserve_notes),
+        });
     }
-    crate::planning::store_splits(conn, id, &lines)
+    crate::planning::store_splits(conn, id, &lines)?;
+    // the same import on two devices gives the same part UUIDs (CodeRabbit #1853)
+    crate::planning::derive_split_uuids(conn, id)
 }
 
 fn split_note(s: &MmSplit, own_note: bool) -> String {
@@ -776,41 +835,32 @@ fn join_notes(notes: impl IntoIterator<Item = String>) -> String {
 }
 
 /// For each row the existing booking it duplicates (index into `existing`).
-/// Both passes count as multisets – every existing booking is used once, so
-/// two identical coffees on one day stay two rows:
+/// All passes count as multisets – every existing booking is used once, so
+/// two identical coffees on one day stay two rows. A row and a booking whose
+/// end-to-end references differ never match ([`e2e_differs`]):
+/// 0. same date, amount and end-to-end reference (#1995),
 /// 1. exact fingerprint,
 /// 2. rows still unmatched: same date, amount and counterparty (purpose
-///    ignored), in order,
+///    ignored unless both are missing, [`weak_key`]), in order,
 /// 3. rows without counterparty IBAN: same date, amount and name,
 /// 4. [`match_folded_name`],
 /// 5. [`match_bank_without_counterparty`].
 pub(crate) fn match_existing(rows: &[MmRow], existing: &[Existing]) -> Vec<Option<usize>> {
-    let (mut out, mut used) = match_by_fingerprint(rows, existing);
-    let mut by_weak: HashMap<&str, std::collections::VecDeque<usize>> = HashMap::new();
-    for (j, e) in existing.iter().enumerate().filter(|(j, _)| !used[*j]) {
-        by_weak.entry(e.weak.as_str()).or_default().push_back(j);
-    }
-    for (r, m) in rows.iter().zip(out.iter_mut()).filter(|(_, m)| m.is_none()) {
-        if let Some(j) = by_weak
-            .get_mut(r.weak_fp().as_str())
-            .and_then(|q| q.pop_front())
-        {
-            used[j] = true;
-            *m = Some(j);
-        }
-    }
-    let mut by_name: HashMap<&str, std::collections::VecDeque<usize>> = HashMap::new();
-    for (j, e) in existing.iter().enumerate().filter(|(j, _)| !used[*j]) {
-        by_name.entry(e.named.as_str()).or_default().push_back(j);
-    }
-    for (r, m) in rows.iter().zip(out.iter_mut()).filter(|(_, m)| m.is_none()) {
-        if let Some(key) = r.named_fp()
-            && let Some(j) = by_name.get_mut(key.as_str()).and_then(|q| q.pop_front())
-        {
-            used[j] = true;
-            *m = Some(j);
-        }
-    }
+    let mut out: Vec<Option<usize>> = vec![None; rows.len()];
+    let mut used = vec![false; existing.len()];
+    let e2e_key =
+        |date: &str, cents: i64, id: Option<&str>| id.map(|id| format!("{date}|{cents}|{id}"));
+    let mut pass = |row_key: &dyn Fn(&MmRow) -> Option<String>,
+                    key: &dyn Fn(&Existing) -> Option<String>| {
+        match_by_key(rows, existing, &mut out, &mut used, row_key, key)
+    };
+    pass(
+        &|r| e2e_key(&r.booking_date, r.amount_cents, r.e2e()),
+        &|e| e2e_key(&e.booking_date, e.amount_cents, e.e2e.as_deref()),
+    );
+    pass(&|r| Some(r.fp()), &|e| Some(e.fp.clone()));
+    pass(&|r| Some(r.weak_fp()), &|e| Some(e.weak.clone()));
+    pass(&MmRow::named_fp, &|e| Some(e.named.clone()));
     match_folded_name(rows, existing, &mut out, &mut used);
     match_bank_without_counterparty(rows, existing, &mut out, &mut used);
     out
@@ -841,6 +891,7 @@ pub(crate) fn match_folded_name(
                 && e.amount_cents == r.amount_cents
                 && e.name_fold == name
                 && (iban.is_empty() || e.iban_norm.is_empty() || e.iban_norm == iban)
+                && !e2e_differs(r, e)
         });
         if let Some(j) = hit {
             used[j] = true;
@@ -855,20 +906,75 @@ pub(crate) fn match_by_fingerprint(
     rows: &[MmRow],
     existing: &[Existing],
 ) -> (Vec<Option<usize>>, Vec<bool>) {
-    let mut by_fp: HashMap<&str, std::collections::VecDeque<usize>> = HashMap::new();
-    for (j, e) in existing.iter().enumerate() {
-        by_fp.entry(e.fp.as_str()).or_default().push_back(j);
-    }
+    let mut out = vec![None; rows.len()];
     let mut used = vec![false; existing.len()];
-    let out = rows
-        .iter()
-        .map(|r| {
-            let j = by_fp.get_mut(r.fp().as_str())?.pop_front()?;
-            used[j] = true;
-            Some(j)
-        })
-        .collect();
+    match_by_key(
+        rows,
+        existing,
+        &mut out,
+        &mut used,
+        &|r| Some(r.fp()),
+        &|e| Some(e.fp.clone()),
+    );
     (out, used)
+}
+
+/// One multiset pass: each unmatched row takes the first unused booking with
+/// the same key whose end-to-end reference does not contradict it.
+fn match_by_key(
+    rows: &[MmRow],
+    existing: &[Existing],
+    out: &mut [Option<usize>],
+    used: &mut [bool],
+    row_key: &dyn Fn(&MmRow) -> Option<String>,
+    key: &dyn Fn(&Existing) -> Option<String>,
+) {
+    let mut by_key: HashMap<String, std::collections::VecDeque<usize>> = HashMap::new();
+    for (j, e) in existing.iter().enumerate().filter(|(j, _)| !used[*j]) {
+        if let Some(k) = key(e) {
+            by_key.entry(k).or_default().push_back(j);
+        }
+    }
+    for (r, m) in rows.iter().zip(out.iter_mut()).filter(|(_, m)| m.is_none()) {
+        let Some(k) = row_key(r) else { continue };
+        let Some(q) = by_key.get_mut(&k) else {
+            continue;
+        };
+        let hit = q.iter().position(|&j| !e2e_differs(r, &existing[j]));
+        if let Some(j) = hit.and_then(|i| q.remove(i)) {
+            used[j] = true;
+            *m = Some(j);
+        }
+    }
+}
+
+/// Row and booking both carry an end-to-end reference and they differ: never
+/// the same booking, whatever else matches (#1995).
+fn e2e_differs(r: &MmRow, e: &Existing) -> bool {
+    matches!((r.e2e(), e.e2e.as_deref()), (Some(a), Some(b)) if a != b)
+}
+
+#[test]
+fn row_e2e_falls_back_to_purpose_reference() {
+    let row = |end_to_end: &str, purpose: &str| MmRow {
+        end_to_end: end_to_end.into(),
+        purpose: purpose.into(),
+        ..Default::default()
+    };
+    // No EREF column: the reference in the purpose counts, so A and B stay apart.
+    let a = row("", "Abschlag EREF: RG2024-0001");
+    let b = row("", "Abschlag EREF: RG2024-0002");
+    assert!(a.e2e().is_some());
+    assert!(b.e2e().is_some());
+    assert_ne!(a.e2e(), b.e2e());
+    assert_eq!(a.e2e(), e2e_in_purpose("Abschlag EREF: RG2024-0001"));
+    // An explicit EREF column wins over the purpose.
+    assert_eq!(
+        row("RG2024-COL", "Abschlag EREF: RG2024-0002").e2e(),
+        e2e_ref("RG2024-COL")
+    );
+    // Neither source: still no reference (missing-reference matching unchanged).
+    assert_eq!(row("", "Abschlag").e2e(), None);
 }
 
 /// A bank booking without counterparty (no name, no IBAN) that was fetched
@@ -893,19 +999,54 @@ pub(crate) fn match_bank_without_counterparty(
             continue;
         }
         let (name, purpose) = (fold(&r.name), fold(&purpose_without_refs(&r.purpose)));
+        // Neither side names a counterparty: only the purpose tells them apart,
+        // so a shared prefix ("… Filiale A" / "… Filiale B") is not enough (#1995).
+        let nameless = norm(&r.name).is_empty() && norm(&r.iban).is_empty();
         let mut hits = existing.iter().enumerate().filter(|(j, e)| {
             !used[*j]
                 && e.amount_cents == r.amount_cents
                 && days(&e.booking_date, &r.booking_date).is_some_and(|d| d <= 2)
                 && e.bare_bank_purpose.as_deref().is_some_and(|p| {
-                    (name.len() >= 3 && p.contains(&name)) || purposes_alike(p, &purpose)
+                    if nameless {
+                        !purpose.is_empty() && p == purpose
+                    } else {
+                        (name.len() >= 3 && p.contains(&name)) || purposes_alike(p, &purpose)
+                    }
                 })
+                && !e2e_differs(r, e)
         });
         if let (Some((j, _)), None) = (hits.next(), hits.next()) {
             used[j] = true;
             *m = Some(j);
         }
     }
+}
+
+/// Live categories under `parent` named `name`, ignoring case for every
+/// letter (like the import's path keys, not only ASCII as SQLite's NOCASE);
+/// the exact spelling first, then by id. More than one is an ambiguous path
+/// (#1992).
+pub(crate) fn categories_named(
+    conn: &Connection,
+    parent: Option<i64>,
+    name: &str,
+) -> CoreResult<Vec<i64>> {
+    let want = name.to_lowercase();
+    let mut st = conn.prepare_cached(
+        "SELECT id, name FROM categories WHERE parent_id IS ?1 AND deleted_ms IS NULL
+          ORDER BY name = ?2 DESC, id",
+    )?;
+    let rows = st.query_map(params![parent, name], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, n) = row?;
+        if n.to_lowercase() == want {
+            out.push(id);
+        }
+    }
+    Ok(out)
 }
 
 pub(crate) fn find_or_create_category(
@@ -923,13 +1064,7 @@ pub(crate) fn find_or_create_category(
             parent = Some(*id);
             continue;
         }
-        let found: Option<i64> = conn
-            .query_row(
-                "SELECT id FROM categories WHERE parent_id IS ?1 AND name = ?2 COLLATE NOCASE AND deleted_ms IS NULL",
-                params![parent, part],
-                |r| r.get(0),
-            )
-            .optional()?;
+        let found = categories_named(conn, parent, part)?.first().copied();
         let id = match found {
             Some(id) => {
                 // An imported path is user-owned even when it reuses a starter
@@ -1100,6 +1235,19 @@ pub(crate) fn suggest_account(
     Ok((named.len() == 1).then(|| named[0].0))
 }
 
+/// The bank name older versions gave the offline account of an import: a
+/// software name, shown in the sidebar (#1467).
+const OLD_IMPORT_BANK_NAME: &str = "MoneyMoney-Import";
+
+/// Clears that bank name on offline accounts; run on every open.
+pub(crate) fn clear_old_import_bank_name(conn: &Connection) -> CoreResult<()> {
+    conn.execute(
+        "UPDATE accounts SET bank_name = '' WHERE connection_id IS NULL AND bank_name = ?1",
+        [OLD_IMPORT_BANK_NAME],
+    )?;
+    Ok(())
+}
+
 fn account_name_from_file(file_name: &str) -> String {
     let stem = file_name
         .rsplit('/')
@@ -1152,7 +1300,7 @@ fn run(
             conn.execute(
                 "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, currency, kind,
                                       balance_cents, balance_date, sf_symbol, sort_order, created_ms)
-                 VALUES (NULL, ?1, ?2, ?3, 'MoneyMoney-Import', ?4, 'checking', 0, '', 'archivebox',
+                 VALUES (NULL, ?1, ?2, ?3, '', ?4, 'checking', 0, '', 'archivebox',
                          (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?5)",
                 params![
                     gid,
@@ -1286,10 +1434,23 @@ pub(crate) fn merge_rows(
             }
             continue;
         }
+        // A row kept apart by its end-to-end reference shares the fingerprint of
+        // the booking already here: take the next free id ((account, external_id)
+        // is unique, soft-deleted rows included).
+        let mut k = k;
+        while conn
+            .prepare_cached(
+                "SELECT 1 FROM transactions WHERE account_id = ?1 AND external_id = ?2",
+            )?
+            .exists(params![st.account_id, format!("mm-{fp}-{k}")])?
+        {
+            k += 1;
+        }
         conn.prepare_cached(
             "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents, currency,
-                    counterparty, counterparty_iban, purpose, booking_text, category_id, category_source, checked, note, import_fp, category_ms, note_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?14, ?15, ?16)",
+                    counterparty, counterparty_iban, purpose, booking_text, category_id, category_source, checked, note, import_fp, category_ms, note_ms,
+                    end_to_end_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?14, ?15, ?16, ?17)",
         )?
         .execute(params![
             st.account_id,
@@ -1307,7 +1468,11 @@ pub(crate) fn merge_rows(
             note,
             fp,
             if cat_id.is_some() { now_ms() } else { 0 },
-            if note.is_empty() { 0 } else { now_ms() }
+            if note.is_empty() { 0 } else { now_ms() },
+            // Stored directly: `stored_purpose` skips an EREF already in the text,
+            // so the next import could not recover it from the purpose (#1995).
+            // The column is NOT NULL, "" = unknown (`e2e_ref` reads it as none).
+            r.e2e().unwrap_or("")
         ])?;
         if preserve_categories && !r.splits.is_empty() {
             let id = conn.last_insert_rowid();
@@ -1522,6 +1687,69 @@ pub(crate) fn adopt_import(
     Ok(true)
 }
 
+/// The names a bank booking can match an imported row by: the displayed one,
+/// then the ordinary counterparty when the bank names an ultimate party (#1721).
+fn names_to_match<'a>(name: &'a str, original: &'a str) -> impl Iterator<Item = &'a str> {
+    let original = original.trim();
+    std::iter::once(name)
+        .chain((!original.is_empty() && original != name.trim()).then_some(original))
+}
+
+/// [`adopt_import`] for a booking that names an ultimate party: the MoneyMoney
+/// row may still carry the ordinary counterparty `original`. Without an IBAN
+/// only the name finds it, so that name is tried when the displayed one misses.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn adopt_import_or_original(
+    conn: &Connection,
+    account_id: i64,
+    external_id: &str,
+    date: &str,
+    cents: i64,
+    iban: &str,
+    name: &str,
+    original: &str,
+    purpose: &str,
+    booking_text: &str,
+) -> CoreResult<bool> {
+    for n in names_to_match(name, original) {
+        if adopt_import(
+            conn,
+            account_id,
+            external_id,
+            date,
+            cents,
+            iban,
+            n,
+            purpose,
+            booking_text,
+        )? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// [`merge_synced_twin`] that also tries the ordinary counterparty `original`
+/// (see [`adopt_import_or_original`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn merge_synced_twin_or_original(
+    conn: &Connection,
+    bank_id: i64,
+    date: &str,
+    cents: i64,
+    iban: &str,
+    name: &str,
+    original: &str,
+    purpose: &str,
+) -> CoreResult<bool> {
+    for n in names_to_match(name, original) {
+        if merge_synced_twin(conn, bank_id, date, cents, iban, n, purpose)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Gives the MoneyMoney row the bank's external id and fills missing bank metadata;
 /// the MoneyMoney counterparty name (cleaner) is kept.
 fn take_over(
@@ -1589,6 +1817,12 @@ pub(crate) fn merge_synced_twin(
         [mm_id],
         |r| r.get(0),
     )?;
+    let source_had_splits = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id=?1)",
+        [bank_id],
+        |r| r.get(0),
+    )?;
+    crate::refunds::fold_booking(conn, bank_id, mm_id, true, source_had_splits)?;
     conn.execute(
         "UPDATE transactions SET external_id = external_id || '#merged-' || id WHERE id = ?1",
         [bank_id],
@@ -1630,7 +1864,7 @@ pub(crate) fn merge_synced_tax_twins(conn: &Connection, account_id: i64) -> Core
     Ok(())
 }
 
-fn sample(r: &MmRow, i: i64, account_id: i64) -> Booking {
+fn sample(r: &MmRow, i: i64, account_id: i64, merchants: &MerchantRules) -> Booking {
     let mut b = Booking {
         id: -(i + 1),
         account_id,
@@ -1678,11 +1912,15 @@ fn sample(r: &MmRow, i: i64, account_id: i64) -> Booking {
         creditor_id: r.creditor_id.clone(),
         external_id: String::new(),
         tags: Vec::new(),
+        refund_marker: "none".into(),
+        refund_cents: 0,
+        refunded_cents: 0,
+        split_count: 0,
     };
     // preview of an import: no connection yet, a payment service reads as before
     let paypal = b.account_kind == AccountKind::PaymentService;
     // Preview names are imported user text, never built-in category roles.
-    enrich(&mut b, paypal, "");
+    enrich(&mut b, merchants, paypal, "");
     b.is_salary = crate::salary::salary_signal(&b);
     b
 }
@@ -1703,6 +1941,8 @@ impl Vault {
         let tx = db.unchecked_transaction()?;
         // before the dry run, which may add a provisional archive account
         let suggested_account_id = suggest_account(&tx, &decode(&data), &rows, &file_name)?;
+        // the samples look like the booking list: with the user's merchant changes (#1373)
+        let merchants = self.merchant_rules(&tx)?;
         let st = run(&tx, &rows, &file_name, target_account_id, true, true)?;
         let mut cats: Vec<String> = rows
             .iter()
@@ -1723,7 +1963,7 @@ impl Vault {
                 .iter()
                 .take(6)
                 .enumerate()
-                .map(|(i, r)| sample(r, i as i64, target_account_id.unwrap_or(0)))
+                .map(|(i, r)| sample(r, i as i64, target_account_id.unwrap_or(0), &merchants))
                 .collect(),
             suggested_account_name: account_name_from_file(&file_name),
             suggested_account_id,
@@ -2128,6 +2368,47 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
             .find(|a| a.id == res.account_id)
             .unwrap();
         assert_eq!(acc.balance_cents, 76_544);
+        // no software name as the bank (#1467)
+        assert_eq!(acc.bank_name, "");
+    }
+
+    /// Offline accounts older versions created carry a software name as
+    /// their bank; opening clears it, a bank name of its own stays (#1467).
+    #[test]
+    fn opening_clears_the_old_import_bank_name() {
+        let (_dir, v) = vault();
+        let res = v
+            .import_moneymoney_data(
+                CSV.as_bytes().to_vec(),
+                "Giro alt.csv".into(),
+                None,
+                true,
+                true,
+            )
+            .unwrap();
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE accounts SET bank_name = ?1 WHERE id = ?2",
+            params![OLD_IMPORT_BANK_NAME, res.account_id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, bank_name)
+             VALUES ((SELECT group_id FROM accounts WHERE id = ?1), 'other', 'Sparbuch', 'Sparkasse')",
+            [res.account_id],
+        )
+        .unwrap();
+        clear_old_import_bank_name(&db).unwrap();
+        let bank = |filter: &str| -> String {
+            db.query_row(
+                &format!("SELECT bank_name FROM accounts WHERE {filter}"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(bank(&format!("id = {}", res.account_id)), "");
+        assert_eq!(bank("name = 'Sparbuch'"), "Sparkasse");
     }
 
     /// MoneyMoney's exports append the SEPA references to the purpose, the
@@ -2182,6 +2463,84 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
             .preview_moneymoney_import(own("").into_bytes(), "Giro.csv".into(), Some(a.account_id))
             .unwrap();
         assert_eq!((p.new_bookings, p.duplicates_skipped_or_enriched), (0, 1));
+    }
+
+    /// Without name and IBAN the purpose (minus references) still tells rows
+    /// apart; an end-to-end reference on both sides decides first (#1995).
+    #[test]
+    fn nameless_rows_and_end_to_end_references_match_by_content() {
+        let (_dir, v) = vault();
+        let csv = |rows: &[&str]| {
+            let head = "Datum;Name;Verwendungszweck;Konto;Betrag;Notiz;EREF\n";
+            format!("{head}{}\n", rows.join("\n")).into_bytes()
+        };
+        let iban = "DE02120300000000202051";
+        let a = v
+            .import_moneymoney_data(
+                csv(&[
+                    "02.01.2026;;Parking;;-10,00;;",
+                    "03.01.2026;;Parkhaus;;-5,00;;",
+                    "04.01.2026;;Parking;;-7,00;;",
+                    "05.01.2026;;Kiosk;;-3,00;;NOTPROVIDED",
+                    "06.01.2026;;Fahrkarte;;-4,00;;E-1",
+                    &format!("07.01.2026;Stadtwerke;Abschlag;{iban};-50,00;;E-2"),
+                ]),
+                "a.csv".into(),
+                None,
+                true,
+                true,
+            )
+            .unwrap();
+        assert_eq!(a.imported, 6);
+        let acc = Some(a.account_id);
+        let counts = |row: &str| {
+            let p = v
+                .preview_moneymoney_import(csv(&[row]), "b.csv".into(), acc)
+                .unwrap();
+            (p.new_bookings, p.duplicates_skipped_or_enriched)
+        };
+        assert_eq!(
+            counts("02.01.2026;;Postage;;-10,00;Postage receipt;"),
+            (1, 0)
+        );
+        let mandate = "Parkhaus, Mandatsref: M-1, Gläubiger: DE98ZZZ09999999999";
+        assert_eq!(counts(&format!("03.01.2026;;{mandate};;-5,00;;")), (0, 1));
+        assert_eq!(counts("04.01.2026;;Parking Garage;;-7,00;;"), (1, 0));
+        assert_eq!(
+            counts("05.01.2026;;Kiosk, Mandatsref: M-9;;-3,00;;NOTPROVIDED"),
+            (0, 1)
+        );
+        assert_eq!(counts("06.01.2026;;Fahrkarte Zone A;;-4,00;;E-1"), (0, 1));
+        let other_ref = format!("07.01.2026;Stadtwerke;Abschlag;{iban};-50,00;;E-3");
+        assert_eq!(counts(&other_ref), (1, 0));
+
+        // the reported case: two bookings, each with its own purpose and note
+        let b = v
+            .import_moneymoney_data(
+                csv(&["02.01.2026;;Postage;;-10,00;Postage receipt;"]),
+                "b.csv".into(),
+                acc,
+                true,
+                true,
+            )
+            .unwrap();
+        assert_eq!((b.imported, b.duplicates), (1, 0));
+        let db = v.db().unwrap();
+        let mut q = db
+            .prepare("SELECT purpose, note FROM transactions WHERE booking_date = '2026-01-02' ORDER BY id")
+            .unwrap();
+        let day: Vec<(String, String)> = q
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|x| x.unwrap())
+            .collect();
+        assert_eq!(
+            day,
+            vec![
+                ("Parking".to_string(), String::new()),
+                ("Postage".to_string(), "Postage receipt".to_string())
+            ]
+        );
     }
 
     #[test]
@@ -2844,6 +3203,14 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
             "Kartenzahlung"
         );
         assert_eq!(purpose_without_refs("EREF+123 Einkauf"), "EREF+123 Einkauf");
+        assert_eq!(purpose_text("EREF+1 MREF+M-1 SVWZ+Parking"), "Parking");
+        assert_eq!(
+            purpose_text("Parkhaus, Mandatsref: M-1, Gläubiger: X"),
+            "Parkhaus"
+        );
+        assert_eq!(purpose_text("Kartenzahlung EREF: 1111"), "Kartenzahlung");
+        assert_eq!(e2e_in_purpose("Kartenzahlung EREF: 1111"), Some("1111"));
+        assert_eq!(e2e_in_purpose("EREF+NOTPROVIDED SVWZ+Kiosk"), None);
     }
 
     #[test]

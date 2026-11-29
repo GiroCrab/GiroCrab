@@ -12,6 +12,9 @@ Sheet {
     property var selected: null           // BankSearchResult
     property var ways: []
     property var setupValues: ({})
+    /// PayPal: set up the classic API signature (personal accounts) instead of a REST app.
+    property bool payPalSignature: true
+    readonly property bool isPayPal: selected !== null && selected.connector === "PayPal"
     /// BankSetupSheet.enableBankingKeys: shown together in EnableBankingSetupSection
     readonly property var ebKeys: ["enablebanking.application_id", "enablebanking.private_key_pem", "enablebanking.redirect_url"]
     property var popular: []
@@ -51,6 +54,8 @@ Sheet {
     function groupTitle(m) { return m === "FinTs" ? qsTr("Direkt (FinTS 3.0 / HBCI)") : m === "OwnApi" ? qsTr("Direkt (Eigene API)") : qsTr("PSD2 (via Enable Banking)") }
     function groupHint(m) { return m === "FinTs" ? qsTr("Keine Registrierung bei Dritten nötig") : m === "OwnApi" ? qsTr("Direkter Zugang über die API der Bank")
                                                  : qsTr("Benötigt eine kostenlose eigene Enable-Banking-Anwendung") }
+    /// AddBankSheet.displayName (#935)
+    function displayName(r) { return r.connector === "Advanzia" ? qsTr("Advanzia Bank (Zugang mein.advanzia.com)") : r.name }
     function symbolOf(r) {
         if (r.connector) { const d = AppModel.descriptor(r.connector); if (d) return d.sf_symbol }
         return r.mode === "Psd2" ? "building.columns.circle" : "building.columns"
@@ -65,6 +70,8 @@ Sheet {
         const kind = selected.connector || (selected.mode === "FinTs" ? "FinTsGeneric" : "EnableBanking")
         const d = AppModel.descriptor(kind)
         if (!d) return []
+        // PayPal via API signature (classic NVP API) needs all three fields and no REST app.
+        if (kind === "PayPal" && (payPalSignature || AppModel.payPalUsesSignature())) return AppModel.missingPayPalSignatureKeys()
         // AddBankAssistant.swift › missingSettings: the FinTS product ID is never asked for (#842/#865)
         return AppModel.userRequiredKeys(d.required_settings).filter(k => { const e = AppModel.settingEntry(k); return !(e && e.has_value) })
     }
@@ -89,7 +96,15 @@ Sheet {
     function commit() { const f = formLoader.item; f.commit(); if (!f.commitsAsync) close() }
     function back() { step = step === "setup" ? (isRah10 ? "bank" : "access") : "bank" }
 
-    onAboutToShow: { step = "bank"; query = ""; searchField.text = ""; selected = null; setupValues = ({}); loadPopular(); searchField.forceActiveFocus() }
+    /// firstFetchPeriod (#1043): the setting `sync.days_back` until chosen here, applied when the login is added.
+    readonly property string firstFetchPeriod: {
+        const e = AppModel.settingEntry("sync.days_back")
+        return AppModel.newLoginHistory !== null ? AppModel.newLoginHistory : (e && e.value ? e.value : "max")
+    }
+
+    onAboutToShow: { AppModel.newLoginHistory = null; step = "bank"; query = ""; searchField.text = ""; selected = null; setupValues = ({}); payPalSignature = true; loadPopular(); searchField.forceActiveFocus() }
+    // a later login added elsewhere gets the setting again
+    onClosed: AppModel.newLoginHistory = null
 
     ColumnLayout {
         width: sheet.availableWidth
@@ -101,7 +116,7 @@ Sheet {
             ColumnLayout { spacing: 3; Layout.fillWidth: true
                 Text { font.pixelSize: Theme.title3 + 2; font.weight: Font.DemiBold; color: Theme.text
                        text: sheet.step === "bank" ? qsTr("Bank hinzufügen") : sheet.step === "setup" ? qsTr("Einrichten")
-                           : (sheet.selected && sheet.selected.id === sheet.manualFinTs.id ? qsTr("Andere FinTS-Bank") : (sheet.selected ? sheet.selected.name : "")) }
+                           : (sheet.selected && sheet.selected.id === sheet.manualFinTs.id ? qsTr("Andere FinTS-Bank") : (sheet.selected ? sheet.displayName(sheet.selected) : "")) }
                 Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.callout + 1; color: Theme.secondary
                        text: sheet.step === "bank" ? qsTr("Suchen Sie Ihre Bank nach Name, Bankleitzahl oder IBAN.")
                            : sheet.step === "access" ? qsTr("Wie GiroCrab die Umsätze abruft. PIN und TAN fragt GiroCrab erst beim ersten Abruf ab.")
@@ -173,7 +188,7 @@ Sheet {
                                 anchors.fill: parent; anchors.leftMargin: 10; spacing: 10
                                 SFIcon { symbol: modelData.rah10 ? "key" : modelData.manual ? "square.and.pencil" : (modelData.bank ? sheet.symbolOf(modelData.bank) : ""); size: 18; Layout.preferredWidth: 22 }
                                 ColumnLayout { spacing: 1; Layout.fillWidth: true
-                                    Text { text: modelData.manual ? qsTr("Andere FinTS-Bank") : (modelData.bank ? modelData.bank.name : ""); font.pixelSize: Theme.body + 1; color: Theme.text
+                                    Text { text: modelData.manual ? qsTr("Andere FinTS-Bank") : (modelData.bank ? sheet.displayName(modelData.bank) : ""); font.pixelSize: Theme.body + 1; color: Theme.text
                                            Layout.fillWidth: true; elide: Text.ElideRight }
                                     Text { text: modelData.rah10 ? qsTr("Bestehende HBCI-Datei mit Profil 10 importieren")
                                                : modelData.manual ? qsTr("Bankleitzahl und FinTS-Adresse selbst eingeben") : (modelData.bank ? sheet.detailLine(modelData.bank) : "")
@@ -230,6 +245,28 @@ Sheet {
                             : sheet.selected.mode === "FinTs" ? finTsForm
                             : sheet.selected.connector ? kindForm : psd2Form
                     }
+                    // "Erster Abruf" (#1043): below every form, like the Mac assistant
+                    ColumnLayout {
+                        visible: formLoader.active
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Text { text: qsTr("Erster Abruf"); font.pixelSize: Theme.callout; font.weight: Font.DemiBold; color: Theme.secondary }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            Text { text: qsTr("Zeitraum beim ersten Abruf"); color: Theme.text; Layout.fillWidth: true }
+                            AppComboBox {
+                                readonly property var options: AppModel.historyOptionsWith(sheet.firstFetchPeriod)
+                                Layout.preferredWidth: 200 * Theme.textScale
+                                model: options
+                                textRole: "title"; valueRole: "id"
+                                currentIndex: options.findIndex(o => o.id === sheet.firstFetchPeriod)
+                                onActivated: AppModel.newLoginHistory = currentValue
+                            }
+                        }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
+                               text: qsTr("„Maximum“ reicht so weit zurück, wie Bank und Anbindung es zulassen. Für mehr als 90 Tage verlangen viele Banken eine TAN. Später lässt sich ein Zeitraum in den Einstellungen des Zugangs erneut abrufen.") }
+                    }
                 }
             }
 
@@ -240,6 +277,28 @@ Sheet {
                 ColumnLayout {
                     width: parent.width
                     spacing: 14
+                    // PayPal (#945): API signature (classic NVP API) or REST app
+                    ColumnLayout {
+                        visible: sheet.step === "setup" && sheet.isPayPal
+                        Layout.fillWidth: true
+                        spacing: 6
+                        RowLayout {
+                            spacing: 10
+                            Text { text: qsTr("Zugang über"); font.pixelSize: Theme.body; color: Theme.text }
+                            Segmented {
+                                Accessible.name: qsTr("Zugang über")
+                                options: [{ id: "signature", title: qsTr("API-Signatur") }, { id: "rest", title: qsTr("REST-App") }]
+                                current: sheet.payPalSignature ? "signature" : "rest"
+                                onActivated: id => sheet.payPalSignature = id === "signature"
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
+                            text: sheet.payPalSignature
+                                ? qsTr("API-Benutzername, API-Passwort und Signatur finden Sie bei PayPal unter Kontoeinstellungen › API-Zugriff (klassische NVP-API). Geeignet für Privatkonten mit bestehenden API-Zugangsdaten.")
+                                : qsTr("Eine REST-App mit der Berechtigung „Transaction Search“ legen Sie auf developer.paypal.com an. PayPal gibt diese Berechtigung nur für Geschäftskonten frei.")
+                        }
+                    }
                     // the Enable Banking keys: guide, key file (.pem) and check, like BankSetupSheet
                     EnableBankingSetupSection {
                         visible: sheet.step === "setup" && sheet.missingSettings.some(k => sheet.ebKeys.indexOf(k) >= 0)
@@ -282,6 +341,8 @@ Sheet {
             property string url: prefill ? prefill.url : ""
             property string bankName: prefill ? prefill.name : ""
             property var found: null
+            // name of the chosen preset; the directory's name replaces it like on macOS/iOS
+            property string presetName: ""
             property string autoURL: url
             property bool urlEdited: false
             readonly property bool blzValid: /^[0-9]{8}$/.test(blz)
@@ -289,16 +350,21 @@ Sheet {
             readonly property bool known: prefill !== null && found !== null
             readonly property string lc: (found ? found.name : bankName).toLowerCase()
             readonly property bool isPostbank: lc.indexOf("postbank") >= 0
+            // Deutsche Bank accounts (not the Miles & More cards, BLZ 50070439): login with the
+            // Deutsche Bank ID; wherever the app asks for the "PIN" it means that ID's password.
+            readonly property bool isDeutscheBank: blz !== "50070439" && lc.indexOf("deutsche bank") >= 0
             readonly property bool needsMediumHint: isPostbank || lc.indexOf("deutsche bank") >= 0 || lc.indexOf("norisbank") >= 0
             readonly property bool canAdd: blzValid && urlValid && login.text.trim() !== ""
             function lookup() {
                 const info = blzValid ? AppModel.core("lookup_fints_bank_by_blz", { blz: blz }) : null
+                // a name the directory filled in follows the BLZ, so no hint or name of the previous bank stays
+                const filled = found !== null && bankName === found.name
                 if (!info) {
-                    if (found) { found = null; if (!urlEdited && url === autoURL) { url = ""; autoURL = "" } }
+                    if (found) { if (filled) bankName = ""; found = null; if (!urlEdited && url === autoURL) { url = ""; autoURL = "" } }
                     return
                 }
                 found = info
-                if (bankName === "") bankName = info.name
+                if (bankName === "" || filled || (presetName !== "" && bankName === presetName)) bankName = info.name
                 if (!urlEdited || url === "") { autoURL = info.url; url = info.url; urlEdited = false }
             }
             function commit() {
@@ -320,8 +386,12 @@ Sheet {
                     visible: !ff.known && ff.presets.length > 1
                     Layout.fillWidth: true
                     model: ff.presets.map(p => p.name)
-                    onActivated: i => { const p = ff.presets[i]; ff.bankName = p.id === "custom" ? "" : p.name; ff.urlEdited = false
-                                        ff.autoURL = p.url; ff.url = p.url; ff.blz = p.blz; blzField.text = p.blz; urlField.text = p.url }
+                    onActivated: i => { const p = ff.presets[i]; ff.presetName = p.id === "custom" ? "" : p.name
+                                        // the directory hit belongs to the previous BLZ: the preset's name is not its name
+                                        ff.found = null; ff.bankName = ff.presetName; ff.urlEdited = false
+                                        ff.autoURL = p.url; ff.url = p.url; ff.blz = p.blz; blzField.text = p.blz; urlField.text = p.url
+                                        // also when the BLZ is unchanged (no onBlzChanged): the directory's name applies in any order
+                                        ff.lookup() }
                 }
                 Text { visible: !ff.known; text: qsTr("Bankleitzahl"); color: Theme.text }
                 TextField {
@@ -339,21 +409,23 @@ Sheet {
             Text {
                 visible: !ff.known
                 Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption
-                color: (ff.blz !== "" && !ff.blzValid) || (ff.url !== "" && !ff.urlValid) ? "orange" : Theme.secondary
+                color: (ff.blz !== "" && !ff.blzValid) || (ff.url !== "" && !ff.urlValid) ? Theme.warning : Theme.secondary
                 text: (ff.blz !== "" && !ff.blzValid) || (ff.url !== "" && !ff.urlValid) ? qsTr("Bankleitzahl: genau 8 Ziffern · FinTS-Adresse: beginnt mit https://")
                     : ff.blzValid && ff.found === null ? qsTr("Diese Bankleitzahl steht nicht im Verzeichnis. Tragen Sie die FinTS-Adresse Ihrer Bank selbst ein.") : ""
             }
             Text { text: qsTr("Anmeldung"); font.pixelSize: Theme.callout; font.weight: Font.DemiBold; color: Theme.secondary; Layout.topMargin: 6 }
-            DemoHintBanner { visible: AppModel.demoActive || ff.blz === "99999999"; Layout.fillWidth: true; onFill: login.text = "demo" }
             GridLayout {
                 columns: 2; columnSpacing: 12; rowSpacing: 8; Layout.fillWidth: true
                 Text { text: qsTr("Anmeldename"); color: Theme.text }
-                TextField { id: login; Layout.fillWidth: true; placeholderText: ff.isPostbank ? qsTr("Postbank ID") : qsTr("z. B. VR-NetKey oder Kontonummer") }
+                TextField { id: login; Layout.fillWidth: true; placeholderText: ff.isPostbank ? qsTr("Postbank ID") : ff.isDeutscheBank ? qsTr("Deutsche Bank ID") : qsTr("z. B. VR-NetKey oder Kontonummer") }
                 Text { text: qsTr("TAN-Medium"); color: Theme.text }
                 TextField { id: tanMedium; Layout.fillWidth: true; placeholderText: qsTr("Optional") }
             }
+            // in the footer, not above the fields: no box in a box (HIG, #881)
+            DemoHintBanner { visible: AppModel.demoActive || ff.blz === "99999999"; Layout.fillWidth: true; onFill: login.text = "demo" }
             AddFormFooter {
                 lines: [ff.isPostbank ? qsTr("Postbank: Als Anmeldename die Postbank ID verwenden, nicht die Kontonummer.") : "",
+                        ff.isDeutscheBank ? qsTr("Deutsche Bank: Als Anmeldename die Deutsche Bank ID verwenden. Wo GiroCrab nach der PIN fragt, das Kennwort der Deutsche Bank ID eingeben, nicht die Online Banking PIN.") : "",
                         ff.needsMediumHint ? qsTr("Fordert die Bank ein TAN-Medium (Fehler 9210), tragen Sie den Gerätenamen aus der BestSign- oder App-Verwaltung ein, z. B. SO:Gerätename.")
                                            : qsTr("Das TAN-Medium brauchen Sie nur, wenn die Bank danach fragt.")]
             }
@@ -368,13 +440,12 @@ Sheet {
             spacing: 10
             readonly property string kind: sheet.selected.connector
             readonly property var d: AppModel.descriptor(kind)
-            readonly property bool loginRequired: ["Comdirect", "TradeRepublic", "VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric"].indexOf(kind) >= 0
+            readonly property bool loginRequired: ["Comdirect", "TradeRepublic", "Advanzia", "VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric"].indexOf(kind) >= 0
             readonly property bool canAdd: !loginRequired || login.text.trim() !== ""
             function commit() {
                 AppModel.addConnection(kind, kind === "TradeRepublic" ? AppModel.core("normalize_phone_number", { input: login.text }) : login.text)
             }
             Text { text: qsTr("Zugang"); font.pixelSize: Theme.callout; font.weight: Font.DemiBold; color: Theme.secondary }
-            DemoHintBanner { visible: AppModel.demoActive; Layout.fillWidth: true; onFill: login.text = "demo" }
             GridLayout {
                 columns: 2; columnSpacing: 12; rowSpacing: 8; Layout.fillWidth: true
                 Text { text: kf.d ? kf.d.login_label : ""; color: Theme.text }
@@ -384,6 +455,8 @@ Sheet {
                 Text { visible: kf.d && kf.d.bank_code !== ""; text: qsTr("Bankleitzahl"); color: Theme.text }
                 Text { visible: kf.d && kf.d.bank_code !== ""; text: kf.d ? kf.d.bank_code : ""; color: Theme.secondary }
             }
+            // in the footer, not above the fields: no box in a box (HIG, #881)
+            DemoHintBanner { visible: AppModel.demoActive; Layout.fillWidth: true; onFill: login.text = "demo" }
             AddFormFooter { lines: [kf.d ? kf.d.note : ""] }
         }
     }
@@ -403,12 +476,13 @@ Sheet {
                 Text { text: qsTr("Verfahren"); color: Theme.text }
                 Text { text: qsTr("PSD2 über Enable Banking"); color: Theme.secondary }
             }
-            DemoHintBanner { visible: AppModel.demoActive; Layout.fillWidth: true; onFill: label.text = "demo" }
             GridLayout {
                 columns: 2; columnSpacing: 12; Layout.fillWidth: true
                 Text { text: qsTr("Bezeichnung"); color: Theme.text }
                 TextField { id: label; Layout.fillWidth: true; placeholderText: qsTr("Optional") }
             }
+            // in the footer, not above the fields: no box in a box (HIG, #881)
+            DemoHintBanner { visible: AppModel.demoActive; Layout.fillWidth: true; onFill: label.text = "demo" }
             AddFormFooter { lines: [sheet.selected.tested, qsTr("Sie melden sich in einem GiroCrab-Fenster direkt bei Ihrer Bank an. Dafür brauchen Sie eine kostenlose eigene Anwendung auf enablebanking.com – die Einrichtung führt Sie Schritt für Schritt hindurch.")] }
         }
     }

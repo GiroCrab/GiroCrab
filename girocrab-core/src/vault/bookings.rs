@@ -10,7 +10,9 @@ use super::cache::DataStamp;
 use crate::error::CoreError;
 use crate::i18n::trf;
 use crate::iban::normalize_iban;
-use crate::merchants::{FlowKind, MerchantResolver, classify, clean_purpose, payment_method};
+use crate::merchants::{
+    FlowKind, MerchantResolver, MerchantRules, classify_by_kind, clean_purpose, payment_method,
+};
 use crate::models::*;
 use crate::money::parse_cents;
 
@@ -60,10 +62,74 @@ fn category_match_sql(cat_match: &str) -> String {
     )
 }
 
+/// The specific MoneyMoney category used for security purchases. Match complete
+/// category components to avoid reclassifying unrelated purchases or savings.
+fn is_imported_security_purchase_category(path: &str) -> bool {
+    let parts: Vec<_> = path.split('›').map(|p| p.trim()).collect();
+    parts.len() >= 2
+        && parts.last().is_some_and(|p| {
+            matches!(
+                p.to_lowercase().as_str(),
+                "wertpapieranlage" | "etf-sparpläne"
+            )
+        })
+        && (parts[parts.len() - 2].eq_ignore_ascii_case("Sparen & Anlegen")
+            || parts[parts.len() - 2].eq_ignore_ascii_case("Sparen & Investieren"))
+}
+
+/// Explicit custom category for security sale proceeds.
+fn is_security_sale_category(path: &str) -> bool {
+    path.rsplit('›')
+        .next()
+        .is_some_and(|p| p.trim().to_lowercase() == "wertpapierverkäufe")
+}
+
+/// Extract a security name from a broker purpose ending in a quantity and Stk.
+fn security_display_name(purpose: &str) -> Option<&str> {
+    let purpose = purpose.trim();
+    let (prefix, unit) = purpose.rsplit_once(char::is_whitespace)?;
+    if !unit.eq_ignore_ascii_case("Stk") && !unit.eq_ignore_ascii_case("Stk.") {
+        return None;
+    }
+    let (name, quantity) = prefix.trim_end().rsplit_once(char::is_whitespace)?;
+    let name = name.trim();
+    if name.is_empty()
+        || !name.chars().any(char::is_alphabetic)
+        || !quantity.chars().any(|c| c.is_ascii_digit())
+        || !quantity
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+    {
+        return None;
+    }
+    Some(name)
+}
+
+/// Curated issuer domains for security names, never guessed from arbitrary text.
+fn security_issuer_logo(name: &str) -> Option<(&'static str, &'static str)> {
+    let name = name.to_lowercase();
+    [
+        ("vanguard ", "de.vanguard", "#96151D"),
+        ("wisdomtree ", "wisdomtree.eu", "#166534"),
+        ("vaneck ", "vaneck.com", "#003B71"),
+        ("ishares ", "ishares.com", "#1A1A1A"),
+        ("boerse stuttgart ", "euwaxgold.de", "#005CA9"),
+        ("börse stuttgart ", "euwaxgold.de", "#005CA9"),
+        ("xtrackers ", "dws.com", "#0B7FAB"),
+        ("amundi ", "amundi.de", "#0F2B5B"),
+        ("spdr ", "ssga.com", "#003B71"),
+    ]
+    .into_iter()
+    .find_map(|(prefix, domain, color)| name.starts_with(prefix).then_some((domain, color)))
+}
+
 /// Adds merchant, flow kind, payment method and clean purpose to a booking.
-/// `paypal`: its account is a PayPal account (see `BookingFinisher`).
-pub(crate) fn enrich(t: &mut Booking, paypal: bool, top_role: &str) {
-    t.merchant = MerchantResolver::resolve(&t.counterparty, &t.purpose);
+/// `rules`: the vault's merchant recognition (#1373); `paypal`: its account is a
+/// PayPal account (see `BookingFinisher`).
+pub(crate) fn enrich(t: &mut Booking, rules: &MerchantRules, paypal: bool, top_role: &str) {
+    // flow and recurring series read the bundled merchant: the user's changes only rename
+    let (merchant, bundled) = rules.resolve_with_bundled(&t.counterparty, &t.purpose);
+    t.merchant = merchant;
     t.merchant_name = t.merchant.name.clone();
     t.merchant_domain = Some(t.merchant.domain.clone()).filter(|d| !d.is_empty());
     t.merchant_svg_path = Some(t.merchant.svg_path.clone()).filter(|d| !d.is_empty());
@@ -71,12 +137,12 @@ pub(crate) fn enrich(t: &mut Booking, paypal: bool, top_role: &str) {
     // Only the category role classifies: a custom category named like a built-in has no role
     // and must not be treated as an investment by its name.
     let role = top_role;
-    t.flow = classify(
+    t.flow = classify_by_kind(
         t.amount_cents,
         &t.counterparty,
         &t.purpose,
         &t.booking_text,
-        &t.merchant,
+        bundled.kind,
         role,
         t.account_kind,
     );
@@ -88,7 +154,7 @@ pub(crate) fn enrich(t: &mut Booking, paypal: bool, top_role: &str) {
         paypal,
     );
     t.clean_purpose = clean_purpose(&t.purpose);
-    t.recurrence_key = crate::recurring::series_key(t);
+    t.recurrence_key = crate::recurring::series_key_with(t, &bundled.key);
 }
 
 /// Tables behind a booking row; a deleted category or rule reads as none
@@ -162,6 +228,10 @@ fn booking_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, Booking)> {
             creditor_id: r.get(26)?,
             external_id: r.get(27)?,
             tags: Vec::new(),
+            refund_marker: "none".into(),
+            refund_cents: 0,
+            refunded_cents: 0,
+            split_count: 0,
         },
     ))
 }
@@ -201,7 +271,7 @@ pub(crate) fn attach_split_categories(
         let mut st = db.prepare(&format!(
             "SELECT sp.transaction_id, c.name, c.color_hex, c.sf_symbol
                FROM transaction_splits sp JOIN categories c ON c.id = sp.category_id
-              WHERE c.deleted_ms IS NULL AND sp.transaction_id IN ({}) ORDER BY sp.id",
+              WHERE c.deleted_ms IS NULL AND sp.transaction_id IN ({}) ORDER BY sp.position, sp.id",
             ids.join(",")
         ))?;
         let mut names: HashMap<i64, (Vec<String>, String, String)> = HashMap::new();
@@ -242,6 +312,8 @@ pub(crate) fn attach_split_categories(
 /// names, merchant, flow (salary, own transfers, loans), domain overrides.
 /// Only depends on the vault's data, so `ListCache` keeps it between calls.
 pub(super) struct BookingFinisher {
+    /// Refund link markers (#714); documentation only, no effect on sums.
+    refunds: Arc<crate::refunds::Resolved>,
     language: crate::i18n::Lang,
     category_flows: HashMap<i64, super::categories::CategoryFlow>,
     paths: HashMap<i64, (String, String, String, String)>,
@@ -252,10 +324,16 @@ pub(super) struct BookingFinisher {
     pair_transfers: HashSet<i64>,
     loan_links: HashMap<i64, i64>,
     paypal_accounts: HashSet<i64>,
+    /// Merchant recognition with the user's changes (#1373).
+    merchants: Arc<MerchantRules>,
 }
 
 impl BookingFinisher {
-    fn load(db: &rusqlite::Connection) -> Result<Self, CoreError> {
+    fn load(
+        db: &rusqlite::Connection,
+        merchants: Arc<MerchantRules>,
+        refunds: Arc<crate::refunds::Resolved>,
+    ) -> Result<Self, CoreError> {
         let paths = Vault::category_paths(db)?;
         let category_flows = Vault::category_flows(db)?;
         let loan_links = crate::loans::link_map(db)?;
@@ -281,6 +359,7 @@ impl BookingFinisher {
                 .collect::<Result<_, _>>()?
         };
         Ok(Self {
+            refunds,
             language: crate::i18n::current(),
             category_flows,
             paths,
@@ -290,12 +369,25 @@ impl BookingFinisher {
             pair_transfers,
             loan_links,
             paypal_accounts,
+            merchants,
         })
     }
 
     /// With `visible` accounts (local interface, #136), a payment linked to a
     /// loan outside them reads as a transfer: the loan itself must not show.
     fn finish(&self, t: &mut Booking, visible: Option<&[i64]>) {
+        // like loan links: with `visible` accounts only links between visible bookings count,
+        // so a refund on a hidden account never shows on a visible booking (CodeRabbit #1852)
+        let scoped = visible.map(|v| self.refunds.summary_within(t.id, v));
+        if let Some(s) = scoped
+            .as_ref()
+            .or_else(|| self.refunds.summaries.get(&t.id))
+        {
+            t.refund_marker = s.marker().into();
+            t.refund_cents = s.refund_cents;
+            t.refunded_cents = s.refunded_cents;
+            t.split_count = s.split_count;
+        }
         if let Some((name, path, color, sym)) = t.category_id.and_then(|c| self.paths.get(&c)) {
             t.category_name = name.clone();
             t.category_path = path.clone();
@@ -305,7 +397,16 @@ impl BookingFinisher {
         let category_flow = t.category_id.and_then(|c| self.category_flows.get(&c));
         let top_role = category_flow.map(|c| c.top_role.as_str()).unwrap_or("");
         let transfer_category = category_flow.is_some_and(|c| c.is_transfer);
-        enrich(t, self.paypal_accounts.contains(&t.account_id), top_role);
+        enrich(
+            t,
+            &self.merchants,
+            self.paypal_accounts.contains(&t.account_id),
+            top_role,
+        );
+        // MoneyMoney imports can retain their category names without a built-in
+        // GiroCrab category role. Recognise the specific security-purchase category
+        // rather than treating every custom savings category as an investment.
+        // This runs on reads, so previously imported bookings are covered too.
         t.is_salary = crate::salary::is_salary(t, &self.salary_ibans);
         // A salary stays income although its booking text names a transfer
         // (comdirect: "Übertrag / Überweisung"); a transfer category still wins.
@@ -324,6 +425,16 @@ impl BookingFinisher {
                 FlowKind::Consumption
             };
         }
+        if !transfer_category
+            && ((t.amount_cents < 0
+                && t.flow == FlowKind::Consumption
+                && is_imported_security_purchase_category(&t.category_path))
+                || (t.amount_cents > 0
+                    && t.flow == FlowKind::Income
+                    && is_security_sale_category(&t.category_path)))
+        {
+            t.flow = FlowKind::Investment;
+        }
         if is_own_transfer(t, &self.own_ibans, transfer_category)
             || (self.pair_transfers.contains(&t.id)
                 && t.category_id.is_none()
@@ -331,7 +442,12 @@ impl BookingFinisher {
         {
             t.flow = FlowKind::Transfer;
         }
-        if let Some(d) = self.overrides.get(&t.merchant.key) {
+        // a logo domain set by hand, unless the recognition (and with it every logo) is off
+        if let Some(d) = self
+            .overrides
+            .get(&t.merchant.key)
+            .filter(|_| self.merchants.enabled())
+        {
             t.merchant.domain = d.clone();
             t.merchant.domain_candidates = vec![d.clone()];
             t.merchant.domain_source = "override".into();
@@ -342,6 +458,41 @@ impl BookingFinisher {
                 Some(v) if !v.contains(loan) => FlowKind::Transfer,
                 _ => FlowKind::Loan,
             };
+        }
+        if t.flow == FlowKind::Investment
+            && self.merchants.enabled()
+            && !t.merchant.key.starts_with("u:")
+            && ((t.amount_cents < 0 && is_imported_security_purchase_category(&t.category_path))
+                || (t.amount_cents > 0 && is_security_sale_category(&t.category_path)))
+            && let Some(name) = security_display_name(&t.purpose)
+        {
+            t.merchant.name = name.to_owned();
+            t.merchant_name = name.to_owned();
+            if !t.merchant.known && t.merchant.domain_source != "override" {
+                t.merchant.is_person = false;
+                t.merchant.sf_symbol = "chart.line.uptrend.xyaxis".into();
+                if let Some((domain, color)) = security_issuer_logo(name) {
+                    t.merchant.domain = domain.into();
+                    t.merchant.domain_candidates = match domain {
+                        "euwaxgold.de" => vec![
+                            domain.into(),
+                            "euwax-gold.de".into(),
+                            "boerse-stuttgart.de".into(),
+                        ],
+                        "vaneck.com" => vec![domain.into(), "www.vaneck.com".into()],
+                        _ => vec![domain.into()],
+                    };
+                    t.merchant.domain_source = "dictionary".into();
+                    t.merchant.color_hex = color.into();
+                    t.merchant_domain = Some(domain.into());
+                    t.merchant_hex_color = color.into();
+                } else if t.merchant.domain_source == "company" {
+                    t.merchant.domain.clear();
+                    t.merchant.domain_candidates.clear();
+                    t.merchant.domain_source.clear();
+                    t.merchant_domain = None;
+                }
+            }
         }
     }
 }
@@ -367,9 +518,22 @@ impl Vault {
     /// expression) of a `BookingFilter`; shared by the list and bulk updates.
     #[allow(clippy::type_complexity)]
     pub(crate) fn filter_clauses(
+        &self,
         db: &rusqlite::Connection,
         filter: &BookingFilter,
     ) -> Result<(String, String, Vec<Box<dyn ToSql>>, String), CoreError> {
+        // linked refunds netted when the user chose so (#714), for links whose other booking
+        // lies in the accounts this filter sums (`totals_set` in a totals context)
+        let refund_scope = if self.refund_offsets_ready(db)? {
+            let accounts: Vec<i64> = match totals_set(db, filter)? {
+                Some(set) if set.is_empty() => vec![-1], // "none": nothing nets
+                Some(set) => set.into_iter().collect(),
+                None => filter.account_ids.clone(),
+            };
+            Some(crate::refunds::scope_sql(&accounts))
+        } else {
+            None
+        };
         let mut wh: Vec<String> = vec![LIVE_BOOKINGS_SQL.into()];
         let mut args: Vec<Box<dyn ToSql>> = vec![];
         let mut cte = String::new();
@@ -448,11 +612,21 @@ impl Vault {
         let share_sql = match &cat_match {
             Some(m) => {
                 wh.push(category_match_sql(m));
+                let (part, whole) = match &refund_scope {
+                    Some(scope) => (
+                        format!(" - refund_offset(t.id, sp.uuid, {scope})"),
+                        format!(" - refund_offset(t.id, '', {scope})"),
+                    ),
+                    None => (String::new(), String::new()),
+                };
                 format!(
-                    "COALESCE((SELECT SUM(sp.amount_cents) FROM transaction_splits sp WHERE sp.transaction_id = t.id AND sp.category_id {m}), t.amount_cents)"
+                    "COALESCE((SELECT SUM(sp.amount_cents{part}) FROM transaction_splits sp WHERE sp.transaction_id = t.id AND sp.category_id {m}), t.amount_cents{whole})"
                 )
             }
-            None => "t.amount_cents".to_string(),
+            None => match &refund_scope {
+                Some(scope) => format!("t.amount_cents - refund_offset_total(t.id, {scope})"),
+                None => "t.amount_cents".to_string(),
+            },
         };
         if let Some(from) = filter.date_from.as_ref().filter(|s| !s.is_empty()) {
             args.push(Box::new(from.clone()));
@@ -531,6 +705,7 @@ impl Vault {
                      OR REPLACE(UPPER(IFNULL(a.account_number, '')), ' ', '') LIKE ?{n} ESCAPE '\\')"
                 ));
             } else {
+                let merchants = self.merchant_rules(db)?;
                 let mut ors = Vec::new();
                 for term in q.split_whitespace() {
                     let like = format!(
@@ -543,7 +718,8 @@ impl Vault {
                     let n = args.len();
                     let mut alt = format!(
                         "(t.counterparty LIKE ?{n} ESCAPE '\\' OR t.purpose LIKE ?{n} ESCAPE '\\' OR t.booking_text LIKE ?{n} ESCAPE '\\' \
-                         OR t.counterparty_iban LIKE ?{n} ESCAPE '\\' OR cat.name LIKE ?{n} ESCAPE '\\' OR a.name LIKE ?{n} ESCAPE '\\'"
+                         OR t.counterparty_iban LIKE ?{n} ESCAPE '\\' OR cat.name LIKE ?{n} ESCAPE '\\' OR a.name LIKE ?{n} ESCAPE '\\' \
+                         OR t.note LIKE ?{n} ESCAPE '\\'"
                     );
                     let compact: String = term
                         .chars()
@@ -569,6 +745,15 @@ impl Vault {
                             args.push(Box::new(cents.abs()));
                             alt.push_str(&format!(" OR ABS(t.amount_cents) = ?{}", args.len()));
                         }
+                    }
+                    // The shown merchant name (#1373): an own merchant's name or a bundled
+                    // one ("Amazon" for "AMZN Mktp") is in no booking text.
+                    if let Some(ids) = self.shown_merchant_ids(db, &merchants, term)? {
+                        args.push(Box::new(ids));
+                        alt.push_str(&format!(
+                            " OR t.id IN (SELECT value FROM json_each(?{}))",
+                            args.len()
+                        ));
                     }
                     alt.push(')');
                     ors.push(alt);
@@ -620,7 +805,7 @@ impl Vault {
         if only_accounts.is_empty() {
             return Ok(Vec::new());
         }
-        let (cte, mut where_sql, mut args, share_sql) = Self::filter_clauses(db, filter)?;
+        let (cte, mut where_sql, mut args, share_sql) = self.filter_clauses(db, filter)?;
         let ph: Vec<String> = only_accounts
             .iter()
             .map(|id| {
@@ -693,7 +878,7 @@ impl Vault {
         filter: &BookingFilter,
         mut visit: impl FnMut(i64, Booking),
     ) -> Result<(), CoreError> {
-        let (cte, where_sql, args, share_sql) = Self::filter_clauses(db, filter)?;
+        let (cte, where_sql, args, share_sql) = self.filter_clauses(db, filter)?;
         let sql = booking_select(&cte, &where_sql, &share_sql);
         let args = params_from_iter(args.iter().map(|b| b.as_ref()));
         let classes = filters_by_class(filter)
@@ -816,7 +1001,7 @@ impl Vault {
             return Ok(ids);
         }
         let mut db = self.db()?;
-        let (cte, where_sql, args, _) = Self::filter_clauses(&db, &filter)?;
+        let (cte, where_sql, args, _) = self.filter_clauses(&db, &filter)?;
         let tx = db.transaction()?;
         let ids: Vec<i64> = {
             let sql = format!(
@@ -855,7 +1040,7 @@ impl Vault {
             return Ok(self.list_page(filter, false)?.total_count);
         }
         let db = self.db()?;
-        let (cte, where_sql, args, _) = Self::filter_clauses(&db, &filter)?;
+        let (cte, where_sql, args, _) = self.filter_clauses(&db, &filter)?;
         let sql = format!(
             "{cte}SELECT count(*) FROM transactions t JOIN accounts a ON a.id = t.account_id \
              LEFT JOIN categories cat ON cat.id = t.category_id AND cat.deleted_ms IS NULL \
@@ -871,6 +1056,45 @@ impl Vault {
 
     pub fn list_transactions(&self, filter: BookingFilter) -> Result<BookingPage, CoreError> {
         self.list_page(filter, true)
+    }
+
+    /// Ids of the categories that hold bookings of the booking `scope`, matched like
+    /// `category_match_sql`: an unsplit booking by its own category, a split booking only by
+    /// the categories of its parts (its own category then holds none of it). The sidebar shows
+    /// them while the filter is on, so no category is picked blind and ends in "Keine Buchungen".
+    /// Reads every booking once: call it off the main thread, on scope changes and category reloads.
+    pub fn categories_in_scope(&self, scope: BookingScope) -> Result<Vec<i64>, CoreError> {
+        let page = self.list_transactions(BookingFilter {
+            scope,
+            ..Default::default()
+        })?;
+        let booking_ids: Vec<i64> = page.transactions.iter().map(|t| t.id).collect();
+        let mut ids: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+        let mut split: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        let db = self.db()?;
+        for chunk in booking_ids.chunks(500) {
+            let mut st = db.prepare(&format!(
+                "SELECT sp.transaction_id, sp.category_id FROM transaction_splits sp
+                  WHERE sp.transaction_id IN ({})",
+                vec!["?"; chunk.len()].join(",")
+            ))?;
+            let rows = st.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))
+            })?;
+            for row in rows {
+                let (booking, category) = row?;
+                split.insert(booking);
+                if let Some(c) = category {
+                    ids.insert(c);
+                }
+            }
+        }
+        for t in &page.transactions {
+            if let Some(c) = t.category_id.filter(|_| !split.contains(&t.id)) {
+                ids.insert(c);
+            }
+        }
+        Ok(ids.into_iter().collect())
     }
 
     /// `flow_other_currencies` for the plain selection of `selection_flow`: accounts and period.
@@ -946,7 +1170,7 @@ impl Vault {
         filter: &BookingFilter,
     ) -> Result<Vec<(i64, i64)>, CoreError> {
         let classes = self.booking_classes(db)?;
-        let (cte, where_sql, args, share_sql) = Self::filter_clauses(db, filter)?;
+        let (cte, where_sql, args, share_sql) = self.filter_clauses(db, filter)?;
         let sql = format!("{cte}SELECT t.id, {share_sql} {BOOKING_FROM_SQL} WHERE {where_sql}");
         let mut stmt = db.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(args.iter().map(|b| b.as_ref())), |r| {
@@ -972,6 +1196,8 @@ impl Vault {
 pub(crate) struct BookingClass {
     pub(crate) flow: FlowKind,
     pub(crate) merchant: Arc<str>,
+    /// The shown merchant name in lower case, for the search (#1373).
+    pub(crate) name: Arc<str>,
 }
 
 type BookingClasses = Arc<HashMap<i64, BookingClass>>;
@@ -1034,7 +1260,11 @@ impl Vault {
         {
             return Ok(finisher);
         }
-        let finisher = Arc::new(BookingFinisher::load(db)?);
+        let finisher = Arc::new(BookingFinisher::load(
+            db,
+            self.merchant_rules(db)?,
+            self.refund_markers(db)?,
+        )?);
         self.list_cache
             .keep(db, stamp, |s| s.finisher = Some(finisher.clone()));
         Ok(finisher)
@@ -1054,7 +1284,7 @@ impl Vault {
         let stamp = self.data_stamp(db);
         let finisher = self.booking_finisher(db)?;
         let (cte, where_sql, args, share_sql) =
-            Self::filter_clauses(db, &BookingFilter::default())?;
+            self.filter_clauses(db, &BookingFilter::default())?;
         let sql = format!(
             "{cte}SELECT {} {BOOKING_FROM_SQL} WHERE {where_sql}",
             booking_columns(&share_sql)
@@ -1064,25 +1294,27 @@ impl Vault {
             params_from_iter(args.iter().map(|b| b.as_ref())),
             booking_from_row,
         )?;
-        // Thousands of bookings share a few hundred merchants: one key each.
-        let mut merchants: HashSet<Arc<str>> = HashSet::new();
+        // Thousands of bookings share a few hundred merchants: one key and name each.
+        let mut shared: HashSet<Arc<str>> = HashSet::new();
+        let mut intern = |s: String| -> Arc<str> {
+            shared.get(s.as_str()).cloned().unwrap_or_else(|| {
+                let s: Arc<str> = s.into();
+                shared.insert(s.clone());
+                s
+            })
+        };
         let mut classes = HashMap::new();
         for row in rows {
             let (_, mut t) = row?;
             finisher.finish(&mut t, None);
-            let merchant = merchants
-                .get(t.merchant.key.as_str())
-                .cloned()
-                .unwrap_or_else(|| {
-                    let key: Arc<str> = t.merchant.key.into();
-                    merchants.insert(key.clone());
-                    key
-                });
+            let name = intern(t.merchant.name.to_lowercase());
+            let merchant = intern(t.merchant.key);
             classes.insert(
                 t.id,
                 BookingClass {
                     flow: t.flow,
                     merchant,
+                    name,
                 },
             );
         }
@@ -1090,6 +1322,29 @@ impl Vault {
         self.list_cache
             .keep(db, stamp, |s| s.classes = Some(classes.clone()));
         Ok(classes)
+    }
+
+    /// The bookings whose shown merchant name contains `term` (a JSON id array), or
+    /// `None` when no own or bundled merchant name in use contains it. The other names
+    /// come from the counterparty or the purpose, which the text search covers, so a
+    /// search for anything else never builds the booking classes.
+    fn shown_merchant_ids(
+        &self,
+        db: &rusqlite::Connection,
+        merchants: &MerchantRules,
+        term: &str,
+    ) -> Result<Option<String>, CoreError> {
+        let term = term.to_lowercase();
+        if !merchants.names_contain(&term) {
+            return Ok(None);
+        }
+        let ids: Vec<i64> = self
+            .booking_classes(db)?
+            .iter()
+            .filter(|(_, c)| c.name.contains(term.as_str()))
+            .map(|(id, _)| *id)
+            .collect();
+        Ok(Some(format!("[{}]", sql_int_list(&ids))))
     }
 
     /// `booking_classes` if no write happened since they were built. For callers
@@ -1138,7 +1393,7 @@ impl Vault {
         with_rows: bool,
     ) -> Result<Option<BookingPage>, CoreError> {
         let classes = self.booking_classes(db)?;
-        let (cte, where_sql, args, share_sql) = Self::filter_clauses(db, filter)?;
+        let (cte, where_sql, args, share_sql) = self.filter_clauses(db, filter)?;
         let order = if with_rows {
             " ORDER BY t.booking_date DESC, t.id DESC"
         } else {
@@ -1215,7 +1470,7 @@ impl Vault {
             }
             let page_ids: Vec<i64> = kept[start..end].iter().map(|(id, _)| *id).collect();
             if !page_ids.is_empty() {
-                let (cte, mut where_sql, mut args, share_sql) = Self::filter_clauses(db, filter)?;
+                let (cte, mut where_sql, mut args, share_sql) = self.filter_clauses(db, filter)?;
                 // One JSON parameter instead of one per id: no variable limit to hit.
                 let json = format!(
                     "[{}]",
@@ -1488,7 +1743,7 @@ mod paging_tests {
     use std::sync::Arc;
 
     fn demo() -> (Arc<Vault>, std::path::PathBuf) {
-        let p = std::env::temp_dir().join(format!("girocrab-page-{}.db", uuid::Uuid::new_v4()));
+        let p = crate::test_support::thread_temp_path("page.db");
         let v = Vault::open(p.to_string_lossy().to_string(), vec![7u8; 32]).unwrap();
         v.seed_demo_data().unwrap();
         (v, p)
@@ -1938,6 +2193,37 @@ mod paging_tests {
     }
 
     #[test]
+    fn search_finds_the_note() {
+        let (v, p) = demo();
+        let search = |q: &str| {
+            v.list_transactions(BookingFilter {
+                search: Some(q.into()),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        assert_eq!(search("Zebrapinguin").total_count, 0);
+        let b = v
+            .list_transactions(BookingFilter::default())
+            .unwrap()
+            .transactions[0]
+            .clone();
+        v.update_transaction_note(b.id, "Zebrapinguin für Anna".into())
+            .unwrap();
+        let hits = search("zebrapinguin");
+        assert_eq!(hits.total_count, 1);
+        assert_eq!(hits.transactions[0].id, b.id);
+        // several terms must all match, each in any field: note + counterparty
+        let both = search(&format!(
+            "Anna {}",
+            b.counterparty.split_whitespace().next().unwrap()
+        ));
+        assert!(both.transactions.iter().any(|t| t.id == b.id));
+        assert_eq!(search("Anna Nirgendwo").total_count, 0);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
     fn checked_filter_selects_new_or_checked_bookings() {
         let (v, p) = demo();
         let all = v
@@ -2061,6 +2347,133 @@ mod own_transfer_tests {
     }
 
     #[test]
+    fn imported_moneymoney_security_purchases_are_investments_on_read() {
+        let (_dir, v, ids) = vault_with(&[
+            (
+                "Unbekanntes Wertpapier",
+                -250_00,
+                "Kauf",
+                Some("Ausgaben/Sparen & Anlegen/Wertpapieranlage"),
+            ),
+            (
+                "Supermarkt",
+                -40_00,
+                "Einkauf",
+                Some("Ausgaben/Lebensmittel"),
+            ),
+            (
+                "Tagesgeld",
+                -75_00,
+                "Sparen",
+                Some("Ausgaben/Sparen & Anlegen/Tagesgeld"),
+            ),
+        ]);
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Investment);
+        assert_eq!(flow_of(&v, ids[1]), FlowKind::Consumption);
+        assert_eq!(flow_of(&v, ids[2]), FlowKind::Consumption);
+        let page = v.list_transactions(BookingFilter::default()).unwrap();
+        assert_eq!(page.investment_cents, -250_00);
+        assert_eq!(page.consumption_cents, -115_00);
+    }
+
+    #[test]
+    fn security_custom_merchant_and_fallback_logo_are_preserved() {
+        use crate::merchants::{CustomSpec, MerchantSettings};
+
+        let (_dir, v, ids) = vault_with(&[(
+            "Zorvexa GmbH",
+            -250_00,
+            "Unknown Fund 1 Stk",
+            Some("Ausgaben/Sparen & Anlegen/Wertpapieranlage"),
+        )]);
+        let db = v.db().unwrap();
+        let raw = || {
+            db.query_row(
+                &format!(
+                    "SELECT {} {} WHERE t.id = ?1",
+                    booking_columns("0"),
+                    BOOKING_FROM_SQL
+                ),
+                [ids[0]],
+                booking_from_row,
+            )
+            .unwrap()
+            .1
+        };
+        let mut booking = raw();
+        let mut finisher = BookingFinisher::load(&db, MerchantRules::builtin().clone()).unwrap();
+        enrich(&mut booking, &finisher.merchants, false, "");
+        assert_eq!(booking.merchant.domain_source, "company");
+        finisher.finish(&mut booking, None);
+        assert_eq!(booking.flow, FlowKind::Investment);
+        assert_eq!(booking.merchant.name, "Unknown Fund");
+        assert_eq!(booking.merchant.sf_symbol, "chart.line.uptrend.xyaxis");
+        assert!(booking.merchant.domain.is_empty());
+        assert!(booking.merchant.domain_candidates.is_empty());
+        assert!(booking.merchant.domain_source.is_empty());
+        assert!(booking.merchant_domain.is_none());
+
+        let mut booking = raw();
+        enrich(&mut booking, &finisher.merchants, false, "");
+        finisher
+            .overrides
+            .insert(booking.merchant.key.clone(), "example.org".into());
+        finisher.finish(&mut booking, None);
+        assert_eq!(booking.merchant.domain, "example.org");
+        assert_eq!(booking.merchant.domain_source, "override");
+
+        let rules = MerchantRules::for_settings(MerchantSettings {
+            custom: vec![CustomSpec {
+                uuid: "test".into(),
+                name: "My custom fund".into(),
+                needles: vec!["zorvexa".into()],
+                based_on: String::new(),
+            }],
+            ..MerchantSettings::default()
+        });
+        let finisher = BookingFinisher::load(&db, rules).unwrap();
+        let mut booking = raw();
+        finisher.finish(&mut booking, None);
+        assert_eq!(booking.flow, FlowKind::Investment);
+        assert_eq!(booking.merchant.key, "u:test");
+        assert_eq!(booking.merchant.name, "My custom fund");
+        assert_eq!(booking.merchant_name, "My custom fund");
+    }
+
+    #[test]
+    fn imported_security_sales_reduce_net_investment() {
+        let (_dir, v, ids) = vault_with(&[
+            (
+                "Unbekanntes Wertpapier",
+                -250_00,
+                "Kauf",
+                Some("Ausgaben/Sparen & Investieren/ETF-SPARPLÄNE"),
+            ),
+            (
+                "Unbekanntes Wertpapier",
+                100_00,
+                "Verkauf",
+                Some("Einnahmen/Sparen & Investieren/Wertpapierverkäufe"),
+            ),
+            ("Depot", 20_00, "Dividende", Some("Einnahmen/Dividenden")),
+            ("Bank", 5_00, "Zinsen", Some("Einnahmen/Zinsen")),
+        ]);
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Investment);
+        assert_eq!(flow_of(&v, ids[1]), FlowKind::Investment);
+        assert_eq!(flow_of(&v, ids[2]), FlowKind::Income);
+        assert_eq!(flow_of(&v, ids[3]), FlowKind::Income);
+        let page = v.list_transactions(BookingFilter::default()).unwrap();
+        assert_eq!(page.investment_cents, -150_00);
+        assert_eq!(page.income_cents, 25_00);
+        assert_eq!(page.consumption_cents, 0);
+        assert_eq!(page.flow.invested_cents, 150_00);
+        assert_eq!(
+            v.selection_flow(vec![], None, None).unwrap().invested_cents,
+            150_00
+        );
+    }
+
+    #[test]
     fn uncategorised_booking_between_own_accounts_is_a_transfer() {
         let (_d, v, ids) = vault_with(&[("Papa", 500_00, "Taschengeld", None)]);
         assert_eq!(flow_of(&v, ids[0]), FlowKind::Transfer);
@@ -2153,6 +2566,84 @@ mod own_transfer_tests {
         assert_eq!(
             v.selection_flow(vec![], None, None).unwrap().invested_cents,
             200_00
+        );
+    }
+
+    #[test]
+    fn categories_in_scope_lists_only_the_categories_of_that_filter() {
+        let (_d, v, ids) = vault_with(&[
+            (
+                "Depot",
+                -100_00,
+                "Sparplan MSCI World",
+                Some("Anlage/Sparplan"),
+            ),
+            ("Kino", -40_00, "Film", Some("Freizeit")),
+            ("Mama", 20_00, "Geschenk", None),
+        ]);
+        let cat = |i: usize| {
+            v.list_transactions(BookingFilter::default())
+                .unwrap()
+                .transactions
+                .into_iter()
+                .find(|t| t.id == ids[i])
+                .unwrap()
+                .category_id
+        };
+        let (savings, leisure) = (cat(0).unwrap(), cat(1).unwrap());
+        assert_eq!(
+            v.categories_in_scope(BookingScope::Investments).unwrap(),
+            vec![savings]
+        );
+        assert_eq!(
+            v.categories_in_scope(BookingScope::Everyday).unwrap(),
+            vec![leisure]
+        );
+        let mut all = v.categories_in_scope(BookingScope::All).unwrap();
+        all.sort();
+        assert_eq!(all, vec![savings.min(leisure), savings.max(leisure)]);
+    }
+
+    #[test]
+    fn categories_in_scope_counts_a_split_booking_only_by_its_parts() {
+        let (_d, v, ids) = vault_with(&[
+            ("Kino", -40_00, "Film", Some("Freizeit")),
+            ("Markt", -30_00, "Einkauf", Some("Lebensmittel")),
+        ]);
+        let cat = |i: usize| {
+            v.list_transactions(BookingFilter::default())
+                .unwrap()
+                .transactions
+                .into_iter()
+                .find(|t| t.id == ids[i])
+                .unwrap()
+                .category_id
+        };
+        let (leisure, groceries) = (cat(0).unwrap(), cat(1).unwrap());
+        // the cinema booking is split: one part groceries, one part without category
+        {
+            let db = v.db().unwrap();
+            for (position, (category, cents)) in [(Some(groceries), -25_00_i64), (None, -15_00)]
+                .into_iter()
+                .enumerate()
+            {
+                db.execute(
+                    "INSERT INTO transaction_splits (transaction_id, category_id, amount_cents, uuid, position)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![ids[0], category, cents, format!("part-{position}"), position as i64],
+                )
+                .unwrap();
+            }
+        }
+        // its own category holds none of it, the part's category does; no part adds `None`
+        assert_eq!(
+            v.categories_in_scope(BookingScope::Everyday).unwrap(),
+            vec![groceries]
+        );
+        assert!(
+            !v.categories_in_scope(BookingScope::All)
+                .unwrap()
+                .contains(&leisure)
         );
     }
 
@@ -2457,6 +2948,66 @@ mod list_cache_tests {
         assert_eq!(b.category_id, Some(cat[3].id));
     }
 
+    #[test]
+    fn security_issuer_logo_matches_known_prefixes() {
+        for (name, domain) in [
+            ("Vanguard FTSE Global All-Cap", "de.vanguard"),
+            ("WisdomTree Global High Dividend", "wisdomtree.eu"),
+            ("Boerse Stuttgart EUWAX Gold II", "euwaxgold.de"),
+            ("VanEck Morningstar Developed Markets", "vaneck.com"),
+            ("iShares Edge MSCI World", "ishares.com"),
+        ] {
+            assert_eq!(super::security_issuer_logo(name).map(|v| v.0), Some(domain));
+        }
+        assert!(super::security_issuer_logo("Unknown Fund").is_none());
+    }
+
+    #[test]
+    fn security_display_name_preserves_full_fund_name() {
+        for (purpose, expected) in [
+            (
+                "Vanguard FTSE All-World High Dividend Yield (Dist) 0.931214 Stk",
+                Some("Vanguard FTSE All-World High Dividend Yield (Dist)"),
+            ),
+            (
+                "WisdomTree Global High Dividend (Dist) 3.289473 Stk",
+                Some("WisdomTree Global High Dividend (Dist)"),
+            ),
+            (
+                "Boerse Stuttgart EUWAX Gold II 0.919278 Stk",
+                Some("Boerse Stuttgart EUWAX Gold II"),
+            ),
+            (
+                "VanEck Morningstar Developed Markets Dividend Leaders (Dist) 1.36215 Stk",
+                Some("VanEck Morningstar Developed Markets Dividend Leaders (Dist)"),
+            ),
+            ("ETF 1,25 Stk.", Some("ETF")),
+            ("Kauf ohne Stückzahl", None),
+            ("ETF abc Stk", None),
+        ] {
+            assert_eq!(super::security_display_name(purpose), expected);
+        }
+    }
+
+    #[test]
+    fn moneymoney_security_purchase_category_is_specific() {
+        assert!(super::is_imported_security_purchase_category(
+            "Ausgaben › Sparen & Anlegen › Wertpapieranlage"
+        ));
+        assert!(super::is_imported_security_purchase_category(
+            "Sparen & Anlegen › Wertpapieranlage"
+        ));
+        assert!(super::is_imported_security_purchase_category(
+            "Ausgaben › SPAREN & INVESTIEREN › ETF-SPARPLÄNE"
+        ));
+        assert!(!super::is_imported_security_purchase_category(
+            "Ausgaben › Sparen & Anlegen › Tagesgeld"
+        ));
+        assert!(!super::is_imported_security_purchase_category(
+            "Ausgaben › Einkaufen › Wertpapieranlage"
+        ));
+    }
+
     /// #357: the category sums of the sidebar follow the same amount range as the list.
     #[test]
     fn category_sums_follow_the_amount_range() {
@@ -2479,6 +3030,8 @@ mod list_cache_tests {
                     BookingDirection::All,
                     min,
                     max,
+                    vec![],
+                    false,
                 )
                 .unwrap())
         };

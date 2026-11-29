@@ -71,6 +71,7 @@ struct TagChip: View {
     var partial = false
     /// The suggestion Return would add (it matches the typed name).
     var highlighted = false
+    var assigned = false
     var onTap: (() -> Void)?
     var onRemove: (() -> Void)?
 
@@ -79,6 +80,7 @@ struct TagChip: View {
             if let onTap {
                 Button(action: onTap) { label }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(assigned ? .isSelected : [])
             } else {
                 label
             }
@@ -112,6 +114,14 @@ struct TagChip: View {
     private var label: some View {
         HStack(spacing: 4) {
             Circle().fill(tint).frame(width: 6, height: 6)
+                .overlay {
+                    if assigned {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(tint)
+                            .background(Circle().fill(Theme.systemSurface))
+                    }
+                }
             // long names: a second line, then „…“ (the inspector keeps its width)
             Text(name).appFont(.caption).lineLimit(2).truncationMode(.tail).sensitive()
         }
@@ -125,7 +135,7 @@ struct TagChip: View {
 /// „+n weitere“, which unfolds all of them.
 struct TagEntryField: View {
     @Environment(AppModel.self) private var model
-    /// Tags already carried by every booking: not suggested.
+    /// Tags already carried by every booking in this selection.
     let carried: Set<Int64>
     var focused: FocusState<Bool>.Binding
     /// Several bookings: the hint says „bei allen“.
@@ -134,6 +144,8 @@ struct TagEntryField: View {
     /// The booking the field belongs to: the inspector reuses it for the next one, so what was
     /// typed or unfolded for the previous booking is cleared.
     var owner: Booking.ID?
+    /// In the standard Mac inspector the folded palette keeps its order across bookings.
+    var removeAssigned: ((Int64) -> Void)?
     @State private var draft = ""
     @State private var showsAll = false
     /// Suggestions shown while the field is empty and folded.
@@ -172,13 +184,16 @@ struct TagEntryField: View {
             }
             if !suggestions.isEmpty {
                 TagFlow {
-                    ForEach(suggestions, id: \.id) { t in
-                        TagChip(name: t.name, colorHex: t.colorHex, highlighted: highlights(t, intent),
-                                onTap: { addNow(t.name) })
-                            .help(Text("Tag hinzufügen"))
+                    ForEach(suggestions, id: \.id) { tag in
+                        let assigned = removeAssigned != nil && carried.contains(tag.id)
+                        TagChip(name: tag.name, colorHex: tag.colorHex, highlighted: highlights(tag, intent),
+                                assigned: assigned, onTap: {
+                            if assigned { removeAssigned?(tag.id) } else { addNow(tag.name) }
+                        })
+                        .help(assigned ? Text("Tag entfernen") : Text("Tag hinzufügen"))
                     }
-                    if trimmed.isEmpty, open.count > Self.foldedCount {
-                        Button(showsAll ? "Weniger" : "+\(open.count - Self.foldedCount) weitere") {
+                    if trimmed.isEmpty, candidates.count > Self.foldedCount {
+                        Button(showsAll ? "Weniger" : "+\(candidates.count - Self.foldedCount) weitere") {
                             withAnimation(.snappy(duration: 0.2)) { showsAll.toggle() }
                         }
                         .buttonStyle(.plain)
@@ -201,14 +216,17 @@ struct TagEntryField: View {
         AppModel.tagEntryIntent(draft, tags: model.tags, carried: carried)
     }
 
-    /// Tags that can still be added.
-    private var open: [GiroCrabCore.Tag] { model.tags.filter { !carried.contains($0.id) } }
+    /// The fixed palette also includes assigned tags. Search offers only additions.
+    private var candidates: [GiroCrabCore.Tag] {
+        if removeAssigned != nil && trimmed.isEmpty { return model.tags }
+        return model.tags.filter { !carried.contains($0.id) }
+    }
 
     /// Matching tags; while typing also look-alikes („test 1“ finds „test-1“).
     private var suggestions: [GiroCrabCore.Tag] {
-        guard !trimmed.isEmpty else { return showsAll ? open : Array(open.prefix(Self.foldedCount)) }
+        guard !trimmed.isEmpty else { return showsAll ? candidates : Array(candidates.prefix(Self.foldedCount)) }
         let loose = AppModel.tagLookAlikeKey(trimmed)
-        return open.filter {
+        return candidates.filter {
             $0.name.localizedCaseInsensitiveContains(trimmed)
                 || (!loose.isEmpty && AppModel.tagLookAlikeKey($0.name).contains(loose))
         }
@@ -260,6 +278,7 @@ struct TagEntryField: View {
 struct TagsCard: View {
     @Environment(AppModel.self) private var model
     let booking: Booking
+    var standardLayout = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -274,20 +293,28 @@ struct TagsCard: View {
                     .appFont(.caption)
                 #endif
             }
-            if !booking.tags.isEmpty {
-                TagFlow {
-                    ForEach(booking.tags, id: \.id) { t in
-                        TagChip(name: t.name, colorHex: t.colorHex,
-                                onRemove: { model.removeTag(t.id, from: [booking.id]) })
+            #if os(macOS)
+            if standardLayout && !model.tags.isEmpty {
+                // Keep the input in place even when the new booking has no assigned tags.
+                TagChip(name: "–", colorHex: "", onRemove: {})
+                    .hidden()
+                    .accessibilityHidden(true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .leading) {
+                        ScrollView(.horizontal) { HStack(spacing: 6) { assignedTags } }
                     }
-                }
+            } else if !booking.tags.isEmpty {
+                TagFlow { assignedTags }
             }
+            #else
+            if !booking.tags.isEmpty { TagFlow { assignedTags } }
+            #endif
             TagEntryField(carried: Set(booking.tags.map(\.id)), focused: $focused, add: { name in
                 model.addTag(named: name, to: [booking])
-            }, owner: booking.id)
+            }, owner: booking.id, removeAssigned: removeFromPalette)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .card()
+        .flatSection()
         .onAppear(perform: claimFocus)
         // Reused for the next selected booking (no `.id`: rebuilding the text field on every
         // selection was a large part of the inspector's update): leave the field, as a new card
@@ -297,6 +324,20 @@ struct TagsCard: View {
             claimFocus()
         }
         .onChange(of: model.pendingTagFocus) { _, _ in claimFocus() }
+    }
+
+    private var removeFromPalette: ((Int64) -> Void)? {
+        #if os(macOS)
+        if standardLayout { return { model.removeTag($0, from: [booking.id]) } }
+        #endif
+        return nil
+    }
+
+    private var assignedTags: some View {
+        ForEach(booking.tags, id: \.id) { tag in
+            TagChip(name: tag.name, colorHex: tag.colorHex,
+                    onRemove: { model.removeTag(tag.id, from: [booking.id]) })
+        }
     }
 
     private func claimFocus() {

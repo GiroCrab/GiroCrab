@@ -106,6 +106,7 @@ struct DepotDetailView: View {
     @State private var compositionFilter: Set<String>?
     @State private var editingClassification: ClassificationEditRequest?
     @State private var historyRequest: PositionHistoryRequest?
+    @State private var purchaseRequest: PurchasePriceRequest?
     @State private var demoSheetShown = false
     @State private var csvDocument = CSVFileDocument(data: Data())
     @State private var csvFilename = "GiroCrab-Depot"
@@ -126,7 +127,7 @@ struct DepotDetailView: View {
     /// Anything that can change what the depot shows reloads it: the account's value, a sync, a
     /// classification, the vault itself.
     private var loadKey: String {
-        "\(account.id)-\(account.balanceCents)-\(account.balanceDate)-\(model.assetClassificationVersion)-\(syncStamp)-\(model.vaultRevision)-\(reloadToken)"
+        "\(account.id)-\(account.balanceCents)-\(account.balanceDate)-\(model.assetClassificationVersion)-\(syncStamp)-\(model.vaultRevision)-\(reloadToken)-\(model.cryptoStore.revision)"
     }
 
     var body: some View {
@@ -146,6 +147,9 @@ struct DepotDetailView: View {
         )
         .capturableSheet(item: $editingClassification) { AssetClassificationSheet(request: $0).environment(model) }
         .capturableSheet(item: $historyRequest) { PositionHistorySheet(request: $0).environment(model) }
+        .capturableSheet(item: $purchaseRequest) { PurchasePriceSheet(request: $0) { reloadToken += 1 }.environment(model) }
+        // the request names a position of this vault: another vault (demo / own) closes the sheet
+        .onChange(of: model.vaultRevision) { purchaseRequest = nil }
         .task(id: loadKey) { await reload() }
         .onChange(of: account.id) { activityYear = nil; planPage = 0 }
         // the year menu offers only the years of the period: a new period drops a year it no longer holds
@@ -207,6 +211,25 @@ struct DepotDetailView: View {
         DepotTabPicker().frame(maxWidth: .infinity)
         #endif
     }
+}
+
+/// Loading spinner of the asset account pages that appears only when loading takes longer than `delay`: a quick
+/// account switch shows no spinner where the chart is about to appear (#1537).
+struct DelayedLoadingIndicator: View {
+    nonisolated static let delay: Duration = .milliseconds(300)
+    @State private var visible = false
+
+    var body: some View {
+        ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.top, 30)
+            .opacity(visible ? 1 : 0)
+            .task {
+                try? await Task.sleep(for: Self.delay)
+                if !Task.isCancelled { visible = true }
+            }
+    }
+}
+
+extension DepotDetailView {
 
     @ViewBuilder
     private func content(wide: Bool) -> some View {
@@ -214,6 +237,7 @@ struct DepotDetailView: View {
             failure(message)
         } else if let data {
             VStack(alignment: .leading, spacing: 8) {
+                historyBanner
                 // activities: the button sits in their filter row; positions have none
                 if model.depotTab == .positions, !data.assets.isEmpty { exportButton(data) }
                 switch model.depotTab {
@@ -223,7 +247,7 @@ struct DepotDetailView: View {
                 }
             }
         } else {
-            ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.top, 30)
+            DelayedLoadingIndicator()
         }
     }
 
@@ -268,6 +292,30 @@ struct DepotDetailView: View {
               case .loaded(var current) = load, current.accountId == id, current.revision == revision else { return }
         current.plans = plans
         load = .loaded(current)
+    }
+
+    /// The last sync read only part of the history: said in the depot itself, with the way on.
+    @ViewBuilder
+    private var historyBanner: some View {
+        if let id = account.connectionId, let progress = model.historyIncomplete[id],
+           let connection = model.connections.first(where: { $0.id == id }) {
+            HStack(spacing: 10) {
+                Image(systemName: "clock.arrow.circlepath").foregroundStyle(Theme.warning)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Historie noch nicht vollständig. Der nächste Abruf setzt sie fort.")
+                        .appFont(.callout)
+                    if progress.total > 0 {
+                        ProgressView(value: progress.fraction).tint(Theme.warning)
+                        Text(progress.text).appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
+                    }
+                }
+                Spacer(minLength: 8)
+                Button("Weiter abrufen") { model.requestSync(connection) }
+                    .disabled(model.syncingConnectionID != nil)
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.warning.opacity(0.12)))
+        }
     }
 
     private func failure(_ message: String) -> some View {
@@ -365,11 +413,15 @@ struct DepotDetailView: View {
     private func heldPositions(_ data: DepotData, wide: Bool) -> some View {
         let positions = DepotPosition.make(data.assets)
         let shown = shownPositions(data)
+        let crypto = model.isCrypto(account.id)
+        if crypto { CryptoHoldingBar(accountId: account.id) }
         if data.assets.isEmpty {
             ContentUnavailableView(
                 "Keine Positionen",
-                systemImage: "chart.line.uptrend.xyaxis",
-                description: Text("Positionen kommen mit dem nächsten Abruf. Wertpapiergeschäfte stehen unter „Aktivitäten“, Geldbewegungen als Buchungen im Verrechnungskonto.")
+                systemImage: crypto ? "bitcoinsign.circle" : "chart.line.uptrend.xyaxis",
+                description: crypto
+                    ? Text("„Position hinzufügen …“ trägt Kürzel und Stückzahl ein.")
+                    : Text("Positionen kommen mit dem nächsten Abruf. Wertpapiergeschäfte stehen unter „Aktivitäten“, Geldbewegungen als Buchungen im Verrechnungskonto.")
             )
             .padding(.top, 30)
         } else {
@@ -381,7 +433,7 @@ struct DepotDetailView: View {
                 )
                 .padding(.top, 20)
             } else {
-                DepotPositionsTable(positions: shown, totalCount: positions.count, sort: $sort, wide: wide,
+                let table = DepotPositionsTable(positions: shown, totalCount: positions.count, sort: $sort, wide: wide,
                                     currency: currency, onClassify: { editingClassification = $0 },
                                     copyAll: { copyToPasteboard(positions.map { HoldingFigures.clipboardLine($0.holding) }.joined(separator: "\n")) })
                     .valueHistory(available: { data.valuePosition($0) != nil },
@@ -389,6 +441,17 @@ struct DepotDetailView: View {
                                       guard let v = data.valuePosition(p) else { return }
                                       historyRequest = PositionHistoryRequest(accountId: account.id, position: v)
                                   })
+                if crypto {
+                    // the positions are kept by hand: their purchase price is part of the position
+                    table.ownPositions(edit: { model.cryptoStore.editor = .edit(accountId: account.id, $0) },
+                                       delete: { model.cryptoStore.deleting = .edit(accountId: account.id, $0) })
+                } else {
+                    table.purchasePrice { p in
+                        purchaseRequest = PurchasePriceRequest(accountId: account.id, isin: p.holding.isin, wkn: p.holding.wkn,
+                                                               name: p.displayName, currency: currency, basis: p.basis,
+                                                               currentCents: p.holding.purchasePriceCents)
+                    }
+                }
             }
         }
     }

@@ -29,6 +29,7 @@ pub mod assets;
 pub mod banking_gate;
 pub mod batch_csv;
 pub mod connectors;
+pub mod crypto;
 mod data_tables;
 mod dates;
 pub mod demo;
@@ -45,6 +46,7 @@ pub mod i18n;
 pub mod iban;
 pub mod importers;
 pub mod insights;
+pub mod institutions;
 pub mod loans;
 pub mod local_api;
 pub mod mandates;
@@ -60,7 +62,9 @@ pub mod planned;
 pub mod planning;
 pub mod recipients;
 pub mod recurring;
+pub mod refunds;
 pub mod report_sanitizer;
+pub mod rule_exchange;
 pub mod rules;
 pub mod salary;
 mod schema;
@@ -109,7 +113,7 @@ pub fn fints_builtin_product_id_available() -> bool {
 /// Generates 32 random bytes for a new SQLCipher master key.
 /// The Swift side stores it in the Keychain behind Face ID / Touch ID.
 pub fn generate_master_key() -> Vec<u8> {
-    use rand::RngCore;
+    use rand::Rng;
     let mut key = vec![0u8; 32];
     rand::rng().fill_bytes(&mut key);
     key

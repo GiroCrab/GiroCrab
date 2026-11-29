@@ -20,6 +20,24 @@ struct TwoFactorSheet: View {
 
     var body: some View {
         if let active = model.activeChallenge {
+            #if os(iOS)
+            if showsConsentPage {
+                // the bank's page sizes itself; inside a scroll view it would collapse
+                challengeContent(active)
+            } else {
+                // small iPhones: with the keyboard up, the comparison card (#949) pushes the
+                // TAN field and the buttons below the fold; scrolling keeps them reachable
+                ScrollView { challengeContent(active) }
+                    .scrollDismissesKeyboard(.interactively)
+            }
+            #else
+            challengeContent(active)
+            #endif
+        }
+    }
+
+    @ViewBuilder
+    private func challengeContent(_ active: ActiveChallenge) -> some View {
             let c = active.challenge
             VStack(spacing: 18) {
                 HStack(spacing: 10) {
@@ -43,11 +61,16 @@ struct TwoFactorSheet: View {
                     Image(systemName: "iphone.radiowaves.left.and.right")
                         .font(.system(size: 56, weight: .light))
                         .foregroundStyle(.tint)
+                        #if os(iOS)
+                        // macOS 26: the repeating effect keeps the main thread drawing frames while the
+                        // window is key, and the approval poll never gets its turn on the main actor (#2099)
                         .symbolEffect(.variableColor.iterative, options: .repeating, isActive: true)
+                        #endif
                         .padding(.top, 6)
                     Text(c.title).appFont(.title3, weight: .bold)
                     Text(c.message).multilineTextAlignment(.center).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         .sensitive() // a transfer TAN names payee and amount
+                    if let comparison = model.tanComparison { TanComparisonHint(comparison: comparison) }
                     if let s = c.redirectUrl, let url = URL(string: s) {
                         Button { openURL(url) } label: { Label("Im Browser anmelden", systemImage: "safari") }
                             .buttonStyle(.borderedProminent)
@@ -69,7 +92,7 @@ struct TwoFactorSheet: View {
                             .disabled(active.busy)
                     }
                 case .progress:
-                    // approval given, a longer download runs (comdirect PostBox, #838)
+                    // approval given, a longer download runs (comdirect Postbox, #838)
                     Image(systemName: "tray.and.arrow.down")
                         .font(.system(size: 56, weight: .light))
                         .foregroundStyle(.tint)
@@ -90,13 +113,18 @@ struct TwoFactorSheet: View {
                     }
                     Text(c.message).multilineTextAlignment(.center).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         .sensitive() // a transfer TAN names payee and amount
+                    if let comparison = model.tanComparison { TanComparisonHint(comparison: comparison) }
                     TextField("TAN / Code", text: $code)
                         .appFont(.title2, design: .monospaced)
                         .multilineTextAlignment(.center)
                         .textFieldStyle(.roundedBorder)
                         .frame(maxWidth: 220)
+                        // no input while an answer or a skip is on its way: it would be sent for the next order
+                        .disabled(active.busy)
                         .focused($codeFocused)
                         .onAppear { codeFocused = true }
+                        // a disabled field loses the focus: back in it when the answer is in (wrong TAN, retry)
+                        .onChange(of: active.busy) { _, busy in if !busy { codeFocused = true } }
                         #if os(iOS)
                         .keyboardType(.numberPad)
                         .textContentType(.oneTimeCode)
@@ -181,6 +209,19 @@ struct TwoFactorSheet: View {
                 if let s = c.expiresInSeconds {
                     Text("Gültig noch etwa \(s / 60) Min.").appFont(.caption).foregroundStyle(.tertiary)
                 }
+                if active.canSkipOrder {
+                    // HIG: not in the button row, which keeps at most three buttons;
+                    // in "Alle abrufen" a fourth one there was cut off to "TA…"
+                    Button("TAN auslassen") { consent = nil; code = ""; model.skipOrder() }
+                        #if os(macOS)
+                        .buttonStyle(.link)
+                        #else
+                        .buttonStyle(.plain)
+                        #endif
+                        .appFont(.callout)
+                        .disabled(active.busy || active.polling)
+                        .help("Nur diese Abfrage auslassen. Der Rest des Abrufs wird gespeichert.")
+                }
 
                 SyncPromptButtons(cancel: model.skipCurrentSync) {
                     if c.kind == .code || c.kind == .imageCode || (c.kind == .redirect && showManualRedirect) {
@@ -201,7 +242,6 @@ struct TwoFactorSheet: View {
             .fixedSize(horizontal: false, vertical: !showsConsentPage)
             // the bank's own page needs the room of a browser window
             .macFrame(minWidth: showsConsentPage ? 868 : 400, idealWidth: showsConsentPage ? 928 : 420)
-        }
     }
 
     /// Sends the code / pasted address – once: Return reaches both the field
@@ -241,9 +281,11 @@ struct TwoFactorSheet: View {
 /// (PIN and TAN sheets), so skipping one is an informed choice.
 struct SyncBatchProgressLabel: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.inSyncRunWindow) private var inSyncRunWindow
 
     var body: some View {
-        if let p = model.syncBatchProgress {
+        // the sync window shows the run's progress itself
+        if !inSyncRunWindow, let p = model.syncBatchProgress {
             Text("Bankzugang \(p.current) von \(p.total)")
                 .appFont(.caption)
                 .monospacedDigit()
@@ -261,10 +303,10 @@ struct SyncBatchProgressLabel: View {
 /// (Esc = skip this login) sits next to the default button, both one width.
 struct SyncPromptButtons<Default: View>: View {
     @Environment(AppModel.self) private var model
+    /// Inside the sync window, whose footer has "Alle abbrechen".
+    @Environment(\.inSyncRunWindow) private var inSyncRunWindow
     /// Cancel this prompt: skips the login in a batch, otherwise just cancels.
     let cancel: () -> Void
-    /// Extra buttons after the leading one (e.g. "Demo-Daten ansehen").
-    var leading: AnyView? = nil
     /// The default button; its label should use `.frame(maxWidth: .infinity)`.
     @ViewBuilder let defaultButton: () -> Default
 
@@ -277,25 +319,25 @@ struct SyncPromptButtons<Default: View>: View {
                 Button(role: .cancel, action: cancel) {
                     Text("Überspringen").frame(maxWidth: .infinity)
                 }
-                Button("Alle abbrechen") { model.cancelAllSync() }
+                if !inSyncRunWindow { Button("Alle abbrechen") { model.cancelAllSync() } }
             } else {
                 Button("Abbrechen", role: .cancel, action: cancel)
             }
-            if let leading { leading }
         }
         .frame(maxWidth: .infinity)
         .interactiveDismissDisabled(model.syncBatchProgress != nil)
         #else
         HStack {
             if model.canSkipInSyncBatch {
-                Button("Alle abbrechen") { model.cancelAllSync() }
-                    .help("Den Abruf für alle restlichen Bankzugänge beenden.")
-                    .fixedSize()
+                if !inSyncRunWindow {
+                    Button("Alle abbrechen") { model.cancelAllSync() }
+                        .help("Den Abruf für alle restlichen Bankzugänge beenden.")
+                        .fixedSize()
+                }
             } else {
                 Button("Abbrechen", role: .cancel, action: cancel)
                     .keyboardShortcut(.cancelAction)
             }
-            if let leading { leading }
             Spacer()
             EqualWidthHStack {
                 if model.canSkipInSyncBatch {

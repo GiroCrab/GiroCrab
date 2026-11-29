@@ -5,13 +5,12 @@
 //! `upgrade_in_event_loop`.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use girocrab_core::export::{
-    Camt053Request, CamtVersion, ExportCsvBalanceLine, ExportCsvColumns, export_csv,
-};
+use girocrab_core::export::{Camt053Request, ExportCsvBalanceLine, export_csv};
 use girocrab_core::importers::moneymoney_db::{
     MoneyMoneyDbAccountChoice, MoneyMoneyDbImportOptions, MoneyMoneyDbImportProgress,
     MoneyMoneyImportObserver,
@@ -53,6 +52,9 @@ struct Ui {
 thread_local! {
     static UI: RefCell<Ui> = RefCell::new(Ui::default());
     static SLOT: RefCell<Option<VaultSlot>> = const { RefCell::new(None) };
+    /// `spawn` jobs still running: `busy` clears only when the last one is done (the menu's
+    /// "Einstellungen …" starts the dialog's load and the tab's load together).
+    static PENDING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 fn with_ui<R>(f: impl FnOnce(&mut Ui) -> R) -> R {
@@ -102,6 +104,7 @@ pub fn on_lock(win: &MainWindow) {
     gs.set_backup_password(SharedString::new());
     gs.set_backup_repeat(SharedString::new());
     gs.set_setting_value(SharedString::new());
+    gs.set_net_refunds(false);
     if let Some(c) = with_ui(|u| u.cancel.clone()) {
         c.store(true, Ordering::SeqCst);
     }
@@ -120,6 +123,7 @@ fn spawn<T: Send + 'static>(
     done: impl FnOnce(&MainWindow, T) + Send + 'static,
 ) {
     let gs = win.global::<SettingsImportState>();
+    PENDING.with(|p| p.set(p.get() + 1));
     gs.set_busy(true);
     gs.set_status(busy_text.into());
     let weak = win.as_weak();
@@ -127,8 +131,14 @@ fn spawn<T: Send + 'static>(
         let result = work();
         let _ = weak.upgrade_in_event_loop(move |win| {
             let gs = win.global::<SettingsImportState>();
-            gs.set_busy(false);
-            gs.set_show_progress(false);
+            let pending = PENDING.with(|p| {
+                p.set(p.get().saturating_sub(1));
+                p.get()
+            });
+            if pending == 0 {
+                gs.set_busy(false);
+                gs.set_show_progress(false);
+            }
             match result {
                 Ok(v) => done(&win, v),
                 Err(e) => set_status(&win, e),
@@ -191,6 +201,47 @@ fn write_bytes(path: &PathBuf, data: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("Die Datei konnte nicht geschrieben werden: {e}"))
 }
 
+/// Writes a new file into `dir` and never replaces one: if `name` was created in the meantime
+/// (by another program), the next free `-N` name is used.
+fn write_new(dir: &std::path::Path, name: &str, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    write_new_with(dir, name, |f| f.write_all(data))
+}
+
+/// `write_new` with the writing step passed in. A failed write removes the file it just created
+/// (no half-written export next to a retry); files that existed before are never touched.
+fn write_new_with(
+    dir: &std::path::Path,
+    name: &str,
+    write: impl Fn(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("Die Datei konnte nicht geschrieben werden: {e}");
+    for i in 1..=100 {
+        let path = dir.join(view::numbered_file_name(name, i));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                let written = write(&mut f);
+                // close before removing: Windows cannot delete an open file
+                drop(f);
+                return match written {
+                    Ok(()) => Ok(()),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&path);
+                        Err(failed(e))
+                    }
+                };
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(failed(e)),
+        }
+    }
+    Err("Im Ordner ist kein freier Dateiname mehr verfügbar.".to_string())
+}
+
 fn file_name(path: &std::path::Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -235,6 +286,50 @@ pub fn wire(win: &MainWindow, slot: VaultSlot) {
 
 fn wire_open(win: &MainWindow) {
     let gs = win.global::<SettingsImportState>();
+
+    // Belege & Postbox: switches the document retrieval of the connection shown there (#954).
+    let weak = win.as_weak();
+    win.on_doc_fetch_toggled(move |on| {
+        let Some(win) = weak.upgrade() else {
+            return;
+        };
+        // Show the stored state until the vault confirmed the change.
+        win.set_doc_fetch_on(!on);
+        // Privacy mode locks changes like the other actions of the Belege view.
+        if crate::privacy_on(&win) {
+            win.set_view_status("Im Privatmodus nicht möglich.".into());
+            return;
+        }
+        let target = crate::views_ui::doc_connections::toggle_target();
+        let (Some(id), Some(v)) = (target, vault_now()) else {
+            return;
+        };
+        // Session of this request: a lock in between invalidates the completion.
+        let epoch = crate::views_ui::doc_connections::epoch();
+        spawn(
+            &win,
+            "Wird gespeichert …",
+            // The error is handled below: the Documents view shows `view_status`, not the
+            // status line of the settings dialog.
+            move || Ok(v.set_documents_fetch(id, on).map_err(|e| e.to_string())),
+            move |win, saved: Result<(), String>| {
+                if crate::views_ui::doc_connections::epoch() != epoch {
+                    return;
+                }
+                match saved {
+                    Ok(()) => {
+                        crate::views_ui::doc_connections::set_enabled(id, on);
+                        // Only the switch of the connection that was saved; if another one is
+                        // selected now, its own stored value stays visible.
+                        if crate::views_ui::doc_connections::toggle_target() == Some(id) {
+                            win.set_doc_fetch_on(on);
+                        }
+                    }
+                    Err(e) => win.set_view_status(e.into()),
+                }
+            },
+        );
+    });
 
     let weak = win.as_weak();
     gs.on_request(move || {
@@ -571,75 +666,162 @@ fn wire_import(win: &MainWindow) {
 
 type Period = (Option<String>, Option<String>);
 
+/// Every export path (single CSV, one CSV per account, CAMT) reads its period through here,
+/// so the privacy-mode block sits here and applies before any file dialog opens.
+fn export_period(win: &MainWindow) -> Result<Period, String> {
+    if privacy_on(win) {
+        return Err("Im Privatmodus ist der Export gesperrt.".to_string());
+    }
+    let gs = win.global::<SettingsImportState>();
+    let list_from = crate::daily::range_from(win.get_range_index());
+    view::export_period(
+        gs.get_export_period(),
+        &view::today(now_secs()),
+        &gs.get_date_from(),
+        &gs.get_date_to(),
+        &list_from,
+    )
+}
+
 fn export_account(win: &MainWindow) -> Result<(i64, Period), String> {
     let gs = win.global::<SettingsImportState>();
     let (id, _) = usize::try_from(gs.get_acc())
         .ok()
         .and_then(|i| with_ui(|u| u.accounts.get(i).cloned()))
         .ok_or("Kein Konto vorhanden.".to_string())?;
-    let from = view::parse_day(&gs.get_date_from())?;
-    let to = view::parse_day(&gs.get_date_to())?;
-    Ok((id, (from, to)))
+    Ok((id, export_period(win)?))
+}
+
+/// Recomputes the hint below the period row; a non-empty hint disables both export buttons.
+fn update_period_hint(win: &MainWindow) {
+    let gs = win.global::<SettingsImportState>();
+    let hint = view::export_period_hint(
+        gs.get_export_period(),
+        &gs.get_date_from(),
+        &gs.get_date_to(),
+    );
+    gs.set_period_hint(hint.into());
+}
+
+/// One account's bookings in the period as CSV text (built by the core) and their count.
+fn account_csv(
+    v: &Vault,
+    id: i64,
+    (from, to): &Period,
+    opts: view::CsvOptions,
+    with_balance: bool,
+) -> Result<(String, usize), String> {
+    let page = v
+        .list_transactions(BookingFilter {
+            account_ids: vec![id],
+            date_from: from.clone(),
+            date_to: to.clone(),
+            limit: 0,
+            with_balances: opts.running_balance,
+            ..Default::default()
+        })
+        .map_err(|e| e.to_string())?;
+    let balances: HashMap<i64, i64> = page
+        .running_balances
+        .iter()
+        .map(|b| (b.booking_id, b.balance_cents))
+        .collect();
+    let mut list = page.transactions;
+    list.sort_by(|a, b| a.booking_date.cmp(&b.booking_date).then(a.id.cmp(&b.id)));
+    let balance_lines = if with_balance {
+        v.list_accounts()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|a| a.id == id)
+            .map(|a| ExportCsvBalanceLine {
+                name: a.name,
+                balance_cents: a.balance_cents,
+                currency: a.currency,
+                date: a.balance_date,
+            })
+            .collect()
+    } else {
+        vec![]
+    };
+    let rows = view::export_rows(&list, &balances);
+    Ok((
+        export_csv(rows, view::csv_columns(opts), balance_lines),
+        list.len(),
+    ))
 }
 
 fn wire_export(win: &MainWindow) {
     let gs = win.global::<SettingsImportState>();
 
     let weak = win.as_weak();
+    gs.on_period_changed(move || {
+        if let Some(win) = weak.upgrade() {
+            update_period_hint(&win);
+        }
+    });
+
+    let weak = win.as_weak();
     gs.on_export_csv(move || {
         let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) else {
             return;
         };
-        let (id, (from, to)) = match export_account(&win) {
+        let gs = win.global::<SettingsImportState>();
+        // `None` = one file per account in a chosen folder.
+        let target = if gs.get_per_account() {
+            export_period(&win).map(|p| (None, p))
+        } else {
+            export_account(&win).map(|(id, p)| (Some(id), p))
+        };
+        let (id, period) = match target {
             Ok(x) => x,
             Err(e) => return set_status(&win, e),
         };
-        let gs = win.global::<SettingsImportState>();
-        let columns = ExportCsvColumns {
+        let opts = view::CsvOptions {
             category: gs.get_col_category(),
             note: gs.get_col_note(),
-            daily_balance: false,
-            running_balance: false,
-            iban: false,
-            tags: false,
+            iban: gs.get_col_iban(),
+            running_balance: gs.get_col_running_balance(),
         };
         let with_balance = gs.get_col_balance();
         spawn(
             &win,
             "Wird exportiert …",
             move || {
-                let page = v
-                    .list_transactions(BookingFilter {
-                        account_ids: vec![id],
-                        date_from: from,
-                        date_to: to,
-                        limit: 0,
-                        ..Default::default()
-                    })
-                    .map_err(|e| e.to_string())?;
-                let mut list = page.transactions;
-                list.sort_by(|a, b| a.booking_date.cmp(&b.booking_date).then(a.id.cmp(&b.id)));
-                let balance_lines = if with_balance {
-                    v.list_accounts()
-                        .map_err(|e| e.to_string())?
-                        .into_iter()
-                        .filter(|a| a.id == id)
-                        .map(|a| ExportCsvBalanceLine {
-                            name: a.name,
-                            balance_cents: a.balance_cents,
-                            currency: a.currency,
-                            date: a.balance_date,
-                        })
-                        .collect()
-                } else {
-                    vec![]
-                };
-                let csv = export_csv(view::export_rows(&list), columns, balance_lines);
-                let name = view::export_file_name("csv", &view::today(now_secs()));
-                let path = save_file("Umsätze exportieren", &name)
+                let today = view::today(now_secs());
+                if let Some(id) = id {
+                    let (csv, n) = account_csv(&v, id, &period, opts, with_balance)?;
+                    let name = view::export_file_name("csv", &today);
+                    let path = save_file("Umsätze exportieren", &name)
+                        .ok_or("Export abgebrochen.".to_string())?;
+                    write_bytes(&path, csv.as_bytes())?;
+                    return Ok(format!("{n} Umsätze exportiert."));
+                }
+                // Current accounts, not the menu cache: an import in this dialog may have
+                // created an archive account since it was opened.
+                let accounts: Vec<(i64, String)> = v
+                    .list_accounts()
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .map(|a| (a.id, a.name))
+                    .collect();
+                if accounts.is_empty() {
+                    return Err("Kein Konto vorhanden.".to_string());
+                }
+                let dir = pick_dir("Ordner für die CSV-Dateien wählen")
                     .ok_or("Export abgebrochen.".to_string())?;
-                write_bytes(&path, csv.as_bytes())?;
-                Ok(format!("{} Umsätze exportiert.", list.len()))
+                let names: Vec<String> = accounts.iter().map(|(_, n)| n.clone()).collect();
+                let files = view::per_account_file_names(&names, &today, |f| dir.join(f).exists());
+                let mut total = 0;
+                for ((id, _), name) in accounts.iter().zip(&files) {
+                    let (csv, n) = account_csv(&v, *id, &period, opts, with_balance)?;
+                    write_new(&dir, name, csv.as_bytes())?;
+                    total += n;
+                }
+                // Counts only: no account names or paths in the status line (privacy mode).
+                Ok(match files.len() {
+                    1 => format!("1 Datei mit {total} Umsätzen gespeichert."),
+                    k => format!("{k} Dateien mit {total} Umsätzen gespeichert."),
+                })
             },
             set_status,
         );
@@ -654,11 +836,7 @@ fn wire_export(win: &MainWindow) {
             Ok(x) => x,
             Err(e) => return set_status(&win, e),
         };
-        let version = if win.global::<SettingsImportState>().get_camt_version() == 0 {
-            CamtVersion::V02
-        } else {
-            CamtVersion::V08
-        };
+        let version = view::camt_version(win.global::<SettingsImportState>().get_camt_version());
         spawn(
             &win,
             "Wird exportiert …",
@@ -771,6 +949,7 @@ fn wire_backup(win: &MainWindow) {
 // ---- settings -------------------------------------------------------------------------------------
 
 fn load_settings(win: &MainWindow, v: &Arc<Vault>) {
+    let vault = v.clone();
     let v = v.clone();
     spawn(
         win,
@@ -779,10 +958,18 @@ fn load_settings(win: &MainWindow, v: &Arc<Vault>) {
             let list = v.list_settings().map_err(|e| e.to_string())?;
             let mode = v.fints_product_id_mode().map_err(|e| e.to_string())?;
             let source = v.fints_product_id_source().map_err(|e| e.to_string())?;
-            Ok((list, mode, source))
+            let prefs = update_prefs(&v);
+            let refunds = v.net_refunds_in_stats().map_err(|e| e.to_string())?;
+            Ok((list, mode, source, prefs, refunds))
         },
-        |win, (list, mode, source)| {
+        move |win, (list, mode, source, prefs, refunds)| {
+            // a load of a vault locked or swapped meanwhile never fills the current dialog
+            if !crate::is_current(&vault) {
+                return;
+            }
+            show_update_prefs(win, prefs);
             let gs = win.global::<SettingsImportState>();
+            gs.set_net_refunds(refunds);
             gs.set_settings(rows(view::setting_lines(&list)));
             gs.set_sel_setting(-1);
             gs.set_mode(view::product_mode_index(&mode));
@@ -794,6 +981,7 @@ fn load_settings(win: &MainWindow, v: &Arc<Vault>) {
 }
 
 fn wire_settings(win: &MainWindow) {
+    wire_updates(win);
     let gs = win.global::<SettingsImportState>();
 
     let weak = win.as_weak();
@@ -847,6 +1035,40 @@ fn wire_settings(win: &MainWindow) {
     });
 
     let weak = win.as_weak();
+    gs.on_net_refunds_changed(move |on| {
+        let Some(win) = weak.upgrade() else { return };
+        let Some(v) = vault_now() else {
+            win.global::<SettingsImportState>().set_net_refunds(!on);
+            set_status(&win, "Tresor ist gesperrt.");
+            return;
+        };
+        let vault = v.clone();
+        spawn(
+            &win,
+            "Wird gespeichert …",
+            move || Ok(save_net_refunds(&v, on)),
+            move |win, (stored, saved)| {
+                // the vault was locked or swapped meanwhile: its result belongs to no dialog
+                if !crate::is_current(&vault) {
+                    return;
+                }
+                // only a value read back from the vault; an unreadable one leaves the box as is
+                if let Some(stored) = stored {
+                    win.global::<SettingsImportState>().set_net_refunds(stored);
+                }
+                match saved {
+                    // every total, budget and chart reads the setting: reload like a refund link change
+                    Ok(()) => {
+                        set_status(win, "Gespeichert.");
+                        crate::reload(win, vault);
+                    }
+                    Err(e) => set_status(win, e),
+                }
+            },
+        );
+    });
+
+    let weak = win.as_weak();
     gs.on_mode_changed(move |index| {
         let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) else {
             return;
@@ -867,6 +1089,14 @@ fn wire_settings(win: &MainWindow) {
             },
         );
     });
+}
+
+/// Stores the switch and reads it back; the stored state is what the checkbox shows, also when
+/// saving failed. `None`: the read-back failed, so the stored state is unknown.
+fn save_net_refunds(v: &Vault, on: bool) -> (Option<bool>, Result<(), String>) {
+    let saved = v.set_net_refunds_in_stats(on).map_err(|e| e.to_string());
+    let stored = v.net_refunds_in_stats().ok();
+    (stored, saved)
 }
 
 // ---- Abrufprotokoll ----------------------------------------------------------------------------------
@@ -980,6 +1210,146 @@ pub fn refresh_news(win: &MainWindow, v: &Arc<Vault>) {
     gs.set_news_body(SharedString::new());
     gs.set_news_has_link(false);
     with_ui(|u| u.news = list);
+    auto_check_updates(win, v);
+}
+
+// ---- updates ---------------------------------------------------------------------------------------
+
+use crate::updates::{AUTO_KEY, CHANNEL_KEY, Channel, LAST_KEY};
+
+/// At most one automatic check per app session (and per day, via `updates.last_check`).
+static AUTO_CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn update_prefs(v: &Vault) -> (Channel, bool, String) {
+    let get = |k: &str| v.get_setting(k.into()).ok().flatten();
+    (
+        crate::updates::channel_setting(get(CHANNEL_KEY).as_deref(), env!("CARGO_PKG_VERSION")),
+        crate::updates::auto_enabled(get(AUTO_KEY).as_deref()),
+        get(LAST_KEY).unwrap_or_default(),
+    )
+}
+
+fn show_update_prefs(win: &MainWindow, (channel, auto, last): (Channel, bool, String)) {
+    let us = win.global::<crate::UpdateState>();
+    us.set_channel(channel.index());
+    us.set_auto(auto);
+    us.set_last(if last.is_empty() {
+        "Noch nie".into()
+    } else {
+        last.into()
+    });
+}
+
+fn auto_check_updates(win: &MainWindow, v: &Arc<Vault>) {
+    let (channel, auto, last) = update_prefs(v);
+    show_update_prefs(win, (channel, auto, last.clone()));
+    if !auto || last == crate::daily::date_days_ago(0) || AUTO_CHECKED.swap(true, Ordering::SeqCst)
+    {
+        return;
+    }
+    run_update_check(win, Some(v.clone()), channel, true);
+}
+
+/// Network on a worker thread, never on the UI thread; `quiet` = automatic check, which
+/// reports only a found update.
+fn run_update_check(win: &MainWindow, v: Option<Arc<Vault>>, channel: Channel, quiet: bool) {
+    let us = win.global::<crate::UpdateState>();
+    if us.get_checking() {
+        return;
+    }
+    us.set_checking(true);
+    us.set_notes(SharedString::new());
+    us.set_has_download(false);
+    if !quiet {
+        us.set_result("Wird gesucht …".into());
+    }
+    let weak = win.as_weak();
+    std::thread::spawn(move || {
+        let current = env!("CARGO_PKG_VERSION");
+        let result = crate::updates::check(&crate::updates::CurlFetcher, current, channel);
+        let today = crate::daily::date_days_ago(0);
+        if result.is_ok()
+            && let Some(v) = &v
+        {
+            let _ = v.set_setting(LAST_KEY.into(), today.clone());
+        }
+        let _ = weak.upgrade_in_event_loop(move |win| {
+            let us = win.global::<crate::UpdateState>();
+            us.set_checking(false);
+            if result.is_ok() {
+                us.set_last(today.into());
+            }
+            match result {
+                Ok(Some(u)) => {
+                    us.set_result(
+                        format!(
+                            "GiroCrab {} ist verfügbar (installiert: {current}).",
+                            u.version
+                        )
+                        .into(),
+                    );
+                    us.set_notes(u.notes.into());
+                    us.set_has_download(!u.url.is_empty());
+                    us.set_download_url(u.url.into());
+                }
+                Ok(None) if !quiet => {
+                    us.set_result(format!("GiroCrab {current} ist aktuell.").into())
+                }
+                Err(e) if !quiet => us.set_result(e.into()),
+                _ => {}
+            }
+        });
+    });
+}
+
+fn save_update_setting(win: &MainWindow, key: &'static str, value: &'static str) {
+    let Some(v) = vault_now() else {
+        set_status(win, "Tresor ist gesperrt.");
+        return;
+    };
+    spawn(
+        win,
+        "Wird gespeichert …",
+        move || {
+            v.set_setting(key.into(), value.into())
+                .map_err(|e| e.to_string())
+        },
+        |win, ()| set_status(win, "Gespeichert."),
+    );
+}
+
+fn wire_updates(win: &MainWindow) {
+    let us = win.global::<crate::UpdateState>();
+
+    let weak = win.as_weak();
+    us.on_channel_changed(move |i| {
+        if let Some(win) = weak.upgrade() {
+            save_update_setting(&win, CHANNEL_KEY, Channel::from_index(i).key());
+        }
+    });
+
+    let weak = win.as_weak();
+    us.on_auto_changed(move |on| {
+        if let Some(win) = weak.upgrade() {
+            save_update_setting(&win, AUTO_KEY, if on { "1" } else { "0" });
+        }
+    });
+
+    let weak = win.as_weak();
+    us.on_check_now(move || {
+        let Some(win) = weak.upgrade() else { return };
+        let channel = Channel::from_index(win.global::<crate::UpdateState>().get_channel());
+        run_update_check(&win, vault_now(), channel, false);
+    });
+
+    let weak = win.as_weak();
+    us.on_open_download(move || {
+        let Some(win) = weak.upgrade() else { return };
+        let us = win.global::<crate::UpdateState>();
+        if let Err(e) = crate::updates::open_download(&us.get_download_url()) {
+            us.set_result(e.into());
+        }
+    });
 }
 
 fn dismiss_news(win: &MainWindow, v: &Arc<Vault>, id: &str) {
@@ -1065,4 +1435,65 @@ fn wire_news(win: &MainWindow) {
         gs.invoke_tab_changed(5);
         gs.invoke_news_select(0);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{write_new, write_new_with};
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("girocrab-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn refund_switch_persists_in_the_vault() {
+        let dir = temp_dir("refund-switch");
+        let path = dir.join("v.db").display().to_string();
+        let v = girocrab_core::Vault::open(path.clone(), vec![7; 32]).unwrap();
+        assert!(!v.net_refunds_in_stats().unwrap(), "off by default");
+        assert_eq!(super::save_net_refunds(&v, true), (Some(true), Ok(())));
+        drop(v);
+        let v = girocrab_core::Vault::open(path, vec![7; 32]).unwrap();
+        assert!(v.net_refunds_in_stats().unwrap());
+        assert_eq!(super::save_net_refunds(&v, false), (Some(false), Ok(())));
+        drop(v);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_write_leaves_no_partial_file() {
+        use std::io::Write;
+        let dir = temp_dir("write-fail");
+        std::fs::write(dir.join("vorher.csv"), b"alt").unwrap();
+        let r = write_new_with(&dir, "a.csv", |f| {
+            f.write_all(b"teil")?;
+            Err(std::io::Error::other("Datenträger voll"))
+        });
+        assert!(r.is_err());
+        assert!(!dir.join("a.csv").exists());
+        assert!(!dir.join("a-2.csv").exists());
+        // files written before stay untouched
+        assert_eq!(std::fs::read(dir.join("vorher.csv")).unwrap(), b"alt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn per_account_write_never_replaces_a_file() {
+        let dir = temp_dir("write-new");
+        // appeared after the names were planned
+        std::fs::write(dir.join("a.csv"), b"fremd").unwrap();
+        write_new(&dir, "a.csv", b"neu").unwrap();
+        assert_eq!(std::fs::read(dir.join("a.csv")).unwrap(), b"fremd");
+        assert_eq!(std::fs::read(dir.join("a-2.csv")).unwrap(), b"neu");
+        // a free name is written directly
+        write_new(&dir, "b.csv", b"frei").unwrap();
+        assert_eq!(std::fs::read(dir.join("b.csv")).unwrap(), b"frei");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

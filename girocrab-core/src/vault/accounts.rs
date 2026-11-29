@@ -196,6 +196,9 @@ impl Vault {
         )?;
         // document retrieval switch and catch-up days of this login
         crate::connectors::clear_documents_settings(db, connection_id)?;
+        crate::connectors::sharinbox::clear_rights_setting(db, connection_id)?;
+        // its pending full fetch (#1043)
+        crate::connectors::history::clear(db, connection_id)?;
         // its own Enable Banking application (#824)
         super::enable_banking_apps::forget(db, connection_id)?;
         // the account choice of this login (#346): a re-added login starts fresh,
@@ -288,7 +291,15 @@ impl Vault {
             crate::banking_gate::check_connector(connector.as_str())?;
         }
         let db = self.db()?;
-        Ok(Self::add_bank_connection_inner(&db, connector, display_name, login_name)?.0)
+        // the login and its full fetch together: a retry finds the login and marks nothing
+        let tx = db.unchecked_transaction()?;
+        let (id, created) =
+            Self::add_bank_connection_inner(&tx, connector, display_name, login_name)?;
+        if created {
+            crate::connectors::history::request_default(&tx, id)?;
+        }
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Adds a login at any FinTS 3.0 PIN/TAN bank and stores the bank's URL
@@ -319,15 +330,19 @@ impl Vault {
             crate::banking_gate::check_connector(&key)?;
         }
         let db = self.db()?;
-        let (id, _) = Self::add_bank_connection_keyed(
-            &db,
+        let tx = db.unchecked_transaction()?;
+        let (id, created) = Self::add_bank_connection_keyed(
+            &tx,
             ConnectorKind::FinTsGeneric,
             &key,
             Some(&blz),
             display_name,
             login_name,
         )?;
-        db.execute(
+        if created {
+            crate::connectors::history::request_default(&tx, id)?;
+        }
+        tx.execute(
             "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, 0)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![format!("fints.url.{blz}"), url],
@@ -335,12 +350,13 @@ impl Vault {
         // Optional TAN medium name (HKTAN), e.g. Postbank BestSign "SO:Gerät".
         let tan_medium = tan_medium.trim();
         if !tan_medium.is_empty() {
-            db.execute(
+            tx.execute(
                 "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, 0)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 params![format!("fints.tan_medium.{id}"), tan_medium],
             )?;
         }
+        tx.commit()?;
         Ok(id)
     }
 
@@ -374,14 +390,19 @@ impl Vault {
             display_name
         };
         let db = self.db()?;
-        let (id, _) = Self::add_bank_connection_keyed(
-            &db,
+        let tx = db.unchecked_transaction()?;
+        let (id, created) = Self::add_bank_connection_keyed(
+            &tx,
             ConnectorKind::EnableBanking,
             &key,
             None,
             display,
             login,
         )?;
+        if created {
+            crate::connectors::history::request_default(&tx, id)?;
+        }
+        tx.commit()?;
         Ok(id)
     }
 
@@ -473,7 +494,7 @@ impl Vault {
                     a.initial_balance_cents, g.uuid, {in_total},
                     a.color_hex, IFNULL(c.connector, ''), IFNULL(c.bank_code, ''), IFNULL(c.login_name, ''), a.external_ref,
                     a.archived_unix, a.access_revoked,
-                    o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total
+                    o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix
              FROM accounts a LEFT JOIN bank_connections c ON c.id = a.connection_id
              LEFT JOIN user_groups g ON g.uuid = a.user_group_uuid AND g.deleted_ms IS NULL
              LEFT JOIN opening_balances o ON o.account_id = a.id
@@ -534,6 +555,8 @@ impl Vault {
                 opening_balance_date: r.get(29)?,
                 balance_derived: r.get(30)?,
                 note: r.get(31)?,
+                bank_label: r.get(33)?,
+                last_fetch_unix: r.get(34)?,
             })
         })?;
         let mut accounts = rows.collect::<Result<Vec<_>, _>>()?;
@@ -554,8 +577,9 @@ impl Vault {
         // (unless a Startsaldo drives the balance; bank-synced cards ignore one).
         for a in accounts.iter_mut().filter(|a| {
             a.kind == AccountKind::CreditCard
-                // Advanzia imports require a checked bank balance, including genuine zero.
-                && a.connector != Some(ConnectorKind::Advanzia)
+                // Advanzia imports require a checked bank balance, including genuine zero;
+                // AirPlus reports the used limit, a read 0 is a genuine 0 (#1143).
+                && !matches!(a.connector, Some(ConnectorKind::Advanzia | ConnectorKind::AirPlus))
                 && a.balance_cents == 0
                 && a.transaction_count > 0
                 && !(a.balance_derived && a.opening_balance_cents.is_some())
@@ -648,18 +672,31 @@ impl Vault {
         let start = today - crate::dates::days(days.max(1) as i64 - 1);
         // Securities depots with a valuation history (`depot_values`) take their course from it;
         // the walk back over bookings is only for the other accounts, so nothing counts twice.
-        let depot_series = crate::depot_values::series(&*self.db()?, &ids, start, today)?;
+        let depot_series = crate::depot_values::series(&*self.db()?, &ids, start, today, true)?;
+        // a crypto holding (#1836) has no bookings: its course is its value history only, and
+        // without one its balance (maybe a partial sum) is no value of the days before
+        let crypto: Vec<i64> = {
+            let db = self.db()?;
+            let mut out = Vec::new();
+            for id in &ids {
+                if crate::crypto::is_crypto(&db, *id)? {
+                    out.push(*id);
+                }
+            }
+            out
+        };
         let book_ids: Vec<i64> = ids
             .iter()
             .copied()
             .filter(|id| {
-                depot_series
-                    .as_ref()
-                    .is_none_or(|s| s.firsts.iter().all(|f| f.0 != *id))
+                !crypto.contains(id)
+                    && depot_series
+                        .as_ref()
+                        .is_none_or(|s| s.firsts.iter().all(|f| f.0 != *id))
             })
             .collect();
         // the depots with a history enter with their values of each day, not with today's balance
-        if depot_series.is_some() {
+        if depot_series.is_some() || !crypto.is_empty() {
             balance = chosen
                 .iter()
                 .filter(|a| book_ids.contains(&a.id))
@@ -764,7 +801,8 @@ impl Vault {
             .collect();
         let today = crate::dates::today();
         let start = today - crate::dates::days(days.max(1) as i64 - 1);
-        let Some(series) = crate::depot_values::series(&*self.db()?, &ids, start, today)? else {
+        let Some(series) = crate::depot_values::series(&*self.db()?, &ids, start, today, false)?
+        else {
             return Ok(vec![]);
         };
         let Some(first) = series.covered.iter().position(|&c| c > 0) else {
@@ -995,6 +1033,38 @@ impl Vault {
                 what: trf("Konto {0}", &[&account_id]),
             });
         }
+        Ok(())
+    }
+
+    /// What the sidebar shows in place of the bank name (#1467): `None` the
+    /// bank name, `Some` the trimmed text, `""` nothing. Syncs like the note:
+    /// the newer edit wins; the same choice again is no edit.
+    pub fn set_account_bank_label(
+        &self,
+        account_id: i64,
+        label: Option<String>,
+    ) -> Result<(), CoreError> {
+        let label = label.map(|l| l.trim().to_string());
+        let db = self.db()?;
+        let (current, stamp): (Option<String>, i64) = db
+            .query_row(
+                "SELECT bank_label, bank_label_ms FROM accounts
+                  WHERE id = ?1 AND deleted_ms IS NULL",
+                [account_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| CoreError::NotFound {
+                what: trf("Konto {0}", &[&account_id]),
+            })?;
+        if current == label {
+            return Ok(());
+        }
+        let now = crate::dates::now_ms().max(stamp + 1);
+        db.execute(
+            "UPDATE accounts SET bank_label = ?2, bank_label_ms = ?3 WHERE id = ?1",
+            params![account_id, label, now],
+        )?;
         Ok(())
     }
 

@@ -14,6 +14,18 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     match kind {
         ConnectorKind::Advanzia => advanzia::bank_descriptor(kind),
+        ConnectorKind::Edenred => BankDescriptor {
+            kind,
+            name: "Edenred".into(),
+            protocol: tr("Direkt-Login (Web-Session)").into(),
+            bank_code: String::new(),
+            sf_symbol: "fork.knife".into(),
+            login_label: tr("Kartenbezeichnung").into(),
+            secret_label: tr("(Anmeldung im Browser-Fenster)").into(),
+            required_settings: vec![],
+            note: tr("Edenred-Benefitkarten (z. B. Essenszuschuss, Sachbezug): Guthaben und Kartenumsätze aus nutzer.edenred.de. Anmeldung im eingebetteten Browser-Fenster wie gewohnt. Inoffiziell: liest die Daten, die das Portal selbst lädt, Änderungen sind möglich.").into(),
+        },
+        ConnectorKind::AirPlus => airplus::bank_descriptor(kind),
         ConnectorKind::VolksbankKasselGoettingen => BankDescriptor {
             kind,
             name: "Volksbank Kassel Göttingen".into(),
@@ -111,7 +123,7 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             login_label: tr("Zugangsbezeichnung").into(),
             secret_label: tr("(Anmeldung im Browser-Fenster)").into(),
             required_settings: vec![],
-            note: tr("Mitarbeiteraktien und Programme mit verfügbaren und gesperrten Beständen. Anmeldung im Browserfenster mit EquateAccess oder SMS. Inoffizielle Portal-Schnittstelle; Änderungen und Einschränkungen durch Nutzungsbedingungen sind möglich. PDF-Dokumente lassen sich optional laden; sie liegen unter „Belege & PostBox“ und werden nicht automatisch Umsätzen oder Aktivitäten zugeordnet.").into(),
+            note: tr("Mitarbeiteraktien und Programme mit verfügbaren und gesperrten Beständen. Anmeldung im Browserfenster mit EquateAccess oder SMS. Inoffizielle Portal-Schnittstelle; Änderungen und Einschränkungen durch Nutzungsbedingungen sind möglich. PDF-Dokumente lassen sich optional laden; sie liegen unter „Belege & Postbox“ und werden nicht automatisch Umsätzen oder Aktivitäten zugeordnet.").into(),
         },
         ConnectorKind::Quirion => BankDescriptor {
             kind,
@@ -123,6 +135,50 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             secret_label: tr("(Anmeldung im Browser-Fenster)").into(),
             required_settings: vec![],
             note: tr("quirion: Depotpositionen, Liquiditätskonto, Verrechnungskonto und gebuchte Umsätze. Anmeldung im Browserfenster. Interne Portal-API; Änderungen sind möglich.").into(),
+        },
+        ConnectorKind::Sharinbox => BankDescriptor {
+            kind,
+            name: "Sharinbox (Société Générale)".into(),
+            protocol: tr("Direkt-Login (Web-Session)").into(),
+            bank_code: String::new(),
+            sf_symbol: "chart.pie".into(),
+            login_label: tr("Zugangsbezeichnung").into(),
+            secret_label: tr("(Anmeldung im Browser-Fenster)").into(),
+            required_settings: vec![],
+            note: tr("Sharinbox (Société Générale): Mitarbeiteraktien mit Stückzahl und Wert, optional die PDF-Dokumente aus der Postbox. Anmeldung im Browserfenster mit E-Mail, Passwort und Authenticator-App. Interne Portal-Seiten; Änderungen sind möglich.").into(),
+        },
+        ConnectorKind::AxaShareplan => BankDescriptor {
+            kind,
+            name: "AXA Mitarbeiter Shareplan".into(),
+            protocol: tr("Direkt-Login (Web-Session)").into(),
+            bank_code: String::new(),
+            sf_symbol: "chart.line.uptrend.xyaxis".into(),
+            login_label: tr("Zugangsbezeichnung").into(),
+            secret_label: tr("(Anmeldung im Browser-Fenster)").into(),
+            required_settings: vec![],
+            note: tr("AXA Mitarbeiter Shareplan: Anteile des Mitarbeiterbeteiligungsplans (PEEG) mit Stückzahl, Einstandspreis und Wert, eine Position je Plan. Anmeldung im Browserfenster mit SMS-Code. Interne Portal-Schnittstelle; Änderungen sind möglich.").into(),
+        },
+        ConnectorKind::UnionInvestment => BankDescriptor {
+            kind,
+            name: "Union Investment".into(),
+            protocol: tr("Direkt-Login (Web-Session)").into(),
+            bank_code: String::new(),
+            sf_symbol: "chart.pie".into(),
+            login_label: tr("Zugangsbezeichnung").into(),
+            secret_label: tr("(Anmeldung im Browser-Fenster)").into(),
+            required_settings: vec![],
+            note: tr("Union Investment (UnionDepot): Depotwert, Fondspositionen und PDF-Postbox. Anmeldung im Browserfenster mit SMS-TAN. Interne Portal-Schnittstelle; Änderungen sind möglich.").into(),
+        },
+        ConnectorKind::BerghausCie => BankDescriptor {
+            kind,
+            name: "Berghaus & Cie (Weindepot)".into(),
+            protocol: tr("Direkt-Login (Web-Session)").into(),
+            bank_code: String::new(),
+            sf_symbol: "wineglass".into(),
+            login_label: tr("Zugangsbezeichnung").into(),
+            secret_label: tr("(Anmeldung im Browser-Fenster)").into(),
+            required_settings: vec![],
+            note: tr("Berghaus & Cie: Weindepot mit Flaschen, Einstandspreis und aktueller Bewertung als Depotpositionen. Anmeldung im Browserfenster mit E-Mail und Passwort. Interne Portal-Schnittstelle; Änderungen sind möglich.").into(),
         },
         ConnectorKind::Easybank => BankDescriptor {
             kind,
@@ -167,6 +223,39 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             secret_label: tr("Passwort").into(),
             required_settings: vec![],
             note: tr("Uberspace-Hosting: Guthaben und Buchungen aller Asteroids, die zur E-Mail-Adresse des Dashboards gehören. Inoffiziell: liest die Seiten des Dashboards, Änderungen sind möglich.").into(),
+        },
+        ConnectorKind::BitcoinCore => BankDescriptor {
+            kind,
+            name: "Bitcoin Core".into(),
+            protocol: tr("Eigener Knoten (lokale JSON-RPC-Schnittstelle)").into(),
+            bank_code: String::new(),
+            sf_symbol: "bitcoinsign.circle".into(),
+            login_label: tr("Wallet-Name (leer = einzige geladene Wallet)").into(),
+            secret_label: tr("(nicht nötig – nutzt die .cookie-Datei des Knotens)").into(),
+            required_settings: vec![],
+            note: tr("Bitcoin Core: der Bestand einer Wallet im eigenen Knoten als Depot mit der Position Bitcoin, bewertet zum aktuellen Euro-Kurs. Der Knoten muss beim Abruf laufen, mit eingeschaltetem RPC-Server (server=1); die Anmeldung erfolgt über seine .cookie-Datei. Über Adressen und Bestand verlässt nichts den Rechner, nur der Kurs wird öffentlich abgefragt.").into(),
+        },
+        ConnectorKind::Monefit => BankDescriptor {
+            kind,
+            name: "Monefit SmartSaver".into(),
+            protocol: tr("Web-App (Direkt-Login)").into(),
+            bank_code: String::new(),
+            sf_symbol: "banknote".into(),
+            login_label: tr("E-Mail-Adresse").into(),
+            secret_label: tr("Passwort").into(),
+            required_settings: vec![],
+            note: tr("Monefit SmartSaver: Saldo und alle Umsätze des Sparkontos. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich. Eine Anmeldung mit zweitem Faktor wird noch nicht unterstützt.").into(),
+        },
+        ConnectorKind::GoAndGrow => BankDescriptor {
+            kind,
+            name: "Go & Grow".into(),
+            protocol: tr("Web-App (Direkt-Login)").into(),
+            bank_code: String::new(),
+            sf_symbol: "leaf".into(),
+            login_label: tr("E-Mail-Adresse").into(),
+            secret_label: tr("Passwort").into(),
+            required_settings: vec![],
+            note: tr("Go & Grow (ehemals Bondora): Saldo und Umsätze. Die Schnittstelle liefert nur die letzten zehn Buchungen (Zinsen, Ein- und Auszahlungen); ältere lassen sich nur per Import übernehmen. Darum abrufen, bevor mehr als zehn neue Buchungen anfallen – bei täglichen Zinsen ohne weitere Buchungen also spätestens alle zehn Tage. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich.").into(),
         },
         ConnectorKind::Bhw => BankDescriptor {
             kind,
@@ -223,16 +312,27 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             required_settings: vec![],
             note: tr("Ford Money (Ford Bank): Tagesgeld- und Festgeldkonten mit Saldo und Umsätzen. Die Anmeldung wird in der Ford-Money-Security-App bestätigt. Kontoauszüge und weitere Dokumente aus der Postbox lassen sich abrufen; ungelesene Dokumente gelten danach bei Ford Money als gelesen. Inoffiziell: liest die Seiten des Online-Bankings, Änderungen sind möglich.").into(),
         },
+        ConnectorKind::Bitcoin => BankDescriptor {
+            kind,
+            name: "Bitcoin-Wallet (xpub)".into(),
+            protocol: tr("Bitcoin-Wallet (nur lesen, xpub/ypub/zpub)").into(),
+            bank_code: "".into(),
+            sf_symbol: "bitcoinsign.circle".into(),
+            login_label: tr("Erweiterter öffentlicher Schlüssel (xpub, ypub oder zpub)").into(),
+            secret_label: tr("(kein Passwort nötig)").into(),
+            required_settings: vec![],
+            note: tr("Nur lesen: Mit dem erweiterten öffentlichen Schlüssel des Wallet-Kontos (z. B. m/84'/0'/0') werden Empfangs- und Wechselgeld-Adressen abgeleitet; damit lässt sich nichts ausgeben. Die Umsätze kommen von mempool.space oder einem eigenen Esplora-Server (Einstellungen der Verbindung); dieser Server sieht alle Adressen des Wallets. Der Euro-Kurs kommt von mempool.space. Niemals den privaten Schlüssel (xprv) oder die Wiederherstellungswörter eingeben.").into(),
+        },
         ConnectorKind::Finpension => BankDescriptor {
             kind,
             name: "Finpension".into(),
-            protocol: tr("Datei-Import (CSV/JSON-Export)").into(),
+            protocol: tr("finpension Web-API (SMS-2FA)").into(),
             bank_code: "".into(),
             sf_symbol: "chart.pie".into(),
-            login_label: tr("Bezeichnung").into(),
+            login_label: tr("Handynummer (z. B. +41… oder +49…)").into(),
             secret_label: tr("Passwort").into(),
             required_settings: vec![],
-            note: tr("Finpension (Schweiz): Säule 3a, Freizügigkeit und 1e. Die CSV- oder JSON-Exportdatei (Positionen und Cash-Buchungen) wird über „Datei importieren“ eingelesen; es gibt keine Anmeldung und keinen Netzwerkzugriff.").into(),
+            note: tr("Finpension (Schweiz): Säule 3a, Freizügigkeit und 1e. Synchronisiert Portfolios, Wertschriften und Cash-Bestände via finpension.ch. SMS-Code bei der Erstanmeldung erforderlich; die Sitzung wird verschlüsselt gespeichert.").into(),
         },
         ConnectorKind::Ffb => BankDescriptor {
             kind,
@@ -259,13 +359,16 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
         ConnectorKind::Fnz => BankDescriptor {
             kind,
             name: "FNZ Bank".into(),
-            protocol: tr("Direkt-Login (Web-Session)").into(),
+            protocol: tr("Direkt-Login (Zugangsnummer + PIN)").into(),
             bank_code: "70013000".into(),
             sf_symbol: "building.columns".into(),
-            login_label: tr("Zugangsbezeichnung").into(),
-            secret_label: tr("(Anmeldung im Browser-Fenster)").into(),
+            login_label: tr("Zugangsnummer").into(),
+            secret_label: tr("PIN").into(),
             required_settings: vec![],
-            note: tr("FNZ Bank / ebase / finvesto: Kontosalden, Fondspositionen, Konto- und Depotumsätze sowie PDF-Postkorb einschließlich Archiv. Anmeldung im Browserfenster mit FNZsecure-Freigabe. Die PIN wird nicht gespeichert.").into(),
+            note: tr(
+                "FNZ Bank / ebase / finvesto: Kontosalden, Fondspositionen, Konto- und Depotumsätze sowie PDF-Postkorb einschließlich Archiv. Direkt-Login mit Zugangsnummer und PIN; wird „PIN im Tresor speichern“ abgewählt, gilt die PIN nur für diesen Abruf. Danach die Freigabe in der FNZsecure-App. Ohne Zugangsdaten öffnet sich das Browserfenster.",
+            )
+            .into(),
         },
         ConnectorKind::AmazonOrders => BankDescriptor {
             kind,
@@ -302,7 +405,7 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             login_label: tr("E-Mail (nur Anzeige)").into(),
             secret_label: tr("(nicht nötig – Anmeldung im Browser)").into(),
             required_settings: vec![],
-            note: tr("Vorher auf scalable.capital unter Profil → Sicherheit → „Agentic Investing“ den CLI-Zugriff einschalten. Die Anmeldung läuft im Browser und muss alle 7 Tage erneuert werden. Nur Lesezugriff.").into(),
+            note: tr("Vorher im Browser auf scalable.capital (nicht in der Scalable-App) unter Profil → Sicherheit → „Agentic Investing“ den CLI-Zugriff einschalten. Die Anmeldung läuft im Browser und muss alle 7 Tage erneuert werden. Nur Lesezugriff.").into(),
         },
         ConnectorKind::Ibkr => BankDescriptor {
             kind,
@@ -398,6 +501,15 @@ pub struct MatrixEntry {
 /// BPD advertises them.
 pub const BANK_MATRIX: &[MatrixEntry] = &[
     MatrixEntry {
+        name: "Edenred",
+        kind: Some(ConnectorKind::Edenred),
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[Capability::Transactions, Capability::Balances],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
+    MatrixEntry {
         name: "Advanzia Bank",
         kind: Some(ConnectorKind::Advanzia),
         interface: Interface::WebPortal,
@@ -460,6 +572,19 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         issues: &[313],
     },
     MatrixEntry {
+        name: "flatex (flatexDEGIRO Bank)",
+        kind: None,
+        interface: Interface::Fints,
+        official: Some(true),
+        capabilities: &[
+            Capability::Transactions,
+            Capability::Balances,
+            Capability::Securities,
+        ],
+        status: Status::Verified,
+        issues: &[],
+    },
+    MatrixEntry {
         name: "Consorsbank",
         kind: None,
         interface: Interface::Fints,
@@ -469,6 +594,15 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
             Capability::Balances,
             Capability::Securities,
         ],
+        status: Status::Verified,
+        issues: &[],
+    },
+    MatrixEntry {
+        name: "Consorsbank (Online-Archiv, inoffiziell)",
+        kind: None,
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[Capability::Documents],
         status: Status::Verified,
         issues: &[],
     },
@@ -677,6 +811,33 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         issues: &[],
     },
     MatrixEntry {
+        name: "Bitcoin Core",
+        kind: Some(ConnectorKind::BitcoinCore),
+        interface: Interface::RestApi,
+        official: Some(true),
+        capabilities: &[Capability::Balances, Capability::Securities],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
+    MatrixEntry {
+        name: "Monefit SmartSaver",
+        kind: Some(ConnectorKind::Monefit),
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[Capability::Transactions, Capability::Balances],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
+    MatrixEntry {
+        name: "Go & Grow",
+        kind: Some(ConnectorKind::GoAndGrow),
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[Capability::Transactions, Capability::Balances],
+        status: Status::Verified,
+        issues: &[],
+    },
+    MatrixEntry {
         name: "Uberspace",
         kind: Some(ConnectorKind::Uberspace),
         interface: Interface::WebPortal,
@@ -710,9 +871,22 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         issues: &[],
     },
     MatrixEntry {
+        name: "Bitcoin-Wallet (xpub/ypub/zpub)",
+        kind: Some(ConnectorKind::Bitcoin),
+        interface: Interface::RestApi,
+        official: Some(true),
+        capabilities: &[
+            Capability::Balances,
+            Capability::Securities,
+            Capability::SecurityTransactions,
+        ],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
+    MatrixEntry {
         name: "Finpension",
         kind: Some(ConnectorKind::Finpension),
-        interface: Interface::FileImport,
+        interface: Interface::WebPortal,
         official: Some(false),
         capabilities: &[
             Capability::Transactions,
@@ -720,7 +894,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
             Capability::Securities,
         ],
         status: Status::TestingWanted,
-        issues: &[300],
+        issues: &[300, 1068],
     },
     MatrixEntry {
         name: "BHW Bausparkasse",
@@ -800,6 +974,50 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         issues: &[],
     },
     MatrixEntry {
+        name: "Sharinbox (Société Générale)",
+        kind: Some(ConnectorKind::Sharinbox),
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[
+            Capability::Balances,
+            Capability::Securities,
+            Capability::Documents,
+        ],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
+    MatrixEntry {
+        name: "AXA Mitarbeiter Shareplan",
+        kind: Some(ConnectorKind::AxaShareplan),
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[Capability::Balances, Capability::Securities],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
+    MatrixEntry {
+        name: "Union Investment",
+        kind: Some(ConnectorKind::UnionInvestment),
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[
+            Capability::Balances,
+            Capability::Securities,
+            Capability::Documents,
+        ],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
+    MatrixEntry {
+        name: "Berghaus & Cie (Weindepot)",
+        kind: Some(ConnectorKind::BerghausCie),
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[Capability::Balances, Capability::Securities],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
+    MatrixEntry {
         name: "FNZ Bank",
         kind: Some(ConnectorKind::Fnz),
         interface: Interface::WebPortal,
@@ -836,6 +1054,15 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         status: Status::TestingWanted,
         issues: &[],
     },
+    MatrixEntry {
+        name: "AirPlus Corporate Card",
+        kind: Some(ConnectorKind::AirPlus),
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[Capability::Transactions, Capability::Balances],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
 ];
 
 pub fn make_connector(kind: ConnectorKind, demo: bool) -> Box<dyn BankConnector> {
@@ -868,10 +1095,16 @@ pub fn make_connector_for(kind: ConnectorKind, key: &str, demo: bool) -> Box<dyn
             "enablebanking.country.amazonvisa",
         )),
         ConnectorKind::AmazonOrders => Box::new(crate::importers::amazon_orders::WebOnlyConnector),
-        ConnectorKind::Fnz => Box::new(fnz::WebOnlyConnector),
+        ConnectorKind::Fnz => Box::new(fnz::portal::PortalConnector::default()),
         ConnectorKind::Advanzia => Box::new(advanzia::WebOnlyConnector),
+        ConnectorKind::Edenred => Box::new(crate::importers::portal_import::PortalOnlyConnector),
+        ConnectorKind::AirPlus => Box::new(airplus::WebOnlyConnector),
         ConnectorKind::Ibkr => Box::new(ibkr::IbkrConnector::new()),
         ConnectorKind::Quirion => Box::new(quirion::WebOnlyConnector),
+        ConnectorKind::Sharinbox => Box::new(sharinbox::WebOnlyConnector),
+        ConnectorKind::AxaShareplan => Box::new(axashareplan::WebOnlyConnector),
+        ConnectorKind::UnionInvestment => Box::new(unioninvestment::WebOnlyConnector),
+        ConnectorKind::BerghausCie => Box::new(berghauscie::WebOnlyConnector),
         ConnectorKind::SchwaebischHall => Box::new(schwaebisch_hall::WebOnlyConnector),
         ConnectorKind::EquatePlus => Box::new(equateplus::WebOnlyConnector),
         ConnectorKind::Bunq => Box::new(bunq::BunqConnector::new()),
@@ -879,13 +1112,17 @@ pub fn make_connector_for(kind: ConnectorKind, key: &str, demo: bool) -> Box<dyn
         ConnectorKind::AlteLeipziger => Box::new(fin4u::Fin4uConnector::new()),
         ConnectorKind::VolkswagenBank => Box::new(volkswagen_bank::VolkswagenBankConnector::new()),
         ConnectorKind::Uberspace => Box::new(uberspace::UberspaceConnector::new()),
+        ConnectorKind::BitcoinCore => Box::new(bitcoin_core::BitcoinCoreConnector::new()),
         ConnectorKind::Ffb => Box::new(ffb::FfbConnector::new()),
         ConnectorKind::FordMoney => Box::new(fordmoney::FordMoneyConnector::new()),
         ConnectorKind::OpelDirektbank => Box::new(opel::OpelDirektbankConnector::new()),
         ConnectorKind::HanseaticBank => Box::new(hanseatic::HanseaticConnector::new()),
         ConnectorKind::Bhw => Box::new(bhw::BhwConnector::new()),
-        ConnectorKind::Finpension => Box::new(finpension::FinpensionConnector),
+        ConnectorKind::Finpension => Box::new(finpension::FinpensionConnector::new()),
+        ConnectorKind::Bitcoin => Box::new(bitcoin::BitcoinConnector::new()),
         ConnectorKind::Kontist => Box::new(kontist::KontistConnector::new()),
+        ConnectorKind::Monefit => Box::new(monefit::MonefitConnector::new()),
+        ConnectorKind::GoAndGrow => Box::new(goandgrow::GoAndGrowConnector::new()),
         ConnectorKind::ScalableCapital => Box::new(scalable::ScalableConnector::new()),
         ConnectorKind::EnableBanking => {
             let (country, aspsp) = ConnectorKind::enable_banking_target(key).unwrap_or(("DE", ""));
@@ -899,6 +1136,32 @@ pub fn make_connector_for(kind: ConnectorKind, key: &str, demo: bool) -> Box<dyn
 #[cfg(test)]
 mod matrix_tests {
     use super::*;
+
+    /// The other direction: a connector in the matrix that `ConnectorKind::all()`
+    /// misses has no descriptor in `bank_catalog()` (the add form stays empty)
+    /// and its stored connections are not recognised (`from_str`).
+    #[test]
+    fn every_matrix_connector_is_listed_in_all_kinds() {
+        for e in BANK_MATRIX {
+            let Some(kind) = e.kind else { continue };
+            assert!(
+                ConnectorKind::all().contains(&kind),
+                "{}: {kind:?} missing in ConnectorKind::all()",
+                e.name
+            );
+            assert_eq!(
+                ConnectorKind::from_str(kind.as_str()),
+                Some(kind),
+                "{}",
+                e.name
+            );
+            assert!(
+                bank_catalog().iter().any(|d| d.kind == kind),
+                "{}: no catalog entry",
+                e.name
+            );
+        }
+    }
 
     #[test]
     fn every_connector_kind_has_a_matrix_row() {
@@ -992,6 +1255,7 @@ mod matrix_tests {
         assert_eq!(
             kinds,
             [
+                "Bitcoin",
                 "Comdirect",
                 "Ffb",
                 "Fnz",
@@ -1007,6 +1271,43 @@ mod matrix_tests {
             assert!(
                 e.capabilities.contains(&Capability::Securities),
                 "{}: activities without positions",
+                e.name
+            );
+        }
+    }
+
+    /// Consorsbank documents come from the unofficial Online-Archiv (portal JSON API, own app
+    /// approval), not from FinTS: the official FinTS row must not claim them.
+    #[test]
+    fn consorsbank_documents_are_listed_as_unofficial_online_archive() {
+        let fints = BANK_MATRIX
+            .iter()
+            .find(|e| e.name == "Consorsbank")
+            .expect("Consorsbank FinTS row");
+        assert_eq!(fints.interface, Interface::Fints);
+        assert_eq!(fints.official, Some(true));
+        assert!(!fints.capabilities.contains(&Capability::Documents));
+
+        let archive = BANK_MATRIX
+            .iter()
+            .find(|e| e.name == "Consorsbank (Online-Archiv, inoffiziell)")
+            .expect("Consorsbank Online-Archiv row");
+        assert_eq!(archive.interface, Interface::WebPortal);
+        assert_eq!(archive.official, Some(false));
+        assert_eq!(archive.capabilities, &[Capability::Documents]);
+    }
+
+    /// Enable Banking syncs (`fetch_card`, accounts) deliver no documents. The document gates in
+    /// `persist.rs` match the matrix by kind only, so such a row must never list `Documents`.
+    #[test]
+    fn enable_banking_rows_list_no_documents() {
+        for e in BANK_MATRIX
+            .iter()
+            .filter(|e| e.interface == Interface::EnableBanking)
+        {
+            assert!(
+                !e.capabilities.contains(&Capability::Documents),
+                "{}: Enable Banking delivers no documents",
                 e.name
             );
         }

@@ -20,6 +20,10 @@ AppMenu {
     readonly property var current: assigned.length === 1 ? assigned[0] : null
     title: qsTr("Kategorie")
     icon.name: SF.icon("tag")
+    /// The history's suggestion (#664) for a single uncategorised booking, with its category.
+    readonly property var suggestion: targets.length === 1 && booking && booking.category_id === null
+                                      ? CategorySuggestions.forBooking(booking) : null
+    readonly property var suggested: CategorySuggestions.category(suggestion)
 
     /// Picking the checked category again changes nothing (it would turn a rule's category manual).
     function pick(id) {
@@ -27,8 +31,14 @@ AppMenu {
         AppModel.setCategoryFor(targets, id)
     }
 
+    /// „Neue Kategorie …“ (#366): the new category under `parentID` is assigned to the targets.
+    function create(parentID) {
+        AppModel.newCategoryRequest = { parent: parentID, bookingIDs: targets.map(b => b.id) }
+    }
+
     property Component itemComponent: Component { AppMenuItem { property var categoryID: null } }
     property Component menuComponent: Component { AppMenu {} }
+    property Component separatorComponent: Component { AppMenuSeparator {} }
     property bool dirty: true
     property var built: []
     /// Every created entry (items get no QObject parent: a menu is no Item), destroyed on rebuild.
@@ -41,19 +51,20 @@ AppMenu {
         for (const o of created) o.destroy()
         built = []
         created = []
-        fill(root, AppModel.categoryTree, true)
+        fill(root, AppModel.categoryTree, null, true, leading)
         dirty = false
     }
-    // CategoryMenuItems: nested menus for categories with sub-categories, ticks on leaves
-    function fill(menu, nodes, top) {
+    // CategoryMenuItems: nested menus for categories with sub-categories, ticks on leaves,
+    // then „Neue Kategorie …“ on the same level (`parentID`: the category whose menu this is)
+    function fill(menu, nodes, parentID, top, offset) {
         nodes.forEach((n, i) => {
             const c = n.category
             if (n.children) {
                 const sub = menuComponent.createObject(menu, { title: AppModel.menuText(c.name) })
                 created.push(sub)
                 sub.icon.name = SF.icon(c.sf_symbol)
-                fill(sub, n.children, false)
-                if (top) { menu.insertMenu(i, sub); built.push({ menu: true, obj: sub }) } else menu.addMenu(sub)
+                fill(sub, n.children, c.id, false)
+                if (top) { menu.insertMenu(offset + i, sub); built.push({ menu: true, obj: sub }) } else menu.addMenu(sub)
             } else {
                 const item = itemComponent.createObject(null, { text: AppModel.menuText(c.name), checkable: true, categoryID: c.id })
                 created.push(item)
@@ -63,11 +74,31 @@ AppMenu {
                     item.checked = Qt.binding(() => root.current === item.categoryID)   // the click flipped it
                     root.pick(item.categoryID)
                 })
-                if (top) { menu.insertItem(i, item); built.push({ menu: false, obj: item }) } else menu.addItem(item)
+                if (top) { menu.insertItem(offset + i, item); built.push({ menu: false, obj: item }) } else menu.addItem(item)
             }
+        })
+        const tail = []
+        if (nodes.length) tail.push(separatorComponent.createObject(null))
+        const add = itemComponent.createObject(null, { text: qsTr("Neue Kategorie …") })
+        add.icon.name = SF.icon("plus")
+        add.triggered.connect(() => root.create(parentID))
+        tail.push(add)
+        tail.forEach((o, i) => {
+            created.push(o)
+            if (top) { menu.insertItem(offset + nodes.length + i, o); built.push({ menu: false, obj: o }) } else menu.addItem(o)
         })
     }
 
+    /// Entries declared before the tree (the suggestion and its divider).
+    readonly property int leading: 2
+    // „Vorschlag übernehmen: …“ (BookingCategoryMenu.swift, #664); hidden without a suggestion
+    AppMenuItem {
+        visible: root.suggested !== null; height: visible ? implicitHeight : 0
+        text: root.suggested ? qsTr("Vorschlag übernehmen: %1").arg(AppModel.menuText(root.suggested.name)) : ""
+        icon.name: SF.icon("clock.arrow.circlepath")
+        onTriggered: AppModel.setCategoryFor(root.targets, root.suggested.id)
+    }
+    AppMenuSeparator { visible: root.suggested !== null; height: visible ? implicitHeight : 0 }
     AppMenuSeparator {}
     AppMenuItem {
         text: root.targets.length > 1 ? qsTr("%1 Buchungen kategorisieren …").arg(root.targets.length) : qsTr("Kategorisieren …")

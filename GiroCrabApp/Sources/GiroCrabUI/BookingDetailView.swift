@@ -1,7 +1,7 @@
 import SwiftUI
 import GiroCrabCore
 
-/// Column 3: permanent context & receipt inspector.
+/// Column 3: permanent context & receipt inspector. See `docs/INSPEKTOR_UI.md`.
 struct InspectorView: View {
     @Environment(AppModel.self) private var model
     /// Order and hidden cards (#448), see `InspectorLayout`.
@@ -14,7 +14,7 @@ struct InspectorView: View {
     private func updateLayout(_ change: (inout InspectorLayout) -> Void) {
         var next = layout
         change(&next)
-        withAnimation(.snappy(duration: 0.2)) { layoutValue = next.persistedValue }
+        withAnimation(Motion.animation(.snappy(duration: 0.2))) { layoutValue = next.persistedValue }
     }
 
     var body: some View {
@@ -28,11 +28,13 @@ struct InspectorView: View {
             }
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 0) {
                         if model.mainColumn == .planned {
                             PlannedInspector()
                         } else if model.mainColumn == .directDebits {
                             MandateInspector()
+                        } else if model.mainColumn == .subscriptions {
+                            SubscriptionInspector()
                         } else {
                             SelectedLoanCard()
                             if model.isMultiSelection {
@@ -41,26 +43,33 @@ struct InspectorView: View {
                                 if editingLayout {
                                     InspectorLayoutEditor(booking: booking, layout: layout, update: updateLayout)
                                 } else {
-                                    ForEach(visibleSections(for: booking)) { section in
-                                        InspectorSectionCard(section: section, booking: booking) {
+                                    ForEach(Array(visibleSections(for: booking).enumerated()), id: \.element.id) { index, section in
+                                        if index > 0 { Divider() }
+                                        InspectorSectionCard(section: section, booking: booking, standardLayout: layout.isStandard) {
                                             proxy.scrollTo(InspectorSection.note.id)
                                         }
                                         .id(section.id)
+                                        #if os(macOS)
+                                        if layout.isStandard && section == .categories {
+                                            MerchantHistoryCard(booking: booking, presentation: .details)
+                                        }
+                                        #endif
                                     }
                                 }
                             } else {
-                                VStack(alignment: .leading, spacing: 10) {
+                                VStack(alignment: .leading, spacing: 8) {
                                     Label("Keine Buchung ausgewählt", systemImage: "doc.text.magnifyingglass")
                                         .appFont(.headline)
                                     Text("Wählen Sie eine Buchung, um Beleg, Händler-Historie und Kategorie zu sehen.")
                                         .appFont(.callout).foregroundStyle(Theme.secondary)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .card()
+                                .flatSection()
                             }
                         }
                     }
-                    .padding(16)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 8)
                 }
                 .onChange(of: model.pendingNoteFocus, initial: true) { _, requestedID in
                     guard let requestedID, requestedID == model.selectedBookingID else { return }
@@ -75,19 +84,24 @@ struct InspectorView: View {
                 }
             }
         }
-        .background(Theme.canvas)
+        .background(Theme.systemBackground)
     }
 
     private func visibleSections(for booking: Booking) -> [InspectorSection] {
+        let sections: [InspectorSection]
         if revealedNoteBookingID == booking.id, layout.hidden.contains(.note) {
-            return layout.visible + [.note]
+            sections = layout.visible + [.note]
+        } else {
+            sections = layout.visible
         }
-        return layout.visible
+        // The salary card renders nothing for an outflow. Skip the section so the
+        // flat list does not show a divider with no content below it.
+        return sections.filter { $0 != .salary || booking.amountCents > 0 }
     }
 
     /// The single-booking cards are shown, so their layout can be edited.
     private var showsBookingCards: Bool {
-        model.mainColumn != .planned && model.mainColumn != .directDebits
+        model.mainColumn != .planned && model.mainColumn != .directDebits && model.mainColumn != .subscriptions
             && !model.isMultiSelection && model.selectedBooking != nil
     }
 }
@@ -106,72 +120,45 @@ private struct SelectedLoanCard: View {
 
 struct ReceiptCard: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.textScale) private var textScale
     let booking: Booking
     @State private var editing = false
     @State private var draftName = ""
     @State private var draftPurpose = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Spacer()
-                Button {
-                    draftName = booking.counterparty
-                    draftPurpose = booking.purpose
-                    editing = true
-                } label: { Label("Text bearbeiten …", systemImage: "pencil") }
-                    .buttonStyle(.borderless).controlSize(.small).appFont(.caption)
-                    .help("Gegenpartei und Verwendungszweck korrigieren")
-            }
-            .capturablePopover(isPresented: $editing) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Gegenpartei").appFont(.caption).foregroundStyle(Theme.secondary)
-                    TextField("Gegenpartei", text: $draftName).textFieldStyle(.roundedBorder)
-                    Text("Verwendungszweck").appFont(.caption).foregroundStyle(Theme.secondary)
-                    TextEditor(text: $draftPurpose)
-                        .appFont(.callout).frame(height: 90)
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Theme.secondary.opacity(0.3)))
-                    HStack {
-                        Spacer()
-                        Button("Abbrechen") { editing = false }
-                            .keyboardShortcut(.cancelAction)
-                        Button("Speichern") {
-                            model.updateText(counterparty: draftName, purpose: draftPurpose, for: booking)
-                            editing = false
-                        }.keyboardShortcut(.defaultAction)
-                    }
-                }
-                .padding(14).frame(width: 340)
-            }
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 MerchantSignet(merchant: booking.merchant, categorySymbol: booking.categorySymbol, size: 48)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(booking.merchant.name)
-                        .sensitive()
-                        .appFont(.title3, weight: .semibold)
-                        .foregroundStyle(Theme.text)
-                        .textSelection(.enabled)
+                    HStack(spacing: 6) {
+                        Text(booking.merchant.name)
+                            .sensitive()
+                            .appFont(.title3, weight: .semibold)
+                            .foregroundStyle(Theme.text)
+                            .textSelection(.enabled)
+                        Spacer(minLength: 0)
+                        editTextButton
+                    }
                     Text("\(booking.accountName) · \(booking.paymentMethod)")
                         .sensitive()
                         .appFont(.caption).foregroundStyle(Theme.secondary)
-                    if let counter = model.counterAccount(for: booking) {
-                        Text("⇄ \(counter.name) (\(formatIBAN(booking.counterpartyIban)))")
+                    if !booking.counterpartyIban.isEmpty {
+                        counterpartyIBAN
                             .sensitive()
                             .appFont(.caption).foregroundStyle(Theme.secondary)
                             .textSelection(.enabled)
-                    } else if !booking.counterpartyIban.isEmpty {
-                        Text(formatIBAN(booking.counterpartyIban))
-                            .sensitive()
-                            .appFont(.caption, design: .monospaced).foregroundStyle(Theme.secondary)
-                            .textSelection(.enabled)
                     }
-                    MerchantDomainRow(merchant: booking.merchant)
+                    // with the recognition off no logo shows, so there is no domain to set (#1373)
+                    if model.merchantRecognitionEnabled {
+                        MerchantDomainRow(merchant: booking.merchant)
+                    }
                 }
-                Spacer()
             }
             Text(Money.signed(booking.amountCents, currency: booking.currency))
                 .sensitive(.amounts)
-                .font(.system(.largeTitle, design: .rounded, weight: .semibold).monospacedDigit())
+                // follows the text size like the rest of the card (#343, UI-Audit INS-1)
+                .appFont(.largeTitle, weight: .semibold, design: .rounded, monospacedDigit: true)
                 .foregroundStyle(Money.ink(booking.amountCents))
             HStack(spacing: 6) {
                 Image(systemName: "calendar").foregroundStyle(Theme.tertiary)
@@ -249,13 +236,60 @@ struct ReceiptCard: View {
                 .controlSize(.small)
                 .appFont(.caption)
         }
-        .card()
+        .flatSection()
+    }
+
+    private var counterpartyIBAN: Text {
+        let iban = Text(formatIBAN(booking.counterpartyIban)).monospaced()
+        if let counter = model.counterAccount(for: booking) {
+            return Text("⇄ \(counter.name) (\(iban))")
+        }
+        return iban
+    }
+
+    private var editTextButton: some View {
+        Button {
+            draftName = booking.counterparty
+            draftPurpose = booking.purpose
+            editing = true
+        } label: {
+            Label("Text bearbeiten …", systemImage: "pencil")
+                .labelStyle(.iconOnly)
+                #if os(iOS)
+                .frame(minWidth: 44, minHeight: 44)
+                #endif
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .appFont(.body)
+        .help("Gegenpartei und Verwendungszweck korrigieren")
+        .capturablePopover(isPresented: $editing) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Gegenpartei").appFont(.caption).foregroundStyle(Theme.secondary)
+                TextField("Gegenpartei", text: $draftName).textFieldStyle(.roundedBorder)
+                Text("Verwendungszweck").appFont(.caption).foregroundStyle(Theme.secondary)
+                TextEditor(text: $draftPurpose)
+                    .appFont(.callout).frame(height: 90 * textScale)
+                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(Theme.secondary.opacity(0.3)))
+                HStack {
+                    Spacer()
+                    Button("Abbrechen") { editing = false }
+                        .keyboardShortcut(.cancelAction)
+                    Button("Speichern") {
+                        model.updateText(counterparty: draftName, purpose: draftPurpose, for: booking)
+                        editing = false
+                    }.keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(14).frame(width: 340 * textScale)
+        }
     }
 }
 
 /// Free-text user note (imported from MoneyMoney or typed here).
 struct NoteCard: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.textScale) private var textScale
     let booking: Booking
     var scrollToNote: (() -> Void)?
     @State private var draft = ""
@@ -280,11 +314,22 @@ struct NoteCard: View {
             TextEditor(text: $draft)
                 .id(editorID)
                 .appFont(.callout)
-                .frame(minHeight: 54, maxHeight: 120)
+                .frame(minHeight: 54 * textScale, maxHeight: 120 * textScale)
                 .sensitive()
                 .scrollContentBackground(.hidden)
+                .background(Theme.systemSurface)
+                // an empty editor read as a blank box; the label ties it to the heading for VoiceOver (UI-Audit INS-10)
+                .overlay(alignment: .topLeading) {
+                    if draft.isEmpty && !focused {
+                        Text("Notiz hinzufügen …")
+                            .appFont(.callout).foregroundStyle(Theme.tertiary)
+                            .padding(.leading, 5).padding(.top, 1)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .accessibilityLabel(Text("Notiz"))
                 .focused($focused)
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.border))
                 .onChange(of: focused) { _, f in if !f { save() } }
                 // Esc: leave the note (saves via focus loss) and go back to the list
                 .onKeyPress(.escape) {
@@ -293,7 +338,7 @@ struct NoteCard: View {
                     return .handled
                 }
         }
-        .card()
+        .flatSection()
         .onAppear { start(booking); claimFocus() }
         .onDisappear { save() }
         .onChange(of: draft) { if focused { typed = true } }
@@ -450,7 +495,7 @@ struct SalaryCard: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .card()
+        .flatSection()
     }
 
     private var hint: LocalizedStringKey {
@@ -485,48 +530,85 @@ struct FlowBadge: View {
 struct MerchantHistoryCard: View {
     @Environment(AppModel.self) private var model
     let booking: Booking
+    enum Presentation { case full, summary, details }
+    var presentation: Presentation = .full
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // The heading opens the list of this merchant's bookings (#495).
-            Button { model.focusMerchant(of: booking) } label: {
-                HStack(spacing: 4) {
-                    Text("Händler-Historie").appFont(.subheadline, weight: .semibold)
-                    Image(systemName: "chevron.right")
-                        .appFont(.caption, weight: .semibold)
-                        .foregroundStyle(Theme.secondary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(booking.merchant.key.isEmpty)
-            .help("Alle Buchungen dieses Händlers im gewählten Zeitraum anzeigen")
-            .accessibilityHint("Alle Buchungen dieses Händlers im gewählten Zeitraum anzeigen")
-            if let s = model.merchantStats, s.key == booking.merchant.key {
-                // The merchant also occurs on other accounts (#299): show the
-                // total and the booking's own account side by side.
-                if let own = model.merchantAccountStats, own.accountId == booking.accountId,
-                   own.stats.key == s.key, own.stats.count < s.count {
-                    statsRow(label: "Alle Konten", s)
-                    statsRow(label: "Dieses Konto", accountName: booking.accountName, own.stats)
-                } else {
-                    statsRow(label: nil, s)
-                }
-            }
-            if !booking.merchant.isin.isEmpty || !booking.merchant.assetClass.isEmpty {
-                Divider()
-                HStack(spacing: 14) {
-                    if !booking.merchant.assetClass.isEmpty { labeled("Anlage", booking.merchant.assetClass) }
-                    if !booking.merchant.isin.isEmpty { labeled("ISIN", booking.merchant.isin) }
-                    if !booking.merchant.wkn.isEmpty { labeled("WKN", booking.merchant.wkn) }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card()
+    private var stats: MerchantStats? {
+        guard let stats = model.merchantStats, stats.key == booking.merchant.key else { return nil }
+        return stats
     }
 
-    private func statsRow(label: LocalizedStringKey?, accountName: String? = nil, _ s: MerchantStats) -> some View {
+    private var accountStats: MerchantStats? {
+        guard let stats, let own = model.merchantAccountStats,
+              own.accountId == booking.accountId, own.stats.key == stats.key, own.stats.count < stats.count
+        else { return nil }
+        return own.stats
+    }
+
+    private var hasSecurityDetails: Bool {
+        !booking.merchant.isin.isEmpty || !booking.merchant.assetClass.isEmpty || !booking.merchant.wkn.isEmpty
+    }
+
+    var body: some View {
+        if presentation != .details || accountStats != nil || hasSecurityDetails {
+            VStack(alignment: .leading, spacing: 8) {
+                if presentation == .summary {
+                    HStack {
+                        historyLink
+                        Spacer(minLength: 0)
+                        if accountStats != nil {
+                            Text("Alle Konten").appFont(.caption).foregroundStyle(Theme.secondary)
+                        }
+                    }
+                    // Reserve the same space before and after the merchant statistics arrive (#492).
+                    statsRow(label: nil, stats, reservesPeriod: true)
+                } else {
+                    if presentation == .full {
+                        historyLink
+                        if let stats { statsRow(label: accountStats == nil ? nil : "Alle Konten", stats) }
+                    }
+                    if let accountStats {
+                        statsRow(label: "Dieses Konto", accountName: booking.accountName, accountStats)
+                    }
+                    if hasSecurityDetails {
+                        if presentation == .full || accountStats != nil { Divider() }
+                        securityDetails
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .flatSection()
+        }
+    }
+
+    private var historyLink: some View {
+        // The heading opens the list of this merchant's bookings (#495).
+        Button { model.focusMerchant(of: booking) } label: {
+            HStack(spacing: 4) {
+                Text("Händler-Historie").appFont(.subheadline, weight: .semibold)
+                Image(systemName: "chevron.right")
+                    .appFont(.caption, weight: .semibold)
+                    .foregroundStyle(Theme.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(booking.merchant.key.isEmpty)
+        .help("Alle Buchungen dieses Händlers im gewählten Zeitraum anzeigen")
+        .accessibilityHint("Alle Buchungen dieses Händlers im gewählten Zeitraum anzeigen")
+    }
+
+    private var securityDetails: some View {
+        HStack(spacing: 14) {
+            if !booking.merchant.assetClass.isEmpty { labeled("Anlage", booking.merchant.assetClass) }
+            if !booking.merchant.isin.isEmpty { labeled("ISIN", booking.merchant.isin) }
+            if !booking.merchant.wkn.isEmpty { labeled("WKN", booking.merchant.wkn) }
+        }
+    }
+
+    private func statsRow(
+        label: LocalizedStringKey?, accountName: String? = nil, _ stats: MerchantStats?, reservesPeriod: Bool = false
+    ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if let label {
                 HStack(spacing: 4) {
@@ -536,13 +618,28 @@ struct MerchantHistoryCard: View {
                 .appFont(.caption, weight: .medium).foregroundStyle(Theme.secondary).lineLimit(1)
             }
             HStack(spacing: 10) {
-                stat("Buchungen", "\(s.count)×")
-                stat("Summe", Money.format(s.totalCents), sensitive: true)
-                stat("Ø Betrag", Money.format(s.averageCents), sensitive: true)
+                stat("Buchungen", stats.map { "\($0.count)×" } ?? "–")
+                stat("Summe", stats.map { Money.format($0.totalCents) } ?? "–", sensitive: true)
+                stat("Ø Betrag", stats.map { Money.format($0.averageCents) } ?? "–", sensitive: true)
             }
-            if !s.firstDate.isEmpty {
-                Text("Seit \(DateText.medium(s.firstDate)) · zuletzt \(DateText.medium(s.lastDate))")
-                    .appFont(.caption2).foregroundStyle(Theme.tertiary)
+            let hasPeriod = stats.map { !$0.firstDate.isEmpty } ?? false
+            if hasPeriod || reservesPeriod {
+                let period = if let stats, hasPeriod {
+                    Text("Seit \(DateText.medium(stats.firstDate)) · zuletzt \(DateText.medium(stats.lastDate))")
+                } else {
+                    Text(verbatim: "–")
+                }
+                Group {
+                    if reservesPeriod {
+                        period.lineLimit(2, reservesSpace: true)
+                    } else {
+                        period
+                    }
+                }
+                .appFont(.caption2)
+                .foregroundStyle(Theme.tertiary)
+                .opacity(hasPeriod ? 1 : 0)
+                .accessibilityHidden(!hasPeriod)
             }
         }
     }
@@ -559,7 +656,7 @@ struct MerchantHistoryCard: View {
     private func labeled(_ title: LocalizedStringKey, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(title).appFont(.caption2).foregroundStyle(Theme.secondary)
-            Text(value).appFont(.caption, design: .monospaced).textSelection(.enabled)
+            Text(value).appFont(.caption, design: .monospaced).textSelection(.enabled).sensitive(.labels)
         }
     }
 }
@@ -569,6 +666,8 @@ struct MerchantHistoryCard: View {
 /// "Regel für diesen Händler erstellen …".
 struct CategoryGridCard: View {
     @Environment(AppModel.self) private var model
+    /// Column minimums grow with the text, or larger text gets more, narrower tiles (UI-Audit INS-2).
+    @Environment(\.textScale) private var textScale
     let booking: Booking
     /// Opened categories from the top level down; nil = the booking's branch.
     @State private var openPath: [Int64]?
@@ -598,20 +697,20 @@ struct CategoryGridCard: View {
 
     var body: some View {
         let path = openPath ?? currentPath
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Kategorie").appFont(.subheadline, weight: .semibold)
                 Spacer()
                 Text(booking.categoryPath.isEmpty ? model.uncategorizedLabel : booking.categoryPath)
                     .appFont(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
+                    .sensitive(.labels)
             }
-            if let s = model.categorySuggestion, s.bookingId == booking.id,
-               let category = model.categories.first(where: { $0.id == s.categoryId }) {
-                CategorySuggestionBox(booking: booking, suggestion: s, category: category)
-            }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 6)], spacing: 6) {
+            #if !os(macOS)
+            suggestionBox
+            #endif
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104 * textScale), spacing: 6)], spacing: 6) {
                 ForEach(model.categoryTree) { node in
-                    CategoryChip(category: node.category, selected: node.id == path.first) {
+                    CategoryChip(category: node.category, selected: node.id == path.first, usesSystemSurface: true) {
                         pick(node, level: 0, in: path)
                     }
                 }
@@ -620,16 +719,20 @@ struct CategoryGridCard: View {
                 if let kids = model.categoryTree.node(id)?.children {
                     let selected = level + 1 < path.count ? path[level + 1] : booking.categoryId
                     Divider()
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 6)], spacing: 6) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150 * textScale), spacing: 6)], spacing: 6) {
                         ForEach(kids) { kid in
-                            CategoryChip(category: kid.category, selected: kid.id == selected, filled: true) {
+                            CategoryChip(category: kid.category, selected: kid.id == selected, usesSystemSurface: true) {
                                 pick(kid, level: level + 1, in: path)
                             }
                         }
                     }
                 }
             }
-            Button { model.splitBooking = booking } label: {
+            #if os(macOS)
+            // A late suggestion must not move the category grid under the pointer.
+            suggestionBox
+            #endif
+            Button { model.openSplit(booking) } label: {
                 Label("Umsatz aufteilen (Splitbuchung) …", systemImage: "arrow.triangle.branch").frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered).controlSize(.large)
@@ -645,8 +748,15 @@ struct CategoryGridCard: View {
             Text("In der Liste: C kategorisieren · R Regel erstellen")
                 .appFont(.caption2).foregroundStyle(Theme.tertiary)
         }
-        .card()
+        .flatSection()
         .onChange(of: booking.id) { _, _ in openPath = nil }
+    }
+
+    @ViewBuilder private var suggestionBox: some View {
+        if let suggestion = model.categorySuggestion, suggestion.bookingId == booking.id,
+           let category = model.categories.first(where: { $0.id == suggestion.categoryId }) {
+            CategorySuggestionBox(booking: booking, suggestion: suggestion, category: category)
+        }
     }
 }
 
@@ -677,7 +787,7 @@ struct CategorySuggestionBox: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.canvas))
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.systemSurface))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
             .strokeBorder(Theme.accent, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
     }
@@ -726,12 +836,14 @@ struct CategorySuggestionBox: View {
 struct CategoryChip: View {
     let category: GiroCrabCore.Category
     var selected: Bool
-    var filled = false
+    var usesSystemSurface = false
     /// Label override (e.g. the path below the top-level category); default: the name.
     var title: String?
     let action: () -> Void
 
     var body: some View {
+        let fill = usesSystemSurface ? Theme.systemSurface : Theme.card
+        let border = usesSystemSurface ? Theme.systemSeparator : Theme.border
         Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: category.sfSymbol).appFont(.subheadline)
@@ -744,9 +856,14 @@ struct CategoryChip: View {
             // Selected: accent fill and border, text in the normal colour – accent-
             // coloured text on an accent fill is unreadable with light accents (yellow).
             .foregroundStyle(Theme.text)
+            #if os(macOS)
+            // Keep the inspector grid's line breaks when a different category is selected.
+            .fontWeight(selected && !usesSystemSurface ? .semibold : nil)
+            #else
             .fontWeight(selected ? .semibold : nil)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(selected ? Theme.selection : (filled ? Theme.canvas : Theme.card)))
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(selected ? Theme.accent : Theme.border, lineWidth: selected ? 1.5 : 1))
+            #endif
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(selected ? Theme.selection : fill))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(selected ? Theme.accent : border, lineWidth: selected ? 1.5 : 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -818,7 +935,7 @@ struct RawDataCard: View {
                 .padding(.top, 8)
             }
         }
-        .card()
+        .flatSection()
     }
 
     /// `hides`: what the bug report screenshot covers (#301); raw data is personal.
@@ -844,7 +961,7 @@ struct MultiSelectionCard: View {
         let expense = many.filter { $0.amountCents < 0 }.reduce(Int64(0)) { $0 + $1.amountCents }
         let currencies = Array(Set(many.map(Self.code))).sorted()
         let currency = currencies.first ?? "EUR"
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             Label("\(many.count) Buchungen ausgewählt", systemImage: "checkmark.circle")
                 .appFont(.headline)
             VStack(alignment: .leading, spacing: 4) {
@@ -888,6 +1005,6 @@ struct MultiSelectionCard: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .card()
+        .flatSection()
     }
 }

@@ -1,7 +1,7 @@
 //! Writes a fixture vault for the schema upgrade tests
 //! (`girocrab-core/tests/schema_fixtures.rs`): demo data (connections,
-//! accounts, categories, rules, bookings), a user group and a manual loan, so
-//! every table that matters has rows.
+//! accounts, categories, rules, bookings), a user group, a manual loan and own
+//! merchants, so every table that matters has rows.
 //!
 //! Usage: cargo run -q -p girocrab-core --example make_fixture_vault
 //!
@@ -10,6 +10,8 @@
 //! every schema bump and commit the new file. Never regenerate or edit an
 //! existing fixture: each one stands for vaults written by that version.
 use girocrab_core::loans::LoanSetup;
+use girocrab_core::models::AccountKind;
+use girocrab_core::offline::ManualBookingSetup;
 use girocrab_core::vault::Vault;
 use rusqlite::Connection;
 
@@ -41,6 +43,56 @@ fn main() {
             interest_rate_ppm: Some(39_900),
             match_expr: String::new(),
         })
+        .unwrap();
+        let offline = v
+            .create_offline_loan(
+                "Fixture-Offline-Darlehen".into(),
+                "EUR".into(),
+                100_000,
+                50_000,
+            )
+            .unwrap();
+        let cash = v
+            .create_offline_account(
+                "Fixture-Zahlungen".into(),
+                AccountKind::Cash,
+                "EUR".into(),
+                0,
+            )
+            .unwrap();
+        let source = v
+            .save_manual_booking(
+                cash,
+                None,
+                ManualBookingSetup {
+                    booking_date: "2025-02-01".into(),
+                    amount_cents: -1_000,
+                    counterparty: "Fixture-Bank".into(),
+                    purpose: String::new(),
+                    category_id: None,
+                    note: String::new(),
+                },
+            )
+            .unwrap();
+        v.mirror_offline_loan_payment(source, offline, 800).unwrap();
+        // crypto holdings (#1836)
+        let crypto = v.create_crypto_account("Fixture-Wallet".into()).unwrap();
+        v.save_crypto_position(crypto, None, "BTC".into(), 0.5, Some(3_000_000))
+            .unwrap();
+        // merchant recognition (#1373): an own merchant and a copy that replaces its original
+        v.save_custom_merchant(
+            None,
+            "Fixture-Händler".into(),
+            vec!["fixture laden".into()],
+            None,
+        )
+        .unwrap();
+        v.save_custom_merchant(
+            None,
+            "Fixture-Supermarkt".into(),
+            vec!["rewe fixture".into()],
+            Some("rewe".into()),
+        )
         .unwrap();
     }
     // Compact, leave WAL mode (no -wal/-shm files) and read the version.

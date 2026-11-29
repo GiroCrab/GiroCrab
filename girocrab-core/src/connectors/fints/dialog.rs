@@ -10,8 +10,8 @@ use super::syntax::{SegmentBuilder, escape, parse_response};
 use super::{BankReply, CONSORSBANK_BLZ, COUNTRY, FinTsConnector, rah10};
 use crate::connectors::fints_directory::COMDIRECT_BLZ;
 use crate::connectors::{
-    Challenge, ChallengeKind, ConnectContext, Phase, ensure_secure_fints_url,
-    http_client_no_redirect, read_text_limited,
+    Challenge, ChallengeKind, ConnectContext, FetchPrompt, Phase, PromptAnswer,
+    ensure_secure_fints_url, http_client_no_redirect, read_text_limited,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
@@ -27,10 +27,77 @@ pub(super) fn approval_pending(reply: &BankReply) -> bool {
         && (reply.has("3956") || !reply.codes.iter().any(|c| c.0.starts_with('0')))
 }
 
+/// Code of the error `request` returns without sending anything: the bank wanted a TAN
+/// or an approval for this job the last time (`sca_seen`) and an automatic sync does not
+/// ask for one (#1828). Not a bank code; no bank message uses it.
+pub(super) const SCA_NOT_ASKED: &str = "SCA";
+
+/// The bank asks for a TAN (0030) or an app approval (3955, still open: 3956) in
+/// `reply`: what it answered is no acceptance (#1828).
+pub(super) fn demands_sca(reply: &BankReply) -> bool {
+    reply.has("0030") || reply.has("3955") || reply.has("3956")
+}
+
 /// `request` failed because the bank wanted a TAN (0030) or an app approval
 /// that was not given in time (3956): asking again sends the next one (#1083).
+/// Also when `request` did not send the job at all ([`SCA_NOT_ASKED`]).
 pub(super) fn tan_demanded(e: &CoreError) -> bool {
-    matches!(e, CoreError::Bank { code, .. } if matches!(code.as_str(), "0030" | "3956"))
+    matches!(e, CoreError::Bank { code, .. } if matches!(code.as_str(), "0030" | "3956" | SCA_NOT_ASKED))
+}
+
+/// Statements this far back are handed out without a TAN (PSD2, RTS art. 10);
+/// banks like comdirect ask for one beyond (#1627).
+const DAYS_WITHOUT_TAN: i64 = 90;
+
+/// Whether `e` is a TAN demand (0030) for statements that reach back further
+/// than banks serve without one (#1627). The start is the login-wide
+/// `ctx.since`, the date the statements requests are sent with. Any other TAN
+/// demand does not qualify: a shorter period would not help there.
+pub(super) fn tan_beyond_free_period(ctx: &ConnectContext, e: &CoreError) -> bool {
+    matches!(e, CoreError::Bank { code, .. } if code == "0030")
+        && crate::dates::parse_iso(&ctx.since).is_some_and(|since| {
+            crate::dates::days_between(since, crate::dates::today()) > DAYS_WITHOUT_TAN
+        })
+}
+
+/// The way out of [`tan_beyond_free_period`], one hint for the whole sync.
+/// No colon after "TAN": the log scrubber would take it for a TAN value.
+pub(super) fn period_hint() -> &'static str {
+    tr(
+        "Umsätze der letzten 90 Tage gibt die Bank meist ohne TAN heraus. Bei einem neuen Konto lässt sich der Zeitraum beim ersten Abruf in den Einstellungen auf 90 Tage stellen.",
+    )
+}
+
+/// What an order of the fetch reads, for the title of its TAN prompt (#1730).
+/// Names no account: the account goes into the prompt with the front ends' redaction.
+fn order_name(seg_id: &str) -> &'static str {
+    match seg_id {
+        "HKSAL" => tr("Saldo"),
+        "HKKAZ" | "HKCAZ" => tr("Umsätze"),
+        "HKKKU" | "DKKKU" => tr("Kartenumsätze"),
+        "HKWPD" => tr("Depotbestand"),
+        "HKCDB" => tr("Daueraufträge"),
+        "HKEKA" | "HKEKP" => tr("Kontoauszüge"),
+        _ => tr("diesen Auftrag"),
+    }
+}
+
+/// `question` with a title that says which order of the fetch it is for.
+fn titled_for(question: Phase, seg_id: &str) -> Phase {
+    let what = order_name(seg_id);
+    let titled = |mut c: Challenge| {
+        c.title = if c.kind == ChallengeKind::DecoupledPush {
+            trf("{0} in der Banking-App freigeben", &[&what])
+        } else {
+            trf("TAN für {0}", &[&what])
+        };
+        c
+    };
+    match question {
+        Phase::Challenge(c) => Phase::Challenge(titled(c)),
+        Phase::Pending(c) => Phase::Pending(titled(c)),
+        other => other,
+    }
 }
 
 /// Whether a TAN medium name already carries the "SO:" (security object) prefix.
@@ -43,7 +110,78 @@ pub(super) fn has_so_prefix(medium: &str) -> bool {
 /// Dialog init refused with 9010 ("Ungültiger Signaturaufbau") that is not a stale
 /// system ID / TAN method (9931/9942).
 fn init_rejected_as_malformed(reply: &BankReply) -> bool {
-    reply.has("9010") && !reply.has("9931") && !reply.has("9942")
+    reply.has("9010") && !stale_system_id(reply)
+}
+
+/// 3938 "Ihr Zugang ist vorläufig gesperrt – Bitte PIN-Sperre aufheben" (BW-Bank, #2084). Only a
+/// warning: the bank keeps the dialog open, but the login cannot go on until the user lifts the
+/// lock at the bank.
+fn access_locked(reply: &BankReply) -> bool {
+    reply.has("3938")
+}
+
+/// 9040 or 3938: `login_refused` reports it, and no request may carry the PIN again (not even
+/// an HKEND).
+fn ends_login(reply: &BankReply) -> bool {
+    reply.has("9040") || access_locked(reply)
+}
+
+/// 9040: the bank refused the login name or the PIN/password. Explains it, warns
+/// about the lock and keeps the bank's text. No fallback may send the refused
+/// credentials again: every attempt counts towards the lock. 3938: the access is
+/// locked already; says how to lift the lock.
+fn login_refused(reply: &BankReply) -> Option<CoreError> {
+    if let Some(locked) = reply.code("3938") {
+        return Some(CoreError::Bank {
+            code: "3938".into(),
+            message: format!(
+                "{} ({})",
+                tr(
+                    "Die Bank meldet Ihren Zugang als vorläufig gesperrt. Heben Sie die PIN-Sperre im Online-Banking oder in der App Ihrer Bank auf (oder wenden Sie sich an die Bank) und rufen Sie danach erneut ab."
+                ),
+                reply.describe(locked)
+            ),
+        });
+    }
+    if !reply.has("9040") {
+        return None;
+    }
+    let bank = match reply.check() {
+        Err(CoreError::Bank { message, .. }) => message,
+        _ => String::new(),
+    };
+    Some(CoreError::Bank {
+        code: "9040".into(),
+        message: format!(
+            "{} ({bank})",
+            tr(
+                "Anmeldename oder PIN wurden abgelehnt. Bei manchen Banken ist die PIN das Kennwort des Online-Bankings (z. B. Deutsche Bank: Kennwort der Deutsche Bank ID). Bitte prüfen, bevor Sie es erneut versuchen: Nach mehreren Fehlversuchen sperrt die Bank den Zugang."
+            )
+        ),
+    })
+}
+
+/// 9931/9942: the stored system ID or TAN function is stale, a new sync is due.
+fn stale_system_id(reply: &BankReply) -> bool {
+    reply.has("9931") || reply.has("9942")
+}
+
+/// An answer to a retry that no other variant can improve: its error is the one to report.
+fn ends_hktan_retry(reply: &BankReply) -> bool {
+    reply.has("9930") || stale_system_id(reply) || ends_login(reply)
+}
+
+/// Dialog init refused with 9110 ("Falsche Segmentzusammenstellung", #1641) or 9200 ("Zwei-Schritt-
+/// Verfahren nicht unterstützt", biw Bank, #1876). The one-step sync before it passed, so the part
+/// that differs is the HKTAN of the two-step init; the bank's text or its parameters (Sparkasse:
+/// `HKTAN:segvers=7:option=913`) have to name it (a refusal about another segment is not retried).
+fn init_rejected_as_wrong_segments(reply: &BankReply) -> bool {
+    reply.codes.iter().any(|c| {
+        (c.0 == "9110" || c.0 == "9200")
+            && std::iter::once(&c.2)
+                .chain(&c.3)
+                .any(|t| t.to_uppercase().contains("HKTAN"))
+    })
 }
 
 /// The bank code does not belong to the login: 9210 "Bankleitzahl passt nicht
@@ -58,6 +196,18 @@ pub(super) fn blz_mismatch(reply: &BankReply) -> bool {
 /// One of comdirect's bank codes.
 pub(super) fn is_comdirect(blz: &str) -> bool {
     COMDIRECT_BLZ.contains(&blz)
+}
+
+/// How the dialog ID in a reply's HNHBK relates to the one the message carried, for the
+/// step trace (#2048): "new", "same" or "none" (no ID or "0"). The ID itself is never logged.
+pub(super) fn dialog_trace(sent: &str, reply: &str) -> &'static str {
+    if reply.is_empty() || reply == "0" {
+        "none"
+    } else if reply == sent {
+        "same"
+    } else {
+        "new"
+    }
 }
 
 fn clean_challenge(s: &str) -> String {
@@ -255,16 +405,21 @@ impl FinTsConnector {
                 }
             }
         }
+        let reply_dialog = segments
+            .iter()
+            .find(|s| s.id() == "HNHBK")
+            .map_or("", |h| h.get(3, 0));
         if crate::depot_debug::enabled() {
             // Step trace: segment names and return codes only, no texts or data.
             crate::depot_debug::log(&format!(
-                "fints msg: sec={} profile={} sent={:?} codes={:?}",
+                "fints msg: sec={} profile={} dialog={} sent={:?} codes={:?}",
                 if sec_func == "999" {
                     "one-step"
                 } else {
                     "two-step"
                 },
                 Self::security_profile(sec_func),
+                dialog_trace(&self.dialog_id, reply_dialog),
                 payload
                     .iter()
                     .map(|p| {
@@ -306,11 +461,8 @@ impl FinTsConnector {
                 ));
             }
         }
-        if let Some(h) = segments.iter().find(|s| s.id() == "HNHBK") {
-            let did = h.get(3, 0);
-            if !did.is_empty() && did != "0" {
-                self.dialog_id = did.to_string();
-            }
+        if !reply_dialog.is_empty() && reply_dialog != "0" {
+            self.dialog_id = reply_dialog.to_string();
         }
         Ok(BankReply {
             segments,
@@ -323,6 +475,8 @@ impl FinTsConnector {
         self.rah_stream = None;
         self.dialog_id = "0".into();
         self.msg_no = 1;
+        self.sca_in_dialog = false;
+        self.sca_approved.clear();
     }
 
     pub(super) fn hkidn(&self, ctx: &ConnectContext, n: u32) -> Vec<u8> {
@@ -351,7 +505,7 @@ impl FinTsConnector {
     }
 
     pub(super) fn hktan_process4(&self, n: u32, reference_segment: &str) -> Vec<u8> {
-        let mut b = SegmentBuilder::new("HKTAN", n, self.version("HKTAN"))
+        let mut b = SegmentBuilder::new("HKTAN", n, self.hktan_version())
             .raw("4")
             .raw(reference_segment);
         if !self.st.tan_medium.is_empty() {
@@ -469,15 +623,24 @@ impl FinTsConnector {
 
     pub(super) async fn sync_dialog(&mut self, ctx: &ConnectContext) -> CoreResult<()> {
         self.reset_dialog();
+        let opened_with = self.st.system_id.clone();
         let payload = vec![
             self.hkidn(ctx, 3),
             self.hkvvb(4),
             SegmentBuilder::new("HKSYN", 5, 3).raw("0").build(),
         ];
         let reply = self.send(ctx, payload, "999", None).await?;
-        self.blz_rejected = blz_mismatch(&reply);
+        // a locked access is locked under every bank code of the login
+        self.blz_rejected = blz_mismatch(&reply) && !access_locked(&reply);
+        if let Some(e) = self.refused_login(&reply) {
+            return Err(e);
+        }
         reply.check()?;
         self.learn_bpd(&reply);
+        // The system ID from HISYN is for the next dialog: HKTAB and HKEND keep the one this
+        // dialog was opened with. A Sparkasse refused an HKTAB that carried the new one with
+        // 9010 "Bankreferenz/Dialog-ID ist nicht gültig" (#2048).
+        let assigned = std::mem::replace(&mut self.st.system_id, opened_with);
         // Optional: TAN media list (needed by some banks for HKTAN).
         let tab_v = self.version("HKTAB");
         if self.bank_supports("HKTAB")
@@ -496,8 +659,15 @@ impl FinTsConnector {
                 .await
         {
             self.learn_bpd(&r);
+            // a lock reported only here: neither HKEND nor the login may follow (both carry
+            // the PIN); the system ID from HISYN stays valid
+            if let Some(e) = self.refused_login(&r) {
+                self.st.system_id = assigned;
+                return Err(e);
+            }
         }
         self.end_dialog(ctx, "999").await;
+        self.st.system_id = assigned;
         if self.st.system_id.is_empty() {
             return Err(CoreError::protocol(
                 "bank did not assign a customer system ID (HISYN)",
@@ -524,21 +694,86 @@ impl FinTsConnector {
             || (self.blz == CONSORSBANK_BLZ && matches!(seg_id, "HKKAZ" | "HKSAL"))
     }
 
+    /// HKTAN process S: asks whether the app approval of `task` happened.
+    pub(super) fn hktan_status(&self, n: u32, task: &str) -> Vec<u8> {
+        SegmentBuilder::new("HKTAN", n, self.hktan_version())
+            .raw("S")
+            .raw("")
+            .raw("")
+            .raw("")
+            .de(&[task])
+            .raw("N")
+            .build()
+    }
+
+    /// HKTAN process 2 for `task`; the TAN itself goes into the signature.
+    pub(super) fn hktan_with_tan(&self, n: u32, task: &str) -> Vec<u8> {
+        SegmentBuilder::new("HKTAN", n, self.hktan_version())
+            .raw("2")
+            .raw("")
+            .raw("")
+            .raw("")
+            .de(&[task])
+            .raw("N")
+            .build()
+    }
+
     /// Sends one business segment; adds HKTAN process 4 (referencing that
-    /// segment) when the bank requires SCA for it (HIPINS), and waits for a
-    /// decoupled approval (HKTAN process S polling) if the bank asks for one.
+    /// segment) when the bank requires SCA for it (HIPINS). When the bank asks
+    /// for a TAN or an app approval, a sync the user started asks them
+    /// (`ctx.prompt`, #1730); without one, a decoupled approval is waited for
+    /// here (HKTAN process S polling) and a TAN to type fails the request.
     pub(super) async fn request(
         &mut self,
         ctx: &ConnectContext,
         seg_id: &str,
         segment: Vec<u8>,
     ) -> CoreResult<BankReply> {
+        // cancelled during the fetch, also an automatic one: nothing more goes to the bank
+        if ctx.cancelled.is_set() {
+            return Err(CoreError::SessionClosed);
+        }
+        // #1828: the bank wanted a TAN for this job the last time; an automatic sync does not ask.
+        // Learned in this fetch and this job approved in the app since (a further page): it goes out.
+        if ctx.prompt.is_none()
+            && self.st.sca_seen.contains(seg_id)
+            && (self.stored.sca_seen.contains(seg_id) || !self.sca_approved.contains(seg_id))
+        {
+            // #1997: the automatic fetch left the job out, and it stays left out
+            // until a manual sync approved it.
+            self.approval_skipped = true;
+            return Err(CoreError::Bank {
+                code: SCA_NOT_ASKED.into(),
+                message: trf(
+                    "Die Bank verlangt für {0} eine TAN. Automatische Abrufe fragen nicht danach, ein selbst gestarteter Abruf schon.",
+                    &[&seg_id],
+                ),
+            });
+        }
+        let prompt = ctx.prompt.as_ref();
         let sec = self.sec();
         let mut payload = vec![segment];
         if sec != "999" && self.needs_hktan(seg_id) {
             payload.push(self.hktan_process4(4, seg_id));
         }
         let mut reply = self.send(ctx, payload, &sec, None).await?;
+        let wants_sca = self.learn_sca(seg_id, &reply);
+        if let Some(prompt) = prompt.filter(|_| wants_sca) {
+            // only this reply's task counts, not one left from the login
+            self.task_reference = None;
+            if let Some(question) = self.challenge_from(&reply)? {
+                let reply = self.ask_during_fetch(ctx, prompt, seg_id, question).await?;
+                reply.check()?;
+                // the TAN or the approval was accepted (a skip or a refusal returned above),
+                // unless the bank asks for another one
+                if !demands_sca(&reply) {
+                    self.sca_in_dialog = true;
+                    self.sca_approved.insert(seg_id.to_string());
+                }
+                return Ok(reply);
+            }
+        }
+        let mut approval_given = false;
         if reply.has("3955") || reply.has("3956") {
             let _ = self.challenge_from(&reply)?;
             let task = self.task_reference.clone().ok_or_else(|| {
@@ -547,14 +782,10 @@ impl FinTsConnector {
             let mut approved = false;
             for _ in 0..60 {
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                let seg = SegmentBuilder::new("HKTAN", 3, self.version("HKTAN"))
-                    .raw("S")
-                    .raw("")
-                    .raw("")
-                    .raw("")
-                    .de(&[&task])
-                    .raw("N")
-                    .build();
+                if ctx.cancelled.is_set() {
+                    return Err(CoreError::SessionClosed);
+                }
+                let seg = self.hktan_status(3, &task);
                 let r = self.send(ctx, vec![seg], &sec, None).await?;
                 if !approval_pending(&r) {
                     reply = r;
@@ -563,6 +794,9 @@ impl FinTsConnector {
                 }
             }
             if !approved {
+                // an approval nobody gave (a quiet fetch has no prompt): the job
+                // was not read (#1997)
+                self.approval_skipped = true;
                 return Err(CoreError::Bank {
                     code: "3956".into(),
                     message: trf(
@@ -571,40 +805,166 @@ impl FinTsConnector {
                     ),
                 });
             }
+            approval_given = true;
         } else if reply.has("0030") {
+            // a TAN nobody can type (a quiet fetch has no prompt): the job was
+            // not read (#1997), like a skipped app approval
+            if ctx.prompt.is_none() {
+                self.approval_skipped = true;
+            }
             return Err(CoreError::Bank {
                 code: "0030".into(),
                 message: trf(
-                    "Die Bank verlangt für {0} eine TAN-Eingabe. Bitte ein Push-/App-Verfahren (z. B. SecureGo plus) verwenden oder „Tage beim ersten Abruf“ auf höchstens 90 setzen.",
+                    "Die Bank verlangt für {0} eine TAN-Eingabe, die während des Abrufs nicht möglich ist. Bitte ein App-Verfahren der Bank (Freigabe in der Banking-App) verwenden.",
                     &[&seg_id],
                 ),
             });
         }
         reply.check()?;
+        // the app approval was given and the bank accepted it: a status reply that is no
+        // longer pending may still ask for a TAN (0030), that is no acceptance
+        if approval_given && !demands_sca(&reply) {
+            self.sca_in_dialog = true;
+            self.sca_approved.insert(seg_id.to_string());
+        }
         Ok(reply)
+    }
+
+    /// #1828: what the next automatic sync leaves out, learned from the bank's `reply` to
+    /// `seg_id`; returns whether the reply demands a TAN or an app approval. After an approval
+    /// in this dialog (a later page, another job) a reply without SCA says nothing about the
+    /// next sync, nor does one for another account when the job asked for SCA in this fetch.
+    pub(super) fn learn_sca(&mut self, seg_id: &str, reply: &BankReply) -> bool {
+        let wants_sca = demands_sca(reply);
+        if wants_sca {
+            self.sca_asked.insert(seg_id.to_string());
+            self.sca_seen_changed |= self.st.sca_seen.insert(seg_id.to_string());
+        } else if reply.errors().is_empty()
+            && !self.sca_in_dialog
+            && !self.sca_asked.contains(seg_id)
+        {
+            self.sca_seen_changed |= self.st.sca_seen.remove(seg_id);
+        }
+        wants_sca
+    }
+
+    /// The bank wants a TAN or an app approval for `seg_id` during the fetch
+    /// (#1730): shows `question` (from [`challenge_from`](Self::challenge_from))
+    /// and sends the answer: the TAN with HKTAN process 2, a status query
+    /// (process S) for every poll of an app approval. Returns the bank's reply
+    /// to the order. Skipping fails the request like a fetch without a prompt
+    /// (0030), so the fetch reports it and does not try another format.
+    async fn ask_during_fetch(
+        &mut self,
+        ctx: &ConnectContext,
+        prompt: &FetchPrompt,
+        seg_id: &str,
+        question: Phase,
+    ) -> CoreResult<BankReply> {
+        let task = self.task_reference.clone().ok_or_else(|| {
+            CoreError::protocol(trf("{0}: Freigabe ohne Auftragsreferenz", &[&seg_id]))
+        })?;
+        let mut question = titled_for(question, seg_id);
+        let sec = self.sec();
+        loop {
+            let decoupled = matches!(
+                &question,
+                Phase::Challenge(c) | Phase::Pending(c) if c.kind == ChallengeKind::DecoupledPush
+            );
+            let asked = match &question {
+                Phase::Challenge(c) | Phase::Pending(c) => c.clone(),
+                _ => return Err(CoreError::protocol("no challenge to ask for")),
+            };
+            let answer = prompt.ask(question).await?;
+            // cancelled after the answer was given: no TAN, no status query
+            if ctx.cancelled.is_set() {
+                return Err(CoreError::SessionClosed);
+            }
+            match (answer, decoupled) {
+                (PromptAnswer::Skip, _) => {
+                    self.tan_skipped = true;
+                    return Err(CoreError::Bank {
+                        code: "0030".into(),
+                        message: trf("Die TAN-Eingabe für {0} wurde übersprungen.", &[&seg_id]),
+                    });
+                }
+                (PromptAnswer::Code(tan), false) => {
+                    let seg = self.hktan_with_tan(3, &task);
+                    let reply = self.send(ctx, vec![seg], &sec, Some(tan.expose())).await?;
+                    if reply.has("0030") {
+                        return Err(CoreError::Bank {
+                            code: "0030".into(),
+                            message: trf(
+                                "Die Bank hat die TAN für {0} nicht angenommen.",
+                                &[&seg_id],
+                            ),
+                        });
+                    }
+                    return Ok(reply);
+                }
+                // a TAN to type: a poll changes nothing, ask again
+                (PromptAnswer::Poll, false) => question = Phase::Challenge(asked),
+                // an app approval: whatever the answer, ask the bank whether it happened
+                (PromptAnswer::Poll | PromptAnswer::Code(_), true) => {
+                    let seg = self.hktan_status(3, &task);
+                    let reply = self.send(ctx, vec![seg], &sec, None).await?;
+                    if !approval_pending(&reply) {
+                        return Ok(reply);
+                    }
+                    question = Phase::Pending(asked);
+                }
+            }
+        }
     }
 
     /// Authenticated dialog (HKIDN/HKVVB + HKTAN process 4 for SCA).
     pub(super) async fn open_dialog(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
         // Authenticated dialog with strong customer authentication.
         self.reset_dialog();
-        let sec = self.sec();
+        let mut sec = self.sec();
         let mut reply = self.send_dialog_init(ctx, &sec).await?;
         // wrong bank code for this login: nothing below can help (`login` may
-        // try another one)
-        if blz_mismatch(&reply) {
+        // try another one), unless the access is locked (3938, reported below)
+        if blz_mismatch(&reply) && !access_locked(&reply) {
             self.blz_rejected = true;
             reply.check()?;
+        }
+        // a refused login (9040) ends here: the fallbacks below would send it again
+        if let Some(e) = self.refused_login(&reply) {
+            return Err(e);
         }
         // Some banks reject HKTAN in the dialog init as malformed (9010 without a
         // PIN/TAN/system-id code): retry once one-step and remember it.
         if sec != "999" && init_rejected_as_malformed(&reply) {
             self.reset_dialog();
             let retry = self.send_dialog_init(ctx, "999").await?;
+            if let Some(e) = self.refused_login(&retry) {
+                return Err(e);
+            }
             if retry.check().is_ok() {
                 self.st.single_step = true;
                 reply = retry;
             }
+        }
+        // The bank refuses our HKTAN as a wrong segment combination (#1641): another of its
+        // two-step functions, or the init without HKTAN, may be taken. Not when the same reply
+        // says the access is locked or the system ID is stale: no variant helps, and each one
+        // would send the PIN again.
+        if sec != "999" && init_rejected_as_wrong_segments(&reply) && !ends_hktan_retry(&reply) {
+            // no function list from an earlier sync: the refusal may carry one (3920)
+            if self.st.tan_functions.is_empty() {
+                self.learn_bpd(&reply);
+                sec = self.sec();
+            }
+            let (retry, accepted) = self.retry_init_without_refused_hktan(ctx).await?;
+            if accepted || ends_hktan_retry(&retry) {
+                reply = retry;
+                sec = self.sec();
+            }
+        }
+        // a fallback answered 9040: not the TAN medium retry below either
+        if let Some(e) = self.refused_login(&reply) {
+            return Err(e);
         }
         self.learn_bpd(&reply);
         // The bank wants the TAN device name in every HKTAN and offered no way to
@@ -619,6 +979,10 @@ impl FinTsConnector {
             self.st.tan_medium = format!("SO:{plain}");
             self.end_dialog(ctx, &sec).await;
             let retry = self.send_dialog_init(ctx, &sec).await?;
+            if let Some(e) = self.refused_login(&retry) {
+                self.st.tan_medium = plain;
+                return Err(e);
+            }
             self.learn_bpd(&retry);
             if retry.has("9210") {
                 self.st.tan_medium = plain;
@@ -646,12 +1010,119 @@ impl FinTsConnector {
         Ok(Phase::Ready)
     }
 
+    /// `login_refused` for a dialog init. The dialog is dropped without HKEND (it
+    /// carries the PIN; `finish` would send it for a dialog ID still set), and a stale
+    /// system ID in the same reply is forgotten as on any other refused init.
+    fn refused_login(&mut self, reply: &BankReply) -> Option<CoreError> {
+        let e = login_refused(reply)?;
+        self.reset_dialog();
+        if stale_system_id(reply) || reply.has("9010") {
+            self.st.system_id.clear();
+        }
+        Some(e)
+    }
+
     async fn send_dialog_init(&mut self, ctx: &ConnectContext, sec: &str) -> CoreResult<BankReply> {
         let mut payload = vec![self.hkidn(ctx, 3), self.hkvvb(4)];
-        if sec != "999" {
+        if sec != "999" && !self.st.init_without_hktan {
             payload.push(self.hktan_process4(5, "HKIDN"));
         }
         self.send(ctx, payload, sec, None).await
+    }
+
+    /// The dialog init was refused with 9110 for its HKTAN (#1641). Tries the bank's other
+    /// two-step functions, then the same function without HKTAN in the init. Only an answer
+    /// without errors is kept (function or flag go into the state, `true`); otherwise the state
+    /// is as it was and the last answer comes back with `false`, so that a stale system ID in
+    /// it (9931/9942) is still handled.
+    pub(super) async fn retry_init_without_refused_hktan(
+        &mut self,
+        ctx: &ConnectContext,
+    ) -> CoreResult<(BankReply, bool)> {
+        let refused = (
+            self.st.sec_func.clone(),
+            self.st.tan_method_name.clone(),
+            self.st.init_without_hktan,
+        );
+        let versions = self.st.tan_function_versions.clone();
+        let found = self.try_init_variants(ctx, &refused).await;
+        if !matches!(found, Ok((_, true))) {
+            (
+                self.st.sec_func,
+                self.st.tan_method_name,
+                self.st.init_without_hktan,
+            ) = refused;
+            self.st.tan_function_versions = versions;
+        }
+        found
+    }
+
+    async fn try_init_variants(
+        &mut self,
+        ctx: &ConnectContext,
+        refused: &(String, String, bool),
+    ) -> CoreResult<(BankReply, bool)> {
+        let refused_code = refused.0.as_str();
+        // HKTAN in another version: the HITANS version describing the function is not known
+        // (saved before #1641) and the bank ties each function to one version
+        if !self.st.tan_function_versions.contains_key(refused_code) {
+            for version in self.other_hktan_versions() {
+                crate::depot_debug::log(&format!(
+                    "fints: login HKTAN refused with function {refused_code}, trying HKTAN v{version}"
+                ));
+                self.st.init_without_hktan = false;
+                self.st
+                    .tan_function_versions
+                    .insert(refused_code.to_string(), version);
+                let (reply, accepted) = self.init_attempt(ctx, refused_code).await?;
+                if accepted || ends_hktan_retry(&reply) {
+                    return Ok((reply, accepted));
+                }
+                self.st.tan_function_versions.remove(refused_code);
+            }
+        }
+        for (code, name) in self.tan_function_fallbacks(refused_code) {
+            crate::depot_debug::log(&format!(
+                "fints: login HKTAN refused with function {refused_code}, trying {code}"
+            ));
+            self.st.init_without_hktan = false;
+            self.st.sec_func = code.clone();
+            self.st.tan_method_name = name;
+            let (reply, accepted) = self.init_attempt(ctx, &code).await?;
+            // a stale system ID or a locked access fails every variant alike
+            if accepted || ends_hktan_retry(&reply) {
+                return Ok((reply, accepted));
+            }
+        }
+        crate::depot_debug::log(&format!(
+            "fints: login HKTAN refused with function {refused_code}, trying without HKTAN"
+        ));
+        self.st.sec_func = refused.0.clone();
+        self.st.tan_method_name = refused.1.clone();
+        self.st.init_without_hktan = true;
+        self.init_attempt(ctx, refused_code).await
+    }
+
+    /// A fresh dialog init and whether it was accepted (no errors, no locked access and a
+    /// dialog opened); if not, the dialog is ended unless the bank already aborted it.
+    async fn init_attempt(
+        &mut self,
+        ctx: &ConnectContext,
+        sec: &str,
+    ) -> CoreResult<(BankReply, bool)> {
+        self.reset_dialog();
+        let reply = self.send_dialog_init(ctx, sec).await?;
+        if reply.errors().is_empty() && !access_locked(&reply) && self.dialog_id != "0" {
+            return Ok((reply, true));
+        }
+        // HKEND carries the PIN: a refused login (9040) or a locked access (3938) drops the
+        // dialog without it
+        if ends_login(&reply) {
+            self.reset_dialog();
+        } else if !reply.has("9800") {
+            self.end_dialog(ctx, sec).await;
+        }
+        Ok((reply, false))
     }
 
     pub(super) fn sec(&self) -> String {

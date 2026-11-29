@@ -47,10 +47,12 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use zeroize::Zeroizing;
 
 use super::moneymoney_import::{
-    KnownKeys, MmRow, MmSplit, Stats, find_or_create_category, merge_rows, with_known_parts,
+    KnownKeys, MmRow, MmSplit, Stats, categories_named, find_or_create_category, merge_rows,
+    with_known_parts,
 };
 use crate::asset_classification::{AssetClass, ClassificationValues, InstrumentKind};
 use crate::connectors::bank_directory::{Psd2Bank, match_psd2_bank, psd2_catalog};
+use crate::connectors::fints_directory::{MILES_AND_MORE_BLZ, digits};
 use crate::connectors::group_for;
 use crate::dates::now_ms;
 use crate::depot_values::observations::{self, ObservedValue};
@@ -59,6 +61,7 @@ use crate::i18n::{tr, trf};
 use crate::iban::{normalize_iban, validate_iban};
 use crate::models::{AccountKind, ConnectorKind, Holding};
 use crate::secret::SecretString;
+use crate::sync_log::SyncLogOutcome;
 use crate::vault::Vault;
 
 mod templates;
@@ -66,6 +69,41 @@ use templates::SrcTemplate;
 
 /// `accounts.external_ref` prefix of accounts created by this importer.
 const EXT_PREFIX: &str = "moneymoney-db:";
+
+/// Bit of `accounts.refresh` that MoneyMoney sets for a closed account
+/// (found with a real database: ticking and unticking the checkbox flips only it).
+const MM_CLOSED: i64 = 16;
+
+/// Imported accounts whose archive state nobody chose (`accounts.archive_unknown`, ordered by
+/// id): the next import gives them MoneyMoney's. The #998 repair (schema step 38) reactivates
+/// accounts the import of v0.8.5 archived wrongly, and some of them are closed in MoneyMoney
+/// after all. Until then a sync's takeover prefers the other accounts (#816). The mark belongs
+/// to the archive state: the vault merge carries it with `archived_ms`, and every archive
+/// choice ends it ([`crate::user_groups::set_archived_inner`]).
+pub(crate) fn archive_unknown(conn: &Connection) -> CoreResult<Vec<i64>> {
+    Ok(conn
+        .prepare("SELECT id FROM accounts WHERE archive_unknown != 0 ORDER BY id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?)
+}
+
+/// Marks `ids` as step 38 does (tests set the state up with it).
+#[cfg(test)]
+pub(crate) fn note_archive_unknown(conn: &Connection, ids: &[i64]) -> CoreResult<()> {
+    for id in ids {
+        conn.execute(
+            "UPDATE accounts SET archive_unknown = 1 WHERE id = ?1",
+            [id],
+        )?;
+    }
+    Ok(())
+}
+
+/// Archives an account closed in MoneyMoney (offline, stays readable).
+fn archive_closed(conn: &Connection, account_id: i64) -> CoreResult<()> {
+    crate::user_groups::set_archived_inner(conn, account_id, true)?;
+    Ok(())
+}
 
 // ------------------------------------------------------------------ FFI types
 
@@ -92,6 +130,11 @@ pub struct MoneyMoneyDbAccount {
     /// account before) – the suggested merge target.
     pub existing_account_id: Option<i64>,
     pub existing_account_name: Option<String>,
+    /// The IBAN fits several GiroCrab accounts equally well, or one that MoneyMoney accounts
+    /// in other currencies fit too (#1993): no suggestion, the user picks the target, a new
+    /// account or leaves the account out.
+    #[uniffi(default = false)]
+    pub target_needs_choice: bool,
     /// Booked bookings that would be imported (a split booking once, #877).
     pub booking_count: u32,
     /// Pending (vorgemerkte) bookings – not imported.
@@ -110,6 +153,12 @@ pub struct MoneyMoneyDbAccount {
     pub computed_balance_cents: i64,
     /// Where the starting value of the balance came from (German, for the UI).
     pub balance_source: String,
+    /// Closed in MoneyMoney: imported archived. A login whose imported
+    /// accounts are all closed gets no connection unless chosen (#1437).
+    pub closed: bool,
+    /// Where a target of `None` ("new account") goes: the account an earlier import created,
+    /// or the bank-synced one it was folded into; `None` = a new account (#1437).
+    pub reused_account_id: Option<i64>,
 }
 
 /// One bank login in MoneyMoney. Secrets are never part of this record.
@@ -202,6 +251,10 @@ pub struct MoneyMoneyDbPreview {
     /// The vault has no bookings yet, so MoneyMoney's categories replace
     /// GiroCrab's starter categories (and their rules) instead of being added.
     pub replaces_starter_categories: bool,
+    /// Category paths that name no single category (several categories share
+    /// the name, also with other case): the import refuses them while
+    /// categories are imported (#1992).
+    pub ambiguous_category_paths: Vec<String>,
     /// The database file that was read (inside the folder, if one was given).
     pub database_path: String,
     /// Statements / bank documents (PDF) listed in the database.
@@ -216,6 +269,14 @@ pub struct MoneyMoneyDbPreview {
     /// Transfer templates GiroCrab can take over (recipient and valid IBAN,
     /// euro).
     pub transfer_template_count: u32,
+    /// GiroCrab accounts an earlier import created and still owns. An account imported
+    /// into a new one or one of these links its login; one merged into a bank-synced
+    /// account brings its bookings only, and its login gets no connection for it (#1437).
+    pub owned_account_ids: Vec<i64>,
+    /// Those of [`Self::owned_account_ids`] already under a bank login: only their own
+    /// MoneyMoney account (`reused_account_id`) links them again, another one merged
+    /// into them leaves them where they are.
+    pub connected_account_ids: Vec<i64>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -458,9 +519,13 @@ struct SrcAccount {
     /// Balance MoneyMoney displays (`accounts.balances` blob): (cents, currency).
     shown_balance: Option<(i64, String)>,
     balance_ts: Option<i64>,
-    /// `accounts.cancel_tsp`: when the account was deactivated/closed in MoneyMoney
-    /// (Unix seconds); `None` = still active.
-    cancelled_ts: Option<i64>,
+    /// "Account is closed" in MoneyMoney's account settings: bit 16 of
+    /// `accounts.refresh` (the low bits are its refresh settings). MoneyMoney
+    /// keeps no date for it. Not `cancel_tsp`, a cancelled refresh (#998).
+    closed: bool,
+    /// The database has `refresh` (MoneyMoney always fills it): without the column
+    /// `closed` is `false` for lack of knowledge, not because the account is in use.
+    closed_known: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -534,6 +599,9 @@ fn moneymoney_classification(value: Option<i64>) -> ClassificationValues {
     result
 }
 
+/// Category of uncategorised bookings to or from another own account (#94).
+const TRANSFERS: &str = "Umbuchungen";
+
 /// Categories as paths of names, outermost group first.
 #[derive(Default)]
 struct SrcCategories {
@@ -603,26 +671,9 @@ fn get(r: &Row, i: usize) -> rusqlite::Result<Value> {
 /// MoneyMoney stores amounts as REAL. Converted via the shortest decimal
 /// representation, rounded half away from zero (0.285 → 29 cents, not 28).
 pub(crate) fn real_to_cents(x: f64) -> Option<i64> {
-    if !x.is_finite() {
-        return None;
-    }
-    let s = format!("{}", x.abs());
-    let (int, frac) = s.split_once('.').unwrap_or((s.as_str(), ""));
-    let d: Vec<i64> = frac
-        .bytes()
-        .chain(std::iter::repeat(b'0'))
-        .take(3)
-        .map(|b| (b - b'0') as i64)
-        .collect();
-    let mut cents = int
-        .parse::<i64>()
-        .ok()?
-        .checked_mul(100)?
-        .checked_add(d[0] * 10 + d[1])?;
-    if d[2] >= 5 {
-        cents += 1;
-    }
-    Some(if x < 0.0 { -cents } else { cents })
+    // f64 `Display` prints the shortest round-trip form and never an exponent;
+    // NaN and infinities are no decimal.
+    crate::money::decimal(&x.to_string(), '.').and_then(crate::money::cents_rounded)
 }
 
 /// MoneyMoney dates are Unix seconds at 12:00 UTC → `YYYY-MM-DD` (UTC).
@@ -747,24 +798,31 @@ fn has_any(hay: &str, needles: &[&str]) -> bool {
 }
 
 /// Suggested GiroCrab kind. MoneyMoney's `type` codes are undocumented, so the
-/// guess uses `portfolio` and keywords in the account / bank name.
-fn suggest_kind(a: &SrcAccount, bank_name: &str) -> AccountKind {
+/// guess uses `portfolio`, card-only bank codes and keywords in the account /
+/// bank name.
+fn suggest_kind(a: &SrcAccount, bank: Option<&SrcBank>) -> AccountKind {
     let name = a.name.to_lowercase();
+    let bank_name = bank.map_or("", |b| b.name.as_str());
     let both = format!("{name} {}", bank_name.to_lowercase());
     if a.portfolio {
         AccountKind::Brokerage
-    } else if has_any(
-        &both,
-        &[
-            "kreditkarte",
-            "credit card",
-            "creditcard",
-            "visa",
-            "mastercard",
-            "american express",
-            "amex",
-        ],
-    ) {
+    } else if has_any(&name, &["festgeld", "termingeld", "time deposit"]) {
+        // before the card words, which are also searched in the bank name (#1002)
+        AccountKind::TimeDeposit
+    } else if bank.is_some_and(SrcBank::card_only)
+        || has_any(
+            &both,
+            &[
+                "kreditkarte",
+                "credit card",
+                "creditcard",
+                "visa",
+                "mastercard",
+                "american express",
+                "amex",
+            ],
+        )
+    {
         AccountKind::CreditCard
     } else if has_any(&both, &["paypal"]) {
         AccountKind::PaymentService
@@ -774,7 +832,6 @@ fn suggest_kind(a: &SrcAccount, bank_name: &str) -> AccountKind {
             "tagesgeld",
             "sparkonto",
             "sparbuch",
-            "festgeld",
             "geldmarkt",
             "savings",
             "extra-konto",
@@ -809,7 +866,7 @@ fn connector_for(bankcode: &str, name: &str) -> Option<ConnectorKind> {
 /// FinTS banks that have a preset, e.g. Postbank or Sparda).
 fn connector_key_for(bankcode: &str, name: &str) -> Option<(ConnectorKind, String)> {
     let kind = connector_for_inner(bankcode, name)?;
-    let code: String = bankcode.chars().filter(|c| c.is_ascii_digit()).collect();
+    let code = digits(bankcode);
     let key = if kind == ConnectorKind::FinTsGeneric {
         ConnectorKind::fints_key(&code)
     } else {
@@ -827,7 +884,7 @@ fn connector_key_for(bankcode: &str, name: &str) -> Option<(ConnectorKind, Strin
 ///  3. otherwise `None`: the preview then suggests Enable Banking (PSD2)
 ///     from the catalogue (`MoneyMoneyDbBank::psd2_bank`).
 fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
-    let code: String = bankcode.chars().filter(|c| c.is_ascii_digit()).collect();
+    let code = digits(bankcode);
     match code.as_str() {
         "52090000" => return Some(ConnectorKind::VolksbankKasselGoettingen),
         "50050201" => return Some(ConnectorKind::Direkt1822),
@@ -836,6 +893,9 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
         }
         // bunq's German branch code; GiroCrab talks to the bunq Public API.
         BUNQ_DE_BLZ => return Some(ConnectorKind::Bunq),
+        // no FinTS access: GiroCrab's own logins, as the bank search routes them
+        QUIRION_BLZ => return Some(ConnectorKind::Quirion),
+        FNZ_BLZ => return Some(ConnectorKind::Fnz),
         c if c.len() == 8 && crate::connectors::fints_presets::known_fints_blz(c) => {
             return Some(ConnectorKind::FinTsGeneric);
         }
@@ -855,6 +915,14 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
         Some(ConnectorKind::Comdirect)
     } else if n.contains("bunq") || is_bunq_bic(bankcode) {
         Some(ConnectorKind::Bunq)
+    } else if n.contains("monefit") {
+        Some(ConnectorKind::Monefit)
+    } else if n.contains("go and grow") || n.contains("go & grow") || n.contains("bondora") {
+        Some(ConnectorKind::GoAndGrow)
+    } else if n.contains("quirion") {
+        Some(ConnectorKind::Quirion)
+    } else if n.contains("fnz") || n.contains("ebase") {
+        Some(ConnectorKind::Fnz)
     } else {
         None // incl. any other German bank with an 8-digit code
     }
@@ -862,11 +930,15 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
 
 /// bunq's German bank code (BUNQDE82).
 const BUNQ_DE_BLZ: &str = "37019000";
+/// Quirin Privatbank, quirion's bank (QUBKDEBB).
+const QUIRION_BLZ: &str = "10110600";
+/// FNZ Bank, formerly ebase.
+const FNZ_BLZ: &str = "70013000";
 
 /// Open Bank S.A. (Santander, issuer of the Amazon Visa via Zinia): German
 /// bank code 50034200 (OPENDEFF), or the login's name.
 fn is_openbank(bankcode: &str, name: &str) -> bool {
-    let code: String = bankcode.chars().filter(|c| c.is_ascii_digit()).collect();
+    let code = digits(bankcode);
     let n = name.to_lowercase();
     code == "50034200" || n.contains("openbank") || n.contains("open bank") || n.contains("zinia")
 }
@@ -886,7 +958,7 @@ fn is_bunq_account(bic: &str, iban: &str, bankcode: &str) -> bool {
     if is_bunq_bic(bic) || is_bunq_bic(bankcode) {
         return true;
     }
-    let code: String = bankcode.chars().filter(|c| c.is_ascii_digit()).collect();
+    let code = digits(bankcode);
     if code == BUNQ_DE_BLZ {
         return true;
     }
@@ -1198,6 +1270,11 @@ fn read_source(path: &str, password: &SecretString) -> CoreResult<Source> {
     }
     if have.contains("banks") {
         src.banks = read_banks(&conn)?;
+        for b in &mut src.banks {
+            if is_deutsche_bank_card_login(b, &src.accounts) {
+                b.bankcode = MILES_AND_MORE_BLZ.to_string();
+            }
+        }
     }
     if have.contains("account_groups") {
         src.account_groups = read_account_groups(&conn)?;
@@ -1214,6 +1291,11 @@ fn read_source(path: &str, password: &SecretString) -> CoreResult<Source> {
 
 /// Accounts – never cred / userdata / transientdata / web_ops.
 fn read_accounts(conn: &Connection) -> CoreResult<Vec<SrcAccount>> {
+    let closed_known: bool = conn.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('accounts') WHERE lower(name) = 'refresh'",
+        [],
+        |r| r.get(0),
+    )?;
     let sql = select(
         conn,
         "accounts",
@@ -1232,7 +1314,7 @@ fn read_accounts(conn: &Connection) -> CoreResult<Vec<SrcAccount>> {
             "balances",
             "balance_tsp",
             "bic",
-            "cancel_tsp",
+            "refresh",
         ],
         "ORDER BY sort, rowid",
     )?;
@@ -1256,7 +1338,8 @@ fn read_accounts(conn: &Connection) -> CoreResult<Vec<SrcAccount>> {
             shown_balance: parse_balances_blob(get(r, 11)?),
             balance_ts: vint(get(r, 12)?).filter(|t| *t > 0),
             bic: vtext(get(r, 13)?),
-            cancelled_ts: vint(get(r, 14)?).filter(|t| *t > 0),
+            closed: vint(get(r, 14)?).is_some_and(|f| f & MM_CLOSED != 0),
+            closed_known,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -1345,6 +1428,37 @@ fn read_banks(conn: &Connection) -> CoreResult<Vec<SrcBank>> {
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// MoneyMoney's bank code for the Miles & More card logins (#1017).
+const MILES_AND_MORE_PSEUDO_CODE: &str = "Miles & More Credit Card";
+/// DKB, the issuer of the Miles & More cards before 10/2025.
+const DKB_BLZ: &str = "12030000";
+
+impl SrcBank {
+    fn has_miles_and_more_pseudo_code(&self) -> bool {
+        self.bankcode
+            .trim()
+            .eq_ignore_ascii_case(MILES_AND_MORE_PSEUDO_CODE)
+    }
+
+    /// A login that holds credit cards only: the Miles & More pseudo code or
+    /// the cards' own bank code.
+    fn card_only(&self) -> bool {
+        self.has_miles_and_more_pseudo_code() || digits(&self.bankcode) == MILES_AND_MORE_BLZ
+    }
+}
+
+/// Since 10/2025 Deutsche Bank issues the Miles & More cards, over FinTS under
+/// a bank code of their own; a login of the former issuer DKB keeps the pseudo
+/// code (no connector): its name says so or its cards carry DKB's bank code.
+/// The name alone is not enough, MoneyMoney lets the user rename the login.
+fn is_deutsche_bank_card_login(b: &SrcBank, accounts: &[SrcAccount]) -> bool {
+    b.has_miles_and_more_pseudo_code()
+        && !b.name.to_lowercase().contains("dkb")
+        && !accounts
+            .iter()
+            .any(|a| a.bank_key == Some(b.id) && digits(&a.bankcode) == DKB_BLZ)
 }
 
 fn read_account_groups(conn: &Connection) -> CoreResult<HashMap<i64, (String, i64, i64)>> {
@@ -1457,7 +1571,7 @@ fn read_categories(conn: &Connection, have: &HashSet<String>) -> CoreResult<SrcC
         if !rules.is_empty() {
             let restricted = !apply_to_account.trim().is_empty();
             cats.rules
-                .push((path.clone(), rules.to_string(), restricted));
+                .push((path.clone(), uppercase_operators(rules), restricted));
         }
         if let Some(color) = color {
             cats.colors.push((path.clone(), color));
@@ -1876,7 +1990,7 @@ impl Source {
             (is_openbank(&b.bankcode, &b.name)
                 && accounts.any(|a| {
                     a.name.to_lowercase().contains("amazon")
-                        || suggest_kind(a, &b.name) == AccountKind::CreditCard
+                        || suggest_kind(a, Some(b)) == AccountKind::CreditCard
                 }))
             .then(|| keyed(ConnectorKind::AmazonVisa))
         })
@@ -1897,6 +2011,19 @@ impl Source {
         } else {
             s
         }
+    }
+
+    /// Whether some imported booking or split part goes to [`TRANSFERS`]: one
+    /// to or from another own account without a category (`mm_row`). Built from
+    /// the rows the import stores, so pending and skipped bookings don't count.
+    fn uses_transfer_category(&self) -> bool {
+        let transfers = [TRANSFERS.to_string()];
+        self.accounts.iter().any(|a| {
+            self.rows_for(a).rows.iter().any(|r| {
+                r.category_parts == transfers
+                    || r.splits.iter().any(|p| p.category_parts == transfers)
+            })
+        })
     }
 
     /// The other own MoneyMoney account a booking's counter account points to:
@@ -2087,7 +2214,7 @@ impl Source {
         // also when MoneyMoney only has the account number (pre-SEPA,
         // cards, depots) – uncategorised ones go to "Umbuchungen".
         if own.is_some() && path.is_empty() {
-            path = vec!["Umbuchungen".to_string()];
+            path = vec![TRANSFERS.to_string()];
         }
         let iban = if validate_iban(&t.cp_account) {
             normalize_iban(&t.cp_account)
@@ -2191,60 +2318,267 @@ fn into_split(row: &mut MmRow, parts: Vec<MmRow>) -> Result<(), Vec<MmRow>> {
 
 // ------------------------------------------------------------------ vault side
 
+/// The account an earlier import of `a` created (soft-deleted ones too: the import revives
+/// them), or the bank account a twin of it was folded into: where a target of `None` goes.
+fn reused_account(conn: &Connection, a: &SrcAccount) -> CoreResult<Option<i64>> {
+    reused_by_ref(conn, &own_ref(conn, a)?)
+}
+
+fn reused_by_ref(conn: &Connection, ext: &str) -> CoreResult<Option<i64>> {
+    conn.query_row(
+        "SELECT id FROM accounts WHERE external_ref = ?1 ORDER BY id LIMIT 1",
+        [ext],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()?
+    .map(|id| crate::sync_merge::twins::folded_into(conn, id).map(|bank| bank.unwrap_or(id)))
+    .transpose()
+}
+
+/// The reference `a`'s account carries: [`ext_ref`], unless the account an earlier import
+/// gave it (or the bank account that one was folded into) is now in another known currency
+/// (#1993). Then `a` gets an account of its own under `<ext_ref>:<currency>`: one with the
+/// same reference would be merged with the other one on the user's other devices.
+fn own_ref(conn: &Connection, a: &SrcAccount) -> CoreResult<String> {
+    let ext = ext_ref(a);
+    let source = a.currency.trim().to_uppercase();
+    let Some(id) = reused_by_ref(conn, &ext)? else {
+        return Ok(ext);
+    };
+    let cur: String = conn.query_row(
+        "SELECT IFNULL(currency, '') FROM accounts WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    let cur = cur.trim().to_uppercase();
+    Ok(if cur.is_empty() || cur == source {
+        ext
+    } else {
+        format!("{ext}:{source}")
+    })
+}
+
 /// The vault account each MoneyMoney account is merged into, keyed by its
 /// MoneyMoney rowid. A vault account is claimed at most once: MoneyMoney keeps
 /// closed / duplicate accounts with the same IBAN (issue #94), and without this
 /// all of them would be merged into one account. Matches by `external_ref`
-/// (an earlier import) win over IBAN matches.
+/// (an earlier import) win over IBAN matches. Also returns the MoneyMoney accounts
+/// whose IBAN fits several vault accounts equally well (`match_by_iban`).
 fn find_existing_accounts(
     conn: &Connection,
-    accounts: &[SrcAccount],
-) -> CoreResult<HashMap<i64, (i64, String)>> {
+    src: &Source,
+) -> CoreResult<(HashMap<i64, (i64, String)>, HashSet<i64>)> {
+    let accounts = &src.accounts;
     let mut out: HashMap<i64, (i64, String)> = HashMap::new();
     let mut claimed: HashSet<i64> = HashSet::new();
     for a in accounts {
-        let by_ref: Option<(i64, String)> = conn
-            .query_row(
-                // includes soft-deleted rows: the import revives a deleted account
-                "SELECT id, name FROM accounts WHERE external_ref = ?1 ORDER BY id LIMIT 1",
-                [ext_ref(a)],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        // a twin folded into its bank account: the import goes there
-        let by_ref = match by_ref {
-            Some((id, name)) => match crate::sync_merge::twins::folded_into(conn, id)? {
-                Some(bank) => Some((
-                    bank,
-                    conn.query_row("SELECT name FROM accounts WHERE id = ?1", [bank], |r| {
-                        r.get(0)
-                    })?,
-                )),
-                None => Some((id, name)),
-            },
-            None => None,
-        };
-        if let Some(found) = by_ref {
-            claimed.insert(found.0);
-            out.insert(a.id, found);
+        if let Some(id) = reused_account(conn, a)? {
+            let name = conn.query_row("SELECT name FROM accounts WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })?;
+            claimed.insert(id);
+            out.insert(a.id, (id, name));
         }
     }
-    for a in accounts.iter().filter(|a| !a.iban.is_empty()) {
-        if out.contains_key(&a.id) {
+    let ambiguous = match_by_iban(conn, accounts, &mut out, &mut claimed)?;
+    // a card already synced through a login the import links the bank to (`import_logins`,
+    // set up by hand before): MoneyMoney has no IBAN for it, the number decides among the
+    // cards of all those logins, so a number that fits cards on two of them is not guessed
+    for b in &src.banks {
+        let cards: Vec<&SrcAccount> = accounts
+            .iter()
+            .filter(|a| a.bank_key == Some(b.id) && a.iban.is_empty() && !out.contains_key(&a.id))
+            .filter(|a| suggest_kind(a, Some(b)) == AccountKind::CreditCard)
+            .collect();
+        if cards.is_empty() {
             continue;
         }
+        let mut logins = import_logins(conn, src, b, None)?;
+        logins.sort_unstable();
+        logins.dedup();
+        // the cards `card_taken_over_from` accepts too: no IBAN, and below in `a`'s currency
+        // (a card in another currency is not `a`, not even for a tie, #1976)
         let mut st = conn.prepare(
-            // includes soft-deleted rows
-            "SELECT id, name FROM accounts WHERE upper(replace(iban, ' ', '')) = ?1
-             ORDER BY (connection_id IS NULL), id",
+            "SELECT id, name, IFNULL(account_number, ''), upper(IFNULL(currency, '')) FROM accounts
+             WHERE connection_id = ?1 AND kind = ?2 AND deleted_ms IS NULL
+               AND external_ref NOT LIKE 'moneymoney-db:%'
+               AND replace(IFNULL(iban, ''), ' ', '') = ''",
         )?;
-        let candidates: Vec<(i64, String)> = st
-            .query_map([&a.iban], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        if let Some(found) = candidates.into_iter().find(|c| !claimed.contains(&c.0)) {
-            claimed.insert(found.0);
-            out.insert(a.id, found);
+        let mut synced: Vec<(i64, String, String, String)> = Vec::new();
+        for login in logins {
+            let rows = st.query_map(params![login, AccountKind::CreditCard.as_str()], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?;
+            synced.extend(rows.collect::<Result<Vec<_>, _>>()?);
         }
+        for a in cards {
+            let currency = a.currency.trim().to_uppercase();
+            let free = synced
+                .iter()
+                .enumerate()
+                .filter(|(_, (id, _, _, cur))| {
+                    !claimed.contains(id) && (cur.is_empty() || *cur == currency)
+                })
+                .map(|(i, (_, _, number, _))| (i, number.as_str()));
+            if let CardMatch::One(i) = card_by_number(free, &a.account) {
+                let (id, name, _, _) = &synced[i];
+                claimed.insert(*id);
+                out.insert(a.id, (*id, name.clone()));
+            }
+        }
+    }
+    Ok((out, ambiguous))
+}
+
+/// A vault account with a MoneyMoney account's IBAN that can take its bookings.
+struct IbanCandidate {
+    id: i64,
+    name: String,
+    /// In the MoneyMoney account's currency; otherwise the vault account has none.
+    exact: bool,
+    connected: bool,
+}
+
+/// The IBAN matches of [`find_existing_accounts`] (#1993). Wallets in several currencies
+/// share one IBAN, so a vault account in another currency or a deleted one is never a
+/// match, and one in the same currency comes before one without a currency. Of equally
+/// good ones a bank-synced account comes first; two left name no target. MoneyMoney
+/// accounts that want the same account (a closed and an open one with one IBAN, #94, or
+/// wallets in several currencies) get none of it, so neither the order of the accounts
+/// here nor in MoneyMoney decides. Returns the MoneyMoney accounts left without a target
+/// that need a choice.
+fn match_by_iban(
+    conn: &Connection,
+    accounts: &[SrcAccount],
+    out: &mut HashMap<i64, (i64, String)>,
+    claimed: &mut HashSet<i64>,
+) -> CoreResult<HashSet<i64>> {
+    let mut st = conn.prepare(
+        "SELECT id, name, IFNULL(currency, ''), connection_id IS NOT NULL
+           FROM accounts WHERE upper(replace(iban, ' ', '')) = ?1 AND deleted_ms IS NULL
+          ORDER BY id",
+    )?;
+    let mut open: Vec<(i64, String, Vec<IbanCandidate>)> = Vec::new();
+    for a in accounts
+        .iter()
+        .filter(|a| !a.iban.is_empty() && !out.contains_key(&a.id))
+    {
+        let currency = a.currency.trim().to_uppercase();
+        let mut candidates = Vec::new();
+        for row in st.query_map([&a.iban], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get(3)?))
+        })? {
+            let (id, name, cur, connected) = row?;
+            // all whitespace, like the check in `target_account` (SQLite's trim takes only spaces)
+            let cur = cur.trim().to_uppercase();
+            if cur.is_empty() || cur == currency {
+                let exact = !cur.is_empty();
+                candidates.push(IbanCandidate {
+                    id,
+                    name,
+                    exact,
+                    connected,
+                });
+            }
+        }
+        open.push((a.id, currency, candidates));
+    }
+    let mut ambiguous = HashSet::new();
+    for exact in [true, false] {
+        loop {
+            // (index into `open`, wanted vault account) of each account still open
+            let mut wants: Vec<(usize, &IbanCandidate)> = Vec::new();
+            for (i, (mm_id, _, candidates)) in open.iter().enumerate() {
+                if out.contains_key(mm_id) || ambiguous.contains(mm_id) {
+                    continue;
+                }
+                let free = candidates
+                    .iter()
+                    .filter(|c| c.exact == exact && !claimed.contains(&c.id));
+                let synced = free.clone().any(|c| c.connected);
+                let mut best = free.filter(|c| c.connected || !synced);
+                match (best.next(), best.next()) {
+                    (Some(c), None) => wants.push((i, c)),
+                    (Some(_), Some(_)) => {
+                        ambiguous.insert(*mm_id);
+                    }
+                    _ => {}
+                }
+            }
+            if wants.is_empty() {
+                break;
+            }
+            for &(i, c) in &wants {
+                if wants.iter().any(|w| w.1.id == c.id && w.0 != i) {
+                    ambiguous.insert(open[i].0);
+                } else if claimed.insert(c.id) {
+                    out.insert(open[i].0, (c.id, c.name.clone()));
+                }
+            }
+        }
+    }
+    Ok(ambiguous)
+}
+
+/// Whether the vault account `id` is the MoneyMoney card `a` that a fetch took over by its
+/// number (#1691): neither has an IBAN, the account is a card under the bank's reference on
+/// a login the import links `a`'s bank to (`import_logins`), in `a`'s currency, and the
+/// number the import stored (a fetch never replaces it) names `a` and no other MoneyMoney
+/// account. `chosen`: the way this import connects `a`'s bank, if it sets one up.
+fn card_taken_over_from(
+    conn: &Connection,
+    src: &Source,
+    chosen: Option<&MoneyMoneyDbConnectionOption>,
+    a: &SrcAccount,
+    id: i64,
+) -> CoreResult<bool> {
+    let Some(b) = src.bank(a.bank_key).filter(|_| a.iban.is_empty()) else {
+        return Ok(false);
+    };
+    let card: Option<(Option<i64>, String)> = conn
+        .query_row(
+            "SELECT connection_id, IFNULL(account_number, '') FROM accounts
+             WHERE id = ?1 AND kind = ?2 AND external_ref NOT LIKE 'moneymoney-db:%'
+               AND replace(IFNULL(iban, ''), ' ', '') = ''
+               AND upper(IFNULL(currency, '')) IN ('', ?3)",
+            params![
+                id,
+                AccountKind::CreditCard.as_str(),
+                a.currency.trim().to_uppercase()
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((Some(login), number)) = card else {
+        return Ok(false);
+    };
+    if !import_logins(conn, src, b, chosen)?.contains(&login) {
+        return Ok(false);
+    }
+    let numbers = src.accounts.iter().map(|x| (x.id, x.account.as_str()));
+    Ok(card_by_number(numbers, &number) == CardMatch::One(a.id))
+}
+
+/// The existing logins the import links `b`'s accounts to (`connect_banks`): the one for
+/// each way it offers to connect the bank (its own connector, the comdirect FinTS
+/// alternative, Enable Banking) and for `chosen`, the way picked in this import.
+fn import_logins(
+    conn: &Connection,
+    src: &Source,
+    b: &SrcBank,
+    chosen: Option<&MoneyMoneyDbConnectionOption>,
+) -> CoreResult<Vec<i64>> {
+    let offered = connection_options(src, b, &psd2_catalog());
+    let mut out = Vec::new();
+    for o in offered.iter().chain(chosen) {
+        let login = match (o.via, &o.psd2_bank) {
+            (MoneyMoneyDbConnectionVia::EnableBanking, Some(bank)) => {
+                psd2_login(conn, &psd2_key(&bank.aspsp, &bank.country))?
+            }
+            (MoneyMoneyDbConnectionVia::EnableBanking, None) => None,
+            _ => find_connection(conn, o.connector, &o.key, &b.username)?,
+        };
+        out.extend(login);
     }
     Ok(out)
 }
@@ -2271,15 +2605,22 @@ fn find_connection(
 
 /// Called by `store_fetch` when a synced account is not known yet: takes over
 /// an account created by this importer instead of adding a second one. Matched
-/// by IBAN; without one (credit cards, PayPal) only when exactly one imported
-/// account of that kind is linked to this bank login.
+/// by IBAN; without one (credit cards, PayPal) by the card number among the
+/// imported accounts of that kind linked to this bank login, else only when
+/// exactly one of them is. `fetched_cards`: the numbers of every card in this
+/// fetch, so the fallback never takes a card another fetched card matches.
+/// Without an IBAN the imported accounts of a never-synced login of the same
+/// institution count too (#834: PayPal imported as a direct login, then set up
+/// through Enable Banking), and a different currency never matches.
 pub(crate) fn adopt_account(
     conn: &Connection,
     connection_id: i64,
     external_ref: &str,
     iban: &str,
+    account_number: &str,
     currency: &str,
     kind: AccountKind,
+    fetched_cards: &[&str],
 ) -> CoreResult<Option<i64>> {
     let iban = normalize_iban(iban);
     // „Abrufweg umstellen“ marked it: the same way back finds it by its old
@@ -2299,42 +2640,148 @@ pub(crate) fn adopt_account(
         // MoneyMoney stored for it – if it is the only one of its kind here.
         // includes soft-deleted rows: `store_fetch` revives or skips them;
         // archived (closed in MoneyMoney) accounts are never guessed, or an old
-        // card next to the active one would block the takeover (#816)
-        let single = |iban_filter: &str| -> CoreResult<Option<i64>> {
-            let mut st = conn.prepare(&format!(
-                "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref LIKE 'moneymoney-db:%'
-                   AND kind = ?2 AND archived_unix IS NULL {iban_filter} LIMIT 2"
-            ))?;
-            let ids: Vec<i64> = st
-                .query_map(params![connection_id, kind.as_str()], |r| r.get(0))?
-                .collect::<Result<_, _>>()?;
-            Ok((ids.len() == 1).then(|| ids[0]))
-        };
-        let currency = currency.trim().to_uppercase();
-        let single_cur = |extra_filter: &str| -> CoreResult<Option<i64>> {
-            let mut st = conn.prepare(&format!(
-                "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref LIKE 'moneymoney-db:%'
-                   AND kind = ?2 AND archived_unix IS NULL
-                   AND (?3 = '' OR upper(IFNULL(currency, '')) IN ('', ?3)) {extra_filter} LIMIT 2"
-            ))?;
-            let ids: Vec<i64> = st
-                .query_map(params![connection_id, kind.as_str(), currency], |r| {
-                    r.get(0)
+        // card next to the active one would block the takeover (#816); nor are
+        // those the #998 repair reactivated while another one fits (they may
+        // be closed cards, too)
+        let unknown = archive_unknown(conn)?;
+        let mut st = conn.prepare(
+            "SELECT id, IFNULL(account_number, ''), replace(IFNULL(iban, ''), ' ', '') <> '',
+                    upper(IFNULL(currency, ''))
+             FROM accounts WHERE connection_id = ?1 AND external_ref LIKE 'moneymoney-db:%'
+               AND kind = ?2 AND archived_unix IS NULL",
+        )?;
+        let mut rows: Vec<(i64, String, bool, String)> = Vec::new();
+        let mut own_ids: Vec<i64> = Vec::new();
+        for login in
+            std::iter::once(connection_id).chain(unsynced_twin_logins(conn, connection_id)?)
+        {
+            let found = st
+                .query_map(params![login, kind.as_str()], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                 })?
-                .collect::<Result<_, _>>()?;
-            Ok((ids.len() == 1).then(|| ids[0]))
-        };
-        match single("AND replace(IFNULL(iban, ''), ' ', '') = ''")? {
-            Some(id) => Some(id),
-            // Connectors that omit the IBAN (e.g. Amazon Visa web login, Trade Republic
-            // clearing account) may still adopt a single imported account of the same kind
-            // and currency on this login (#1114).
-            None if kind == AccountKind::CreditCard
-                || (kind == AccountKind::Checking && external_ref == "tr:cash") =>
-            {
-                single_cur("")?
+                .collect::<Result<Vec<_>, _>>()?;
+            if login == connection_id {
+                own_ids.extend(found.iter().map(|r| r.0));
             }
-            None => None,
+            rows.extend(found);
+        }
+        // Connectors that omit the IBAN (e.g. Amazon Visa web login, Trade
+        // Republic clearing account) may still adopt a single imported account
+        // of the same kind and currency on this login (#1114); an account with
+        // an IBAN of its own is otherwise never taken over without matching it
+        let widen = kind == AccountKind::CreditCard
+            || (kind == AccountKind::Checking && external_ref == "tr:cash");
+        // only accounts in the fetched currency ("" = any) are candidates, by card
+        // number or not: a card in another currency is never taken over
+        let currency = currency.trim().to_uppercase();
+        let mut rows: Vec<_> = rows
+            .into_iter()
+            .filter(|(_, _, has_iban, cur)| {
+                (widen || !has_iban) && (currency.is_empty() || cur.is_empty() || *cur == currency)
+            })
+            .collect();
+        if rows.iter().any(|r| own_ids.contains(&r.0)) {
+            rows.retain(|r| own_ids.contains(&r.0));
+        }
+        let card = kind == AccountKind::CreditCard;
+        // the other way reports a marked account under another reference
+        // (FinTS `<number>-Depot`, REST its depot id): the only live one of
+        // its kind and currency is it, deleted leftovers and archived ones
+        // (the switch marks those too) don't count
+        let marked = {
+            let mut st = conn.prepare(
+                "SELECT id FROM accounts WHERE connection_id = ?1 AND kind = ?2
+                   AND external_ref LIKE ?4 || '%' AND deleted_ms IS NULL
+                   AND archived_unix IS NULL
+                   AND replace(IFNULL(iban, ''), ' ', '') = ''
+                   AND (?3 = '' OR upper(IFNULL(currency, '')) IN ('', ?3)) LIMIT 2",
+            )?;
+            let ids: Vec<i64> = st
+                .query_map(
+                    params![
+                        connection_id,
+                        kind.as_str(),
+                        currency,
+                        crate::vault::connections::SWITCH_MARK
+                    ],
+                    |r| r.get(0),
+                )?
+                .collect::<Result<_, _>>()?;
+            (ids.len() == 1).then(|| ids[0])
+        };
+        // goes through the update below like any other match: the marker
+        // is replaced, so no second account of this fetch finds it again
+        if let Some(id) = marked {
+            Some(id)
+        } else {
+            // several cards on one login (main and partner card): the number
+            // decides; other kinds have no card number to compare
+            let by_number = if card {
+                card_by_number(
+                    rows.iter().map(|(id, number, _, _)| (*id, number.as_str())),
+                    account_number,
+                )
+            } else {
+                CardMatch::None
+            };
+            let tie = by_number == CardMatch::Tie;
+            let by_number = match by_number {
+                CardMatch::One(id) => Some(id),
+                _ => None,
+            };
+            // an imported card that several fetched cards fit (`**** 1234` for two
+            // cards ending in 1234) is not handed to whichever comes first
+            let contested = by_number.is_some_and(|id| {
+                rows.iter().any(|(row, number, _, _)| {
+                    *row == id
+                        && fetched_cards
+                            .iter()
+                            .filter(|fetched| same_card_number(number, fetched))
+                            .count()
+                            > 1
+                })
+            });
+            // a number that fits several imported cards, or a contested one: no
+            // guess at all, the fallback below would hand over an unrelated card.
+            // The known-state preference below deliberately does not apply here: two
+            // accounts with one number are duplicates of one card, and which of them is
+            // the card is not for the archive state to decide
+            if contested || tie {
+                return Ok(None);
+            }
+            // else the only one of its kind (also a replacement card with a new
+            // number), preferring those without an IBAN; widened: the only one,
+            // with or without an IBAN. In both those whose state is known first: a
+            // card the #998 repair reactivated never wins over a known one. A card
+            // that another card of this fetch matches by number waits for that one,
+            // whatever the order.
+            let taken_by_number = |number: &str| {
+                card && fetched_cards
+                    .iter()
+                    .any(|fetched| same_card_number(number, fetched))
+            };
+            let fits = |number: &str, has_iban: bool, widened: bool| {
+                !taken_by_number(number) && (widened || !has_iban)
+            };
+            let single = |widened: bool, known_only: bool| {
+                unique(rows.iter().filter(|(id, number, has_iban, _)| {
+                    fits(number, *has_iban, widened) && !(known_only && unknown.contains(id))
+                }))
+                .map(|(id, _, _, _)| *id)
+            };
+            // a reactivated card is the fallback only when no known one fits at all;
+            // several known ones are ambiguous, not a reason to take it
+            let known_fits = rows.iter().any(|(id, number, has_iban, _)| {
+                fits(number, *has_iban, widen) && !unknown.contains(id)
+            });
+            by_number
+                .or_else(|| single(false, true))
+                .or_else(|| if widen { single(true, true) } else { None })
+                .or_else(|| match known_fits {
+                    true => None,
+                    false => single(false, false)
+                        .or_else(|| if widen { single(true, false) } else { None }),
+                })
         }
     } else {
         // Wallets in several currencies can share one IBAN (Finom EUR/USD):
@@ -2370,18 +2817,182 @@ pub(crate) fn adopt_account(
     Ok(id)
 }
 
+/// Other logins of the same institution that never synced, e.g. the direct
+/// PayPal login the import created next to a PayPal login through Enable
+/// Banking (#834). Their imported accounts are not in use yet, so the first
+/// fetch of the other way may take them over.
+fn unsynced_twin_logins(conn: &Connection, connection_id: i64) -> CoreResult<Vec<i64>> {
+    let own: Option<String> = conn
+        .query_row(
+            "SELECT connector FROM bank_connections WHERE id = ?1",
+            [connection_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(own) = own.as_deref().and_then(institution) else {
+        return Ok(Vec::new());
+    };
+    let mut st = conn.prepare(
+        "SELECT id, connector FROM bank_connections
+          WHERE id <> ?1 AND deleted_ms IS NULL AND last_sync_unix IS NULL ORDER BY id",
+    )?;
+    let others: Vec<(i64, String)> = st
+        .query_map([connection_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(others
+        .into_iter()
+        .filter(|(_, key)| institution(key).as_deref() == Some(own.as_str()))
+        .map(|(id, _)| id)
+        .collect())
+}
+
+/// The institution behind a connector key, for logins that reach the same
+/// bank by different ways: Enable Banking keys by their bank name, PayPal's
+/// own API as "paypal". `None` for keys without such a twin.
+fn institution(key: &str) -> Option<String> {
+    if let Some((_, name)) = ConnectorKind::enable_banking_target(key) {
+        return Some(name.trim().to_lowercase());
+    }
+    (key == ConnectorKind::PayPal.as_str()).then(|| "paypal".to_string())
+}
+
+/// Whether a stored card number hides digits (`5232 •••• •••• 1234`).
+fn masked(s: &str) -> bool {
+    s.chars()
+        .any(|c| !c.is_ascii_digit() && !matches!(c, ' ' | '-'))
+}
+
+/// A complete card number: 12 digits or more, nothing masked out.
+fn full_card_number(s: &str) -> bool {
+    !masked(s) && digits(s).len() >= 12
+}
+
+/// Whether two card (account) numbers name the same card: two complete ones
+/// by all digits, a masked or shortened one (`5232 •••• •••• 1234`, `1234`) by
+/// the last four – only if all four are shown (not `5232 12•• •••• ••••` or
+/// `5232 •••• •••• ••34`).
+fn same_card_number(a: &str, b: &str) -> bool {
+    if full_card_number(a) && full_card_number(b) {
+        return digits(a) == digits(b);
+    }
+    // the shown digits at the end, reversed: separators skipped, a mask stops
+    let last_four = |s: &str| {
+        let tail: String = s
+            .chars()
+            .rev()
+            .filter(|c| !matches!(c, ' ' | '-'))
+            .take_while(char::is_ascii_digit)
+            .take(4)
+            .collect();
+        (tail.len() == 4).then_some(tail)
+    };
+    last_four(a).is_some_and(|x| last_four(b) == Some(x))
+}
+
+/// Which candidate a card number names (`card_by_number`).
+#[derive(Debug, PartialEq, Eq)]
+enum CardMatch<T> {
+    None,
+    One(T),
+    /// several fit: never guessed
+    Tie,
+}
+
+/// The candidate whose card number names the same card: a match between two
+/// complete numbers first, a masked one by its last four second. Used by the
+/// preview and the first sync, so both decide alike.
+fn card_by_number<'a, T: Copy>(
+    candidates: impl Iterator<Item = (T, &'a str)>,
+    number: &str,
+) -> CardMatch<T> {
+    let (mut exact, mut any) = (Vec::new(), Vec::new());
+    for (item, candidate) in candidates.filter(|(_, c)| same_card_number(c, number)) {
+        if full_card_number(candidate) && full_card_number(number) {
+            exact.push(item);
+        }
+        any.push(item);
+    }
+    match (exact.as_slice(), any.as_slice()) {
+        ([one], _) | ([], [one]) => CardMatch::One(*one),
+        (_, []) => CardMatch::None,
+        _ => CardMatch::Tie,
+    }
+}
+
+/// The only item, `None` for none or several.
+fn unique<T>(mut it: impl Iterator<Item = T>) -> Option<T> {
+    let first = it.next()?;
+    it.next().is_none().then_some(first)
+}
+
 /// MoneyMoney's tree replaces the starter categories only in a vault without
-/// bookings: nothing can be assigned to them yet, so nothing is lost.
+/// bookings whose categories and rules are still the untouched starter seed
+/// (#1992): nothing can be assigned to them yet and nothing of the user's is
+/// lost. Any own or edited category or rule keeps the tree.
 fn replaces_starter_categories(conn: &Connection, src: &Source) -> CoreResult<bool> {
     if src.categories.order.is_empty() {
         return Ok(false);
     }
+    // A deleted booking (or a split of one) with a category counts too: the
+    // wipe would clear it, and the import may revive its account (#1992).
     let bookings: i64 = conn.query_row(
-        "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL",
+        "SELECT EXISTS(SELECT 1 FROM transactions WHERE deleted_ms IS NULL OR category_id IS NOT NULL)
+              + EXISTS(SELECT 1 FROM transaction_splits WHERE category_id IS NOT NULL)",
         [],
         |r| r.get(0),
     )?;
-    Ok(bookings == 0)
+    Ok(bookings == 0 && crate::demo::is_untouched_starter(conn)?)
+}
+
+/// Category paths that name no single category (#1992): several categories of
+/// the database share the path (names compared ignoring case, as the import
+/// does), or, when the vault keeps its tree, the path matches several live
+/// categories there (names that differ only in case). The import would put
+/// them together without asking, so it refuses them. The vault side also
+/// covers the transfer category of uncategorised own-account bookings.
+fn ambiguous_category_paths(
+    conn: &Connection,
+    src: &Source,
+    keeps_tree: bool,
+) -> CoreResult<Vec<String>> {
+    let key = |path: &[String]| path.iter().map(|p| p.to_lowercase()).collect::<Vec<_>>();
+    let mut count: HashMap<Vec<String>, u32> = HashMap::new();
+    for path in &src.categories.order {
+        *count.entry(key(path)).or_default() += 1;
+    }
+    let transfers = vec![TRANSFERS.to_string()];
+    let mut paths: Vec<&Vec<String>> = src.categories.order.iter().collect();
+    if !count.contains_key(&key(&transfers)) && src.uses_transfer_category() {
+        paths.push(&transfers);
+    }
+    let (mut out, mut reported) = (Vec::new(), HashSet::new());
+    for path in paths {
+        if count.get(&key(path)).is_some_and(|&n| n > 1) {
+            if reported.insert(key(path)) {
+                out.push(path.join(" › "));
+            }
+            continue;
+        }
+        if !keeps_tree {
+            continue;
+        }
+        let mut parent: Option<i64> = None;
+        for (i, part) in path.iter().enumerate() {
+            // the lookup of `find_or_create_category`
+            let ids = categories_named(conn, parent, part)?;
+            match ids.as_slice() {
+                [id] => parent = Some(*id),
+                [] => break,
+                _ => {
+                    if reported.insert(key(&path[..=i])) {
+                        out.push(path[..=i].join(" › "));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Every way to connect a MoneyMoney bank login, best first (FinTS, own
@@ -2398,7 +3009,7 @@ fn connection_options(
         .collect();
     // comdirect: FinTS as an alternative to its own API (which stays the
     // default). Only with a real bank code, FinTS needs the one of the IBAN.
-    let code: String = b.bankcode.chars().filter(|c| c.is_ascii_digit()).collect();
+    let code = digits(&b.bankcode);
     if out.iter().any(|o| o.connector == ConnectorKind::Comdirect)
         && crate::connectors::fints_directory::COMDIRECT_BLZ.contains(&code.as_str())
     {
@@ -2407,7 +3018,11 @@ fn connection_options(
             ConnectorKind::fints_key(&code),
         ));
     }
-    if let Some(bank) = match_psd2_bank(&b.name, catalog) {
+    // a card login is not the bank's current-account login the name finds in
+    // the catalogue
+    if !b.card_only()
+        && let Some(bank) = match_psd2_bank(&b.name, catalog)
+    {
         out.push(MoneyMoneyDbConnectionOption::enable_banking(bank));
     }
     out
@@ -2423,7 +3038,7 @@ fn preview(
     let (mut total, mut pending, mut notes, mut parts) = (0u32, 0u32, 0u32, 0u32);
     let mut first: Option<String> = None;
     let mut last: Option<String> = None;
-    let mut existing_accounts = find_existing_accounts(conn, &src.accounts)?;
+    let (mut existing_accounts, ambiguous) = find_existing_accounts(conn, src)?;
     for a in &src.accounts {
         let r = src.rows_for(a);
         let bank = src.bank(a.bank_key);
@@ -2456,7 +3071,7 @@ fn preview(
                 .map(|b| b.bankcode.clone())
                 .filter(|c| !c.is_empty())
                 .unwrap_or_else(|| a.bankcode.clone()),
-            suggested_kind: suggest_kind(a, &bank_name),
+            suggested_kind: suggest_kind(a, bank),
             bank_name,
             owner: a.owner.clone(),
             group_name: src
@@ -2469,6 +3084,7 @@ fn preview(
             is_portfolio: a.portfolio,
             existing_account_id: existing.as_ref().map(|e| e.0),
             existing_account_name: existing.map(|e| e.1),
+            target_needs_choice: ambiguous.contains(&a.id),
             booking_count: r.rows.len() as u32,
             pending_count: r.pending,
             holding_count: src.holdings.get(&a.id).map_or(0, |h| h.len() as u32),
@@ -2479,6 +3095,8 @@ fn preview(
             last_date: l,
             computed_balance_cents: r.balance_cents,
             balance_source: r.balance_source,
+            closed: a.closed,
+            reused_account_id: reused_account(conn, a)?,
         });
     }
     let mut banks = Vec::new();
@@ -2525,6 +3143,7 @@ fn preview(
             }
         }
     }
+    let replaces = replaces_starter_categories(conn, src)?;
     Ok(MoneyMoneyDbPreview {
         database_path,
         statement_count: listed.len() as u32,
@@ -2540,8 +3159,21 @@ fn preview(
         split_parts: parts,
         date_range_start: first,
         date_range_end: last,
-        replaces_starter_categories: replaces_starter_categories(conn, src)?,
+        replaces_starter_categories: replaces,
+        ambiguous_category_paths: ambiguous_category_paths(conn, src, !replaces)?,
         transfer_template_count: templates::usable_count(&src.templates),
+        // the rule of `import_account`; soft-deleted ones too, the import revives them
+        owned_account_ids: conn
+            .prepare("SELECT id FROM accounts WHERE external_ref LIKE 'moneymoney-db:%'")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?,
+        connected_account_ids: conn
+            .prepare(
+                "SELECT id FROM accounts
+                  WHERE external_ref LIKE 'moneymoney-db:%' AND connection_id IS NOT NULL",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?,
     })
 }
 
@@ -2609,6 +3241,73 @@ fn import_document(
         res.documents_existing += 1;
     }
     Ok(())
+}
+
+/// MoneyMoney also accepts `or` / `and` / `not` in lowercase; GiroCrab's search
+/// reads only the uppercase operators (a lowercase one is an ordinary word there).
+/// Turns each standalone operator word into uppercase so the imported rule keeps
+/// its meaning. Quoted phrases, `/regex/` and `field:` values stay as they are.
+fn uppercase_operators(expr: &str) -> String {
+    let chars: Vec<char> = expr.chars().collect();
+    let mut out = String::with_capacity(expr.len());
+    let mut i = 0;
+    // Copies a `"phrase"` or `/regex/` starting at `i` (a `\/` does not end a regex).
+    let copy_delimited = |i: &mut usize, out: &mut String| {
+        let end = chars[*i];
+        out.push(end);
+        *i += 1;
+        while *i < chars.len() {
+            let c = chars[*i];
+            out.push(c);
+            *i += 1;
+            if c == '\\' && end == '/' && chars.get(*i) == Some(&'/') {
+                out.push(chars[*i]);
+                *i += 1;
+            } else if c == end {
+                break;
+            }
+        }
+    };
+    let is_break = |c: char| c.is_whitespace() || matches!(c, '(' | ')');
+    while i < chars.len() {
+        let c = chars[i];
+        if is_break(c) {
+            out.push(c);
+            i += 1;
+        } else if c == '"' || c == '/' {
+            copy_delimited(&mut i, &mut out);
+        } else {
+            let start = i;
+            while i < chars.len() && !is_break(chars[i]) && chars[i] != ':' {
+                i += 1;
+            }
+            let head: String = chars[start..i].iter().collect();
+            if i < chars.len() && chars[i] == ':' && crate::search_expr::is_field_name(&head) {
+                out.push_str(&head);
+                out.push(':');
+                i += 1;
+                if matches!(chars.get(i), Some('"' | '/')) {
+                    copy_delimited(&mut i, &mut out);
+                } else {
+                    while i < chars.len() && !is_break(chars[i]) {
+                        out.push(chars[i]);
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            // not a field: the colon belongs to the word
+            while i < chars.len() && !is_break(chars[i]) {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            match word.as_str() {
+                "and" | "or" | "not" => out.push_str(&word.to_uppercase()),
+                _ => out.push_str(&word),
+            }
+        }
+    }
+    out
 }
 
 /// Priority of the first imported category rule: after GiroCrab's own rules
@@ -2741,6 +3440,24 @@ fn import(
             })?;
         plan.push((choice, a, src.rows_for(a)));
     }
+    // one account takes one currency (#1993): two chosen into the same one without a
+    // currency would each pass `target_account` and mix there; refused before any write
+    let mut currency_of: HashMap<i64, String> = HashMap::new();
+    for (choice, a, _) in &plan {
+        let Some(id) = choice.target_account_id else {
+            continue;
+        };
+        let cur = a.currency.trim().to_uppercase();
+        let first = currency_of.entry(id).or_insert_with(|| cur.clone());
+        if *first != cur {
+            return Err(CoreError::InvalidInput {
+                message: trf(
+                    "Konten der Datenbank in {0} und {1} können nicht in dasselbe Konto übernommen werden – es wurde nichts übernommen.",
+                    &[&*first, &cur],
+                ),
+            });
+        }
+    }
     let mut report = Reporter {
         observer,
         state: MoneyMoneyDbImportProgress {
@@ -2807,9 +3524,9 @@ struct ImportCtx<'a> {
     files: Option<StatementFiles>,
     cat_cache: HashMap<String, i64>,
     res: MoneyMoneyDbImportResult,
-    /// (account id, MoneyMoney bank rowid) of the importer's own accounts,
-    /// linked to the bank's login once the connections exist
-    to_link: Vec<(i64, i64)>,
+    /// (account id, MoneyMoney bank rowid, closed there, may move it to that login) of
+    /// the importer's own accounts, linked to the bank's login once the connections exist
+    to_link: Vec<(i64, i64, bool, bool)>,
     /// (MoneyMoney group rowid, uuid) of the groups this import creates
     created_groups: Vec<(i64, String)>,
 }
@@ -2817,7 +3534,16 @@ struct ImportCtx<'a> {
 impl ImportCtx<'_> {
     fn import_categories(&mut self) -> CoreResult<()> {
         let conn = self.conn;
-        if replaces_starter_categories(conn, self.src)? {
+        let replaces = replaces_starter_categories(conn, self.src)?;
+        let ambiguous = ambiguous_category_paths(conn, self.src, !replaces)?;
+        if !ambiguous.is_empty() {
+            // before the first write; the import is one transaction anyway
+            return Err(CoreError::invalid(trf(
+                "Nicht eindeutige Kategorien: {0}. Dort haben mehrere Kategorien denselben Namen, auch bei anderer Groß- und Kleinschreibung. Benennen Sie sie in GiroCrab oder in dem Programm, das die Datenbank erstellt hat, eindeutig um, oder übernehmen Sie die Kategorien nicht. Es wurde nichts importiert.",
+                &[&ambiguous.join(", ")],
+            )));
+        }
+        if replaces {
             // soft: rules and assignments go with them
             let roots: Vec<i64> = conn
                 .prepare(
@@ -2852,10 +3578,14 @@ impl ImportCtx<'_> {
         let (account_id, currency) = self.target_account(choice, a)?;
         // Accounts owned by the importer (not synced with a bank) follow MoneyMoney:
         // chosen kind and MoneyMoney's balance. Bank-synced accounts keep theirs.
-        let owned: bool = conn.query_row(
-            "SELECT external_ref LIKE 'moneymoney-db:%' FROM accounts WHERE id = ?1",
-            [account_id],
-            |r| r.get(0),
+        // One already under a login keeps it when another MoneyMoney account's bookings
+        // go into it (a fetch of the wrong login could take it over); only its own
+        // MoneyMoney account moves it to the way chosen now.
+        let (owned, linkable): (bool, bool) = conn.query_row(
+            "SELECT external_ref LIKE 'moneymoney-db:%', connection_id IS NULL OR external_ref = ?2
+               FROM accounts WHERE id = ?1",
+            params![account_id, own_ref(conn, a)?],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let mut st = Stats {
             total: r.rows.len() as u32,
@@ -2912,7 +3642,7 @@ impl ImportCtx<'_> {
             !owned,
         )?);
         if let (true, Some(bank)) = (owned, a.bank_key) {
-            self.to_link.push((account_id, bank));
+            self.to_link.push((account_id, bank, a.closed, linkable));
         }
         Ok(())
     }
@@ -2926,25 +3656,14 @@ impl ImportCtx<'_> {
         a: &SrcAccount,
     ) -> CoreResult<(i64, String)> {
         let (conn, src) = (self.conn, self.src);
-        let ext = ext_ref(a);
+        let ext = own_ref(conn, a)?;
         let kind = choice.kind;
         let target = match choice.target_account_id {
             Some(id) => Some(id),
-            None => conn
-                .query_row(
-                    // includes soft-deleted rows: revived below
-                    "SELECT id FROM accounts WHERE external_ref = ?1 ORDER BY id LIMIT 1",
-                    [&ext],
-                    |r| r.get::<_, i64>(0),
-                )
-                .optional()?
-                .map(|id| {
-                    crate::sync_merge::twins::folded_into(conn, id).map(|bank| bank.unwrap_or(id))
-                })
-                .transpose()?,
+            // revived below when it was deleted
+            None => reused_account(conn, a)?,
         };
         if let Some(id) = target {
-            crate::sync_merge::revive_account_if_deleted(conn, id)?;
             let cur: String = conn
                 .query_row("SELECT currency FROM accounts WHERE id = ?1", [id], |r| {
                     r.get(0)
@@ -2953,6 +3672,100 @@ impl ImportCtx<'_> {
                 .ok_or_else(|| CoreError::NotFound {
                     what: format!("account {id}"),
                 })?;
+            // never bookings and balance into an account in another currency (a wallet
+            // sharing the IBAN, #1993), also when an API caller chose it; before anything
+            // is written, and the import's transaction drops what earlier accounts wrote
+            let (from, to) = (a.currency.trim().to_uppercase(), cur.trim().to_uppercase());
+            if !to.is_empty() && to != from {
+                return Err(CoreError::InvalidInput {
+                    message: trf(
+                        "Ein Konto der Datenbank in {0} kann nicht in ein Konto in {1} übernommen werden – es wurde nichts übernommen.",
+                        &[&from, &to],
+                    ),
+                });
+            }
+            let revived = crate::sync_merge::revive_account_if_deleted(conn, id)?;
+            // Nobody chose the archive state of a revived account (it comes back
+            // active) or of one the #998 repair reactivated: MoneyMoney's applies –
+            // for the latter only from the MoneyMoney account it came from (its
+            // reference, or the same IBAN and currency once a fetch took it over and
+            // the reference is gone, for a card without IBAN its number, #1691), not
+            // from another one merged into it. MoneyMoney may keep several accounts
+            // with one IBAN (a closed and an open one, #94): then the IBAN names no
+            // source and the state stays as it is.
+            let iban_source = if src.accounts.iter().filter(|x| x.iban == a.iban).count() == 1 {
+                a.iban.as_str()
+            } else {
+                ""
+            };
+            let (own, wrongly_archived, marked): (bool, bool, bool) = conn.query_row(
+                "SELECT external_ref = ?2
+                        OR (?3 <> '' AND external_ref NOT LIKE 'moneymoney-db:%'
+                            AND upper(replace(IFNULL(iban, ''), ' ', '')) = ?3
+                            AND upper(IFNULL(currency, '')) IN ('', ?5)),
+                        archived_unix IS NOT NULL AND archived_unix * 1000 < archived_ms - ?4,
+                        archive_unknown != 0
+                   FROM accounts WHERE id = ?1",
+                params![
+                    id,
+                    ext,
+                    iban_source,
+                    crate::schema::ARCHIVE_STAMP_GAP_MS,
+                    a.currency.trim().to_uppercase()
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            let chosen = self
+                .options
+                .bank_choices
+                .iter()
+                .filter(|_| self.options.create_connections)
+                .find(|c| Some(c.mm_bank_id) == a.bank_key)
+                .and_then(|c| c.connection.as_ref());
+            let own = own || card_taken_over_from(conn, src, chosen, a, id)?;
+            let unknown = own && marked;
+            if a.closed && unknown {
+                // closed in its own MoneyMoney account: archived, stamped just after the
+                // repair like the repair itself, so a choice made since on any device still
+                // wins and two devices that settle it alike agree
+                conn.execute(
+                    "UPDATE accounts SET archived_unix = (archived_ms + 1) / 1000,
+                                         archived_ms = archived_ms + 1, archive_unknown = 0
+                      WHERE id = ?1",
+                    [id],
+                )?;
+            } else if a.closed && own && wrongly_archived {
+                // closed in its own MoneyMoney account and still archived by the import of
+                // v0.8.5 (step 38 could not tell, or a repair from another device has not
+                // arrived yet): recorded as that repair and this import would leave it, so
+                // the repair does not bring it back
+                conn.execute(
+                    "UPDATE accounts SET archived_unix = (archived_ms + 2) / 1000,
+                                         archived_ms = archived_ms + 2, archive_unknown = 0
+                      WHERE id = ?1",
+                    [id],
+                )?;
+            } else if a.closed && revived && !marked {
+                // a marked one (deleted with its login) waits for its own MoneyMoney account
+                archive_closed(conn, id)?;
+            } else if own && wrongly_archived && !a.closed && a.closed_known {
+                // still archived by the import of v0.8.5 and taken over by a fetch
+                // without imported bookings, so step 38 could not tell: its own
+                // MoneyMoney account says it is in use (stamped like step 38)
+                conn.execute(
+                    "UPDATE accounts SET archived_unix = NULL, archived_ms = archived_ms + 1, archive_unknown = 0
+                      WHERE id = ?1",
+                    [id],
+                )?;
+            } else if unknown && a.closed_known {
+                // in use according to its own MoneyMoney account: known from now on. The stamp
+                // stays, so a choice made since on another device still wins; with equal stamps
+                // the merge takes the known state
+                conn.execute(
+                    "UPDATE accounts SET archive_unknown = 0 WHERE id = ?1",
+                    [id],
+                )?;
+            }
             self.res.accounts_merged += 1;
             return Ok((id, cur));
         }
@@ -2985,11 +3798,17 @@ impl ImportCtx<'_> {
             ],
         )?;
         self.res.accounts_created += 1;
-        Ok((conn.last_insert_rowid(), a.currency.clone()))
+        let id = conn.last_insert_rowid();
+        // Closed in MoneyMoney: archived here. Only a new account: a re-import
+        // leaves the archive state the user set (#890).
+        if a.closed {
+            archive_closed(conn, id)?;
+        }
+        Ok((id, a.currency.clone()))
     }
 
-    /// An account the importer owns takes MoneyMoney's kind, balance, archive
-    /// state, opening balance and positions.
+    /// An account the importer owns takes MoneyMoney's kind, balance, opening
+    /// balance and positions.
     fn follow_moneymoney(
         &mut self,
         account_id: i64,
@@ -3009,14 +3828,6 @@ impl ImportCtx<'_> {
         )?;
         if kind == AccountKind::Loan {
             Vault::derive_initial_balance(conn, account_id)?;
-        }
-        // Deactivated in MoneyMoney: archived here too (offline account that
-        // stays readable). Never un-archives what the user archived.
-        if let Some(ts) = a.cancelled_ts {
-            conn.execute(
-                "UPDATE accounts SET archived_unix = ?1, archived_ms = ?2 WHERE id = ?3 AND archived_unix IS NULL",
-                params![ts, now_ms(), account_id],
-            )?;
         }
         // #212: MoneyMoney's opening balance becomes the account's. MoneyMoney
         // has no cut-off date: the Startsaldo applies before the first
@@ -3117,12 +3928,30 @@ impl ImportCtx<'_> {
     /// Finds or creates the bank logins the user chose, then links the
     /// imported accounts and lists the Enable Banking connections.
     fn connect_banks(&mut self) -> CoreResult<()> {
+        // an account several sources went into links the login of the first one that may
+        // move it, or another login would get a connection that stays empty; the other
+        // sources of that login all count, moving it or not (one of them open: the login
+        // is not all closed)
+        let mut login_of = HashMap::new();
+        for (account, bank, _, moves) in &self.to_link {
+            if *moves {
+                login_of.entry(*account).or_insert(*bank);
+            }
+        }
+        self.to_link
+            .retain(|(account, bank, _, _)| login_of.get(account) == Some(bank));
         let (conn, src, options) = (self.conn, self.src, self.options);
         // MoneyMoney bank rowid -> connection id
         let mut bank_connection: HashMap<i64, i64> = HashMap::new();
         // Enable Banking connections set up here: (connection id, bank name, created)
         let mut psd2 = Vec::new();
-        for b in &src.banks {
+        // Only logins this import links an account to, or they would stay empty;
+        // `true`: all of those accounts are closed in MoneyMoney (#1437)
+        let mut logins: HashMap<i64, bool> = HashMap::new();
+        for (_, bank, closed, _) in &self.to_link {
+            *logins.entry(*bank).or_insert(true) &= *closed;
+        }
+        for b in src.banks.iter().filter(|b| logins.contains_key(&b.id)) {
             let default = src
                 .connector_key(b)
                 .map(|(kind, key)| MoneyMoneyDbConnectionOption::direct(kind, key));
@@ -3136,6 +3965,8 @@ impl ImportCtx<'_> {
             }
             let chosen = match options.bank_choices.iter().find(|c| c.mm_bank_id == b.id) {
                 Some(c) => c.connection.clone(),
+                // every account closed: nothing left to fetch (#1437)
+                None if logins[&b.id] => None,
                 None => default,
             };
             let Some(chosen) = chosen else { continue };
@@ -3206,14 +4037,15 @@ impl ImportCtx<'_> {
             self.count_connection(false);
             return Ok(id);
         }
-        let (id, created) = Vault::add_bank_connection_keyed(
-            conn,
-            kind,
-            key,
-            ConnectorKind::fints_blz(key),
-            b.name.clone(),
-            b.username.clone(),
-        )?;
+        let blz = ConnectorKind::fints_blz(key);
+        // a card login, next to a current-account login MoneyMoney may name the
+        // same ("Deutsche Bank"): named after the card's directory entry
+        let name = blz
+            .filter(|_| b.card_only())
+            .and_then(crate::connectors::fints_directory::lookup)
+            .map_or_else(|| b.name.clone(), |info| info.name);
+        let (id, created) =
+            Vault::add_bank_connection_keyed(conn, kind, key, blz, name, b.username.clone())?;
         self.count_connection(created);
         Ok(id)
     }
@@ -3221,10 +4053,14 @@ impl ImportCtx<'_> {
     /// Shows imported accounts under their bank login right away; the first
     /// sync then takes them over (adopt_account) instead of adding new ones.
     fn link_accounts(&self, bank_connection: &HashMap<i64, i64>) -> CoreResult<()> {
-        for (account_id, bank) in &self.to_link {
-            if let Some(cid) = bank_connection.get(bank) {
+        for (account_id, bank, _, moves) in &self.to_link {
+            if let (true, Some(cid)) = (*moves, bank_connection.get(bank)) {
+                // an account still under the import's reference was never taken over by a
+                // fetch: it follows the way chosen now (a re-import may switch it), so a
+                // connection set up here never stays empty
                 self.conn.execute(
-                    "UPDATE accounts SET connection_id = ?1 WHERE id = ?2 AND connection_id IS NULL",
+                    "UPDATE accounts SET connection_id = ?1
+                      WHERE id = ?2 AND (connection_id IS NULL OR external_ref LIKE 'moneymoney-db:%')",
                     params![cid, account_id],
                 )?;
             }
@@ -3263,6 +4099,22 @@ impl ImportCtx<'_> {
     }
 }
 
+/// Connector key of the Enable Banking login for an ASPSP.
+fn psd2_key(aspsp: &str, country: &str) -> String {
+    ConnectorKind::enable_banking_key(&country.trim().to_uppercase(), aspsp.trim())
+}
+
+/// The Enable Banking login for a connector key, if there is one (the first).
+fn psd2_login(conn: &Connection, key: &str) -> CoreResult<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM bank_connections WHERE connector = ?1 AND deleted_ms IS NULL ORDER BY id LIMIT 1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// Enable Banking connection for a MoneyMoney bank without own connector:
 /// the existing one for that ASPSP, else a new one. `None` when the banking
 /// lock blocks the bank or the choice is invalid (the bank is skipped).
@@ -3273,22 +4125,14 @@ fn psd2_connection(
     country: &str,
 ) -> CoreResult<Option<(i64, bool)>> {
     let aspsp = aspsp.trim();
-    let country = country.trim().to_uppercase();
-    let key = ConnectorKind::enable_banking_key(&country, aspsp);
+    let key = psd2_key(aspsp, country);
     if aspsp.is_empty() || ConnectorKind::enable_banking_target(&key).is_none() {
         return Ok(None);
     }
     if crate::banking_gate::check_connector(&key).is_err() {
         return Ok(None);
     }
-    let existing: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM bank_connections WHERE connector = ?1 AND deleted_ms IS NULL ORDER BY id LIMIT 1",
-            [&key],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(id) = existing {
+    if let Some(id) = psd2_login(conn, &key)? {
         return Ok(Some((id, false)));
     }
     let display = if b.name.trim().is_empty() {
@@ -3359,7 +4203,36 @@ impl Vault {
 }
 
 impl Vault {
+    /// Runs the import and notes it in the Abrufprotokoll, success or not (the entry is
+    /// written after the import's transaction, so a failed import keeps it).
     fn import_moneymoney(
+        &self,
+        path: String,
+        password: String,
+        options: MoneyMoneyDbImportOptions,
+        observer: Option<&dyn MoneyMoneyImportObserver>,
+    ) -> CoreResult<MoneyMoneyDbImportResult> {
+        let res = self.run_import_moneymoney(path, password, options, observer);
+        let (outcome, message, imported) = match &res {
+            Ok(r) => (
+                SyncLogOutcome::Ok,
+                trf(
+                    "Datenimport: {0} neue Buchungen, {1} Konten neu, {2} zusammengeführt",
+                    &[&r.bookings_new, &r.accounts_created, &r.accounts_merged],
+                ),
+                r.bookings_new,
+            ),
+            Err(e) if e.to_string() == cancelled().to_string() => {
+                (SyncLogOutcome::Cancelled, e.to_string(), 0)
+            }
+            Err(e) => (SyncLogOutcome::Error, e.to_string(), 0),
+        };
+        // best effort: the log must not turn a finished import into an error
+        let _ = self.log_import(tr("Datenimport"), outcome, &message, imported);
+        res
+    }
+
+    fn run_import_moneymoney(
         &self,
         path: String,
         password: String,
@@ -3402,39 +4275,3 @@ fn statement_files(explicit: Option<String>, found: Option<PathBuf>) -> Option<S
 
 #[cfg(test)]
 pub(crate) mod tests;
-
-#[cfg(test)]
-mod inactive_account_tests {
-    use super::tests::{PW, fake_db, options_from};
-    use super::*;
-
-    #[test]
-    fn inactive_moneymoney_account_is_imported_archived() {
-        let path = fake_db();
-        {
-            let c = Connection::open(&path).unwrap();
-            c.execute_batch(&format!("PRAGMA key = '{}';", PW.replace('\'', "''")))
-                .unwrap();
-            c.execute_batch("UPDATE accounts SET cancel_tsp = 1700000000 WHERE rowid = 2;")
-                .unwrap();
-        }
-        let v = Vault::open(
-            crate::test_support::thread_temp_path("mmdb-inactive-vault.db")
-                .to_string_lossy()
-                .to_string(),
-            vec![7u8; 32],
-        )
-        .unwrap();
-        let p = v
-            .preview_moneymoney_database(path.clone(), PW.into(), None)
-            .unwrap();
-        v.import_moneymoney_database(path, PW.into(), options_from(&p, false))
-            .unwrap();
-        let accounts = v.list_accounts().unwrap();
-        let find = |name: &str| accounts.iter().find(|a| a.name == name).unwrap();
-        let card = find("Visa-Karte");
-        assert!(card.archived_unix.is_some());
-        assert_eq!(card.archived_unix, Some(1_700_000_000));
-        assert!(find("Girokonto").archived_unix.is_none());
-    }
-}

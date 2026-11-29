@@ -1,6 +1,5 @@
-GiroCrab iOS 0.7.5 (Build 24) – enthält den kompletten Funktionsumfang von GiroCrab v0.8.7:
+Neu in Build 27 (v0.9.0):
 
-• FinTS auf iPhone & iPad (#1449): Die offizielle FinTS-Produktregistrierung von GiroCrab ist jetzt auch im iOS/iPadOS-Build fest eingebettet und vor dem Upload verifiziert.
-• Drei neue Banken: Hanseatic Bank (inkl. Postbox-PDFs), BHW Bausparkasse (inkl. Postfach-PDFs) und Kontist-Geschäftskonto sowie aktualisierte FinTS-Adresse für 1822direkt.
-• Konten & Summen (#1100, #1445, #1446): Neuer Schalter „In Gesamtsummen zählen“ je Konto, direktes Konto-Löschen in den Kontoeinstellungen und korrekter 0,00-€-Saldo nach bezahlter Amex-Abrechnung.
-• Zahlungen & Liste: Bekannte Empfänger verwalten/ausblenden, direktes Notiz-Symbol an Buchungen, synchroner Kopfbereich beim Zeitraumwechsel (#1444) und FinTS-Überweisungskorrekturen.
+• MoneyMoney-Import stabilisiert: Eigene Kategorien und Regeln bleiben beim Datenbank-Import erhalten (`#1992`), namenlose Buchungen gleichen Betrags am selben Tag gehen beim CSV-Import nicht mehr verloren (`#1995`).
+• Debitkarten & FinTS/Konnektoren: Karten mit Kartenumsatz-Abruf wie *Mastercard direkt* werden als Debitkarte behandelt (`#967`), Festgeld-Konten bei FordMoney sauber erfasst (`#1766`) und Zeitstempel/Fehlerkontext bei der VW Bank verbessert (`#1081`).
+• Android-Snapshot: Mandate und Daueraufträge aus dem Rust-Core werden in den Android-Snapshot übernommen (`#1429`).

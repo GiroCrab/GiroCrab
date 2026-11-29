@@ -10,7 +10,7 @@ use crate::connectors::RemoteTransaction;
 /// Persist keeps exactly the ones the latest fetch reports (`hold_prefix`);
 /// `Booking.is_pending` relies on the `pending-` start.
 pub const HOLD_PREFIX: &str = "pending-hold-fints-";
-use crate::money::parse_cents;
+use crate::money::{cents, decimal};
 
 #[derive(Debug, PartialEq)]
 enum Tok {
@@ -142,6 +142,9 @@ struct Entry {
     remittance: Vec<String>,
     debtor: String,
     creditor: String,
+    /// `RltdPties/UltmtDbtr/…/Nm` and `UltmtCdtr` (abweichender Auftraggeber / Zahlungsempfänger).
+    ultimate_debtor: String,
+    ultimate_creditor: String,
     debtor_iban: String,
     creditor_iban: String,
     /// `TxDtls/Purp/Cd` (SEPA purpose code, e.g. SALA).
@@ -233,6 +236,8 @@ fn parse_doc(
     let mut entries: Vec<Entry> = Vec::new();
     let mut cur: Option<Entry> = None;
     let mut report = CamtReport::default();
+    // 0 = no closing balance yet, 1 = available, 2 = booked
+    let mut closing_rank: u8 = 0;
     let (mut bal_type, mut bal_amt, mut bal_ind, mut bal_date, mut bal_ccy) = (
         String::new(),
         String::new(),
@@ -270,13 +275,20 @@ fn parse_doc(
                 {
                     entries.push(e);
                 }
+                // booked (CLBD/ITBD) beats available (CLAV/ITAV); within a rank the first stays
+                let rank = match bal_type.as_str() {
+                    "CLBD" | "ITBD" => 2,
+                    "CLAV" | "ITAV" => 1,
+                    _ => 0,
+                };
                 if name == "Bal"
-                    && matches!(bal_type.as_str(), "CLBD" | "ITBD" | "CLAV" | "ITAV")
-                    && report.closing_balance_cents.is_none()
-                    && let Ok(c) = parse_cents(&bal_amt)
+                    && rank > closing_rank
+                    && let Some(c) = decimal(&bal_amt, '.').and_then(cents)
                 {
+                    closing_rank = rank;
                     report.closing_balance_cents = Some(if bal_ind == "DBIT" { -c } else { c });
-                    report.closing_date = Some(bal_date.chars().take(10).collect());
+                    // a missing or impossible date (2025-02-29) stays unknown; the amount counts anyway
+                    report.closing_date = crate::dates::parse_iso(&bal_date).map(crate::dates::iso);
                     report.currency = Some(bal_ccy.clone()).filter(|c| !c.is_empty());
                 }
                 // tolerate sloppy nesting
@@ -352,7 +364,15 @@ fn parse_doc(
                 } else if has(&stack, "RltdPties")
                     && stack.last().map(|s| s == "Nm").unwrap_or(false)
                 {
-                    if has(&stack, "Dbtr") && e.debtor.is_empty() {
+                    if has(&stack, "UltmtDbtr") {
+                        if e.ultimate_debtor.is_empty() {
+                            e.ultimate_debtor = text;
+                        }
+                    } else if has(&stack, "UltmtCdtr") {
+                        if e.ultimate_creditor.is_empty() {
+                            e.ultimate_creditor = text;
+                        }
+                    } else if has(&stack, "Dbtr") && e.debtor.is_empty() {
                         e.debtor = text;
                     } else if has(&stack, "Cdtr") && e.creditor.is_empty() {
                         e.creditor = text;
@@ -376,7 +396,7 @@ fn parse_doc(
     for e in entries {
         let status = e.status.trim();
         let pending = all_pending || !(status.is_empty() || status.eq_ignore_ascii_case("BOOK"));
-        let Ok(abs) = parse_cents(&e.amount) else {
+        let Some(abs) = decimal(&e.amount, '.').and_then(cents) else {
             continue;
         };
         let debit = e.indicator == "DBIT";
@@ -386,6 +406,16 @@ fn parse_doc(
         } else {
             (e.debtor.clone(), e.debtor_iban.clone())
         };
+        // The ultimate party (the merchant behind a processing bank) is shown and
+        // matched instead of `Cdtr`/`Dbtr`. It is set after the id is derived, so
+        // ids of bookings synced before stay the same. The delivered name stays
+        // in `original_counterparty`.
+        let ultimate = if debit {
+            e.ultimate_creditor.trim()
+        } else {
+            e.ultimate_debtor.trim()
+        }
+        .to_string();
         let ustrd = e.remittance.join(" ");
         let mut purpose = String::new();
         if !e.end_to_end.is_empty() && e.end_to_end != "NOTPROVIDED" {
@@ -452,6 +482,9 @@ fn parse_doc(
                 t.booking_date =
                     card_timestamp_date(&t.purpose).unwrap_or_else(crate::connectors::today);
             }
+            if !ultimate.is_empty() {
+                t.original_counterparty = std::mem::replace(&mut t.counterparty, ultimate);
+            }
             report.pending.push(t);
             continue;
         }
@@ -470,6 +503,9 @@ fn parse_doc(
             t.content_id(*n)
         };
         *n += 1;
+        if !ultimate.is_empty() {
+            t.original_counterparty = std::mem::replace(&mut t.counterparty, ultimate);
+        }
         out.push(t);
     }
     (out, report)
@@ -628,6 +664,79 @@ mod tests {
         assert_eq!(txs[0].gvc, "106");
         assert_eq!(txs[0].purpose_code, "");
         assert_eq!(txs[1].purpose_code, "SALA");
+    }
+
+    #[test]
+    fn ultimate_party_replaces_the_counterparty_by_direction() {
+        let entry = |ind: &str, parties: &str| {
+            format!(
+                r#"<Document><BkToCstmrAcctRpt><Rpt><Ntry><Amt Ccy="EUR">9.99</Amt><CdtDbtInd>{ind}</CdtDbtInd><Sts>BOOK</Sts>
+<BookgDt><Dt>2026-11-07</Dt></BookgDt><NtryDtls><TxDtls><RltdPties>{parties}</RltdPties></TxDtls></NtryDtls></Ntry></Rpt></BkToCstmrAcctRpt></Document>"#
+            )
+        };
+        let debit = "<Cdtr><Pty><Nm>Beispielbank AG</Nm></Pty></Cdtr>\
+<UltmtCdtr><Pty><Nm>Muster Versand GmbH</Nm></Pty></UltmtCdtr>";
+        let credit =
+            "<Dbtr><Nm>Beispielbank AG</Nm></Dbtr><UltmtDbtr><Nm>Muster Shop</Nm></UltmtDbtr>";
+        let cp = |xml: String| parse(&xml, "acc").0[0].counterparty.clone();
+        assert_eq!(cp(entry("DBIT", debit)), "Muster Versand GmbH");
+        assert_eq!(cp(entry("CRDT", credit)), "Muster Shop");
+        // the other direction's ultimate party is ignored
+        assert_eq!(cp(entry("CRDT", debit)), "");
+        // an empty ultimate party falls back to Cdtr
+        let blank = "<Cdtr><Nm>Beispielbank AG</Nm></Cdtr><UltmtCdtr><Nm> </Nm></UltmtCdtr>";
+        assert_eq!(cp(entry("DBIT", blank)), "Beispielbank AG");
+        // ids of already synced bookings stay the same
+        let id = |xml: String| parse(&xml, "acc").0[0].external_id.clone();
+        let bare = "<Cdtr><Pty><Nm>Beispielbank AG</Nm></Pty></Cdtr>";
+        assert_eq!(id(entry("DBIT", debit)), id(entry("DBIT", bare)));
+    }
+
+    #[test]
+    fn booked_closing_balance_beats_an_available_one() {
+        // #1828: the available balance (CLAV) before the booked one (CLBD) must not win
+        let clav = r#"<Bal><Tp><CdOrPrtry><Cd>CLAV</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">999.99</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-11-10</Dt></Dt></Bal>"#;
+        let clbd =
+            r#"<Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">1234.56</Amt>"#;
+        assert!(SAMPLE_08.contains(clbd), "sample changed");
+        let xml = SAMPLE_08.replacen("<Bal>", &format!("{clav}<Bal>"), 1);
+        assert!(xml.find("CLAV").unwrap() < xml.find("CLBD").unwrap());
+        let (_, rep) = parse(&xml, "acc");
+        assert_eq!(rep.closing_balance_cents, Some(1_234_56));
+        assert_eq!(rep.closing_date.as_deref(), Some("2026-11-09"));
+
+        // without a booked balance the available one is used; the first of a rank stays
+        let only_clav = xml.replacen("CLBD", "XPCD", 1);
+        let (_, rep) = parse(&only_clav, "acc");
+        assert_eq!(rep.closing_balance_cents, Some(999_99));
+        assert_eq!(rep.closing_date.as_deref(), Some("2026-11-10"));
+        let itav = clav.replace("999.99", "5.00").replace("CLAV", "ITAV");
+        let two_available =
+            SAMPLE_08
+                .replacen("CLBD", "CLAV", 1)
+                .replacen("<Bal>", &format!("{itav}<Bal>"), 1);
+        let (_, rep) = parse(&two_available, "acc");
+        assert_eq!(rep.closing_balance_cents, Some(5_00), "first of a rank");
+    }
+
+    #[test]
+    fn closing_balance_without_a_real_date_keeps_its_amount() {
+        // #1828: no date or an impossible one must not become the account's balance date
+        let dt = "<Dt><Dt>2026-11-09</Dt></Dt>";
+        assert!(SAMPLE_08.contains(dt), "sample changed");
+        for (date, want) in [
+            ("", None),
+            ("<Dt><Dt>2025-02-29</Dt></Dt>", None),
+            ("<Dt><Dt>2024-02-29</Dt></Dt>", Some("2024-02-29")),
+            (
+                "<Dt><DtTm>2026-11-09T18:00:00</DtTm></Dt>",
+                Some("2026-11-09"),
+            ),
+        ] {
+            let (_, rep) = parse(&SAMPLE_08.replacen(dt, date, 1), "acc");
+            assert_eq!(rep.closing_balance_cents, Some(1_234_56), "{date}");
+            assert_eq!(rep.closing_date.as_deref(), want, "{date}");
+        }
     }
 
     #[test]

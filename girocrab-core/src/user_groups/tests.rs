@@ -1189,6 +1189,68 @@ fn group(v: &Vault, name: &str) -> crate::models::UserGroup {
         .unwrap()
 }
 
+/// (EUR sum, per-currency sums) of a group.
+fn currency_sums(g: crate::models::UserGroup) -> (i64, Vec<(String, i64)>) {
+    (
+        g.balance_cents,
+        g.balances
+            .into_iter()
+            .map(|c| (c.currency, c.cents))
+            .collect(),
+    )
+}
+
+/// A group shows every currency, not just EUR (#1844): per currency, EUR
+/// last, rolled up into the parent; `balance_cents` stays the EUR sum.
+#[test]
+fn group_balances_list_every_currency() {
+    let dir = temp_dir("currencies");
+    let v = open(&dir, "a.db");
+    let ids = seed(&v);
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET currency = 'USD' WHERE id = ?1",
+            params![ids[1]],
+        )
+        .unwrap();
+    let top = v.create_user_group("Oben".into(), "folder".into()).unwrap();
+    let sub = v
+        .create_user_group("Unten".into(), "folder".into())
+        .unwrap();
+    v.set_user_group_parent(sub.clone(), Some(top.clone()))
+        .unwrap();
+    v.move_account_to_group(ids[0], Some(top.clone()), None)
+        .unwrap();
+    v.move_account_to_group(ids[1], Some(sub.clone()), None)
+        .unwrap();
+    let usd = ("USD".to_string(), 5_000_00);
+    let eur = ("EUR".to_string(), 100_00);
+    assert_eq!(currency_sums(group(&v, "Unten")), (0, vec![usd.clone()]));
+    assert_eq!(
+        currency_sums(group(&v, "Oben")),
+        (100_00, vec![usd.clone(), eur.clone()])
+    );
+    // the account left without a group: EUR only
+    let rest = v
+        .list_user_groups()
+        .unwrap()
+        .into_iter()
+        .find(|g| g.is_ungrouped)
+        .unwrap();
+    assert_eq!(
+        currency_sums(rest),
+        (-50_00, vec![("EUR".to_string(), -50_00)])
+    );
+
+    // an excluded subgroup keeps its own sums but no longer counts above
+    v.update_user_group(sub.clone(), "Unten".into(), "folder".into(), false)
+        .unwrap();
+    assert_eq!(currency_sums(group(&v, "Unten")), (0, vec![usd]));
+    assert_eq!(currency_sums(group(&v, "Oben")), (100_00, vec![eur]));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn subgroups_nest_sum_up_and_inherit_the_total_switch() {
     let dir = temp_dir("nest");
@@ -1576,6 +1638,138 @@ fn account_notes_sync_both_ways() {
     let c = open(&dir, "c.db");
     c.merge_other_vault(a.file_path(), key).unwrap();
     assert_eq!(note(&c, "Giro"), "Urlaub");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn bank_label(v: &Vault, name: &str) -> Option<String> {
+    account(v, name).bank_label
+}
+
+/// #1467: what the sidebar shows instead of the bank name – `None` the bank
+/// name, `Some("")` nothing, else the user's own text.
+#[test]
+fn bank_label_is_set_trimmed_and_cleared() {
+    let dir = temp_dir("bank-label");
+    let a = open(&dir, "a.db");
+    let ia = seed(&a);
+    assert!(a.set_account_bank_label(999, None).is_err());
+    assert_eq!(bank_label(&a, "Giro"), None);
+    a.set_account_bank_label(ia[0], Some("  Haushalt \n".into()))
+        .unwrap();
+    assert_eq!(bank_label(&a, "Giro").as_deref(), Some("Haushalt"));
+    // the same choice again is no edit (nothing to sync)
+    let before = a.change_count();
+    a.set_account_bank_label(ia[0], Some("Haushalt".into()))
+        .unwrap();
+    assert_eq!(a.change_count(), before);
+    // only blanks: no own name, so nothing is shown
+    a.set_account_bank_label(ia[0], Some("  ".into())).unwrap();
+    assert_eq!(bank_label(&a, "Giro").as_deref(), Some(""));
+    a.set_account_bank_label(ia[0], None).unwrap();
+    assert_eq!(bank_label(&a, "Giro"), None);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #1467: the choice syncs like the note: the newer edit wins, back to the
+/// bank name included, and a new device gets it with the account.
+#[test]
+fn bank_label_syncs_both_ways() {
+    let dir = temp_dir("bank-label-sync");
+    let key = vec![7u8; 32];
+    let a = open(&dir, "a.db");
+    let b = open(&dir, "b.db");
+    let ia = seed(&a);
+    let ib = seed(&b);
+    a.set_account_bank_label(ia[0], Some("Haushalt".into()))
+        .unwrap();
+    tick();
+    let st = b.merge_other_vault(a.file_path(), key.clone()).unwrap();
+    assert!(
+        st.groups_updated > 0,
+        "a merge that only brings it reloads the app"
+    );
+    assert_eq!(bank_label(&b, "Giro").as_deref(), Some("Haushalt"));
+
+    b.set_account_bank_label(ib[0], Some(String::new()))
+        .unwrap();
+    tick();
+    a.set_account_bank_label(ia[1], Some("Broker".into()))
+        .unwrap();
+    tick();
+    sync_both_ways(&a, &b);
+    for v in [&a, &b] {
+        assert_eq!(bank_label(v, "Giro").as_deref(), Some(""));
+        assert_eq!(bank_label(v, "Depot").as_deref(), Some("Broker"));
+    }
+
+    a.set_account_bank_label(ia[0], None).unwrap();
+    tick();
+    sync_both_ways(&a, &b);
+    assert_eq!(bank_label(&b, "Giro"), None);
+
+    let c = open(&dir, "c.db");
+    c.merge_other_vault(a.file_path(), key).unwrap();
+    assert_eq!(bank_label(&c, "Depot").as_deref(), Some("Broker"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #1716: the time of a single fetch travels with the account; the later one
+/// wins on both devices and a missing one never overwrites a set one.
+#[test]
+fn last_fetch_of_an_account_syncs_by_the_later_time() {
+    let dir = temp_dir("last-fetch-sync");
+    let a = open(&dir, "a.db");
+    let b = open(&dir, "b.db");
+    let ia = seed(&a);
+    let ib = seed(&b);
+    let set = |v: &Vault, id: i64, ts: Option<i64>| {
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET last_fetch_unix = ?2 WHERE id = ?1",
+                params![id, ts],
+            )
+            .unwrap();
+    };
+    let fetch = |v: &Vault, name: &str| account(v, name).last_fetch_unix;
+    assert_eq!(fetch(&a, "Giro"), None);
+    set(&a, ia[0], Some(2_000));
+    set(&b, ib[0], Some(1_000));
+    set(&b, ib[1], Some(3_000));
+    tick();
+    sync_both_ways(&a, &b);
+    for v in [&a, &b] {
+        assert_eq!(fetch(v, "Giro"), Some(2_000));
+        assert_eq!(fetch(v, "Depot"), Some(3_000));
+    }
+    // merging again changes nothing
+    let st = a.merge_other_vault(b.file_path(), vec![7u8; 32]).unwrap();
+    assert_eq!(st.groups_updated, 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #1467 review: two devices that chose differently under the same stamp end
+/// up with the same choice (a fixed order: bank name, hidden, then the text).
+#[test]
+fn bank_labels_with_equal_stamps_converge() {
+    let dir = temp_dir("bank-label-tie");
+    let a = open(&dir, "a.db");
+    let b = open(&dir, "b.db");
+    seed(&a);
+    seed(&b);
+    for (v, label) in [(&a, "Haushalt"), (&b, "")] {
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET bank_label = ?1, bank_label_ms = 5000 WHERE name = 'Giro'",
+                [label],
+            )
+            .unwrap();
+    }
+    sync_both_ways(&a, &b);
+    sync_both_ways(&a, &b);
+    assert_eq!(bank_label(&a, "Giro"), bank_label(&b, "Giro"));
+    assert_eq!(bank_label(&a, "Giro").as_deref(), Some("Haushalt"));
     let _ = std::fs::remove_dir_all(dir);
 }
 

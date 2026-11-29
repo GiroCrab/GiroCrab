@@ -11,23 +11,22 @@ struct TransferSheetView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.textScale) private var textScale
+    @Environment(\.dynamicTypeSize) private var typeSize
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private var isCompact: Bool { sizeClass == .compact }
+    #else
+    private var isCompact: Bool { false }
+    #endif
     @State private var step: Step = .form
     @State private var exportingGiroCode: PNGFileDocument?
-    @State private var suggestions: [KnownRecipient] = []
-    @FocusState private var nameFocused: Bool
+    /// The recipient list under the name field (shared with the standing order form, #1475).
+    @State private var suggestions = RecipientSuggestions()
     @FocusState private var amountFocused: Bool
-    /// Row of the recipient list chosen with the arrow keys.
-    @State private var highlighted: Int?
-    /// Row to highlight once the list has changed because one was hidden (#978): the next one
-    /// moves into its place. Any other change of the list (typing) clears the highlight.
-    @State private var keepHighlight: Int?
-    /// Name just taken from the list: typing it must not reopen the list.
-    @State private var pickedName: String?
     /// "Empfänger verwalten" (#978).
     @State private var managingRecipients = false
     @State private var dropTargeted = false
     @State private var importNote: String?
-    @State private var ownTargetID: Int64?
     /// Measured form and sheet heights: the sheet takes what the form needs (#879).
     @State private var formFit = FormFit()
     /// Opt-in clipboard check (#663): what the banner offers.
@@ -43,21 +42,25 @@ struct TransferSheetView: View {
     enum Step { case form, review, giroCode }
 
     /// Own accounts that can receive a transfer: any kind, but with an IBAN, not archived, not the sender.
-    private var ownTargets: [Account] {
-        // Tagesgeld books only to own checking accounts (#582).
-        if let a = account, a.kind == .savings { return model.internalTransferTargets(from: a) }
-        return model.allAccounts.filter {
-            !$0.iban.isEmpty && !$0.isArchived && $0.id != model.transferDraft.accountID
-        }
+    private var ownTargets: [Account] { model.ownTransferTargets(from: account) }
+
+    /// The chosen own target lives in the draft, so reopening the sheet (e.g. after a declined
+    /// instant transfer) keeps the same account (#1893).
+    private var ownTargetID: Int64? {
+        get { model.transferDraft.ownTargetID }
+        nonmutating set { model.transferDraft.ownTargetID = newValue }
+    }
+    private var ownTargetSelection: Binding<Int64?> {
+        Binding(get: { model.transferDraft.ownTargetID }, set: { model.transferDraft.ownTargetID = $0 })
     }
 
     /// Fills name and IBAN from the chosen own account (owner, else account name).
     private func applyOwnTarget(_ id: Int64?) {
         guard let t = ownTargets.first(where: { $0.id == id }) else { return }
-        model.transferDraft.name = t.owner.isEmpty ? t.name : t.owner
+        model.transferDraft.name = AppModel.ownRecipientName(t)
         model.transferDraft.iban = t.iban
         model.transferDraft.bic = ""
-        suggestions = []
+        suggestions.items = []
     }
 
     /// "Umbuchung": the recipient is one of the user's own accounts. Kept in the
@@ -97,10 +100,12 @@ struct TransferSheetView: View {
         return GiroCode.payload(name: d.name, iban: d.iban, bic: bicText, amountCents: cents, purpose: d.purpose)
     }
     private var ibanValid: Bool { validateIban(iban: model.transferDraft.iban) }
+    /// The recipient's bank from the Bundesbank BLZ list (#1563); German IBANs only.
+    private var recipientBank: String? { bankNameForIban(iban: model.transferDraft.iban) }
     private var bicText: String { model.transferDraft.bic.trimmingCharacters(in: .whitespaces) }
     private var bicValid: Bool { bicText.isEmpty || Self.looksLikeBIC(bicText) }
     private var cents: Int64? {
-        guard let c = try? parseAmountToCents(text: model.transferDraft.amountText), c > 0 else { return nil }
+        guard let c = Money.parseCents(model.transferDraft.amountText), c > 0 else { return nil }
         return c
     }
     private var isBunq: Bool { account?.connector == .bunq }
@@ -121,6 +126,7 @@ struct TransferSheetView: View {
             && !model.transferDraft.name.trimmingCharacters(in: .whitespaces).isEmpty
             && ibanValid && bicValid && cents != nil
             && model.transferDraft.purpose.count <= maxPurpose
+            && model.mayTransfer(from: account, toIBAN: model.transferDraft.iban)
     }
 
     /// The height the form needs (#879), at most what the screen offers;
@@ -158,11 +164,17 @@ struct TransferSheetView: View {
                 ClipboardPaymentBanner(offer: offer, apply: { acceptClipboard($0) }, ignore: { clipboardOffer = nil })
                     .padding(.horizontal, 20).padding(.bottom, 10)
             }
+            if step == .form && model.transferDraft.fromLink {
+                linkWarning.padding(.horizontal, 20).padding(.bottom, 10)
+            }
             Divider()
             switch step {
             case .form:
                 form(draft: $model.transferDraft)
+                #if os(macOS)
                 demoHint($model.transferDraft)
+                    .padding(.horizontal, 20).padding(.bottom, 12)
+                #endif
             case .review: sendConfirmation
             case .giroCode: giroCodeView
             }
@@ -186,7 +198,7 @@ struct TransferSheetView: View {
         .macFrame(width: 560, height: fittedHeight == nil ? 700 : nil)
         .frame(height: fittedHeight)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { formFit.total = $0 }
-        // The GiroCode view does not scroll: back to the fixed height.
+        // The GiroCode view does not scroll on macOS: back to the fixed height.
         .onChange(of: step) { formFit = FormFit(total: formFit.total); heightFloor = 0 }
         .onChange(of: fittedHeight) { _, h in if let h, h > heightFloor { heightFloor = h } }
         .task { // screenshots
@@ -194,7 +206,7 @@ struct TransferSheetView: View {
             case "transfer-confirm": step = .review
             case "transfer-girocode": step = .giroCode
             case "transfer-recipients": managingRecipients = true
-            case "transfer-suggestions": keepHighlight = 0; suggestions = recipients("n")
+            case "transfer-suggestions": suggestions.keepHighlight = 0; suggestions.items = suggestions.recipients("n", model: model)
             default: break
             }
         }
@@ -215,7 +227,7 @@ struct TransferSheetView: View {
             }
         }
         // what was hidden or shown again there applies to an open list at once
-        .capturableSheet(isPresented: $managingRecipients, onDismiss: refreshSuggestions) { KnownRecipientsSheet() }
+        .capturableSheet(isPresented: $managingRecipients, onDismiss: { suggestions.refresh(model: model) }) { KnownRecipientsSheet() }
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
             guard step == .form, let p = providers.first else { return false }
             _ = p.loadObject(ofClass: URL.self) { url, _ in
@@ -243,23 +255,8 @@ struct TransferSheetView: View {
             if !ownTargets.contains(where: { $0.id == ownTargetID }) { ownTargetID = ownTargets.first?.id }
             applyOwnTarget(ownTargetID)
         }
-        .onChange(of: model.transferDraft.iban) { _, new in
-            let f = Self.groupedIBAN(new)
-            if f != new { model.transferDraft.iban = f }
-        }
         .onChange(of: model.transferDraft.purpose) { _, new in
             if new.count > maxPurpose { model.transferDraft.purpose = String(new.prefix(maxPurpose)) }
-        }
-        .onChange(of: model.transferDraft.name) { _, new in
-            if new != pickedName { pickedName = nil }
-            refreshSuggestions()
-        }
-        .onChange(of: nameFocused) { refreshSuggestions() }
-        // here, not on the list: that one only exists while it has rows, so it would miss the
-        // list appearing and emptying
-        .onChange(of: suggestions.map(\.iban)) { _, new in
-            highlighted = keepHighlight.flatMap { new.isEmpty ? nil : min($0, new.count - 1) }
-            keepHighlight = nil
         }
     }
 
@@ -271,29 +268,46 @@ struct TransferSheetView: View {
         }
     }
 
-    /// Title left, the helpers (templates, recipients, paste) as small actions right.
     private var header: some View {
-        HStack(spacing: 12) {
-            Text(title).appFont(.title2, weight: .semibold)
-            Spacer()
-            if step == .form {
-                TransferTemplatesMenu()
-                Button { managingRecipients = true } label: { Label("Empfänger", systemImage: "person.2") }
-                    .help("Empfänger verwalten: veraltete IBANs nicht mehr vorschlagen")
-                    #if os(iOS)
-                    .labelStyle(.iconOnly)
-                    #endif
-                #if os(macOS)
-                Button { pasteFromClipboard() } label: { Label("Einfügen", systemImage: "doc.on.clipboard") }
-                    .keyboardShortcut("v", modifiers: [.command, .shift])
-                    .help("Erkennt IBAN, Betrag, Empfänger und Zweck (⇧⌘V; ⌘V außerhalb von Textfeldern). Rechnung (PDF, ZUGFeRD, GiroCode) hierher ziehen.")
-                #else
-                PaymentPasteButton { report(PaymentParser.parseText($0)) }
-                    .labelStyle(.iconOnly)
+        EntryHeader(title: title) { headerActions }
+    }
+
+    @ViewBuilder private var headerActions: some View {
+        if step == .form {
+            TransferTemplatesMenu()
+            Button { managingRecipients = true } label: { Label("Empfänger", systemImage: "person.2") }
+                .help("Empfänger verwalten: veraltete IBANs nicht mehr vorschlagen")
+                #if os(iOS)
+                .labelStyle(.iconOnly)
                 #endif
-            }
+            #if os(macOS)
+            Button { pasteFromClipboard() } label: { Label("Einfügen", systemImage: "doc.on.clipboard") }
+                .keyboardShortcut("v", modifiers: [.command, .shift])
+                .help("Erkennt IBAN, Betrag, Empfänger und Zweck (⇧⌘V; ⌘V außerhalb von Textfeldern). Rechnung (PDF, ZUGFeRD, GiroCode) hierher ziehen.")
+            #else
+            PaymentPasteButton { report(PaymentParser.parseText($0)) }
+                .labelStyle(.iconOnly)
+            #endif
         }
-        .padding(.horizontal, 20).padding(.vertical, 14)
+    }
+
+    /// The form was filled from a `girocrab://transfer` link (`PaymentLink`): another app or a
+    /// web page chose recipient and IBAN, so the user checks them before anything is sent.
+    private var linkWarning: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Aus einem Link übernommen").appFont(.callout, weight: .semibold)
+                Text("Empfänger, IBAN und Betrag stammen aus einer anderen App oder Webseite. Bitte mit der Rechnung vergleichen, bevor Sie die Überweisung freigeben.")
+                    .appFont(.caption)
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } icon: {
+            Image(systemName: "exclamationmark.shield").foregroundStyle(Theme.warning)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Theme.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
     }
 
     // MARK: form
@@ -317,44 +331,19 @@ struct TransferSheetView: View {
 
             Section {
                 if ownTransfer {
-                    Picker("Zielkonto", selection: Binding(get: { ownTargetID }, set: { ownTargetID = $0; applyOwnTarget($0) })) {
-                        ForEach(ownTargets) { a in
-                            Text("\(a.name) · \(formatIBAN(a.iban))").tag(Optional(a.id)).sensitive()
-                        }
-                    }
-                    LabeledContent("Empfänger") {
-                        Text(draft.wrappedValue.name).appFont(.body).sensitive()
-                    }
+                    OwnTargetFields(targets: ownTargets, selection: ownTargetSelection, name: draft.wrappedValue.name,
+                                    select: applyOwnTarget)
                 } else {
                     LabeledContent("Empfänger") {
-                        TextField("Empfänger", text: draft.name)
-                            .transferField()
-                            .focused($nameFocused)
-                            .onKeyPress(.downArrow) { moveHighlight(1) }
-                            .onKeyPress(.upArrow) { moveHighlight(-1) }
-                            .onKeyPress(.return) {
-                                guard let h = highlighted, suggestions.indices.contains(h) else { return .ignored }
-                                pick(suggestions[h])
-                                return .handled
-                            }
-                            .onKeyPress(.escape) {
-                                guard !suggestions.isEmpty else { return .ignored }
-                                suggestions = []
-                                return .handled
-                            }
-                            .sensitive()
-                            .anchorPreference(key: NameFieldBounds.self, value: .bounds) { $0 }
+                        RecipientNameField(name: draft.name, suggestions: suggestions, pick: pick)
                     }
                     LabeledContent("IBAN") {
                         HStack(spacing: 8) {
-                            TextField("IBAN", text: draft.iban, prompt: Text("DE00 0000 0000 0000 0000 00"))
-                                .transferField()
-                                .appFont(.body, design: .monospaced)
-                                .autocorrectionDisabled()
-                                .sensitive()
+                            IBANInput(iban: draft.iban)
                             validity(draft.wrappedValue.iban.isEmpty ? nil : ibanValid,
                                      valid: "Prüfsumme korrekt", invalid: "IBAN ungültig (Prüfsumme/Länge)")
                         }
+                        .withBankLine(draft.wrappedValue.iban, alignment: transferFieldEdge)
                     }
                     LabeledContent("BIC") {
                         HStack(spacing: 8) {
@@ -421,42 +410,37 @@ struct TransferSheetView: View {
                     }
                 }
             }
+            #if os(iOS)
+            // scrolls with the form: below it, it took the room of the fields (#1527)
+            if showsDemoHint {
+                Section { demoHint(draft) }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            }
+            #endif
         }
         .formStyle(.grouped)
         // The list floats over the form below the name field (a row would clip
         // it), so the sheet keeps its size while typing (#881).
-        .overlayPreferenceValue(NameFieldBounds.self) { anchor in
-            GeometryReader { g in
-                if let anchor, !suggestions.isEmpty {
-                    let field = g[anchor]
-                    suggestionList
-                        .frame(width: field.width)
-                        .offset(x: field.minX, y: field.maxY + 4)
-                }
-            }
-        }
+        .recipientSuggestionList(suggestions, pick: pick)
         .scrollIndicators(formFitsSheet ? .never : .automatic)
         .reportsFormFit($formFit)
     }
 
-    /// Demo PIN under the form, outside it: inside a section it would be a box
-    /// in a box (HIG), in a footer macOS makes it narrower than the sections.
-    /// Same 20 pt margins as the sections and the error lines below.
+    private var showsDemoHint: Bool { canSend && (model.isDemo || isMagicDemoAccount) }
+
+    /// Demo PIN. macOS: under the form, outside it: inside a section it would be a box in a
+    /// box (HIG), in a footer macOS makes it narrower than the sections; same 20 pt margins as
+    /// the sections and the error lines below. iOS: a section without a background of its own.
     @ViewBuilder private func demoHint(_ draft: Binding<TransferDraft>) -> some View {
-        if canSend && (model.isDemo || isMagicDemoAccount) {
+        if showsDemoHint {
             DemoHintBanner(style: .pinAndTan, buttonTitle: "PIN 12345 einfügen") { draft.pin.wrappedValue = "12345" }
-                .padding(.horizontal, 20).padding(.bottom, 12)
         }
     }
 
     /// Check mark or cross after a field that has a value.
-    @ViewBuilder private func validity(_ ok: Bool?, valid: LocalizedStringKey, invalid: LocalizedStringKey) -> some View {
-        if let ok {
-            Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill")
-                .foregroundStyle(ok ? Theme.inflow : Theme.negative)
-                .help(ok ? valid : invalid)
-                .accessibilityLabel(ok ? valid : invalid)
-        }
+    private func validity(_ ok: Bool?, valid: LocalizedStringKey, invalid: LocalizedStringKey) -> some View {
+        FieldValidity(ok: ok, valid: valid, invalid: invalid)
     }
 
     /// Not while the bank's refusal is shown below the form: that box says it all.
@@ -488,93 +472,11 @@ struct TransferSheetView: View {
         }
     }
 
-    /// Known recipients as a drop-down under the name (#881): one row per IBAN with
-    /// its last use, pick with the mouse or ↑/↓ and Return; Esc closes it. The row under
-    /// the pointer offers "Nicht mehr vorschlagen" (#978), as does its context menu.
-    private var suggestionList: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(suggestions.enumerated()), id: \.element.iban) { i, r in
-                HStack(spacing: 4) {
-                    Button { pick(r) } label: {
-                        VStack(alignment: .leading, spacing: 1) {
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(r.name).appFont(.body).lineLimit(1).sensitive()
-                                Spacer(minLength: 8)
-                                Text("zuletzt \(DateText.medium(r.lastUsed))").appFont(.caption)
-                                    .foregroundStyle(Theme.tertiary).fixedSize()
-                            }
-                            Text(formatIBAN(r.iban)).appFont(.caption, design: .monospaced)
-                                .foregroundStyle(Theme.secondary).lineLimit(1).sensitive()
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, 8).padding(.vertical, 4)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    Button { hide(r) } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.tertiary)
-                            .padding(.trailing, 8).padding(.vertical, 4)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Nicht mehr vorschlagen")
-                    .opacity(i == highlighted ? 1 : 0)
-                    .disabled(i != highlighted)
-                    .accessibilityHidden(true)
-                }
-                .background(RoundedRectangle(cornerRadius: 6).fill(i == highlighted ? Theme.selection : .clear))
-                .onHover { if $0 { highlighted = i } }
-                .contextMenu {
-                    Button("Nicht mehr vorschlagen", systemImage: "eye.slash") { hide(r) }
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(i == highlighted ? .isSelected : [])
-                .accessibilityAction { pick(r) }
-                .accessibilityAction(named: "Nicht mehr vorschlagen") { hide(r) }
-            }
-        }
-        .padding(4)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.card))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border))
-        .shadow(color: .black.opacity(0.25), radius: 8, y: 4)
-    }
-
-    /// Known recipients for what was typed: only once something is typed, one
-    /// row per IBAN (the most used spelling), the most recently used first, at most five.
-    private func recipients(_ query: String) -> [KnownRecipient] {
-        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return [] }
-        return model.suggestRecipients(query)
-    }
-
-    /// The list for the name as typed: only while the field has the focus and the name was not
-    /// just taken from the list.
-    private func refreshSuggestions() {
-        let name = model.transferDraft.name
-        suggestions = nameFocused && name != pickedName ? recipients(name) : []
-    }
-
-    /// "Nicht mehr vorschlagen": the IBAN leaves the list at once, the highlight keeps its
-    /// place; "Empfänger" shows it again.
-    private func hide(_ r: KnownRecipient) {
-        let before = suggestions.map(\.iban), place = highlighted
-        model.setRecipientHidden(r.iban, true)
-        refreshSuggestions()
-        if suggestions.map(\.iban) != before { keepHighlight = place }
-    }
-
-    private func moveHighlight(_ step: Int) -> KeyPress.Result {
-        guard !suggestions.isEmpty else { return .ignored }
-        highlighted = min(max((highlighted ?? -1) + step, 0), suggestions.count - 1)
-        return .handled
-    }
-
     /// Takes name and IBAN, closes the list and goes on to the amount.
     private func pick(_ r: KnownRecipient) {
-        pickedName = r.name
+        suggestions.take(r)
         model.transferDraft.name = r.name
         model.transferDraft.iban = r.iban
-        suggestions = []
-        highlighted = nil
         amountFocused = true
     }
 
@@ -612,8 +514,11 @@ struct TransferSheetView: View {
     private var giroCodeView: some View {
         let d = model.transferDraft
         let payload = giroCodePayload
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 16) {
+        // iPhone: the rows below the code, beside it they had room for one letter per line (#1527)
+        let layout = isCompact ? AnyLayout(VStackLayout(alignment: .center, spacing: 16))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+        let content = VStack(alignment: .leading, spacing: 14) {
+            layout {
                 Group {
                     if let payload, let cg = GiroCode.image(for: payload) {
                         Image(decorative: cg, scale: 1)
@@ -630,6 +535,7 @@ struct TransferSheetView: View {
                     amountHeadline
                     summaryRow("An", d.name)
                     summaryRow("IBAN", d.iban)
+                    if let recipientBank { summaryRow("Bank", recipientBank) }
                     if !bicText.isEmpty { summaryRow("BIC", bicText.uppercased()) }
                     summaryRow("Zweck", d.purpose.isEmpty ? "–" : d.purpose)
                     summaryRow("Von", account.map { "\($0.name) · \(formatIBAN($0.iban))" } ?? "–")
@@ -650,8 +556,11 @@ struct TransferSheetView: View {
             }
         }
         .padding(20)
+        #if os(iOS)
+        return ScrollView { content }
+        #else
+        return content
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        #if os(macOS)
         .fileExporter(isPresented: Binding(get: { exportingGiroCode != nil }, set: { if !$0 { exportingGiroCode = nil } }),
                       document: exportingGiroCode, contentType: .png, defaultFilename: "GiroCode.png") { _ in }
         #endif
@@ -695,13 +604,14 @@ struct TransferSheetView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, 6)
             }
-            // Same rows and labels as the form, without headings (#881).
+            // Same rows and labels as the form (the bank as a row of its own), without headings (#881).
             Section {
                 reviewRow("Von", account.map { "\($0.name) · \(formatIBAN($0.iban))" } ?? "–")
             }
             Section {
                 reviewRow("Empfänger", d.name)
                 reviewRow("IBAN", d.iban, monospaced: true)
+                if let recipientBank { reviewRow("Bank", recipientBank) }
                 if !bicText.isEmpty { reviewRow("BIC", bicText.uppercased(), monospaced: true) }
             }
             Section {
@@ -732,7 +642,7 @@ struct TransferSheetView: View {
     /// Rows of the GiroCode review: all of them are personal.
     private func summaryRow(_ k: LocalizedStringKey, _ v: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(k).foregroundStyle(Theme.secondary).frame(width: 90 * textScale, alignment: .leading)
+            Text(k).foregroundStyle(Theme.secondary).fixedSize().frame(minWidth: 90 * textScale, alignment: .leading)
             Text(v).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).sensitive()
             Spacer(minLength: 0)
         }
@@ -759,41 +669,47 @@ struct TransferSheetView: View {
 
     // MARK: buttons
 
-    private var buttons: some View {
-        HStack {
-            switch step {
-            case .giroCode:
-                Button("Zurück") { step = .form }
-                Spacer()
-                Button("Fertig") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-            case .review:
-                // Back and the approval only: HIG, never Cancel, Back and Done
-                // together. Esc goes back to the form; it closes from there.
-                Button("Zurück") { step = .form }
-                    .keyboardShortcut(.cancelAction)
-                Spacer()
-                Button(isBunq ? "In der bunq-App freigeben" : "Jetzt mit TAN freigeben") { model.startTransfer() }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.transferBusy)
-            case .form:
-                Button("Abbrechen", role: .cancel) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Spacer()
-                if canSend {
-                    // nothing is sent, so no PIN needed
-                    Button("Als GiroCode anzeigen") { leaveForm(to: .giroCode) }
-                        .disabled(!canReview || giroCodePayload == nil)
-                }
-                let next: Step = canSend ? .review : .giroCode
-                Button(next == .review ? "Weiter" : "GiroCode erstellen") { leaveForm(to: next) }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!canReview || (canSend && !pinStored && model.transferDraft.pin.isEmpty)
-                              || (!canSend && giroCodePayload == nil))
+    @ViewBuilder private var buttons: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(spacing: 10) { buttonItems }.fixedSize(horizontal: false, vertical: true)
+        } else {
+            HStack { buttonItems }
+        }
+    }
+
+    @ViewBuilder private var buttonItems: some View {
+        switch step {
+        case .giroCode:
+            Button("Zurück") { step = .form }
+            Spacer()
+            Button("Fertig") { dismiss() }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+        case .review:
+            // Back and the approval only: HIG, never Cancel, Back and Done
+            // together. Esc goes back to the form; it closes from there.
+            Button("Zurück") { step = .form }
+                .keyboardShortcut(.cancelAction)
+            Spacer()
+            Button(isBunq ? "In der bunq-App freigeben" : "Jetzt mit TAN freigeben") { model.startTransfer() }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .disabled(model.transferBusy)
+        case .form:
+            Button("Abbrechen", role: .cancel) { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            Spacer()
+            if canSend {
+                // nothing is sent, so no PIN needed
+                Button("Als GiroCode anzeigen") { leaveForm(to: .giroCode) }
+                    .disabled(!canReview || giroCodePayload == nil)
             }
+            let next: Step = canSend ? .review : .giroCode
+            Button(next == .review ? "Weiter" : "GiroCode erstellen") { leaveForm(to: next) }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .disabled(!canReview || (canSend && !pinStored && model.transferDraft.pin.isEmpty)
+                          || (!canSend && giroCodePayload == nil))
         }
     }
 
@@ -853,25 +769,105 @@ struct TransferSheetView: View {
     }
 }
 
-/// "Von Konto" of the transfer, standing order and batch forms: the picker
+/// "Von Konto" of the transfer, standing order and batch forms, "Zielkonto" of the first two: the picker
 /// draws the selected account's name and IBAN itself (an iOS menu picker),
 /// so it is covered as a whole; the label beside it stays readable.
 struct SourceAccountPicker: View {
+    var label: LocalizedStringKey = "Von Konto"
     let selection: Binding<Int64?>
     let accounts: [Account]
+    /// A form row grows with a name on several lines; the batch sheet's columns do not.
+    var inForm = true
 
     var body: some View {
-        Picker("Von Konto", selection: selection) {
+        #if os(iOS)
+        if inForm { menu } else { picker.sensitive() }
+        #else
+        picker.sensitive()
+        #endif
+    }
+
+    #if os(iOS)
+    /// With its own label: the menu-style picker's row cut off a name on several lines, with
+    /// larger text (#1527).
+    private var menu: some View {
+        Menu { picker } label: {
+            HStack(spacing: 6) {
+                Text(accounts.first { $0.id == selection.wrappedValue }.map(title) ?? "–")
+                    .appFont(.body)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.up.chevron.down").appFont(.footnote)
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(Color.secondary) // not the secondary shade of the tint
+        }
+        .sensitive() // on the menu, not its label: hidden, it must not open and list the accounts
+    }
+    #endif
+
+    private var picker: some View {
+        Picker(label, selection: selection) {
             ForEach(accounts) { a in
-                Text("\(a.name) · \(formatIBAN(a.iban))").tag(Optional(a.id))
+                Text(title(a)).tag(Optional(a.id))
             }
         }
         .labelsHidden()
+    }
+
+    private func title(_ a: Account) -> String { "\(a.name) · \(formatIBAN(a.iban))" }
+}
+
+/// The recipient's bank under the IBAN field of the transfer, standing order and
+/// mandate forms (#1563), from the Bundesbank BLZ list (German IBANs only). One line,
+/// laid out also without a bank: the form must not jump (nor the fitted transfer
+/// sheet grow) while the IBAN is typed (#881).
+struct IBANBankLine: View {
+    let iban: String
+
+    var body: some View {
+        let bank = bankNameForIban(iban: iban)
+        Text(bank ?? " ")
+            .appFont(.caption)
+            .foregroundStyle(Theme.secondary)
+            .lineLimit(1)
+            .help(bank ?? "")
+            .sensitive() // follows from the IBAN, often names the city
+            .opacity(bank == nil ? 0 : 1)
+            .accessibilityHidden(bank == nil)
+    }
+}
+
+extension View {
+    /// An IBAN field with its `IBANBankLine` under it, on the edge the field's text starts from.
+    func withBankLine(_ iban: String, alignment: Alignment = .trailing) -> some View {
+        VStack(spacing: 4) {
+            self
+            IBANBankLine(iban: iban).frame(maxWidth: .infinity, alignment: alignment)
+        }
+    }
+}
+
+/// A known recipient's IBAN with its bank (#1563), under the name in the form's
+/// suggestions and in "Empfänger verwalten": tells apart several IBANs of one name.
+/// The IBAN never truncates, the bank does.
+struct RecipientIBANLine: View {
+    let iban: String
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text(formatIBAN(iban)).appFont(.caption, design: .monospaced).fixedSize()
+            if let bank = bankNameForIban(iban: iban) {
+                Text(verbatim: " · \(bank)").appFont(.caption)
+            }
+        }
+        .foregroundStyle(Theme.secondary)
+        .lineLimit(1)
         .sensitive()
     }
 }
 
-private extension View {
+extension View {
     /// A text field of the transfer form. macOS: bezeled, so an empty field
     /// reads as a field (#881); iOS keeps the inline trailing style.
     func transferField(alignment: TextAlignment = .leading) -> some View {
@@ -883,10 +879,9 @@ private extension View {
     }
 }
 
-/// Where the recipient name field is, for the suggestion list over the form.
-private struct NameFieldBounds: PreferenceKey {
-    static let defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = value ?? nextValue()
-    }
-}
+/// The edge a `transferField`'s text starts from (for the bank line under it).
+#if os(macOS)
+let transferFieldEdge = Alignment.leading
+#else
+let transferFieldEdge = Alignment.trailing
+#endif

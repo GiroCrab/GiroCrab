@@ -31,6 +31,8 @@ struct FileCommands: Commands {
                 .disabled(!model.isUnlocked)
             Button("Neues Sachwerte-Konto …") { model.createTangibleAccount() }
                 .disabled(!model.isUnlocked)
+            Button("Neuer Crypto-Bestand …") { model.runInOwnVault { model.cryptoStore.showNewAccount = true } }
+                .disabled(!model.isUnlocked)
             Button("Neues Offline-Konto …") { model.runInOwnVault { model.offlineStore.showNewAccount = true } }
                 .disabled(!model.isUnlocked)
             Button("Neue Hauptkategorie …") { model.newCategoryRequest = NewCategoryRequest(parent: nil) }
@@ -218,7 +220,7 @@ struct ViewCommands: Commands {
                 .disabled(!model.isUnlocked)
             Toggle("Letzten Abruf anzeigen", isOn: $showLastFetch)
                 .disabled(!model.isUnlocked)
-            // the header chart (#634): same switches as its title row
+            // the header chart (#634, #1760): its own switch, independent of „Auswertungen anzeigen“
             Toggle("Diagramm anzeigen", isOn: Binding(get: { !chartCollapsed }, set: { chartCollapsed = !$0 }))
                 .disabled(!model.isUnlocked)
             Picker("Diagramm", selection: $chartStyle) {

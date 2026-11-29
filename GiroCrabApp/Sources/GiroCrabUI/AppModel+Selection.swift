@@ -87,10 +87,99 @@ extension AppModel {
         #endif
     }
 
-    /// Bearbeiten › Alles auswählen (⌘A) in the booking list.
+    /// Bearbeiten › Alles auswählen (⌘A) in the booking list: every booking matching the
+    /// filter, not only the loaded pages (#1696). The rest loads in the background first,
+    /// so count, sum and every action on the selection cover all of them.
+    ///
+    /// State of a pending ⌘A:
+    /// - `isSelectingAllBookings`: the rest of the shown list is loading (`appendBookings`);
+    ///   its completion selects. Cleared by `dropPendingPage` (any full reload), a newer
+    ///   selection (`selectedBookingID` / `selectedBookingIDs` observers) and `dropMultiSelection`.
+    /// - `selectAllAfterReload`: ⌘A came while a new list loads (`isReloadingList`); `publish`
+    ///   runs `selectAllShownBookings` on that list. Cleared by a newer selection and by
+    ///   `dropMultiSelection` (kept for a status/search change, which narrows the same view).
+    /// Never both at once: the completion turns the first into the second when a reload started.
     func selectAllBookings() {
-        let ids = visibleBookings.map(\.id)
-        guard !ids.isEmpty else { return }
+        // the previous list may still show while the new one loads: never select its rows,
+        // select the new one's as soon as it is published
+        if isReloadingList {
+            selectAllAfterReload = true
+            return
+        }
+        selectAllShownBookings()
+    }
+
+    /// ⌘A on the list as published now (`publish` calls it for a ⌘A that waited for it).
+    func selectAllShownBookings() {
+        if hasMoreBookings {
+            guard !isSelectingAllBookings else { return }
+            isSelectingAllBookings = true
+            let started = appendBookings(limit: UInt32(remainingBookingCount)) { [weak self] error in
+                // superseded by a newer selection or a reload
+                guard let self, self.isSelectingAllBookings else { return }
+                self.isSelectingAllBookings = false
+                // a search or reload started meanwhile owns the list: never select the old rows,
+                // wait for the new list like a ⌘A pressed during the reload (#1696)
+                if self.isReloadingList {
+                    self.selectAllAfterReload = true
+                    return
+                }
+                // never a partial selection: the user would act on only some bookings
+                if let error {
+                    self.showError(String(localized: "Nicht alle Buchungen konnten ausgewählt werden"),
+                                   describe(error)) { [weak self] in self?.selectAllBookings() }
+                } else {
+                    self.selectLoadedBookings()
+                }
+            }
+            if !started { isSelectingAllBookings = false }
+            return
+        }
+        selectLoadedBookings()
+    }
+
+    /// A search ended without a reload of its own (e.g. the natural reading changed nothing): a ⌘A
+    /// that waited for a new list selects the one on screen. A reload still running keeps it
+    /// pending; its `publish` takes it (#1696).
+    func runPendingSelectAll() {
+        guard selectAllAfterReload, !isReloadingList else { return }
+        selectAllAfterReload = false
+        selectAllShownBookings()
+    }
+
+    /// A new list is on its way (selection, edit, scope or search): the rows on screen belong to the
+    /// previous filter, so ⌘A must neither select them nor append the new filter's tail to them.
+    var isReloadingList: Bool {
+        selectionLoadTask != nil || scopeLoadTask.map { !$0.isCancelled } == true
+            || searchTask.map { !$0.isCancelled } == true
+            || categoryRefreshTask.map { !$0.isCancelled } == true
+    }
+
+    /// Another account, group, category or period: a multiple selection made in the previous
+    /// list ends (like a folder change in Finder). Kept, it would cover only the rows of the
+    /// new list's first page that happen to be in both – neither „all“ nor what was chosen (#1696).
+    /// `keepingPendingSelectAll`: a status or search change narrows the same view, so a ⌘A
+    /// pressed before it selects the new list once it is published (only for a background reload).
+    func dropMultiSelection(keepingPendingSelectAll: Bool = false) {
+        let pending = keepingPendingSelectAll && (isSelectingAllBookings || selectAllAfterReload)
+        isSelectingAllBookings = false
+        selectAllAfterReload = false
+        if isMultiSelection {
+            selectedBookingIDs = selectedBookingID.map { [$0] } ?? []
+        }
+        // set after the selection change: its observer clears a pending ⌘A
+        if pending { selectAllAfterReload = true }
+    }
+
+    private func selectLoadedBookings() {
+        // a checked row kept in place no longer matches the filter (#1696)
+        let outside = lingeringRowOutsideFilterID
+        let ids = visibleBookings.map(\.id).filter { $0 != outside }
+        guard !ids.isEmpty else {
+            // only the lingering row is left: nothing matches, so nothing is selected
+            if outside != nil { selectedBookingID = nil }
+            return
+        }
         selectedBookingIDs = Set(ids)
         if selectedBookingID.map({ !selectedBookingIDs.contains($0) }) ?? true { selectedBookingID = ids.first }
     }
@@ -251,8 +340,8 @@ extension AppModel {
                     }
                     try Task.checkCancellation()
                     let recurring = try vault.recurringSnapshot(accountIds: ids, year: Int32(month.year ?? 2026), month: UInt32(month.month ?? 1))
-                    let categories = try vault.listCategoriesFilteredAmount(dateFrom: from, dateTo: to, accountIds: sums.accounts, checked: sums.checked, direction: sums.direction, amountMinCents: sums.amount.minCents, amountMaxCents: sums.amount.maxCents)
-                    let uncategorized = try uncategorizedQuery.map { Int(try vault.countTransactions(filter: $0)) }
+                    let categories = try vault.listCategoriesFilteredAmount(dateFrom: from, dateTo: to, accountIds: sums.accounts, checked: sums.checked, direction: sums.direction, amountMinCents: sums.amount.minCents, amountMaxCents: sums.amount.maxCents, tagIds: [], untaggedOnly: false)
+                    let uncategorized = Int(try vault.countTransactions(filter: uncategorizedQuery))
                     try Task.checkCancellation()
                     let history = try vault.balanceHistory(accountIds: chart.ids, days: chart.days)
                     let categoryHistory = try categoryChart.map {
@@ -274,7 +363,7 @@ extension AppModel {
                 // the summaries first: running and day balances read their
                 // currency while the page publishes (review #1471)
                 self.orderCurrencySummaries = loaded.orders
-                self.publish(loaded.page)
+                self.publish(loaded.page, filter: filter)
                 if orderIDs == nil {
                     self.selectionFlow = (loaded.flow.consumptionCents, loaded.flow.investedCents, loaded.flow.incomeCents)
                 } else {
@@ -283,9 +372,16 @@ extension AppModel {
                 self.recurring = loaded.recurring.series
                 self.recurringHidden = loaded.recurring.ignored
                 self.recurringMonth = loaded.recurring.month
+                // A sync or merge (`keepingShown`) may have filled a category of the booking filter,
+                // also outside the period the category list counts, so it always reloads the set.
+                // The set depends on the scope only, not on period or accounts: a plain selection
+                // change (other amounts, same categories) skips the full scan; only a changed set of
+                // categories reloads it. Edits reload it themselves.
+                let categoriesChanged = self.categories.map(\.id) != loaded.categories.map(\.id)
                 self.categories = loaded.categories
                 self.uncategorizedFilteredCount = loaded.uncategorized
                 self.categoryTree = Self.buildTree(loaded.categories)
+                if keepingShown || categoriesChanged { self.loadScopeCategories() }
                 self.history = Self.trimmedHistory(loaded.history, from: from, to: to)
                 self.categoryHistory = loaded.categoryHistory
                 self.categoryOtherCurrencies = loaded.otherCurrencies
@@ -304,12 +400,31 @@ extension AppModel {
     func failSelectionLoad(_ error: Error, cycleLoaded: Bool = false) {
         selectionLoadTask = nil
         endSelectionLoad()
+        // no new list: a ⌘A waiting for it ends with the error (#1696)
+        selectAllAfterReload = false
         if shownSelection != sidebarSelection || shownPeriod != requestedPeriod {
             showSelectionWithoutData()
         } else if !cycleLoaded {
             salaryCycle = shownSalaryCycle
         }
+        // the switch ends with the failed load: nothing of the old view stays selected (a kept
+        // booking would resolve through the sticky row and could still be reviewed), and a later
+        // refresh of this view is no switch (#1808)
+        if viewSwitchPending { selectedBookingID = nil }
+        viewSwitchPending = false
         errorMessage = describe(error)
+    }
+
+    /// Switches the booking filter ("Alle Buchungen" / "Alltag & Konsum" / "Sparpläne & Perks") as set by a
+    /// UI control: a chosen category would narrow the new filter to its bookings and often leave
+    /// the list empty, so it ends and the filter shows all its bookings first.
+    func selectScope(_ newScope: BookingScope) {
+        guard newScope != scope else { return }
+        switch sidebarSelection {
+        case .category, .uncategorized: interactiveSidebarSelection = .allAccounts
+        default: break
+        }
+        scope = newScope
     }
 
     // MARK: - Merchant list (GitHub #495)
@@ -317,13 +432,14 @@ extension AppModel {
     /// Shows every booking of the booking's merchant in the current period: all
     /// accounts, no category, status, direction, tag, scope or search filter. The
     /// merchant key covers differing counterparty spellings of one merchant.
-    func focusMerchant(of booking: Booking) {
+    func focusMerchant(of booking: Booking, inAccount account: Int64? = nil, allPeriods: Bool = false) {
         let key = booking.merchant.key
         guard !key.isEmpty else { return }
         // A second merchant from within a merchant list still returns to the original view.
         let back = merchantFocusReturn ?? MerchantFocusReturn(
             selection: sidebarSelection, scope: scope, status: statusFilter,
-            direction: directionFilter, search: searchText, tags: tagFilter)
+            direction: directionFilter, search: searchText, tags: tagFilter,
+            period: allPeriods ? period : nil, amount: allPeriods ? amountFilter : nil)
         // Filters first: their reloads still run on the old, cheaper selection.
         scope = .all
         statusFilter = .all
@@ -333,7 +449,8 @@ extension AppModel {
         searchTask?.cancel()
         merchantFocus = MerchantFocus(key: key, name: booking.merchantName)
         merchantFocusReturn = back
-        applyMerchantFocusSelection(.allAccounts)
+        if allPeriods { period = .all; amountFilter = AmountFilter() }
+        applyMerchantFocusSelection(account.map { .account($0) } ?? .allAccounts)
         #if os(iOS)
         showBookingSheet = false
         #endif
@@ -351,6 +468,8 @@ extension AppModel {
         statusFilter = back.status
         directionFilter = back.direction
         tagFilter = back.tags
+        if let previous = back.period { period = previous }
+        if let previous = back.amount { amountFilter = previous }
         if searchText != back.search { searchText = back.search }
     }
 
@@ -364,6 +483,15 @@ extension AppModel {
         searchTask?.cancel()
         let query = searchText
         searchTask = Task { [weak self] in
+            // a newer search cancels this one first: not cancelled = still the current task
+            defer {
+                if !Task.isCancelled, let model = self {
+                    model.searchTask = nil
+                    // a reading that changed nothing published no new list: a ⌘A waiting for one
+                    // runs on the list on screen (#1696)
+                    model.runPendingSelectAll()
+                }
+            }
             try? await Task.sleep(nanoseconds: 150_000_000)
             guard !Task.isCancelled, let self else { return }
             guard self.naturalSearch?.query != query, query != self.literalSearchQuery,
@@ -534,11 +662,18 @@ extension AppModel {
     /// Switches to the user-defined period (GitHub #53); swaps the dates if needed.
     func applyCustomPeriod(from: Date, to: Date) {
         let (a, b) = from <= to ? (from, to) : (to, from)
+        let datesChanged = customPeriodFrom != DateText.iso(a) || customPeriodTo != DateText.iso(b)
         customPeriodFrom = DateText.iso(a)
         customPeriodTo = DateText.iso(b)
         AppDefaults.store.set(customPeriodFrom, forKey: "period.customFrom")
         AppDefaults.store.set(customPeriodTo, forKey: "period.customTo")
-        if period == .custom { periodDidChange() } else { period = .custom }
+        if period == .custom {
+            // new bounds are another period, like the `period` observer's change (#1696)
+            if datesChanged { dropMultiSelection() }
+            periodDidChange()
+        } else {
+            period = .custom
+        }
         rememberPeriod()
     }
 
@@ -609,12 +744,33 @@ extension AppModel {
 
     // MARK: - Keyboard navigation
 
+    /// Rows per Bild↑/Bild↓ step in the booking list (GitHub #1561).
+    nonisolated static let keyboardPageStep = 10
+
+    /// Target row for keyboard navigation. `current` nil = nothing selected (as if
+    /// just above the first row). Clamped to the list; `delta` may be `±Int.max`
+    /// (Pos1/Ende) without overflowing. Nil for an empty list.
+    nonisolated static func selectionTarget(from current: Int?, delta: Int, count: Int) -> Int? {
+        guard count > 0 else { return nil }
+        let step = max(-count, min(count, delta))
+        return max(0, min(count - 1, (current ?? -1) + step))
+    }
+
+    /// Row to select for a keyboard move, and whether the list must be scrolled explicitly
+    /// because the move lands on the row that is already selected (no selection change, so
+    /// `SelectionScroller`'s `onChange` would not fire). Nil for an empty list.
+    nonisolated static func keyboardMove<ID: Equatable>(ids: [ID], current: ID?, delta: Int) -> (index: Int, rescroll: Bool)? {
+        let idx = current.flatMap { id in ids.firstIndex(of: id) }
+        guard let next = selectionTarget(from: idx, delta: delta, count: ids.count) else { return nil }
+        return (next, next == idx)
+    }
+
     func moveSelection(_ delta: Int) {
         let list = visibleBookings
-        guard !list.isEmpty else { return }
-        let idx = selectedBookingID.flatMap { id in list.firstIndex { $0.id == id } } ?? -1
-        let next = max(0, min(list.count - 1, idx + delta))
+        guard let move = Self.keyboardMove(ids: list.map(\.id), current: selectedBookingID, delta: delta) else { return }
         selectedBookingIDs = []
-        selectedBookingID = list[next].id
+        keyboardSelectedBookingID = list[move.index].id
+        selectedBookingID = list[move.index].id
+        if move.rescroll { keyboardScrollToken &+= 1 }
     }
 }

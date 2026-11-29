@@ -40,6 +40,14 @@ pub enum ConnectorKind {
     Ibkr,
     /// quirion portal API, authenticated inside the embedded browser.
     Quirion,
+    /// Sharinbox (Société Générale employee share plans), authenticated inside the embedded browser.
+    Sharinbox,
+    /// AXA employee share plan portal, authenticated inside the embedded browser.
+    AxaShareplan,
+    /// Union Investment customer portal (UnionDepot), authenticated inside the embedded browser.
+    UnionInvestment,
+    /// Berghaus & Cie wine investment portal, authenticated inside the embedded browser.
+    BerghausCie,
     /// easybank (formerly Barclays Deutschland) credit cards and statements, see #209.
     Easybank,
     /// Alte Leipziger (Bauspar) via the fin4u customer portal API
@@ -48,8 +56,13 @@ pub enum ConnectorKind {
     VolkswagenBank,
     /// Uberspace hosting accounts (balance and bookings per Asteroid) via the web dashboard.
     Uberspace,
+    /// A wallet in the user's own Bitcoin Core node, over its local JSON-RPC interface.
+    BitcoinCore,
     /// Advanzia credit card via an authenticated WebKit session.
     Advanzia,
+    /// Edenred benefit cards (nutzer.edenred.de) via the embedded portal
+    /// browser: balance and card transactions.
+    Edenred,
     /// Bausparkasse Schwäbisch Hall (Bausparverträge, postbox PDFs) via the
     /// "Mein Konto" portal, authenticated inside the embedded browser (#290).
     SchwaebischHall,
@@ -73,6 +86,17 @@ pub enum ConnectorKind {
     /// Hanseatic Bank credit cards, savings products and Postbox PDFs via the online banking's
     /// JSON API (approval in the bank's app).
     HanseaticBank,
+    /// Monefit SmartSaver savings account via the web app's JSON API (unofficial).
+    Monefit,
+    /// Bitcoin wallet, watch-only from an extended public key (xpub / ypub /
+    /// zpub) via an Esplora server (mempool.space or the user's own).
+    Bitcoin,
+    /// Go & Grow (formerly Bondora Go & Grow) via the investor web app's JSON API
+    /// behind its Keycloak login (unofficial).
+    GoAndGrow,
+    /// AirPlus Corporate Card (#1143): booked card bookings via the business travel portal,
+    /// authenticated inside the embedded browser (SMS TAN).
+    AirPlus,
 }
 
 impl ConnectorKind {
@@ -93,11 +117,17 @@ impl ConnectorKind {
             ConnectorKind::Fnz => "fnz",
             ConnectorKind::Ibkr => "ibkr",
             ConnectorKind::Quirion => "quirion",
+            ConnectorKind::Sharinbox => "sharinbox",
+            ConnectorKind::AxaShareplan => "axashareplan",
+            ConnectorKind::UnionInvestment => "unioninvestment",
+            ConnectorKind::BerghausCie => "berghauscie",
             ConnectorKind::Easybank => "easybank",
             ConnectorKind::AlteLeipziger => "fin4u",
             ConnectorKind::VolkswagenBank => "volkswagenbank",
             ConnectorKind::Uberspace => "uberspace",
+            ConnectorKind::BitcoinCore => "bitcoincore",
             ConnectorKind::Advanzia => "advanzia",
+            ConnectorKind::Edenred => "edenred",
             ConnectorKind::SchwaebischHall => "schwaebischhall",
             ConnectorKind::EquatePlus => "equateplus",
             ConnectorKind::Ffb => "ffb",
@@ -106,7 +136,11 @@ impl ConnectorKind {
             ConnectorKind::Bhw => "bhw",
             ConnectorKind::Finpension => "finpension",
             ConnectorKind::Kontist => "kontist",
+            ConnectorKind::Bitcoin => "bitcoin",
             ConnectorKind::HanseaticBank => "hanseatic",
+            ConnectorKind::Monefit => "monefit",
+            ConnectorKind::GoAndGrow => "goandgrow",
+            ConnectorKind::AirPlus => "airplus",
         }
     }
     pub fn from_str(s: &str) -> Option<Self> {
@@ -156,19 +190,30 @@ impl ConnectorKind {
             ConnectorKind::Fnz,
             ConnectorKind::Ibkr,
             ConnectorKind::Quirion,
+            ConnectorKind::Sharinbox,
+            ConnectorKind::AxaShareplan,
+            ConnectorKind::UnionInvestment,
+            ConnectorKind::BerghausCie,
             ConnectorKind::Easybank,
             ConnectorKind::AlteLeipziger,
             ConnectorKind::VolkswagenBank,
             ConnectorKind::Uberspace,
+            ConnectorKind::BitcoinCore,
             ConnectorKind::Advanzia,
+            ConnectorKind::Edenred,
             ConnectorKind::SchwaebischHall,
             ConnectorKind::EquatePlus,
             ConnectorKind::Ffb,
             ConnectorKind::FordMoney,
             ConnectorKind::OpelDirektbank,
+            ConnectorKind::HanseaticBank,
             ConnectorKind::Bhw,
             ConnectorKind::Finpension,
             ConnectorKind::Kontist,
+            ConnectorKind::Monefit,
+            ConnectorKind::Bitcoin,
+            ConnectorKind::GoAndGrow,
+            ConnectorKind::AirPlus,
         ]
     }
 }
@@ -178,6 +223,11 @@ impl ConnectorKind {
 pub enum AccountKind {
     Checking,
     Savings,
+    /// Fixed-term deposit (Festgeld, #1002): money is tied up until maturity.
+    TimeDeposit,
+    /// Building savings contract (Bausparvertrag, #1630) in its savings phase: a credit, but
+    /// bound by contract, so it is no money at hand. Its loan phase is a `Loan`.
+    BuildingSavings,
     CreditCard,
     PaymentService,
     Brokerage,
@@ -193,6 +243,8 @@ impl AccountKind {
         match self {
             AccountKind::Checking => "checking",
             AccountKind::Savings => "savings",
+            AccountKind::TimeDeposit => "time_deposit",
+            AccountKind::BuildingSavings => "building_savings",
             AccountKind::CreditCard => "credit_card",
             AccountKind::PaymentService => "payment_service",
             AccountKind::Brokerage => "brokerage",
@@ -204,6 +256,8 @@ impl AccountKind {
     pub fn from_str(s: &str) -> Self {
         match s {
             "savings" => AccountKind::Savings,
+            "time_deposit" => AccountKind::TimeDeposit,
+            "building_savings" => AccountKind::BuildingSavings,
             "credit_card" => AccountKind::CreditCard,
             "payment_service" => AccountKind::PaymentService,
             "brokerage" => AccountKind::Brokerage,
@@ -218,6 +272,8 @@ impl AccountKind {
         match self {
             AccountKind::Checking => "building.columns",
             AccountKind::Savings => "banknote",
+            AccountKind::TimeDeposit => "lock.circle",
+            AccountKind::BuildingSavings => "house.circle",
             AccountKind::CreditCard => "creditcard",
             AccountKind::PaymentService => "envelope.circle",
             AccountKind::Brokerage => "chart.line.uptrend.xyaxis",
@@ -226,6 +282,16 @@ impl AccountKind {
             AccountKind::Order => "shippingbox",
         }
     }
+}
+
+/// The section an account kind has in the "Kontoart" sidebar view (`connectors::account_kind_section`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct AccountKindSection {
+    /// The section's name in the current language ("Girokonten", "Checking accounts").
+    pub name: String,
+    /// Its place among the sections, smallest first.
+    pub sort_order: i32,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -406,6 +472,18 @@ pub struct Account {
     /// The user's note on the account (#512), `""` = none. Syncs like the
     /// name: the newer edit wins (#980).
     pub note: String,
+    /// What the sidebar shows in place of `bank_name` (#1467): `None` the
+    /// bank name, `Some("")` nothing, else the user's own text. Fetches
+    /// never change it; syncs like the note.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub bank_label: Option<String>,
+    /// When this account was last fetched on its own (#1716), Unix seconds;
+    /// `None` = never. The login's last sync counts for it as well: the later
+    /// of the two is the account's last fetch. Merged by the later value.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub last_fetch_unix: Option<i64>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -444,6 +522,10 @@ pub struct UserGroup {
     pub depth: u32,
     /// Sum of all EUR account balances in this group and its subgroups.
     pub balance_cents: i64,
+    /// The same sum per currency (#1844): other currencies alphabetically,
+    /// EUR last; only currencies of counted accounts (empty when none).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub balances: Vec<CurrencyAmount>,
     /// The group's own accounts (without those of its subgroups).
     pub accounts: Vec<Account>,
 }
@@ -453,7 +535,10 @@ pub struct UserGroup {
 pub struct Category {
     pub id: i64,
     pub parent_id: Option<i64>,
+    /// Localized display label, with a suffix for same-named siblings.
     pub name: String,
+    /// Localized name before any display suffix, for editing.
+    pub edit_name: String,
     pub sf_symbol: String,
     pub color_hex: String,
     pub sort_order: i32,
@@ -546,6 +631,25 @@ pub struct Booking {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub tags: Vec<crate::tags::BookingTag>,
+    /// `none`, `refund`, `original`, or `both`, based on allocated endpoint roles.
+    #[uniffi(default = "none")]
+    #[cfg_attr(feature = "serde", serde(default = "no_refund_marker"))]
+    pub refund_marker: String,
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub refund_cents: i64,
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub refunded_cents: i64,
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub split_count: u32,
+}
+
+/// Serde default of `Booking::refund_marker` (JSON front ends): no refund link.
+#[cfg(feature = "serde")]
+fn no_refund_marker() -> String {
+    "none".into()
 }
 
 /// Dry-run result of a MoneyMoney import (nothing stored).
@@ -1158,6 +1262,7 @@ pub struct CategoryBudgetStatus {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TransactionSplit {
     pub id: i64,
+    pub uuid: String,
     pub transaction_id: i64,
     pub category_id: Option<i64>,
     pub amount_cents: i64,
@@ -1167,8 +1272,14 @@ pub struct TransactionSplit {
 #[derive(Debug, Clone, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TransactionSplitInput {
+    /// Existing part to retain; `None` creates a new UUID. Exception: when the edit removes
+    /// exactly one part of this signed amount, that part is referenced by a refund link and
+    /// exactly one new part has the amount, the new part inherits the removed UUID (and so the
+    /// link); `None` cannot force a new identity then. Without that inheritance (e.g. one part
+    /// split into two) the removed part's identity, and a link to it, are gone.
+    pub uuid: Option<String>,
     pub category_id: Option<i64>,
-    /// Same sign as the parent booking; all parts must add up to it.
+    /// All parts must add up to the parent booking.
     pub amount_cents: i64,
     pub note: String,
 }

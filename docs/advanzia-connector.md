@@ -1,5 +1,10 @@
 # Advanzia-Konnektor
 
+<!-- sync:connector-note:start -->
+> **Hinweis / Note:** Dieser Connector ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zum Anbieter Advanzia Bank. Schnittstelle: inoffiziell. Bei inoffiziellen Schnittstellen kann die Nutzung gegen die Nutzungsbedingungen des Anbieters verstoßen.
+> This connector is an independent community project and is not affiliated with Advanzia Bank. Interface: unofficial. Using unofficial interfaces may violate the provider's terms of service.
+<!-- sync:connector-note:end -->
+
 Der Konnektor unterstützt Kreditkarten mit Zugang über `https://mein.advanzia.com/`.
 Die Unterstützung richtet sich nach dem verwendeten Portal, nicht nach dem Namen
 auf der Karte. Andere Advanzia-Portale sind nicht abgedeckt.
@@ -65,6 +70,12 @@ keine Vormerkung. Die automatische Ablösung setzt eine eindeutige Zuordnung in
 beiden Richtungen voraus; Datum, Betrag und normalisierter Händler dienen hierbei
 nur der konservativen Ablösung einer Vormerkung, nicht als Buchungsidentität.
 
+Bei einem gemeinsamen Erstabruf werden taggleiche Vormerkungen vor den
+endgültigen Buchungen gespeichert. Bei bereits in umgekehrter Reihenfolge
+gespeicherten Zeilen wird eine taggleiche Buchung für den Abgleich
+berücksichtigt, wenn der gespeicherte Importzeitpunkt übereinstimmt und ein
+weiterer Abruf die endgültige Buchung meldet.
+
 Bei der Ablösung bleiben Kategorie, Notiz und Prüfmarkierung erhalten, soweit
 die gebuchte Zeile noch keinen entsprechenden Wert besitzt. Tags werden
 zusammengeführt. Eine bestehende Kategorie der gebuchten Zeile wird nicht
@@ -88,7 +99,8 @@ Vor Swift-Tests müssen die generierten UniFFI-Bindings zum Rust-Stand passen
 lokale Testseiten. Abgedeckt sind unter anderem Ursprungskontrolle,
 Anmeldezustände, manuelle SMS-Übergabe, App-Auswahl, automatische Übernahme,
 Schlüsselbundfehler, Profiltrennung, explizite Kontozuordnung, Nullsaldo,
-Kennungskompatibilität, Tombstones und Metadaten bei der Ablösung von Vormerkungen.
+Kennungskompatibilität, Tombstones, gemeinsam importierte Vormerkungen und
+Buchungen sowie Metadaten bei der Ablösung von Vormerkungen.
 
 Die Offline-Tests beweisen keine dauerhafte Kompatibilität mit dem Bankportal.
 Änderungen am Portal können Anpassungen an Erkennung und Skripten erfordern.

@@ -40,10 +40,22 @@ struct AccountCopyMenu: View {
 
 /// Header card of the stream: title, balance, calm balance chart and the
 /// monthly KPIs (consumption is always shown without ETF plans / perks).
+/// The chart follows „Diagramm anzeigen“, the KPIs follow „Auswertungen anzeigen“;
+/// folding the chart keeps its controls (GitHub #1760).
 /// The account holder shown under the bank/IBAN line; nil when empty (#606).
 func accountHolderLine(_ a: Account) -> String? {
     let owner = a.owner.trimmingCharacters(in: .whitespacesAndNewlines)
     return owner.isEmpty ? nil : owner
+}
+
+/// One line for the folded account header: "bank · IBAN" and the account's own note, whose line
+/// breaks become spaces (GitHub #1621). Shared by the cash header and the holdings header.
+enum CompactAccountLine {
+    static func text(subtitle: String, note: String) -> String {
+        let flat = note.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }.joined(separator: " ")
+        return [subtitle, flat].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 }
 
 struct StreamHeaderCard: View {
@@ -69,22 +81,55 @@ struct StreamHeaderCard: View {
         return nil
     }
 
+    /// "Offline note · bank · IBAN" under the account name (also in the folded title row, #1621).
+    private func accountSubtitle(_ a: Account) -> String {
+        ([model.isOffline(a.id) ? OfflineAccountOptions.subtitle(a) : ""] + [a.bankName, a.iban.isEmpty ? "" : formatIBAN(a.iban)])
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// The folded title row: the subtitle plus the account's own note on one line (#1621).
+    private func compactAccountLine(_ a: Account) -> String {
+        CompactAccountLine.text(subtitle: accountSubtitle(a), note: model.accountNote(for: a.id))
+    }
+
     private var compactHeaderTitle: LocalizedStringKey {
         compactHeader ? "Kopfbereich einblenden" : "Kopfbereich minimieren"
     }
 
+    /// Chart and its controls follow only the chart fold; the KPI row follows
+    /// „Auswertungen anzeigen“ (GitHub #1760).
+    private var analysis: (chart: Bool, controls: Bool, kpis: Bool) {
+        ViewLayout.headerAnalysis(statistics: showStatistics, chartCollapsed: chartCollapsed, compact: compactHeader)
+    }
+
     var body: some View {
         @Bindable var model = model
-        VStack(alignment: .leading, spacing: ViewLayout.cardSpacing) {
+        VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
             HStack(alignment: compactHeader ? .center : .top) {
                 // Minimise the header: more room for the booking list (GitHub #358).
                 CardChevron(collapsed: $compactHeader, customTitle: compactHeaderTitle)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(model.title).sensitive(account == nil ? .labels : .personal).appFont(compactHeader ? .subheadline : .title2, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
+                    if compactHeader, let a = account {
+                        // Folded: name and bank · IBAN side by side; the filters sit in the row
+                        // below, once (GitHub #1621).
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(model.title).sensitive(.personal).appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
+                                .layoutPriority(1)
+                            let line = compactAccountLine(a)
+                            Text(line)
+                                .sensitive()
+                                .appFont(.caption)
+                                .foregroundStyle(Theme.secondary)
+                                .lineLimit(1)
+                                .help(redaction.masking(line))
+                        }
+                    } else {
+                        Text(model.title).sensitive(account == nil ? .labels : .personal).appFont(compactHeader ? .subheadline : .title2, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
+                    }
                     if !compactHeader {
                     Group {
                         if let a = account {
-                            Text(([model.isOffline(a.id) ? OfflineAccountOptions.subtitle(a) : ""] + [a.bankName, a.iban.isEmpty ? "" : formatIBAN(a.iban)]).filter { !$0.isEmpty }.joined(separator: " · "))
+                            Text(accountSubtitle(a))
                                 .sensitive()
                             if let holder = accountHolderLine(a) {
                                 Text(holder)
@@ -113,10 +158,6 @@ struct StreamHeaderCard: View {
                 }
                 .contextMenu {
                     if let a = account { AccountCopyMenu(account: a) }
-                }
-                // Folded: period and status filters share the title row (GitHub #603).
-                if compactHeader {
-                    filterRow
                 }
                 #if os(iOS)
                 // long-press is invisible on iPhone/iPad: show an explicit entry too
@@ -183,19 +224,20 @@ struct StreamHeaderCard: View {
 
             if model.isOrderSelection {
                 // pure order selection (single account, group of order accounts):
-                // evidence tiles instead of chart and money KPIs (#337)
-                if !compactHeader {
+                // evidence tiles instead of chart and money KPIs (#337); like the
+                // money KPIs they follow „Auswertungen anzeigen“ (#1760)
+                if analysis.kpis {
                     OrderAccountKPIView(summary: model.orderAccountSummary, currency: model.orderSelectionCurrency ?? account?.currency ?? "EUR", period: model.periodSubtitle)
                 }
-            } else if !compactHeader && showStatistics && model.scope != .investments {
+            } else if analysis.controls && model.scope != .investments {
                 VStack(alignment: .leading, spacing: 4) {
-                    if !chartCollapsed {
+                    if analysis.chart {
                         // iOS: 44 pt = HIG minimum hit region (the chart is tappable);
                         // macOS: room for the min/max/0 axis labels (GitHub #203).
                         #if os(iOS)
                         headerChart.frame(height: 44)
                         #else
-                        headerChart.frame(height: 72)
+                        headerChart.frame(height: 56)
                         #endif
                     }
                     // below the chart, also while it is hidden (#634)
@@ -203,7 +245,7 @@ struct StreamHeaderCard: View {
                 }
             }
 
-            if !compactHeader, !model.isOrderSelection {
+            if analysis.kpis, !model.isOrderSelection {
             #if os(iOS)
             HStack(spacing: 10) {
                 Text("Konsum \(kpiValue(-model.consumptionThisMonth))").foregroundStyle(Theme.outflow).sensitive(.amounts)
@@ -214,7 +256,7 @@ struct StreamHeaderCard: View {
             .lineLimit(1)
             .minimumScaleFactor(0.7)
             #else
-            HStack(spacing: 10) { kpis }
+            HStack(spacing: 0) { kpis }
                 .frame(maxWidth: .infinity)
                 .fixedSize(horizontal: false, vertical: true)
             #endif
@@ -222,7 +264,7 @@ struct StreamHeaderCard: View {
 
             filterRow
         }
-        .card(padding: ViewLayout.cardPadding, vertical: ViewLayout.cardVerticalPadding(collapsed: compactHeader))
+        .flatSection(vertical: compactHeader ? 5 : ViewLayout.sectionPadding)
     }
 
     private var isCategory: Bool {
@@ -283,11 +325,21 @@ struct StreamHeaderCard: View {
     private var kpis: some View {
         KPI(title: "Konsumausgaben", subtitle: LocalizedStringKey(model.periodSubtitle), value: kpiValue(-model.consumptionThisMonth), tint: Theme.outflow,
             extra: kpiExtra { -$0.consumptionCents })
+        kpiDivider
         KPI(title: "Investiert", subtitle: "Sparpläne & Perks", value: kpiValue(model.investedThisMonth), tint: Theme.invest,
             extra: kpiExtra { $0.investedCents })
+        kpiDivider
         KPI(title: "Einnahmen", subtitle: LocalizedStringKey(model.periodSubtitle), value: kpiValue(model.incomeThisMonth), tint: Theme.inflow,
             extra: kpiExtra { $0.incomeCents })
+        kpiDivider
         fixedCostsKPI
+    }
+
+    /// Hairline between the flat KPI columns (instead of a bordered tile each).
+    private var kpiDivider: some View {
+        Divider()
+            .frame(height: 30)
+            .padding(.vertical, 4)
     }
 
     /// Recurring expenses still due this month (GitHub #35); opens the overview.
@@ -348,14 +400,22 @@ struct StreamHeaderCard: View {
                 get: { model.categoryAccountIDs.isEmpty },
                 set: { _ in model.categoryAccountFilter = [] }
             ))
-            Divider()
-            ForEach(model.accountFilterCandidates, id: \.id) { a in
-                Toggle(isOn: Binding(
-                    get: { model.categoryAccountIDs.contains(a.id) },
-                    set: { _ in model.toggleCategoryAccount(a.id) }
-                )) {
-                    Text(verbatim: a.bankName.isEmpty || a.name.localizedCaseInsensitiveContains(a.bankName) ? a.name : "\(a.name) · \(a.bankName)")
+            let groups = model.accountFilterGroups
+            if groups.count > 1 {
+                // Grouped like the sidebar (#357): a group's entry chooses all its accounts at once.
+                ForEach(groups) { group in
+                    Divider()
+                    Toggle(isOn: Binding(
+                        get: { model.isCategoryGroupChosen(group) },
+                        set: { _ in model.toggleCategoryGroup(group) }
+                    )) {
+                        Label(group.name, systemImage: group.symbol)
+                    }
+                    ForEach(group.accounts, id: \.id) { categoryAccountToggle($0) }
                 }
+            } else {
+                Divider()
+                ForEach(model.accountFilterCandidates, id: \.id) { categoryAccountToggle($0) }
             }
         } label: {
             Label(model.categoryAccountFilterTitle,
@@ -365,6 +425,16 @@ struct StreamHeaderCard: View {
         .menuStyle(.borderlessButton)
         .fixedSize()
         .help("Nur Buchungen ausgewählter Konten anzeigen")
+    }
+
+    /// One account of the account menu.
+    private func categoryAccountToggle(_ a: Account) -> some View {
+        Toggle(isOn: Binding(
+            get: { model.categoryAccountIDs.contains(a.id) },
+            set: { _ in model.toggleCategoryAccount(a.id) }
+        )) {
+            Text(verbatim: a.bankName.isEmpty || a.name.localizedCaseInsensitiveContains(a.bankName) ? a.name : "\(a.name) · \(a.bankName)")
+        }
     }
 
     /// Amount range (#357): the pill opens the popover and shows the range while one is set;
@@ -439,7 +509,7 @@ struct StreamHeaderCard: View {
         let account = self.account
         HStack(spacing: 12) {
                 periodMenu
-                // One filter menu (status + income/expenses) keeps the row narrow.
+                // One filter menu keeps the row narrow.
                 Menu {
                     // Inline pickers show no title in a menu: name each group with a section header.
                     Section("Status") {
@@ -455,6 +525,11 @@ struct StreamHeaderCard: View {
                         }
                         .pickerStyle(.inline)
                         .labelsHidden()
+                    }
+                    if model.showsSubcategoryFilter {
+                        Section {
+                            Toggle("Unterkategorien einbeziehen", isOn: $model.interactiveIncludeSubcategories)
+                        }
                     }
                 } label: {
                     #if os(iOS)
@@ -473,7 +548,7 @@ struct StreamHeaderCard: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("Nach Status oder nach Einnahmen und Ausgaben filtern")
+                .help("Buchungen filtern")
                 #if os(macOS)
                 // tag filter (#228); the iOS layout follows later
                 if model.showsTagFilter {
@@ -495,7 +570,7 @@ struct StreamHeaderCard: View {
                             #endif
                     }
                     .buttonStyle(.borderless)
-                    .help("Status, Buchungsart, Tags, Konten, Betrag und Suche zurücksetzen")
+                    .help("Alle Buchungsfilter zurücksetzen")
                 }
                 if let a = account {
                     Button { showDocuments = true } label: {
@@ -623,11 +698,9 @@ struct KPI: View {
                 .sensitive(subtitleIsSensitive ? [.personal, .amounts] : [])
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.canvas))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
-        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 }
@@ -1286,10 +1359,11 @@ struct BalanceChart: View {
                 .appFont(.caption, weight: .semibold, monospacedDigit: true)
                 .foregroundStyle(cents < 0 ? Theme.outflow : Theme.text)
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        // A flat, unbordered plate keeps the readout legible over the chart
+        // without turning it into another card.
+        .background(Theme.systemSurface)
     }
 }
 

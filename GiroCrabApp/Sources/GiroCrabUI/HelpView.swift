@@ -134,7 +134,7 @@ enum HelpCatalog {
                 "de": """
                 - **comdirect:** Zugang über die comdirect-Schnittstelle; Zugangsdaten und die Freigabe per photoTAN/Push in der App bestätigen.
                 - **Trade Republic:** Anmeldung mit Telefonnummer und PIN, danach ein Bestätigungscode. Es werden Depot und Verrechnungskonto abgefragt.
-                - **Scalable Capital:** Anmeldung im Browserfenster von GiroCrab; Depot und Umsätze werden danach übernommen.
+                - **Scalable Capital:** Zuerst im Browser auf scalable.capital (nicht in der Scalable-App) unter Profil → Sicherheit → „Agentic Investing“ den Zugriff einschalten (sonst meldet die Seite „Aktivierung abgelehnt“). Dann Anmeldung im Browserfenster von GiroCrab; Depot und Umsätze werden danach übernommen.
                 - **Amex / Amazon Visa:** Über das Portal-Fenster anmelden oder Umsätze als CSV/PDF importieren.
 
                 Alle Zugangsdaten bleiben lokal im verschlüsselten Tresor.
@@ -142,7 +142,7 @@ enum HelpCatalog {
                 "en": """
                 - **comdirect:** Access via the comdirect interface; confirm credentials and the photoTAN/push approval in the app.
                 - **Trade Republic:** Sign in with phone number and PIN, then a confirmation code. Portfolio and settlement account are fetched.
-                - **Scalable Capital:** Sign in in GiroCrab's browser window; portfolio and transactions are imported afterwards.
+                - **Scalable Capital:** First switch on access in the browser on scalable.capital (not in the Scalable app) under Profile → Security → “Agentic Investing” (otherwise the page reports “Activation denied”). Then sign in in GiroCrab's browser window; portfolio and transactions are imported afterwards.
                 - **Amex / Amazon Visa:** Sign in via the portal window or import transactions as CSV/PDF.
 
                 All credentials stay local in the encrypted vault.
@@ -167,7 +167,7 @@ enum HelpCatalog {
 
                 **Vorschläge aus der Historie:** Hat eine Buchung keine Kategorie, schlägt ihre Kategorie-Karte die Kategorie vor, die andere Buchungen beim selben Händler haben. Hat die Buchung eine IBAN, zählen zuerst die Buchungen an dieselbe IBAN; eine IBAN allein entscheidet nie. Hat der Händler noch gar keine Historie, zählen Buchungen mit ähnlichem Text (Empfänger, Verwendungszweck, Buchungstext); dafür braucht es mindestens zwei ähnliche Buchungen. Grundlage sind Kategorien, die du selbst gewählt oder per Import übernommen hast, sowie geprüfte Regel-Buchungen (sie zählen weniger). Ein Vorschlag braucht mindestens zwei passende Buchungen; berechnet wird alles auf dem Gerät. *Übernehmen* setzt die Kategorie, *Als Regel …* macht daraus eine Regel. In der Buchungsliste steht der Vorschlag blass neben „Ohne Kategorie“; im Zeilenmenü unter *Kategorie* lässt er sich direkt übernehmen. Solange du einen Vorschlag nicht übernimmst, zählt er in keiner Summe und keinem Budget.
 
-                **Splitbuchungen:** Eine Buchung lässt sich auf mehrere Kategorien aufteilen (z. B. Supermarkt-Einkauf in Lebensmittel und Haushalt). Die Summe der Teile muss dem Betrag entsprechen.
+                **Splitbuchungen:** Eine Buchung lässt sich auf mehrere Kategorien aufteilen (z. B. Supermarkt-Einkauf in Lebensmittel und Haushalt): per Rechtsklick › *Umsatz aufteilen* oder in der Kategorie-Karte. Die erste Zeile behält automatisch den Rest. In die anderen Zeilen kommt ein Betrag (`43,71`) oder ein Anteil (`50 %`, `33,3 %`). Die Schaltflächen *7 %*, *19 %* und *50 %* tragen einen Anteil mit einem Klick ein; im Kontextmenü öffnen dieselben Anteile den Dialog schon ausgefüllt. Ein negativer Teil bucht die anderen gegen, etwa bei einer Erstattung.
 
                 **Interne Umbuchungen** zwischen eigenen Konten werden erkannt und zählen nicht als Einnahme oder Ausgabe.
 
@@ -188,13 +188,13 @@ enum HelpCatalog {
 
                 **Suggestions from history:** When a booking has no category, its category card suggests the category that other bookings at the same merchant have. If the booking has an IBAN, bookings to the same IBAN count first; an IBAN alone never decides. If the merchant has no history at all, bookings with similar text (payee, purpose, booking text) count; that needs at least two similar bookings. They are based on categories you picked yourself or brought in by an import, and on checked rule bookings (which count less). A suggestion needs at least two matching bookings; everything is computed on the device. *Apply* sets the category, *Create Rule…* turns it into a rule. In the booking list the suggestion appears dimmed next to “Uncategorised”; the row menu's *Category* submenu applies it directly. Until you apply a suggestion, it counts in no sum and no budget.
 
-                **Split bookings:** A booking can be divided across several categories (e.g. a supermarket trip into groceries and household). The parts must add up to the amount.
+                **Split bookings:** A booking can be divided across several categories (e.g. a supermarket trip into groceries and household): right-click › *Split booking* or use the category card. The first row keeps the rest automatically. The other rows take an amount (`43.71`) or a share (`50%`, `33.3%`). The *7%*, *19%* and *50%* buttons enter a share in one click; in the context menu the same shares open the dialog already filled in. A negative part offsets the others, e.g. for a refund.
 
                 **Internal transfers** between your own accounts are detected and do not count as income or expense.
 
                 **Search:** ⌘F focuses the search field; it understands the same expressions as rules.
                 """],
-            keywords: ["regel", "rule", "kategorie", "category", "vorschlag", "suggestion", "historie", "history", "split", "umbuchung", "transfer", "suche", "search", "name:", "purpose:", "iban", "amount", "betrag", "regex"]),
+            keywords: ["regel", "rule", "kategorie", "category", "vorschlag", "suggestion", "historie", "history", "split", "aufteilen", "anteil", "share", "prozent", "percent", "umbuchung", "transfer", "suche", "search", "name:", "purpose:", "iban", "amount", "betrag", "regex"]),
         HelpTopic(
             id: "vault", icon: "lock.shield",
             title: ["de": "Tresor, Datenschutz & iCloud-Sync", "en": "Vault, privacy & iCloud sync"],
@@ -202,14 +202,14 @@ enum HelpCatalog {
                 "de": """
                 **100 % lokal:** Alle Daten liegen in einer verschlüsselten SQLite/SQLCipher-Datenbank auf deinem Gerät. GiroCrab hat keinen eigenen Server und sendet nichts an Dritte; Abfragen gehen nur direkt an deine Bank bzw. den gewählten Dienst.
 
-                **Tresor sperren:** *Tresor sperren* im Menü (⌃⌘L) oder die Schaltfläche in der Symbolleiste. Beim Entsperren wird dein Schlüssel verlangt (Touch ID/Face ID oder Passwort). Auf iPhone/iPad sperrt die App automatisch beim Wechsel in den Hintergrund.
+                **Tresor sperren:** *Tresor sperren* im Menü (⌃⌘L) oder die Schaltfläche in der Symbolleiste. Beim Entsperren wird dein Schlüssel verlangt (Touch ID/Face ID oder Passwort). Auf iPhone/iPad sperrt die App automatisch beim Wechsel in den Hintergrund. Am Mac kann GiroCrab unter *Einstellungen › Sicherheit* zusätzlich sperren, wenn das Hauptfenster im Dock abgelegt oder die App ausgeblendet wird, und nach einigen Minuten ohne Eingabe (nur mit Touch ID).
 
                 **iCloud-Sync:** Unter *Einstellungen › Sicherheit › iCloud Sync* legt GiroCrab verschlüsselte Snapshots in iCloud Drive ab. Mac, iPhone und iPad führen die Snapshots zusammen (Merge), ohne dass Klartext in der Cloud liegt. Auf allen Geräten muss derselbe Tresorschlüssel hinterlegt sein.
                 """,
                 "en": """
                 **100% local:** All data lives in an encrypted SQLite/SQLCipher database on your device. GiroCrab has no server of its own and sends nothing to third parties; requests go only to your bank or the service you chose.
 
-                **Locking the vault:** *Lock vault* in the menu (⌃⌘L) or the toolbar button. Unlocking asks for your key (Touch ID/Face ID or password). On iPhone/iPad the app locks automatically when it goes to the background.
+                **Locking the vault:** *Lock vault* in the menu (⌃⌘L) or the toolbar button. Unlocking asks for your key (Touch ID/Face ID or password). On iPhone/iPad the app locks automatically when it goes to the background. On the Mac, *Settings › Security* can also lock it when the main window is minimized to the Dock or the app is hidden, and after a few minutes without input (Touch ID only).
 
                 **iCloud sync:** Under *Settings › Security › iCloud Sync* GiroCrab stores encrypted snapshots in iCloud Drive. Mac, iPhone and iPad merge the snapshots without any plain text in the cloud. All devices need the same vault key.
                 """],

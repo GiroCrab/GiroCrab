@@ -33,7 +33,7 @@ extension Account {
             .filter { !$0.isEmpty }
     }
 
-    /// Name, Kontoinhaber, bank, IBAN or account number. Spaces in IBANs /
+    /// Name, Kontoinhaber, bank (or its label), IBAN or account number. Spaces in IBANs /
     /// Kontonummern are ignored so "DE89 3704 …" finds the stored value.
     func matchesSidebarSearch(_ raw: String) -> Bool {
         let q = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -43,7 +43,8 @@ extension Account {
             return true
         }
         let terms = q.split(whereSeparator: \.isWhitespace).map { String($0).lowercased() }
-        let text = [name, owner, bankName].map { $0.lowercased() }
+        // the bank as stored and as the sidebar shows it (#1467)
+        let text = [name, owner, bankName, sidebarBankName].map { $0.lowercased() }
         return terms.allSatisfy { term in
             let compactTerm = term.filter { !$0.isWhitespace }
             return text.contains { $0.contains(term) }
@@ -238,6 +239,14 @@ struct BankGroup: Identifiable {
     var sfSymbol: String
     var balanceCents: Int64
     var accounts: [Account]
+    /// Official website domain of the institution (core: `institutions.rs`) when every account points to the same one.
+    var logoDomain: String? {
+        let domains = Set(accounts.map {
+            institutionDomain(connector: $0.connector, kind: $0.kind, iban: $0.iban, bankName: $0.bankName) ?? ""
+        })
+        guard domains.count == 1, let only = domains.first, !only.isEmpty else { return nil }
+        return only
+    }
 }
 
 /// Group dialogs. One state for all of them, set from menus, ⇧⌘N, the
@@ -297,7 +306,7 @@ enum GroupDialog {
         case .rename(let g): g.name
         case .renameAccount(let a): a.name
         case .editOwner(let a): a.owner
-        case .renameCategory(let c): c.name
+        case .renameCategory(let c): c.editName
         case .renameUncategorized: ""
         default: ""
         }
@@ -318,6 +327,46 @@ struct AddableAccounts: Identifiable {
 func accountDetail(_ a: Account) -> String {
     let id = accountIdentity(a)
     return a.isArchived ? String(localized: "Archiviert · \(id)") : id
+}
+
+/// What the sidebar shows in place of the bank name (#1467), as picked in Kontoeinstellungen.
+enum BankLabelChoice: Hashable, CaseIterable {
+    case standard, custom, hidden
+
+    init(_ label: String?) {
+        switch label {
+        case nil: self = .standard
+        case ""?: self = .hidden
+        default: self = .custom
+        }
+    }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .standard: "Standard"
+        case .custom: "Eigener Name"
+        case .hidden: "Ausblenden"
+        }
+    }
+
+    /// The stored label: `nil` the bank name, `""` none, else the trimmed text (blank = none).
+    func label(custom text: String) -> String? {
+        switch self {
+        case .standard: nil
+        case .hidden: ""
+        case .custom: text.trimmingCharacters(in: .whitespaces)
+        }
+    }
+}
+
+extension Account {
+    /// The bank in the sidebar row (#1467): the user's label, else the bank name.
+    var sidebarBankName: String { bankLabel ?? bankName }
+
+    /// The subtitle combines the chosen bank label with the distinction for namesakes.
+    func sidebarSubtitle(distinction: String) -> String {
+        [sidebarBankName, distinction].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 }
 
 /// IBAN, else account number, else bank.
@@ -554,6 +603,8 @@ extension AppModel {
             ?? String(localized: "Nicht in der Gesamtsumme")
     }
 
+    /// The kind decides what "Verfügbar" and its history count (Bausparen does not, #1630):
+    /// reload them like any other change to the totals.
     func setAccountKind(_ accountId: Int64, to kind: AccountKind) {
         guard let vault else { return }
         do {
@@ -564,9 +615,15 @@ extension AppModel {
         }
     }
 
+    /// Accounts of a bank login whose sidebar shows a label of their own or none (#1467),
+    /// so the login's settings can say why a new display name doesn't show there.
+    func accountsWithOwnBankLabel(connectionID: Int64) -> Int {
+        allAccounts.filter { $0.connectionId == connectionID && $0.bankLabel != nil }.count
+    }
+
     /// „Sichern“ in Kontoeinstellungen: writes the fields that differ from `original`, the account
     /// when the sheet opened, so a value a sync brought in meanwhile is no edit (#980). One reload.
-    func saveAccountEdits(_ original: Account, name: String, owner: String, kind: AccountKind, note: String) {
+    func saveAccountEdits(_ original: Account, name: String, owner: String, kind: AccountKind, note: String, bankLabel: String?) {
         guard let vault else { return }
         let id = original.id
         let kindChanged = kind != original.kind && !isOffline(id)
@@ -575,16 +632,12 @@ extension AppModel {
             if owner != original.owner.trimmingCharacters(in: .whitespaces) { try vault.setAccountOwner(accountId: id, owner: owner) }
             if kindChanged { try vault.setAccountKind(accountId: id, kind: kind) }
             if note != original.note.trimmingCharacters(in: .whitespacesAndNewlines) { try vault.setAccountNote(accountId: id, note: note) }
+            if bankLabel != original.bankLabel { try vault.setAccountBankLabel(accountId: id, label: bankLabel) }
         } catch {
             errorMessage = describe(error)
         }
-        // a kind change moves the account and can change the effective total
-        // set (#337 order default): the same full refresh as the context menu
-        if kindChanged {
-            afterGroupChange()
-        } else {
-            reloadAccounts()
-        }
+        // a new kind can change "Verfügbar" and its history (see `setAccountKind`)
+        if kindChanged { afterGroupChange() } else { reloadAccounts() }
     }
 
     func renameAccount(_ accountId: Int64, to name: String) {
@@ -624,7 +677,7 @@ extension AppModel {
         userGroups.first(where: \.isUngrouped) ?? UserGroup(
             uuid: "", name: String(localized: "Ohne Gruppe"), sfSymbol: "tray", colorHex: "",
             sortOrder: .max, includeInTotal: true, inTotal: true, isUngrouped: true,
-            parentUuid: nil, depth: 0, balanceCents: 0, accounts: []
+            parentUuid: nil, depth: 0, balanceCents: 0, balances: [], accounts: []
         )
     }
 

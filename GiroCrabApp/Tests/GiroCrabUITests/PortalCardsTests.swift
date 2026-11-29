@@ -67,4 +67,13 @@ final class PortalCardsTests: XCTestCase {
         XCTAssertEqual(AppModel.portalLoginKey(7), "pin.conn.7.login")
         XCTAssertTrue(AppModel.portalLoginKey(7).hasPrefix("pin."))
     }
+
+    func testPortalsSupportStoredLogin() {
+        XCTAssertTrue(AppModel.supportsStoredPortalLogin(.americanExpress))
+        XCTAssertTrue(AppModel.supportsStoredPortalLogin(.amazonVisa))
+        // Schwäbisch Hall fills in the vault-stored login like the card portals (#1946).
+        XCTAssertTrue(AppModel.supportsStoredPortalLogin(.schwaebischHall))
+        XCTAssertFalse(AppModel.supportsStoredPortalLogin(.tradeRepublic))
+        XCTAssertFalse(AppModel.supportsStoredPortalLogin(.edenred))
+    }
 }

@@ -6,7 +6,8 @@ import QtCore
 // the collapsible section headers (SidebarView.swift), the badge counts of „Geplant“ and
 // „Lastschriften“ (AppModel+Loading.swift › refreshSidebarCounts), the custom name of
 // „Ohne Kategorie“ (AppModel.swift › uncategorizedLabel, #597), the remembered expanded
-// categories (#633) and „Duplizieren“ of a category (AppModel+CategoryDuplicate.swift, #510).
+// categories (#633), „Duplizieren“ of a category (AppModel+CategoryDuplicate.swift, #510) and the order of the
+// categories (drag & drop, „Nach oben“ / „Nach unten“, #977).
 QtObject {
     id: sm
 
@@ -27,6 +28,44 @@ QtObject {
     property bool documentsCollapsed: String(store.value("documentsCollapsed", false)) === "true"
     onDocumentsCollapsedChanged: store.setValue("documentsCollapsed", documentsCollapsed)
 
+    // MARK: SidebarDensity.swift (#884): layout of the account rows, `sidebarDensity` like the Mac's
+    // UserDefaults key (GiroCrab.conf, never in the vault)
+    readonly property Settings prefs: Settings { property string sidebarDensity: "spacious" }
+    readonly property var densities: [
+        { id: "spacious", title: qsTr("Großzügig") },
+        { id: "compact", title: qsTr("Kompakt") }]
+    /// "spacious" (default: name, owner initials, count and balance in one line) or "compact"
+    /// (smaller signet and title); unknown values count as the default.
+    readonly property string density: prefs.sidebarDensity === "compact" ? "compact" : "spacious"
+    readonly property bool compact: density === "compact"
+    /// SidebarDensity.hasSeveralOwners (#2076): the owner initials tell accounts apart only when
+    /// the accounts have more than one owner
+    readonly property bool severalOwners: {
+        const owners = new Set()
+        for (const a of AppModel.allAccounts) {
+            const o = (a.owner || "").trim().toLowerCase()
+            if (o !== "") owners.add(o)
+        }
+        return owners.size > 1
+    }
+    function setDensity(id) { prefs.sidebarDensity = id }
+    /// SidebarDensity.initials(of:): first and last name ("Erika Mustermann" → "EM"). Skips titles and
+    /// other abbreviations ("Dr."), words without a leading letter ("&") and reads "Mustermann, Erika"
+    /// as "Erika Mustermann" (a comma between two single words only). In Rust (`owner_initials`): the
+    /// letter test is Unicode's like `Character.isLetter`, the QML engine has no `\p{L}`. Owners repeat
+    /// across accounts, so each one is asked once.
+    /// Without a prototype: "toString" or "__proto__" are ordinary keys, never inherited members.
+    property var initialsCache: Object.create(null)
+    function initials(owner) {
+        const text = owner || ""
+        if (!Object.prototype.hasOwnProperty.call(initialsCache, text)) {   // not `in`: "toString" is no hit
+            let result = ""
+            try { result = AppModel.core("owner_initials", { owner: text }) } catch (e) {}
+            initialsCache[text] = result
+        }
+        return initialsCache[text]
+    }
+
     // MARK: layout (SidebarView.swift › DisclosureChevron, rowInsets)
     /// The one leading column of the sidebar: every chevron sits in it, rows without one reserve it.
     readonly property int slot: 14
@@ -41,13 +80,16 @@ QtObject {
     // MARK: badge counts (AppModel+Loading.swift › refreshSidebarCounts)
     property int plannedCount: 0
     property int mandateCount: 0
+    /// Unread documents (badge of „Belege & Postbox“, #934), a partial-index COUNT.
+    property int unseenDocumentCount: 0
     property int countGeneration: 0
-    /// Two `COUNT(*)`s off the GUI thread. Call after planned payments or mandates changed.
+    /// `COUNT(*)`s off the GUI thread. Call after planned payments, mandates or documents changed.
     function refreshCounts() {
-        if (!AppModel.isUnlocked) { plannedCount = 0; mandateCount = 0; return }
+        if (!AppModel.isUnlocked) { plannedCount = 0; mandateCount = 0; unseenDocumentCount = 0; return }
         const gen = ++countGeneration
         AppModel.coreAsync("count_planned_payments", {}, n => { if (gen === sm.countGeneration) sm.plannedCount = n }, () => {})
         AppModel.coreAsync("count_active_mandates", {}, n => { if (gen === sm.countGeneration) sm.mandateCount = n }, () => {})
+        AppModel.coreAsync("unseen_document_count", {}, n => { if (gen === sm.countGeneration) sm.unseenDocumentCount = n }, () => {})
     }
 
     // MARK: „Ohne Kategorie“ (#597): vault setting `ui.uncategorized_name`, empty = default
@@ -101,6 +143,8 @@ QtObject {
         function onVaultReplaced() { sm.reloadVaultState() }
         // accounts reload after a sync, an import or an edit: the counts may have changed too
         function onGroupsChanged() { sm.refreshCounts() }
+        // documents fetched, added, read (#934): the unread badge
+        function onDocumentsVersionChanged() { sm.refreshCounts() }
     }
 
     // MARK: AppModel+CategoryDuplicate.swift › duplicateCategory (#510)
@@ -117,13 +161,76 @@ QtObject {
         }
         function copy(c, parent, name, depth) {
             const created = AppModel.core("create_category", { name: name, parent_id: parent, sf_symbol: c.sf_symbol, color_hex: c.color_hex })
-            if (depth < 16) for (const child of (children[c.id] || [])) copy(child, created, child.name, depth + 1)
+            if (depth < 16) for (const child of (children[c.id] || [])) copy(child, created, child.edit_name, depth + 1)
             return created
         }
-        const newRoot = AppModel.run(() => copy(root, root.parent_id, root.name + " " + qsTr("Kopie"), 0))
+        const newRoot = AppModel.run(() => copy(root, root.parent_id, root.edit_name + " " + qsTr("Kopie"), 0))
         AppModel.reloadCategories()
         if (root.parent_id !== null && root.parent_id !== undefined) expandCategoryPath(root.parent_id)
         return newRoot === undefined ? null : newRoot
+    }
+
+    // MARK: AppModel+Editing.swift › category drag & drop, „Nach oben“ / „Nach unten“ (#977)
+    /// The ids of the categories under `parent` (null = top level) in sidebar order;
+    /// `AppModel.categories` is in tree order, so a filter keeps the siblings' order.
+    function siblingIDs(parent) {
+        return AppModel.categories.filter(c => (c.parent_id ?? null) === parent).map(c => c.id)
+    }
+    /// canDropCategory(_:on:): never on itself or on one of its own sub-categories.
+    function canDropCategory(id, target) {
+        return AppModel.categoryMoveTargets(id).some(c => c.id === target)
+    }
+    /// categoryTakesDropInto(_:): a drop on the lower half goes into a main category or a
+    /// row with sub-categories instead of right below it.
+    function categoryTakesDropInto(target) {
+        const c = AppModel.categoryByID(target)
+        if (!c) return false
+        return (c.parent_id ?? null) === null || AppModel.categories.some(x => x.parent_id === target)
+    }
+    /// placeCategory(_:relativeTo:place:): category `id` before / after `target` among its
+    /// siblings, or last below it (`place` "into"), in one core call.
+    function placeCategory(id, target, place) {
+        const t = AppModel.categoryByID(target)
+        if (!t || !canDropCategory(id, target)) return
+        const parent = place === "into" ? target : (t.parent_id ?? null)
+        const ids = siblingIDs(parent).filter(x => x !== id)
+        const at = ids.indexOf(target)
+        if (place === "into") ids.push(id)
+        else if (place === "before") ids.splice(at < 0 ? ids.length : at, 0, id)
+        else ids.splice(at < 0 ? ids.length : at + 1, 0, id)
+        reorderCategories(parent, ids)
+        if (parent !== null) expandCategoryPath(parent) // keep it in view
+    }
+    /// shiftCategory(_:by:): one place up (-1) or down (+1) among its siblings.
+    function shiftCategory(id, step) {
+        const c = AppModel.categoryByID(id)
+        if (!c) return
+        const parent = c.parent_id ?? null
+        const ids = siblingIDs(parent)
+        const i = ids.indexOf(id)
+        if (i < 0 || i + step < 0 || i + step >= ids.length) return
+        ids[i] = ids[i + step]; ids[i + step] = id
+        reorderCategories(parent, ids)
+    }
+    /// canShiftCategory(_:by:): whether there is a sibling above (-1) or below (+1).
+    function canShiftCategory(id, step) {
+        const c = AppModel.categoryByID(id)
+        if (!c) return false
+        const ids = siblingIDs(c.parent_id ?? null)
+        const i = ids.indexOf(id)
+        return i >= 0 && i + step >= 0 && i + step < ids.length
+    }
+    function reorderCategories(parent, ids) {
+        if (!AppModel.run(() => { AppModel.core("reorder_categories", { parent_id: parent, ids: ids }); return true })) return
+        const moved = []
+        for (let i = 0; i < ids.length; i++) {
+            const c = AppModel.categoryByID(ids[i])
+            if (c) moved.push(Object.assign({}, c, { parent_id: parent, sort_order: ids.length - i }))
+        }
+        for (let m of moved) AppModel.categories[AppModel.categories.findIndex(x => x.id === m.id)] = m
+        AppModel.categoriesChanged()
+        AppModel.reloadCategories()
+        AppModel.reloadBookings() // the booking list shows a category's path
     }
 
     Component.onCompleted: { loadExpanded(); reloadVaultState() }

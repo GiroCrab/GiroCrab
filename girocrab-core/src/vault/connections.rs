@@ -10,6 +10,14 @@ use crate::models::ConnectorKind;
 use crate::secret::{SecretJson, SecretString, wipe};
 use crate::vault::Vault;
 
+/// Result of reapplying the bank's filing and matching rules to stored documents.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DocumentResortResult {
+    pub resorted: u32,
+    pub linked: u32,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ConnectionStatus {
@@ -172,6 +180,11 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         })?
         .collect::<Result<Vec<_>, _>>()?
     };
+    // Join all equivalent sources before removing any node. Several bookings
+    // in this account can be intermediate nodes in the same alias tree.
+    for &(keep_id, duplicate_id, ..) in &pairs {
+        crate::offline::loan_payments::move_source(conn, duplicate_id, keep_id)?;
+    }
     for (k, o, same_amount, cat, src, rule, checked, note, salary) in pairs {
         conn.execute(
             "UPDATE transactions SET
@@ -190,12 +203,19 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
             [k],
             |r| r.get(0),
         )?;
+        let source_had_splits: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)",
+            [o],
+            |r| r.get(0),
+        )?;
         if same_amount && !keep_has_splits {
             conn.execute(
                 "UPDATE transaction_splits SET transaction_id = ?1 WHERE transaction_id = ?2",
                 params![k, o],
             )?;
         }
+        crate::refunds::fold_booking(conn, o, k, same_amount, source_had_splits)?;
+        crate::offline::loan_payments::retire_source(conn, o, k)?;
         // a loan link of `keep` wins (transaction_id is the key)
         conn.execute(
             "UPDATE OR IGNORE loan_links SET transaction_id = ?1 WHERE transaction_id = ?2",
@@ -322,6 +342,7 @@ fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
                         merge_duplicate_account(conn, t, acc_id)?;
                         // only true duplicates are left; their data now lives on `t`
                         conn.execute("DELETE FROM accounts WHERE id = ?1", [acc_id])?;
+                        crate::offline::loan_payments::reconcile(conn)?;
                     }
                     None => {
                         conn.execute(
@@ -473,6 +494,59 @@ impl Vault {
     pub fn clear_connection_session(&self, connection_id: i64) -> Result<(), CoreError> {
         let db = self.db()?;
         clear_session_inner(&db, connection_id)
+    }
+
+    /// Reapplies the connection's document rules without replacing booking links.
+    pub fn resort_portal_documents(
+        &self,
+        connection_id: i64,
+    ) -> Result<DocumentResortResult, CoreError> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let key: Option<String> = tx
+            .query_row(
+                "SELECT connector FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+                [connection_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let (resorted, linked) = match key {
+            Some(key) => crate::connectors::document_resort::resort(&tx, connection_id, &key)?,
+            None => (0, 0),
+        };
+        tx.commit()?;
+        Ok(DocumentResortResult { resorted, linked })
+    }
+
+    /// Clears the Trade Republic history cursors so the next sync starts from the beginning.
+    pub fn reset_trade_republic_history(&self, connection_id: i64) -> Result<(), CoreError> {
+        let db = self.db()?;
+        let connector: String = db.query_row(
+            "SELECT connector FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+            [connection_id],
+            |r| r.get(0),
+        )?;
+        if connector != ConnectorKind::TradeRepublic.as_str() {
+            return Err(CoreError::invalid(tr("Kein Trade-Republic-Zugang.")));
+        }
+        let state = connection_state(&db, connection_id)?;
+        update_state(&db, connection_id, &state, |o| {
+            for key in [
+                "trade_history_v3_before",
+                "trade_history_v3_complete",
+                "trade_history_v3_retry",
+                "trade_retry_rows_v1",
+                "transaction_history_cursor_v1",
+                "doc_listing_cursor_v1",
+                // the Activity Log is listed to its end once more
+                "doc_listing_complete_v1",
+            ] {
+                if let Some(mut value) = o.remove(key) {
+                    wipe(&mut value);
+                }
+            }
+            o.insert("doc_listing_open_v1".into(), serde_json::json!(true));
+        })
     }
 
     pub fn connection_status(&self, connection_id: i64) -> Result<ConnectionStatus, CoreError> {
@@ -726,6 +800,7 @@ impl Vault {
                       WHERE transactions.id = ?1",
                     params![live, stale],
                 )?;
+                crate::refunds::move_booking(&tx, stale, live)?;
             }
             tx.execute(
                 "UPDATE transactions SET external_id = 'switch-stale-' || id || ':' || substr(external_id, 11)
@@ -802,6 +877,194 @@ mod tests {
     use crate::models::BookingFilter;
 
     #[test]
+    fn duplicate_account_fold_preserves_refund_parts_only_for_matching_amounts() {
+        for (same_amount, whole) in [(true, false), (false, false), (true, true), (false, true)] {
+            let dir = crate::test_support::TempDir::new("refund-duplicate-account");
+            let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![6; 32]).unwrap();
+            let keep = v
+                .create_offline_account(
+                    "Keep".into(),
+                    crate::models::AccountKind::Cash,
+                    "EUR".into(),
+                    0,
+                )
+                .unwrap();
+            let dup = v
+                .create_offline_account(
+                    "Duplicate".into(),
+                    crate::models::AccountKind::Cash,
+                    "EUR".into(),
+                    0,
+                )
+                .unwrap();
+            let add = |acc, amount| {
+                v.save_manual_booking(
+                    acc,
+                    None,
+                    crate::offline::ManualBookingSetup {
+                        booking_date: "2026-01-01".into(),
+                        amount_cents: amount,
+                        counterparty: String::new(),
+                        purpose: String::new(),
+                        category_id: None,
+                        note: String::new(),
+                    },
+                )
+                .unwrap()
+            };
+            let k = add(keep, if same_amount { -100 } else { -200 });
+            let o = add(dup, -100);
+            let r = add(keep, 60);
+            {
+                let db = v.db().unwrap();
+                db.execute(
+                    "UPDATE transactions SET external_id='original' WHERE id IN (?1,?2)",
+                    params![k, o],
+                )
+                .unwrap();
+            }
+            if whole {
+                v.link_refund(r, String::new(), o, String::new()).unwrap();
+            }
+            v.set_transaction_splits(
+                o,
+                (if whole {
+                    vec![-100, 20, -20]
+                } else {
+                    vec![-60, -40]
+                })
+                .into_iter()
+                .map(|amount| crate::models::TransactionSplitInput {
+                    uuid: None,
+                    category_id: None,
+                    amount_cents: amount,
+                    note: String::new(),
+                })
+                .collect(),
+            )
+            .unwrap();
+            let uuid = v.list_transaction_splits(o).unwrap()[0].uuid.clone();
+            if !whole {
+                v.link_refund(r, String::new(), o, uuid.clone()).unwrap();
+            }
+            {
+                let db = v.db().unwrap();
+                let tx = db.unchecked_transaction().unwrap();
+                merge_duplicate_account(&tx, keep, dup).unwrap();
+                tx.execute("DELETE FROM accounts WHERE id=?1", [dup])
+                    .unwrap();
+                tx.commit().unwrap();
+            }
+            let links = v.refund_links(r).unwrap();
+            if same_amount {
+                assert_eq!(links[0].original_id, k);
+                assert_eq!(
+                    links[0].original_part,
+                    if whole { String::new() } else { uuid }
+                );
+                assert_eq!(links[0].allocated_cents, if whole { 0 } else { 60 });
+            } else {
+                assert!(links.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_account_fold_keeps_unlink_and_provenance_on_unaffected_endpoints() {
+        let dir = crate::test_support::TempDir::new("refund-duplicate-provenance");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![6; 32]).unwrap();
+        let keep = v
+            .create_offline_account(
+                "Keep".into(),
+                crate::models::AccountKind::Cash,
+                "EUR".into(),
+                0,
+            )
+            .unwrap();
+        let dup = v
+            .create_offline_account(
+                "Duplicate".into(),
+                crate::models::AccountKind::Cash,
+                "EUR".into(),
+                0,
+            )
+            .unwrap();
+        let add = |account, cents| {
+            v.save_manual_booking(
+                account,
+                None,
+                crate::offline::ManualBookingSetup {
+                    booking_date: "2026-01-01".into(),
+                    amount_cents: cents,
+                    counterparty: String::new(),
+                    purpose: String::new(),
+                    category_id: None,
+                    note: String::new(),
+                },
+            )
+            .unwrap()
+        };
+        let canonical = add(keep, -100);
+        let source = add(dup, -100);
+        let target = add(keep, -100);
+        let refund = add(keep, 100);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET external_id='original' WHERE id IN (?1,?2)",
+                params![canonical, source],
+            )
+            .unwrap();
+        v.link_refund(refund, String::new(), source, String::new())
+            .unwrap();
+        crate::importers::portal_import::hand_over(&v.db().unwrap(), source, target).unwrap();
+        let token: i64 = v
+            .db()
+            .unwrap()
+            .query_row("SELECT MAX(changed_ms)+1000 FROM refund_links", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        {
+            let db = v.db().unwrap();
+            db.execute(
+                "UPDATE refund_links SET moved=0,changed_ms=?2,deleted_ms=?2,unlink_id='peer-unlink' WHERE original_id=?1",
+                params![source, token],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE transactions SET deleted_ms=?2 WHERE id=?1",
+                params![canonical, token],
+            )
+            .unwrap();
+            let tx = db.unchecked_transaction().unwrap();
+            merge_duplicate_account(&tx, keep, dup).unwrap();
+            tx.execute("DELETE FROM accounts WHERE id=?1", [dup])
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        assert!(v.refund_links(refund).unwrap()[0].inactive);
+        let mapped:i64=v.db().unwrap().query_row("SELECT moved_from_original_id FROM refund_links WHERE original_id=?1 AND deleted_ms IS NULL",[target],|r|r.get(0)).unwrap();
+        assert_eq!(mapped, canonical);
+        v.restore_refund(
+            refund,
+            String::new(),
+            canonical,
+            String::new(),
+            "peer-unlink".into(),
+        )
+        .unwrap();
+        assert_eq!(
+            v.refund_links(refund)
+                .unwrap()
+                .iter()
+                .map(|l| l.allocated_cents)
+                .sum::<i64>(),
+            100
+        );
+    }
+
+    #[test]
     fn session_hand_over_and_clear_keep_the_other_state() {
         let dir = crate::test_support::TempDir::new("girocrab-session");
         let path = dir.join("v.db");
@@ -835,6 +1098,42 @@ mod tests {
         v.clear_connection_session(c).unwrap();
         assert!(!v.connection_status(c).unwrap().has_session);
         assert_eq!(stored(&v), serde_json::json!({"doc_items": ["a"]}));
+    }
+
+    #[test]
+    fn restarting_trade_republic_history_preserves_docs_and_session() {
+        let dir = crate::test_support::TempDir::new("girocrab-tr-reset-state");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![5u8; 32],
+        )
+        .unwrap();
+        let c = v
+            .add_bank_connection(ConnectorKind::TradeRepublic, String::new(), "login".into())
+            .unwrap();
+        let original = SecretJson::from(serde_json::json!({
+            "cookies": "tr_session=test",
+            "doc_items": ["already-downloaded"],
+            "trade_history_v3_complete": true,
+            "transaction_history_cursor_v1": "next-page",
+            "doc_listing_complete_v1": true
+        }));
+        store_state(&v.db().unwrap(), c, &original).unwrap();
+
+        v.reset_trade_republic_history(c).unwrap();
+
+        let state = connection_state(&v.db().unwrap(), c).unwrap();
+        state.with_value(|state| {
+            assert_eq!(state["cookies"], "tr_session=test");
+            assert_eq!(
+                state["doc_items"],
+                serde_json::json!(["already-downloaded"])
+            );
+            assert!(state["trade_history_v3_complete"].is_null());
+            assert!(state["transaction_history_cursor_v1"].is_null());
+            assert!(state["doc_listing_complete_v1"].is_null());
+            assert_eq!(state["doc_listing_open_v1"], true);
+        });
     }
 
     #[test]
@@ -1057,8 +1356,10 @@ mod tests {
                 c,
                 "DE10200411550123456789",
                 "DE10200411550123456789",
+                "",
                 "EUR",
                 crate::models::AccountKind::Checking,
+                &[],
             )
             .unwrap();
             assert_eq!(adopted, Some(acc));
@@ -1347,8 +1648,7 @@ mod tests {
 
     #[test]
     fn deduplicate_leaves_soft_deleted_twin_alone() {
-        let p =
-            std::env::temp_dir().join(format!("girocrab-dedup-del-{}.db", uuid::Uuid::new_v4()));
+        let p = crate::test_support::thread_temp_path("dedup-del.db");
         let v = Vault::open(p.to_string_lossy().to_string(), vec![4u8; 32]).unwrap();
         {
             let db = v.db().unwrap();
@@ -1447,8 +1747,10 @@ mod tests {
             c,
             "dep-1",
             "",
+            "",
             "EUR",
             crate::models::AccountKind::Brokerage,
+            &[],
         )
         .unwrap();
         assert_eq!(adopted, Some(depot));
@@ -1482,8 +1784,10 @@ mod tests {
                 c,
                 iban,
                 iban,
+                "",
                 "EUR",
                 crate::models::AccountKind::Checking,
+                &[],
             )
             .unwrap();
             assert_eq!(adopted, Some(giro));
@@ -1561,8 +1865,17 @@ mod tests {
             let db = a.db().unwrap();
             let iban = "DE10200411550123456789";
             let take = |ext: &str, iban: &str, kind| {
-                crate::importers::moneymoney_db::adopt_account(&db, c, ext, iban, "EUR", kind)
-                    .unwrap()
+                crate::importers::moneymoney_db::adopt_account(
+                    &db,
+                    c,
+                    ext,
+                    iban,
+                    "",
+                    "EUR",
+                    kind,
+                    &[],
+                )
+                .unwrap()
             };
             assert_eq!(
                 take("A1B2C3", iban, crate::models::AccountKind::Checking),
@@ -1689,11 +2002,110 @@ mod tests {
             c,
             "dep-1",
             "",
+            "",
             "EUR",
             crate::models::AccountKind::Brokerage,
+            &[],
         )
         .unwrap();
         assert_eq!(adopted, Some(depot));
+    }
+
+    /// The other way reports the depot under another reference (FinTS:
+    /// `<number>-Depot`, REST: its depot id) and without IBAN; a deleted
+    /// leftover of its kind on the login must not stop the takeover.
+    #[test]
+    fn the_other_way_takes_over_the_marked_depot_under_a_new_reference() {
+        let dir = crate::test_support::TempDir::new("girocrab-switch-new-ref");
+        let (v, c, _, depot, _) = comdirect_vault(dir.path(), "v.db");
+        v.switch_comdirect_access(c).unwrap();
+        let db = v.db().unwrap();
+        let adopted = crate::importers::moneymoney_db::adopt_account(
+            &db,
+            c,
+            "123456700-Depot",
+            "",
+            "",
+            "EUR",
+            crate::models::AccountKind::Brokerage,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(adopted, Some(depot));
+        // the takeover replaced the marker: a second depot of the same fetch
+        // does not land in the same account
+        let external_ref: String = db
+            .query_row(
+                "SELECT external_ref FROM accounts WHERE id = ?1",
+                [depot],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(external_ref, "123456700-Depot");
+        let second = crate::importers::moneymoney_db::adopt_account(
+            &db,
+            c,
+            "987654300-Depot",
+            "",
+            "",
+            "EUR",
+            crate::models::AccountKind::Brokerage,
+            &[],
+        )
+        .unwrap();
+        assert_ne!(second, Some(depot));
+    }
+
+    /// Two marked depots on the login: which one is which is unknown, so
+    /// neither is taken over.
+    #[test]
+    fn two_marked_depots_are_not_guessed() {
+        let dir = crate::test_support::TempDir::new("girocrab-switch-two-depots");
+        let (v, c, _, _, _) = comdirect_vault(dir.path(), "v.db");
+        add_account(&v, c, "dep-2", "brokerage", false);
+        v.switch_comdirect_access(c).unwrap();
+        let db = v.db().unwrap();
+        let adopted = crate::importers::moneymoney_db::adopt_account(
+            &db,
+            c,
+            "123456700-Depot",
+            "",
+            "",
+            "EUR",
+            crate::models::AccountKind::Brokerage,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(adopted, None);
+    }
+
+    /// The switch marks archived accounts too; a closed depot must not take
+    /// over the reference of a new one.
+    #[test]
+    fn an_archived_marked_depot_is_not_taken_over() {
+        let dir = crate::test_support::TempDir::new("girocrab-switch-archived");
+        let (v, c, _, depot, _) = comdirect_vault(dir.path(), "v.db");
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET archived_unix = 1 WHERE id = ?1",
+                [depot],
+            )
+            .unwrap();
+        v.switch_comdirect_access(c).unwrap();
+        let db = v.db().unwrap();
+        let adopted = crate::importers::moneymoney_db::adopt_account(
+            &db,
+            c,
+            "123456700-Depot",
+            "",
+            "",
+            "EUR",
+            crate::models::AccountKind::Brokerage,
+            &[],
+        )
+        .unwrap();
+        assert_ne!(adopted, Some(depot));
     }
 
     /// A marked twin that still has bookings is not thrown away: its key is
@@ -1767,6 +2179,73 @@ mod tests {
             !stale_id.starts_with("mm-"),
             "no takeover candidate any more: {stale_id}"
         );
+    }
+
+    #[test]
+    fn connection_switch_retargets_only_unique_signed_survivor_parts() {
+        for amounts in [
+            vec![-6000, -2600],
+            vec![-3400, -2600, -2600],
+            vec![-4300, -4300],
+            vec![2600, -11200],
+        ] {
+            let dir = crate::test_support::TempDir::new("refund-switch-survivor");
+            let (v, c, giro, _, live) = comdirect_vault(dir.path(), "v.db");
+            let (stale, refund) = {
+                let db = v.db().unwrap();
+                db.execute(
+                    "INSERT INTO transactions(account_id,external_id,booking_date,amount_cents)
+                    VALUES (?1,'mm-switch-rest-1','2026-11-03',-8600)",
+                    [giro],
+                )
+                .unwrap();
+                let stale = db.last_insert_rowid();
+                db.execute(
+                    "INSERT INTO transactions(account_id,external_id,booking_date,amount_cents)
+                    VALUES (?1,'refund','2026-11-03',2600)",
+                    [giro],
+                )
+                .unwrap();
+                (stale, db.last_insert_rowid())
+            };
+            let parts = |amounts: &[i64]| {
+                amounts
+                    .iter()
+                    .map(|amount| crate::models::TransactionSplitInput {
+                        uuid: None,
+                        amount_cents: *amount,
+                        category_id: None,
+                        note: String::new(),
+                    })
+                    .collect()
+            };
+            v.set_transaction_splits(stale, parts(&[-6000, -2600]))
+                .unwrap();
+            v.set_transaction_splits(live, parts(&amounts)).unwrap();
+            let old = v.list_transaction_splits(stale).unwrap()[1].uuid.clone();
+            let matches = v
+                .list_transaction_splits(live)
+                .unwrap()
+                .into_iter()
+                .filter(|p| p.amount_cents == -2600)
+                .collect::<Vec<_>>();
+            let expected = (matches.len() == 1).then(|| matches[0].uuid.clone());
+            v.link_refund(refund, String::new(), stale, old.clone())
+                .unwrap();
+            assert_eq!(v.switch_comdirect_access(c).unwrap(), "fints:20041155");
+            let links = v.refund_links(refund).unwrap();
+            assert_eq!(links.len(), 1);
+            assert_eq!(links[0].original_id, live);
+            assert_eq!(
+                links[0].original_part,
+                expected.as_ref().unwrap_or(&old).clone()
+            );
+            assert_eq!(
+                links[0].allocated_cents,
+                if expected.is_some() { 2600 } else { 0 }
+            );
+            assert_eq!(links[0].inactive, expected.is_none());
+        }
     }
 
     // ---------------------------------------------------------------- card holds (#1134)

@@ -4,7 +4,7 @@ use rusqlite::params;
 
 use super::ManualBookingSetup;
 use crate::error::CoreError;
-use crate::models::AccountKind;
+use crate::models::{AccountKind, TransactionSplitInput};
 use crate::vault::Vault;
 
 fn vault(tag: &str) -> Arc<Vault> {
@@ -48,6 +48,337 @@ fn live_count(v: &Vault, id: i64) -> i64 {
         .unwrap()
 }
 
+/// CodeRabbit (#1855): a date-only edit on one device and a split edit on the other both
+/// survive the merge, in either edit and receive order (the date has its own stamp, `date_ms`).
+#[test]
+fn date_only_edit_does_not_outrank_a_peer_split_edit() {
+    for (date_first, a_receives_first) in
+        [(true, true), (false, true), (true, false), (false, false)]
+    {
+        let a = vault("date-vs-split-a");
+        let b = vault("date-vs-split-b");
+        let account = a
+            .create_offline_account("Wallet".into(), AccountKind::Cash, "EUR".into(), 0)
+            .unwrap();
+        let id = a
+            .save_manual_booking(account, None, setup("2026-01-10", -1000, "Shop"))
+            .unwrap();
+        b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+        let bid: i64 = b
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM transactions WHERE counterparty='Shop'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let part = |cents| TransactionSplitInput {
+            uuid: None,
+            category_id: None,
+            amount_cents: cents,
+            note: String::new(),
+        };
+        let splits_ms = |v: &Vault, id: i64| -> i64 {
+            v.db()
+                .unwrap()
+                .query_row(
+                    "SELECT splits_ms FROM transactions WHERE id=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let date_edit = || {
+            let before = splits_ms(&a, id);
+            a.save_manual_booking(account, Some(id), setup("2026-01-12", -1000, "Shop"))
+                .unwrap();
+            // a date-only edit leaves the amount/split unit's stamp alone
+            assert_eq!(splits_ms(&a, id), before);
+        };
+        let split_edit = || {
+            b.set_transaction_splits(bid, vec![part(-400), part(-600)])
+                .unwrap()
+        };
+        if date_first {
+            date_edit();
+            split_edit();
+        } else {
+            split_edit();
+            date_edit();
+        }
+        if a_receives_first {
+            a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
+            b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+        } else {
+            b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+            a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
+        }
+        for (v, id) in [(&a, id), (&b, bid)] {
+            let date: String = v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT booking_date FROM transactions WHERE id=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(date, "2026-01-12", "date_first={date_first}");
+            assert_eq!(
+                v.list_transaction_splits(id).unwrap().len(),
+                2,
+                "date_first={date_first}"
+            );
+        }
+    }
+}
+
+/// CodeRabbit (#1853): a newer date edit survives a peer's later text-only edit, and the text
+/// edit survives too (each has its own stamp).
+#[test]
+fn date_edit_and_peer_text_edit_both_survive() {
+    let a = vault("date-vs-text-a");
+    let b = vault("date-vs-text-b");
+    let account = a
+        .create_offline_account("Wallet".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    let id = a
+        .save_manual_booking(account, None, setup("2026-01-10", -1000, "Shop"))
+        .unwrap();
+    b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+    let (bid, bacc): (i64, i64) = b
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id, account_id FROM transactions WHERE counterparty='Shop'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    a.save_manual_booking(account, Some(id), setup("2026-01-12", -1000, "Shop"))
+        .unwrap();
+    b.save_manual_booking(bacc, Some(bid), setup("2026-01-10", -1000, "Shop GmbH"))
+        .unwrap();
+    a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
+    b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+    for (v, id) in [(&a, id), (&b, bid)] {
+        let got: (String, String) = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT booking_date, counterparty FROM transactions WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(got, ("2026-01-12".into(), "Shop GmbH".into()));
+    }
+}
+
+/// CodeRabbit (#1855): the text stamp only ever grows, also when the stored stamp is ahead
+/// of this device's clock (set by a peer).
+#[test]
+fn text_stamp_advances_past_a_stamp_ahead_of_the_clock() {
+    let v = vault("text-stamp-ahead");
+    let account = v
+        .create_offline_account("Wallet".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    let id = v
+        .save_manual_booking(account, None, setup("2026-01-10", -1000, "Shop"))
+        .unwrap();
+    let ahead = crate::dates::now_ms() + 86_400_000;
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET text_ms=?2, date_ms=?2 WHERE id=?1",
+            params![id, ahead],
+        )
+        .unwrap();
+    v.save_manual_booking(account, Some(id), setup("2026-01-11", -1000, "Shop GmbH"))
+        .unwrap();
+    let (text_ms, date_ms): (i64, i64) = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT text_ms, date_ms FROM transactions WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((text_ms, date_ms), (ahead + 1, ahead + 1));
+}
+
+#[test]
+fn round7_manual_dates_sync_with_amount_and_date_only_edits() {
+    for amount in [-1000, -500] {
+        let v = vault("round7-manual-dates");
+        let peer = vault("round7-manual-dates-peer");
+        let account = v
+            .create_offline_account("Wallet".into(), AccountKind::Cash, "EUR".into(), 0)
+            .unwrap();
+        let id = v
+            .save_manual_booking(account, None, setup("2026-01-31", -500, "Shop"))
+            .unwrap();
+        peer.merge_other_vault(v.file_path(), vec![7; 32]).unwrap();
+        v.save_manual_booking(account, Some(id), setup("2026-02-01", amount, "Shop"))
+            .unwrap();
+        peer.merge_other_vault(v.file_path(), vec![7; 32]).unwrap();
+        let got: (String, String, i64) = peer.db().unwrap().query_row("SELECT booking_date,value_date,amount_cents FROM transactions WHERE counterparty='Shop'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!(got, ("2026-02-01".into(), "2026-02-01".into(), amount));
+    }
+}
+
+#[test]
+fn round7_zero_split_metadata_save_is_allowed_but_new_zero_is_not() {
+    let v = vault("round7-zero-split");
+    let account = v
+        .create_offline_account("Wallet".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    assert!(
+        v.save_manual_booking(account, None, setup("2026-01-01", 0, "Shop"))
+            .is_err()
+    );
+    let id = v
+        .save_manual_booking(account, None, setup("2026-01-01", 100, "Shop"))
+        .unwrap();
+    v.db()
+        .unwrap()
+        .execute("UPDATE transactions SET amount_cents=0 WHERE id=?1", [id])
+        .unwrap();
+    v.set_transaction_splits(
+        id,
+        vec![
+            TransactionSplitInput {
+                uuid: None,
+                category_id: None,
+                amount_cents: 100,
+                note: String::new(),
+            },
+            TransactionSplitInput {
+                uuid: None,
+                category_id: None,
+                amount_cents: -100,
+                note: String::new(),
+            },
+        ],
+    )
+    .unwrap();
+    v.save_manual_booking(account, Some(id), setup("2026-01-01", 0, "Updated"))
+        .unwrap();
+    assert_eq!(v.list_transaction_splits(id).unwrap().len(), 2);
+    // CodeRabbit (#1851): an empty replacement would leave a zero booking without parts
+    assert!(
+        v.save_manual_booking_with_splits(
+            account,
+            Some(id),
+            setup("2026-01-01", 0, "Updated"),
+            Some(Vec::new())
+        )
+        .is_err()
+    );
+    assert_eq!(v.list_transaction_splits(id).unwrap().len(), 2);
+    v.save_manual_booking(account, Some(id), setup("2026-01-01", 0, "Again"))
+        .unwrap();
+}
+
+#[test]
+fn split_amount_edits_require_atomic_matching_replacements() {
+    let v = vault("offline-split-amount");
+    let account = v
+        .create_offline_account("Wallet".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    let id = v
+        .save_manual_booking(account, None, setup("2026-01-01", -100, "Shop"))
+        .unwrap();
+    let part = |uuid, amount| TransactionSplitInput {
+        uuid,
+        category_id: None,
+        amount_cents: amount,
+        note: String::new(),
+    };
+    v.set_transaction_splits(id, vec![part(None, -40), part(None, -60)])
+        .unwrap();
+    let parts = v.list_transaction_splits(id).unwrap();
+    let changed = setup("2026-01-02", -200, "Changed");
+    assert!(
+        v.save_manual_booking(account, Some(id), changed.clone())
+            .is_err()
+    );
+    assert!(
+        v.save_manual_booking_with_splits(account, Some(id), changed.clone(), Some(vec![]))
+            .is_err()
+    );
+    assert!(
+        v.save_manual_booking_with_splits(
+            account,
+            Some(id),
+            changed.clone(),
+            Some(vec![part(None, -1), part(None, -1)])
+        )
+        .is_err()
+    );
+    assert!(
+        v.save_manual_booking_with_splits(
+            account,
+            Some(id),
+            changed.clone(),
+            Some(vec![part(Some("missing".into()), -100), part(None, -100)])
+        )
+        .is_err()
+    );
+    assert_eq!(balance(&v, account), -100);
+    let db = v.db().unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT booking_date || ':' || counterparty FROM transactions WHERE id=?1",
+            [id],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "2026-01-01:Shop"
+    );
+    drop(db);
+    assert_eq!(
+        v.list_transaction_splits(id)
+            .unwrap()
+            .iter()
+            .map(|p| &p.uuid)
+            .collect::<Vec<_>>(),
+        parts.iter().map(|p| &p.uuid).collect::<Vec<_>>()
+    );
+    v.save_manual_booking_with_splits(
+        account,
+        Some(id),
+        changed,
+        Some(vec![
+            part(Some(parts[0].uuid.clone()), -80),
+            part(Some(parts[1].uuid.clone()), -120),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(balance(&v, account), -200);
+    let after = v.list_transaction_splits(id).unwrap();
+    // each kept UUID keeps the amount it was saved with, in order
+    assert_eq!(
+        after
+            .iter()
+            .map(|p| (&p.uuid, p.amount_cents))
+            .collect::<Vec<_>>(),
+        vec![(&parts[0].uuid, -80), (&parts[1].uuid, -120)]
+    );
+    v.save_manual_booking(account, Some(id), setup("2026-01-03", -200, "Same amount"))
+        .unwrap();
+    v.save_manual_booking_with_splits(
+        account,
+        Some(id),
+        setup("2026-01-03", -200, "Unsplit"),
+        Some(vec![]),
+    )
+    .unwrap();
+    assert!(v.list_transaction_splits(id).unwrap().is_empty());
+}
+
 #[test]
 fn new_account_starts_with_its_opening_balance() {
     let v = vault("offline-new");
@@ -87,6 +418,219 @@ fn empty_name_becomes_cash_and_loans_are_refused() {
             Err(CoreError::InvalidInput { .. })
         ));
     }
+}
+
+#[test]
+fn offline_loan_tracks_principal_and_booking_edits_after_merge() {
+    let v = vault("offline-loan");
+    let other = vault("offline-loan-peer");
+    let loan = v
+        .create_offline_loan("Autokredit".into(), "EUR".into(), 100_000_00, 40_000_00)
+        .unwrap();
+    let account = v
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.id == loan)
+        .unwrap();
+    assert_eq!(account.kind, AccountKind::Loan);
+    assert_eq!(account.initial_balance_cents, Some(100_000_00));
+    assert_eq!(account.balance_cents, -40_000_00);
+    assert!(account.balance_derived);
+    assert!(v.list_offline_account_ids().unwrap().contains(&loan));
+
+    let cash = v
+        .create_offline_account("Source".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    let source = v
+        .save_manual_booking(cash, None, setup("2026-11-26", -1_200_00, "Bank"))
+        .unwrap();
+    assert!(
+        v.mirror_offline_loan_payment(source, loan, 1_201_00)
+            .is_err()
+    );
+    assert!(v.mirror_booking_to_offline_account(source, loan).is_err());
+    assert_eq!(live_count(&v, loan), 0);
+    let principal = v
+        .mirror_offline_loan_payment(source, loan, 1_000_00)
+        .unwrap();
+    assert_eq!(balance(&v, loan), -39_000_00);
+    assert_eq!(balance(&v, cash), -1_200_00);
+
+    other.merge_other_vault(v.file_path(), vec![7; 32]).unwrap();
+    let peer = other
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.kind == AccountKind::Loan)
+        .unwrap();
+    assert_eq!(peer.initial_balance_cents, Some(100_000_00));
+    assert_eq!(peer.balance_cents, -39_000_00);
+
+    v.save_manual_booking(loan, Some(principal), setup("2026-11-26", 900_00, "Bank"))
+        .unwrap();
+    other.merge_other_vault(v.file_path(), vec![7; 32]).unwrap();
+    assert_eq!(balance(&other, peer.id), -39_100_00);
+    v.delete_manual_booking(principal).unwrap();
+    assert_eq!(balance(&v, loan), -40_000_00);
+
+    let extra = v
+        .save_manual_booking(loan, None, setup("2026-11-26", 200_00, "Sondertilgung"))
+        .unwrap();
+    assert_eq!(balance(&v, loan), -39_800_00);
+    assert!(v.delete_manual_booking(extra).is_ok());
+}
+
+#[test]
+fn loan_payment_replays_are_rejected_and_sync_to_one_booking() {
+    let a = vault("loan-payment-replay-a");
+    let b = vault("loan-payment-replay-b");
+    let cash = a
+        .create_offline_account("Source".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    let loan = a
+        .create_offline_loan("Loan".into(), "EUR".into(), 10_000_00, 5_000_00)
+        .unwrap();
+    let source = a
+        .save_manual_booking(cash, None, setup("2026-11-26", -600_00, "Bank"))
+        .unwrap();
+
+    // Offset the peer IDs so the shared identity cannot be a local primary key.
+    let b_cash = b
+        .create_offline_account("Peer cash".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    b.save_manual_booking(b_cash, None, setup("2026-11-25", -100_00, "Other"))
+        .unwrap();
+    b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+    let b_loan = b
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.kind == AccountKind::Loan)
+        .unwrap()
+        .id;
+    assert_ne!(loan, b_loan);
+    let b_source = b
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM transactions WHERE counterparty = 'Bank'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+
+    assert_ne!(source, b_source);
+    let payment = a.mirror_offline_loan_payment(source, loan, 500_00).unwrap();
+    assert!(a.mirror_offline_loan_payment(source, loan, 500_00).is_err());
+    b.mirror_offline_loan_payment(b_source, b_loan, 500_00)
+        .unwrap();
+    for (receiver, sender, target) in [(&a, &b, loan), (&b, &a, b_loan)] {
+        receiver
+            .merge_other_vault(sender.file_path(), vec![7; 32])
+            .unwrap();
+        assert_eq!(live_count(receiver, target), 1);
+        assert_eq!(balance(receiver, target), -4_500_00);
+    }
+
+    a.delete_manual_booking(payment).unwrap();
+    b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+    assert!(
+        b.mirror_offline_loan_payment(b_source, b_loan, 500_00)
+            .is_err()
+    );
+    assert_eq!(balance(&b, b_loan), -5_000_00);
+}
+
+#[test]
+fn mirrored_payment_stays_unique_after_source_external_id_changes() {
+    let a = vault("loan-payment-import-id");
+    let b = vault("loan-payment-bank-id");
+    let cash = a
+        .create_offline_account("Source".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    let loan = a
+        .create_offline_loan("Loan".into(), "EUR".into(), 10_000_00, 5_000_00)
+        .unwrap();
+    let setup_rate = setup("2026-11-26", -600_00, "Bank");
+    let source = a.save_manual_booking(cash, None, setup_rate).unwrap();
+    a.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET external_id='mm-rate-1', import_fp='rate-1' WHERE id=?1",
+            [source],
+        )
+        .unwrap();
+    b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+    let b_loan = b
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.kind == AccountKind::Loan)
+        .unwrap()
+        .id;
+    let b_source: i64 = b.db().unwrap().query_row(
+        "UPDATE transactions SET external_id='bank-rate-1' WHERE external_id='mm-rate-1' RETURNING id",
+        [], |r| r.get(0),
+    ).unwrap();
+
+    a.mirror_offline_loan_payment(source, loan, 500_00).unwrap();
+    let b_copy = b
+        .mirror_offline_loan_payment(b_source, b_loan, 500_00)
+        .unwrap();
+    b.save_manual_booking(b_loan, Some(b_copy), setup("2026-11-26", 480_00, "Bank"))
+        .unwrap();
+    for (receiver, sender, target, source) in [(&a, &b, loan, source), (&b, &a, b_loan, b_source)] {
+        receiver
+            .merge_other_vault(sender.file_path(), vec![7; 32])
+            .unwrap();
+        assert_eq!(live_count(receiver, target), 1);
+        assert_eq!(balance(receiver, target), -4_520_00);
+        assert!(
+            receiver
+                .mirror_offline_loan_payment(source, target, 500_00)
+                .is_err()
+        );
+    }
+
+    b.delete_manual_booking(b_copy).unwrap();
+    a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
+    assert_eq!(live_count(&a, loan), 0);
+    assert_eq!(balance(&a, loan), -5_000_00);
+    assert!(a.mirror_offline_loan_payment(source, loan, 500_00).is_err());
+}
+
+#[test]
+fn only_booked_offline_loans_accept_direct_entries() {
+    let v = vault("offline-vs-linked-loan");
+    let linked = v
+        .create_manual_loan(crate::loans::LoanSetup {
+            name: "Verknüpftes Darlehen".into(),
+            original_cents: None,
+            anchor_date: "2026-11-25".into(),
+            anchor_balance_cents: 1_000_00,
+            interest_rate_ppm: None,
+            match_expr: String::new(),
+        })
+        .unwrap();
+    assert!(v.list_offline_account_ids().unwrap().is_empty());
+    assert!(
+        v.save_manual_booking(linked, None, setup("2026-11-26", 100_00, "Bank"))
+            .is_err()
+    );
+    assert_eq!(balance(&v, linked), -1_000_00);
+    assert!(
+        v.create_offline_loan("X".into(), "EUR".into(), 0, 0)
+            .is_err()
+    );
+    assert!(
+        v.create_offline_loan("X".into(), "EUR".into(), 100, -1)
+            .is_err()
+    );
+    let zero = v
+        .create_offline_loan("Tilgung abgeschlossen".into(), "EUR".into(), 100, 0)
+        .unwrap();
+    assert_eq!(balance(&v, zero), 0);
 }
 
 #[test]
@@ -427,6 +971,8 @@ fn category_sums_count_only_eur_across_accounts() {
             BookingDirection::All,
             None,
             None,
+            vec![],
+            false,
         )
         .unwrap()
         .into_iter()
@@ -492,6 +1038,8 @@ fn category_sums_count_only_eur_across_accounts() {
             BookingDirection::All,
             None,
             None,
+            vec![],
+            false,
         )
         .unwrap()
     };
@@ -573,4 +1121,52 @@ fn category_sums_count_only_eur_across_accounts() {
         .unwrap();
     assert_eq!(page.transactions.len(), 4, "rows of every currency stay");
     assert_eq!(page.expense_cents, -10_00, "page sums: EUR only");
+}
+
+/// CodeRabbit (#1855): an amount edit evaluates a rule-assigned category again (a rule may
+/// match amounts), like the sync merge on a receiving device; a manual category stays.
+#[test]
+fn amount_edit_reevaluates_a_rule_category_but_keeps_a_manual_one() {
+    let v = vault("offline-amount-rule");
+    let account = v
+        .create_offline_account("Wallet".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    let id = v
+        .save_manual_booking(account, None, setup("2026-01-10", -1000, "Shop"))
+        .unwrap();
+    let cat: i64 = {
+        let db = v.db().unwrap();
+        db.execute("INSERT INTO categories(name) VALUES ('Regel')", [])
+            .unwrap();
+        db.last_insert_rowid()
+    };
+    let set_source = |source: &str| {
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET category_id=?2, category_source=?3 WHERE id=?1",
+                params![id, cat, source],
+            )
+            .unwrap();
+    };
+    let category = || -> Option<i64> {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT category_id FROM transactions WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    set_source("rule");
+    let mut s = setup("2026-01-10", -2000, "Shop");
+    s.category_id = Some(cat);
+    v.save_manual_booking(account, Some(id), s.clone()).unwrap();
+    // no rule matches the booking: the rule result is gone
+    assert_eq!(category(), None);
+    set_source("manual");
+    s.amount_cents = -3000;
+    v.save_manual_booking(account, Some(id), s).unwrap();
+    assert_eq!(category(), Some(cat));
 }

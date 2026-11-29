@@ -66,6 +66,43 @@ pub struct SyncSummary {
     /// Parts of this sync that failed while the rest was stored (#1083), one
     /// text each, accounts by name: e.g. bookings the bank wanted a TAN for.
     pub warnings: Vec<String>,
+    /// Advice that goes with `warnings` (#1627): what the user can do about it.
+    /// Names no account, so a sync notice can show it as it is.
+    pub hints: Vec<String>,
+    /// New documents (PDFs) this sync stored; ones already in the vault are not counted.
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub documents_imported: u32,
+    /// Securities transactions (depot activities) the bank delivered.
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub security_transactions: u32,
+    /// Depot positions the bank delivered.
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub holdings: u32,
+    /// The sync read only part of the history (it continues with the next sync).
+    #[uniffi(default = false)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub history_incomplete: bool,
+    /// Trades of the history still to read, and all trades of the timeline (0 = unknown).
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub history_remaining: u32,
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub history_total: u32,
+    /// Document retrieval is switched off for this connection (and its bank delivers documents):
+    /// the sync fetched none, which the log says.
+    #[uniffi(default = false)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub documents_off: bool,
+    /// The bank demanded a fresh approval for at least one job and it was left
+    /// out or waited for in vain (#1828, #1997): the automatic fetch of this
+    /// login keeps failing that job until a manual sync approved it.
+    #[uniffi(default = false)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub approval_skipped: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Enum)]
@@ -263,6 +300,13 @@ pub struct ConnectContext {
     /// Per-account start (account external ref → YYYY-MM-DD): the account's
     /// own newest booking minus 10 days. Accounts not listed use `since`.
     pub since_by_account: HashMap<String, String>,
+    /// This sync runs the login's pending full fetch (#1043): `since` was set
+    /// by the period the user chose. Only then may a connector try a start
+    /// date the bank refuses again with a shorter one: in an ordinary sync
+    /// the bookings between would be skipped for good.
+    pub full_fetch: bool,
+    /// Lower date bound while a finite Enable Banking history fetch is pending.
+    pub bounded_history_from: Option<String>,
     /// Which documents (PDF statements, receipts, PostBox) this sync fetches.
     pub documents: Documents,
     /// Accounts (external refs) whose data this sync does not store: switched
@@ -274,6 +318,13 @@ pub struct ConnectContext {
     /// (#1124): the result is cut down to it in [`FetchResult::keep_only`];
     /// connectors that request accounts one by one (FinTS) ask only for it.
     pub only_account: Option<String>,
+    /// Asks the user for a TAN or an app approval during `fetch` (#1730). Set
+    /// by `SyncSession` for syncs the user started; `None` at login, for
+    /// transfers and for automatic syncs, which must not ask.
+    pub prompt: Option<super::FetchPrompt>,
+    /// Set once the user cancelled the sync (#1730): send no further order.
+    /// `SyncSession` sets it for every fetch, with or without a prompt.
+    pub cancelled: super::CancelFlag,
 }
 
 /// Document retrieval of one sync, set from the connection's settings.
@@ -334,11 +385,14 @@ impl Documents {
 /// because its siblings moved on. The lower bound is `days` back, or earlier
 /// when the whole connection has not been synced for longer. Accounts without
 /// bookings (new ones, depots) get that lower bound but do not pull the
-/// connection-wide `since` back.
+/// connection-wide `since` back. A full fetch (`full_days`, #1043) replaces
+/// `days` as that lower bound and starts every account at least that far
+/// back, also one with bookings.
 pub(crate) fn since_window(
     today: jiff::civil::Date,
     days: i64,
     newest: &[(String, Option<String>)],
+    full_days: Option<i64>,
 ) -> (String, HashMap<String, String>) {
     let parse = |d: &Option<String>| {
         d.as_deref()
@@ -346,7 +400,9 @@ pub(crate) fn since_window(
     };
     let back10 = |d: jiff::civil::Date| d - crate::dates::days(10);
     let fmt = |d: jiff::civil::Date| crate::dates::iso(d);
-    let default_start = today - crate::dates::days(days);
+    let full = full_days.map(|f| today - crate::dates::days(f));
+    // the period chosen for a full fetch, also when it is shorter than `days`
+    let default_start = full.unwrap_or(today - crate::dates::days(days));
     let floor = match newest.iter().filter_map(|(_, d)| parse(d)).max() {
         Some(g) => default_start.min(back10(g)),
         None => default_start,
@@ -357,6 +413,7 @@ pub(crate) fn since_window(
         let start = match parse(d) {
             Some(d) => {
                 let s = back10(d).max(floor);
+                let s = full.map_or(s, |f| s.min(f));
                 earliest = Some(earliest.map_or(s, |e| e.min(s)));
                 s
             }
@@ -429,6 +486,11 @@ pub struct RemoteHolding {
 
 #[derive(Debug, Clone, Default)]
 pub struct RemoteTransaction {
+    /// The `Cdtr`/`Dbtr` name as delivered when an ultimate party
+    /// (`UltmtCdtr`/`UltmtDbtr`, MT940 `ABWE+`/`ABWA+`) replaced it in
+    /// `counterparty`; empty otherwise. Older versions stored this name, so
+    /// legacy ids are adopted by it (#1721).
+    pub original_counterparty: String,
     pub account_ref: String,
     /// De-duplication key; derived from bank ids or a content hash.
     pub external_id: String,
@@ -453,6 +515,8 @@ pub struct RemoteTransaction {
     /// Product ids (ASIN) of an order's items, comma separated, one entry per
     /// item in purpose order; "" = none (#354).
     pub item_refs: String,
+    /// Stored as already checked ("geprüft"): bookings of an imported history are not "new".
+    pub checked: bool,
 }
 
 impl RemoteTransaction {
@@ -551,6 +615,10 @@ pub struct RemoteSecurityTransaction {
 
 #[derive(Debug, Default, Clone)]
 pub struct FetchResult {
+    /// More history is left for the next sync (securities activities and their documents).
+    pub history_incomplete: bool,
+    pub history_remaining: u32,
+    pub history_total: u32,
     pub accounts: Vec<RemoteAccount>,
     pub transactions: Vec<RemoteTransaction>,
     /// Depot positions; replace the stored holdings of each listed account.
@@ -624,6 +692,14 @@ pub struct FetchResult {
     /// as done and reports them. An account's external ref in a text is
     /// replaced by the account's name when storing.
     pub warnings: Vec<String>,
+    /// What the user can do about `warnings` (#1627), already in the UI language
+    /// and without account names.
+    pub hints: Vec<String>,
+    /// The bank demanded a fresh approval (TAN / app confirmation) for at least
+    /// one job and the fetch left it out or timed out waiting for it (#1828,
+    /// #1997): a quiet fetch of this login keeps failing that job, so the UI
+    /// keeps its scheduled-sync back-off.
+    pub approval_skipped: bool,
 }
 
 impl FetchResult {
@@ -674,6 +750,12 @@ pub trait BankConnector: Send {
     async fn fetch(&mut self, ctx: &ConnectContext) -> CoreResult<FetchResult>;
     /// Close the bank session (FinTS dialog end, logout). Best effort.
     async fn finish(&mut self, _ctx: &ConnectContext) {}
+    /// The connector state to keep although `fetch` failed: what the connector learned about
+    /// the bank on the way (FinTS: the jobs it wants a TAN for, #1828). The sync session
+    /// stores it before it reports the error. `None`: nothing worth keeping.
+    fn state_after_failed_fetch(&self) -> Option<SecretJson> {
+        None
+    }
     /// User cancelled a transfer that is not finished. Connectors whose order
     /// can outlive the session (bunq draft) override this to withdraw it and
     /// report whether the bank confirmed. Default: `finish`, nothing to withdraw.

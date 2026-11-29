@@ -22,10 +22,12 @@ fn banks() -> &'static [Bank] {
     BANKS.get_or_init(|| rows(FINTS_TSV).map(|[b, n, u]| (b, n, u)).collect())
 }
 
-/// (BLZ, BIC) from the Bundesbank BLZ list, sorted by BLZ.
-fn bics() -> &'static [(&'static str, &'static str)] {
-    static BICS: OnceLock<Vec<(&str, &str)>> = OnceLock::new();
-    BICS.get_or_init(|| rows(BIC_TSV).map(|[b, c]| (b, c)).collect())
+/// (BLZ, BIC, bank name) from the Bundesbank BLZ list, sorted by BLZ.
+type BicEntry = (&'static str, &'static str, &'static str);
+
+fn bics() -> &'static [BicEntry] {
+    static BICS: OnceLock<Vec<BicEntry>> = OnceLock::new();
+    BICS.get_or_init(|| rows(BIC_TSV).map(|[b, c, n]| (b, c, n)).collect())
 }
 
 /// Name and FinTS endpoint of a bank in the built-in directory.
@@ -46,9 +48,13 @@ fn info(entry: &Bank) -> FinTsBankInfo {
 }
 
 /// Keeps only the digits ("1005 0000" -> "10050000").
-fn digits(s: &str) -> String {
+pub(crate) fn digits(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_digit()).collect()
 }
+
+/// Bank code of the Miles & More credit cards (Deutsche Bank), used by the bank
+/// only for these cards (`docs/miles-and-more-connector.md`).
+pub(crate) const MILES_AND_MORE_BLZ: &str = "50070439";
 
 /// comdirect's bank codes (Bundesbank: "Commerzbank, GF comdirect"); the
 /// code of an account is in its IBAN. The FinTS login may need another one of
@@ -76,7 +82,30 @@ static COMDIRECT: [Bank; 8] = [
     (COMDIRECT_BLZ[7], "comdirect", COMDIRECT_FINTS_URL),
 ];
 
+/// flatexDEGIRO Bank SE (the direct bank "flatex", BLZ 10130800, plus the two
+/// branch codes of the same institute). The DK institute table still carries the
+/// superseded "biw Bank" address for 10130800 and knows neither branch code, so
+/// the institute is pinned here and wins over the generated table.
+/// Checked 2026-11: `https://banking.flatexdegiro.com/hbci` answers a FinTS
+/// kickoff (HNHBK, return codes 9110/9800) – it is the address the bank uses
+/// today; the old `konto.biw-bank.de/hbci/` still responds.
+pub(crate) const FLATEX_FINTS_URL: &str = "https://banking.flatexdegiro.com/hbci";
+static FLATEX: [Bank; 3] = [
+    ("10130800", "flatexDEGIRO Bank (flatex)", FLATEX_FINTS_URL),
+    ("30330800", "flatexDEGIRO Bank", FLATEX_FINTS_URL),
+    ("76030800", "flatexDEGIRO Bank", FLATEX_FINTS_URL),
+];
+
+/// Generated rows a pinned institute replaces – they must not show up twice in
+/// the picker.
+fn is_overridden(blz: &str) -> bool {
+    FLATEX.iter().any(|e| e.0 == blz)
+}
+
 fn find(blz: &str) -> Option<&'static Bank> {
+    if let Some(e) = FLATEX.iter().find(|e| e.0 == blz) {
+        return Some(e);
+    }
     let banks = banks();
     banks
         .binary_search_by(|e| e.0.cmp(blz))
@@ -104,12 +133,37 @@ pub fn url_for_blz(blz: &str) -> Option<&'static str> {
     find(blz).map(|e| e.2)
 }
 
-/// Endpoints earlier directory versions handed out that the bank no longer serves
-/// (apoBank left Atruvia in 2020, #1385; the Sparkassen host hs5 of 1822direkt
-/// no longer resolves).
+/// Bank codes that offer no FinTS any more and are therefore missing from the
+/// directory, with the host earlier directory versions handed out for them: the
+/// Wüstenrot Bank AG Pfandbriefbank merged into the Oldenburgische Landesbank on
+/// 29.11.2019, its customers got new IBANs there and `fints.wuestenrot.de` no
+/// longer resolves (#2020).
+const FINTS_DISCONTINUED: &[(&str, &str)] = &[
+    ("60420000", "fints.wuestenrot.de"),
+    ("60420020", "fints1.atruvia.de"),
+];
+
+/// No FinTS to reach for `blz` at `url`: the bank shut down its FinTS access (see
+/// [`FINTS_DISCONTINUED`]) and `url` is empty or on the host the directory used
+/// to hand out (a login from the bank list or an import stored it). Another
+/// address set by hand is still tried.
+pub fn fints_discontinued(blz: &str, url: &str) -> bool {
+    let url = url.trim();
+    FINTS_DISCONTINUED.iter().any(|(code, host)| {
+        *code == blz.trim()
+            && (url.is_empty() || url::Url::parse(url).is_ok_and(|u| u.host_str() == Some(host)))
+    })
+}
+
+/// Endpoints earlier directory versions handed out that the bank has moved on from
+/// (apoBank left Atruvia in 2020, #1385; the Sparkassen host hs5 of 1822direkt no
+/// longer resolves; flatex switched from its former "biw Bank" host to
+/// `https://banking.flatexdegiro.com/hbci` – the old address still answers, but is
+/// not the one the directory offers today).
 const RETIRED_URLS: &[(&str, &str)] = &[
     ("30060601", "https://fints1.atruvia.de/cgi-bin/hbciservlet"),
     ("50050201", "https://banking-hs5.s-fints-pt-hs.de/fints30"),
+    ("10130800", "https://konto.biw-bank.de/hbci/"),
 ];
 
 /// Current directory URL when a connection stored a retired endpoint for `blz`.
@@ -151,17 +205,24 @@ pub fn search(query: &str, limit: usize) -> Vec<FinTsBankInfo> {
         if d.len() < 3 {
             return vec![];
         }
-        return banks()
+        // the pinned rows are not part of the sorted generated table: collect and
+        // order them, otherwise a small `limit` can drop a pinned institute
+        let mut hits = banks()
             .iter()
-            .filter(|e| e.0.starts_with(&d))
-            .take(limit)
-            .map(info)
-            .collect();
+            .filter(|e| !is_overridden(e.0) && e.0.starts_with(&d))
+            .chain(FLATEX.iter().filter(|e| e.0.starts_with(&d)))
+            .collect::<Vec<_>>();
+        hits.sort_by(|a, b| a.0.cmp(b.0));
+        return hits.into_iter().take(limit).map(info).collect();
     }
     let words: Vec<&str> = q.split(' ').collect();
     let mut prefix = vec![];
     let mut rest = vec![];
-    for e in banks() {
+    for e in banks()
+        .iter()
+        .filter(|e| !is_overridden(e.0))
+        .chain(FLATEX.iter())
+    {
         let name = fold(e.1);
         if words.iter().all(|w| name.contains(w)) {
             if name.starts_with(&q) {
@@ -202,10 +263,10 @@ pub fn search_by_bic(query: &str, limit: usize) -> Vec<FinTsBankInfo> {
     };
     bics()
         .iter()
-        .filter(|(_, bic)| {
+        .filter(|(_, bic, _)| {
             bic.starts_with(&q[..8]) && branch.is_none_or(|br| bic.len() == 8 || &bic[8..] == br)
         })
-        .filter_map(|(blz, _)| find(blz))
+        .filter_map(|(blz, _, _)| find(blz))
         .take(limit)
         .map(info)
         .collect()
@@ -250,14 +311,25 @@ fn lookup_fints_bank_by_input(input: String) -> Option<FinTsBankInfo> {
     blz_from_input(&input).and_then(|b| lookup(&b))
 }
 
-/// BIC of a German IBAN's bank, from the Bundesbank BLZ list in
-/// `data/bic_directory.tsv` ("INGDDEFF"). `None` for non-German or invalid IBANs.
-pub fn bic_for_iban(iban: String) -> Option<String> {
-    let blz = blz_from_german_iban(&iban)?;
+/// Entry of a German IBAN's bank in the Bundesbank BLZ list
+/// (`data/bic_directory.tsv`). `None` for non-German or invalid IBANs.
+fn bic_entry(iban: &str) -> Option<&'static BicEntry> {
+    let blz = blz_from_german_iban(iban)?;
     let bics = bics();
     bics.binary_search_by(|e| e.0.cmp(blz.as_str()))
         .ok()
-        .map(|i| bics[i].1.to_string())
+        .map(|i| &bics[i])
+}
+
+/// BIC of a German IBAN's bank ("INGDDEFF"). `None` for non-German or invalid IBANs.
+pub fn bic_for_iban(iban: String) -> Option<String> {
+    bic_entry(&iban).map(|e| e.1.to_string())
+}
+
+/// Name of a German IBAN's bank ("Commerzbank"), shown next to the recipient's
+/// IBAN in the transfer form (#1563). `None` for non-German or invalid IBANs.
+pub fn bank_name_for_iban(iban: String) -> Option<String> {
+    bic_entry(&iban).map(|e| e.2.to_string())
 }
 
 #[cfg(test)]
@@ -268,8 +340,14 @@ mod tests {
 
     #[test]
     fn every_data_row_parses() {
-        assert_eq!(malformed_rows(BIC_TSV, 2, 2), Vec::<&str>::new());
+        assert_eq!(malformed_rows(BIC_TSV, 3, 3), Vec::<&str>::new());
         assert_eq!(malformed_rows(FINTS_TSV, 3, 3), Vec::<&str>::new());
+        // every bank has a name, without the Bundesbank's "-alt-" merger marker
+        let bad: Vec<_> = bics()
+            .iter()
+            .filter(|e| e.2.is_empty() || e.2.contains("-alt"))
+            .collect();
+        assert_eq!(bad, Vec::<&BicEntry>::new());
     }
 
     #[test]
@@ -285,6 +363,14 @@ mod tests {
         );
         assert_eq!(bic_for_iban("AT611904300234573201".into()), None);
         assert_eq!(bic_for_iban("".into()), None);
+        assert_eq!(
+            bank_name_for_iban("DE89 3704 0044 0532 0130 00".into()).as_deref(),
+            Some("Commerzbank")
+        );
+        assert_eq!(bank_name_for_iban("AT611904300234573201".into()), None);
+        assert_eq!(bank_name_for_iban("DE89370400440532013001".into()), None);
+        // valid checksum, BLZ not in the list
+        assert_eq!(bank_name_for_iban("DE44999999990532013000".into()), None);
     }
 
     #[test]
@@ -358,6 +444,31 @@ mod tests {
         }
     }
 
+    /// #2020: an empty address or the one the directory used to hand out leads
+    /// nowhere; Atruvia still serves the other banks, an own address is tried.
+    #[test]
+    fn discontinued_banks_only_with_their_old_address() {
+        const ATRUVIA: &str = "https://fints1.atruvia.de/cgi-bin/hbciservlet";
+        for url in [
+            "",
+            " ",
+            "https://fints.wuestenrot.de",
+            "https://FINTS.wuestenrot.de/x",
+        ] {
+            assert!(fints_discontinued("60420000", url), "{url}");
+        }
+        assert!(fints_discontinued("60420020", ATRUVIA));
+        assert!(!fints_discontinued(
+            "60420000",
+            "https://example.invalid/fints"
+        ));
+        assert!(!fints_discontinued("66090800", ATRUVIA));
+        assert!(!fints_discontinued("66090800", ""));
+        for (blz, _) in FINTS_DISCONTINUED {
+            assert_eq!(url_for_blz(blz), None, "{blz}");
+        }
+    }
+
     #[test]
     fn unknown_and_malformed_blz() {
         assert_eq!(lookup("00000000"), None);
@@ -393,6 +504,52 @@ mod tests {
         assert!(search("comdirect", 10).is_empty());
         assert!(search("2004111", 10).is_empty());
         assert!(banks().iter().all(|e| !COMDIRECT_BLZ.contains(&e.0)));
+    }
+
+    #[test]
+    fn flatex_degiro_resolves_to_the_pinned_server() {
+        for (blz, name, url) in FLATEX {
+            let b = lookup(blz).unwrap_or_else(|| panic!("{blz} missing"));
+            assert_eq!(
+                (b.name.as_str(), b.url.as_str()),
+                (name, FLATEX_FINTS_URL),
+                "{blz}"
+            );
+            assert_eq!(url_for_blz(blz), Some(url), "{blz}");
+        }
+        // the superseded "biw Bank" row of the DK table is replaced, not doubled
+        assert_eq!(
+            lookup("10130800").unwrap().name,
+            "flatexDEGIRO Bank (flatex)"
+        );
+        assert_eq!(
+            search("flatex", 50)
+                .iter()
+                .filter(|b| b.blz == "10130800")
+                .count(),
+            1
+        );
+        assert!(search("flatex", 20).iter().any(|b| b.blz == "76030800"));
+        assert!(search("degiro", 20).iter().any(|b| b.blz == "10130800"));
+        assert!(search("1013", 20).iter().any(|b| b.blz == "10130800"));
+        // pinned institutes keep the BLZ order: for the short prefix "760" the flatex
+        // row is within the first ten instead of behind the 40 generated rows
+        let top = search("760", 10);
+        assert!(
+            top.iter().any(|b| b.blz == "76030800"),
+            "760 with limit 10: {:?}",
+            top.iter().map(|b| b.blz.clone()).collect::<Vec<_>>()
+        );
+        let blz = top.iter().map(|b| b.blz.clone()).collect::<Vec<_>>();
+        let mut sorted = blz.clone();
+        sorted.sort();
+        assert_eq!(blz, sorted);
+        // the DK table still carries the superseded biw address; the pinned one wins
+        assert!(
+            banks()
+                .iter()
+                .any(|e| e.0 == "10130800" && e.2 != FLATEX_FINTS_URL)
+        );
     }
 
     #[test]

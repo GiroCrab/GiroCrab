@@ -10,6 +10,7 @@ struct SidebarView: View {
     /// The account whose settings sheet is open.
     @State private var editedAccount: IDBox?
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
+    @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     /// Where a drop would land: a thin line above or below one row.
     @State private var dropLine: DropLine?
     /// Collapsed state of the section headers (Kategorien lives in the model).
@@ -21,19 +22,23 @@ struct SidebarView: View {
     static let captionInsets = rowInsets
     private static let rowInsets = EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 6)
 
+    private func groupVerticalPadding(depth: UInt32 = 0) -> CGFloat {
+        depth == 0 ? 3 : 2
+    }
+
     private func toggler(_ flag: Binding<Bool>) -> () -> Void {
         { withAnimation(Motion.animation(.easeInOut(duration: 0.15))) { flag.wrappedValue.toggle() } }
     }
 
     var body: some View {
         @Bindable var model = model
-        SidebarSelectionList {
+        SidebarSelectionList(density: density) {
             // Pages across all accounts that are opened daily or as a starting point stay above the
             // account tree: with many accounts they must not end up below the visible part.
             // „Neue Umsätze“ (#352)
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
-                Image(systemName: "tray.full").foregroundStyle(Theme.secondary).frame(width: 20)
+                SidebarNavigationIcon(systemName: "tray.full")
                 Text("Neue Umsätze").fontWeight(.medium).appDefaultFont()
                 Spacer()
             }
@@ -47,7 +52,7 @@ struct SidebarView: View {
             // „Vermögen“ (#348): the counterpart of „Alle Konten“
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
-                Image(systemName: "chart.pie").foregroundStyle(Theme.secondary).frame(width: 20)
+                SidebarNavigationIcon(systemName: "chart.pie")
                 Text("Vermögen").fontWeight(.medium).appDefaultFont()
                 Spacer()
             }
@@ -61,7 +66,7 @@ struct SidebarView: View {
             // the root of the account tree
             // no system badge here: it took the room of the name („All…“); „Neue Umsätze“ and the accounts show the count
             AllAccountsRow()
-                .modifier(AccountRowHeight())
+                .modifier(SidebarRowMinHeight())
                 .listRowInsets(Self.rowInsets)
                 .tag(SidebarItem.allAccounts)
                 .contextMenu {
@@ -84,7 +89,7 @@ struct SidebarView: View {
             // „Geplant“ (#240): ordered at the bank, not booked yet
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
-                Image(systemName: "calendar.badge.clock").foregroundStyle(Theme.secondary).frame(width: 20)
+                SidebarNavigationIcon(systemName: "calendar.badge.clock")
                 Text("Geplant").fontWeight(.medium).appDefaultFont()
                 Spacer()
             }
@@ -94,20 +99,29 @@ struct SidebarView: View {
             // „Lastschriften“ (#143): mandates and collections
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
-                Image(systemName: "arrow.down.left.arrow.up.right.square").foregroundStyle(Theme.secondary).frame(width: 20)
+                SidebarNavigationIcon(systemName: "arrow.down.left.arrow.up.right.square")
                 Text("Lastschriften").fontWeight(.medium).appDefaultFont()
                 Spacer()
             }
             .badge(model.mandateCount)
             .tag(SidebarItem.directDebits)
             .listRowInsets(Self.rowInsets)
+            // „Abos“ (#1787): marked recurring expenses
+            HStack(spacing: DisclosureChevron.gap) {
+                SidebarLeadingSlot()
+                SidebarNavigationIcon(systemName: "repeat.circle")
+                Text("Abos & Verträge").fontWeight(.medium).appDefaultFont()
+                Spacer()
+            }
+            .tag(SidebarItem.subscriptions)
+            .listRowInsets(Self.rowInsets)
             }
             SidebarCaption("Dokumente", open: !documentsCollapsed, toggle: toggler($documentsCollapsed))
             if !documentsCollapsed {
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
-                Image(systemName: "doc.on.doc").foregroundStyle(Theme.secondary).frame(width: 20)
-                Text("Belege & PostBox").fontWeight(.medium).appDefaultFont()
+                SidebarNavigationIcon(systemName: "doc.on.doc")
+                Text("Belege & Postbox").fontWeight(.medium).appDefaultFont()
                 Spacer()
             }
             .badge(model.unseenDocumentCount)
@@ -160,35 +174,56 @@ struct SidebarView: View {
                     .listRowInsets(Self.rowInsets)
                     .selectionDisabled()
             }
+            if !model.categoriesCollapsed, model.scope != .all {
+                Text("Diese Kategorien gehören zu „\(model.scope.title)“.")
+                    .appFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .padding(.leading, DisclosureChevron.iconInset)
+                    .listRowInsets(Self.rowInsets)
+                    .selectionDisabled()
+            }
             if !model.categoriesCollapsed {
                 Group {
-                    HStack(spacing: DisclosureChevron.gap) {
-                        SidebarLeadingSlot()
-                        Image(systemName: "questionmark.folder").foregroundStyle(Theme.warning).frame(width: 20)
-                        Text(model.uncategorizedLabel).appDefaultFont().sensitive(.labels)
-                        Spacer()
-                    }
-                    .contextMenu {
-                        Button("Umbenennen …", systemImage: "pencil") { model.groupDialog = .renameUncategorized }
-                        if !model.uncategorizedName.isEmpty {
-                            Button("Standardbezeichnung", systemImage: "arrow.uturn.backward") { model.setUncategorizedName("") }
+                    // with a booking filter on, only that filter's categories are listed (no "Ohne Kategorie")
+                    if model.scope == .all {
+                        HStack(spacing: DisclosureChevron.gap) {
+                            SidebarLeadingSlot()
+                            HStack(spacing: CategoryRow.symbolGap) { // same gap as the rows below (#1534)
+                                Image(systemName: "questionmark.folder")
+                                    .foregroundStyle(Theme.warning)
+                                    .modifier(SidebarIconColumn())
+                                Text(model.uncategorizedLabel).appDefaultFont().sensitive(.labels)
+                                Spacer()
+                            }
                         }
+                        .contextMenu {
+                            Button("Umbenennen …", systemImage: "pencil") { model.groupDialog = .renameUncategorized }
+                            if !model.uncategorizedName.isEmpty {
+                                Button("Standardbezeichnung", systemImage: "arrow.uturn.backward") { model.setUncategorizedName("") }
+                            }
+                        }
+                        .badge(model.uncategorizedCount)
+                        .tag(SidebarItem.uncategorized)
+                        .listRowInsets(Self.rowInsets)
                     }
-                    .badge(model.uncategorizedCount)
-                    .tag(SidebarItem.uncategorized)
-            .listRowInsets(Self.rowInsets)
-                    categoryRows(model.categoryTree, depth: 0)
+                    // Only `.all` shows the full tree. With a filter on, a missing set (still loading or
+                    // the load failed) must not fall back to every category, so the list stays empty.
+                    categoryRows(
+                        model.scope == .all
+                            ? model.categoryTree
+                            : (model.scopeCategoryIDs.map { model.categoryTree.limited(to: $0) } ?? []),
+                        depth: 0
+                    )
                 }
             }
         }
-        .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
         .refreshable { await model.refreshCurrentView() }
         .background(Theme.sidebar)
         .navigationTitle("GiroCrab")
-        #if os(macOS)
-        // Keep traffic lights / sidebar toggle clear of the first row.
-        .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 28) }
+        #if os(iOS)
+        .modifier(AppMenuToolbar())
         #endif
         .safeAreaInset(edge: .bottom) {
             HStack(spacing: 6) {
@@ -206,6 +241,7 @@ struct SidebarView: View {
                 Menu {
                     Button("Neues Konto …", systemImage: "building.columns") { model.showAddBank = true }
                     Button("Neues Offline-Konto …", systemImage: "banknote") { model.runInOwnVault { model.offlineStore.showNewAccount = true } }
+                    Button("Neuer Crypto-Bestand …", systemImage: "bitcoinsign.circle") { model.runInOwnVault { model.cryptoStore.showNewAccount = true } }
                     Button("Neue Kontengruppe …", systemImage: "folder.badge.plus") { model.groupDialog = .create() }
                     Divider()
                     Button("Neue Kategorie …", systemImage: "tag") { model.newCategoryRequest = NewCategoryRequest(parent: selectedCategoryID) }
@@ -283,7 +319,8 @@ struct SidebarView: View {
                 isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
                 open: open, toggle: toggle
             )
-                .padding(.top, 10)
+                .padding(.vertical, groupVerticalPadding())
+                .modifier(SidebarRowMinHeight())
                 .listRowInsets(Self.rowInsets)
                 .groupHeaderTap(SidebarItem.group(group.id), toggle: toggle)
                 #if os(iOS)
@@ -293,6 +330,8 @@ struct SidebarView: View {
                 #endif
             ForEach(open ? listed : []) { account in
                 accountRow(account)
+                    // icon on the section header's icon axis, as under „Gruppen“ (#1534)
+                    .padding(.leading, DisclosureChevron.iconInset)
             }
             }
         }
@@ -315,10 +354,12 @@ struct SidebarView: View {
                     item: .bank(group.id),
                     isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                     isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
+                    logoDomain: group.logoDomain,
                     nameRedaction: [],
                     open: open, toggle: toggle
                 )
-                .padding(.top, 10)
+                .padding(.vertical, groupVerticalPadding())
+                .modifier(SidebarRowMinHeight())
                 .listRowInsets(Self.rowInsets)
                 .groupHeaderTap(SidebarItem.bank(group.id), toggle: toggle)
                 #if os(iOS)
@@ -328,6 +369,8 @@ struct SidebarView: View {
                 #endif
                 ForEach(open ? listed : []) { account in
                     accountRow(account)
+                        // icon on the bank header's icon axis, as under „Gruppen“ (#1534)
+                        .padding(.leading, DisclosureChevron.iconInset)
                 }
             }
         }
@@ -342,7 +385,10 @@ struct SidebarView: View {
             let toggle = { withAnimation(Motion.animation(.easeInOut(duration: 0.15))) { model.toggleCollapsed(group) } }
             let indent = CGFloat(group.depth) * DisclosureChevron.indentStep
             UserGroupHeader(group: group, open: open, toggle: toggle)
-                .padding(.vertical, 3) // taller hit area for the drop zones
+                // The same room above and below, so the selection pill sits around the text, and a taller
+                // hit area for the drop zones (#1534)
+                .padding(.vertical, groupVerticalPadding(depth: group.depth))
+                .modifier(SidebarRowMinHeight())
                 // an account goes to the top of this group; a group above it
                 // (upper half) or into it as a subgroup (lower half)
                 .modifier(DropSlot(key: "g:" + group.uuid, inset: 0, line: $dropLine, edge: { half in
@@ -352,7 +398,6 @@ struct SidebarView: View {
                 }, perform: { items, edge in
                     handleDrop(items, into: group, row: nil, edge: edge)
                 }, freeLeading: DisclosureChevron.width))  // the expand/collapse arrow
-                .padding(.top, group.depth == 0 ? 10 : 4)
                 .padding(.leading, indent)
                 .listRowInsets(Self.rowInsets)
                 .groupHeaderTap(SidebarItem.userGroup(group.uuid), toggle: toggle)
@@ -446,7 +491,8 @@ struct SidebarView: View {
     /// `drop` sits inside the context menu (and the caller's drag), so its drop
     /// zones don't cover the row for clicks.
     private func accountRow(_ account: Account, drop: DropSlot? = nil) -> some View {
-        AccountRow(account: account, syncing: model.syncingConnectionID != nil && model.syncingConnectionID == account.connectionId)
+        AccountRow(account: account, syncing: model.isSyncing(account))
+            .modifier(SidebarRowMinHeight())
             .dropSlot(drop)
             .background {
                 if dialogAccountID == account.id {
@@ -551,9 +597,10 @@ struct SidebarView: View {
                 .padding(.leading, indent)
                 .listRowInsets(Self.rowInsets)
                 #if os(macOS)
-                // only leaves take dragged bookings, as only leaves are assigned;
-                // a dragged category goes above or below, or into a main category (#977)
-                .modifier(categoryDropSlot(node, indent: indent, takesBookings: true))
+                // only leaves of the full tree take dragged bookings, as only those are assigned;
+                // a booking filter may hide the children of a parent, which must not make it a leaf here.
+                // A dragged category goes above or below, or into a main category (#977)
+                .modifier(categoryDropSlot(node, indent: indent, takesBookings: model.categoryTree.node(node.id)?.children == nil))
                 #endif
                 .tag(SidebarItem.category(node.id))
                 .contextMenu { categoryMenu(node.category) }
@@ -624,12 +671,15 @@ struct SidebarView: View {
     }
 }
 
-/// Gives single-line rows ("Alle Konten") the height of a two-line account row,
-/// text centred vertically in the selection pill (#658).
-private struct AccountRowHeight: ViewModifier {
+/// One minimum height for every one-line row of the account tree (headers, accounts without a
+/// second line, "Alle Konten"), so the rhythm of the list is the same in both densities; an
+/// account with a second line is taller by that line, nothing else. Keeps the text centred in
+/// the selection pill (#658).
+private struct SidebarRowMinHeight: ViewModifier {
     @Environment(\.textScale) private var scale
+
     func body(content: Content) -> some View {
-        content.frame(minHeight: 34 * scale, alignment: .center)
+        content.frame(minHeight: 26 * scale)
     }
 }
 
@@ -639,18 +689,45 @@ private struct AccountRowHeight: ViewModifier {
 /// so they stay as they are and only the selection highlight moves.
 private struct SidebarSelectionList<Content: View>: View {
     @Environment(AppModel.self) private var model
+    #if os(macOS)
+    @FocusState private var focused: Bool
+    #endif
+    @Environment(\.textScale) private var textScale
+    let density: SidebarDensity
     let content: Content
 
-    init(@ViewBuilder content: () -> Content) {
+    init(density: SidebarDensity, @ViewBuilder content: () -> Content) {
+        self.density = density
         self.content = content()
     }
 
     var body: some View {
         #if os(macOS)
-        List(selection: Binding(get: { model.sidebarSelection }, set: { model.selectFromSidebar($0) })) { content }
+        let list = List(selection: Binding(get: { model.sidebarSelection }, set: { model.selectFromSidebar($0) })) {
+            // The first row starts at the height of the middle column's heading (#1544), e.g. „Belege & Postbox“:
+            // just below the toolbar, which also keeps the traffic lights / sidebar toggle clear.
+            // The list's own top margin does that; an extra row (the earlier 28 pt one) could not be
+            // made smaller, as the list gives every row a minimum height. A content margin, not a
+            // safe-area padding: the padding moved the scroll view itself 14 pt down, so the line
+            // AppKit shows once the list is scrolled sat below the toolbar line, with a band above it.
+            content.listRowSeparator(.hidden)
+        }
+        .contentMargins(.top, 14, for: .scrollContent)
+        .focused($focused)
+        .onChange(of: focused) { _, focused in model.sidebarHasKeyboardFocus = focused }
+        // locked: the state goes with the view, without a change
+        .onDisappear { model.sidebarHasKeyboardFocus = false }
+        if density.usesTighterAccountSpacing {
+            // The macOS sidebar style has its own minimum height.
+            list.listStyle(.inset)
+                .environment(\.defaultMinListRowHeight, 27 * textScale)
+        } else {
+            list.listStyle(.sidebar)
+        }
         #else
         @Bindable var model = model
         List(selection: $model.interactiveSidebarSelection) { content }
+            .listStyle(.sidebar)
         #endif
     }
 }
@@ -690,6 +767,8 @@ struct SectionHeader: View {
     /// Section of only order accounts: the sum is evidence (order values), a
     /// negative number is not a warning (#337).
     var isOrderSection: Bool = false
+    /// Website domain of the provider of the connection ("Nach Bank"); its logo replaces the symbol once loaded.
+    var logoDomain: String?
     /// Bug report screenshot (#301): category-like group names hide on request, bank names stay visible.
     var nameRedaction: ReportRedaction = .labels
     var open: Bool = true
@@ -720,24 +799,101 @@ struct SectionHeader: View {
             .accessibilityValue(open ? "Ausgeklappt" : "Eingeklappt")
             // styled like the "Gruppen" headers (UserGroupHeader), so both
             // views read the same and no header is smaller than its accounts (#171)
-            Image(systemName: sfSymbol)
-                .appFont(.body, weight: .semibold)
-                .foregroundStyle(.secondary)
-                .frame(width: 20)
-                .accessibilityHidden(true)
+            Group {
+                if let logoDomain {
+                    InstitutionLogoIcon(domain: logoDomain) {
+                        Image(systemName: sfSymbol)
+                            .appFont(.body, weight: .semibold)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Image(systemName: sfSymbol)
+                        .appFont(.body, weight: .semibold)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .modifier(SidebarIconColumn())
+            .accessibilityHidden(true)
             Text(name)
                 .sensitive(nameRedaction)
                 .lineLimit(2) // a second line instead of "…" at large text sizes (#571)
                 .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(.primary)
             Spacer()
             Text(Money.format(displayCents))
                 .sensitive(.amounts)
-                .appFont(.footnote, weight: .semibold) // same size as the account balances                .monospacedDigit()
+                .appFont(.footnote, weight: .semibold) // same size as the account balances
+                .monospacedDigit()
                 .fixedSize() // the name truncates, never the balance (#343)
                 .foregroundStyle(selected ? AnyShapeStyle(.primary) : sumColor)
         }
         .appFont(.body, weight: .semibold) // as big as the account names
         .foregroundStyle(.secondary)
+    }
+}
+
+/// A bank's or broker's logo in the sidebar; the group symbol shows while bank logos are off, the
+/// logo is loading, missing or failed. Rules: `docs/BANKEN_EINSTELLUNGEN_UI.md`.
+struct InstitutionLogoIcon<Fallback: View>: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.textScale) private var textScale
+    let domain: String
+    var size: CGFloat = 20
+    @ViewBuilder let fallback: () -> Fallback
+    @State private var loaded: (domain: String, image: Image)?
+
+    var body: some View {
+        let size = self.size * textScale
+        let logo = model.cachedInstitutionLogo(domain: domain)
+            ?? (model.onlineLogos ? loaded.flatMap { $0.domain == domain ? $0.image : nil } : nil)
+        Group {
+            if let logo {
+                logo.resizable().interpolation(.high).scaledToFit()
+                    .padding(size * 0.12)
+                    .frame(width: size, height: size)
+                    .background(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).fill(Color.white))
+                    .overlay(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
+            } else {
+                fallback()
+            }
+        }
+        .task(id: domain + model.logoProvider) {
+            // also for a logo already in memory: its cache is not observed, so without this a row
+            // created after the logo arrived would keep the symbol
+            let image = await model.institutionLogo(domain: domain)
+            guard !Task.isCancelled else { return }
+            loaded = image.map { (domain, $0) }
+        }
+    }
+}
+
+struct SidebarNavigationIcon: View {
+    let systemName: String
+
+    var body: some View {
+        Image(systemName: systemName)
+            .foregroundStyle(Theme.secondary)
+            .modifier(SidebarIconColumn())
+            .accessibilityHidden(true)
+    }
+}
+
+/// Reserves at least the symbol’s intrinsic width when text scaling outgrows the column.
+struct SidebarIconColumn: ViewModifier {
+    @Environment(\.textScale) private var textScale
+
+    func body(content: Content) -> some View {
+        content.fixedSize().frame(minWidth: 20 * textScale)
+    }
+}
+
+extension EnvironmentValues {
+    var sidebarUsesLargeText: Bool {
+        #if os(macOS)
+        textScale > 1
+        #else
+        dynamicTypeSize.isAccessibilitySize
+        #endif
     }
 }
 
@@ -748,126 +904,238 @@ struct AccountRow: View {
     /// stay dark there). `backgroundProminence` is not set in a macOS sidebar.
     private var onSelection: Bool { model.sidebarRowSelection(for: .account(account.id)).isSelected }
     @Environment(\.reportRedaction) private var redaction
+    @Environment(\.textScale) private var textScale
+    @Environment(\.sidebarUsesLargeText) private var usesLargeText
+    @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     let account: Account
     var syncing: Bool = false
 
     private var repaid: Double? {
         guard account.kind == .loan, let p = account.initialBalanceCents, p > 0 else { return nil }
-        return max(0, min(1, 1 - Double(-account.balanceCents) / Double(p)))
+        return max(0, min(1, 1 - -Double(account.balanceCents) / Double(p)))
     }
 
+    private var signetSize: CGFloat { density == .compact ? 20 : 24 }
+    private var signetGap: CGFloat { density == .compact ? DisclosureChevron.gap : 9 }
+    private var detailIndent: CGFloat { signetSize * textScale + signetGap }
+
     var body: some View {
-        HStack(spacing: DisclosureChevron.gap) {
-            // tinted like the account's marker in the booking list
-            AccountSignet(account: account, size: 20, color: model.accountColor(account.id), onSelection: onSelection)
-                .overlay(alignment: .topTrailing) {
-                    // unread count pinned to the icon's corner, so the subtitle stays untruncated
-                    if let text = NewCountBadge.label(for: Int(account.newCount)) {
-                        Text(verbatim: text)
-                            .appFont(.caption2, weight: .bold, monospacedDigit: true)
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4)
-                            .frame(minWidth: 14, minHeight: 14)
-                            .background(Capsule().fill(Theme.accent))
-                            .overlay(Capsule().strokeBorder(.background, lineWidth: 1.5))
-                            .fixedSize()
-                            .offset(x: 5, y: -4)
-                            .accessibilityLabel(Text("\(Int(account.newCount)) neue Buchungen"))
+        let line2 = secondLine
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: usesLargeText ? .top : .center, spacing: signetGap) {
+                accountIcon
+                if usesLargeText {
+                    VStack(alignment: .leading, spacing: 2) {
+                        accountName
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 4) {
+                                indicators(line2)
+                                Spacer(minLength: 0)
+                                accountBalance
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 4) { indicators(line2) }
+                                accountBalance.frame(maxWidth: .infinity, alignment: .trailing)
+                            }
+                        }
                     }
-                }
-            VStack(alignment: .leading, spacing: 1) {
-                // row 1: the whole width for the name
-                HStack(spacing: 4) {
-                    // the owner takes no room in the title line: tooltip only
-                    Text(account.name).appFont(.callout, weight: .medium).lineLimit(1).sensitive()
-                        .help(redaction.masking(account.owner))
-                    if account.accessRevoked {
-                        Image(systemName: "lock.slash")
-                            .appFont(.caption2)
-                            .foregroundStyle(Theme.warning)
-                            .help("Zugriff entzogen: Die Bank liefert dieses Konto nicht mehr. Buchungen bleiben erhalten.")
-                            .accessibilityLabel(Text("Zugriff entzogen"))
-                    }
-                    Spacer(minLength: 4)
-                    if syncing {
-                        ProgressView().controlSize(.mini)
-                            .accessibilityLabel(Text("Wird synchronisiert"))
-                    }
-                    // outside the overall money totals (#337): like a group's
-                    // eye.slash — the effective flag (own switch, group, archiving).
-                    // Not for order accounts: being outside is their normal
-                    // state, not worth a permanent marker (toggle shows it).
-                    if account.showsTotalExclusionIndicator {
-                        AccountTotalExclusionIndicator(
-                            help: model.totalExclusionIconHelp(account, redaction: redaction))
-                    }
-                }
-                // row 2: bank / loan progress left, balance right
-                HStack(spacing: 6) {
-                    if let repaid {
-                        ProgressView(value: repaid)
-                            .progressViewStyle(.linear)
-                            .tint(Theme.loan.opacity(0.7))
-                            .controlSize(.mini)
-                            .frame(maxWidth: 44)
-                            .sensitive(.amounts)
-                            .help(redaction.masking("\(repaid.formatted(.percent.precision(.fractionLength(0)))) getilgt", .amounts))
-                        Text("\(repaid.formatted(.percent.precision(.fractionLength(0)))) getilgt")
-                            .sensitive(.amounts)
-                            .appFont(.caption2).foregroundStyle(.secondary).lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else if let date = account.archivedDate {
-                        Text("Archiviert \(date.formatted(.dateTime.day(.twoDigits).month(.twoDigits).year(.twoDigits)))")
-                            .appFont(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                            .help("Archiviert – wird nicht mehr abgerufen")
-                    } else {
-                        Text(searchAwareSubtitle)
-                            .sensitive(searchAwareSubtitle == account.bankName ? [] : .personal) // owner / IBAN hits
-                            .appFont(.caption2, design: ibanSubtitle ? .monospaced : .default)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    // archived accounts show no balance (#667)
-                    if !account.isArchived {
-                        Text(Money.format(account.displayBalanceCents, currency: account.currency))
-                            .sensitive(.amounts)
-                            .appFont(.subheadline, monospacedDigit: true)
-                            .fixedSize() // the subtitle truncates, never the balance (#343)
-                            .foregroundStyle(balanceColor)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        HStack(spacing: 4) {
+                            accountName
+                            indicators(line2)
+                        }
+                        Spacer(minLength: 4)
+                        accountBalance
                     }
                 }
             }
+            detailLine(line2)
         }
-        .padding(.vertical, 1)
+        // spacious: more air between two-line rows than between name and bank line, so the bank stays with its name
+        .padding(.vertical, density == .spacious ? 1 : 0)
         .opacity(account.isArchived ? 0.55 : (account.showsTotalExclusionIndicator ? 0.6 : 1))
         // reachable explanation (#337): why the account stays out of the totals
         // although its own switch is on — the group that wins, or archiving
         .helpIfPresent(model.totalExclusionReason(account, redaction: redaction))
-        // one element per account: unread count, name, bank / loan progress, balance
         .accessibilityElement(children: .combine)
     }
 
-    /// A negative balance is a warning only where money can run short. Loans
-    /// carry their own calm tone; an order account's negative balance is the
-    /// evidence value (sum of the orders) — plain text colour, no alarm
-    /// (#337). The booking list keeps its red/green direction.
-    private var balanceColor: AnyShapeStyle {
-        if onSelection { return AnyShapeStyle(.primary) }
-        if account.kind == .loan { return AnyShapeStyle(Theme.loan) }
-        if account.kind == .order { return AnyShapeStyle(Theme.text) }
-        return AnyShapeStyle(account.balanceCents < 0 ? Theme.negative : Theme.text)
+    private var accountIcon: some View {
+        #if os(macOS)
+        Image(systemName: account.sfSymbol)
+            .appFont(.body, weight: .semibold)
+            .foregroundStyle(onSelection ? Color.primary : model.accountColor(account.id))
+            .modifier(SidebarIconColumn())
+            // Keep the account name and subtitle on the same axis in either density.
+            .frame(width: signetSize * textScale, height: signetSize * textScale, alignment: .leading)
+        #else
+        AccountSignet(account: account, size: signetSize, color: model.accountColor(account.id), onSelection: onSelection)
+        #endif
+    }
+
+    private var accountName: some View {
+        Text(account.name)
+            .appFont(density == .compact ? .callout : .body, weight: .medium)
+            .lineLimit(usesLargeText ? nil : 1)
+            .fixedSize(horizontal: false, vertical: usesLargeText)
+            .sensitive()
+            .help(redaction.masking(account.owner))
+    }
+
+    @ViewBuilder private func indicators(_ line2: SecondLine) -> some View {
+        if density == .spacious && SidebarDensity.hasSeveralOwners(model.allAccounts.map(\.owner)) && showsInitials(line2) {
+            Text(verbatim: SidebarDensity.initials(of: account.owner))
+                .appFont(.caption2, weight: .semibold)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+                .background(.secondary.opacity(0.15), in: Capsule())
+                .fixedSize()
+                .sensitive()
+        }
+        revokedIcon
+        NewCountBadge(count: Int(account.newCount), onSelection: onSelection)
+            .layoutPriority(1)
+        if syncing {
+            ProgressView().controlSize(.mini)
+                .accessibilityLabel(Text("Wird synchronisiert"))
+        }
+        exclusionIndicator
+    }
+
+    @ViewBuilder private var accountBalance: some View {
+        // Archived accounts show no balance (#667).
+        if !account.isArchived {
+            balance(density == .compact ? .subheadline : .callout)
+                .layoutPriority(1)
+        }
+    }
+
+    private enum SecondLine {
+        case archived(Date)
+        case loan(Double)
+        case subtitle(String)
+    }
+
+    private var secondLine: SecondLine {
+        // compact has no repayment or archive line; a loan or archived account then still shows what
+        // tells it apart (namesake distinction, search hit), like any other account
+        if density.showsStatusLine {
+            if let repaid { return .loan(repaid) }
+            if let date = account.archivedDate { return .archived(date) }
+        }
+        return .subtitle(searchAwareSubtitle)
+    }
+
+    @ViewBuilder private func detailLine(_ line: SecondLine) -> some View {
+        switch line {
+        case .archived(let date):
+            archivedLabel(date)
+                .padding(.leading, detailIndent)
+        case .loan(let repaid):
+            HStack(spacing: 6) {
+                ProgressView(value: repaid)
+                    .progressViewStyle(.linear)
+                    .tint(Theme.loan.opacity(0.7))
+                    .controlSize(.mini)
+                    .frame(maxWidth: density == .compact ? 44 : 110)
+                    .sensitive(.amounts)
+                    .help(redaction.masking(repaidText(repaid), .amounts))
+                if density == .spacious {
+                    Spacer(minLength: 4)
+                }
+                if density == .compact || !account.isArchived {
+                    Text(repaidText(repaid))
+                        .sensitive(.amounts)
+                        .appFont(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(density == .compact ? 2 : 1)
+                        .fixedSize(horizontal: density == .spacious, vertical: true)
+                }
+            }
+            .padding(.leading, detailIndent)
+        case .subtitle(let text):
+            if density.showsSubtitle(text, bank: account.sidebarBankName, hasNamesake: model.hasNamesake(account)) {
+                subtitle(text)
+                    .padding(.leading, detailIndent)
+            }
+        }
+    }
+
+    private func repaidText(_ repaid: Double) -> String {
+        String(localized: "\(repaid.formatted(.percent.precision(.fractionLength(0)))) getilgt")
+    }
+
+    @ViewBuilder private var revokedIcon: some View {
+        if account.accessRevoked {
+            Image(systemName: "lock.slash")
+                .appFont(.caption2)
+                .foregroundStyle(Theme.warning)
+                .help("Zugriff entzogen: Die Bank liefert dieses Konto nicht mehr. Buchungen bleiben erhalten.")
+                .accessibilityLabel(Text("Zugriff entzogen"))
+        }
+    }
+
+    /// Outside the overall money totals (#337): like a group's eye.slash —
+    /// the effective flag (own switch, group, archiving).
+    @ViewBuilder private var exclusionIndicator: some View {
+        if account.showsTotalExclusionIndicator {
+            AccountTotalExclusionIndicator(
+                help: model.totalExclusionIconHelp(account, redaction: redaction))
+        }
+    }
+
+    private func archivedLabel(_ date: Date) -> some View {
+        Text("Archiviert \(date.formatted(.dateTime.day(.twoDigits).month(.twoDigits).year(.twoDigits)))")
+            .appFont(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            .help("Archiviert – wird nicht mehr abgerufen")
+    }
+
+    /// Bank, account distinction or search hit below the name. Only the plain bank name stays
+    /// visible in reports: owner / IBAN hits and the user's own bank label are personal.
+    private func subtitle(_ text: String) -> some View {
+        Text(text)
+            .sensitive(text == account.bankName && account.bankLabel == nil ? [] : .personal)
+            .appFont(.caption2, design: model.isSidebarAccountSearching && text == formatIBAN(account.iban) ? .monospaced : .default)
+            .foregroundStyle(.secondary)
+            .lineLimit(usesLargeText ? nil : 1)
+            .fixedSize(horizontal: false, vertical: usesLargeText)
+    }
+
+    /// A negative balance is a warning only where money can run short: loans carry
+    /// their own calm tone, an order account's negative balance is the evidence value
+    /// (sum of the orders) — plain text colour, no alarm (#337).
+    private var balanceColor: Color {
+        if account.kind == .loan { return Theme.loan }
+        if account.kind == .order || account.balanceCents >= 0 { return Theme.text }
+        return Theme.negative
+    }
+
+    private func balance(_ style: Font.TextStyle) -> some View {
+        Text(Money.format(account.displayBalanceCents, currency: account.currency))
+            .sensitive(.amounts)
+            .appFont(style, monospacedDigit: true)
+            .fixedSize() // the name / subtitle truncates, never the balance (#343)
+            .foregroundStyle(onSelection ? AnyShapeStyle(.primary) : AnyShapeStyle(balanceColor))
+    }
+
+    /// The initials chip, unless the subtitle the row shows already names the owner
+    /// (accounts of the same name told apart by owner, or an owner hit while searching).
+    /// Archived accounts and loans show a date or the repayment bar there, so they keep it.
+    private func showsInitials(_ line2: SecondLine) -> Bool {
+        guard !SidebarDensity.initials(of: account.owner).isEmpty else { return false }
+        guard case .subtitle(let text) = line2 else { return true }
+        if text == account.owner { return false } // owner hit while searching
+        // same-named accounts told apart by owner: the distinction is the owner itself
+        return !(model.accountDistinction(account) == account.owner && text.contains(account.owner))
+    }
+
+    private var baseSubtitle: String {
+        account.sidebarSubtitle(distinction: model.accountDistinction(account))
     }
 
     /// While searching, prefer Kontoinhaber or IBAN so the hit is obvious.
-    /// Bank name and the account note (#679), e.g. "Bargeld" without a bank shows just its note.
-    private var baseSubtitle: String {
-        let note = model.accountNote(for: account.id).replacingOccurrences(of: "\n", with: " ")
-        // the owner tells accounts of the same name apart
-        let owner = model.accountDistinction(account)
-        return [account.bankName, owner, note].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-
     private var searchAwareSubtitle: String {
         guard model.isSidebarAccountSearching else { return baseSubtitle }
         let q = model.sidebarAccountSearch.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -884,23 +1152,21 @@ struct AccountRow: View {
         }
         return baseSubtitle
     }
-
-    private var ibanSubtitle: Bool {
-        model.isSidebarAccountSearching && searchAwareSubtitle == formatIBAN(account.iban)
-    }
 }
 
 struct CategoryRow: View {
+    /// Gap between a category's symbol and its name.
+    static let symbolGap: CGFloat = 8
     @Environment(AppModel.self) private var model
     let category: GiroCrabCore.Category
 
     var body: some View {
         // "Zusätzlich" (#1049): what the category holds in currencies other than EUR, under its total.
         let other = (model.categoryOtherTotals[category.id] ?? []).map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
-        HStack(spacing: 8) {
+        HStack(spacing: Self.symbolGap) {
             Image(systemName: category.sfSymbol)
                 .foregroundStyle(Color.readable(hex: category.colorHex).opacity(0.85))
-                .frame(width: 20)
+                .modifier(SidebarIconColumn())
             Text(category.name).lineLimit(1).appDefaultFont().sensitive(.labels)
             Spacer(minLength: 4)
             if category.totalCents != 0 || !other.isEmpty {

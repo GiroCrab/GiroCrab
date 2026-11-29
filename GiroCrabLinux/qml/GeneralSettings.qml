@@ -82,6 +82,19 @@ ScrollView {
             }
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
                    text: qsTr("Kompakt öffnet die aktive Buchung mit allen Details. Standard zeigt einen kurzen Verwendungszweck. Großzügig zeigt alle Buchungen ausführlich.") }
+            // SidebarDensity.swift (#884): layout of the sidebar's account rows
+            SettingsFormRow {
+                label: qsTr("Seitenleiste")
+                AppComboBox {
+                    Layout.preferredWidth: 200 * Theme.textScale
+                    model: SidebarModel.densities
+                    textRole: "title"; valueRole: "id"
+                    currentIndex: SidebarModel.densities.findIndex(d => d.id === SidebarModel.density)
+                    onActivated: SidebarModel.setDensity(currentValue)
+                }
+            }
+            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
+                   text: qsTr("Der Saldo steht in beiden Ansichten neben dem Kontonamen. Großzügig zeigt die Bank unter dem Namen und bei mehreren Kontoinhabern deren Initialen. Kompakt verwendet kleinere Kontosymbole und zeigt Konten einzeilig, außer bei gleichnamigen Konten und Suchtreffern.") }
             // TextSize.swift (#343): Schriftgröße
             SettingsFormRow {
                 label: qsTr("Schriftgröße")
@@ -120,7 +133,7 @@ ScrollView {
                 onToggled: AppModel.showStatistics = checked
             }
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
-                   text: qsTr("Blendet Saldoverlauf, Cashflow und Budgets über der Buchungsliste aus. Auch im Menü Ansicht umschaltbar.") }
+                   text: qsTr("Blendet die Kennzahlen (Konsumausgaben, Investiert, Einnahmen, Fixkosten offen) und die Cashflow-Karte über der Buchungsliste aus. Das Diagramm hat mit „Diagramm anzeigen“ einen eigenen Schalter. Budgets bleiben unabhängig und haben ebenfalls einen eigenen Schalter. Auch im Menü Ansicht umschaltbar.") }
             CheckBox {
                 text: qsTr("Budgets anzeigen")
                 checked: AppModel.showBudgets
@@ -128,6 +141,22 @@ ScrollView {
             }
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
                    text: qsTr("Wer keine Monatsbudgets nutzt, blendet die Budget-Karte und „Monatsbudget festlegen …“ ganz aus. Auch im Menü Ansicht umschaltbar.") }
+            // SettingsView.swift › ViewLayout.runningBalanceKey (#577)
+            CheckBox {
+                text: qsTr("Saldo in der Buchungsliste anzeigen")
+                checked: ListBalances.shown
+                onToggled: ListBalances.setShown(checked)
+            }
+            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
+                   text: qsTr("Zeigt den Kontostand nach jeder Buchung und am Ende jedes Tages, zum Abgleich mit dem Kontoauszug. Bei mehreren Konten die Summe der Euro-Konten ohne Depots und Darlehen. Innerhalb eines Tages kann die Reihenfolge von der Bank abweichen, der Tagessaldo stimmt immer. Auch im Menü Ansicht umschaltbar.") }
+            // SettingsView.swift › ViewLayout.lastFetchKey (#815)
+            CheckBox {
+                text: qsTr("Letzten Abruf anzeigen")
+                checked: LastFetch.shown
+                onToggled: LastFetch.setShown(checked)
+            }
+            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
+                   text: qsTr("Zeigt unter dem Kontostand, wann die Bankverbindung des Kontos zuletzt abgerufen wurde. Der Zeitpunkt gilt je Bankverbindung, Konten derselben Bank zeigen also denselben Wert. Nur in der Ansicht eines einzelnen Kontos und bei ausgeklapptem Kopfbereich. Auch im Menü Ansicht umschaltbar.") }
             // NegativeAmountStyle.swift (#218, #571)
             SettingsFormRow {
                 label: qsTr("Negative Beträge")
@@ -158,6 +187,38 @@ ScrollView {
                    text: AppModel.autoReviewDelay === "account"
                          ? qsTr("Angeklickte Umsätze werden sofort als gelesen markiert. Beim Wechsel auf ein anderes Konto werden alle übrigen ungelesenen Umsätze des vorherigen Kontos als gelesen markiert, unabhängig von Zeitraum und Filtern.")
                          : qsTr("Eine ausgewählte Buchung gilt nach dieser Zeit als geprüft – wie eine gelesene E-Mail. Bei Mehrfachauswahl nie.") }
+            // SettingsView.swift › firstFetchPeriod: core setting `sync.days_back`, `max` (as far as
+            // the bank delivers, #1043) or days; stored in the vault
+            SettingsFormRow {
+                enabled: AppModel.isUnlocked
+                label: qsTr("Zeitraum beim ersten Abruf")
+                AppComboBox {
+                    readonly property string current: { const e = AppModel.settingEntry("sync.days_back"); return e && e.value ? e.value : "max" }
+                    readonly property var options: AppModel.historyOptionsWith(current)
+                    Layout.preferredWidth: 200 * Theme.textScale
+                    model: options
+                    textRole: "title"; valueRole: "id"
+                    currentIndex: options.findIndex(o => o.id === current)
+                    onActivated: AppModel.saveSetting("sync.days_back", currentValue)
+                }
+            }
+            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
+                   text: qsTr("Wie weit GiroCrab beim ersten Abruf eines neuen Zugangs zurückgeht. „Maximum“ reicht so weit zurück, wie Bank und Anbindung es zulassen. Für mehr als 90 Tage verlangen viele Banken eine TAN. Bestehende Zugänge rufen weiter ab ihrem neuesten Umsatz ab.") }
+        }
+        SettingsFormSection {
+            title: qsTr("Auswertungen")
+            // refunds/offsets.rs (#714): stored in the vault, so only with an open vault
+            CheckBox {
+                text: qsTr("Erstattungen mit der Ursprungsbuchung verrechnen")
+                enabled: AppModel.isUnlocked
+                checked: AppModel.netRefundsInStats
+                onToggled: {
+                    AppModel.setNetRefundsInStats(checked)
+                    checked = Qt.binding(() => AppModel.netRefundsInStats) // a failed write shows the stored value
+                }
+            }
+            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
+                   text: qsTr("Eine verknüpfte Erstattung zählt in Summen, Budgets und Diagrammen nicht als Einnahme, sondern verringert den Betrag ihrer Ursprungsbuchung, auch rückwirkend in deren Monat. Das gilt, wenn Erstattung und Ursprungsbuchung in den betrachteten Konten liegen. Buchungen, Liste und Kontostände bleiben unverändert.") }
         }
         // SettingsView.swift › TransferSettingsSection: opt-in clipboard check (#663), per device
         SettingsFormSection {
@@ -170,21 +231,11 @@ ScrollView {
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
                    text: qsTr("Nur bei leerem Formular. Der Inhalt wird nur auf diesem Gerät gelesen, nie gespeichert oder protokolliert. Felder werden erst nach Bestätigung im Hinweis ausgefüllt.") }
         }
-        // SettingsView.swift › BalanceChartSettingsSection (GitHub #203)
+        // SettingsView.swift › BalanceChartSettingsSection (GitHub #203): the bar width; the chart
+        // type itself is chosen below the chart (#634)
         SettingsFormSection {
             title: qsTr("Saldoverlauf")
             SettingsFormRow {
-                label: qsTr("Darstellung")
-                AppComboBox {
-                    Layout.preferredWidth: 200 * Theme.textScale
-                    model: BalanceChartPrefs.styles
-                    textRole: "title"; valueRole: "id"
-                    currentIndex: BalanceChartPrefs.styles.findIndex(s => s.id === BalanceChartPrefs.style)
-                    onActivated: BalanceChartPrefs.setStyle(currentValue)
-                }
-            }
-            SettingsFormRow {
-                visible: BalanceChartPrefs.style === "bars"
                 label: qsTr("Balken je")
                 AppComboBox {
                     Layout.preferredWidth: 200 * Theme.textScale
@@ -195,28 +246,7 @@ ScrollView {
                 }
             }
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
-                   text: qsTr("Balken zeigen den durchschnittlichen Saldo je Monat (bei kurzen Zeiträumen je Tag, ab sechs Jahren je Jahr) und machen Trends und Jahre vergleichbar. Gestrichelte Linien markieren den Jahreswechsel. Auch per Rechtsklick auf den Saldoverlauf umschaltbar.") }
-        }
-        // SettingsView.swift › MerchantLogoSettingsSection (GitHub #33); needs an open vault
-        SettingsFormSection {
-            title: qsTr("Händler-Logos")
-            enabled: AppModel.isUnlocked
-            footer: qsTr("Ohne Anbieter zeigt GiroCrab mitgelieferte Markenzeichen, sonst Monogramme und Kategorie-Symbole. Mit Anbieter werden Favicons geladen und verschlüsselt im Tresor zwischengespeichert. Übertragen wird nur die Händler-Domain (z. B. lidl.de) – keine Beträge, keine Kontodaten.")
-            SettingsFormRow {
-                label: qsTr("Logos aus dem Internet laden")
-                AppComboBox {
-                    Layout.preferredWidth: 200 * Theme.textScale
-                    model: [{ id: "off", title: qsTr("Aus") }, { id: "duckduckgo", title: qsTr("DuckDuckGo") },
-                            { id: "google", title: qsTr("Google") }]
-                    textRole: "title"; valueRole: "id"
-                    currentIndex: Math.max(0, ["off", "duckduckgo", "google"].indexOf(MerchantLogos.provider))
-                    onActivated: MerchantLogos.setProvider(currentValue)
-                }
-            }
-            Button {
-                text: qsTr("Logo-Cache leeren")
-                onClicked: MerchantLogos.clearLogoCache()
-            }
+                   text: qsTr("Diagrammart (Linie, Balken, Kreis) und Balkenbreite wählen Sie auch direkt unter dem Diagramm. Balken zeigen den durchschnittlichen Saldo je Monat (bei kurzen Zeiträumen je Tag, ab sechs Jahren je Jahr) und machen Trends und Jahre vergleichbar. Gestrichelte Linien markieren den Jahreswechsel.") }
         }
         // AutomationSettings.swift › AutoSyncSettingsSection (#546): kept outside the vault (QSettings
         // `[autoSync] hours`), so it is active again after a relaunch. Logic: AutoSync.qml

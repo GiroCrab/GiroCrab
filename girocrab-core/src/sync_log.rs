@@ -31,6 +31,9 @@ const ROW_OVERHEAD: i64 = 64;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SyncLogOutcome {
     Ok,
+    /// The sync stored what it could read, but parts failed (#1627): the
+    /// message says which, e.g. bookings the bank wanted a TAN for.
+    Partial,
     Error,
     Cancelled,
 }
@@ -39,6 +42,7 @@ impl SyncLogOutcome {
     fn as_str(self) -> &'static str {
         match self {
             SyncLogOutcome::Ok => "ok",
+            SyncLogOutcome::Partial => "partial",
             SyncLogOutcome::Error => "error",
             SyncLogOutcome::Cancelled => "cancelled",
         }
@@ -47,6 +51,7 @@ impl SyncLogOutcome {
     fn parse(s: &str) -> Self {
         match s {
             "ok" => SyncLogOutcome::Ok,
+            "partial" => SyncLogOutcome::Partial,
             "cancelled" => SyncLogOutcome::Cancelled,
             _ => SyncLogOutcome::Error,
         }
@@ -104,7 +109,7 @@ pub struct SyncLogEntry {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SyncLogFilter {
     pub connection_id: Option<i64>,
-    /// Only failed syncs.
+    /// Only failed and partial syncs.
     pub only_errors: bool,
     /// Words (all must occur) in the connection name or the message.
     pub search: Option<String>,
@@ -351,6 +356,32 @@ impl Vault {
         )?;
         prune(&db, now, keep_ms, max_bytes)
     }
+
+    /// A data import in the log: no bank login, so `name` fills the column its name fills
+    /// otherwise (an empty one shows as "–").
+    pub(crate) fn log_import(
+        &self,
+        name: &str,
+        outcome: SyncLogOutcome,
+        message: &str,
+        imported: u32,
+    ) -> CoreResult<()> {
+        let db = self.db()?;
+        let now = now_ms();
+        db.execute(
+            "INSERT INTO sync_log(ts_ms, connection_id, connection_name, source, outcome, message, imported)
+             VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                now,
+                name,
+                SyncLogSource::Manual.as_str(),
+                outcome.as_str(),
+                scrub(message, ""),
+                imported
+            ],
+        )?;
+        prune(&db, now, KEEP_MS, MAX_BYTES)
+    }
 }
 
 #[uniffi::export]
@@ -384,7 +415,7 @@ impl Vault {
             wh.push(format!("connection_id = ?{}", args.len()));
         }
         if filter.only_errors {
-            wh.push("outcome = 'error'".into());
+            wh.push("outcome IN ('error', 'partial')".into());
         }
         if let Some(q) = filter.search.as_deref() {
             for term in q.split_whitespace() {

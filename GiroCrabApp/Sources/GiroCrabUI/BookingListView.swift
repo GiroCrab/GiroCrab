@@ -1,9 +1,12 @@
 import SwiftUI
 import GiroCrabCore
+#if os(macOS)
+import AppKit
+#endif
 
 /// Column 2: calm booking stream. Fills the space between sidebar and
-/// inspector, bookings grouped into white day cards
-/// with the daily sum in the card header.
+/// inspector, bookings grouped into flat day sections separated by
+/// full-width dividers instead of cards.
 struct BookingStreamView: View {
     @Environment(\.bookingDensity) private var density
     @Environment(\.textScale) private var textScale
@@ -13,9 +16,6 @@ struct BookingStreamView: View {
 
     @Environment(AppModel.self) private var model
     @FocusState private var focused: Bool
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var hSize
-    #endif
 
     var body: some View {
         @Bindable var model = model
@@ -26,8 +26,15 @@ struct BookingStreamView: View {
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
                 // Security lock: first, above everything else (stays visible).
-                BankingPolicyBanner()
-                AnnouncementBanner()
+                // Outside the ScrollView like the header: they end where the cards below end, not
+                // under the scroll bar (#1535).
+                VStack(spacing: 0) {
+                    BankingPolicyBanner()
+                    AnnouncementBanner()
+                }
+                #if os(macOS)
+                .padding(.trailing, scrollerInset)
+                #endif
                 if let focus = model.merchantFocus {
                     MerchantFocusBar(focus: focus)
                 }
@@ -36,7 +43,7 @@ struct BookingStreamView: View {
                 #endif
                 ScrollView {
                     // Spacing 0: the stream below is one flat run of day headers and
-                    // rows that form the day cards; everything above it is one block.
+                    // rows; dividers provide the structure, everything above is one block.
                     LazyVStack(alignment: .leading, spacing: 0) {
                         #if !os(iOS)
                         // The scroll-to-top target is the very first thing in the scroll
@@ -102,11 +109,11 @@ struct BookingStreamView: View {
                                 .padding(.top, 14)
                         }
                     }
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, 16)
                     #if os(iOS)
                     .padding(.top, 4)
                     #endif
-                    .padding(.bottom, 18)
+                    .padding(.bottom, 14)
                     .frame(maxWidth: .infinity)
                     #if os(macOS)
                     // One value, so the view re-runs only when a scroller comes or goes, not at every
@@ -117,6 +124,8 @@ struct BookingStreamView: View {
                     #endif
                 }
                 .coordinateSpace(name: StreamDayTracker.space)
+                // anchor for the navigation UI tests (GiroCrabApp/Xcode/UITests)
+                .accessibilityIdentifier("bookings.list")
                 .frame(minHeight: 0, maxHeight: .infinity)
                 .scrollBounceBehavior(.basedOnSize)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -129,17 +138,7 @@ struct BookingStreamView: View {
                     }
                 }
             }
-            .background(Theme.canvas)
-            #if os(iOS)
-            // iPhone: the detail column is not reachable by tapping, so show it as a sheet.
-            .capturableSheet(isPresented: Binding(
-                get: { hSize == .compact && model.showBookingSheet && model.selectedBookingID != nil },
-                set: { if !$0 { model.showBookingSheet = false } }
-            )) {
-                NavigationStack { InspectorView() }
-                    .presentationDetents([.medium, .large])
-            }
-            #endif
+            .background(Theme.systemBackground)
             // Drop a receipt anywhere on the stream: matched by amount/date/merchant.
             .dropDestination(for: URL.self) { urls, _ in
                 model.dropAnywhere(urls)
@@ -185,13 +184,21 @@ struct BookingStreamView: View {
         .focusEffectDisabled()
         .focused($focused)
         .onAppear {
-            focused = model.options.screenshotPath == nil
+            // also runs when a sidebar selection brings the list back, e.g. after a depot
+            if model.listMayTakeFocusOnAppear { focused = true }
             #if os(macOS)
             ClickModifiers.install()
             #endif
         }
         .onKeyPress(.downArrow) { model.moveSelection(1); return .handled }
         .onKeyPress(.upArrow) { model.moveSelection(-1); return .handled }
+        // Bild↓/Bild↑ page through the list, Pos1/Ende jump to its ends (GitHub #1561);
+        // `SelectionScroller` keeps the selected row in view, also when the target row
+        // is already selected (`keyboardScrollToken`).
+        .onKeyPress(.pageDown) { model.moveSelection(AppModel.keyboardPageStep); return .handled }
+        .onKeyPress(.pageUp) { model.moveSelection(-AppModel.keyboardPageStep); return .handled }
+        .onKeyPress(.home) { model.moveSelection(-Int.max); return .handled }
+        .onKeyPress(.end) { model.moveSelection(Int.max); return .handled }
         .onKeyPress(.return) {
             // The balance chart sits inside the list: with keyboard focus there,
             // Return belongs to the chart (jump to the chosen day).
@@ -214,7 +221,7 @@ struct BookingStreamView: View {
         .onCommand(#selector(NSResponder.selectAll(_:))) { model.selectAllBookings() }
         // ⌘C copies the selected booking (Edit ▸ Copy)
         .onCopyCommand {
-            guard let b = model.selectedBooking else { return [] }
+            guard redaction.allowsWholeBookingCopy, let b = model.selectedBooking else { return [] }
             return [NSItemProvider(object: b.clipboardLine as NSString)]
         }
         #endif
@@ -250,7 +257,8 @@ struct BookingStreamView: View {
                         DemoBanner()
                     }
                     #if os(iOS)
-                    Picker("Ansicht", selection: scope) {
+                    // writes through `selectScope` like the macOS toolbar picker: a chosen category ends
+                    Picker("Ansicht", selection: Binding(get: { scope.wrappedValue }, set: { model.selectScope($0) })) {
                         ForEach(BookingScope.ordered, id: \.self) { Text($0.shortTitle).tag($0) }
                     }
                     .pickerStyle(.segmented)
@@ -264,11 +272,15 @@ struct BookingStreamView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 6)
                 #else
-                .padding(.horizontal, 20)
-                .padding(.top, 18)
-                .padding(.bottom, ViewLayout.cardGap)
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, ViewLayout.sectionSpacing)
                 #endif
                 .frame(maxWidth: .infinity)
+                // Full-width line between the pinned header and the scroll content.
+                #if os(macOS)
+                .overlay(alignment: .bottom) { Divider() }
+                #endif
                 .padding(.trailing, scrollerInset)
     }
 
@@ -315,25 +327,30 @@ private struct StreamAnalysisCards: View {
             #if os(iOS)
             if cards.cashflow {
                 DisclosureGroup("Cashflow-Analyse", isExpanded: $showCashflowIOS) {
-                    VStack(spacing: ViewLayout.cardGap) {
+                    VStack(spacing: 0) {
                         CashflowCard()
-                        if cards.budgets { BudgetProgressCard() }
+                        if cards.budgets {
+                            Divider()
+                            BudgetProgressCard()
+                        }
                     }
-                    .padding(.top, 8)
                 }
                 .appFont(.subheadline, weight: .medium)
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .frame(maxWidth: .infinity)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
+                .flatSection(horizontal: 14, vertical: 6)
             } else {
                 BudgetProgressCard()
             }
             #else
-            if cards.cashflow {
-                CashflowCard().transition(Motion.slide(.top))
-            }
-            if cards.budgets {
-                BudgetProgressCard().transition(Motion.slide(.top))
+            VStack(spacing: 0) {
+                if cards.cashflow {
+                    CashflowCard().transition(Motion.slide(.top))
+                }
+                if cards.cashflow && cards.budgets {
+                    Divider()
+                }
+                if cards.budgets {
+                    BudgetProgressCard().transition(Motion.slide(.top))
+                }
             }
             #endif
         }
@@ -374,7 +391,7 @@ private struct BookingScopePicker: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        Picker("Ansicht", selection: Binding(get: { model.scope }, set: { model.scope = $0 })) {
+        Picker("Ansicht", selection: Binding(get: { model.scope }, set: { model.selectScope($0) })) {
             ForEach(BookingScope.ordered, id: \.self) { Text($0.title).tag($0) }
         }
         .pickerStyle(.segmented)
@@ -408,43 +425,16 @@ struct MerchantFocusBar: View {
                 .help("Händler-Filter aufheben und zur vorherigen Ansicht zurückkehren")
         }
         .appFont(.callout)
-        .padding(.horizontal, 20).padding(.vertical, 8)
+        .padding(.horizontal, 16).padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card)
         .overlay(alignment: .bottom) { Divider() }
     }
 }
 
+/// The stream is one flat run of rows: no rounded day cards, no strokes.
 struct DayCardSegment: ViewModifier {
-    @Environment(\.bookingDensity) private var density
-    let isTop: Bool
-    let isBottom: Bool
-
     func body(content: Content) -> some View {
-        let r: CGFloat = 12
-        let shape = UnevenRoundedRectangle(
-            topLeadingRadius: isTop ? r : 0, bottomLeadingRadius: isBottom ? r : 0,
-            bottomTrailingRadius: isBottom ? r : 0, topTrailingRadius: isTop ? r : 0,
-            style: .continuous)
-        if density == .compact {
-            content.frame(maxWidth: .infinity)
-        } else {
-            content
-                .frame(maxWidth: .infinity)
-                .background(shape.fill(Theme.card))
-                .clipShape(shape)
-                .overlay {
-                    // The border of the whole card: stroke a shape that reaches 1 pt past
-                    // an open edge and clip it, so only top/bottom slices draw that edge.
-                    Color.clear.overlay {
-                        shape.strokeBorder(Theme.border, lineWidth: 1)
-                            .padding(.top, isTop ? 0 : -1)
-                            .padding(.bottom, isBottom ? 0 : -1)
-                    }
-                    .clipped()
-                    .allowsHitTesting(false)
-                }
-        }
+        content.frame(maxWidth: .infinity)
     }
 }
 
@@ -478,12 +468,12 @@ struct DayHeader: View {
                         .help("Kontostand am Ende des Tages")
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, density == .compact ? 4 : 10)
+            .padding(.horizontal, 12)
+            .padding(.vertical, density == .compact ? 3 : 6)
             .background(marked ? Theme.accent.opacity(0.12) : Color.clear)
-            Rectangle().fill(Theme.border).frame(height: 1)
+            Divider()
         }
-        .modifier(DayCardSegment(isTop: true, isBottom: false))
+        .modifier(DayCardSegment())
     }
 }
 
@@ -554,10 +544,11 @@ private extension View {
     func trackScrollDay(_ day: String) -> some View { modifier(StreamDayTracker(day: day)) }
 }
 
-/// One booking of a day card; the last one closes the card.
+/// One booking row of a flat day section; the last one ends the day's dividers.
 struct DayCardRow: View {
     @Environment(\.textScale) private var textScale
     @Environment(\.bookingDensity) private var density
+    @Environment(\.reportRedaction) private var redaction
     @Environment(AppModel.self) private var model
     let booking: Booking
     let isLast: Bool
@@ -568,54 +559,58 @@ struct DayCardRow: View {
     var body: some View {
         let b = booking
         VStack(spacing: 0) {
-                BookingRow(booking: b, compactDetailsCollapsed: compactDetailsCollapsed, balance: balance)
+                BookingRow(booking: b, compactDetailsCollapsed: compactDetailsCollapsed, balance: balance) {
+                    selectRow(togglesDetails: false)
+                }
                     .dropDestination(for: URL.self) { urls, _ in
                         guard model.attach(urls, to: b) else { return false }
                         model.selectedBookingID = b.id
                         return true
                     }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        #if os(macOS)
+                    #if os(macOS)
+                    .modifier(BookingRowClicks(selectRow: { flags in
                         // Finder-style: ⌘-click adds/removes, ⇧-click selects a range.
-                        let flags = ClickModifiers.atLastMouseDown
-                        if density == .compact, model.selectedBookingID == b.id,
-                           !flags.contains(.command), !flags.contains(.shift) {
-                            compactDetailsCollapsed.toggle()
-                        } else {
-                            compactDetailsCollapsed = false
-                        }
-                        model.selectBooking(b.id, toggle: flags.contains(.command), extend: flags.contains(.shift),
-                                            fromListClick: true)
-                        #else
-                        if density == .compact, model.selectedBookingID == b.id {
-                            compactDetailsCollapsed.toggle()
-                        } else {
-                            compactDetailsCollapsed = false
-                        }
-                        model.selectBooking(b.id)
-                        #endif
-                        model.showBookingSheet = true
-                    }
-                    .modifier(RowSelectionTraits(id: b.id))
-                    // simultaneous, so single clicks keep selecting without the double-click delay
+                        selectRow(toggle: flags.contains(.command), extend: flags.contains(.shift))
+                    }, openNote: { model.editNote(for: b) }))
+                    #else
+                    .contentShape(Rectangle())
+                    .onTapGesture { selectRow() }
                     .simultaneousGesture(TapGesture(count: 2).onEnded { model.editNote(for: b) })
+                    #endif
+                    .modifier(RowSelectionTraits(id: b.id))
                     .contextMenu { rowMenu(b) }
                     #if os(macOS)
-                    // onto a sidebar category (#366); the payload is read when the drag starts
-                    .draggable(BookingDrag.payload(model.categorizeTargets(for: b).map(\.id)))
+                    // The payload is read when a row drag starts outside the selectable text; in privacy mode
+                    // the JSON would carry every field and document, so only the ids for the sidebar go along.
+                    // The start uses `allowsWholeBookingCopy` (privacy and report mode); when another app later
+                    // asks for the JSON, `BookingDragItem` checks `exportAllowed` again (privacy mode, locked vault),
+                    // since the view's redaction environment is not available there.
+                    .onDrag { model.dragItem(for: b).itemProvider(json: redaction.allowsWholeBookingCopy) }
                     #endif
             if !isLast || density == .compact {
-                Rectangle().fill(Theme.border.opacity(0.7)).frame(height: 1)
-                    .padding(.leading, density == .compact ? 14 : 64)
+                Divider()
+                    .padding(.leading, density == .compact ? 12 : 48)
             }
         }
-        .modifier(DayCardSegment(isTop: false, isBottom: isLast))
+        .modifier(DayCardSegment())
         .onChange(of: model.selectedBookingID) { _, id in
             if id != booking.id { compactDetailsCollapsed = false }
         }
         // the row is reused for another booking (positional identity, `StreamItem`)
         .onChange(of: booking.id) { compactDetailsCollapsed = false }
+    }
+
+    private func selectRow(toggle: Bool = false, extend: Bool = false, togglesDetails: Bool = true) {
+        if density == .compact, model.selectedBookingID == booking.id, !toggle, !extend {
+            if togglesDetails { compactDetailsCollapsed.toggle() }
+        } else {
+            compactDetailsCollapsed = false
+        }
+        model.selectBooking(booking.id, toggle: toggle, extend: extend, fromListClick: true)
+        model.showBookingSheet = true
+        #if os(macOS)
+        model.focusListToken &+= 1
+        #endif
     }
 
     @ViewBuilder
@@ -624,7 +619,15 @@ struct DayCardRow: View {
         Button("Regel für diesen Händler erstellen …", systemImage: "wand.and.stars") { model.openRuleEditor(from: b) }
         Button("Notiz bearbeiten …", systemImage: "note.text") { model.editNote(for: b) }
         TagsMenu(model: model, booking: b)
-        Button("Umsatz aufteilen (Splitbuchung) …", systemImage: "arrow.triangle.branch") { model.splitBooking = b }
+        // #1663: a common share opens the sheet with that share already in the second part
+        Menu("Umsatz aufteilen (Splitbuchung)", systemImage: "arrow.triangle.branch") {
+            ForEach(SplitMath.shares, id: \.self) { percent in
+                Button { model.openSplit(b, percent: percent) } label: { Text(verbatim: SplitMath.label(percent)) }
+            }
+            Divider()
+            Button("Andere Aufteilung …") { model.openSplit(b) }
+        }
+        RefundLinkMenu(model: model, booking: b)
         LoanAssignMenu(model: model, booking: b, hidesWhenUnavailable: true)
         OfflineBookingMenu(model: model, booking: b)
         Divider()
@@ -636,7 +639,11 @@ struct DayCardRow: View {
             .disabled(!model.canTransfer)
         Button("Als Dauerauftrag anlegen …", systemImage: "repeat") { model.newStandingOrder(from: b) }
             .disabled(!model.canMakeStandingOrder(from: b))
-        Button("Umsatz kopieren", systemImage: "doc.on.doc") { copyToPasteboard(b.clipboardLine) }
+        Button("Umsatz kopieren", systemImage: "doc.on.doc") {
+            guard redaction.allowsWholeBookingCopy else { return }
+            copyToPasteboard(b.clipboardLine)
+        }
+        .disabled(!redaction.allowsWholeBookingCopy)
         exportMenuButton(for: b)
         Divider()
         Button(b.checked ? "Als neu markieren" : "Als geprüft markieren", systemImage: "checkmark.circle") { model.setChecked(!b.checked, for: b) }
@@ -720,6 +727,7 @@ private struct BookingNoteIndicator: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
+                .bookingRowControl()
                 .accessibilityLabel("Notiz bearbeiten")
                 #if os(macOS)
                 .onHover { inside in
@@ -786,6 +794,7 @@ struct BookingRow: View {
     let booking: Booking
     var compactDetailsCollapsed = false
     var balance: RunningBalance?
+    var onTextSingleClick: (() -> Void)?
     /// Amazon orders: drill-down of all items (and the refunded order's items)
     /// below the row; collapsed rows keep the uniform list height.
     @State private var amazonExpanded = false
@@ -826,6 +835,7 @@ struct BookingRow: View {
                     .foregroundStyle(Theme.secondary)
                     .lineLimit(1)
                     .fixedSize()
+                    .bookingNoteOccupied()
                     .frame(width: 80 * textScale, alignment: .leading)
             }
             MerchantSignet(merchant: booking.merchant, categorySymbol: booking.categorySymbol, size: isSingleLine ? 26 : 36, showNewDot: !booking.checked)
@@ -837,13 +847,11 @@ struct BookingRow: View {
                             .strokeBorder(Theme.secondary, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
                     }
                 }
+                .bookingNoteOccupied()
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
-                    Text(booking.merchant.name.isEmpty ? booking.bookingText : booking.merchant.name)
-                        .sensitive()
-                        .appFont(.body, weight: .semibold)
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(showsDetails ? nil : 1)
+                    BookingRowText(booking.merchant.name.isEmpty ? booking.bookingText : booking.merchant.name,
+                                   prominent: true, wraps: showsDetails, onSingleClick: onTextSingleClick)
                         .fixedSize(horizontal: false, vertical: true)
                         .layoutPriority(1)
                     if booking.documentCount > 0 {
@@ -859,6 +867,7 @@ struct BookingRow: View {
                             .help("Wiederkehrende Buchung")
                             .accessibilityLabel("Wiederkehrend")
                     }
+                    RefundLinkMarker(booking: booking)
                     if isSingleLine && showsCategoryChip {
                         // Keep the name and amount first. Show the category only
                         // when its complete label fits; the purpose yields first.
@@ -877,14 +886,11 @@ struct BookingRow: View {
                         .layoutPriority(-1)
                     }
                     if isSingleLine, !visiblePurpose.isEmpty {
-                        Text(visiblePurpose)
-                            .sensitive()
-                            .appFont(.callout)
-                            .foregroundStyle(Theme.secondary)
-                            .lineLimit(1)
+                        BookingRowText(visiblePurpose, onSingleClick: onTextSingleClick)
                             .layoutPriority(-2)
                     }
                 }
+                .bookingNoteOccupied()
                 if !showsDetails && !isSingleLine {
                     HStack(spacing: 6) {
                         #if !os(iOS)
@@ -908,11 +914,7 @@ struct BookingRow: View {
                             let itemsText = refundSource.map { "· \($0.items)  ↩" }
                                 ?? (ref.items.isEmpty ? nil : "· \(ref.items)")
                             if let itemsText {
-                                Text(itemsText)
-                                    .sensitive()
-                                    .appFont(.callout)
-                                    .foregroundStyle(Theme.secondary)
-                                    .lineLimit(1)
+                                BookingRowText(itemsText, onSingleClick: onTextSingleClick)
                                     .layoutPriority(-1)
                                     .help(ref.isRefund
                                           ? "Erstattung für Bestellung #\(ref.code)"
@@ -949,15 +951,12 @@ struct BookingRow: View {
                                         .foregroundStyle(Theme.tertiary)
                                 }
                                 .buttonStyle(.borderless)
+                                .bookingRowControl()
                                 .help(amazonExpanded ? "Artikel einklappen" : "Alle Artikel anzeigen")
                                 .accessibilityLabel(amazonExpanded ? Text("Artikel einklappen") : Text("Alle Artikel anzeigen"))
                             }
                         } else if density == .compact, !density.purpose(for: booking).isEmpty {
-                            Text(density.purpose(for: booking))
-                                .sensitive()
-                                .appFont(.callout)
-                                .foregroundStyle(Theme.secondary)
-                                .lineLimit(1)
+                            BookingRowText(density.purpose(for: booking), onSingleClick: onTextSingleClick)
                                 .layoutPriority(-1)
                         } else if let counter = model.counterAccount(for: booking) {
                             Text("· ⇄ \(counter.name)")
@@ -974,6 +973,7 @@ struct BookingRow: View {
                                 .layoutPriority(-1)
                         }
                     }
+                    .bookingNoteOccupied()
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .clipped()
                 }
@@ -983,6 +983,7 @@ struct BookingRow: View {
             Spacer(minLength: isSingleLine ? 0 : 8)
             HStack(spacing: 4) {
                 BookingNoteIndicator(booking: booking)
+                    .bookingNoteOccupied()
                 // Reserve both slots so the note stays beside the checkmark even on unchecked rows.
                 ZStack {
                     if booking.checked, model.lingeringBookingID != booking.id {
@@ -1039,18 +1040,16 @@ struct BookingRow: View {
                         .accessibilityLabel(Text(verbatim: "\(String(localized: "Saldo")): \(redaction.masking(balance.text, .amounts))"))
                 }
             }
+            .bookingNoteOccupied()
         }
         if (showsDetails || density == .standard), amazonRef == nil, !visiblePurpose.isEmpty {
-            Text(visiblePurpose)
-                .sensitive()
-                .appFont(.callout)
-                .foregroundStyle(Theme.secondary)
-                .lineLimit(showsDetails ? nil : 1)
+            BookingRowText(visiblePurpose, wraps: showsDetails, onSingleClick: onTextSingleClick)
                 .fixedSize(horizontal: false, vertical: true)
+                .bookingNoteOccupied()
                 .padding(.leading, detailInset)
         }
         if showsDetails {
-            BookingInlineDetails(booking: booking)
+            BookingInlineDetails(booking: booking, showsCategoryDropdown: showsCategoryChip, onTextSingleClick: onTextSingleClick)
                 .padding(.top, 4)
                 .padding(.leading, detailInset)
         }
@@ -1060,26 +1059,25 @@ struct BookingRow: View {
                 if let source = model.amazonRefundSource(booking) {
                     Text("Erstattung zu:").appFont(.caption2).foregroundStyle(Theme.tertiary)
                     ForEach(source.list, id: \.self) { item in
-                        Text(item).sensitive().appFont(.callout).foregroundStyle(Theme.secondary)
-                            .textSelection(.enabled)
+                        orderItemText(item)
                     }
                 } else {
                     ForEach(ref.itemList, id: \.self) { item in
-                        Text(item).sensitive().appFont(.callout).foregroundStyle(Theme.secondary)
-                            .textSelection(.enabled)
+                        orderItemText(item)
                     }
                 }
             }
+            .bookingNoteOccupied()
             .padding(.leading, detailInset)
             .padding(.bottom, 4)
         }
         }
         #if os(macOS)
-        .frame(minHeight: (effectiveDensity == .compact ? 28 : 44) * textScale, alignment: .top)
+        .frame(minHeight: (effectiveDensity == .compact ? 26 : 36) * textScale, alignment: .top)
         #else
-        .frame(minHeight: 44, alignment: .top)
+        .frame(minHeight: 40, alignment: .top)
         #endif
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .padding(.vertical, effectiveDensity.verticalPadding * textScale)
         .background {
             ZStack {
@@ -1090,6 +1088,16 @@ struct BookingRow: View {
         }
         // the row is reused for another booking (positional identity, `StreamItem`)
         .onChange(of: booking.id) { amazonExpanded = false }
+    }
+
+    @ViewBuilder
+    private func orderItemText(_ item: String) -> some View {
+        let text = Text(item).sensitive().appFont(.callout).foregroundStyle(Theme.secondary)
+        if redaction.allowsBookingTextCopy {
+            text.textSelection(.enabled)
+        } else {
+            text
+        }
     }
 }
 
@@ -1119,7 +1127,19 @@ private struct SelectionSummaryBar: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if model.isMultiSelection {
+        if model.isSelectingAllBookings || model.selectAllAfterReload {
+            // ⌘A loads the rest of the list first (#1696): no partial count or sum meanwhile
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Alle \(model.bookingCountLabel) Buchungen werden ausgewählt …")
+                    .appFont(.callout, weight: .medium, monospacedDigit: true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 20).padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .background(.bar)
+            .overlay(alignment: .top) { Divider() }
+        } else if model.isMultiSelection {
             let totals = model.selectionTotals
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text("\(model.selectedBookingIDs.count) Buchungen ausgewählt")
@@ -1195,14 +1215,39 @@ private struct SelectionScroller: View {
                 guard let id else { return }
                 // the day jump already scrolled to the day: do not override it
                 if model.jumpSelectedBookingID == id { model.jumpSelectedBookingID = nil; return }
-                // Every row is an element of the lazy stream, so the proxy finds it
-                // even while it is off-screen; its target is its position (`StreamItem`).
-                guard let slot = model.streamSlots.booking[id] else { return }
-                withAnimation(Motion.animation(.easeOut(duration: 0.15))) {
-                    // Expanded rows can exceed the viewport: keep their title visible.
-                    proxy.scrollTo(slot, anchor: density == .standard ? nil : .top)
-                }
+                scroll(to: id)
             }
+            // A keyboard move onto the row that is already selected (Pos1 on the first row,
+            // Ende/Bild↓ on the last) changes no selection: scroll to it anyway.
+            .onChange(of: model.keyboardScrollToken) { _, _ in
+                guard let id = model.selectedBookingID else { return }
+                scroll(to: id)
+            }
+    }
+
+    private func scroll(to id: Booking.ID) {
+        let byKeyboard = model.keyboardSelectedBookingID == id
+        model.keyboardSelectedBookingID = nil
+        // Every row is an element of the lazy stream, so the proxy finds it
+        // even while it is off-screen; its target is its position (`StreamItem`).
+        // „Neue Umsätze“ shows its cards instead of the stream.
+        guard let slot = model.showsNewBookings ? .newBooking(id) : model.streamSlots.booking[id] else { return }
+        // Without animation for the keyboard: while an arrow key is held down each step restarted
+        // it, and the list fell behind the selection until the key was released.
+        withAnimation(byKeyboard ? nil : Motion.animation(.easeOut(duration: 0.15))) {
+            proxy.scrollTo(slot, anchor: SelectionScrollAnchor.anchor(density: density, byKeyboard: byKeyboard))
+        }
+    }
+}
+
+/// Where the stream scrolls a newly selected booking to (#993).
+enum SelectionScrollAnchor {
+    /// Keyboard moves in a dense list pin the row to the top: an expanded row can exceed
+    /// the viewport, and its title must stay visible. A click hits a row that is already
+    /// visible: scroll only as far as needed (usually not at all), so the row expands in
+    /// place instead of the whole list jumping.
+    static func anchor(density: BookingDensity, byKeyboard: Bool) -> UnitPoint? {
+        density != .standard && byKeyboard ? .top : nil
     }
 }
 
@@ -1210,22 +1255,55 @@ private struct SelectionScroller: View {
 /// ("Ohne Kategorie" like the sidebar entry, in the warning colour).
 struct BookingCategoryLabel: View {
     let booking: Booking
+    var showsPath = false
     @Environment(AppModel.self) private var model
+    #if os(macOS)
+    @State private var showsPicker = false
+    #endif
 
     var body: some View {
         let none = booking.categoryName.isEmpty
         let color = none ? Theme.warning : Color.readable(hex: booking.categoryColorHex)
         HStack(spacing: 3) {
-            Image(systemName: none ? "questionmark.folder" : (booking.categorySymbol.isEmpty ? "tag.fill" : booking.categorySymbol))
+            #if os(macOS)
+            // A tap target, not a `Button`: SwiftUI registers every button for keyboard focus, and
+            // each row a scroll brought in rebuilt that registry for the whole list (the largest
+            // share of main-thread time while scrolling). To assistive technologies it stays a button.
+            HStack(spacing: 3) {
+                label(none: none)
+                Image(systemName: "chevron.down").appFont(.caption2).accessibilityHidden(true)
+            }
+            .foregroundStyle(color)
+            .contentShape(Rectangle())
+            .onTapGesture { showsPicker = true }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { showsPicker = true }
+            .bookingRowControl()
+            .capturablePopover(isPresented: $showsPicker, arrowEdge: .bottom) {
+                BookingCategoryPicker(booking: booking) { showsPicker = false }
+                    .environment(model)
+            }
+            .onChange(of: booking.id) { showsPicker = false }
+            #else
+            label(none: none).foregroundStyle(color)
+            #endif
+            if none { BookingSuggestionHint(booking: booking) }
+        }
+    }
+
+    private func label(none: Bool) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: none
+                ? "questionmark.folder"
+                : (booking.categorySymbol.isEmpty ? SymbolCatalog.defaultCategorySymbol : booking.categorySymbol))
                 .appFont(.caption)
-            Text(none ? model.uncategorizedLabel : booking.categoryName)
+            let name = showsPath && !booking.categoryPath.isEmpty ? booking.categoryPath : booking.categoryName
+            Text(none ? model.uncategorizedLabel : name)
                 .sensitive(.labels)
                 .appFont(.callout, weight: .medium)
                 .lineLimit(1)
-                .foregroundStyle(color)
-            if none { BookingSuggestionHint(booking: booking) }
         }
-        .foregroundStyle(color)
     }
 }
 
@@ -1370,7 +1448,7 @@ struct LoadMoreBookingsFooter: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            Text("\(model.bookings.count) von \(model.bookings.count + model.remainingBookingCount) Buchungen geladen – ältere Buchungen sind noch nicht sichtbar.")
+            Text("\(model.loadedMatchingCount) von \(model.loadedMatchingCount + model.remainingBookingCount) Buchungen geladen – ältere Buchungen sind noch nicht sichtbar.")
                 .appFont(.caption).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             // always laid out, only faded: the footer keeps its height while a page loads
@@ -1415,20 +1493,17 @@ struct WindowTitle: ViewModifier {
     }
 }
 
-/// Toolbar of the booking list. macOS: customizable (View › Symbolleiste
-/// anpassen …) – Überweisen and Abrufen are shown by default, the rest can be
-/// added; every command is also in the menu bar. iOS: unchanged.
+/// Toolbar of the booking list. macOS: built from the stored `ToolbarLayout` (#2049), a plain toolbar
+/// without SwiftUI's customization; every command is also in the menu bar. iOS: unchanged.
 ///
-/// macOS: the modifier's body reads no model state and holds no `@AppStorage`; each item's
+/// macOS: the modifier's body reads no model state and holds no `@AppStorage` (only the observable
+/// `ToolbarLayoutStore.shared.layout`, which changes only when the layout does); each item's
 /// content is a view of its own that reads what it shows. Rebuilding the toolbar content
 /// re-bridges every item to AppKit (`ToolbarBridge`), so it must not happen on each sidebar
 /// or booking selection: a read here (or an `@AppStorage`, which never compares equal when
 /// the parent re-creates this modifier) did exactly that.
 struct MainToolbar: ViewModifier {
     @Environment(AppModel.self) private var model
-    #if os(iOS)
-    @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
-    #endif
 
     func body(content: Content) -> some View {
         #if os(iOS)
@@ -1444,84 +1519,39 @@ struct MainToolbar: ViewModifier {
                     Button { model.openBookingExport() } label: { Label("Umsätze exportieren …", systemImage: "square.and.arrow.up") }
                     Button { model.showPrintSheet = true } label: { Label("Drucken …", systemImage: "printer") }
                     Button { model.openRuleEditor() } label: { Label("Regeln", systemImage: "wand.and.stars") }
-                    Toggle(isOn: $privacyMode) { Label("Privatmodus", systemImage: "eye.slash") }
-                    Button { model.showSettings = true } label: { Label("Einstellungen", systemImage: "gearshape") }
-                    if model.hasOwnVault {
-                        Button { model.lock() } label: { Label("Tresor sperren", systemImage: "lock") }
-                    }
-                    if model.demoActive && (model.hasOwnVault || AppModel.vaultMayHoldRealData) {
-                        Button { model.showOwnVault() } label: { Label(AppModel.vaultMayHoldRealData ? "Zurück zum eigenen Tresor" : "Eigenes Konto anlegen", systemImage: "lock.open") }
-                    } else if !model.demoActive {
-                        Button { model.showDemo() } label: { Label("Demo-Daten-Vorschau starten", systemImage: "theatermasks") }
-                    }
+                    Divider()
+                    AppMenuItems()
                 } label: { Label("Mehr", systemImage: "ellipsis.circle") }
             }
         }
         #else
-        content.toolbar(id: "girocrab.main") {
-            ToolbarItem(id: "scope", placement: .principal) {
-                ScopeToolbarControl()
+        let layout = ToolbarLayoutStore.shared.layout
+        content.toolbar {
+            if layout.showsScope {
+                ToolbarItem(placement: .principal) { ScopeToolbarControl() }
             }
-            .defaultCustomization(.visible, options: .alwaysAvailable) // pinned: not draggable/removable, so the others keep their slots (#609)
-            ToolbarItem(id: "transfer", placement: .primaryAction) {
-                TransferToolbarButton()
+            if #available(macOS 26, *) {
+                ToolbarItemGroup(placement: .primaryAction) { MainToolbarButtons(items: layout.leading) }
+                ToolbarSpacer(.flexible, placement: .primaryAction)
+                ToolbarItemGroup(placement: .primaryAction) { MainToolbarButtons(items: layout.trailing) }
+            } else {
+                // no ToolbarSpacer before macOS 26: one group
+                ToolbarItemGroup(placement: .primaryAction) { MainToolbarButtons(items: layout.leading + layout.trailing) }
             }
-            ToolbarItem(id: "newBooking", placement: .primaryAction) {
-                NewBookingToolbarButton()
-            }
-            ToolbarItem(id: "sync", placement: .primaryAction) {
-                SyncToolbarButton()
-            }
-            ToolbarItem(id: "inspector", placement: .primaryAction) {
-                InspectorToolbarButton()
-            }
-            ToolbarItem(id: "privacy", placement: .primaryAction) {
-                PrivacyToolbarToggle()
-            }
-            extraToolbarItems
         }
+        // Ansicht › Symbolleiste ausblenden (⌥⌘T), stored with the layout so it survives a restart
+        .toolbar(layout.toolbarShown ? .automatic : .hidden, for: .windowToolbar)
         #endif
     }
-
-    #if os(macOS)
-    /// Second half of the customizable toolbar: `ToolbarContentBuilder` has no `buildBlock` for more than
-    /// 10 children, so the items are split in two (IDs, order and `showsByDefault` unchanged).
-    @ToolbarContentBuilder
-    private var extraToolbarItems: some CustomizableToolbarContent {
-        ToolbarItem(id: "palette", placement: .primaryAction, showsByDefault: false) {
-            Button { model.showCommandPalette = true } label: { Label("Befehle", systemImage: "command") }
-                .help("Befehlspalette (⌘K)")
-        }
-        ToolbarItem(id: "export", placement: .primaryAction, showsByDefault: false) {
-            Button { model.openBookingExport() } label: { Label("Umsätze exportieren", systemImage: "square.and.arrow.up") }
-                .help("Umsätze als PDF, CSV oder CAMT.053 exportieren … (#53 / #372)")
-        }
-        ToolbarItem(id: "print", placement: .primaryAction, showsByDefault: false) {
-            Button { model.showPrintSheet = true } label: { Label("Drucken", systemImage: "printer") }
-                .help("Gefilterte Buchungen drucken … (⌘P)")
-        }
-        ToolbarItem(id: "rules", placement: .primaryAction, showsByDefault: false) {
-            Button { model.openRuleEditor() } label: { Label("Regeln", systemImage: "wand.and.stars") }
-                .help("Kategorisierungsregeln … (⌥⌘K)")
-        }
-        ToolbarItem(id: "lock", placement: .primaryAction, showsByDefault: false) {
-            LockToolbarButton()
-        }
-        ToolbarItem(id: "settings", placement: .primaryAction, showsByDefault: false) {
-            SettingsLink { Label("Einstellungen", systemImage: "gearshape") }
-                .help("Einstellungen … (⌘,)")
-        }
-    }
-    #endif
 }
 
 #if os(macOS)
-/// The one pinned toolbar item: the filter of the view in the booking column.
+/// The scope toolbar item: the filter of the view in the booking column.
 private struct ScopeToolbarControl: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        // Keep one customizable toolbar item, with the filter for the current view.
+        // One toolbar item, with the filter for the current view.
         if model.mainColumn == .wealth {
             WealthScopePicker()
         } else if model.mainColumn == .documents {
@@ -1529,10 +1559,43 @@ private struct ScopeToolbarControl: View {
         } else {
             switch model.presentation {
             case .securities: DepotTabPicker()
-            // Sachwerte have neither booking scopes nor depot tabs; the item stays so the
-            // customizable toolbar keeps its layout
+            // Sachwerte have neither booking scopes nor depot tabs
             case .tangible: Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
             case .bookings: BookingScopePicker().disabled(model.sidebarRowSelection(for: .newBookings).isSelected)
+            }
+        }
+    }
+}
+
+/// The buttons of one toolbar group, in the stored order (`ToolbarLayout`).
+private struct MainToolbarButtons: View {
+    let items: [ToolbarLayout.Item]
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ForEach(items, id: \.self) { item in
+            switch item {
+            case .transfer: TransferToolbarButton()
+            case .newBooking: NewBookingToolbarButton()
+            case .sync: SyncToolbarButton()
+            case .inspector: InspectorToolbarButton()
+            case .privacy: PrivacyToolbarToggle()
+            case .palette:
+                Button { model.showCommandPalette = true } label: { Label("Befehle", systemImage: "command") }
+                    .help("Befehlspalette (⌘K)")
+            case .export:
+                Button { model.openBookingExport() } label: { Label("Umsätze exportieren", systemImage: "square.and.arrow.up") }
+                    .help("Umsätze als PDF, CSV oder CAMT.053 exportieren … (#53 / #372)")
+            case .print:
+                Button { model.showPrintSheet = true } label: { Label("Drucken", systemImage: "printer") }
+                    .help("Gefilterte Buchungen drucken … (⌘P)")
+            case .rules:
+                Button { model.openRuleEditor() } label: { Label("Regeln", systemImage: "wand.and.stars") }
+                    .help("Kategorisierungsregeln … (⌥⌘K)")
+            case .lock: LockToolbarButton()
+            case .settings:
+                SettingsLink { Label("Einstellungen", systemImage: "gearshape") }
+                    .help("Einstellungen … (⌘,)")
             }
         }
     }
@@ -1605,11 +1668,20 @@ private struct LockToolbarButton: View {
 @MainActor
 enum ClickModifiers {
     private(set) static var atLastMouseDown: NSEvent.ModifierFlags = []
+    private(set) static var bookingTextHandledMouseDown = false
+    private(set) static var bookingTextInClickSequence = false
     private static var monitor: Any?
+
+    static func handledBookingTextMouseDown() {
+        bookingTextHandledMouseDown = true
+        bookingTextInClickSequence = true
+    }
 
     static func install() {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { event in
+            bookingTextHandledMouseDown = false
+            if event.clickCount <= 1 { bookingTextInClickSequence = false }
             atLastMouseDown = event.modifierFlags.intersection([.command, .shift, .option, .control])
             return event
         }

@@ -1519,11 +1519,13 @@ fn heal_drops_splits_of_a_corrected_amount() {
         refund,
         vec![
             TransactionSplitInput {
+                uuid: None,
                 category_id: None,
                 amount_cents: 600,
                 note: String::new(),
             },
             TransactionSplitInput {
+                uuid: None,
                 category_id: None,
                 amount_cents: 400,
                 note: String::new(),
@@ -1624,11 +1626,13 @@ fn corrected_amount_clears_splits_in_both_merge_directions() {
             refund,
             vec![
                 TransactionSplitInput {
+                    uuid: None,
                     category_id: None,
                     amount_cents: 600,
                     note: String::new(),
                 },
                 TransactionSplitInput {
+                    uuid: None,
                     category_id: None,
                     amount_cents: 400,
                     note: String::new(),
@@ -1723,11 +1727,13 @@ fn stamp_only_amount_change_keeps_fitting_splits() {
         refund,
         vec![
             TransactionSplitInput {
+                uuid: None,
                 category_id: None,
                 amount_cents: 600,
                 note: String::new(),
             },
             TransactionSplitInput {
+                uuid: None,
                 category_id: None,
                 amount_cents: 400,
                 note: String::new(),

@@ -33,6 +33,10 @@ public final class CloudSyncManager {
     @ObservationIgnored private var failed: [String: Double]
     @ObservationIgnored private var cachedDeviceID: String?
     @ObservationIgnored private var folderOverride: URL?
+    /// The picked-folder error last shown (#1703), cleared once the folder is usable again.
+    @ObservationIgnored private var pickedFolderError: String?
+    /// Counts the failures a manual sync showed, so an automatic run that ends later leaves them on screen.
+    @ObservationIgnored private var manualFailures = 0
 
     public var isEnabled: Bool {
         didSet {
@@ -80,13 +84,20 @@ public final class CloudSyncManager {
         lastStats = defaults.string(forKey: K.stats)
         seen = defaults.dictionary(forKey: K.seen) as? [String: Double] ?? [:]
         failed = defaults.dictionary(forKey: K.failed) as? [String: Double] ?? [:]
-        let bookmarked = try? resolveBookmark()
+        let stored = storedFolder()
+        var bookmarked: URL?
+        if case .resolved(let url) = stored { bookmarked = url }
         #if os(macOS)
         let legacyBookmark = bookmarked?.lastPathComponent == ICloudFolderMigration.legacyFolderName
         #else
         let legacyBookmark = false
         #endif
-        if let url = bookmarked, !(isEnabled && legacyBookmark) {
+        if case .unreachable(let last) = stored {
+            // The picked folder doesn't resolve right now (e.g. iCloud Drive not ready at
+            // launch): keep it, never bind another folder instead (#1703). The first sync
+            // that still can't reach it says so.
+            folderName = last.map(ICloudFolderMigration.displayName(for:)) ?? String(localized: "Gewählter Ordner")
+        } else if let url = bookmarked, !(isEnabled && legacyBookmark) {
             folderName = ICloudFolderMigration.displayName(for: url)
             #if os(iOS)
             // iOS only sees the picked folder, not its siblings: it cannot migrate by itself.
@@ -176,6 +187,7 @@ public final class CloudSyncManager {
         #endif
         location = .folder
         lastError = nil
+        pickedFolderError = nil
         folderAccessDenied = false
         if chosen {
             folderChosen = true
@@ -191,7 +203,16 @@ public final class CloudSyncManager {
         defaults.removeObject(forKey: K.bookmark)
         folderName = nil
         lastError = nil
+        pickedFolderError = nil
         folderAccessDenied = false
+    }
+
+    /// Returns once no `sync` is running. `sync` returns at once while another
+    /// one runs; a caller that reads its result (`lastMergeFoundSnapshot`,
+    /// `lastError`) waits here first (#1503). Main actor: the next `sync` call
+    /// right after this starts before any other can.
+    public func waitUntilIdle() async {
+        while isSyncing { do { try await Task.sleep(for: .milliseconds(100)) } catch { return } }
     }
 
     /// Merges the other devices' snapshots into `vault`, then writes this
@@ -200,12 +221,19 @@ public final class CloudSyncManager {
     ///   - remoteKey: key pasted from another device, for snapshots this
     ///     vault's key doesn't open.
     ///   - mergeOnly: merge but don't write (used while adopting a pasted key).
-    public func sync(vault: Vault, remoteKey: Data? = nil, mergeOnly: Bool = false) async {
+    ///   - onStart: runs once this sync holds `isSyncing`, before any work.
+    /// - Returns: false when it did not run (dev bypass, another sync running).
+    @discardableResult
+    public func sync(
+        vault: Vault, remoteKey: Data? = nil, mergeOnly: Bool = false,
+        onStart: (@MainActor () -> Void)? = nil
+    ) async -> Bool {
         // Dev bypass (`tresor-dev.girocrab`, throw-away key): never write into the user's iCloud folder.
-        guard !VaultKeyManager.keychainBypassed else { return }
-        guard !isSyncing else { return }
-        isSyncing = true; lastError = nil; keyMismatch = false; folderAccessDenied = false
+        guard !VaultKeyManager.keychainBypassed else { return false }
+        guard !isSyncing else { return false }
+        isSyncing = true; lastError = nil; pickedFolderError = nil; keyMismatch = false; folderAccessDenied = false
         defer { isSyncing = false }
+        onStart?()
         do {
             let (dir, release) = try await syncDirectory()
             defer { release() }
@@ -223,6 +251,10 @@ public final class CloudSyncManager {
                 return (r, w)
             }.value
             record(result, written)
+            if let note = Self.skippedWriteNote(mergeOnly: mergeOnly, wrote: written.wrote, merged: !result.stats.isEmpty) {
+                lastStats = note
+                defaults.set(note, forKey: K.stats)
+            }
             await refreshLegacyNotice()
             #if os(iOS)
             if location == .folder { repickFolderHint = ICloudFolderMigration.hasMovedMarker(in: dir) }
@@ -230,7 +262,11 @@ public final class CloudSyncManager {
         } catch {
             lastError = error.localizedDescription
             folderAccessDenied = Self.isFolderAccessError(error)
+            // Cleared by the next run that can read the folder (#1703).
+            pickedFolderError = folderChosen && Self.isPickedFolderError(error) ? lastError : nil
+            manualFailures += 1
         }
+        return true
     }
 
     /// Stores what a merge did: last sync time and summary, the peers'
@@ -262,6 +298,22 @@ public final class CloudSyncManager {
         }
     }
 
+    /// Text for a sync that merged nothing and wrote nothing: `SyncFolder.write`
+    /// skips a vault that never had an account, so the folder stays empty (#1703).
+    /// nil when something was written or merged, or for a merge-only run.
+    nonisolated static func skippedWriteNote(mergeOnly: Bool, wrote: Bool, merged: Bool) -> String? {
+        guard !mergeOnly, !wrote, !merged else { return nil }
+        return String(localized: "Noch nichts in iCloud gespeichert: Der Tresor wird erst synchronisiert, sobald er ein Konto enthält.")
+    }
+
+    /// Status after an automatic run whose poll went through `record`: a run
+    /// that neither wrote nor merged anything (key mismatch, unreadable peer)
+    /// keeps the previous text, e.g. the note from `skippedWriteNote`, instead
+    /// of claiming „aktualisiert“ (#1703).
+    nonisolated static func pollStats(previous: String?, recorded: String?, merged: Bool, wrote: Bool) -> String? {
+        merged || wrote ? recorded : previous
+    }
+
     /// This installation's id in the sync folder's file names.
     private var deviceID: String {
         if let cachedDeviceID { return cachedDeviceID }
@@ -282,6 +334,10 @@ public final class CloudSyncManager {
         _ = autoState.tick(changeCount: vault.changeCount(), now: Date())
     }
 
+    /// Tests only: awaited inside an automatic run once it holds `inFlight`,
+    /// before any work, so a test can keep that run going.
+    @ObservationIgnored var testingRunGate: (@MainActor () async -> Void)?
+
     func runForTesting(write: Bool, poll: Bool) async {
         guard let autoVault else { return }
         await run(vault: autoVault, write: write, poll: poll)
@@ -293,6 +349,9 @@ public final class CloudSyncManager {
     }
 
     var isAutoBusy: Bool { autoBusy }
+
+    /// Tests only: whether automatic sync holds a vault.
+    var hasAutoVaultForTesting: Bool { autoVault != nil }
 
     // MARK: automatic sync
 
@@ -331,7 +390,10 @@ public final class CloudSyncManager {
         lastSync = nil
         lastStats = nil
         lastError = nil
+        pickedFolderError = nil
         keyMismatch = false
+        folderChosen = false
+        folderAccessDenied = false
         seen = [:]
         failed = [:]
     }
@@ -383,6 +445,32 @@ public final class CloudSyncManager {
         }
     }
 
+    /// The sync after a restore (#1090): waits until no sync (manual or
+    /// automatic) runs, then starts its own. The last check and `sync` taking
+    /// `isSyncing` run on the main actor without a suspension point in between
+    /// (a same-actor call starts synchronously), so no other sync can take the
+    /// turn and make `sync` drop this one. `onStart` runs once it started.
+    /// - Parameter isCurrent: checked in that same turn; false (the vault was
+    ///   locked or swapped while waiting) drops the sync before it writes.
+    /// - Returns: false when it did not run (sync switched off or vault no
+    ///   longer current while waiting, dev bypass).
+    @discardableResult
+    public func syncWhenIdle(
+        vault: Vault, onStart: (@MainActor () -> Void)? = nil,
+        isCurrent: @MainActor () -> Bool = { true }
+    ) async -> Bool {
+        while true {
+            if let running = inFlight {
+                await running.value
+            } else if isSyncing || autoBusy {
+                try? await Task.sleep(for: .milliseconds(100))
+            } else {
+                guard isEnabled, isCurrent() else { return false }
+                return await sync(vault: vault, onStart: onStart)
+            }
+        }
+    }
+
     private func flush(_ vault: Vault) async {
         while let running = inFlight { await running.value }
         _ = autoState.tick(changeCount: vault.changeCount(), now: Date())
@@ -401,6 +489,7 @@ public final class CloudSyncManager {
         guard inFlight == nil else { return }
         // Cleared inside the task, before anyone awaiting it resumes.
         let task = Task {
+            if let gate = self.testingRunGate { await gate() }
             await self.perform(vault: vault, write: write, poll: poll)
             self.inFlight = nil
         }
@@ -409,16 +498,43 @@ public final class CloudSyncManager {
     }
 
     private func perform(vault: Vault, write: Bool, poll: Bool) async {
-        guard !autoBusy, let (dir, release) = try? await syncDirectory() as (URL, () -> Void) else { return }
+        guard !autoBusy else { return }
+        let dir: URL
+        let release: () -> Void
+        do {
+            (dir, release) = try await syncDirectory()
+        } catch {
+            // A picked folder that can't be used is shown, not skipped in silence (#1703).
+            if Self.isPickedFolderError(error) {
+                let message = error.localizedDescription
+                if lastError != message { lastError = message }
+                pickedFolderError = message
+                let denied = Self.isFolderAccessError(error)
+                if folderAccessDenied != denied { folderAccessDenied = denied }
+            }
+            return
+        }
         autoBusy = true
         defer { autoBusy = false; release() }
         let folder = SyncFolder(dir: dir, deviceID: deviceID)
+        let tracked = pickedFolderError
+        let failures = manualFailures
         if let e = await Task.detached(operation: { folder.accessError() }).value {
-            lastError = Self.folderAccessError(dir, e).localizedDescription
-            folderAccessDenied = true
+            let message = Self.folderAccessError(dir, e).localizedDescription
+            if lastError != message { lastError = message }
+            if !folderAccessDenied { folderAccessDenied = true }
+            if folderChosen { pickedFolderError = message }
             return
         }
-        folderAccessDenied = false
+        // The picked folder can be read again: its message goes, any other stays (#1703),
+        // unless a manual sync failed while this check ran.
+        if manualFailures == failures {
+            if folderAccessDenied { folderAccessDenied = false }
+            if let shown = tracked, pickedFolderError == shown {
+                if lastError == shown { lastError = nil }
+                pickedFolderError = nil
+            }
+        }
         let seen = self.seen
         let skip = seen.merging(failed) { $1 }
         let count = vault.changeCount()
@@ -443,14 +559,28 @@ public final class CloudSyncManager {
             }
             lastSync = Date()
             defaults.set(lastSync, forKey: K.last)
+            // Ein erfolgreiches Schreiben ersetzt den Hinweis „Noch nichts in iCloud gespeichert“.
+            // Ein Merge im selben Lauf überschreibt den Text anschließend über `record`.
+            lastStats = Self.writtenText(location)
+            defaults.set(lastStats, forKey: K.stats)
         }
         if let error = outcome.error { lastError = error }
         if let merge = outcome.merge {
             autoState.merged(changes: merge.stats.reduce(UInt64(0)) { $0 + $1.changes })
             lastError = nil
+            let previousStats = lastStats
             record(merge)
+            let kept = Self.pollStats(
+                previous: previousStats, recorded: lastStats,
+                merged: !merge.stats.isEmpty, wrote: outcome.written.wrote
+            )
+            if kept != lastStats {
+                lastStats = kept
+                defaults.set(kept, forKey: K.stats)
+            }
+            // `changes` also counts attached data the counters miss, e.g. a planned payment alone (#1745)
             let changed = merge.stats.contains {
-                $0.accountsAdded + $0.categoriesAdded + $0.rulesAdded + $0.bookingsAdded + $0.bookingsUpdated + $0.groupsUpdated > 0
+                $0.accountsAdded + $0.categoriesAdded + $0.rulesAdded + $0.bookingsAdded + $0.bookingsUpdated + $0.groupsUpdated > 0 || $0.changes > 0
             }
             if changed { onMerged?() }
         }
@@ -473,34 +603,73 @@ public final class CloudSyncManager {
         #if os(macOS)
         let message = String(localized: "GiroCrab darf den Sync-Ordner „\(name)“ nicht lesen. Wählen Sie ihn mit „Ordner wählen …“ aus oder erlauben Sie den Zugriff in den Systemeinstellungen unter Datenschutz & Sicherheit › Dateien und Ordner (iCloud Drive).")
         #else
-        let message = String(localized: "GiroCrab kann den Sync-Ordner „\(name)“ nicht lesen. Wählen Sie den Ordner in den Einstellungen unter iCloud Sync neu aus.")
+        let message = String(localized: "GiroCrab kann den Sync-Ordner „\(name)“ nicht lesen. Wählen Sie den Ordner in den Einstellungen unter Sicherheit neu aus.")
         #endif
         return NSError(domain: "CloudSync", code: 4, userInfo: [NSLocalizedDescriptionKey: message, NSUnderlyingErrorKey: underlying])
     }
 
-    nonisolated private static func isFolderAccessError(_ error: Error) -> Bool {
+    nonisolated static func isFolderAccessError(_ error: Error) -> Bool {
         let e = error as NSError
         return e.domain == "CloudSync" && e.code == 4
     }
 
-    nonisolated private static var keyMismatchError: NSError {
-        NSError(domain: "CloudSync", code: 3, userInfo: [NSLocalizedDescriptionKey: String(localized: "Der Tresor in iCloud nutzt einen anderen Schlüssel. Aktivieren Sie den iCloud-Schlüsselbund oder fügen Sie den Tresor-Schlüssel von Ihrem anderen Gerät ein (Einstellungen › iCloud Sync).")])
+    /// The picked sync folder doesn't resolve right now (macOS, #1703): iCloud Drive
+    /// not ready yet, or the folder was moved or deleted. Not a permission problem.
+    nonisolated static func folderUnreachableError(_ dir: URL?) -> NSError {
+        let name = dir?.lastPathComponent ?? "…"
+        let message = String(localized: "Der gewählte Sync-Ordner „\(name)“ ist gerade nicht erreichbar. GiroCrab versucht es beim nächsten Sync erneut. Wurde der Ordner gelöscht, wählen Sie mit „Ordner wählen …“ einen anderen oder neu angelegten aus.")
+        return NSError(domain: "CloudSync", code: 5, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    private func resolveBookmark() throws -> URL? {
-        guard let data = defaults.data(forKey: K.bookmark) else { return nil }
+    /// An error about the folder the user picked (unreadable or unreachable).
+    nonisolated static func isPickedFolderError(_ error: Error) -> Bool {
+        let e = error as NSError
+        return e.domain == "CloudSync" && (e.code == 4 || e.code == 5)
+    }
+
+    nonisolated private static var keyMismatchError: NSError {
+        #if os(iOS)
+        let message = String(localized: "Der Tresor in iCloud nutzt einen anderen Schlüssel. Aktivieren Sie den iCloud-Schlüsselbund oder fügen Sie den Tresor-Schlüssel von Ihrem anderen Gerät ein (Einstellungen › Sicherheit).")
+        #else
+        let message = String(localized: "Der Tresor in iCloud nutzt einen anderen Schlüssel. Aktivieren Sie den iCloud-Schlüsselbund oder fügen Sie den Tresor-Schlüssel von Ihrem anderen Gerät ein (Einstellungen › iCloud Sync).")
+        #endif
+        return NSError(domain: "CloudSync", code: 3, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    /// The stored sync folder: none, resolved, or (macOS) kept although it doesn't
+    /// resolve right now, with its last known place (#1703).
+    private enum StoredFolder {
+        case none
+        case resolved(URL)
+        case unreachable(URL?)
+    }
+
+    private func storedFolder() -> StoredFolder {
+        guard let data = defaults.data(forKey: K.bookmark) else { return .none }
         var stale = false
         #if os(macOS)
         if let url = try? URL(resolvingBookmarkData: data, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &stale) {
-            return url
+            return .resolved(url)
         }
         #endif
         if let url = try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) {
-            return url
+            return .resolved(url)
+        }
+        #if os(macOS)
+        if folderChosen {
+            // Kept: iCloud Drive may just not be ready yet. Dropping it lost the folder
+            // the user picked and bound the default or the old folder instead (#1703).
+            let path = URL.resourceValues(forKeys: [.pathKey], fromBookmarkData: data)?.path
+            return .unreachable(path.map { URL(fileURLWithPath: $0, isDirectory: true) })
         }
         defaults.removeObject(forKey: K.bookmark)
-        return nil
+        return .none
+        #else
+        defaults.removeObject(forKey: K.bookmark)
+        return .none
+        #endif
     }
+
 
     /// Status after writing, naming the place that was written.
     nonisolated static func writtenText(_ location: Location) -> String {
@@ -543,17 +712,31 @@ public final class CloudSyncManager {
         let container = folderOverride == nil ? await ubiquityContainer() : nil
         var bookmark: URL?
         var release: () -> Void = {}
-        if folderOverride == nil, container == nil || folderChosen, let url = try resolveBookmark() {
-            let ok = url.startAccessingSecurityScopedResource()
-            bookmark = url
-            release = { if ok { url.stopAccessingSecurityScopedResource() } }
-            #if os(macOS)
-            if !ok && !FileManager.default.isReadableFile(atPath: url.path) {
-                defaults.removeObject(forKey: K.bookmark)
-                bookmark = nil
-                release = {}
+        if folderOverride == nil, container == nil || folderChosen {
+            switch storedFolder() {
+            case .resolved(let url):
+                let ok = url.startAccessingSecurityScopedResource()
+                bookmark = url
+                release = { if ok { url.stopAccessingSecurityScopedResource() } }
+                #if os(macOS)
+                if !ok && !FileManager.default.isReadableFile(atPath: url.path) {
+                    // A picked folder is never swapped for another one (#1703); the
+                    // default folder the app set up itself is dropped and set up again.
+                    if folderChosen {
+                        // Not there (yet): unreachable. There but unreadable: no permission.
+                        if !FileManager.default.fileExists(atPath: url.path) { throw Self.folderUnreachableError(url) }
+                        throw Self.folderAccessError(url, CocoaError(.fileReadNoPermission))
+                    }
+                    defaults.removeObject(forKey: K.bookmark)
+                    bookmark = nil
+                    release = {}
+                }
+                #endif
+            case .unreachable(let last):
+                throw Self.folderUnreachableError(last)
+            case .none:
+                break
             }
-            #endif
         }
         var fallback: URL?
         #if os(macOS)
@@ -567,6 +750,9 @@ public final class CloudSyncManager {
             folderName = "iCloud (GiroCrab)"
         } else if choice.url == fallback {
             folderName = "iCloud Drive / " + ICloudFolderMigration.displayName(for: choice.url)
+        } else if folderChosen, choice.url == bookmark {
+            // A picked folder that didn't resolve at launch shows its name once it does.
+            folderName = ICloudFolderMigration.displayName(for: choice.url)
         }
         return (choice.url, release)
     }
