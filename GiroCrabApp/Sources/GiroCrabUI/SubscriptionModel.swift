@@ -145,13 +145,13 @@ struct ManualSubscription: Codable, Equatable, Identifiable {
 
     var subscriptionGroup: SubscriptionGroup { SubscriptionGroup(rawValue: group) ?? .monthly }
 
-    /// The typed domain the way the core stores one ("https://www.Example.de/x" → "example.de"); nil
-    /// unless it has a dot.
+    /// The typed domain the way the core stores one (`normalise_domain` in insights.rs:
+    /// "https://www.Example.de/x" → "example.de", repeated "www." prefixes removed); nil unless it has a dot.
     static func normalizedDomain(_ text: String?) -> String? {
         var s = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if let r = s.range(of: "://", options: .backwards) { s = String(s[r.upperBound...]) }
         s = String(s.prefix { !"/?#".contains($0) })
-        if s.hasPrefix("www.") { s.removeFirst(4) }
+        while s.hasPrefix("www.") { s.removeFirst(4) }
         s = s.trimmingCharacters(in: CharacterSet(charactersIn: "."))
         return s.contains(".") ? s : nil
     }

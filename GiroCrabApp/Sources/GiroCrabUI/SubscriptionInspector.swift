@@ -234,14 +234,25 @@ private struct SubscriptionDetailView: View {
                     }
                 }
             }
-            // the logo domain belongs to the merchant (all its bookings), like in the booking inspector
-            if draft.symbol == nil, model.merchantRecognitionEnabled,
-               let merchant = model.subscriptionBookings[item.id]?.first?.merchant {
-                fieldRow("Logo") {
-                    VStack(alignment: .leading, spacing: 2) {
-                        MerchantDomainRow(merchant: merchant)
-                        Text("Gilt für alle Buchungen von „\(merchant.name)“.")
-                            .appFont(.caption2).foregroundStyle(Theme.tertiary).sensitive()
+            // the logo domain belongs to the merchant (all its bookings), like in the booking inspector;
+            // the row stands from the start so the fields below do not move when the bookings arrive
+            if draft.symbol == nil, model.merchantRecognitionEnabled {
+                let bookings = model.subscriptionBookings[item.id]
+                if let merchant = bookings?.first?.merchant {
+                    fieldRow("Logo") {
+                        VStack(alignment: .leading, spacing: 2) {
+                            MerchantDomainRow(merchant: merchant)
+                            Text("Gilt für alle Buchungen von „\(merchant.name)“.")
+                                .appFont(.caption2).foregroundStyle(Theme.tertiary).sensitive()
+                        }
+                    }
+                } else if bookings == nil {
+                    fieldRow("Logo") {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ProgressView().controlSize(.small)
+                            // keeps the height of the hint line below the domain row
+                            Text(verbatim: " ").appFont(.caption2).hidden()
+                        }
                     }
                 }
             }
