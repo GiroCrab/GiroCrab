@@ -89,7 +89,8 @@ LaunchBackground {
             text: qsTr("Bitte bestätigen Sie die Abfrage des Schlüsselbunds (KWallet oder GNOME Schlüsselbund). Sie kann hinter diesem Fenster oder auf einem anderen Bildschirm liegen.")
             font.pixelSize: Theme.callout + 1; color: Theme.warning
         }
-        // at most four lines, so a long message stays in the reserved space; the whole text on hover
+        // at most four lines, so a long message stays in the reserved space; the whole text on
+        // hover and, for keyboard and touch, in the error dialog
         Text {
             id: errorText
             visible: lock.error !== ""
@@ -100,11 +101,25 @@ LaunchBackground {
             ToolTip.visible: errorText.truncated && errorHover.hovered
             ToolTip.text: lock.error
         }
-        Button {
-            visible: AppModel.lockPreview && !AppModel.vaultMayHoldRealData() && !lock.unlocking
+        // side by side, so both stay inside the reserved space
+        RowLayout {
             Layout.alignment: Qt.AlignHCenter
-            text: qsTr("Zurück zur Demo"); flat: true
-            onClicked: AppModel.endLockPreview()
+            spacing: 8
+            readonly property bool showsWhole: lock.error !== "" && errorText.truncated
+            readonly property bool showsBack: AppModel.lockPreview && !AppModel.vaultMayHoldRealData() && !lock.unlocking
+            visible: showsWhole || showsBack
+            Button {
+                id: wholeMessage
+                visible: parent.showsWhole
+                text: qsTr("Ganze Meldung anzeigen"); flat: true
+                onClicked: { AppModel.errorTitle = qsTr("GiroCrab ist gesperrt"); AppModel.errorMessage = lock.error }
+            }
+            Button {
+                id: backToDemo
+                visible: parent.showsBack
+                text: qsTr("Zurück zur Demo"); flat: true
+                onClicked: AppModel.endLockPreview()
+            }
         }
     }
 }
