@@ -1492,6 +1492,8 @@ public final class AppModel {
 
     private func adoptDemoVault(_ v: Vault) {
         cancelPsd2Enrollment()
+        // pairs of the previous vault must not stay on screen
+        closeDuplicates()
         vault = v
         accountsLoaded = false
         lockPreview = false
@@ -1523,6 +1525,8 @@ public final class AppModel {
             let v = try Vault.open(path: prepared ?? url.path, key: key)
             if prepared == nil { _ = try v.seedDemoData() }
             cancelPsd2Enrollment()
+            // pairs of the own vault must not stay on screen over the demo
+            closeDuplicates()
             vault = v
             accountsLoaded = false
             lockPreview = false
