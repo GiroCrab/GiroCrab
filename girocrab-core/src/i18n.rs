@@ -272,6 +272,14 @@ fn english(de: &str) -> Option<&'static str> {
         "Bankzugang nicht gefunden." => "Bank connection not found.",
         "Der Einstandskurs darf nicht negativ sein." => "The purchase price must not be negative.",
         "Die Position hat weder ISIN noch WKN." => "The position has neither an ISIN nor a WKN.",
+        "Crypto-Bestand {0}" => "crypto holding {0}",
+        "Bitte ein Kürzel aus Buchstaben und Ziffern angeben (z. B. BTC)." => {
+            "Please enter a ticker of letters and digits (e.g. BTC)."
+        }
+        "Die Stückzahl muss größer als 0 sein." => "The quantity must be greater than 0.",
+        "{0} ist bereits in diesem Bestand." => "{0} is already in this holding.",
+        "Der Wert des Bestands ist zu groß." => "The value of the holding is too large.",
+        "„{0}“ ist als Kürzel nicht möglich." => "“{0}” cannot be used as a ticker.",
         "Depotposition" => "Depot position",
         "Falscher Bankzugang." => "Wrong bank connection.",
         "Ungültiger Sitzungszustand." => "Invalid session state.",
@@ -1884,8 +1892,18 @@ fn english(de: &str) -> Option<&'static str> {
             "No header row (date/booking date and amount) found."
         }
         // ------------------------------------------------------------ importers/moneymoney_db.rs
+        "Datenimport" => "Data import",
+        "Konten der Datenbank in {0} und {1} können nicht in dasselbe Konto übernommen werden – es wurde nichts übernommen." => {
+            "Accounts in {0} and {1} from the database cannot be imported into the same account – nothing was imported."
+        }
+        "Datenimport: {0} neue Buchungen, {1} Konten neu, {2} zusammengeführt" => {
+            "Data import: {0} new transactions, {1} accounts created, {2} merged"
+        }
         "Import abgebrochen – es wurde nichts übernommen." => {
             "Import cancelled – nothing was imported."
+        }
+        "Ein Konto der Datenbank in {0} kann nicht in ein Konto in {1} übernommen werden – es wurde nichts übernommen." => {
+            "An account in {0} from the database cannot be imported into an account in {1} – nothing was imported."
         }
         "Falsches Passwort oder keine unterstützte Datenbank." => {
             "Wrong password or not a supported database."
@@ -2050,6 +2068,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Suchausdruck ist leer." => "The search expression is empty.",
         "Das Feld „{0}“ wird nicht unterstützt." => "The field “{0}” isn't supported.",
         "{0} (nur für bestimmte Konten)" => "{0} (specific accounts only)",
+        "Nicht eindeutige Kategorien: {0}. Dort haben mehrere Kategorien denselben Namen, auch bei anderer Groß- und Kleinschreibung. Benennen Sie sie in GiroCrab oder in dem Programm, das die Datenbank erstellt hat, eindeutig um, oder übernehmen Sie die Kategorien nicht. Es wurde nichts importiert." => {
+            "Ambiguous categories: {0}. Several categories there have the same name, also with different capitalization. Give them distinct names in GiroCrab or in the program that created the database, or don't import the categories. Nothing was imported."
+        }
         "Der Suchausdruck ist unvollständig." => "The search expression is incomplete.",
         "Unerwartete schließende Klammer." => "Unexpected closing parenthesis.",
         "Klammer nicht geschlossen." => "Parenthesis not closed.",
