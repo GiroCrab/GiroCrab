@@ -47,7 +47,7 @@ einem nachprüfbaren Ergebnis, gleich ob ein Mensch oder ein KI-Agent den Test g
 | Ergebnis pro Test | Bedeutung |
 |---|---|
 | rot → grün | schlägt ohne den Fix fehl, besteht mit ihm: Beweis |
-| rot (ohne Fix nicht baubar) → grün | braucht eine API, die erst der Fix einführt: schwacher Beleg |
+| rot (ohne Fix nicht baubar) → grün | lässt sich ohne den Fix nicht bauen, meist weil er eine API braucht, die erst der Fix einführt: schwacher Beleg |
 | grün → grün | besteht auch ohne den Fix: beweist den Fix nicht |
 | auf dem PR rot | schlägt mit dem Fix fehl (fällt auch im Job `rust` auf) |
 | nicht gelaufen | z. B. `#[ignore]`, nur unter macOS übersetzt, Zeitlimit |

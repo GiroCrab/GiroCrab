@@ -115,6 +115,12 @@ class Splice(unittest.TestCase):
         # test-only means: false in every build without `test`
         self.assertEqual([i["test"] for i in items], [False, True, False, False, True])
 
+    def test_cfg_is_read_as_tokens(self):
+        # a comment between the terms; an escaped quote that does not end the string
+        items = fp.rust_items('#[cfg(all(test, /* platform */ unix))]\nmod tests {}\n'
+                              '#[cfg(all(foo = "x\\",test)"))]\nfn f() {}\n#[cfg(test, unix)]\nfn g() {}\n')
+        self.assertEqual([i["test"] for i in items], [True, False, False])
+
     def test_external_test_module_declaration(self):
         items = fp.rust_items("#[cfg(test)]\nmod tests;\npub(crate) fn x() {}\n")
         self.assertEqual([(i["key"], i["test"]) for i in items], [("mod tests", True), ("pub ( crate ) fn x ( )", False)])
@@ -166,6 +172,12 @@ class RustTestDiscovery(unittest.TestCase):
         self.assertEqual(fp.rust_location("girocrab-core/src/connectors/tests/mod.rs", "girocrab-core"),
                          ("lib", "connectors::tests"))
         self.assertEqual(fp.rust_location("girocrab-mcp/src/main.rs", "girocrab-mcp"), ("bin", ""))
+        self.assertEqual(fp.rust_location("girocrab-mcp/src/bin/probe.rs", "girocrab-mcp"), ("bin:probe", ""))
+        self.assertEqual(fp.rust_location("girocrab-mcp/src/bin/probe/main.rs", "girocrab-mcp"), ("bin:probe", ""))
+        self.assertEqual(fp.rust_location("girocrab-mcp/src/bin/probe/args.rs", "girocrab-mcp"),
+                         ("bin:probe", "args"))
+        self.assertEqual(fp.cargo_cmd([{"target": "bin:probe", "path": "tests::a"}], "girocrab-mcp", True)[3:6],
+                         ["girocrab-mcp", "--bin", "probe"])
         self.assertEqual(fp.rust_location("girocrab-core/tests/schema_fixtures.rs", "girocrab-core"),
                          ("test:schema_fixtures", ""))
         self.assertIsNone(fp.rust_location("girocrab-core/tests/common/mod.rs", "girocrab-core"))
@@ -182,6 +194,22 @@ class RustTestDiscovery(unittest.TestCase):
         self.assertTrue(fp.rust_test_only("c/src/vault/checks.rs", tree))
         self.assertTrue(fp.rust_test_only("c/src/loans/tests.rs", tree))   # by name
         self.assertTrue(fp.rust_test_only("c/tests/fixtures/a.json", tree))
+
+    def test_workspace_globs_and_the_root_manifest(self):
+        root = pathlib.Path(tempfile.mkdtemp(prefix="fix-proof-ws-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        files = {"Cargo.toml": '[workspace]\nmembers = ["crates/*", "tool"]\n\n[package]\nname = "app"\n',
+                 "crates/a/Cargo.toml": '[package]\nname = "a"\n', "crates/b/Cargo.toml": '[package]\nname = "b"\n',
+                 "crates/notes/README.md": "", "tool/Cargo.toml": '[package]\nname = "tool"\n'}
+        for path, text in files.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text, encoding="utf-8")
+        self.assertEqual(fp.workspace_members(str(root)), {".", "crates/a", "crates/b", "tool"})
+        self.assertEqual(fp.workspace_packages(root), ["app", "a", "b", "tool"])
+        tree = FakeTree({"Cargo.toml": files["Cargo.toml"]})
+        changed = {p: fp.rust_production_change("M", p, p, tree, tree, root)
+                   for p in ("Cargo.toml", "crates/b/Cargo.toml", "README.md")}
+        self.assertEqual(changed, {"Cargo.toml": True, "crates/b/Cargo.toml": True, "README.md": False})
 
 
 CARGO_OUT = textwrap.dedent('''

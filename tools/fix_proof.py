@@ -53,7 +53,7 @@ LABELS = {
 }
 VERDICTS = {
     "proven": "✅ Fix bewiesen",
-    "proven_weak": "❌ Fix nur schwach belegt: die Tests brauchen eine API, die erst der Fix einführt",
+    "proven_weak": "❌ Fix nur schwach belegt: ohne den Fix lassen sich die Tests nicht bauen",
     "not_red": "❌ Fix nicht bewiesen: kein neuer Test schlägt ohne den Fix fehl",
     "missing": "❌ Fix ohne neuen oder geänderten Test",
     "not_run": "⚪️ Tests nicht gelaufen",
@@ -273,42 +273,49 @@ def _attr_text(src, toks, i):
     return src[toks[i + 1][3]:toks[end][2]], end + 1
 
 
-CFG_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-
-
-def cfg_without_test(pred, i=0):
-    """Value of a cfg predicate (no whitespace) in a build without `test`: False, True or None
-    when it depends on other options. Kleene logic over all/any/not. -> (value, next index)"""
-    name = CFG_NAME_RE.match(pred, i).group(0)
-    i += len(name)
-    if name in ("all", "any", "not") and pred[i:i + 1] == "(":
+def cfg_without_test(toks, i):
+    """Value of the cfg predicate at toks[i] (lexer tokens, so comments are gone and string
+    literals are whole) in a build without `test`: False, True or None when it depends on other
+    options. Kleene logic over all/any/not. -> (value, next index)"""
+    kind, name = toks[i][0], toks[i][1]
+    if kind != "ident":
+        raise ValueError(name)
+    i += 1
+    if name in ("all", "any", "not") and _is_p(toks[i], "("):
         i, vals = i + 1, []
-        while pred[i] != ")":
-            v, i = cfg_without_test(pred, i)
+        while not _is_p(toks[i], ")"):
+            v, i = cfg_without_test(toks, i)
             vals.append(v)
-            i += pred[i] == ","
+            if _is_p(toks[i], ","):
+                i += 1
+            elif not _is_p(toks[i], ")"):
+                raise ValueError(toks[i][1])
         if name == "not":
+            if len(vals) != 1:
+                raise ValueError("not")
             return (None if vals[0] is None else not vals[0]), i + 1
         if name == "all":
             return (False if False in vals else True if all(v is True for v in vals) else None), i + 1
         return (True if True in vals else False if all(v is False for v in vals) else None), i + 1
-    if pred[i:i + 1] == "=":  # key = "value"
-        i = pred.index('"', pred.index('"', i) + 1) + 1
-        return None, i
+    if i < len(toks) and _is_p(toks[i], "="):  # key = "value"
+        if toks[i + 1][0] != "str":
+            raise ValueError(toks[i + 1][1])
+        return None, i + 2
     return (False if name == "test" else None), i
 
 
 def is_test_attr(text):
     """#[test] / #[tokio::test], or a #[cfg(...)] that is false whenever `test` is off."""
-    a = re.sub(r"\s+", "", text)
-    if is_test_fn_attr(a):
+    if is_test_fn_attr(text):
         return True
-    if not (a.startswith("cfg(") and a.endswith(")")):
+    toks = lex_rust(text)
+    if len(toks) < 4 or toks[0][1] != "cfg" or not _is_p(toks[1], "(") or not _is_p(toks[-1], ")"):
         return False
     try:
-        return cfg_without_test(a[4:-1])[0] is False
-    except (AttributeError, IndexError, ValueError):
+        value, end = cfg_without_test(toks, 2)
+    except (IndexError, ValueError):
         return False  # unparsable: treat as production code
+    return value is False and end == len(toks) - 1  # the whole predicate, not just a prefix
 
 
 def is_test_fn_attr(text):
@@ -444,7 +451,8 @@ def workspace_members(root):
     text = (Path(root) / "Cargo.toml").read_text(encoding="utf-8", errors="replace") \
         if (Path(root) / "Cargo.toml").is_file() else ""
     m = re.search(r"^members\s*=\s*\[(.*?)\]", text, re.M | re.S)
-    members = set(re.findall(r'"([^"]+)"', m.group(1))) if m else set()
+    members = {p.relative_to(root).as_posix() for pattern in re.findall(r'"([^"]+)"', m.group(1) if m else "")
+               for p in Path(root).glob(pattern) if (p / "Cargo.toml").is_file()}  # also `crates/*`
     if re.search(r"^\[package\]", text, re.M):
         members.add(".")
     return members
@@ -483,7 +491,7 @@ def crate_of(path, tree_root):
 
 def rust_location(path, crate_dir):
     """-> (target, module_prefix) for a .rs file, or None if it is not a test location we run.
-    target: "lib" | "bin" | "test:<stem>"."""
+    target: "lib" | "bin" (src/main.rs) | "bin:<name>" | "test:<stem>"."""
     rel = Path(path).relative_to(crate_dir) if crate_dir != "." else Path(path)
     parts = rel.parts
     if parts[0] == "tests":
@@ -496,6 +504,9 @@ def rust_location(path, crate_dir):
     mod[-1] = mod[-1][:-3]
     if mod[-1] == "mod":
         mod = mod[:-1]
+    if len(mod) > 1 and mod[0] == "bin":  # src/bin/<name>.rs or src/bin/<name>/main.rs: binary <name>
+        name, mod = mod[1], mod[2:]
+        return f"bin:{name}", "::".join(mod[1:] if mod[:1] == ["main"] else mod)
     target = "lib"
     if mod == ["lib"]:
         mod = []
@@ -546,15 +557,16 @@ def production_tokens(src):
 
 def rust_production_change(status, path, old, btree, htree, root):
     """True if the change touches code that the Rust tests of the root workspace can catch:
-    sources and data of a member crate, but not its tests, docs, examples or benches. The root
-    package is only its `src/` and `build.rs` (its directory holds the whole repository)."""
+    sources, data and manifest of a member crate, but not its tests, docs, examples or benches.
+    The root package is only its `src/`, `build.rs` and `Cargo.toml` (its directory holds the
+    whole repository)."""
     side_path, tree = (old, btree) if status == "D" else (path, htree)
     crate = crate_of(side_path, Path(root))
     if not crate:
         return False
     crate_dir = crate[0]
     rel = Path(side_path) if crate_dir == "." else Path(side_path).relative_to(crate_dir)
-    if crate_dir == "." and rel.parts[0] != "src" and str(rel) != "build.rs":
+    if crate_dir == "." and rel.parts[0] != "src" and str(rel) not in ("build.rs", "Cargo.toml"):
         return False
     if rel.parts[0] in ("tests", "examples", "benches") or rel.suffix == ".md":
         return False
@@ -795,6 +807,8 @@ def cargo_cmd(tests, package, crate_has_lib, base_members=()):
             flags.append("--lib" if crate_has_lib else "--bins")
         elif tg == "bin":
             flags.append("--bins")
+        elif tg.startswith("bin:"):
+            flags += ["--bin", tg[4:]]
         elif tg.startswith("test:"):
             flags += ["--test", tg[5:]]
     names = sorted({t["path"] for t in tests})
