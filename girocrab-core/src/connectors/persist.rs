@@ -129,6 +129,7 @@ const CAMT_ID_PREFIX: &str = "camt:";
 /// current id. Rows whose id the same account delivers in this fetch are
 /// skipped (`fetched` holds `(account id, external id)`; content ids do not
 /// include the account), so two real, identical bookings stay two rows.
+/// Another currency is no match (an empty fetched one does not decide).
 /// Deleted rows are no candidates: the repair step (#2114) leaves the MT940
 /// row of a merged pair deleted, its booking lives on under its camt id, and a
 /// new identical camt booking must not take that row (it would stay hidden).
@@ -159,6 +160,7 @@ fn switched_source_candidates(
         "SELECT id, external_id, counterparty, purpose, counterparty_iban FROM transactions
           WHERE account_id = ?1 AND +external_id GLOB ?2 AND deleted_ms IS NULL
             AND booking_date = ?3 AND value_date = ?4 AND amount_cents = ?5
+            AND (?6 = '' OR upper(currency) = upper(?6))
           ORDER BY external_id",
     )?;
     let rows = candidates.query_map(
@@ -167,7 +169,8 @@ fn switched_source_candidates(
             other,
             t.booking_date,
             t.value_date,
-            t.amount_cents
+            t.amount_cents,
+            t.currency
         ],
         |r| {
             Ok((
@@ -236,15 +239,11 @@ fn iban_conflict(stored: &str, fetched: &str) -> bool {
 }
 
 /// Same counterparty across camt and MT940 (#1715): equal without whitespace,
-/// or the name MT940 cut (`?32`+`?33`) is a prefix of at least 20 characters
-/// of the full one. An empty name never matches.
+/// or the stored MT940 name, which MT940 cuts (`?32`+`?33`), is a prefix of at
+/// least 20 characters of the fetched camt one. Never the other way round: a
+/// shorter camt name is another party. An empty name never matches.
 fn same_party(stored: &str, fetched: &str) -> bool {
-    let (a, b) = (squash(stored), squash(fetched));
-    let (short, long) = if a.len() <= b.len() {
-        (&a, &b)
-    } else {
-        (&b, &a)
-    };
+    let (short, long) = (squash(stored), squash(fetched));
     !short.is_empty()
         && (short == long || (short.chars().count() >= 20 && long.starts_with(short.as_str())))
 }
@@ -353,7 +352,7 @@ mod switch_planning_tests {
             "CREATE TABLE transactions(id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL,
                external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
-               deleted_ms INTEGER,
+               deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -452,6 +451,11 @@ mod switch_planning_tests {
             "Stadtwerke  Musterstadt"
         ));
         assert!(same_party(
+            "Stadtwerke Musterstadt Versorgungs GmbHund Co",
+            "Stadtwerke Musterstadt Versorgungs GmbH und Co KG Nord"
+        ));
+        // Only MT940 cuts names: a shorter camt name is another party.
+        assert!(!same_party(
             "Stadtwerke Musterstadt Versorgungs GmbH und Co KG Nord",
             "Stadtwerke Musterstadt Versorgungs GmbHund Co"
         ));
@@ -591,7 +595,7 @@ mod joint_planning_tests {
             "CREATE TABLE transactions(id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL,
                external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
-               deleted_ms INTEGER,
+               deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -800,7 +804,7 @@ mod source_switch_tests {
             "CREATE TABLE transactions(id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL,
                 external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                 amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
-                deleted_ms INTEGER,
+                deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
                 UNIQUE(account_id, external_id))",
         )
         .unwrap();

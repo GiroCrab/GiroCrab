@@ -9,11 +9,11 @@ use super::*;
 /// Merges each such pair into one row. Pairs are found as a fetch finds them
 /// ([`switched_source_candidates`], one-to-one): same account, booking and
 /// value date, amount, purpose and counterparty. The MT940 row (`c…`) goes and
-/// the camt row stays, unless only the MT940 row carries data a merge cannot
-/// move (split parts, documents, refund, loan or securities links): then the
-/// camt row goes.
-/// If both carry such data, both stay. A later fetch skips the deleted id, so
-/// the booking is not stored again, from either format.
+/// the camt row stays. An MT940 row that carries data a merge cannot move
+/// (split parts, documents, refund, loan or securities links) stays beside it.
+/// A later fetch skips the deleted id, so the booking is not stored again.
+/// A pair a fetch matches only by the original counterparty (#1721) is not
+/// found: the vault does not store that name, so both rows stay.
 /// Category, note, check mark and tags move like a sync merge moves them: the
 /// newer edit stamp wins. The stamps stay as they were, so two devices that run
 /// this step agree, and an edit made after the step on any device still wins.
@@ -25,7 +25,7 @@ pub(crate) fn merge_switched_duplicates(conn: &Connection) -> CoreResult<()> {
     // device, so devices pair identical twins alike.
     let mut camt_rows = conn.prepare(
         "SELECT c.id, c.account_id, c.external_id, c.booking_date, c.value_date,
-                c.amount_cents, c.counterparty, c.counterparty_iban, c.purpose
+                c.amount_cents, c.counterparty, c.counterparty_iban, c.purpose, c.currency
            FROM transactions c
           WHERE c.deleted_ms IS NULL AND c.external_id GLOB ?1
             AND EXISTS (SELECT 1 FROM transactions m
@@ -47,6 +47,7 @@ pub(crate) fn merge_switched_duplicates(conn: &Connection) -> CoreResult<()> {
                     counterparty: r.get(6)?,
                     counterparty_iban: r.get(7)?,
                     purpose: r.get(8)?,
+                    currency: r.get(9)?,
                     ..Default::default()
                 },
             ))
@@ -59,10 +60,11 @@ pub(crate) fn merge_switched_duplicates(conn: &Connection) -> CoreResult<()> {
     }
     for ((camt_id, ..), mt940_id) in camt.iter().zip(assign_one_to_one(&lists)) {
         let Some(mt940_id) = mt940_id else { continue };
-        match (fixed_data(conn, mt940_id)?, fixed_data(conn, *camt_id)?) {
-            (false, _) => merge_into(conn, mt940_id, *camt_id)?,
-            (true, false) => merge_into(conn, *camt_id, mt940_id)?,
-            (true, true) => {}
+        // The camt row always stays: it holds the bank reference (camt export)
+        // and no device's link data decides which row goes, so a merge cannot
+        // hide both.
+        if !fixed_data(conn, mt940_id)? {
+            merge_into(conn, mt940_id, *camt_id)?;
         }
     }
     Ok(())
@@ -336,18 +338,20 @@ mod tests {
         assert_eq!(row(c2), "7 manual 1 Eigene -");
     }
 
+    /// An MT940 row with a document stays, and so does the camt row with the
+    /// bank reference.
     #[test]
-    fn mt940_row_with_a_document_stays_and_the_camt_row_goes() {
+    fn mt940_row_with_a_document_stays_beside_the_camt_row() {
         let conn = vault();
         let m = mt940(&conn, 1);
-        camt(&conn, "R1");
+        let c = camt(&conn, "R1");
         conn.execute(
             "INSERT INTO booking_documents(booking_id, account_id, pdf_bytes) VALUES (?1, 1, x'00')",
             [m],
         )
         .unwrap();
         merge_switched_duplicates(&conn).unwrap();
-        assert_eq!(live(&conn), [m]);
+        assert_eq!(live(&conn), [m, c]);
     }
 
     /// A securities transaction's cash booking stays: the link keeps a live row.
@@ -355,7 +359,7 @@ mod tests {
     fn mt940_row_linked_to_a_securities_transaction_stays() {
         let conn = vault();
         let m = mt940(&conn, 1);
-        camt(&conn, "R1");
+        let c = camt(&conn, "R1");
         conn.execute(
             "INSERT INTO security_transactions(account_id, external_id, booking_date,
                  cash_transaction_id) VALUES (1, 'wp-1', '2026-11-20', ?1)",
@@ -363,7 +367,39 @@ mod tests {
         )
         .unwrap();
         merge_switched_duplicates(&conn).unwrap();
-        assert_eq!(live(&conn), [m]);
+        assert_eq!(live(&conn), [m, c]);
+    }
+
+    /// Same amount in another currency is another payment.
+    #[test]
+    fn other_currency_is_no_duplicate() {
+        let conn = vault();
+        let m = mt940(&conn, 1);
+        let c = camt(&conn, "R1");
+        conn.execute(
+            "UPDATE transactions SET currency = 'USD' WHERE id = ?1",
+            [m],
+        )
+        .unwrap();
+        merge_switched_duplicates(&conn).unwrap();
+        assert_eq!(live(&conn), [m, c]);
+    }
+
+    /// The vault keeps only the ultimate party of a camt booking, not the
+    /// original one a fetch can match by (#1721): two different names stay two
+    /// rows.
+    #[test]
+    fn pair_known_only_by_the_original_party_stays() {
+        let conn = vault();
+        let m = insert(
+            &conn,
+            &format!("{CONTENT_ID_PREFIX}{:016x}", 1),
+            "Hausverwaltung Muster",
+            "Abo 11/2026",
+        );
+        let c = camt(&conn, "R1");
+        merge_switched_duplicates(&conn).unwrap();
+        assert_eq!(live(&conn), [m, c]);
     }
 
     /// A deleted MT940 row (an earlier run, a bank-side removal) is no partner:

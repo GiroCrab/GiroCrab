@@ -87,7 +87,9 @@
 //!   `accounts.kind_ms`, `owner_ms` and `initial_balance_ms`; 0 = no user edit yet, so any
 //!   edit from another device wins.
 //! - 50: repair (#1715, #2114): a booking a FinTS account stored twice, under its MT940 and
-//!   its camt id, becomes one row (`connectors::merge_switched_duplicates`).
+//!   its camt id, becomes one row (`connectors::merge_switched_duplicates`). Both stay when
+//!   the MT940 row carries data the repair cannot move (split parts, documents, refund, loan
+//!   or securities links).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
