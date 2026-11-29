@@ -3303,6 +3303,28 @@ QtObject {
     }
     function accountDocuments(accountID) { return allDocuments("", false, accountID) }
     function documentsChanged() { documentsVersion++; reloadBookings() }
+    /// AppModel+Documents.swift › resortPortalDocuments: the login's filing and matching rules
+    /// once more on its stored documents (links to bookings stay); result as toast and in the
+    /// sync log. `done` runs either way (the sheet's button is busy until then).
+    function resortPortalDocuments(id, done) {
+        const gen = vaultGeneration
+        coreAsync("resort_portal_documents", { connection_id: id }, r => {
+            if (gen === vaultGeneration) {
+                const message = qsTr("%1 Dokumente neu einsortiert · %2 Buchungen verknüpft").arg(r.resorted).arg(r.linked)
+                toast = message
+                logSync(id, "Ok", message, 0, "Manual")
+                if (r.resorted > 0 || r.linked > 0) documentsChanged()
+            }
+            if (done) done()
+        }, err => {
+            if (gen === vaultGeneration) {
+                const message = parseCoreError(err).message
+                toast = message
+                logSync(id, "Error", message, 0, "Manual")
+            }
+            if (done) done()
+        })
+    }
     /// QuickLook: a private copy opened in the default viewer.
     function quickLook(d) {
         const path = run(() => core("document_temp_file", { doc_id: d.id, mime_type: d.mime_type }))
