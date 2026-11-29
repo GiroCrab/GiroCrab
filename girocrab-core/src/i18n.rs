@@ -280,6 +280,15 @@ fn english(de: &str) -> Option<&'static str> {
         "{0} ist bereits in diesem Bestand." => "{0} is already in this holding.",
         "Der Wert des Bestands ist zu groß." => "The value of the holding is too large.",
         "„{0}“ ist als Kürzel nicht möglich." => "“{0}” cannot be used as a ticker.",
+        "Crypto-Kurs abgerufen" => "Crypto price fetched",
+        "kein Euro-Kurs für das abgefragte Kürzel" => "no euro price for the requested ticker",
+        "Crypto-Kurse: {0}" => "Crypto prices: {0}",
+        "Crypto-Kurse: {0} aktualisiert" => "Crypto prices: {0} updated",
+        ", {0} ohne Euro-Kurs" => ", {0} without a euro price",
+        "Unerwartete Antwort der Kurs-API" => "Unexpected answer of the price API",
+        "Für das Kürzel {0} gibt es keinen Euro-Kurs. Bitte das Kürzel prüfen." => {
+            "There is no euro price for the ticker {0}. Please check the ticker."
+        }
         "Depotposition" => "Depot position",
         "Falscher Bankzugang." => "Wrong bank connection.",
         "Ungültiger Sitzungszustand." => "Invalid session state.",
