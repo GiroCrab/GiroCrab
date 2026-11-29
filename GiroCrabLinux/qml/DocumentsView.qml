@@ -114,6 +114,12 @@ Rectangle {
             AppModel.documentsAccountFilter = null
             AppModel.documentsConnectionFilter = null
         }
+        // account and bank-login ids belong to the vault: another vault starts unfiltered
+        // (like TagFilter and UndoManager), also with the list open
+        function onVaultReplaced() {
+            AppModel.documentsAccountFilter = null
+            AppModel.documentsConnectionFilter = null
+        }
     }
 
     // One context menu for all documents (built once, not per row).
