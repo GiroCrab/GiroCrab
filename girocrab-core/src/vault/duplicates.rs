@@ -173,6 +173,7 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
         rule: Option<i64>,
         note: String,
         checked: i64,
+        tags_ms: i64,
     }
     impl Side {
         /// manual (by hand or from MoneyMoney) > rule > none
@@ -186,7 +187,7 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
     }
     let read = |id: i64| -> CoreResult<Side> {
         Ok(conn.query_row(
-            "SELECT external_id, category_id, category_source, rule_id, note, checked FROM transactions WHERE id = ?1",
+            "SELECT external_id, category_id, category_source, rule_id, note, checked, tags_ms FROM transactions WHERE id = ?1",
             [id],
             |r| {
                 Ok(Side {
@@ -196,6 +197,7 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
                     rule: r.get(3)?,
                     note: r.get(4)?,
                     checked: r.get(5)?,
+                    tags_ms: r.get(6)?,
                 })
             },
         )?)
@@ -254,6 +256,9 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
          SELECT ?1, tag_id FROM transaction_tags WHERE transaction_id = ?2",
         params![imported_id, bank_id],
     )?;
+    // Tags nobody has touched on either side stay open to rule tags
+    // (`tag_by_rules` only tags `tags_ms = 0`): their stamp follows the rules.
+    let rule_tags = bank.tags_ms == 0 && mm.tags_ms == 0;
     // Every merged field gets the merge time as its stamp, also where the value
     // stayed the imported one: sync keeps the newer stamp per field, and a
     // device still holding the bank row must not win back its own value.
@@ -261,7 +266,8 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
         "UPDATE transactions
             SET category_id = ?2, category_source = ?3, rule_id = ?4, note = ?5,
                 checked = MAX(checked, ?6),
-                category_ms = ?7, note_ms = ?7, checked_ms = ?7, tags_ms = ?7, text_ms = ?7
+                category_ms = ?7, note_ms = ?7, checked_ms = ?7, text_ms = ?7,
+                tags_ms = CASE WHEN ?8 THEN 0 ELSE ?7 END
           WHERE id = ?1",
         params![
             imported_id,
@@ -270,7 +276,8 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
             cat_from.rule,
             note,
             bank.checked,
-            now
+            now,
+            rule_tags
         ],
     )?;
     // the removed copy keeps the imported row's old id as a tombstone, so
@@ -282,6 +289,11 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
     crate::sync_merge::soft_delete_booking(&tx, bank_id)?;
     // still without a category: the rules may know the kept text
     Vault::apply_rules_to(&tx, &std::collections::HashSet::from([imported_id]))?;
+    // the merge stamp for the tags too, unless the rules stamped them already
+    tx.execute(
+        "UPDATE transactions SET tags_ms = ?2 WHERE id = ?1 AND tags_ms = 0",
+        params![imported_id, now],
+    )?;
     tx.commit()?;
     Ok(())
 }

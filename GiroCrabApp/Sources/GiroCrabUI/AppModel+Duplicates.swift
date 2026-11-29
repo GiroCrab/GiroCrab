@@ -69,6 +69,7 @@ extension AppModel {
             // list, categories and balance history load off the main actor;
             // a newer load supersedes this one
             reloadAllInBackground()
+            refreshSelectedBookingHistory()
         }
     }
 

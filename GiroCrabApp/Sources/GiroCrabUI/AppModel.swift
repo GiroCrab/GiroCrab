@@ -1898,7 +1898,11 @@ public final class AppModel {
     }
 
     func useVault(_ v: Vault, demo: Bool) {
-        if vault !== v { cancelPsd2Enrollment() }
+        if vault !== v {
+            cancelPsd2Enrollment()
+            // pairs of the previous vault (demo ↔ own) must not stay on screen
+            closeDuplicates()
+        }
         resetSubscriptionState()
         vault = v
         demoActive = demo

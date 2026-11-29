@@ -420,7 +420,7 @@ fn dismissed_pairs_stay_hidden_and_bank_rows_with_extras_are_left_out() {
     v.db()
         .unwrap()
         .execute(
-            "INSERT INTO transaction_splits(transaction_id, amount_cents) VALUES (?1, 500)",
+            "INSERT INTO transaction_splits(transaction_id, amount_cents, uuid, position) VALUES (?1, 500, 'part-1', 0)",
             [b2],
         )
         .unwrap();
