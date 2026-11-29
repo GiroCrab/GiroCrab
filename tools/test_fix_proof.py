@@ -234,8 +234,8 @@ class Parsers(unittest.TestCase):
     def test_cargo(self):
         res, failed = fp.parse_cargo(CARGO_OUT)
         self.assertFalse(failed)
-        self.assertEqual(res, {("lib", "tests::adds"): "FAILED", ("lib", "tests::panics"): "ok",
-                               ("lib", "tests::skipped"): "ignored", ("test:it", "integration"): "ok"})
+        self.assertEqual(res, {"tests::adds": "FAILED", "tests::panics": "ok", "tests::skipped": "ignored",
+                               "integration": "ok"})
 
     def test_compile_error_files_ignore_warnings(self):
         out = textwrap.dedent('''
@@ -483,6 +483,25 @@ class EndToEnd(unittest.TestCase):
         res = fp.run_rust(plan, self.repo, logs, timeout=600, log=lambda *_: None)
         status = {t["path"]: t["status"] for t in res["tests"]}
         self.assertEqual(status, {"tests::adds": "proven", "tests::same": "not_red"})
+
+    def test_fix_in_a_binary_target(self):
+        """A test in src/bin/<name>.rs runs with `--bin <name>`, and its result reaches the verdict."""
+        self.git("checkout", "-q", "-b", "probe", self.base)
+        self.addCleanup(self.git, "checkout", "-q", "main")
+        main = 'fn main() { println!("{}", half(4)); }\n'
+        self.write({"calc/src/bin/probe.rs": "fn half(a: i32) -> i32 { a * 2 }\n" + main})
+        self.git("add", "-A")
+        self.git("commit", "-qm", "feat: probe")
+        base = self.git("rev-parse", "HEAD").strip()
+        self.write({"calc/src/bin/probe.rs": "fn half(a: i32) -> i32 { a / 2 }\n" + main +
+                    "#[cfg(test)]\nmod tests {\n    #[test]\n    fn halves() { assert_eq!(super::half(4), 2); }\n}\n"})
+        self.git("commit", "-qam", "fix: probe halves")
+        plan = fp.build_plan(self.repo, base, self.git("rev-parse", "HEAD").strip(), "fix: probe halves", "")
+        self.assertEqual([(t["target"], t["path"]) for t in plan["tests"]], [("bin:probe", "tests::halves")])
+        logs = self.tmp / "logs-bin"
+        logs.mkdir(exist_ok=True)
+        res = fp.run_rust(plan, self.repo, logs, timeout=600, log=lambda *_: None)
+        self.assertEqual({t["path"]: t["status"] for t in res["tests"]}, {"tests::halves": "proven"})
 
     def test_non_compiling_test_file_does_not_hide_a_real_proof(self):
         """One test file needs the new API (base cannot compile it), another proves the fix with

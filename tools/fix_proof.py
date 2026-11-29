@@ -744,27 +744,21 @@ def run_logged(cmd, cwd, env, log_path, timeout):
     return rc, Path(log_path).read_text(encoding="utf-8", errors="replace")
 
 
-CARGO_RUNNING_RE = re.compile(r"^\s*Running (unittests )?(\S+)", re.M)
+CARGO_RUNNING_RE = re.compile(r"^\s*Running \S")
 CARGO_RESULT_RE = re.compile(r"^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored)\b")
 
 
 def parse_cargo(output):
-    """-> {(target, test path): "ok" | "FAILED" | "ignored"} and whether the build failed."""
-    results, target = {}, None
+    """-> {test path: "ok" | "FAILED" | "ignored"} and whether the build failed. run_rust calls
+    cargo once per planned target, so every result belongs to that target."""
+    results, running = {}, False
     for line in output.splitlines():
-        m = CARGO_RUNNING_RE.match(line)
-        if m:
-            src = m.group(2)
-            if m.group(1):
-                target = "bin" if src.endswith("main.rs") or "/bin/" in src else "lib"
-            elif src.startswith("tests/"):
-                target = "test:" + Path(src).stem
-            else:
-                target = "other"
+        if CARGO_RUNNING_RE.match(line):
+            running = True
             continue
         m = CARGO_RESULT_RE.match(line)
-        if m and target:
-            results[(target, m.group(1))] = m.group(2)
+        if m and running:
+            results[m.group(1)] = m.group(2)
     build_failed = bool(re.search(r"^error: could not compile|^error\[E\d+\]|^error: no (test|library|bin) target",
                                   output, re.M))
     return results, build_failed
@@ -894,12 +888,11 @@ def run_rust(plan, root, out_dir, timeout=1800, keep=False, log=print):
     for t in tests:
         hr = head_res.get((t["package"], t["target"]), ({},))[0]
         br, bfail, btime, why = base_res.get((t["package"], t["target"]), ({}, False, False, {}))
-        key = (t["target"], t["path"])
         # A file taken back ran its base version: its base results belong to the old tests.
         restored = t["file"] in out["reverted"]
-        base = None if restored else br.get(key)
-        status = classify(base, hr.get(key), bfail, btime, restored)
-        out["tests"].append({**t, "status": status, "base": base, "head": hr.get(key),
+        base = None if restored else br.get(t["path"])
+        status = classify(base, hr.get(t["path"]), bfail, btime, restored)
+        out["tests"].append({**t, "status": status, "base": base, "head": hr.get(t["path"]),
                              "reason": why.get(t["path"], "") if status == "proven" else "",
                              "overlay_reverted": restored})
     out["status"] = "ran"
