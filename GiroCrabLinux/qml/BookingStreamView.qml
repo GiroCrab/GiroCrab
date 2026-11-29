@@ -34,6 +34,11 @@ Rectangle {
             const t = Math.max(0, Math.min(pagedRows.count - 1, r + delta))
             const j = pagedRows.freshAt(t) ? pagedRows.bookingAt(t) : ""
             if (j) return JSON.parse(j).id
+            // waiting for the page anyway: a saved or stale rank of the selected booking may be off
+            // after a refresh, so the step is taken again from its current row once that is there
+            // (`onPageLoaded`); Pos1/Ende are direct targets
+            const exact = id === null || !isFinite(delta) || pagedRows.freshAt(r)
+            stream.relativeMove = exact ? null : { id: id, delta: delta, target: t }
             stream.selectRowWhenLoaded = t
             list.positionViewAtIndex(t, ListView.Contain)
             list.wantVisible()
@@ -48,8 +53,14 @@ Rectangle {
         // then read from the current list by the two ids (`onRangeReady`)
         idsBetween: (a, b) => {
             const ids = {}
-            const ra = stream.rowOfSelected(a), rb = pagedRows.rowOf(b)
-            if (ra < 0 || rb < 0) { ids[b] = true; return ids }
+            const ra = pagedRows.rowOf(a), rb = pagedRows.rowOf(b)
+            if (rb < 0 || (ra < 0 && !pagedRows.knows(a))) { ids[b] = true; return ids }
+            // an anchor whose page left the cache: its saved rank may be off, the range is read by id
+            if (ra < 0) {
+                stream.pendingRange = { anchor: a, focus: b }
+                pagedRows.requestRange(a, b)
+                return null
+            }
             for (let r = Math.min(ra, rb); r <= Math.max(ra, rb); r++) {
                 const j = pagedRows.freshAt(r) ? pagedRows.bookingAt(r) : ""
                 if (!j) {
@@ -84,6 +95,20 @@ Rectangle {
                 stream.jumpToRow(pagedRows.rowForDate(d))
                 return
             }
+            // a relative step from a saved rank: taken again from the booking's current row
+            const m = stream.relativeMove
+            if (m && m.target === stream.selectRowWhenLoaded) {
+                const from = pagedRows.rowOf(m.id)
+                if (from >= 0 && pagedRows.freshAt(from)) {
+                    stream.relativeMove = null
+                    const t = Math.max(0, Math.min(pagedRows.count - 1, from + m.delta))
+                    if (t !== stream.selectRowWhenLoaded) {
+                        stream.selectRowWhenLoaded = t
+                        list.positionViewAtIndex(t, ListView.Contain)
+                        list.wantVisible()
+                    }
+                }
+            }
             if (stream.selectRowWhenLoaded < 0 || !pagedRows.freshAt(stream.selectRowWhenLoaded)) return
             const k = pagedRows.bookingAt(stream.selectRowWhenLoaded)
             if (k) { stream.selectRowWhenLoaded = -1; AppModel.selectBooking(JSON.parse(k).id, false, false) }
@@ -116,6 +141,8 @@ Rectangle {
     /// row to select once its page is loaded (Pos1/Ende, day jump from the balance chart);
     /// another selection or a new filter cancels it
     property int selectRowWhenLoaded: -1
+    /// ↑/↓ from a booking whose row was not current: { id, delta, target } (`neighbor`)
+    property var relativeMove: null
     /// Umschalt-Klick over rows not loaded: `{ anchor, focus }` (booking ids) until the range is there
     property var pendingRange: null
     /// the selected deep booking as last shown, and a counter the inspector's binding reads
