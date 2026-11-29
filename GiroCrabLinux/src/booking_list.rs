@@ -150,6 +150,12 @@ pub mod qobject {
         #[cxx_name = "bookingAt"]
         fn booking_at(self: &BookingListModel, row: i32) -> QString;
 
+        /// `row` is loaded and current: not from before a refresh (an edit or a sync may have
+        /// moved the rows since). A selection is made only from current rows.
+        #[qinvokable]
+        #[cxx_name = "freshAt"]
+        fn fresh_at(self: &BookingListModel, row: i32) -> bool;
+
         /// The booking date of `row`, "" while its page is not loaded.
         #[qinvokable]
         #[cxx_name = "dateAt"]
@@ -265,6 +271,8 @@ struct Arrived {
     evicted: Vec<i32>,
     /// rows the page held before (a shorter replacement leaves its tail to be told)
     replaced: i32,
+    /// rows the page holds now (with a lingering booking, also when the core sent none)
+    installed: i32,
 }
 
 impl Pages {
@@ -323,9 +331,11 @@ impl Pages {
         }
     }
 
-    /// Drops the lingering row (the list is one row shorter); returns its row. The page it
-    /// sat in loses it, the pages after it no longer start one core row earlier: all fetched again.
-    fn clear_linger(&mut self) -> Option<i32> {
+    /// Drops the lingering row (the list is one row shorter); returns its row and the pages
+    /// dropped from the cache. The page it sat in loses it (its last row is missing until fetched
+    /// again); the pages after it held their rows one core row earlier, so they would show every
+    /// row one place off: they go and are placeholders until fetched again.
+    fn clear_linger(&mut self) -> Option<(i32, Vec<i32>)> {
         let (row, booking) = self.linger.take()?;
         let page = row / PAGE;
         if let Some(rows) = self.pages.get_mut(&page)
@@ -335,9 +345,42 @@ impl Pages {
         {
             rows.remove((row - page * PAGE) as usize);
         }
+        let dropped: Vec<i32> = self.pages.keys().copied().filter(|&p| p > page).collect();
+        for p in &dropped {
+            self.pages.remove(p);
+        }
+        self.lru.retain(|p| !dropped.contains(p));
         self.count -= 1;
         self.refresh();
-        Some(row)
+        Some((row, dropped))
+    }
+
+    /// Loaded and not from before a refresh.
+    fn fresh(&self, row: i32) -> bool {
+        self.row(row).is_some() && !self.stale.contains(&(row / PAGE))
+    }
+
+    /// The core rows behind the list rows `first..=last`: `(offset, limit)` (limit 0: none) and
+    /// where the lingering booking goes in between.
+    fn core_span(&self, first: i32, last: i32) -> (i32, i32, Option<usize>) {
+        match &self.linger {
+            Some((r, _)) => {
+                let core = |x: i32, up: bool| if x < *r || (x == *r && up) { x } else { x - 1 };
+                let (a, b) = (core(first, true), core(last, false));
+                let at = (first..=last).contains(r).then(|| (r - first) as usize);
+                (a, (b - a + 1).max(0), at)
+            }
+            None => (first, last - first + 1, None),
+        }
+    }
+
+    /// The list row of the first booking on or before a day, from the core rows after it
+    /// (`above`) and whether the lingering booking lies after the day too.
+    fn row_for_rank(&self, above: i32, day: &str) -> i32 {
+        match &self.linger {
+            Some((_, b)) if b.date.as_str() > day => above + 1,
+            _ => above,
+        }
     }
 
     fn touch(&mut self, page: i32) {
@@ -400,7 +443,7 @@ impl Pages {
     fn arrived(&mut self, page: i32, rows: Option<Vec<Row>>) -> Arrived {
         self.pending.remove(&page);
         let mut evicted = Vec::new();
-        let mut replaced = 0;
+        let (mut replaced, mut installed) = (0, 0);
         match rows {
             Some(mut rows) => {
                 self.failures.remove(&page);
@@ -414,6 +457,7 @@ impl Pages {
                     rows.insert(at.min(rows.len()), booking.clone());
                 }
                 replaced = self.pages.get(&page).map_or(0, |r| r.len() as i32);
+                installed = rows.len() as i32;
                 self.pages.insert(page, rows);
                 self.touch(page);
                 while self.lru.len() > MAX_PAGES {
@@ -436,6 +480,7 @@ impl Pages {
             next: self.next(),
             evicted,
             replaced,
+            installed,
         }
     }
 
@@ -610,8 +655,8 @@ impl qobject::BookingListModel {
             Ok(f) => (Some(f.rows), f.balances),
             Err(_) => (None, String::new()),
         };
-        let n = rows.as_ref().map_or(0, |r| r.len() as i32);
         let arrived = self.rust().pages.borrow_mut().arrived(page, rows);
+        let n = arrived.installed;
         self.fetch(arrived.next);
         if !balances.is_empty() {
             self.as_mut().balances(QString::from(&balances));
@@ -649,6 +694,10 @@ impl qobject::BookingListModel {
             .unwrap_or_default()
     }
 
+    fn fresh_at(&self, row: i32) -> bool {
+        self.rust().pages.borrow().fresh(row)
+    }
+
     fn date_at(&self, row: i32) -> QString {
         let pages = self.rust().pages.borrow();
         pages
@@ -668,11 +717,16 @@ impl qobject::BookingListModel {
         ) else {
             return -1;
         };
-        let above = on_or_after - on;
-        if count > 0 && above >= count {
+        // the list row: one further when the lingering booking lies after the day
+        let row = self
+            .rust()
+            .pages
+            .borrow()
+            .row_for_rank(on_or_after - on, &day);
+        if count > 0 && row >= count {
             return -2;
         }
-        above.clamp(0, (count - 1).max(0))
+        row.clamp(0, (count - 1).max(0))
     }
 
     fn knows(&self, id: i64) -> bool {
@@ -686,16 +740,39 @@ impl qobject::BookingListModel {
             first.min(last).max(0),
             first.max(last).min(self.rust().count - 1),
         );
+        // list rows to core rows: a lingering booking is not in the core list, it goes in
+        // between at its row
+        let (offset, limit, at) = if a <= b {
+            self.rust().pages.borrow().core_span(a, b)
+        } else {
+            (0, 0, None)
+        };
+        let linger = at.and(
+            self.rust()
+                .pages
+                .borrow()
+                .linger
+                .as_ref()
+                .map(|(_, r)| (r.id, r.date.clone())),
+        );
         let vault = crate::dispatch::shown_vault();
+        let from = vault_id(&vault);
         let thread = self.qt_thread();
         std::thread::spawn(move || {
-            let found = match (&vault, a <= b) {
-                (Some(v), true) => fetch_ids(v, &filter, a, b - a + 1).unwrap_or_default(),
+            let mut found = match (&vault, limit > 0) {
+                (Some(v), true) => fetch_ids(v, &filter, offset, limit).unwrap_or_default(),
                 _ => Vec::new(),
             };
+            if let (Some(i), Some(l)) = (at, linger) {
+                found.insert(i.min(found.len()), l);
+            }
             let _ = thread.queue(move |mut model| {
-                // read from this very list revision: an edit since may have moved rows
-                if model.rust().generation != generation {
+                // read from this very list revision and vault: an edit since may have moved rows
+                let shown = vault_id(&crate::dispatch::shown_vault());
+                if model.rust().generation != generation
+                    || from != shown
+                    || from != model.rust().vault
+                {
                     return;
                 }
                 let ids: Vec<i64> = {
@@ -725,6 +802,7 @@ impl qobject::BookingListModel {
         }
         let (filter, generation) = (self.rust().filter.clone(), self.rust().generation);
         let vault = crate::dispatch::shown_vault();
+        let from = vault_id(&vault);
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let (mut checked, mut present) = (Vec::new(), Vec::new());
@@ -746,8 +824,12 @@ impl qobject::BookingListModel {
             }
             let json = serde_json::json!({ "checked": checked, "present": present }).to_string();
             let _ = thread.queue(move |mut model| {
-                // only for the list revision it read (a newer check follows every edit)
-                if model.rust().generation == generation {
+                // only for the list revision and vault it read (a newer check follows every edit)
+                let shown = vault_id(&crate::dispatch::shown_vault());
+                if model.rust().generation == generation
+                    && from == shown
+                    && from == model.rust().vault
+                {
                     model.as_mut().members_checked(QString::from(&json));
                 }
             });
@@ -763,8 +845,17 @@ impl qobject::BookingListModel {
             // an edit or a sync: the rows stay on screen and are fetched again; a changed
             // number of rows is added or taken at the end, the view does not jump. A failed
             // count keeps the list as it is.
-            let lingering = i32::from(self.rust().pages.borrow().linger.is_some());
-            let count = counted.map_or(self.rust().count, |c| c + lingering);
+            // a lingering booking keeps its extra row only while that row is still in the list
+            let count = match counted {
+                None => self.rust().count,
+                Some(c) => {
+                    let mut pages = self.rust().pages.borrow_mut();
+                    if pages.linger.as_ref().is_some_and(|(r, _)| *r > c) {
+                        pages.linger = None;
+                    }
+                    c + i32::from(pages.linger.is_some())
+                }
+            };
             self.as_mut().resize(count);
             self.as_mut().rust_mut().generation += 1;
             let start = self.rust().pages.borrow_mut().rewant();
@@ -795,7 +886,7 @@ impl qobject::BookingListModel {
             self.as_mut().begin_remove_rows(&root, count, old - 1);
         }
         self.rust().pages.borrow_mut().resize(count);
-        self.as_mut().rust_mut().count = count;
+        // the setter writes the field and tells bindings (it stays silent for an unchanged value)
         self.as_mut().set_count(count);
         if count > old {
             self.as_mut().end_insert_rows();
@@ -828,12 +919,31 @@ impl qobject::BookingListModel {
         };
         let root = QModelIndex::default();
         self.as_mut().begin_remove_rows(&root, row, row);
-        self.rust().pages.borrow_mut().clear_linger();
+        let dropped = self
+            .rust()
+            .pages
+            .borrow_mut()
+            .clear_linger()
+            .map_or(Vec::new(), |(_, d)| d);
         let count = self.rust().pages.borrow().count;
-        self.as_mut().rust_mut().count = count;
         self.as_mut().rust_mut().generation += 1;
         self.as_mut().set_count(count);
         self.as_mut().end_remove_rows();
+        // the rows from the lingering one on are placeholders until fetched again
+        if count > 0 && row < count {
+            let last = dropped
+                .iter()
+                .map(|p| (p + 1) * PAGE - 1)
+                .max()
+                .unwrap_or(row)
+                .max((row / PAGE + 1) * PAGE - 1);
+            let (tl, br) = (
+                self.index(row, 0, &root),
+                self.index(last.min(count - 1), 0, &root),
+            );
+            self.as_mut()
+                .data_changed(&tl, &br, &QList::<i32>::default());
+        }
         let start = self.rust().pages.borrow_mut().rewant();
         self.fetch(start);
     }
@@ -1103,12 +1213,64 @@ mod tests {
         assert_eq!(p.row_of(9_999), Some(150));
         assert_eq!(p.row(151).map(|r| r.id), Some(1_050));
         // the selection moved on: the row leaves, the list is one shorter and fetched again
-        assert_eq!(p.clear_linger(), Some(150));
+        p.arrived(2, Some(rows(2_000, &vec![("2026-03-01", 1); 100])));
+        assert_eq!(
+            p.clear_linger(),
+            Some((150, vec![2])),
+            "page 2 held its rows a core row early"
+        );
         assert_eq!(p.count, 299);
         assert_eq!(p.row(150).map(|r| r.id), Some(1_050));
         assert!(p.stale.contains(&1));
+        assert!(p.row(200).is_none(), "a placeholder until fetched again");
         assert_eq!(p.core_range(2), (200, PAGE, None));
         assert_eq!(p.clear_linger(), None);
+    }
+
+    #[test]
+    fn list_rows_map_to_core_rows_around_a_lingering_booking() {
+        let mut p = Pages::default();
+        p.reset(10);
+        assert_eq!(p.core_span(2, 5), (2, 4, None));
+        // list [0 1 L 3 4 …]: L at row 2 is not in the core list
+        p.set_linger(2, rows(99, &[("2026-03-02", 1)]).remove(0));
+        assert_eq!(
+            p.core_span(1, 3),
+            (1, 2, Some(1)),
+            "rows 1 and 3 from the core, L between"
+        );
+        assert_eq!(p.core_span(2, 2), (2, 0, Some(0)), "only L: no core row");
+        assert_eq!(p.core_span(3, 5), (2, 3, None));
+        assert_eq!(p.core_span(0, 1), (0, 2, None));
+        // the day jump: L lies after 2026-03-01 (one row further), not after 2026-03-02
+        assert_eq!(p.row_for_rank(5, "2026-03-01"), 6);
+        assert_eq!(p.row_for_rank(5, "2026-03-02"), 5);
+    }
+
+    #[test]
+    fn a_page_of_only_the_lingering_booking_is_installed() {
+        let mut p = Pages::default();
+        p.reset(101);
+        p.set_linger(100, rows(99, &[("2026-03-02", 1)]).remove(0));
+        let a = p.arrived(1, Some(Vec::new()));
+        assert_eq!(a.installed, 1);
+        assert_eq!(p.row(100).map(|r| r.id), Some(99));
+    }
+
+    #[test]
+    fn rows_from_before_a_refresh_are_not_fresh() {
+        let mut p = Pages::default();
+        p.reset(300);
+        p.arrived(0, Some(page_of(100, "2026-01-01")));
+        assert!(p.fresh(5));
+        p.refresh();
+        assert!(
+            p.row(5).is_some() && !p.fresh(5),
+            "shown, but not for a selection"
+        );
+        p.arrived(0, Some(page_of(100, "2026-01-01")));
+        assert!(p.fresh(5));
+        assert!(!p.fresh(150));
     }
 
     #[test]
