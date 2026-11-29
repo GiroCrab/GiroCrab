@@ -41,7 +41,9 @@ final class NavigationTests: XCTestCase {
         // Kennung statt Position: auf dem iPad gibt es neben der Liste weitere Scroll-Container
         let list = app.descendants(matching: .any)["bookings.list"]
         XCTAssertTrue(list.exists, "keine Buchungsliste")
-        XCTAssertGreaterThan(scrollToEnd(of: list), 1, "die Liste ließ sich nicht scrollen")
+        let result = scrollToEnd(of: list)
+        XCTAssertGreaterThan(result.moved, 1, "die Liste ließ sich nicht scrollen")
+        XCTAssertTrue(result.reachedEnd, "das Ende der Liste wurde nicht erreicht")
     }
 
     private func assertTitle(_ title: String, in view: String, file: StaticString = #filePath, line: UInt = #line) {

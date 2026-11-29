@@ -32,19 +32,20 @@ extension XCTestCase {
     }
 
     /// Wischt `scrollView` nach oben, bis sich der sichtbare Inhalt nicht mehr ändert.
-    /// Gibt die Zahl der Wischer zurück, die etwas bewegt haben (0: der Inhalt war nicht scrollbar).
+    /// `moved`: Zahl der Wischer, die etwas bewegt haben (0: nicht scrollbar).
+    /// `reachedEnd`: false, wenn `maxSwipes` ausgeschöpft wurde, ohne dass der Inhalt stillstand.
     @discardableResult
-    func scrollToEnd(of scrollView: XCUIElement, maxSwipes: Int = 60) -> Int {
+    func scrollToEnd(of scrollView: XCUIElement, maxSwipes: Int = 60) -> (moved: Int, reachedEnd: Bool) {
         func state() -> String { scrollView.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: "|") }
         var moved = 0
         var last = state()
         for _ in 0..<maxSwipes {
             scrollView.swipeUp(velocity: .fast)
             let now = state()
-            if now == last { break }
+            if now == last { return (moved, true) }
             moved += 1
             last = now
         }
-        return moved
+        return (moved, false)
     }
 }
