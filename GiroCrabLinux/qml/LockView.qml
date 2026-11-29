@@ -15,8 +15,13 @@ LaunchBackground {
     onUnlockingChanged: { waitingLong = false; if (unlocking) waitTimer.restart() }
     Timer { id: waitTimer; interval: 5000; onTriggered: lock.waitingLong = lock.unlocking }
 
+    // Linux: the crab, title and button stand still; what appears while unlocking (status,
+    // keyring hint, error) grows below them instead of pushing the centred column up.
     ColumnLayout {
-        anchors.centerIn: parent
+        id: main
+        anchors.horizontalCenter: parent.horizontalCenter
+        // centred with room for one status line below
+        y: Math.max(20, (lock.height - implicitHeight - 40) / 2)
         width: Math.min(parent.width - 80, 520)
         spacing: 16
         HeroIcon {
@@ -47,6 +52,12 @@ LaunchBackground {
             padding: 10; leftPadding: 18; rightPadding: 18
             onClicked: AppModel.unlock()
         }
+    }
+    ColumnLayout {
+        anchors.top: main.bottom; anchors.topMargin: 16
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: main.width
+        spacing: 16
         ColumnLayout {
             visible: lock.unlocking
             Layout.alignment: Qt.AlignHCenter
