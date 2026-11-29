@@ -763,7 +763,7 @@ struct MainSplitView: View {
         .tangibleAssetSheets(model)
         .modifier(AdvanziaBackgroundModifier())
         #if os(macOS)
-        // AppModel.openSettings(_:), e.g. the merchant-logo tip → Settings › Händler-Logos
+        // AppModel.openSettings(_:), e.g. the merchant-logo tip → Settings › Allgemein › Logos
         .onChange(of: model.settingsRequested) { _, requested in
             guard requested else { return }
             model.settingsRequested = false

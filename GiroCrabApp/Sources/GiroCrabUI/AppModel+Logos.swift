@@ -46,6 +46,33 @@ extension AppModel {
         return !onlineLogos || candidates.isEmpty ? nil : logoCache[candidates.joined(separator: "|")]
     }
 
+    /// The logo of the website of a bank connection's provider, from the vault cache or the selected
+    /// provider (the same setting and cache as merchant logos). Nil while online logos are off (also for
+    /// ones cached earlier), unknown or on failure: the group keeps its symbol.
+    func institutionLogo(domain: String) async -> Image? {
+        guard onlineLogos, let vault else { return nil }
+        if let hit = institutionLogoCache[domain] { return hit }
+        if let running = institutionLogoInflight[domain] { return await running.value }
+        let task = Task<Image?, Never> {
+            let cached = try? await Self.offMain { () -> Image? in
+                (try? vault.getMerchantLogoPng(domain: domain)).flatMap { Self.decodeLogo($0)?.image }
+            }
+            if let cached { return cached }
+            guard let data = (try? await vault.fetchLogo(domain: domain)) ?? nil else { return nil }
+            return try? await Self.offMain { Self.decodeLogo(data)?.image }
+        }
+        institutionLogoInflight[domain] = task
+        let result = await task.value
+        institutionLogoInflight[domain] = nil
+        if let result, onlineLogos { institutionLogoCache[domain] = result }
+        return result
+    }
+
+    /// Already loaded logo for a first frame; nil while online logos are off.
+    func cachedInstitutionLogo(domain: String) -> Image? {
+        onlineLogos ? institutionLogoCache[domain] : nil
+    }
+
     private nonisolated static func logoCandidates(_ merchant: MerchantInfo) -> [String] {
         if merchant.domainCandidates.isEmpty && !merchant.domain.isEmpty { return [merchant.domain] }
         return merchant.domainCandidates
@@ -111,6 +138,7 @@ extension AppModel {
         guard let vault else { return }
         runCore { _ = try vault.clearLogoCache() }
         logoCache = [:]
+        institutionLogoCache = [:]
         toast = String(localized: "Logo-Cache geleert")
     }
 }

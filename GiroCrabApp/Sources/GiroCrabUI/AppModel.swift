@@ -166,6 +166,9 @@ public final class AppModel {
     /// Not observed: signets read it in their body (`cachedLogo`), and filling it
     /// must not re-render every signet on screen.
     @ObservationIgnored var logoCache: [String: (image: Image, pixels: Int)] = [:]
+    /// Bank and broker logos by domain; the in-memory part of the same cache as `logoCache`.
+    @ObservationIgnored var institutionLogoCache: [String: Image] = [:]
+    @ObservationIgnored var institutionLogoInflight: [String: Task<Image?, Never>] = [:]
 
     // UI state
     var sidebarSelection: SidebarItem? = .allAccounts {
@@ -1820,7 +1823,7 @@ public final class AppModel {
         vault = v
         demoActive = false
         AppDefaults.store.set(true, forKey: Self.realDataKey)
-        logoCache = [:]
+        logoCache = [:]; institutionLogoCache = [:]
         // nothing of the vault shown before (demo) may appear under the new one
         page = nil; bookings = []; history = []; categoryOtherCurrencies = []; listBalances = ListBalances()
         assetClassificationVersion += 1
@@ -1972,7 +1975,7 @@ public final class AppModel {
         resetSubscriptionState()
         accountsLoaded = false
         groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; categories = []; categoryTree = []; rules = []; tags = []; tagFilter = BookingTagFilter(); showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
-        page = nil; listBalances = ListBalances(); dashboard = nil; merchantStats = nil; merchantAccountStats = nil; categorySuggestion = nil; listSuggestions = [:]; logoCache = [:]
+        page = nil; listBalances = ListBalances(); dashboard = nil; merchantStats = nil; merchantAccountStats = nil; categorySuggestion = nil; listSuggestions = [:]; logoCache = [:]; institutionLogoCache = [:]
     }
 
     /// Locking ends every bank dialog: no session keeps writing into the vault,

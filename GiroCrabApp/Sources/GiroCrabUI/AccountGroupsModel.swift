@@ -229,6 +229,14 @@ struct BankGroup: Identifiable {
     var sfSymbol: String
     var balanceCents: Int64
     var accounts: [Account]
+    /// Official website domain of the institution (core: `institutions.rs`) when every account points to the same one.
+    var logoDomain: String? {
+        let domains = Set(accounts.map {
+            institutionDomain(connector: $0.connector, kind: $0.kind, iban: $0.iban, bankName: $0.bankName) ?? ""
+        })
+        guard domains.count == 1, let only = domains.first, !only.isEmpty else { return nil }
+        return only
+    }
 }
 
 /// Group dialogs. One state for all of them, set from menus, ⇧⌘N, the
