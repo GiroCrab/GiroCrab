@@ -1023,7 +1023,7 @@ fn call(method: &str, a: &Value) -> R {
         "print_pdf" => print_pdf(a),
         "print_html_file" => print_html_file(a),
         "remove_print_html" => {
-            remove_print_html(&arg::<String>(a, "path")?);
+            remove_print_html(&arg::<String>(a, "name")?);
             ok(true)
         }
         "print_web_assets" => print_web_assets(),
@@ -1300,7 +1300,9 @@ fn print_web_assets() -> R {
 
 /// The report WebPrinter.qml lays out, as a file only the user can read (it holds bookings):
 /// `loadHtml` would pass it as a data: URL, which Chromium limits to 2 MB – a report of a few
-/// thousand bookings is more. Returns `{ path, url }`; `remove_print_html` removes it once loaded.
+/// thousand bookings is more. Returns `{ name, url }`; `remove_print_html` removes it by that
+/// file name once loaded (the temp folder itself never travels as text: a byte that is no UTF-8
+/// would come back changed).
 fn print_html_file(a: &Value) -> R {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -1323,7 +1325,12 @@ fn print_html_file(a: &Value) -> R {
         let _ = std::fs::remove_file(&path);
         return Err(format!("{}: {e}", path.display()));
     }
-    ok(serde_json::json!({ "path": path.display().to_string(), "url": file_url(&path) }))
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_string();
+    ok(serde_json::json!({ "name": name, "url": file_url(&path) }))
 }
 
 /// `file://` URL of a local path, every byte outside the unreserved set percent-encoded
@@ -1343,15 +1350,15 @@ fn file_url(path: &std::path::Path) -> String {
 
 const PRINT_HTML_PREFIX: &str = "girocrab-druck-";
 
-/// Removes a report written by `print_html_file`; any other path is left alone.
-fn remove_print_html(path: &str) {
-    let p = std::path::Path::new(path);
-    let ours = p.parent() == Some(std::env::temp_dir().as_path())
-        && p.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with(PRINT_HTML_PREFIX) && n.ends_with(".html"));
+/// Removes a report written by `print_html_file`, named by its file name in the temp folder;
+/// any other name (another prefix, a path) is left alone.
+fn remove_print_html(name: &str) {
+    let ours = name.starts_with(PRINT_HTML_PREFIX)
+        && name.ends_with(".html")
+        && !name.contains('/')
+        && !name.contains("..");
     if ours {
-        let _ = std::fs::remove_file(p);
+        let _ = std::fs::remove_file(std::env::temp_dir().join(name));
     }
 }
 
@@ -4106,7 +4113,8 @@ mod tests {
             "<p>Buchung</p>".repeat(300_000)
         );
         let written = print_html_file(&json!({ "html": html })).unwrap();
-        let path = written["path"].as_str().unwrap().to_string();
+        let name = written["name"].as_str().unwrap().to_string();
+        let path = std::env::temp_dir().join(&name).display().to_string();
         assert!(written["url"].as_str().unwrap().starts_with("file:///"));
         assert_eq!(
             std::fs::read_to_string(&path).unwrap().len(),
@@ -4115,18 +4123,24 @@ mod tests {
         );
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "only the user may read it");
-        let other = print_html_file(&json!({ "html": "x" })).unwrap()["path"].clone();
-        assert_ne!(other.as_str().unwrap(), path, "every report its own file");
-        // a path outside the prefix (or outside the temp folder) stays
+        let other = print_html_file(&json!({ "html": "x" })).unwrap()["name"].clone();
+        let other = other.as_str().unwrap();
+        assert_ne!(other, name, "every report its own file");
+        // another name, a path or a way out of the temp folder is left alone
         let foreign = std::env::temp_dir().join(format!("fremd-{}.html", std::process::id()));
         std::fs::write(&foreign, "x").unwrap();
+        remove_print_html(&format!("fremd-{}.html", std::process::id()));
         remove_print_html(&foreign.display().to_string());
+        remove_print_html(&format!(
+            "{PRINT_HTML_PREFIX}../fremd-{}.html",
+            std::process::id()
+        ));
         assert!(foreign.exists());
         let _ = std::fs::remove_file(&foreign);
-        remove_print_html(&path);
-        remove_print_html(other.as_str().unwrap());
+        remove_print_html(&name);
+        remove_print_html(other);
         assert!(!std::path::Path::new(&path).exists());
-        assert!(!std::path::Path::new(other.as_str().unwrap()).exists());
+        assert!(!std::env::temp_dir().join(other).exists());
     }
 
     /// A temp folder with `#`, `?`, `%` or a space still gives the URL of the file itself.

@@ -506,6 +506,9 @@ QtObject {
     /// A different vault is in front (or none): answers still on their way belong to the old one.
     function vaultSwitched() {
         vaultGeneration++
+        // a report still waiting to be built holds the previous vault's rows: building it now
+        // would add this vault's daily balances; it is dropped with its notice
+        if (printBuildTimer.running) { printBuildTimer.stop(); printBuildTimer.args = null; printJob = null }
         revealTimer.stop()
         revealTimer.request++
         cancelLoad("revealBooking")

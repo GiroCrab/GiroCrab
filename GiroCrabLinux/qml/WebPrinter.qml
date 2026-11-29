@@ -10,7 +10,7 @@ WebEngineView {
     id: view
     property string targetPath: ""
     /// the report as a private temp file (print_html_file), removed once it is loaded
-    property string htmlPath: ""
+    property string htmlName: ""
     /// why rendering failed before the page could load ("": the general message)
     property string failure: ""
     /// Rendering is done: `ok` = the PDF is at `targetPath`.
@@ -36,13 +36,13 @@ WebEngineView {
             finished(false)
             return
         }
-        htmlPath = file.path
+        htmlName = file.name
         url = file.url
     }
     function removeHtml() {
-        if (htmlPath === "") return
-        try { AppModel.core("remove_print_html", { path: htmlPath }) } catch (e) {}
-        htmlPath = ""
+        if (htmlName === "") return
+        try { AppModel.core("remove_print_html", { name: htmlName }) } catch (e) {}
+        htmlName = ""
     }
     Component.onDestruction: removeHtml()
 
