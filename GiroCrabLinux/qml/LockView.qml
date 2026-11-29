@@ -20,8 +20,10 @@ LaunchBackground {
     ColumnLayout {
         id: main
         anchors.horizontalCenter: parent.horizontalCenter
-        // centred with room for one status line below
-        y: Math.max(20, (lock.height - implicitHeight - 40) / 2)
+        // centred with room for one status line below; in a low window keep a fixed 150 px for
+        // the status block (spinner, keyring hint), so it stays inside the window without the
+        // column moving when that block appears
+        y: Math.max(20, Math.min((lock.height - implicitHeight - 40) / 2, lock.height - implicitHeight - 150))
         width: Math.min(parent.width - 80, 520)
         spacing: 16
         HeroIcon {
