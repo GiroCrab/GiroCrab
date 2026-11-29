@@ -5783,3 +5783,121 @@ fn incoming_statement_booking_does_not_take_the_manual_date_stamp() {
         .collect();
     assert_eq!(rows, [("2026-01-01".to_string(), 100)]);
 }
+
+/// #2164: account type, owner and original loan amount merge by their own edit stamp.
+/// Both vaults hold the same account; `edit_at` makes the stamp of the edit explicit.
+fn account_pair(name: &str) -> (Arc<Vault>, Arc<Vault>) {
+    let dir = temp_dir(name);
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    shared_account(&a);
+    shared_account(&b);
+    (a, b)
+}
+
+#[test]
+fn newer_account_type_wins_and_moves_the_account_into_its_section() {
+    let (a, b) = account_pair("kind-ms");
+    a.set_account_kind(1, crate::models::AccountKind::Savings)
+        .unwrap();
+    b.set_account_kind(1, crate::models::AccountKind::CreditCard)
+        .unwrap();
+    exec(&a, "UPDATE accounts SET kind_ms = 10 WHERE id = 1");
+    exec(&b, "UPDATE accounts SET kind_ms = 20 WHERE id = 1");
+    both_ways(&a, &b);
+    for v in [&a, &b] {
+        assert_eq!(
+            text(v, "SELECT kind FROM accounts WHERE id = 1"),
+            "credit_card"
+        );
+        assert_eq!(
+            text(
+                v,
+                "SELECT g.builtin_role FROM accounts a JOIN account_groups g ON g.id = a.group_id WHERE a.id = 1"
+            ),
+            crate::connectors::group_for(crate::models::AccountKind::CreditCard).0
+        );
+    }
+}
+
+#[test]
+fn account_type_without_an_edit_stamp_does_not_overwrite() {
+    let (a, b) = account_pair("kind-unstamped");
+    // a fetch wrote the type on one side only: nothing was edited, each keeps its own
+    exec(&a, "UPDATE accounts SET kind = 'savings' WHERE id = 1");
+    merge(&b, &a);
+    assert_eq!(
+        text(&b, "SELECT kind FROM accounts WHERE id = 1"),
+        "checking"
+    );
+    // an edit on the other side wins over the unstamped value, in both directions
+    b.set_account_kind(1, crate::models::AccountKind::Cash)
+        .unwrap();
+    both_ways(&a, &b);
+    assert_eq!(text(&a, "SELECT kind FROM accounts WHERE id = 1"), "cash");
+}
+
+#[test]
+fn newer_owner_wins_and_a_newer_clear_wins_too() {
+    let (a, b) = account_pair("owner-ms");
+    a.set_account_owner(1, "Erika".into()).unwrap();
+    b.set_account_owner(1, "Max".into()).unwrap();
+    exec(&a, "UPDATE accounts SET owner_ms = 10 WHERE id = 1");
+    exec(&b, "UPDATE accounts SET owner_ms = 20 WHERE id = 1");
+    both_ways(&a, &b);
+    assert_eq!(text(&a, "SELECT owner FROM accounts WHERE id = 1"), "Max");
+    a.set_account_owner(1, String::new()).unwrap();
+    exec(&a, "UPDATE accounts SET owner_ms = 30 WHERE id = 1");
+    both_ways(&a, &b);
+    assert_eq!(text(&b, "SELECT owner FROM accounts WHERE id = 1"), "");
+}
+
+#[test]
+fn newer_initial_balance_wins_and_clearing_it_syncs() {
+    let (a, b) = account_pair("initial-ms");
+    a.set_account_initial_balance(1, Some(100_000)).unwrap();
+    b.set_account_initial_balance(1, Some(120_000)).unwrap();
+    exec(
+        &a,
+        "UPDATE accounts SET initial_balance_ms = 10 WHERE id = 1",
+    );
+    exec(
+        &b,
+        "UPDATE accounts SET initial_balance_ms = 20 WHERE id = 1",
+    );
+    both_ways(&a, &b);
+    let sql = "SELECT initial_balance_cents FROM accounts WHERE id = 1";
+    let n: Option<i64> = a.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap();
+    assert_eq!(n, Some(120_000));
+    b.set_account_initial_balance(1, None).unwrap();
+    exec(
+        &b,
+        "UPDATE accounts SET initial_balance_ms = 30 WHERE id = 1",
+    );
+    both_ways(&a, &b);
+    let n: Option<i64> = a.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap();
+    assert_eq!(n, None);
+}
+
+#[test]
+fn saving_the_same_account_values_again_is_no_edit() {
+    let (a, _) = account_pair("same-values");
+    a.set_account_owner(1, "Erika".into()).unwrap();
+    exec(&a, "UPDATE accounts SET owner_ms = 5 WHERE id = 1");
+    a.set_account_owner(1, " Erika ".into()).unwrap();
+    a.set_account_kind(1, crate::models::AccountKind::Checking)
+        .unwrap();
+    assert_eq!(
+        text(
+            &a,
+            "SELECT CAST(owner_ms AS TEXT) FROM accounts WHERE id = 1"
+        ),
+        "5"
+    );
+    assert_eq!(
+        text(
+            &a,
+            "SELECT CAST(kind_ms AS TEXT) FROM accounts WHERE id = 1"
+        ),
+        "0"
+    );
+}

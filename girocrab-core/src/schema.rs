@@ -75,6 +75,8 @@
 //!   booking merges and MoneyMoney twin folding.
 //! - 46: crypto holdings (#1836): `crypto_positions` (merged by uuid) and
 //!   `crypto_prices` (the last EUR price per ticker).
+//! - 47: edit stamps for account type, owner and original loan amount (#2164):
+//!   `accounts.kind_ms`, `owner_ms`, `initial_balance_ms` (0 = never edited by hand).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -137,7 +139,22 @@ const STEPS: &[Step] = &[
     Step::Sql(""), // 44: offline-loan compatibility fence
     Step::Hook(crate::offline::loan_payments::migrate), // 45: mirrored payments retain their source
     Step::Sql(crate::crypto::SCHEMA), // 46: crypto holdings (#1836)
+    Step::Hook(account_field_stamps), // 47: kind/owner/initial balance stamps (#2164)
 ];
+
+/// Step 47 (#2164): sync stamps for the account fields a user edits by hand but that
+/// had none, so the newer edit wins in a vault merge. 0 = never edited by hand (a fetch
+/// or import wrote the value, the other side's edit then wins). Idempotent.
+fn account_field_stamps(conn: &Connection) -> CoreResult<()> {
+    for col in ["kind_ms", "owner_ms", "initial_balance_ms"] {
+        if !has_column(conn, "main", "accounts", col)? {
+            conn.execute_batch(&format!(
+                "ALTER TABLE accounts ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0;"
+            ))?;
+        }
+    }
+    Ok(())
+}
 
 /// Step 41 (#714): `transactions.date_ms`, the edit stamp of a manual booking's date.
 /// Idempotent (repair paths run steps again).
@@ -1252,7 +1269,7 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 46);
+        assert_eq!(SCHEMA_VERSION, 47);
     }
 
     /// #998: what the MoneyMoney import archived from `cancel_tsp` is active again and noted for

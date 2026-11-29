@@ -484,7 +484,10 @@ pub(crate) fn refresh_all(conn: &Connection) -> CoreResult<()> {
 impl Vault {
     fn store_setup(conn: &Connection, id: i64, s: &LoanSetup) -> CoreResult<()> {
         conn.execute(
-            "UPDATE accounts SET name = ?1, name_ms = ?2, initial_balance_cents = ?3 WHERE id = ?4",
+            "UPDATE accounts SET name = ?1, name_ms = ?2,
+                    initial_balance_ms = CASE WHEN initial_balance_cents IS NOT ?3
+                        THEN max(initial_balance_ms + 1, ?2) ELSE initial_balance_ms END,
+                    initial_balance_cents = ?3 WHERE id = ?4",
             params![
                 s.name,
                 crate::dates::now_ms(),

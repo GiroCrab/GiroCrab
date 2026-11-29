@@ -586,6 +586,68 @@ fn combine_moved_notes(a: &str, b: &str) -> String {
     combine_moved_parts([a, b]).0
 }
 
+/// Account type, owner and original loan amount (#2164): the newer hand edit wins, each with
+/// its own stamp (0 = a fetch or import wrote it: any edit wins over that, two unedited values
+/// stay as they are). An equal non-zero stamp takes the larger value, so both sides agree.
+/// A new type moves the account into the sidebar section of that type, like `set_account_kind`;
+/// the balances of loans and Sachwerte follow in `merge_other_vault` once their data is merged.
+fn merge_kind_owner_initial(
+    tx: &Connection,
+    acc_map: &HashMap<i64, i64>,
+    inserted: &HashSet<i64>,
+) -> CoreResult<u32> {
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(i64, (String, i64), (String, i64), (Option<i64>, i64))> = tx
+        .prepare(
+            // includes soft-deleted rows (vault merge)
+            "SELECT id, kind, kind_ms, owner, owner_ms, initial_balance_cents, initial_balance_ms
+               FROM other.accounts",
+        )?
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                (r.get(1)?, r.get(2)?),
+                (r.get(3)?, r.get(4)?),
+                (r.get(5)?, r.get(6)?),
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut changed = 0;
+    for (oid, (kind, kind_ms), (owner, owner_ms), (initial, initial_ms)) in rows {
+        let Some(&id) = acc_map.get(&oid) else {
+            continue;
+        };
+        let fresh = inserted.contains(&id);
+        let kind_rows = tx.execute(
+            "UPDATE accounts SET kind = ?2, kind_ms = ?3 WHERE id = ?1
+               AND (?4 OR kind_ms < ?3 OR (kind_ms = ?3 AND ?3 > 0 AND kind < ?2))",
+            params![id, kind, kind_ms, fresh],
+        )?;
+        if kind_rows > 0 && !fresh {
+            let (group, symbol, order) =
+                crate::connectors::group_for(crate::models::AccountKind::from_str(&kind));
+            let gid = crate::vault::Vault::ensure_group(tx, group, symbol, order)?;
+            tx.execute(
+                "UPDATE accounts SET group_id = ?2 WHERE id = ?1",
+                params![id, gid],
+            )?;
+        }
+        changed += kind_rows as u32;
+        changed += tx.execute(
+            "UPDATE accounts SET owner = ?2, owner_ms = ?3 WHERE id = ?1
+               AND (?4 OR owner_ms < ?3 OR (owner_ms = ?3 AND ?3 > 0 AND owner < ?2))",
+            params![id, owner, owner_ms, fresh],
+        )? as u32;
+        changed += tx.execute(
+            "UPDATE accounts SET initial_balance_cents = ?2, initial_balance_ms = ?3 WHERE id = ?1
+               AND (?4 OR initial_balance_ms < ?3 OR (initial_balance_ms = ?3 AND ?3 > 0
+                    AND IFNULL(initial_balance_cents, -1) < IFNULL(?2, -1)))",
+            params![id, initial, initial_ms, fresh],
+        )? as u32;
+    }
+    Ok(changed)
+}
+
 /// Merges user groups, account placements and account fields (name, colour,
 /// archived, symbol, note) from the attached `other` vault (newest edit wins).
 /// `acc_map` maps other → local account ids; accounts in `inserted` were just
@@ -714,6 +776,7 @@ pub(crate) fn merge_attached(
         }
         changed += note_rows;
     }
+    changed += merge_kind_owner_initial(tx, acc_map, inserted)?;
     // a twin folded here passes its archive state on (#1691): a fresh bank row
     // later in the loop would otherwise overwrite it, depending on row order
     for id in archive_changed {

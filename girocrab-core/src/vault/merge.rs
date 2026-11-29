@@ -67,6 +67,10 @@ impl Vault {
         crate::opening_balance::merge_attached(&tx, &acc_map)?;
         crate::assets::merge_attached(&tx, &acc_map)?;
         crate::crypto::merge_attached(&tx, &acc_map)?;
+        // a type changed by the merge (#2164): loans and Sachwerte value themselves only while
+        // they keep it
+        crate::assets::refresh_balances(&tx)?;
+        crate::loans::refresh_all(&tx)?;
         crate::security_transactions::merge_attached(&tx, &acc_map)?;
         crate::depot_values::merge_attached(&tx, &acc_map)?;
         crate::planned::merge_attached(&tx, &acc_map)?;

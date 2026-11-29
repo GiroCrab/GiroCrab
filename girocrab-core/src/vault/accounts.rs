@@ -836,8 +836,9 @@ impl Vault {
         let (group, sym, order) = crate::connectors::group_for(kind);
         let gid = Self::ensure_group(&tx, group, sym, order)?;
         let n = tx.execute(
-            "UPDATE accounts SET kind = ?1, group_id = ?2 WHERE id = ?3",
-            params![kind.as_str(), gid, account_id],
+            "UPDATE accounts SET kind_ms = CASE WHEN kind <> ?1 THEN max(kind_ms + 1, ?4) ELSE kind_ms END,
+                    kind = ?1, group_id = ?2 WHERE id = ?3",
+            params![kind.as_str(), gid, account_id, crate::dates::now_ms()],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
@@ -862,8 +863,9 @@ impl Vault {
     /// Sets the account owner (Kontoinhaber); empty clears it.
     pub fn set_account_owner(&self, account_id: i64, owner: String) -> Result<(), CoreError> {
         let n = self.db()?.execute(
-            "UPDATE accounts SET owner = ?1 WHERE id = ?2",
-            params![owner.trim(), account_id],
+            "UPDATE accounts SET owner_ms = CASE WHEN owner IS NOT ?1 THEN max(owner_ms + 1, ?3) ELSE owner_ms END,
+                    owner = ?1 WHERE id = ?2",
+            params![owner.trim(), account_id, crate::dates::now_ms()],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
@@ -912,8 +914,10 @@ impl Vault {
     ) -> Result<(), CoreError> {
         let cents = cents.map(|c| c.abs()).filter(|c| *c > 0);
         let n = self.db()?.execute(
-            "UPDATE accounts SET initial_balance_cents = ?1 WHERE id = ?2",
-            params![cents, account_id],
+            "UPDATE accounts SET initial_balance_ms = CASE WHEN initial_balance_cents IS NOT ?1
+                    THEN max(initial_balance_ms + 1, ?3) ELSE initial_balance_ms END,
+                    initial_balance_cents = ?1 WHERE id = ?2",
+            params![cents, account_id, crate::dates::now_ms()],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
