@@ -61,7 +61,11 @@ struct TwoFactorSheet: View {
                     Image(systemName: "iphone.radiowaves.left.and.right")
                         .font(.system(size: 56, weight: .light))
                         .foregroundStyle(.tint)
+                        #if os(iOS)
+                        // macOS 26: the repeating effect keeps the main thread drawing frames while the
+                        // window is key, and the approval poll never gets its turn on the main actor (#2099)
                         .symbolEffect(.variableColor.iterative, options: .repeating, isActive: true)
+                        #endif
                         .padding(.top, 6)
                     Text(c.title).appFont(.title3, weight: .bold)
                     Text(c.message).multilineTextAlignment(.center).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
