@@ -1526,13 +1526,30 @@ fn open_demo() -> R {
     // the socket never serves the demo (AppModel+LocalApi.swift › localApiTarget)
     crate::local_api::stop();
     remove_quicklook_files();
+    // (developer) GIROCRAB_DEMO_VAULT=<file>: a ready demo vault (e.g. 30k bookings from
+    // `OUT=<file> cargo run --release --example category_perf`) opened as is, for profiling
+    // (AppModel.swift › openDemoVault).
+    let prepared = std::env::var("GIROCRAB_DEMO_VAULT")
+        .ok()
+        .filter(|p| !p.is_empty());
     let path = std::env::temp_dir().join("GiroCrab-Demo.girocrab");
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    if prepared.is_none() {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
+    // throw-away demo key (the demo vault holds only fictitious data)
     let key: Vec<u8> = (0..32u32).map(|i| ((i * 7 + 3) & 0xFF) as u8).collect();
-    let v = Vault::open(path.display().to_string(), key).map_err(|e| e.to_string())?;
-    v.seed_demo_data().map_err(|e| e.to_string())?;
+    let v = Vault::open(
+        prepared
+            .clone()
+            .unwrap_or_else(|| path.display().to_string()),
+        key,
+    )
+    .map_err(|e| e.to_string())?;
+    if prepared.is_none() {
+        v.seed_demo_data().map_err(|e| e.to_string())?;
+    }
     set_active_vault(Some(v));
     // again after the swap: a job that reconciled in the gap above may have started it
     // on the own vault; from here on `local_api_target` sees the demo and refuses
