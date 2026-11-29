@@ -330,5 +330,6 @@
   "PDF wird erstellt …": "Creating the PDF …",
   "Summen gefiltert – %1": "Totals filtered – %1",
   "Steuererstattung": "Tax refund",
-  "Buchungen werden geladen …": "Loading transactions…"
+  "Buchungen werden geladen …": "Loading transactions…",
+  "noch ca. %1 von %2 Trades": "about %1 of %2 trades left"
 }

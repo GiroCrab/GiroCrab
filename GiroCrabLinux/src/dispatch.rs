@@ -2079,6 +2079,8 @@ vault_methods! {
     update_bank_connection(connection_id, display_name, login_name)
     set_connection_pin(connection_id, pin) connection_status(connection_id)
     clear_connection_session(connection_id) set_connection_session(connection_id, cookies)
+    // Trade Republic: the next syncs read the history again
+    reset_trade_republic_history(connection_id)
     switch_comdirect_access(connection_id)
     // full fetch of a login at its next sync (#1043)
     request_full_history(connection_id, range) pending_full_history(connection_id)
@@ -5811,6 +5813,39 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as f64
+    }
+
+    /// „Historie neu aufbauen …“: resets a Trade Republic login, refuses other logins.
+    #[test]
+    fn reset_trade_republic_history_call() {
+        let path =
+            std::env::temp_dir().join(format!("girocrab-trhist-{}.girocrab", std::process::id()));
+        let v = Vault::open(path.display().to_string(), vec![9; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let connections = dispatch_vault(&v, "list_bank_connections", &json!({}))
+            .unwrap()
+            .unwrap();
+        let id_of = |kind: &str| {
+            connections
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["connector"] == json!(kind))
+                .unwrap()["id"]
+                .clone()
+        };
+        let reset = |id| {
+            dispatch_vault(
+                &v,
+                "reset_trade_republic_history",
+                &json!({ "connection_id": id }),
+            )
+            .unwrap()
+        };
+        assert!(reset(id_of("TradeRepublic")).is_ok());
+        assert!(reset(id_of("VolksbankKasselGoettingen")).is_err());
+        drop(v);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Einstellungen › Analyse (#136, AppModel+LocalApi.swift): the socket starts only for the
