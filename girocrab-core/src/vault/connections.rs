@@ -1548,6 +1548,18 @@ mod tests {
             3,
             "2 own + 1 matching giro booking"
         );
+        v.set_account_initial_balance(loan, None).unwrap();
+        {
+            let db = v.db().unwrap();
+            Vault::derive_initial_balance(&db, loan).unwrap();
+        }
+        let acc = v
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == loan)
+            .unwrap();
+        assert_eq!(acc.initial_balance_cents, None);
         let _ = std::fs::remove_file(p);
     }
 

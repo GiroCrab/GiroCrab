@@ -5820,6 +5820,72 @@ fn newer_account_type_wins_and_moves_the_account_into_its_section() {
 }
 
 #[test]
+fn folded_twin_fields_compete_with_the_bank_rows_own_fields() {
+    let dir = temp_dir("twin-kind-owner-initial");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let c = comdirect(&b);
+    let twin = giro(&b, c, MM_GIRO, &["mm-1", "mm-2"]);
+    let bank = giro(&b, c, "API1", &["mm-1", "mm-2", "b1"]);
+    assert_eq!(super::twins::fold_twins(&b.db().unwrap()).unwrap(), 1);
+    exec(
+        &b,
+        &format!(
+            "UPDATE accounts SET kind = 'credit_card', kind_ms = 20, owner = 'Twin', owner_ms = 20,
+                    initial_balance_cents = NULL, initial_balance_ms = 20 WHERE id = {twin};
+             UPDATE accounts SET kind_ms = 10, owner = 'Bank', owner_ms = 30,
+                    initial_balance_cents = 100000, initial_balance_ms = 10 WHERE id = {bank};"
+        ),
+    );
+    // The twin was inserted first, but forwarding must wait for the fresh bank row's merge.
+    merge(&a, &b);
+    let fields: (String, i64, String, i64, Option<i64>, i64, String) = a
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT a.kind, a.kind_ms, a.owner, a.owner_ms, a.initial_balance_cents,
+                    a.initial_balance_ms, g.builtin_role
+               FROM accounts a JOIN account_groups g ON g.id = a.group_id
+              WHERE a.external_ref = 'API1' AND a.deleted_ms IS NULL",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            },
+        )
+        .unwrap();
+    let role = crate::connectors::group_for(crate::models::AccountKind::CreditCard).0;
+    assert_eq!(
+        fields,
+        (
+            "credit_card".into(),
+            20,
+            "Bank".into(),
+            30,
+            None,
+            20,
+            role.into()
+        )
+    );
+
+    exec(
+        &b,
+        &format!("UPDATE accounts SET owner = 'New owner', owner_ms = 40 WHERE id = {twin}"),
+    );
+    merge(&a, &b);
+    assert_eq!(
+        text(&a, "SELECT owner FROM accounts WHERE external_ref = 'API1'"),
+        "New owner"
+    );
+}
+
+#[test]
 fn account_type_without_an_edit_stamp_does_not_overwrite() {
     let (a, b) = account_pair("kind-unstamped");
     // a fetch wrote the type on one side only: nothing was edited, each keeps its own

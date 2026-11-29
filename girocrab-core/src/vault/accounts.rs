@@ -18,14 +18,15 @@ pub(crate) const IN_TOTAL_SQL: &str =
 impl Vault {
     /// Fills `initial_balance_cents` from the largest historical absolute
     /// balance, reconstructed backwards from the current balance over the
-    /// account's own bookings. Never overwrites an existing value.
+    /// account's own bookings. Preserves existing values and explicit clears.
     pub(crate) fn derive_initial_balance(conn: &Connection, account_id: i64) -> CoreResult<()> {
-        let (balance, existing): (i64, Option<i64>) = conn.query_row(
-            "SELECT balance_cents, initial_balance_cents FROM accounts WHERE id = ?1",
+        let (balance, existing, edited): (i64, Option<i64>, bool) = conn.query_row(
+            "SELECT balance_cents, initial_balance_cents, initial_balance_ms > 0
+               FROM accounts WHERE id = ?1",
             [account_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        if existing.is_some() {
+        if existing.is_some() || edited {
             return Ok(());
         }
         let mut stmt = conn.prepare("SELECT amount_cents FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL ORDER BY booking_date DESC, id DESC")?;
