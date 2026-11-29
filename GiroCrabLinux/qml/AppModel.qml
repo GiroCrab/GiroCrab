@@ -4070,6 +4070,10 @@ QtObject {
     }
     /// schedulePoll / submitCode / cancelSync: transfer branches.
     function pollTransfer(connection) {
+        // No poll while a TAN is on its way: the core may run it before the submit, and its
+        // reply (arriving after the submit's) would put the login's challenge back over the
+        // order's one (#949). The submit's reply schedules the next poll itself.
+        if (activeChallenge !== null && activeChallenge.busy) return
         const t = activeTransfer, gen = transferSubmitGeneration
         coreAsync("session_poll", { session: t }, step => {
             if (activeTransfer !== t) return
