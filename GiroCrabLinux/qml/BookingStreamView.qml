@@ -800,6 +800,9 @@ Rectangle {
                 const t = l.trigger
                 if (l.visible && t.contains(t.mapFromItem(item, x, y))) return l
             }
+            // the expanded rows show the category among the details
+            const f = detailsLoader.item ? detailsLoader.item.categoryField : null
+            if (f && f.visible && f.contains(f.mapFromItem(item, x, y))) return { openPicker: () => stream.categoryPicker.show(booking, f) }
             return null
         }
         property alias noteIcon: noteIcon
@@ -1100,10 +1103,11 @@ Rectangle {
                 Sensitive {}
             }
             Loader {
+                id: detailsLoader
                 active: br.showsDetails
                 visible: active
                 Layout.fillWidth: true; Layout.leftMargin: br.detailInset; Layout.topMargin: 4
-                sourceComponent: BookingInlineDetails { booking: br.booking }
+                sourceComponent: BookingInlineDetails { booking: br.booking; onCategoryActivated: f => stream.categoryPicker.show(br.booking, f) }
             }
             // drill-down: every item on its own line, indented under the signet
             ColumnLayout {
@@ -1150,8 +1154,14 @@ Rectangle {
             Accessible.role: Accessible.Button
             Accessible.name: AppModel.masking(cl.none ? SidebarModel.uncategorizedLabel : cl.booking.category_name, AppModel.redactLabels)
             Accessible.onPressAction: cl.openPicker()
+            // reachable with Tab, opened with Return or Space
+            activeFocusOnTab: true
+            Keys.onReturnPressed: e => { cl.openPicker(); e.accepted = true }
+            Keys.onEnterPressed: e => { cl.openPicker(); e.accepted = true }
+            Keys.onSpacePressed: e => { cl.openPicker(); e.accepted = true }
             SFIcon { symbol: cl.none ? "questionmark.folder" : (cl.booking.category_symbol || "tag.fill"); size: 11; color: cl.tint }
             Text { text: cl.none ? SidebarModel.uncategorizedLabel : cl.booking.category_name; font.pixelSize: Theme.callout + 1; font.weight: Font.Medium; color: cl.tint; elide: Text.ElideRight
+                   font.underline: trigger.activeFocus   // where the keyboard focus is
                    Sensitive { labels: true } }   // also a custom „Ohne Kategorie“ label (#597)
             SFIcon { symbol: "chevron.down"; size: 9; color: cl.tint }
         }

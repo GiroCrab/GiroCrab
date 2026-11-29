@@ -132,6 +132,7 @@ Popup {
                 implicitHeight: divider ? 1 : option.implicitHeight + 8
                 Accessible.role: modelData.kind === "category" && modelData.isGroup ? Accessible.Heading : Accessible.Button
                 Accessible.name: divider ? "" : AppModel.masking(title, AppModel.redactLabels)
+                Accessible.ignored: divider   // a line, not an action
                 Accessible.selected: selected
                 Accessible.onPressAction: pop.activate(entry.index)
                 Rectangle { visible: entry.divider; anchors.fill: parent; color: Theme.border }
