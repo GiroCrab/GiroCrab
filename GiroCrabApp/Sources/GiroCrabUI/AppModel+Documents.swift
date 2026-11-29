@@ -285,7 +285,8 @@ extension AppModel {
     /// documents of those that have any, from the vault open now (`dragDocuments`).
     func dragItem(for booking: Booking) -> BookingDragItem {
         let pin = pinVault()
-        return BookingDragItem(bookings: categorizeTargets(for: booking), accounts: accountsByID) { [weak self] ids in
+        return BookingDragItem(bookings: categorizeTargets(for: booking), accounts: accountsByID,
+                               allowed: { [weak self] in self?.exportAllowed == true }) { [weak self] ids in
             await self?.dragDocuments(for: ids, from: pin) ?? [:]
         }
     }
