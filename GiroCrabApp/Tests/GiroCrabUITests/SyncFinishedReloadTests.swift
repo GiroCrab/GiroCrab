@@ -88,7 +88,10 @@ final class SyncFinishedReloadTests: XCTestCase {
         model.selectionLoadTask = reload
         var returned = false
         let refresh = Task { await model.refreshCurrentView(); returned = true }
-        try await Task.sleep(for: .milliseconds(100))
+        // both run on the main actor: yielding lets the refresh reach its wait (it sees the running
+        // sync and suspends there) before the sync ends, however slow the machine
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertEqual(started, 0, "the refresh saw the running sync")
         model.syncingConnectionID = nil   // the sync ends, its reload still runs
         try await Task.sleep(for: .milliseconds(600))
         XCTAssertFalse(returned, "the spinner ended before the list was reloaded")
