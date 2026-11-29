@@ -5,6 +5,7 @@
 
 mod announcements;
 mod banking_policy;
+mod booking_list;
 mod bridge;
 mod bug_report;
 mod dispatch;

@@ -39,6 +39,11 @@ unsafe extern "C" {
 
 /// The vault on screen (demo or personal) – `AppModel.vault`. `None` = locked.
 static VAULT: Mutex<Option<Arc<Vault>>> = Mutex::new(None);
+/// The vault on screen, for the booking list model (booking_list.rs), which loads its pages
+/// off the GUI thread.
+pub(crate) fn shown_vault() -> Option<Arc<Vault>> {
+    VAULT.lock().unwrap().clone()
+}
 /// The unlocked personal vault – `AppModel.ownVault` (stays open while the demo is shown).
 static OWN: Mutex<Option<Arc<Vault>>> = Mutex::new(None);
 static REFUND_TARGET: Mutex<Option<(String, std::sync::Weak<Vault>)>> = Mutex::new(None);
