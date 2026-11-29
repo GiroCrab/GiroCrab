@@ -3,7 +3,7 @@
 #   dist/GiroCrab.app
 #   dist/GiroCrab-macOS-arm64.zip
 #
-# Requirements: macOS 14+, Xcode 15+, rustup (aarch64-apple-darwin)
+# Requirements: macOS 15+, Xcode 15+, rustup (aarch64-apple-darwin)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -119,7 +119,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
       <key>CFBundleURLName</key><string>app.girocrab.link</string>
       <key>CFBundleURLSchemes</key><array><string>girocrab</string></array>
     </dict></array>
-    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSFaceIDUsageDescription</key><string>GiroCrab nutzt Face ID / Touch ID, um Ihren verschlüsselten Tresor zu entsperren.</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>

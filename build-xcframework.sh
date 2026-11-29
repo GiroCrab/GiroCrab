@@ -155,7 +155,7 @@ OUT="$ROOT/generated/GiroCrabCorePackage"
 BUILD_FLAGS=()
 [[ "$PROFILE" == "release" ]] && BUILD_FLAGS+=(--release)
 
-export IPHONEOS_DEPLOYMENT_TARGET=17.0
+export IPHONEOS_DEPLOYMENT_TARGET=18.0
 
 TARGETS=($MAC_TARGET)
 if [[ $MACOS_ONLY -eq 0 || $FORCE_IOS -eq 1 ]]; then
@@ -254,7 +254,7 @@ import PackageDescription
 
 let package = Package(
     name: "GiroCrabCorePackage",
-    platforms: [.macOS(.v14), .iOS(.v17)],
+    platforms: [.macOS("15.0"), .iOS("18.0")],
     products: [
         .library(name: "GiroCrabCore", targets: ["GiroCrabCore"]),
     ],

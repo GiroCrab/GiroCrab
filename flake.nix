@@ -132,7 +132,7 @@
                 ''
                   echo "note: Linux shell: only girocrab-core builds and tests here" >&2
                   echo "      (cargo check -p girocrab-core / cargo test -p girocrab-core)." >&2
-                  echo "      The full GiroCrab app (SwiftUI) needs macOS 14+ and Xcode 15+." >&2
+                  echo "      The full GiroCrab app (SwiftUI) needs macOS 15+ and Xcode 15+." >&2
                 '';
           };
         }
