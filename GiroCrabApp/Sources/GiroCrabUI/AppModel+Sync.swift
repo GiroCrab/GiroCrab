@@ -327,8 +327,8 @@ extension AppModel {
         await awaitSyncSettled()
     }
 
-    /// Waits until the running sync (batch included) is over, or stops at a
-    /// PIN / TAN / setup prompt, which only the user can answer.
+    /// Waits until the running sync (batch included) is over and its bookings are shown, or stops
+    /// at a PIN / TAN / setup prompt, which only the user can answer.
     private func awaitSyncSettled() async {
         var waited = 0
         // the banking policy check may delay the start a moment
@@ -337,8 +337,10 @@ extension AppModel {
             // an error alert of "Alle abrufen" waits for the user too (#1041)
             let prompting = pendingLogin != nil || setupRequest != nil || webLoginConnection != nil || activeChallenge != nil
                 || errorMessage != nil
+            // a finished sync reloads the list in the background (#2128): the spinner waits for it
+            let settled = syncingConnectionID == nil && syncQueue.isEmpty && selectionLoadTask == nil
             // the sync window shows the rest of "Alle abrufen" (#1041)
-            if prompting || syncRun != nil || (syncingConnectionID == nil && syncQueue.isEmpty) { return }
+            if prompting || syncRun != nil || settled { return }
             try? await Task.sleep(for: .milliseconds(200))
             waited += 1
         }
@@ -802,13 +804,14 @@ extension AppModel {
                 } else {
                     AutoSync.clearScaBlock(connectionID: connection.id, defaults: AppDefaults.store)
                 }
-                reloadAllInBackground()
             } else {
                 // A manual sync went through (any approval the bank wanted, the
                 // user gave): the bank fetches again, so the back-off ends (#1997).
                 AutoSync.clearScaBlock(connectionID: connection.id, defaults: AppDefaults.store)
-                reloadAll()
             }
+            // Off the main thread for every sync: the first booking scan after a write rebuilds the
+            // classes of every booking, which held the main thread for seconds after each sync (#2128).
+            reloadAllInBackground()
             // A regular BHW sync can bring mailbox PDFs too (automatic statements).
             if connection.connector == .bhw && !statementsFetch {
                 Task { @MainActor in
