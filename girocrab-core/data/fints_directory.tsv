@@ -30,7 +30,6 @@
 12070024	Deutsche Bank Privat und Geschäftskunden F 704	https://fints.deutsche-bank.de/
 12096597	Sparda-Bank Berlin eG	https://fints2.atruvia.de/cgi-bin/hbciservlet
 13050000	Ostseesparkasse Rostock	https://banking-mv6.s-fints-pt-mv.de/fints30
-13051042	Sparkasse Rügen	https://banking.s-fints-pt-mv.de/PinTanServlet
 13061008	Volksbank Wolgast	https://fints1.atruvia.de/cgi-bin/hbciservlet
 13061028	Volksbank Raiffeisenbank ehem VB Greifswald	https://fints1.atruvia.de/cgi-bin/hbciservlet
 13061078	Volks- und Raiffeisenbank (Wismar, Meckl)	https://fints1.atruvia.de/cgi-bin/hbciservlet
@@ -175,7 +174,6 @@
 21730045	UniCredit Bank - HypoVereinsbank (ex VereinWest, Sylt)	https://hbci-01.hypovereinsbank.de/bank/hbci
 21730046	UniCredit Bank - HypoVereinsbank (ex VereinWest, Wyk auf Föhr)	https://hbci-01.hypovereinsbank.de/bank/hbci
 21750000	Nord-Ostsee Sparkasse	https://banking-sh1.s-fints-pt-sh.de/fints30
-21751230	Spar- und Leihkasse zu Bredstedt -alt-	https://banking.s-fints-pt-sh.de/PinTanServlet
 21762550	VR Bank Schleswig-Holstein Mitte eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
 21763542	VR Bank Nord eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
 21770011	Deutsche Bank (Husum, Nordsee)	https://fints.deutsche-bank.de/
@@ -201,7 +199,6 @@
 22230023	UniCredit Bank - HypoVereinsbank (ex VereinWest, Kellinghusen)	https://hbci-01.hypovereinsbank.de/bank/hbci
 22230025	UniCredit Bank - HypoVereinsbank (ex VereinWest, Wilster)	https://hbci-01.hypovereinsbank.de/bank/hbci
 22250020	Sparkasse Westholstein	https://banking-sh2.s-fints-pt-sh.de/fints30
-22251580	Landsparkasse Schenefeld -alt-	https://banking.s-fints-pt-sh.de/PinTanServlet
 22290031	Volksbank Raiffeisenbank Itzehoe	https://fints1.atruvia.de/cgi-bin/hbciservlet
 23030000	UniCredit Bank - HypoVereinsbank (ex VereinWest, Lübeck)	https://hbci-01.hypovereinsbank.de/bank/hbci
 23050101	Sparkasse zu Lübeck AG	https://banking-sh2.s-fints-pt-sh.de/fints30
@@ -291,7 +288,6 @@
 25863489	Volksbank Osterburg-Lüchow-Dannenberg eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
 25891636	Volksbank Lüneburger Heide -alt-	https://fints2.atruvia.de/cgi-bin/hbciservlet
 25930000	UniCredit Bank - HypoVereinsbank (ex VereinWest, Hildesheim)	https://hbci-01.hypovereinsbank.de/bank/hbci
-25950001	Stadtsparkasse Hildesheim -alt-	https://banking.s-fints-pt-ni.de/PinTanServlet
 25950130	Sparkasse Hildesheim	https://banking-ni2.s-fints-pt-ni.de/fints30
 25960192	Bankhaus Hallbaum (Hildesheim)	https://ebanking.bankhaus-hallbaum.de/fints
 25970024	Deutsche Bank Privat und Geschäftskunden (Hildesheim)	https://fints.deutsche-bank.de/
@@ -469,13 +465,11 @@
 29190024	Bremische Volksbank Weser-Wümme eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
 29190330	Volksbank Bremen-Nord eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
 29250000	Weser-Elbe-Sparkasse	https://banking-ni1.s-fints-pt-ni.de/fints30
-29250150	Kreissparkasse Wesermünde-Hadeln	https://banking.s-fints-pt-ni.de/PinTanServlet
 29262722	Volksbank Geeste-Nord eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
 29265747	Volksbank im Elbe-Weser-Dreieck eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
 29290034	Volksbank Bremerhaven-Wesermünde -alt-	https://fints1.atruvia.de/cgi-bin/hbciservlet
 30010444	IKB Deutsche Industriebank	https://banking.ikb.de/eBankingFinTS/
 30010700	Mufg Bank (Europe) Germany Branch	https://www.bv-activebanking.de/hbciTunnel/hbciTransfer.jsp
-30020500	BHF-Bank AG (Düsseldorf)	https://www.bv-activebanking.de/hbciTunnel/hbciTransfer.jsp
 30020900	TARGOBANK AG	https://fints.targobank.de/travicretail_fints30pintanbroker/FinTs30PinTanHttpGate
 30030500	C&A Bank	https://fints1.atruvia.de/cgi-bin/hbciservlet
 30030880	HSBC Trinkaus & Burkhardt AG	https://www.bv-activebanking.de/hbciTunnel/hbciTransfer.jsp
@@ -495,7 +489,6 @@
 30530000	Bankhaus Werhahn GmbH	https://fints2.atruvia.de/cgi-bin/hbciservlet
 30530500	Bank11 für Privatkunden und Handel GmbH	https://fints1.atruvia.de/cgi-bin/hbciservlet
 30550000	Sparkasse Neuss	https://banking-rl5.s-fints-pt-rl.de/fints30
-30551240	Stadtsparkasse Kaarst-Büttgen -alt-	https://hbci-pintan-rl.s-hbci.de/PinTanServlet
 30560548	VR Bank eG (Dormagen)	https://fints1.atruvia.de/cgi-bin/hbciservlet
 31050000	Stadtsparkasse Mönchengladbach	https://banking-rl1.s-fints-pt-rl.de/fints30
 31060181	Gladbacher Bank AG	https://fints1.atruvia.de/cgi-bin/hbciservlet
@@ -548,8 +541,6 @@
 35251000	Sparkasse Dinslaken-Voerde-Hünxe	https://banking-rl2.s-fints-pt-rl.de/fints30
 35261248	Volksbank Dinslaken	https://fints1.atruvia.de/cgi-bin/hbciservlet
 35450000	Sparkasse am Niederrhein	https://banking-rl2.s-fints-pt-rl.de/fints30
-35451460	Sparkasse Neukirchen-Vluyn -alt-	https://hbci-pintan-rl.s-hbci.de/PinTanServlet
-35451775	Sparkasse Rheinberg -alt-	https://hbci-pintan-rl.s-hbci.de/PinTanServlet
 35461106	Volksbank Niederrhein eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
 35650000	Niederrheinische Sparkasse RheinLippe	https://banking-rl2.s-fints-pt-rl.de/fints30
 35660599	Volksbank Rhein-Lippe eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
@@ -622,7 +613,6 @@
 37570024	Deutsche Bank Privat und Geschäftskunden (Leverkusen)	https://fints.deutsche-bank.de/
 37570064	Deutsche Bank (Leverkusen)	https://fints.deutsche-bank.de/
 38020090	UniCredit Bank - HypoVereinsbank AG (Bonn)	https://hbci-01.hypovereinsbank.de/bank/hbci
-38050000	Sparkasse Bonn -alt-	https://hbci-pintan-rl.s-hbci.de/PinTanServlet
 38051290	Stadtsparkasse Bad Honnef	https://banking-rl5.s-fints-pt-rl.de/fints30
 38060186	Volksbank Köln Bonn eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
 38070024	Deutsche Bank Privat und Geschäftskunden (Bonn)	https://fints.deutsche-bank.de/
@@ -638,8 +628,6 @@
 38470024	Deutsche Bank Privat und Geschäftskunden (Gummersbach)	https://fints.deutsche-bank.de/
 38470091	Deutsche Bank (Gummersbach)	https://fints.deutsche-bank.de/
 38621500	Steyler Missionssparinst. GmbH	https://fints1.atruvia.de/cgi-bin/hbciservlet
-38650000	Kreissparkasse Siegburg	https://hbci-pintan-rl.s-hbci.de/PinTanServlet
-38651390	Sparkasse Hennef	https://hbci-pintan-rl.s-hbci.de/PinTanServlet
 39050000	Sparkasse Aachen	https://banking-rl3.s-fints-pt-rl.de/fints30
 39060180	Aachener Bank eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
 39061981	Heinsberger Volksbank	https://fints1.atruvia.de/cgi-bin/hbciservlet
@@ -680,7 +668,6 @@
 40154006	Sparkasse Gronau	https://banking-wl3.s-fints-pt-wl.de/fints30
 40154476	Stadtsparkasse Lengerich	https://banking-wl5.s-fints-pt-wl.de/fints30
 40154530	Sparkasse Westmünsterland	https://banking-wl6.s-fints-pt-wl.de/fints30
-40154702	Stadtsparkasse Stadtlohn	https://hbci-pintan-wf.s-hbci.de/PinTanServlet
 40160050	Volksbank Münster	https://fints1.atruvia.de/cgi-bin/hbciservlet
 40163720	Volksbank Nordmünsterland	https://fints1.atruvia.de/cgi-bin/hbciservlet
 40164024	Volksbank Gronau-Ahaus eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
@@ -720,7 +707,6 @@
 41651770	Sparkasse Hochsauerland	https://banking-wl5.s-fints-pt-wl.de/fints30
 41651815	Sparkasse Erwitte-Anröchte	https://banking-wl4.s-fints-pt-wl.de/fints30
 41651965	Sparkasse Geseke	https://banking-wl4.s-fints-pt-wl.de/fints30
-41652560	Sparkasse Warstein-Rüthen -alt-	https://hbci-pintan-wf.s-hbci.de/PinTanServlet
 41660124	VR Bank Westfalen-Lippe eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
 41661206	Volksbank Anröchte eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
 41661504	Volksbank Benninghausen -alt-	https://fints1.atruvia.de/cgi-bin/hbciservlet
@@ -773,15 +759,13 @@
 44152370	Sparkasse an der Lippe	https://banking-wl5.s-fints-pt-wl.de/fints30
 44152490	Stadtsparkasse Schwerte	https://banking-wl2.s-fints-pt-wl.de/fints30
 44160014	Dortmunder Volksbank eG.	https://fints1.atruvia.de/cgi-bin/hbciservlet
-44350060	Sparkasse UnnaKamen (Unna)	https://banking-wl2.s-fints-pt-wl.de/fints30
-44351380	Sparkasse UnnaKamen (Unna)	https://hbci-pintan-wf.s-hbci.de/PinTanServlet
+44350060	Sparkasse UnnaKamen	https://banking-wl2.s-fints-pt-wl.de/fints30
 44351740	Sparkasse Fröndenberg	https://banking-wl5.s-fints-pt-wl.de/fints30
 44361342	Volksbank Kamen-Werne	https://fints1.atruvia.de/cgi-bin/hbciservlet
 44550045	Sparkasse Iserlohn	https://banking-wl2.s-fints-pt-wl.de/fints30
 44551210	Stadtsparkasse Märkisches Sauerland Hemer-Menden	https://banking-wl2.s-fints-pt-wl.de/fints30
 44570004	Deutsche Bank (Iserlohn)	https://fints.deutsche-bank.de/
 44570024	Deutsche Bank Privat und Geschäftskunden (Iserlohn)	https://fints.deutsche-bank.de/
-44750065	Sparkasse Menden -alt-	https://hbci-pintan-wf.s-hbci.de/PinTanServlet
 44761312	Mendener Bank eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
 44761534	Volksbank in Südwestfalen eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
 45050001	Sparkasse an Volme und Ruhr	https://banking-wl2.s-fints-pt-wl.de/fints30
@@ -824,7 +808,6 @@
 46261822	Volksbank Wenden-Drolshagen eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
 46262456	Volksbank Bigge-Lenne -alt-	https://fints1.atruvia.de/cgi-bin/hbciservlet
 46451012	Zweckverbandssparkasse Meschede	https://banking-wl4.s-fints-pt-wl.de/fints30
-46451250	Sparkasse Bestwig -alt-	https://hbci-pintan-wf.s-hbci.de/PinTanServlet
 46461126	Volksbank Sauerland -alt-	https://fints1.atruvia.de/cgi-bin/hbciservlet
 46462271	Spar- und Darlehnskasse Oeventrop	https://fints1.atruvia.de/cgi-bin/hbciservlet
 46464453	Volksbank Reiste-Eslohe	https://fints1.atruvia.de/cgi-bin/hbciservlet
@@ -832,7 +815,6 @@
 46660022	Volksbank Sauerland (Arnsberg, Westf)	https://fints1.atruvia.de/cgi-bin/hbciservlet
 46670007	Deutsche Bank (Arnsberg, Westf)	https://fints.deutsche-bank.de/
 46670024	Deutsche Bank Privat und Geschäftskunden (Arnsberg, Westf)	https://fints.deutsche-bank.de/
-47250101	Sparkasse Paderborn -alt-	https://hbci-pintan-wf.s-hbci.de/PinTanServlet
 47251550	Sparkasse Höxter	https://banking-wl6.s-fints-pt-wl.de/fints30
 47251740	Stadtsparkasse Delbrück	https://banking-wl2.s-fints-pt-wl.de/fints30
 47260121	VerbundVolksbank OWL eG	https://fints1.atruvia.de/cgi-bin/hbciservlet
@@ -1124,7 +1106,6 @@
 54050110	Stadtsparkasse Kaiserslautern	https://banking-rp4.s-fints-pt-rp.de/fints30
 54050220	Sparkasse Kaiserlautern	https://banking-rp3.s-fints-pt-rp.de/fints30
 54051550	Kreissparkasse Kusel	https://banking-rp3.s-fints-pt-rp.de/fints30
-54051660	Stadtsparkasse Landstuhl -alt-	https://hbci-pintan-rp.s-hbci.de/PinTanServlet
 54051990	Sparkasse Donnersberg	https://banking-rp3.s-fints-pt-rp.de/fints30
 54061650	VR-Bank Westpfalz	https://fints2.atruvia.de/cgi-bin/hbciservlet
 54062027	Raiffeisenbank Donnersberg -alt-	https://fints2.atruvia.de/cgi-bin/hbciservlet
@@ -1147,7 +1128,6 @@
 54520071	UniCredit Bank - HypoVereinsbank Ndl 650 Lu	https://hbci-01.hypovereinsbank.de/bank/hbci
 54520194	UniCredit Bank - HypoVereinsbank AG (Ludwigshafen am Rhein)	https://hbci-01.hypovereinsbank.de/bank/hbci
 54550010	Stadtsparkasse Vorderpfalz	https://banking-rp4.s-fints-pt-rp.de/fints30
-54550120	Kreissparkasse Rhein-Pfalz	https://hbci-pintan-rp.s-hbci.de/PinTanServlet
 54561310	RV Bank Rhein-Haardt	https://fints2.atruvia.de/cgi-bin/hbciservlet
 54570024	Deutsche Bank Privat und Geschäftskunden (Ludwigshafen am Rhein)	https://fints.deutsche-bank.de/
 54570094	Deutsche Bank (Ludwigshafen am Rhein)	https://fints.deutsche-bank.de/
@@ -1159,7 +1139,6 @@
 54670024	Deutsche Bank Privat und Geschäftskunden (Neustadt an der Weinstraße)	https://fints.deutsche-bank.de/
 54670095	Deutsche Bank (Neustadt an der Weinstraße)	https://fints.deutsche-bank.de/
 54691200	VR Bank Mittelhaardt	https://fints2.atruvia.de/cgi-bin/hbciservlet
-54750010	Kreis- und Stadtsparkasse Speyer	https://hbci-pintan-rp.s-hbci.de/PinTanServlet
 54760900	Evangelische Kreditgenossenschaft - Filiale Speyer-	https://fints2.atruvia.de/cgi-bin/hbciservlet
 54761411	Raiffeisenbank Schifferstadt -alt-	https://fints2.atruvia.de/cgi-bin/hbciservlet
 54790000	Vereinigte VR Bank Kur- und Rheinpfalz eG	https://fints2.atruvia.de/cgi-bin/hbciservlet
@@ -1172,7 +1151,6 @@
 54891300	VR Bank Südliche Weinstraße eG	https://fints2.atruvia.de/cgi-bin/hbciservlet
 55020000	BHF-Bank AG (Mainz a Rhein)	https://www.bv-activebanking.de/hbciTunnel/hbciTransfer.jsp
 55020486	UniCredit Bank - HypoVereinsbank AG (Mainz a Rhein)	https://hbci-01.hypovereinsbank.de/bank/hbci
-55050000	ZV Landesbank Baden-Württemberg	https://banking-rp4.s-fints-pt-rp.de/fints30
 55050120	Sparkasse Mainz	https://banking-rp3.s-fints-pt-rp.de/fints30
 55060321	Volksbank Mainz-Finthen	https://fints2.atruvia.de/cgi-bin/hbciservlet
 55060417	VR-Bank Mainz	https://fints2.atruvia.de/cgi-bin/hbciservlet
@@ -1442,7 +1420,6 @@
 60470082	Deutsche Bank (Ludwigsburg, Württ)	https://fints.deutsche-bank.de/
 60490150	Volksbank Ludwigsburg	https://fints2.atruvia.de/cgi-bin/hbciservlet
 60491430	VR-Bank Ludwigsburg eG	https://fints2.atruvia.de/cgi-bin/hbciservlet
-60651070	Kreissparkasse Calw -alt-	https://hbci-pintan-bw.s-hbci.de/PinTanServlet
 60661369	Raiffeisenbank -alt- (Birkenfeld, Württ)	https://fints2.atruvia.de/cgi-bin/hbciservlet
 60661906	Raiffeisenbank Wimsheim-Mönsheim	https://fints2.atruvia.de/cgi-bin/hbciservlet
 60663084	Raiffeisenbank im Kreis Calw	https://fints2.atruvia.de/cgi-bin/hbciservlet
@@ -1586,7 +1563,6 @@
 66020286	UniCredit Bank - HypoVereinsbank AG (Karlsruhe, Baden)	https://hbci-01.hypovereinsbank.de/bank/hbci
 66030600	Isbank AG (Karlsruhe, Baden)	https://www.bv-activebanking.de/hbciTunnel/hbciTransfer.jsp
 66050101	Sparkasse Karlsruhe Ettlingen	https://banking-bw4.s-fints-pt-bw.de/fints30
-66051220	Sparkasse Ettlingen -alt-	https://hbci-pintan-bw.s-hbci.de/PinTanServlet
 66060300	Spar- und Kreditbank (Karlsruhe, Baden)	https://fints2.atruvia.de/cgi-bin/hbciservlet
 66060800	Evangelische Kreditgenossenschaft -Filiale Karlsruhe-	https://fints2.atruvia.de/cgi-bin/hbciservlet
 66061059	Volksbank Stutensee Hardt -alt-	https://fints2.atruvia.de/cgi-bin/hbciservlet
@@ -1635,7 +1611,6 @@
 66492600	Volksbank Appenweier-Urloffen Appenweier -alt-	https://fints2.atruvia.de/cgi-bin/hbciservlet
 66492700	Volksbank Kinzigtal eG	https://fints2.atruvia.de/cgi-bin/hbciservlet
 66550070	Sparkasse Rastatt-Gernsbach	https://banking-bw3.s-fints-pt-bw.de/fints30
-66551290	Sparkasse Gaggenau-Kuppenheim -alt-	https://hbci-pintan-bw.s-hbci.de/PinTanServlet
 66562053	Raiffeisenbank Südhardt Durmersheim	https://fints2.atruvia.de/cgi-bin/hbciservlet
 66562300	VR-Bank in Mittelbaden	https://fints2.atruvia.de/cgi-bin/hbciservlet
 66650085	Sparkasse Pforzheim Calw	https://banking-bw3.s-fints-pt-bw.de/fints30
@@ -1654,7 +1629,6 @@
 67020190	UniCredit Bank - HypoVereinsbank AG (Mannheim)	https://hbci-01.hypovereinsbank.de/bank/hbci
 67020259	UniCredit Bank - HypoVereinsbank Ndl 681 Mnh	https://hbci-01.hypovereinsbank.de/bank/hbci
 67050505	Sparkasse Rhein-Neckar-Nord (Mannheim/Weinheim)	https://banking-bw4.s-fints-pt-bw.de/fints30
-67051203	Sparkasse Hockenheim	https://hbci-pintan-bw.s-hbci.de/PinTanServlet
 67060031	Volksbank Sandhofen	https://fints2.atruvia.de/cgi-bin/hbciservlet
 67070010	Deutsche Bank (Mannheim)	https://fints.deutsche-bank.de/
 67070024	Deutsche Bank Privat und Geschäftskunden (Mannheim)	https://fints.deutsche-bank.de/
@@ -1743,7 +1717,6 @@
 69291000	Volksbank Konstanz	https://fints2.atruvia.de/cgi-bin/hbciservlet
 69362032	Volksbank Meßkirch Raiffeisenbank	https://fints2.atruvia.de/cgi-bin/hbciservlet
 69450065	Sparkasse Schwarzwald-Baar	https://banking-bw6.s-fints-pt-bw.de/fints30
-69451070	Sparkasse Donaueschingen -alt-	https://hbci-pintan-bw.s-hbci.de/PinTanServlet
 69470024	Deutsche Bank Privat und Geschäftskunden (Villingen-Schwenningen)	https://fints.deutsche-bank.de/
 69470039	Deutsche Bank (Villingen-Schwenningen)	https://fints.deutsche-bank.de/
 69490000	Volksbank Schwarzwald Baar Hegau	https://fints2.atruvia.de/cgi-bin/hbciservlet
@@ -1771,7 +1744,6 @@
 70035000	Oldenburgische Landesbank AG (vormals Allianz Bank)	https://hbci.olb.de
 70051003	Sparkasse Freising Moosburg	https://banking-by2.s-fints-pt-by.de/fints30
 70051540	Sparkasse Dachau	https://banking-by3.s-fints-pt-by.de/fints30
-70051805	Kreissparkasse München Starnberg Ebersberg (Ebersberg, Oberbay)	https://hbci-pintan-by.s-hbci.de/PinTanServlet
 70051995	Sparkasse Erding - Dorfen	https://banking-by2.s-fints-pt-by.de/fints30
 70052060	Sparkasse Landsberg-Dießen	https://banking-by2.s-fints-pt-by.de/fints30
 70053070	Sparkasse Fürstenfeldbruck	https://banking-by3.s-fints-pt-by.de/fints30
@@ -1854,7 +1826,7 @@
 70190000	Münchner Bank	https://fints2.atruvia.de/cgi-bin/hbciservlet
 70220200	BHF-Bank AG (München)	https://www.bv-activebanking.de/hbciTunnel/hbciTransfer.jsp
 70230600	Isbank AG (München)	https://www.bv-activebanking.de/hbciTunnel/hbciTransfer.jsp
-70250150	Kreissparkasse München Starnberg Ebersberg (München)	https://banking-by3.s-fints-pt-by.de/fints30
+70250150	Kreissparkasse München Starnberg Ebersberg	https://banking-by3.s-fints-pt-by.de/fints30
 70320090	UniCredit Bank - HypoVereinsbank AG (Garmisch-Partenkirchen)	https://hbci-01.hypovereinsbank.de/bank/hbci
 70320305	UniCredit Bank - HypoVereinsbank Ndl 635 Gar	https://hbci-01.hypovereinsbank.de/bank/hbci
 70321194	UniCredit Bank - HypoVereinsbank AG (Weilheim i. OB)	https://hbci-01.hypovereinsbank.de/bank/hbci
@@ -1869,7 +1841,6 @@
 71022182	UniCredit Bank - HypoVereinsbank AG (Traunstein, Oberbay)	https://hbci-01.hypovereinsbank.de/bank/hbci
 71023173	UniCredit Bank - HypoVereinsbank AG (Burghausen, Salzach)	https://hbci-01.hypovereinsbank.de/bank/hbci
 71050000	Sparkasse Berchtesgadener Land	https://banking-by2.s-fints-pt-by.de/fints30
-71051010	Kreissparkasse Altötting-Burghausen -alt-	https://hbci-pintan-by.s-hbci.de/PinTanServlet
 71052050	Kreissparkasse Traunstein-Trostberg	https://banking-by2.s-fints-pt-by.de/fints30
 71061009	VR meine Raiffeisenbank	https://fints2.atruvia.de/cgi-bin/hbciservlet
 71062802	Raiffeisenbank (Anger b Bad Reichenhall)	https://fints2.atruvia.de/cgi-bin/hbciservlet
@@ -1945,7 +1916,6 @@
 72150000	Sparkasse Ingolstadt Eichstätt	https://banking-by2.s-fints-pt-by.de/fints30
 72151340	Sparkasse Eichstätt	https://banking-by2.s-fints-pt-by.de/fints30
 72151650	Vereinigte Sparkasse d. Ldkr. Pfaffenhofen	https://banking-by2.s-fints-pt-by.de/fints30
-72151880	Stadtsparkasse Schrobenhausen	https://hbci-pintan-by.s-hbci.de/PinTanServlet
 72152070	Sparkasse Neuburg-Rain	https://banking-by2.s-fints-pt-by.de/fints30
 72160818	Volksbank Raiffeisenbank Bayern Mitte eG	https://fints2.atruvia.de/cgi-bin/hbciservlet
 72169013	Raiffeisenbank Aresing-Hörzhausen-Schiltberg -alt-	https://fints2.atruvia.de/cgi-bin/hbciservlet
@@ -2067,7 +2037,6 @@
 74320073	UniCredit Bank - HypoVereinsbank AG (Landshut, Isar)	https://hbci-01.hypovereinsbank.de/bank/hbci
 74320307	UniCredit Bank - HypoVereinsbank Ndl 601 Ldsht	https://hbci-01.hypovereinsbank.de/bank/hbci
 74350000	Sparkasse Landshut	https://banking-by3.s-fints-pt-by.de/fints30
-74351310	Sparkasse Dingolfing-Landau -alt-	https://hbci-pintan-by.s-hbci.de/PinTanServlet
 74351430	Sparkasse Rottal-Inn	https://banking-by3.s-fints-pt-by.de/fints30
 74351740	Stadt- und Kreissparkasse Moosburg	https://banking-by2.s-fints-pt-by.de/fints30
 74361211	Raiffeisenbank Arnstorf	https://fints2.atruvia.de/cgi-bin/hbciservlet
@@ -2245,7 +2214,6 @@
 78030080	Archon Capital Bank Deutschland	https://fints2.atruvia.de/cgi-bin/hbciservlet
 78030081	Archon Capital Bank Deutschland Servicing	https://fints2.atruvia.de/cgi-bin/hbciservlet
 78050000	Sparkasse Hochfranken	https://banking-by4.s-fints-pt-by.de/fints30
-78055050	Sparkasse Hochfranken -alt-	https://hbci-pintan-by.s-hbci.de/PinTanServlet
 78060896	VR Bank Hof eG	https://fints2.atruvia.de/cgi-bin/hbciservlet
 78062488	Raiffeisenbank -alt- (Stammbach)	https://fints2.atruvia.de/cgi-bin/hbciservlet
 78160069	VR-Bank Fichtelgebirge eG	https://fints2.atruvia.de/cgi-bin/hbciservlet
@@ -2287,7 +2255,6 @@
 79320075	UniCredit Bank - HypoVereinsbank AG (Schweinfurt)	https://hbci-01.hypovereinsbank.de/bank/hbci
 79320432	UniCredit Bank - HypoVereinsbank Ndl 137 Schft	https://hbci-01.hypovereinsbank.de/bank/hbci
 79330111	Bankhaus Max Flessa KG (Flessabank)	https://fints2.atruvia.de/cgi-bin/hbciservlet
-79350000	Städtische Sparkasse Schweinfurt -alt-	https://hbci-pintan-by.s-hbci.de/PinTanServlet
 79350101	Sparkasse Schweinfurt-Haßberge	https://banking-by7.s-fints-pt-by.de/fints30
 79351010	Sparkasse Bad Kissingen	https://banking-by7.s-fints-pt-by.de/fints30
 79351730	Sparkasse Ostunterfranken	https://banking-by7.s-fints-pt-by.de/fints30
@@ -2431,12 +2398,9 @@
 87020087	UniCredit Bank - HypoVereinsbank AG (Plauen, Vogtl)	https://hbci-01.hypovereinsbank.de/bank/hbci
 87020088	UniCredit Bank - HypoVereinsbank AG (Zwickau)	https://hbci-01.hypovereinsbank.de/bank/hbci
 87050000	Sparkasse Chemnitz	https://banking-sn4.s-fints-pt-sn.de/fints30
-87051000	Sparkasse Mittelsachsen (Mittweida)	https://banking.s-fints-pt-sn.de/PinTanServlet
-87052000	Sparkasse Mittelsachsen (Freiberg, Sachs)	https://banking-sn4.s-fints-pt-sn.de/fints30
-87053000	Sparkasse Mittleres Erzgebirge -alt-	https://banking.s-fints-pt-sn.de/PinTanServlet
+87052000	Sparkasse Mittelsachsen	https://banking-sn4.s-fints-pt-sn.de/fints30
 87054000	Erzgebirgssparkasse	https://banking-sn4.s-fints-pt-sn.de/fints30
 87055000	Sparkasse Zwickau	https://banking-sn4.s-fints-pt-sn.de/fints30
-87056000	Kreissparkasse Aue-Schwarzenberg -alt-	https://banking.s-fints-pt-sn.de/PinTanServlet
 87058000	Sparkasse Vogtland	https://banking-sn4.s-fints-pt-sn.de/fints30
 87065893	Volksbank Erzgebirge -alt- (Aue, Sachs)	https://fints2.atruvia.de/cgi-bin/hbciservlet
 87065918	Raiffeisenbank Werdau-Zwickau -alt-	https://fints2.atruvia.de/cgi-bin/hbciservlet

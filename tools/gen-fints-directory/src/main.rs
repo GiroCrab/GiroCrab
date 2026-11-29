@@ -81,7 +81,7 @@ fn main() {
 
     // blz=name|city|bic|check method|rdh host|pin/tan url|rdh version|pin/tan version|
     let mut banks: BTreeMap<&str, (&str, &str, &str)> = BTreeMap::new();
-    let mut not_https = 0;
+    let (mut not_https, mut not_v300) = (0, 0);
     for line in text.lines() {
         let Some((blz, rest)) = line.trim_end().split_once('=') else {
             continue;
@@ -93,6 +93,11 @@ fn main() {
         let (name, city) = (f[0].trim(), f.get(1).map_or("", |c| c.trim()));
         let url = f.get(5).map_or("", |u| u.trim());
         if url.is_empty() || name.is_empty() {
+            continue;
+        }
+        // the core speaks FinTS 3.0 only; the source also lists "plus" (HBCI 2.2) and "fints v4.0"
+        if f.get(7).map_or("", |v| v.trim()) != "300" {
+            not_v300 += 1;
             continue;
         }
         let Some(h) = host(url) else {
@@ -155,7 +160,7 @@ fn main() {
         process::exit(1);
     });
     println!(
-        "{} entries ({not_https} without https) -> {}",
+        "{} entries ({not_https} without https, {not_v300} not FinTS 3.0) -> {}",
         banks.len(),
         dest.display()
     );
