@@ -2413,8 +2413,9 @@ QtObject {
         if (isDemo || !needsSecret) startSync(connection, isDemo ? "demo" : "")
         else pendingLogin = connection
     }
+    /// „Alle abrufen“: logins with the interval „Nie“ stay out (AppModel+Sync.swift, #1140).
     function requestSyncAll() {
-        requestSyncBatch(connections.filter(c => !usesPortal(c) && !usesFileImport(c) && !c.all_accounts_archived))
+        requestSyncBatch(connections.filter(c => !c.all_accounts_archived && AutoSync.supports(c) && AutoSync.schedule(c) !== AutoSync.never))
     }
     function requestSyncBatch(batch) {
         if (syncingConnectionID !== null || !batch.length) return

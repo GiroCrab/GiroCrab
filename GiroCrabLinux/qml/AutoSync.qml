@@ -2,8 +2,10 @@ pragma Singleton
 import QtQuick
 import QtCore
 
-// Automatischer Abruf (GiroCrab/GiroCrab#546, #567): AutoSync.swift (interval rules) and
-// PSD2Consent.swift › autoSyncHours / startAutoSync / autoSyncTick. While GiroCrab runs and the
+// Automatischer Abruf (GiroCrab/GiroCrab#546, #567, #1140): AutoSync.swift (interval rules) and
+// PSD2Consent.swift › syncSchedule / startAutoSync / autoSyncTick. Each login has its own interval
+// (ConnectionEditSheet › „Abrufintervall“, vault setting `sync.schedule.<id>`); a login without one
+// inherits the former global interval. While GiroCrab runs and the
 // own vault is open, at most one login is fetched per tick with `begin_quiet_sync`: never a PIN
 // or TAN prompt, never an error dialog (AppModel.quietSyncConnectionID, see startSync,
 // handleStep and finishSync). The menu bar with balances of the Mac is macOS-only.
@@ -14,14 +16,18 @@ QtObject {
     /// on purpose, known while the vault is locked and right after a relaunch.
     property Settings store: Settings {
         category: "autoSync"
-        /// Hours between two automatic fetches; -1 = never set (the former hidden vault
-        /// setting `sync.psd2_auto_hours` applies), 0 = off.
+        /// The former global interval, inherited by logins without their own schedule;
+        /// -1 = never set (the former hidden vault setting `sync.psd2_auto_hours` applies), 0 = off.
         property int hours: -1
     }
 
     // MARK: AutoSync.swift
-    /// Offered in the picker; 0 = off (default).
+    /// Offered in the picker; 0 = manual only.
     readonly property var hourOptions: [0, 1, 2, 4, 6, 12, 24]
+    /// A login's schedule: hours, 0 = manual only, -1 = never (also not in „Alle abrufen“).
+    readonly property int never: -1
+    readonly property var scheduleOptions: hourOptions.concat([never])
+    function scheduleKey(connectionID) { return "sync.schedule." + connectionID }
     /// Stored hours: a missing, negative or unparsable value means off.
     function hoursFromStored(stored) { return Math.max(0, parseInt(stored) || 0) }
     /// Due when no fetch or attempt is known, or the newer of the two is at least `hours`
@@ -43,22 +49,30 @@ QtObject {
     function attemptKey(connectionID) { return "attempt." + connectionID }
     /// Picker wording of an interval.
     function label(h) {
-        if (h === 0) return qsTr("Aus")
+        if (h === never) return qsTr("Nie")
+        if (h === 0) return qsTr("Nur manuell")
         if (h === 1) return qsTr("Jede Stunde")
         return qsTr("Alle %1 Stunden").arg(h)
     }
 
     // MARK: PSD2Consent.swift › scheduled sync
-    /// Hours between automatic fetches (Einstellungen › Allgemein, 0 = off). Falls back to the
-    /// former hidden vault setting `sync.psd2_auto_hours` until the picker has been used once.
-    readonly property int effectiveHours: {
+    /// inheritedAutoSyncHours: the former global interval (0 = off), or the former hidden vault
+    /// setting `sync.psd2_auto_hours`; for logins without their own schedule.
+    readonly property int inheritedHours: {
         if (store.hours >= 0) return hoursFromStored(store.hours)
         const e = AppModel.settingEntry("sync.psd2_auto_hours")
         return parseInt(e ? (e.value || "").trim() : "") || 0
     }
-    /// AutoSyncSettingsSection: the picker shows what the loop uses until it is set once.
-    readonly property int selection: store.hours >= 0 ? store.hours : effectiveHours
-    function setHours(h) { store.hours = h }
+    /// supportsSyncSchedule: portals need an interactive login, file imports have nothing to fetch.
+    function supports(c) { return !AppModel.usesPortal(c) && !AppModel.usesFileImport(c) }
+    /// syncSchedule: the login's own interval, else the inherited one (read from the vault like
+    /// the Mac's revealSetting: `sync.schedule.<id>` is no listed setting)
+    function schedule(c) {
+        const h = parseInt(AppModel.revealSetting(scheduleKey(c.id)).trim())
+        return !isNaN(h) && h >= never ? h : inheritedHours
+    }
+    /// hasScheduledBankSync
+    function hasScheduled() { return AppModel.connections.some(c => !c.all_accounts_archived && supports(c) && schedule(c) > 0) }
 
     /// startAutoSync / stopAutoSync: runs while the own vault is open, never in the demo.
     readonly property bool active: AppModel.isUnlocked && !AppModel.isDemo
@@ -90,16 +104,14 @@ QtObject {
     /// connection states are read off the GUI thread, the sync runs there as well.
     function tick() {
         if (!idle()) return
-        const hours = effectiveHours
-        if (hours <= 0) return
         // Sachwerte: missing gold prices (at most one request a day, none without gold items)
-        AppModel.refreshAssetPrices(false)
+        if (inheritedHours > 0 || hasScheduled()) AppModel.refreshAssetPrices(false)
         const nowUnix = Math.floor(Date.now() / 1000)
         // never a login prompt: PSD2 needs a valid consent, the others a stored PIN or session
         const candidates = AppModel.connections.filter(c => {
-            if (AppModel.usesPortal(c) || c.all_accounts_archived || AppModel.bankingGate(c) !== null) return false
+            if (!supports(c) || c.all_accounts_archived || AppModel.bankingGate(c) !== null) return false
             const attempt = Number(store.value(attemptKey(c.id), 0)) || 0
-            return decide(hours, AppModel.isUnlocked, c.last_sync_unix, attempt > 0 ? attempt : null, nowUnix) === "run"
+            return decide(schedule(c), AppModel.isUnlocked, c.last_sync_unix, attempt > 0 ? attempt : null, nowUnix) === "run"
         })
         // the login that has waited longest first (never attempted: 0), so every login gets a turn
         const waited = c => Math.max(c.last_sync_unix || 0, Number(store.value(attemptKey(c.id), 0)) || 0)
@@ -127,9 +139,9 @@ QtObject {
         // Quiet as well: a blocked login is simply not synced (the banner explains why).
         AppModel.withFreshBankingPolicy(() => {
             // switched off while a status check was pending: no fetch any more
-            if (generation !== AppModel.vaultGeneration || !idle() || effectiveHours <= 0) return
+            if (generation !== AppModel.vaultGeneration || !idle()) return
             const c = AppModel.connections.find(x => x.id === due.id)
-            if (!c || AppModel.bankingGate(c) !== null) return
+            if (!c || AppModel.bankingGate(c) !== null || schedule(c) <= 0) return
             AppModel.quietSyncConnectionID = c.id
             store.setValue(attemptKey(c.id), nowUnix)
             AppModel.startSync(c, "")
