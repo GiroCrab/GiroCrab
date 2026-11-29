@@ -47,7 +47,7 @@ QtObject {
     property var initialsCache: ({})
     function initials(owner) {
         const text = owner || ""
-        if (!(text in initialsCache)) {
+        if (!Object.prototype.hasOwnProperty.call(initialsCache, text)) {   // not `in`: "toString" is no hit
             let result = ""
             try { result = AppModel.core("owner_initials", { owner: text }) } catch (e) {}
             initialsCache[text] = result
