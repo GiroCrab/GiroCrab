@@ -4,7 +4,9 @@ Der Inspektor zeigt die Details der ausgewählten Buchung. Auf dem Mac und in br
 
 ## Aufbau
 
-| Abschnitt in Standardreihenfolge | Inhalt und Aktionen |
+Im macOS-Standardlayout folgen auf den Buchungskopf die kompakte Händler-Historie, Tags und das Kategorieraster. Lange Buchungstexte lassen sich im Buchungskopf scrollen. Der Kategorievorschlag steht direkt unter der Auswahl. Kennzahlen zum einzelnen Konto und Wertpapierangaben stehen bei Bedarf unter dem Kategorieabschnitt. In einer selbst angepassten Reihenfolge enthält die Händler-Historie alle Details.
+
+| Abschnitt | Inhalt und Aktionen |
 |---|---|
 | Buchung | Händler, Konto, Zahlungsart, Gegenkonto, Betrag, Datum und Verwendungszweck. Der Stift neben dem Händlernamen öffnet den Editor für Gegenpartei und Verwendungszweck. „Geprüft“ ändert den Prüfstatus. |
 | Notiz | Freitext zur Buchung. Das Feld speichert beim Verlassen den Entwurf für die Buchung, in der er begonnen wurde. |
