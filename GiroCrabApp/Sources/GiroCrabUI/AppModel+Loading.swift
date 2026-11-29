@@ -31,6 +31,8 @@ extension AppModel {
         reloadTags()
         reloadSettings()
         reloadDashboard()
+        // a sync can bring scheduled transfers: an open „Geplant“ page reloads via its task key (#1745)
+        plannedVersion += 1
     }
 
     /// `reloadAll` for changes nobody asked for in the UI (iCloud merge, scheduled sync): the
@@ -50,6 +52,8 @@ extension AppModel {
         reloadTags()
         reloadSettings()
         reloadDashboard()
+        // iCloud may bring only a new scheduled transfer: reload an open „Geplant“ page (#1745)
+        plannedVersion += 1
         merchantStatsCache = [:]
         loadMerchantStats(keepShown: true)
         startSelectionLoad(keepingShown: true)
@@ -600,9 +604,22 @@ extension AppModel {
         return f
     }
 
+    /// Whether bookings may be exported now: not in privacy mode (it hides amounts and personal data, so an export
+    /// must not write them to a file) and not with a locked vault. Checked when the dialog opens and again right
+    /// before the file is handed to the save panel or share sheet (CWE-200).
+    var exportAllowed: Bool {
+        !AppDefaults.store.bool(forKey: PrivacyMode.enabledKey) && isUnlocked
+    }
+
     /// Opens the compact export dialog (PDF / CSV / XML).
     /// - Parameter selection: use the current multi-/single selection (context menu).
     func openBookingExport(selection: Bool = false) {
+        guard exportAllowed else {
+            #if os(macOS)
+            NSSound.beep()
+            #endif
+            return
+        }
         if selection {
             if selectedBookingIDs.isEmpty, let id = selectedBookingID {
                 exportBookingIDs = [id]
@@ -1238,6 +1255,7 @@ extension AppModel {
     func rebuildAccountIndex() {
         reloadLoans()
         reloadAssets()
+        reloadCryptoAccounts()
         reloadOfflineAccounts()
         let accounts = allAccounts
         accountsByID = Dictionary(accounts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })

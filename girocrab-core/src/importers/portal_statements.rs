@@ -81,11 +81,7 @@ fn statement_ref(v: &serde_json::Value) -> Option<PortalStatementRef> {
         _ => return None,
     };
     let date = own_date(m)?;
-    let document_id = m
-        .iter()
-        .filter(|(k, _)| field_name(k) == "documentid")
-        .find_map(|(_, v)| v.as_str())
-        .filter(|s| !s.is_empty() && !s.contains(char::is_whitespace))?;
+    let document_id = document_id(m)?;
     let version = m
         .iter()
         .filter(|(k, _)| field_name(k) == "version")
@@ -97,6 +93,15 @@ fn statement_ref(v: &serde_json::Value) -> Option<PortalStatementRef> {
         document_id: document_id.to_string(),
         version,
     })
+}
+
+/// The entry's `documentId` as a direct field of the object (nonempty, no
+/// whitespace), like `statement_ref` reads it.
+fn document_id(m: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
+    m.iter()
+        .filter(|(k, _)| field_name(k) == "documentid")
+        .find_map(|(_, v)| v.as_str())
+        .filter(|s| !s.is_empty() && !s.contains(char::is_whitespace))
 }
 
 /// The statements list of the Amazon-Visa portal (Open Bank), schema-agnostic:
@@ -209,7 +214,8 @@ fn entry(v: &serde_json::Value) -> Option<(String, String)> {
 /// empty one. An unreadable or unrelated response (a balance summary that
 /// only carries "statement" in its URL) is no list: the download must count
 /// it as a failure instead of "nothing new". `rejected` counts its PDF links
-/// that no dated entry claims — an incomplete retrieval, no "nothing new".
+/// and `documentId`s that no dated entry claims — an incomplete retrieval, no
+/// "nothing new".
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PortalStatementListing {
@@ -220,8 +226,9 @@ pub struct PortalStatementListing {
 
 /// `parse_portal_statement_list` plus the response's shape: `readable` tells
 /// a verifiably empty statement list (no failure) apart from an unrelated
-/// captured response (a failure), `rejected` counts the captured PDFs without
-/// a usable closing date (failures, like undated visible links).
+/// captured response (a failure), `rejected` counts the captured PDFs and
+/// document ids without a usable closing date (failures, like undated visible
+/// links).
 pub fn parse_portal_statement_listing(body: &str) -> PortalStatementListing {
     let Some(v) = serde_json::from_str::<serde_json::Value>(body).ok() else {
         return PortalStatementListing {
@@ -236,7 +243,7 @@ pub fn parse_portal_statement_listing(body: &str) -> PortalStatementListing {
     // failure as a whole, its PDFs are no statements of ours
     let rejected = if readable {
         let mut rejected = HashSet::new();
-        rejected_entries(&v, false, &mut rejected);
+        rejected_entries(&v, false, false, &mut rejected);
         rejected.len() as u32
     } else {
         0
@@ -250,7 +257,8 @@ pub fn parse_portal_statement_listing(body: &str) -> PortalStatementListing {
 
 /// A recognized statements list: an array whose items are all objects — empty
 /// (a real, empty list) or with an entry-shaped item (a statement-named field
-/// date, a PDF link). Other answers (balances, notifications, errors) are not.
+/// date, a `documentId`, a PDF link). Other answers (balances, notifications,
+/// errors) are not.
 /// A bare empty array is a list only at the root or under a statement-named
 /// field (`statements`): `{"error": "session expired", "details": []}` is no
 /// list, no matter how empty.
@@ -268,12 +276,14 @@ fn list_like(field: Option<&str>, v: &serde_json::Value) -> bool {
             // a bare empty array is a list only at the root or under a
             // statement-named field — elsewhere it is no statements list
             let empty_list = a.is_empty() && field.is_none_or(|f| f.contains("statement"));
-            // an entry-shaped item: a closing date, or a PDF where `entry` would
-            // read one — directly or nested (a `files` array of link strings)
+            // an entry-shaped item: a closing date, a document id (the
+            // document-id kind of entry, dated or not), or a PDF where `entry`
+            // would read one — directly or nested (a `files` array of links)
             let shaped = empty_list
                 || a.iter().any(|i| match i {
                     serde_json::Value::Object(m) => {
                         own_date(m).is_some()
+                            || document_id(m).is_some()
                             || m.values()
                                 .filter_map(|s| s.as_str())
                                 .any(|s| pdf_link(s).is_some())
@@ -296,20 +306,54 @@ fn field_name(k: &str) -> String {
         .collect()
 }
 
+/// Whether the object carries a PDF at all — in a direct string field or
+/// nested (`pdf_in`), the same shape `entry` reads a PDF from.
+fn has_pdf(m: &serde_json::Map<String, serde_json::Value>) -> bool {
+    m.values()
+        .filter_map(|s| s.as_str())
+        .find_map(pdf_link)
+        .is_some()
+        || m.values().find_map(pdf_in).is_some()
+}
+
 /// The PDF links of `v` that no dated entry claims (`under_entry` when beneath
 /// a dated one): each unidentified statement is a failure, like an undated
 /// visible link — one link once, and PDFs of a dated entry belong to its date.
 /// String items of arrays are PDF links too (`pdf_in` reads them as well).
-fn rejected_entries(v: &serde_json::Value, under_entry: bool, out: &mut HashSet<String>) {
+/// A `documentId` without a closing date is an unidentified statement as well:
+/// as a direct element of a list it counts even under a dated envelope — the
+/// envelope's date covers PDF links and nested objects, not a bare id. Only
+/// when the dated envelope itself yields a statement (`in_item`, its PDF or
+/// its id) are ids beneath it attachments of that statement, not rejections.
+/// An entry is never two failures: with a PDF of its own the PDF counts, not
+/// the id.
+fn rejected_entries(
+    v: &serde_json::Value,
+    under_entry: bool,
+    in_item: bool,
+    out: &mut HashSet<String>,
+) {
     match v {
         serde_json::Value::Object(m) => {
-            let under = under_entry || own_date(m).is_some();
+            let dated = own_date(m).is_some();
+            let under = under_entry || dated;
             for path in m.values().filter_map(|s| s.as_str()).filter_map(pdf_link) {
                 if !under {
                     out.insert(path.to_string());
                 }
             }
-            m.values().for_each(|val| rejected_entries(val, under, out));
+            let has_pdf = has_pdf(m);
+            if !under
+                && !has_pdf
+                && let Some(id) = document_id(m)
+            {
+                out.insert(id.to_string());
+            }
+            // a dated entry with a statement of its own (PDF or id): ids
+            // beneath it belong to that statement
+            let in_item = in_item || (dated && (has_pdf || document_id(m).is_some()));
+            m.values()
+                .for_each(|val| rejected_entries(val, under, in_item, out));
         }
         serde_json::Value::Array(a) => {
             for item in a.iter().filter_map(|i| i.as_str()) {
@@ -317,8 +361,17 @@ fn rejected_entries(v: &serde_json::Value, under_entry: bool, out: &mut HashSet<
                     out.insert(path.to_string());
                 }
             }
-            a.iter()
-                .for_each(|val| rejected_entries(val, under_entry, out));
+            for val in a.iter() {
+                if let serde_json::Value::Object(m) = val {
+                    // one rejection per element: with a PDF of its own the PDF
+                    // counts (elsewhere), not the id
+                    let id = document_id(m).filter(|_| own_date(m).is_none() && !has_pdf(m));
+                    if !in_item && let Some(id) = id {
+                        out.insert(id.to_string());
+                    }
+                }
+                rejected_entries(val, under_entry, in_item, out);
+            }
         }
         _ => {}
     }
@@ -841,6 +894,43 @@ mod statement_list_tests {
             r#"{"statements":[{"date":"2026-10-15","files":[{"created":"2026-10-20","url":"/a/1.pdf"}]}]}"#,
         );
         assert!(l.items.len() == 1 && l.rejected == 0, "{l:?}");
+        // a direct entry with a documentId but no closing date is an
+        // unidentified statement too: counted rejected, not silently dropped
+        // (the dated id entry is a ref of its own, no item, not rejected)
+        let l = parse_portal_statement_listing(
+            r#"{"statements":[{"statementDate":"2026-10-31","documentId":"d0"},{"documentId":"d1"}]}"#,
+        );
+        assert!(l.readable && l.items.is_empty() && l.rejected == 1, "{l:?}");
+        // a listing with only undated document ids: a recognized list whose
+        // every entry is an unidentified statement — readable, all rejected
+        let l = parse_portal_statement_listing(
+            r#"{"statements":[{"documentId":"d1"},{"documentId":"d2"}]}"#,
+        );
+        assert!(l.readable && l.items.is_empty() && l.rejected == 2, "{l:?}");
+        // an undated id element under a DATED envelope that yields no statement
+        // of its own: the envelope's date covers PDFs, not a bare id element
+        let l = parse_portal_statement_listing(
+            r#"{"statements":[{"statementDate":"2026-10-31","entries":[{"documentId":"d1"}]}]}"#,
+        );
+        assert!(l.readable && l.items.is_empty() && l.rejected == 1, "{l:?}");
+        // control: the same id element inside a dated entry that yields a
+        // statement (its PDF) is an attachment of it — nothing rejected
+        let l = parse_portal_statement_listing(
+            r#"{"statements":[{"statementDate":"2026-10-31","url":"/ok.pdf","files":[{"documentId":"d1"}]}]}"#,
+        );
+        assert!(l.items.len() == 1 && l.rejected == 0, "{l:?}");
+        // a documentId NESTED inside a dated envelope (no direct element):
+        // the envelope's date covers it, like PDF links — nothing rejected
+        let l = parse_portal_statement_listing(
+            r#"{"statements":[{"statementDate":"2026-10-31","meta":{"documentId":"d1"}}]}"#,
+        );
+        assert!(l.readable && l.items.is_empty() && l.rejected == 0, "{l:?}");
+        // an undated entry whose PDF the listing carries anyway counts its
+        // PDF, not its documentId — one statement, one failure
+        let l = parse_portal_statement_listing(
+            r#"{"statements":[{"statementDate":"2026-10-31","url":"/ok.pdf"},{"documentId":"d1","url":"/missing.pdf"}]}"#,
+        );
+        assert!(l.items.len() == 1 && l.rejected == 1, "{l:?}");
     }
 
     /// The statements list of the real Amazon-Visa portal (Open Bank), captured

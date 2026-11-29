@@ -11,13 +11,10 @@ Rectangle {
     readonly property bool isOverview: AppModel.sidebarSelection === "all"
     readonly property bool isNewBookings: AppModel.sidebarSelection === "newBookings"
     /// Cashflow and budget cards: overview always, a single account only when toggled on; never in „Neue Umsätze“
-    /// and never for a depot (BookingListView.swift, #611). Each card follows its own switch
+    /// (BookingListView.swift, #611; depots have their own view since #564). Each card follows its own switch
     /// (ViewLayout.cards, #544): the budgets stay when „Auswertungen anzeigen“ is off.
     readonly property bool showsAnalytics: (AppModel.showStatistics || AppModel.showBudgets) && !isNewBookings && AppModel.allAccounts.length > 0
-                                           && (isOverview || showAnalytics) && AppModel.scope !== "Investments" && !isDepot
-    readonly property bool isDepot: AppModel.selectedAccount !== null
-        && (AppModel.selectedAccount.kind === "Brokerage" || AppModel.selectedAccount.name.toLowerCase().indexOf("depot") >= 0)
-    readonly property bool isTangible: AppModel.selectedAccount !== null && AppModel.isTangible(AppModel.selectedAccount.id)
+                                           && (isOverview || showAnalytics) && AppModel.scope !== "Investments"
     /// @AppStorage("showAccountAnalytics")
     readonly property bool showAnalytics: AppModel.uiDefaults.showAccountAnalytics
     /// No accounts in the personal vault: the welcome card replaces header and placeholder.
@@ -27,10 +24,20 @@ Rectangle {
     Keys.onDownPressed: AppModel.moveSelection(1)
     Keys.onUpPressed: AppModel.moveSelection(-1)
     Keys.onPressed: e => {
+        // Bild↓/Bild↑ page through the list, Pos1/Ende jump to its ends (#1561); the list scrolls
+        // also when the target row is already selected (Mac: keyboardScrollToken)
+        const page = { [Qt.Key_PageDown]: AppModel.keyboardPageStep, [Qt.Key_PageUp]: -AppModel.keyboardPageStep,
+                       [Qt.Key_Home]: -Infinity, [Qt.Key_End]: Infinity }[e.key]
+        if (page !== undefined && !(e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier | Qt.ShiftModifier))) {
+            AppModel.moveSelection(page)
+            Qt.callLater(list.revealSelection)
+            e.accepted = true
+            return
+        }
         if (AppModel.screenshotMode || AppModel.selectedBooking === null) return
         const b = AppModel.selectedBooking
-        // Strg+C copies the selected booking (Bearbeiten › Kopieren)
-        if (e.matches(StandardKey.Copy)) { AppModel.copyToClipboard(AppModel.clipboardLine(b)); e.accepted = true; return }
+        // Strg+C copies the selected booking (Bearbeiten › Kopieren); not in privacy mode (039a8b97)
+        if (e.matches(StandardKey.Copy)) { if (AppModel.allowsBookingCopy) AppModel.copyToClipboard(AppModel.clipboardLine(b)); e.accepted = true; return }
         if (e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
         // C: categorise, R: rule for this merchant
         if (e.key === Qt.Key_C) { AppModel.showCategorizer = true; e.accepted = true }
@@ -71,7 +78,7 @@ Rectangle {
             DemoBanner { visible: AppModel.demoActive && !AppModel.screenshotMode; Layout.fillWidth: true }
             StreamHeaderCard { visible: !stream.emptyVault; Layout.fillWidth: true }
             RowLayout {
-                visible: !stream.emptyVault && AppModel.showStatistics && !stream.isOverview && !stream.isDepot && AppModel.scope !== "Investments" && AppModel.allAccounts.length > 0
+                visible: !stream.emptyVault && AppModel.showStatistics && !stream.isOverview && AppModel.scope !== "Investments" && AppModel.allAccounts.length > 0
                 Rectangle {
                     implicitWidth: an.implicitWidth + 20; implicitHeight: an.implicitHeight + 8; radius: height / 2
                     color: stream.showAnalytics ? Theme.withAlpha(Theme.accent, 0.18) : Theme.withAlpha(Theme.secondary, 0.12)
@@ -152,13 +159,6 @@ Rectangle {
                     visible: stream.showsAnalytics && AppModel.showBudgets
                     Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                 }
-                // DepotPositionsView (Sachwerte, #87): held and sold items instead of bookings
-                Loader {
-                    active: stream.isTangible
-                    visible: active
-                    Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
-                    sourceComponent: Component { AssetPositionsView { account: AppModel.selectedAccount } }
-                }
                 // ProgressView while a slow selection load runs (AppModel.isLoadingSelection)
                 BusyIndicator {
                     visible: AppModel.isLoadingSelection
@@ -166,20 +166,8 @@ Rectangle {
                     Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 40
                     implicitWidth: 24; implicitHeight: 24; padding: 0
                 }
-                // ContentUnavailableView "Keine Buchungen im Depot", in the middle of the visible area
                 ColumnLayout {
-                    visible: AppModel.dayGroups.length === 0 && stream.isDepot && !stream.isTangible && AppModel.searchText === "" && !AppModel.isLoadingSelection
-                    Layout.alignment: Qt.AlignHCenter // the column is only as wide as its texts
-                    Layout.topMargin: Math.max(40, (list.height - implicitHeight) / 2 - 20)
-                    spacing: 6
-                    SFIcon { Layout.alignment: Qt.AlignHCenter; symbol: "chart.line.uptrend.xyaxis"; size: 32 }
-                    Text { Layout.alignment: Qt.AlignHCenter; text: qsTr("Keine Buchungen im Depot"); font.pixelSize: Theme.title2; font.weight: Font.Bold; color: Theme.text }
-                    Text { Layout.alignment: Qt.AlignHCenter; Layout.maximumWidth: Math.min(460, list.width - 40); horizontalAlignment: Text.AlignHCenter
-                           wrapMode: Text.WordWrap; color: Theme.secondary; font.pixelSize: Theme.body
-                           text: qsTr("Ein Depot zeigt seine Positionen oben. Käufe, Verkäufe und Sparpläne stehen als Buchungen im Verrechnungskonto.") }
-                }
-                ColumnLayout {
-                    visible: AppModel.dayGroups.length === 0 && !(stream.isDepot && AppModel.searchText === "") && !stream.emptyVault && !stream.isNewBookings && !AppModel.isLoadingSelection
+                    visible: AppModel.dayGroups.length === 0 && !stream.emptyVault && !stream.isNewBookings && !AppModel.isLoadingSelection
                     Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 40
                     spacing: 6
                     SFIcon { Layout.alignment: Qt.AlignHCenter; symbol: AppModel.searchText ? "magnifyingglass" : "tray"; size: 32 }
@@ -249,7 +237,7 @@ Rectangle {
                         Layout.alignment: Qt.AlignHCenter; Layout.maximumWidth: list.width - 40
                         horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
                         text: qsTr("%1 von %2 Buchungen geladen – ältere Buchungen sind noch nicht sichtbar.")
-                              .arg(AppModel.bookings.length).arg(AppModel.bookings.length + AppModel.remainingBookingCount)
+                              .arg(AppModel.loadedMatchingCount).arg(AppModel.loadedMatchingCount + AppModel.remainingBookingCount)
                         font.pixelSize: Theme.caption; color: Theme.secondary
                     }
                     BusyIndicator { Layout.alignment: Qt.AlignHCenter; implicitWidth: 18; implicitHeight: 18; opacity: AppModel.isLoadingMoreBookings ? 1 : 0; running: AppModel.isLoadingMoreBookings }
@@ -613,6 +601,9 @@ Rectangle {
                 // the Amazon drill-down chevron sits below this area
                 const c = row.chevron
                 if (c.visible && c.contains(c.mapFromItem(dc, m.x, m.y))) { stream.toggleAmazonExpanded(dc.booking.id); return }
+                // BookingNoteIndicator: the note icon opens the note in the inspector
+                const n = row.noteIcon
+                if (n.visible && n.contains(n.mapFromItem(dc, m.x, m.y))) { n.clicked = true; AppModel.editNote(dc.booking); return }
                 dc.primaryActivate(m.modifiers & Qt.ControlModifier, m.modifiers & Qt.ShiftModifier)
             }
             onDoubleClicked: m => { if (m.button === Qt.LeftButton) AppModel.editNote(dc.booking) }
@@ -697,7 +688,7 @@ Rectangle {
                    text: qsTr("Buchung löschen …"); icon.name: SF.icon("trash")
                    onTriggered: OfflineAccounts.deleting = stream.menuBooking }
         Instantiator {
-            model: stream.menuBooking && OfflineAccounts.offlineAccounts.some(a => a.id !== stream.menuBooking.account_id) ? 1 : 0
+            model: OfflineAccounts.mirrorTargets(stream.menuBooking).length > 0 ? 1 : 0
             delegate: OfflineMirrorMenu { booking: stream.menuBooking }
             onObjectAdded: (index, menu) => {
                 let at = 0
@@ -716,8 +707,8 @@ Rectangle {
                    onTriggered: AppModel.openTransferFrom(stream.menuBooking) }
         AppMenuItem { text: qsTr("Als Dauerauftrag anlegen …"); icon.name: SF.icon("repeat"); enabled: Payments.canMakeStandingOrder(stream.menuBooking)
                    onTriggered: Payments.openStandingOrder("fromBooking", stream.menuBooking) }
-        AppMenuItem { text: qsTr("Umsatz kopieren"); icon.name: SF.icon("doc.on.doc")
-                   onTriggered: AppModel.copyToClipboard(AppModel.clipboardLine(stream.menuBooking)) }
+        AppMenuItem { text: qsTr("Umsatz kopieren"); icon.name: SF.icon("doc.on.doc"); enabled: AppModel.allowsBookingCopy
+                   onTriggered: if (AppModel.allowsBookingCopy) AppModel.copyToClipboard(AppModel.clipboardLine(stream.menuBooking)) }
         // exportMenuButton(for:)
         AppMenuItem {
             readonly property int count: AppModel.isMultiSelection && stream.menuBooking !== null && !!AppModel.selectedBookingIDs[stream.menuBooking.id]
@@ -776,8 +767,17 @@ Rectangle {
         readonly property bool hasRefund: booking !== null && ["refund", "original", "both"].includes(booking.refund_marker)
         readonly property real refundRoom: hasRefund ? refundBadge.implicitWidth + 8 : 0
         property alias chevron: chevron
+        property alias noteIcon: noteIcon
+        /// BookingNoteIndicator.preview(of:): the first three lines of at most 240 characters.
+        function notePreview(note) {
+            const limited = note.slice(0, 240)
+            const lines = limited.split("\n")
+            const head = lines.slice(0, 3).join("\n").trim()
+            return limited.length < note.length || lines.length > 3 ? head + " …" : head
+        }
         /// Width the name line gets in a single line: the row minus date, signet, marks and amount.
         readonly property real nameLineWidth: width - 28 - (compact ? 80 * Theme.textScale + 8 : 0) - Theme.scaled(signetSize) - 8
+            - (noteIcon.visible ? noteIcon.width + 8 : 0)
             - (checkIcon.visible ? checkIcon.width + 8 : 0) - (pendingIcon.visible ? pendingIcon.width + 8 : 0)
             - amountColumn.implicitWidth - 8 - refundRoom
         implicitHeight: Math.max((effectiveDensity === "compact" ? 28 : 44) * Theme.textScale, column.implicitHeight) + 2 * verticalPadding
@@ -953,6 +953,33 @@ Rectangle {
                         Item { Layout.fillWidth: true }
                     }
                 }
+                // BookingNoteIndicator: a click edits the note (DayCardRow), hovering shows its start
+                Item {
+                    id: noteIcon
+                    readonly property string note: br.booking ? (br.booking.note || "").trim() : ""
+                    property bool clicked: false
+                    visible: note !== ""
+                    implicitWidth: 18 * Theme.textScale; implicitHeight: 16 * Theme.textScale
+                    Layout.alignment: br.isSingleLine ? Qt.AlignVCenter : Qt.AlignTop; Layout.topMargin: br.isSingleLine ? 0 : 2
+                    // SpiralNotebook
+                    Shape {
+                        width: 13; height: 14; anchors.centerIn: parent; scale: Theme.textScale
+                        preferredRendererType: Shape.CurveRenderer
+                        ShapePath {
+                            strokeColor: Theme.secondary; strokeWidth: 1.15; fillColor: "transparent"; capStyle: ShapePath.RoundCap
+                            PathSvg { path: "M3 2.75 H10 A1.5 1.5 0 0 1 11.5 4.25 V11.75 A1.5 1.5 0 0 1 10 13.25 H3 A1.5 1.5 0 0 1 1.5 11.75 V4.25 A1.5 1.5 0 0 1 3 2.75 Z"
+                                             + " M4 1 V4.25 M6.5 1 V4.25 M9 1 V4.25 M4 7 H9 M4 9.5 H8" }
+                        }
+                    }
+                    HoverHandler { id: noteHover; onHoveredChanged: if (!hovered) noteIcon.clicked = false }
+                    // no preview of the personal note while it is redacted
+                    ToolTip.visible: noteHover.hovered && !clicked && (AppModel.effectiveRedaction & AppModel.redactPersonal) === 0
+                    ToolTip.delay: 500
+                    ToolTip.text: br.notePreview(note)
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Notiz bearbeiten")
+                    Accessible.onPressAction: AppModel.editNote(br.booking)
+                }
                 // the row just checked in „Neue Umsätze“ or under "Neu" stays without a mark until it leaves
                 SFIcon { id: checkIcon; visible: br.booking && br.booking.checked && AppModel.lingeringBookingID !== br.booking.id; symbol: "checkmark"; size: 11; color: Theme.tertiary
                          Layout.alignment: br.isSingleLine ? Qt.AlignVCenter : Qt.AlignTop; Layout.topMargin: br.isSingleLine ? 0 : 4 }
@@ -979,8 +1006,19 @@ Rectangle {
                     columns: br.isSingleLine ? 3 : 1
                     columnSpacing: 8; rowSpacing: 1
                     Layout.alignment: br.isSingleLine ? Qt.AlignVCenter : Qt.AlignTop
-                    AmountLabel { id: amountLabel; visible: br.amazonRef === null; cents: br.booking ? br.booking.amount_cents : 0
-                                  Layout.alignment: Qt.AlignRight | Qt.AlignVCenter }
+                    AmountLabel {
+                        id: amountLabel; visible: br.amazonRef === null; cents: br.booking ? br.booking.amount_cents : 0
+                        readonly property bool pending: br.booking !== null && br.booking.is_pending
+                        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                        // pending: a dashed capsule around the amount
+                        Layout.leftMargin: pending ? 6 : 0; Layout.rightMargin: pending ? 6 : 0
+                        Layout.topMargin: pending ? 2 : 0; Layout.bottomMargin: pending ? 2 : 0
+                        DashedFrame {
+                            visible: amountLabel.pending
+                            x: -6; y: -2; width: parent.width + 12; height: parent.height + 4
+                            radius: height / 2; strokeColor: Theme.secondary; lineWidth: 1; dash: [3, 3]
+                        }
+                    }
                     // Order account: the direction is never colour alone — charges get a
                     // minus, refunds a plus (#571); both are badged symmetrically.
                     Rectangle {

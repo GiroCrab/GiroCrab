@@ -113,10 +113,36 @@ fn init_rejected_as_malformed(reply: &BankReply) -> bool {
     reply.has("9010") && !stale_system_id(reply)
 }
 
+/// 3938 "Ihr Zugang ist vorläufig gesperrt – Bitte PIN-Sperre aufheben" (BW-Bank, #2084). Only a
+/// warning: the bank keeps the dialog open, but the login cannot go on until the user lifts the
+/// lock at the bank.
+fn access_locked(reply: &BankReply) -> bool {
+    reply.has("3938")
+}
+
+/// 9040 or 3938: `login_refused` reports it, and no request may carry the PIN again (not even
+/// an HKEND).
+fn ends_login(reply: &BankReply) -> bool {
+    reply.has("9040") || access_locked(reply)
+}
+
 /// 9040: the bank refused the login name or the PIN/password. Explains it, warns
 /// about the lock and keeps the bank's text. No fallback may send the refused
-/// credentials again: every attempt counts towards the lock.
+/// credentials again: every attempt counts towards the lock. 3938: the access is
+/// locked already; says how to lift the lock.
 fn login_refused(reply: &BankReply) -> Option<CoreError> {
+    if let Some(locked) = reply.code("3938") {
+        return Some(CoreError::Bank {
+            code: "3938".into(),
+            message: format!(
+                "{} ({})",
+                tr(
+                    "Die Bank meldet Ihren Zugang als vorläufig gesperrt. Heben Sie die PIN-Sperre im Online-Banking oder in der App Ihrer Bank auf (oder wenden Sie sich an die Bank) und rufen Sie danach erneut ab."
+                ),
+                reply.describe(locked)
+            ),
+        });
+    }
     if !reply.has("9040") {
         return None;
     }
@@ -142,7 +168,7 @@ fn stale_system_id(reply: &BankReply) -> bool {
 
 /// An answer to a retry that no other variant can improve: its error is the one to report.
 fn ends_hktan_retry(reply: &BankReply) -> bool {
-    reply.has("9930") || stale_system_id(reply) || reply.has("9040")
+    reply.has("9930") || stale_system_id(reply) || ends_login(reply)
 }
 
 /// Dialog init refused with 9110 ("Falsche Segmentzusammenstellung", #1641) or 9200 ("Zwei-Schritt-
@@ -170,6 +196,18 @@ pub(super) fn blz_mismatch(reply: &BankReply) -> bool {
 /// One of comdirect's bank codes.
 pub(super) fn is_comdirect(blz: &str) -> bool {
     COMDIRECT_BLZ.contains(&blz)
+}
+
+/// How the dialog ID in a reply's HNHBK relates to the one the message carried, for the
+/// step trace (#2048): "new", "same" or "none" (no ID or "0"). The ID itself is never logged.
+pub(super) fn dialog_trace(sent: &str, reply: &str) -> &'static str {
+    if reply.is_empty() || reply == "0" {
+        "none"
+    } else if reply == sent {
+        "same"
+    } else {
+        "new"
+    }
 }
 
 fn clean_challenge(s: &str) -> String {
@@ -367,16 +405,21 @@ impl FinTsConnector {
                 }
             }
         }
+        let reply_dialog = segments
+            .iter()
+            .find(|s| s.id() == "HNHBK")
+            .map_or("", |h| h.get(3, 0));
         if crate::depot_debug::enabled() {
             // Step trace: segment names and return codes only, no texts or data.
             crate::depot_debug::log(&format!(
-                "fints msg: sec={} profile={} sent={:?} codes={:?}",
+                "fints msg: sec={} profile={} dialog={} sent={:?} codes={:?}",
                 if sec_func == "999" {
                     "one-step"
                 } else {
                     "two-step"
                 },
                 Self::security_profile(sec_func),
+                dialog_trace(&self.dialog_id, reply_dialog),
                 payload
                     .iter()
                     .map(|p| {
@@ -418,11 +461,8 @@ impl FinTsConnector {
                 ));
             }
         }
-        if let Some(h) = segments.iter().find(|s| s.id() == "HNHBK") {
-            let did = h.get(3, 0);
-            if !did.is_empty() && did != "0" {
-                self.dialog_id = did.to_string();
-            }
+        if !reply_dialog.is_empty() && reply_dialog != "0" {
+            self.dialog_id = reply_dialog.to_string();
         }
         Ok(BankReply {
             segments,
@@ -583,18 +623,24 @@ impl FinTsConnector {
 
     pub(super) async fn sync_dialog(&mut self, ctx: &ConnectContext) -> CoreResult<()> {
         self.reset_dialog();
+        let opened_with = self.st.system_id.clone();
         let payload = vec![
             self.hkidn(ctx, 3),
             self.hkvvb(4),
             SegmentBuilder::new("HKSYN", 5, 3).raw("0").build(),
         ];
         let reply = self.send(ctx, payload, "999", None).await?;
-        self.blz_rejected = blz_mismatch(&reply);
+        // a locked access is locked under every bank code of the login
+        self.blz_rejected = blz_mismatch(&reply) && !access_locked(&reply);
         if let Some(e) = self.refused_login(&reply) {
             return Err(e);
         }
         reply.check()?;
         self.learn_bpd(&reply);
+        // The system ID from HISYN is for the next dialog: HKTAB and HKEND keep the one this
+        // dialog was opened with. A Sparkasse refused an HKTAB that carried the new one with
+        // 9010 "Bankreferenz/Dialog-ID ist nicht gültig" (#2048).
+        let assigned = std::mem::replace(&mut self.st.system_id, opened_with);
         // Optional: TAN media list (needed by some banks for HKTAN).
         let tab_v = self.version("HKTAB");
         if self.bank_supports("HKTAB")
@@ -613,8 +659,15 @@ impl FinTsConnector {
                 .await
         {
             self.learn_bpd(&r);
+            // a lock reported only here: neither HKEND nor the login may follow (both carry
+            // the PIN); the system ID from HISYN stays valid
+            if let Some(e) = self.refused_login(&r) {
+                self.st.system_id = assigned;
+                return Err(e);
+            }
         }
         self.end_dialog(ctx, "999").await;
+        self.st.system_id = assigned;
         if self.st.system_id.is_empty() {
             return Err(CoreError::protocol(
                 "bank did not assign a customer system ID (HISYN)",
@@ -686,6 +739,9 @@ impl FinTsConnector {
             && self.st.sca_seen.contains(seg_id)
             && (self.stored.sca_seen.contains(seg_id) || !self.sca_approved.contains(seg_id))
         {
+            // #1997: the automatic fetch left the job out, and it stays left out
+            // until a manual sync approved it.
+            self.approval_skipped = true;
             return Err(CoreError::Bank {
                 code: SCA_NOT_ASKED.into(),
                 message: trf(
@@ -738,6 +794,9 @@ impl FinTsConnector {
                 }
             }
             if !approved {
+                // an approval nobody gave (a quiet fetch has no prompt): the job
+                // was not read (#1997)
+                self.approval_skipped = true;
                 return Err(CoreError::Bank {
                     code: "3956".into(),
                     message: trf(
@@ -748,6 +807,11 @@ impl FinTsConnector {
             }
             approval_given = true;
         } else if reply.has("0030") {
+            // a TAN nobody can type (a quiet fetch has no prompt): the job was
+            // not read (#1997), like a skipped app approval
+            if ctx.prompt.is_none() {
+                self.approval_skipped = true;
+            }
             return Err(CoreError::Bank {
                 code: "0030".into(),
                 message: trf(
@@ -860,8 +924,8 @@ impl FinTsConnector {
         let mut sec = self.sec();
         let mut reply = self.send_dialog_init(ctx, &sec).await?;
         // wrong bank code for this login: nothing below can help (`login` may
-        // try another one)
-        if blz_mismatch(&reply) {
+        // try another one), unless the access is locked (3938, reported below)
+        if blz_mismatch(&reply) && !access_locked(&reply) {
             self.blz_rejected = true;
             reply.check()?;
         }
@@ -1039,8 +1103,8 @@ impl FinTsConnector {
         self.init_attempt(ctx, refused_code).await
     }
 
-    /// A fresh dialog init and whether it was accepted (no errors and a dialog opened);
-    /// if not, the dialog is ended unless the bank already aborted it.
+    /// A fresh dialog init and whether it was accepted (no errors, no locked access and a
+    /// dialog opened); if not, the dialog is ended unless the bank already aborted it.
     async fn init_attempt(
         &mut self,
         ctx: &ConnectContext,
@@ -1048,11 +1112,12 @@ impl FinTsConnector {
     ) -> CoreResult<(BankReply, bool)> {
         self.reset_dialog();
         let reply = self.send_dialog_init(ctx, sec).await?;
-        if reply.errors().is_empty() && self.dialog_id != "0" {
+        if reply.errors().is_empty() && !access_locked(&reply) && self.dialog_id != "0" {
             return Ok((reply, true));
         }
-        // HKEND carries the PIN: a refused login (9040) drops the dialog without it
-        if reply.has("9040") {
+        // HKEND carries the PIN: a refused login (9040) or a locked access (3938) drops the
+        // dialog without it
+        if ends_login(&reply) {
             self.reset_dialog();
         } else if !reply.has("9800") {
             self.end_dialog(ctx, sec).await;

@@ -2,15 +2,17 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// SidebarView.swift › AccountRow: signet, the name (owner as tooltip) with the unread count at the
-// end of its line, then bank / loan progress and the balance (#624, #667). Linux deviation: the Mac
-// pins a small count to the signet's corner; here it is a larger pill in the strong blue, readable
-// in both modes and with three digits.
+// SidebarView.swift › AccountRow: signet, the name (owner as tooltip), in „Großzügig“ the owner's
+// initials, the unread count and the balance in one line; below it bank / loan progress / archived
+// date (#624, #667). The layout follows Einstellungen › Allgemein › Seitenleiste (SidebarDensity.swift,
+// #884): „Kompakt“ uses a smaller signet and title. Linux deviation: the count is a larger pill in the
+// strong blue at the end of the name line, readable in both modes and with three digits.
 SidebarRow {
     id: row
     required property var modelData
     readonly property var account: modelData.account
     readonly property bool archived: account.archived_unix !== null
+    readonly property bool compact: SidebarModel.compact
     /// SidebarView.swift › accountRow(syncing:): its bank login is being fetched
     readonly property bool syncing: AppModel.syncingConnectionID !== null && AppModel.syncingConnectionID === account.connection_id
     /// right click: SidebarView opens accountMenu(_:)
@@ -35,38 +37,62 @@ SidebarRow {
         return baseSubtitle
     }
     readonly property bool ibanSubtitle: AppModel.isSidebarAccountSearching && account.iban !== "" && searchAwareSubtitle === Fmt.iban(account.iban)
+    /// SidebarView.swift › showsInitials: the initials chip in „Großzügig“, unless the subtitle the row
+    /// shows already names the owner (accounts of the same name told apart by owner, or an owner hit
+    /// while searching). Archived accounts and loans show a date or the repayment bar there, so they keep it.
+    readonly property string initials: SidebarModel.initials(account.owner)
+    readonly property bool showsInitials: {
+        if (compact || initials === "") return false
+        if (repaid !== null || archived) return true
+        if (searchAwareSubtitle === account.owner) return false
+        return !(AppModel.accountDistinction(account) === account.owner && searchAwareSubtitle.includes(account.owner))
+    }
+    /// SidebarView.swift › signetSize / signetGap / detailIndent
+    readonly property int signetSize: compact ? 20 : 24
+    readonly property int signetGap: compact ? SidebarModel.gap : 9
     /// SidebarView.swift › dialogAccountID: the row a confirmation dialog is about stays marked (#668).
     readonly property bool dialogTarget: AppModel.sidebarDialog !== null && !!AppModel.sidebarDialog.account
                                          && AppModel.sidebarDialog.account.id === account.id
     selectionKey: "account:" + account.id
-    rowHeight: Math.max(34, Math.ceil(content.implicitHeight) + 6)
+    rowHeight: Math.max(compact ? 26 : 34, Math.ceil(content.implicitHeight) + (compact ? 4 : 6))
     opacity: archived ? 0.55 : 1
     TapHandler { acceptedButtons: Qt.RightButton; onTapped: row.contextMenuRequested() }
     Rectangle { anchors.fill: parent; radius: 6; visible: row.dialogTarget; color: Theme.withAlpha(Theme.accent, 0.22) }
 
-    RowLayout {
+    ColumnLayout {
         id: content
         anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
         anchors.leftMargin: SidebarModel.rowLeading + row.modelData.indent; anchors.rightMargin: SidebarModel.rowTrailing
-        spacing: SidebarModel.gap
-        // tinted like the account's marker in the booking list
-        AccountSignet {
-            account: row.account; size: 20; tintColor: AppModel.accountColor(row.account.id); onSelection: row.selected
-        }
-        ColumnLayout {
-            spacing: 1
+        spacing: row.compact ? 0 : 1
+        // line 1: signet, name, initials, count and balance; the name truncates, never the balance (#343)
+        RowLayout {
+            spacing: row.signetGap
             Layout.fillWidth: true
-            // row 1: the whole width for the name; the owner only as tooltip
+            // tinted like the account's marker in the booking list
+            AccountSignet {
+                id: signet
+                account: row.account; size: row.signetSize; tintColor: AppModel.accountColor(row.account.id); onSelection: row.selected
+            }
             RowLayout {
                 spacing: 4
                 Layout.fillWidth: true
                 Text {
-                    text: row.account.name; font.pixelSize: Theme.callout; font.weight: Font.Medium; color: Theme.text
+                    text: row.account.name; font.pixelSize: row.compact ? Theme.callout : Theme.body; font.weight: Font.Medium; color: Theme.text
                     elide: Text.ElideRight; Layout.maximumWidth: Math.ceil(implicitWidth); Layout.fillWidth: true
                     HoverHandler { id: nameHover }
                     readonly property string tipRaw: row.account.owner ? row.account.owner : (row.account.iban ? Fmt.iban(row.account.iban) : (row.account.account_number || ""))
                     ToolTip.visible: nameHover.hovered && tipRaw !== ""; ToolTip.delay: 600
                     ToolTip.text: AppModel.masking(tipRaw)
+                    Sensitive {}
+                }
+                // owner initials (Großzügig, #884)
+                Rectangle {
+                    visible: row.showsInitials
+                    implicitWidth: initialsText.implicitWidth + 8; implicitHeight: initialsText.implicitHeight
+                    radius: height / 2
+                    color: Theme.withAlpha(Theme.secondary, 0.15)
+                    Text { id: initialsText; anchors.centerIn: parent; text: row.initials
+                           font.pixelSize: Theme.caption2; font.weight: Font.DemiBold; color: Theme.secondary }
                     Sensitive {}
                 }
                 SFIcon { visible: row.account.access_revoked; symbol: "lock.slash"; size: 10; color: Theme.warning
@@ -88,45 +114,50 @@ SidebarRow {
                 }
                 BusyIndicator { visible: row.syncing; running: row.syncing; implicitWidth: 12; implicitHeight: 12; padding: 0
                                 Accessible.name: qsTr("Wird synchronisiert") }
-            }
-            // row 2: bank / loan progress left, balance right
-            RowLayout {
-                spacing: 6
-                Layout.fillWidth: true
-                ProgressBar {
-                    visible: row.repaid !== null
-                    from: 0; to: 1; value: row.repaid || 0
-                    Layout.preferredWidth: 44; implicitHeight: 4
-                    background: Rectangle { radius: 2; color: Theme.withAlpha(Theme.loan, 0.2) }
-                    contentItem: Item { Rectangle { width: parent.width * (row.repaid || 0); height: parent.height; radius: 2; color: Theme.withAlpha(Theme.loan, 0.7) } }
-                    Sensitive { amounts: true }   // SidebarView.swift: the bar shows the share too
-                }
-                Text {
-                    visible: row.repaid !== null
-                    text: qsTr("%1 getilgt").arg(Fmt.percent(row.repaid || 0)); font.pixelSize: Theme.caption2; color: Theme.secondary
-                    elide: Text.ElideRight; Layout.fillWidth: true; wrapMode: Text.Wrap; maximumLineCount: 2   // lineLimit(2) (#650)
-                    Sensitive { amounts: true }
-                }
-                Text {
-                    visible: row.repaid === null
-                    text: row.archived ? qsTr("Archiviert %1").arg(new Date(row.account.archived_unix * 1000).toLocaleDateString(Fmt.locale, Fmt.pattern("dd.MM.yy"))) : row.searchAwareSubtitle
-                    font.pixelSize: Theme.caption2; font.family: row.ibanSubtitle ? "monospace" : Qt.application.font.family
-                    color: Theme.secondary; elide: Text.ElideRight; Layout.fillWidth: true
-                    HoverHandler { id: archivedHover; enabled: row.archived }
-                    ToolTip.visible: row.archived && archivedHover.hovered; ToolTip.delay: 600
-                    ToolTip.text: qsTr("Archiviert – wird nicht mehr abgerufen")
-                    // owner / IBAN hits, own bank label (#1467)
-                    Sensitive { when: !row.archived && (row.searchAwareSubtitle !== row.account.bank_name
-                                                         || (row.account.bank_label !== null && row.account.bank_label !== undefined)) }
-                }
-                // archived accounts show no balance (#667); the subtitle truncates, never the balance
+                // archived accounts show no balance (#667)
                 Text {
                     visible: !row.archived
                     text: Fmt.money(row.account.balance_cents, row.account.currency)
-                    font.pixelSize: Theme.subheadline; font.features: { "tnum": 1 }
+                    font.pixelSize: row.compact ? Theme.subheadline : Theme.callout; font.features: { "tnum": 1 }
                     color: row.selected ? Theme.text : (row.account.kind === "Loan" ? Theme.loan : (row.account.balance_cents < 0 ? Theme.negative : Theme.text))
                     Sensitive { amounts: true }
                 }
+            }
+        }
+        // line 2 below the name: loan progress, archived date or bank / search hit
+        RowLayout {
+            visible: row.repaid !== null || row.archived || row.searchAwareSubtitle !== ""
+            spacing: 6
+            Layout.fillWidth: true
+            Layout.leftMargin: signet.width + row.signetGap
+            ProgressBar {
+                visible: row.repaid !== null
+                from: 0; to: 1; value: row.repaid || 0
+                Layout.preferredWidth: row.compact ? 44 : 110; Layout.maximumWidth: Layout.preferredWidth
+                Layout.fillWidth: !row.compact; implicitHeight: 4
+                background: Rectangle { radius: 2; color: Theme.withAlpha(Theme.loan, 0.2) }
+                contentItem: Item { Rectangle { width: parent.width * (row.repaid || 0); height: parent.height; radius: 2; color: Theme.withAlpha(Theme.loan, 0.7) } }
+                Sensitive { amounts: true }   // SidebarView.swift: the bar shows the share too
+            }
+            Item { visible: row.repaid !== null && !row.compact; Layout.fillWidth: true; Layout.preferredWidth: 0 }
+            Text {
+                visible: row.repaid !== null && (row.compact || !row.archived)
+                text: qsTr("%1 getilgt").arg(Fmt.percent(row.repaid || 0)); font.pixelSize: Theme.caption2; color: Theme.secondary
+                elide: Text.ElideRight; Layout.fillWidth: row.compact
+                wrapMode: row.compact ? Text.Wrap : Text.NoWrap; maximumLineCount: row.compact ? 2 : 1   // lineLimit(2) (#650)
+                Sensitive { amounts: true }
+            }
+            Text {
+                visible: row.repaid === null
+                text: row.archived ? qsTr("Archiviert %1").arg(new Date(row.account.archived_unix * 1000).toLocaleDateString(Fmt.locale, Fmt.pattern("dd.MM.yy"))) : row.searchAwareSubtitle
+                font.pixelSize: Theme.caption2; font.family: row.ibanSubtitle ? "monospace" : Qt.application.font.family
+                color: Theme.secondary; elide: Text.ElideRight; Layout.fillWidth: true
+                HoverHandler { id: archivedHover; enabled: row.archived }
+                ToolTip.visible: row.archived && archivedHover.hovered; ToolTip.delay: 600
+                ToolTip.text: qsTr("Archiviert – wird nicht mehr abgerufen")
+                // owner / IBAN hits, own bank label (#1467)
+                Sensitive { when: !row.archived && (row.searchAwareSubtitle !== row.account.bank_name
+                                                     || (row.account.bank_label !== null && row.account.bank_label !== undefined)) }
             }
         }
     }

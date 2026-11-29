@@ -18,14 +18,25 @@ Item {
     /// accessibilityReduceMotion: no hover, blinking, toss or hop. Linux has no system-wide
     /// setting Qt exposes, so callers may set it; off by default.
     property bool reduceMotion: false
-    /// Linux only: the vault takes a while to open (keyring, then loading the bookings on the
-    /// GUI thread), so while `busy` the crab tosses its coin in a loop. The loop uses Animators,
-    /// which run on the scene graph's render thread and keep moving while the GUI thread is busy.
+    /// Linux only: the key comes from the keyring (KWallet / GNOME Schlüsselbund), which may wait
+    /// for a password. While `busy` the crab repeats the Mac's coin toss (3D flip, springs).
     property bool busy: false
-    readonly property bool busyTossing: busy && visible && !reduceMotion
-    onBusyTossingChanged: if (!busyTossing) { coinToss.y = 0; coinSpin.rotation = 0 }
-    SequentialAnimation {
+    /// Linux only: the vault loads its bookings on the GUI thread, which stalls the tween engine.
+    /// While `loading` the coin is thrown by Animators instead, which run on the scene graph's
+    /// render thread and keep moving while the GUI thread is busy.
+    property bool loading: false
+    readonly property bool busyTossing: busy && !loading && visible && !reduceMotion
+    readonly property bool loadingTossing: loading && visible && !reduceMotion
+    onLoadingTossingChanged: if (!loadingTossing) { coinToss.y = 0; coinSpin.rotation = 0 }
+    Timer {
+        interval: 1100
+        repeat: true
         running: crab.busyTossing
+        triggeredOnStart: true
+        onTriggered: crab.triggerCoinTossAndShimmer()
+    }
+    SequentialAnimation {
+        running: crab.loadingTossing
         loops: Animation.Infinite
         ParallelAnimation {
             SequentialAnimation {
@@ -72,7 +83,9 @@ Item {
         if (reduceMotion) return
         // initial coin toss + card shine when appearing
         triggerCoinTossAndShimmer()
-        blinkTimer.start()
+        // the first blink comes early, so even a short start screen shows one
+        blinkTimer.interval = 900
+        blinkTimer.restart()
     }
 
     function triggerCoinTossAndShimmer() {
@@ -112,9 +125,15 @@ Item {
         onTriggered: {
             const spring = { response: 0.32, damping: 0.7 }
             crab.animate("cardTiltDegrees", 0, spring)
-            crab.animate("eyebrowOffsetY", 0, spring)
-            crab.animate("pupilX", 0, spring)
-            crab.animate("pupilY", 0, spring)
+            // Linux only: the busy toss repeats while the keyring waits. If the phase changed
+            // meanwhile ("failed", "unlocking"), keep that face instead of resetting it.
+            if (crab.phase === "failed" || crab.phase === "unlocking") {
+                crab.applyPhaseFace(crab.phase)
+            } else {
+                crab.animate("eyebrowOffsetY", 0, spring)
+                crab.animate("pupilX", 0, spring)
+                crab.animate("pupilY", 0, spring)
+            }
             tossDone.start()
         }
     }
@@ -128,6 +147,7 @@ Item {
         running: false
         onTriggered: {
             if (crab.reduceMotion) { stop(); return }
+            interval = 3400
             crab.animate("eyeScaleY", 0.08, { curve: crab.easeIn, duration: 0.07 })
             blinkOpen.start()
         }
@@ -142,12 +162,9 @@ Item {
             animate("pupilX", 0, spring); animate("pupilY", 0, spring); animate("eyebrowOffsetY", 0, spring)
             break
         }
-        case "unlocking": {
-            // looking up at the keyring prompt
-            const ease = { curve: easeInOut, duration: 0.25 }
-            animate("pupilX", 0, ease); animate("pupilY", -10, ease); animate("eyebrowOffsetY", -8, ease)
+        case "unlocking":
+            applyPhaseFace(newPhase)
             break
-        }
         case "unlocked": {
             // "unlock hop"
             const spring = { response: 0.26, damping: 0.52 }
@@ -159,13 +176,22 @@ Item {
             hopLand.start()
             break
         }
-        case "failed": {
+        case "failed":
+            applyPhaseFace(newPhase)
+            break
+        }
+    }
+    /// The face of the phases that hold an expression: "unlocking" and "failed".
+    function applyPhaseFace(p) {
+        if (p === "unlocking") {
+            // looking up at the keyring prompt
+            const ease = { curve: easeInOut, duration: 0.25 }
+            animate("pupilX", 0, ease); animate("pupilY", -10, ease); animate("eyebrowOffsetY", -8, ease)
+        } else if (p === "failed") {
             // questioning look
             const spring = { response: 0.28, damping: 0.55 }
             animate("eyebrowOffsetY", 8, spring)
             animate("pupilX", -6, spring); animate("pupilY", 4, spring)
-            break
-        }
         }
     }
     Timer {
@@ -186,6 +212,18 @@ Item {
         loops: Animation.Infinite
         NumberAnimation { from: 0; to: -14; duration: 2100; easing.type: Easing.InOutSine }
         NumberAnimation { from: -14; to: 0; duration: 2100; easing.type: Easing.InOutSine }
+    }
+
+    // Idle waving (AnimatedCrabLogoView.idleWave): the coin claw sways 5° (2.4 s) and the card
+    // 3.5° (3.1 s, phase 1.3), out of step. `waveTime` runs over 74.4 s, a whole number of both
+    // periods, so the loop wraps without a jump.
+    property real waveTime: 0
+    readonly property real idleClawDegrees: reduceMotion ? 0 : 5 * Math.sin(2 * Math.PI * waveTime / 2.4)
+    readonly property real idleCardDegrees: reduceMotion ? 0 : 3.5 * Math.sin(2 * Math.PI * waveTime / 3.1 + 1.3)
+    NumberAnimation on waveTime {
+        running: !crab.reduceMotion && crab.visible
+        loops: Animation.Infinite
+        from: 0; to: 74.4; duration: 74400
     }
 
     // MARK: - Tween engine (SwiftUI withAnimation equivalents)
@@ -342,7 +380,7 @@ Item {
             Item {
                 width: 1024
                 height: 1024
-                transform: Rotation { origin.x: 275; origin.y: 470; angle: crab.cardTiltDegrees }
+                transform: Rotation { origin.x: 275; origin.y: 470; angle: crab.cardTiltDegrees + crab.idleCardDegrees }
 
                 Vector {
                     Polygon { fillColor: "#C63609"; points: [Qt.point(259, 428), Qt.point(315, 459), Qt.point(325, 508), Qt.point(273, 500)] }
@@ -411,7 +449,7 @@ Item {
             Item {
                 width: 1024
                 height: 1024
-                transform: Rotation { origin.x: 715; origin.y: 485; angle: crab.rightClawDegrees }
+                transform: Rotation { origin.x: 715; origin.y: 485; angle: crab.rightClawDegrees + crab.idleClawDegrees }
 
                 // right arm + back claw finger
                 Vector {
@@ -426,7 +464,7 @@ Item {
                     }
                 }
 
-                // gold coin; `coinToss` / `coinSpin` move it in the busy loop (render thread)
+                // gold coin; `coinToss` / `coinSpin` move it in the loading loop (render thread)
                 Item {
                     id: coinToss
                     width: 1024
