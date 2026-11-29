@@ -3940,12 +3940,15 @@ QtObject {
     /// Opens the form for `pendingPaymentLink` once the vault is open, its accounts are loaded
     /// (also not while they load again, e.g. after a sync: the source account comes from the new list), no sync or bank order is running and no form is open (also not one on its result step:
     /// the link waits until it is closed, never replaces it). Nor while a cancellation is unsettled
-    /// (`transferCancelsPending`): its result reopens the form with the cancelled draft.
+    /// (`transferCancelsPending`): its result reopens the form with the cancelled draft; nor while
+    /// the bank has not confirmed one (`transferCancelNotice`): "Status erneut prüfen" can still
+    /// confirm it and reopen that form.
     /// Later changes retry (`resumePaymentLink`).
     function presentPendingPaymentLink() {
         const payment = pendingPaymentLink
         if (payment === null || !vaultLoaded || vaultState !== "open" || !accountsLoaded || isLoadPending("accounts")
             || syncingConnectionID !== null || activeTransfer !== null || transferCancelsPending > 0
+            || transferCancelNotice !== null
             || Payments.transferKindSwitching
             || showTransferSheet || Payments.showBatchSheet || Payments.showStandingSheet) return
         pendingPaymentLink = null
@@ -4158,6 +4161,8 @@ QtObject {
     // AppModelTypes.swift › UnconfirmedTransferCancel, RootView "Stornierung nicht bestätigt")
     /// `{ session, outcome, busy }` while the bank has not confirmed a cancellation.
     property var transferCancelNotice: null
+    // the notice closed (or locking ended it): a link that waited for it comes now
+    onTransferCancelNoticeChanged: if (transferCancelNotice === null) resumePaymentLink()
     /// Cancellations whose result has not come back yet: a waiting transfer link holds until
     /// then, so it cannot take the draft the result's sheet shows (`presentPendingPaymentLink`).
     property int transferCancelsPending: 0
