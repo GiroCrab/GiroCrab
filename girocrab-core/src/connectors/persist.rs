@@ -1030,6 +1030,10 @@ pub(crate) fn store_fetch(
             let none = HashSet::new();
             let like = format!("{}%", prefix.replace('%', "").replace('_', "\\_"));
             for (account_ref, acc_id) in &account_ids {
+                // this account's list is not complete: its holds stay (#2155)
+                if data.holds_incomplete.contains(account_ref) {
+                    continue;
+                }
                 let current = current.get(account_ref.as_str()).unwrap_or(&none);
                 let stale: Vec<(i64, String)> = {
                     let mut q = tx.prepare(
@@ -1059,7 +1063,12 @@ pub(crate) fn store_fetch(
                         .collect();
                     let ids: HashSet<&str> =
                         reported.iter().map(|t| t.external_id.as_str()).collect();
-                    let from = reported.iter().map(|t| t.booking_date.as_str()).min();
+                    // from the first day the request covered, else the earliest reported day
+                    let from = data
+                        .holds_since
+                        .get(account_ref)
+                        .map(String::as_str)
+                        .or_else(|| reported.iter().map(|t| t.booking_date.as_str()).min());
                     let legacy: Vec<(i64, String)> = match from {
                         None => Vec::new(),
                         Some(from) => {

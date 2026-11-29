@@ -661,6 +661,13 @@ pub struct FetchResult {
     /// external_id prefix of provisional bookings (card holds) this fetch
     /// lists completely: stored ones missing from it are removed.
     pub hold_prefix: Option<String>,
+    /// Accounts (external refs) whose hold list is not complete this time although
+    /// `hold_prefix` is set for the login: their stored holds stay (#2155).
+    pub holds_incomplete: Vec<String>,
+    /// Account (external ref) → first day (ISO) the request of its hold list covered.
+    /// Bookings of older versions that were holds are looked for from that day (#2155);
+    /// without an entry, from the earliest reported booking.
+    pub holds_since: HashMap<String, String>,
     /// `(account external ref, external_id)` of entries the bank lists that move
     /// no money (e.g. PayPal's internal offsetting pairs): not stored, and a
     /// stored one is removed (soft delete, stays deleted).
@@ -718,6 +725,8 @@ impl FetchResult {
         self.documents.retain(|d| keep(&d.account_ref));
         self.withdrawn.retain(|(r, _)| keep(r));
         self.name_updates.retain(|(r, ..)| keep(r));
+        self.holds_incomplete.retain(|r| keep(r));
+        self.holds_since.retain(|r, _| keep(r));
     }
 
     /// Cuts the result down to one account (external ref, #1124): the

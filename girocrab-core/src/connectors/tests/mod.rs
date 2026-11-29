@@ -1189,6 +1189,108 @@ fn card_holds_are_matched_per_account() {
     )
     .unwrap();
     assert_eq!(holds(), vec!["f:b"]);
+    // #2155: f:b's list is not complete this time (its card fetch failed): only
+    // f:b keeps its hold, f:a's hold the bank no longer lists still goes
+    let other = RemoteTransaction {
+        external_id: format!("{prefix}c2"),
+        ..hold("f:a")
+    };
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(vec![other, hold("f:b")]),
+    )
+    .unwrap();
+    assert_eq!(holds(), vec!["f:a", "f:b"]);
+    let partial = FetchResult {
+        holds_incomplete: vec!["f:b".into()],
+        ..fetch(Vec::new())
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, conn, partial).unwrap();
+    assert_eq!(holds(), vec!["f:b"]);
+    std::fs::remove_file(path).ok();
+}
+
+/// #2155: an old hold stored as a booking is looked for from the first day the card
+/// request covered, not only from the earliest booking the bank reported.
+#[test]
+fn legacy_card_holds_are_looked_for_from_the_requested_start() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::FinTsGeneric, String::new(), "u".into())
+        .unwrap();
+    let acc = RemoteAccount {
+        external_ref: "f:card".into(),
+        name: "Kreditkarte".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::CreditCard,
+        balance_cents: 0,
+        balance_date: "2026-11-29".into(),
+    };
+    // invented data
+    let card = |date: &str, purpose: &str, cents: i64| RemoteTransaction {
+        account_ref: "f:card".into(),
+        booking_date: date.into(),
+        value_date: date.into(),
+        amount_cents: cents,
+        currency: "EUR".into(),
+        counterparty: "KAFFEEBAR".into(),
+        purpose: purpose.into(),
+        booking_text: "Kartenumsatz".into(),
+        ..Default::default()
+    };
+    let legacy = card("2026-11-05", "Vorgemerkt 1 MUSTERSTADT DEU", -4_50);
+    let recent = card("2026-11-20", "Kreditkartenumsatz 2 MUSTERSTADT, DEU", -7_00);
+    let fetch = |txs: Vec<RemoteTransaction>, since: Option<&str>| FetchResult {
+        accounts: vec![acc.clone()],
+        transactions: txs,
+        hold_prefix: Some(crate::connectors::fints::camt::HOLD_PREFIX.into()),
+        holds_since: since
+            .map(|s| std::collections::HashMap::from([("f:card".to_string(), s.to_string())]))
+            .unwrap_or_default(),
+        ..Default::default()
+    };
+    let legacy_rows = || -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE deleted_ms IS NULL AND purpose LIKE 'Vorgemerkt%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    // an older version stored the hold as a booking
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(vec![legacy], None),
+    )
+    .unwrap();
+    assert_eq!(legacy_rows(), 1);
+    // the next fetch reports nothing before 20.11.: without the requested start the row stays
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(vec![recent.clone()], None),
+    )
+    .unwrap();
+    assert_eq!(legacy_rows(), 1);
+    // the request covered 01.11. onwards: the bank no longer lists the row, so it goes
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(vec![recent], Some("2026-11-01")),
+    )
+    .unwrap();
+    assert_eq!(legacy_rows(), 0);
     std::fs::remove_file(path).ok();
 }
 

@@ -3659,21 +3659,22 @@ async fn a_tan_skipped_before_the_bookings_does_not_leave_out_the_balance() {
 #[tokio::test]
 async fn a_partial_card_reply_is_no_complete_list() {
     // #2113: only a complete card list may retire stored holds
-    let complete = |reply: &'static str| async move {
+    let covered = |reply: &'static str| async move {
         let (url, _) = mock_bank(vec![reply]);
         let mut state = synced();
         state["versions"] = serde_json::json!({"HKKKU": [1]});
         let mut c = two_step_connector(&url, state);
         let acc = sepa_acc("", "5232000011112222");
-        let (_, _, complete) = c
+        let (_, _, covered) = c
             .statements_card(&test_ctx(), "HKKKU", &acc, "card", "EUR")
             .await
             .unwrap();
-        complete
+        covered
     };
     const OK: &str =
         "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIKKU:3:1:3+5232000011112222'";
     const PARTIAL: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:4+3997::Teilweise ausgefuehrt'HIKKU:4:1:3+5232000011112222'";
-    assert!(complete(OK).await);
-    assert!(!complete(PARTIAL).await);
+    // complete: the first day the request covered (#2155)
+    assert_eq!(covered(OK).await.as_deref(), Some("2025-01-01"));
+    assert_eq!(covered(PARTIAL).await, None);
 }

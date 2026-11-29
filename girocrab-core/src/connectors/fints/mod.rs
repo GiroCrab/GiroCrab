@@ -769,14 +769,20 @@ impl BankConnector for FinTsConnector {
                     .statements_card(ctx, card_tx, acc, label, &currency)
                     .await
                 {
-                    Ok((t, bal, all_read)) => {
-                        // card holds ("Vorgemerkt", #2113) share the FinTS hold list;
-                        // a booking group it could not read may be one of them
+                    Ok((t, bal, covered)) => {
+                        // card holds ("Vorgemerkt", #2113) share the FinTS hold list; an
+                        // incomplete card list keeps only the card's holds (#2155)
                         holds_listed = true;
-                        holds_complete &= all_read;
-                        if std::mem::take(&mut self.truncated_statements) {
-                            holds_complete = false;
+                        let truncated = std::mem::take(&mut self.truncated_statements);
+                        if truncated {
                             errors.push(statements::truncated_warning(label));
+                        }
+                        match covered.filter(|_| !truncated) {
+                            Some(since) if !since.is_empty() => {
+                                result.holds_since.insert(label.clone(), since);
+                            }
+                            Some(_) => {}
+                            None => result.holds_incomplete.push(label.clone()),
                         }
                         txs = t;
                         if let Some(b) = bal {
@@ -791,8 +797,8 @@ impl BankConnector for FinTsConnector {
                         ok_any = true;
                     }
                     Err(e) => {
-                        // the stored holds of this login stay as they are
-                        holds_complete = false;
+                        // the card's stored holds stay as they are (#2155)
+                        result.holds_incomplete.push(label.clone());
                         errors.push(trf(
                             "{0}: Kartenumsätze ({1}) – {2}",
                             &[&label, &card_tx, &e],
