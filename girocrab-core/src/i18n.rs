@@ -280,6 +280,15 @@ fn english(de: &str) -> Option<&'static str> {
         "{0} ist bereits in diesem Bestand." => "{0} is already in this holding.",
         "Der Wert des Bestands ist zu groß." => "The value of the holding is too large.",
         "„{0}“ ist als Kürzel nicht möglich." => "“{0}” cannot be used as a ticker.",
+        "Crypto-Kurs abgerufen" => "Crypto price fetched",
+        "kein Euro-Kurs für das abgefragte Kürzel" => "no euro price for the requested ticker",
+        "Crypto-Kurse: {0}" => "Crypto prices: {0}",
+        "Crypto-Kurse: {0} aktualisiert" => "Crypto prices: {0} updated",
+        ", {0} ohne Euro-Kurs" => ", {0} without a euro price",
+        "Unerwartete Antwort der Kurs-API" => "Unexpected answer of the price API",
+        "Für das Kürzel {0} gibt es keinen Euro-Kurs. Bitte das Kürzel prüfen." => {
+            "There is no euro price for the ticker {0}. Please check the ticker."
+        }
         "Depotposition" => "Depot position",
         "Falscher Bankzugang." => "Wrong bank connection.",
         "Ungültiger Sitzungszustand." => "Invalid session state.",
@@ -1013,6 +1022,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Anmeldename oder PIN wurden abgelehnt. Bei manchen Banken ist die PIN das Kennwort des Online-Bankings (z. B. Deutsche Bank: Kennwort der Deutsche Bank ID). Bitte prüfen, bevor Sie es erneut versuchen: Nach mehreren Fehlversuchen sperrt die Bank den Zugang." => {
             "Login name or PIN was refused. At some banks the PIN is the online banking password (e.g. Deutsche Bank: the password of the Deutsche Bank ID). Please check before trying again: after several failed attempts the bank locks the access."
         }
+        "Die Bank meldet Ihren Zugang als vorläufig gesperrt. Heben Sie die PIN-Sperre im Online-Banking oder in der App Ihrer Bank auf (oder wenden Sie sich an die Bank) und rufen Sie danach erneut ab." => {
+            "The bank reports your access as temporarily locked. Lift the PIN lock in your bank's online banking or app (or contact the bank), then fetch again."
+        }
         "Die Bank verlangt den Namen Ihres TAN-Mediums (z. B. den Gerätenamen aus der BestSign-Verwaltung). Tragen Sie ihn im Bankzugang unter „TAN-Medium“ ein und rufen Sie erneut ab." => {
             "The bank requires the name of your TAN medium (e.g. the device name from your BestSign management). Enter it under “TAN medium” in the bank connection and fetch again."
         }
@@ -1094,6 +1106,9 @@ fn english(de: &str) -> Option<&'static str> {
             "Wrong password, or the key file was modified."
         }
         "Ungültige gespeicherte Schlüsseldatei." => "Invalid stored key file.",
+        "Diese Bank bietet kein FinTS mehr an. Über diesen Zugang lassen sich keine Konten abrufen." => {
+            "This bank no longer offers FinTS. No accounts can be fetched through this login."
+        }
         "RAH-10-Nachricht unvollständig oder kryptografisch nicht verifiziert." => {
             "RAH-10 message incomplete or not cryptographically verified."
         }
@@ -2170,6 +2185,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Enable Banking Application-ID" => "Enable Banking application ID",
         "Bank oder Ländercode ungültig." => "Invalid bank or country code.",
+        "Diese Bezeichnung wird für diese Bank bereits verwendet. Bitte eine andere Bezeichnung eingeben." => {
+            "This label is already used for this bank. Please enter a different label."
+        }
         "Bank per PSD2 (Enable Banking)" => "Bank via PSD2 (Enable Banking)",
         "PSD2 über Enable Banking (eigene Anwendung)" => {
             "PSD2 via Enable Banking (your own application)"

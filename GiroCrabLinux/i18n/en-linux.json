@@ -60,6 +60,7 @@
   "Abo": "Subscription",
   "Abonnement (Spar-Abo) – wiederkehrende Abbuchung": "Subscription (Subscribe & Save) – recurring charge",
   "Alle Artikel anzeigen": "Show all items",
+  "Alle Buchungen werden ausgewählt …": "Selecting all transactions …",
   "Alle Dateien (*)": "All files (*)",
   "Alle Konten abrufen (Strg+R)": "Refresh All Accounts (Ctrl+R)",
   "Alles": "All",
@@ -176,6 +177,7 @@
   "In %1 wurden keine Finpension-Positionen oder -Buchungen erkannt. Erwartet: CSV oder JSON-Export mit ISIN, Anzahl, Kurs, Marktwert bzw. Datum, Beschreibung, Betrag.": "No Finpension positions or transactions were recognised in %1. Expected: CSV or JSON export with ISIN, quantity, price, market value or date, description, amount.",
   "Interaktive Anleitung (3 Min.)": "Interactive guide (3 min.)",
   "Interner Fehler in %1: %2": "Internal error in %1: %2",
+  "JSON-Datei (*.json)": "JSON file (*.json)",
   "Kein Zugriff auf den Schlüsselbund (KWallet / GNOME Schlüsselbund): %1. Ist der Schlüsselbund entsperrt und der Secret-Service-Dienst aktiv?": "No access to the keyring (KWallet / GNOME Keyring): %1. Is the keyring unlocked and the Secret Service running?",
   "Keine Bestellungen im gewählten Zeitraum gefunden.": "No orders found in the chosen period.",
   "Keine Ergebnisse": "No Results",
@@ -309,5 +311,6 @@
   "„%1“ gibt es schon.": "“%1” already exists.",
   "„%1“ gibt es schon. Um beide zu vereinen: „Zusammenführen …“.": "“%1” already exists. To combine both: “Merge …”.",
   "„Systemsprache“ folgt der Sprache Ihrer Arbeitsumgebung (z. B. Systemeinstellungen › Region & Sprache).": "“System Language” follows the language of your desktop (e.g. System Settings › Region & Language).",
-  "📋 Der geschwärzte Screenshot liegt in deiner Zwischenablage – klicke hier ins Textfeld und drücke **Strg+V**, um ihn einzufügen.": "📋 The redacted screenshot is on your clipboard – click into the text field here and press **Ctrl+V** to paste it."
+  "📋 Der geschwärzte Screenshot liegt in deiner Zwischenablage – klicke hier ins Textfeld und drücke **Strg+V**, um ihn einzufügen.": "📋 The redacted screenshot is on your clipboard – click into the text field here and press **Ctrl+V** to paste it.",
+  "Ganze Meldung anzeigen": "Show the whole message"
 }

@@ -8,7 +8,7 @@ fn temp_vault() -> (Arc<Vault>, std::path::PathBuf) {
     (v, p)
 }
 
-/// A fetched price (the Coinbase request comes with the next step of #1836).
+/// A fetched price, written directly (no network in tests).
 fn price(v: &Vault, symbol: &str, eur: f64) {
     v.db()
         .unwrap()
@@ -114,12 +114,13 @@ fn invalid_input_is_rejected() {
     v.save_crypto_position(acc, None, "BTC".into(), 1.0, None)
         .unwrap();
     for (symbol, quantity, purchase) in [
-        ("", 1.0, None),         // no ticker
-        ("BTC-EUR", 1.0, None),  // not a plain ticker
-        ("ETH", 0.0, None),      // no quantity
-        ("ETH", f64::NAN, None), // not a number
-        ("ETH", 1.0, Some(-1)),  // negative purchase price
-        ("btc", 2.0, None),      // already held
+        ("", 1.0, None),                // no ticker
+        ("BTC-EUR", 1.0, None),         // not a plain ticker
+        ("ETH", 0.0, None),             // no quantity
+        ("ETH", f64::NAN, None),        // not a number
+        ("ETH", 1.0, Some(-1)),         // negative purchase price
+        ("btc", 2.0, None),             // already held
+        ("ETH", 1e12, Some(5_000_000)), // cost beyond the value limit
     ] {
         assert!(
             v.save_crypto_position(acc, None, symbol.into(), quantity, purchase)
@@ -561,8 +562,9 @@ fn an_unpriced_ticker_ends_the_carried_total() {
     let h = v.depot_value_history(vec![acc], 30).unwrap();
     let day = |d: &str| h.iter().find(|p| p.date == d).unwrap().covered_depots;
     assert_eq!(day(&yesterday), 1);
+    // the last day, not today's date: midnight may pass between the query and the check
     assert_eq!(
-        day(&today_iso()),
+        h.last().unwrap().covered_depots,
         0,
         "ETH has no price: today's value is unknown"
     );
@@ -699,13 +701,7 @@ fn an_unpriced_ticker_keeps_the_last_total_in_the_balance_history_without_covera
     assert_eq!(b.last().unwrap().balance_cents, 80_000_00);
     // … while the depot history does not count today as valued
     let d = v.depot_value_history(vec![acc], 30).unwrap();
-    assert_eq!(
-        d.iter()
-            .find(|p| p.date == today_iso())
-            .unwrap()
-            .covered_depots,
-        0
-    );
+    assert_eq!(d.last().unwrap().covered_depots, 0);
 }
 
 #[test]
@@ -730,4 +726,66 @@ fn cash_words_are_no_tickers_and_an_unchanged_quantity_may_stay() {
             .is_err(),
         "a changed quantity must give a value"
     );
+}
+
+#[test]
+fn a_merged_price_updates_the_balance_but_records_no_observation() {
+    let (a, pa) = temp_vault();
+    let acc = a.create_crypto_account("Wallet".into()).unwrap();
+    price(&a, "BTC", 80_000.0);
+    a.save_crypto_position(acc, None, "BTC".into(), 1.0, None)
+        .unwrap();
+    let (b, pb) = temp_vault();
+    b.merge_other_vault(pa.to_string_lossy().to_string(), vec![7u8; 32])
+        .unwrap();
+    a.merge_other_vault(pb.to_string_lossy().to_string(), vec![7u8; 32])
+        .unwrap();
+    let count = || -> i64 {
+        a.db()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM depot_observations WHERE account_id = ?1",
+                [acc],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let before = count();
+    // B received a newer price (written directly: no observation on B either)
+    b.db()
+        .unwrap()
+        .execute(
+            "UPDATE crypto_prices SET price_eur = 90000, fetched_ms = fetched_ms + 1000",
+            [],
+        )
+        .unwrap();
+    a.merge_other_vault(pb.to_string_lossy().to_string(), vec![7u8; 32])
+        .unwrap();
+    assert_eq!(balance(&a, acc), 90_000_00);
+    assert_eq!(count(), before);
+}
+
+#[test]
+fn a_merge_removing_the_last_position_records_nothing_of_its_own() {
+    let (a, pa) = temp_vault();
+    let acc = a.create_crypto_account("Wallet".into()).unwrap();
+    price(&a, "BTC", 80_000.0);
+    a.save_crypto_position(acc, None, "BTC".into(), 1.0, None)
+        .unwrap();
+    let (b, _pb) = temp_vault();
+    b.merge_other_vault(pa.to_string_lossy().to_string(), vec![7u8; 32])
+        .unwrap();
+    a.delete_crypto_position(acc, "BTC".into()).unwrap();
+    b.merge_other_vault(pa.to_string_lossy().to_string(), vec![7u8; 32])
+        .unwrap();
+    let bacc = b.list_crypto_account_ids().unwrap()[0];
+    assert_eq!(balance(&b, bacc), 0);
+    // B holds exactly A's observations (the closing 0 included), none of its own
+    let count = |v: &Vault| -> i64 {
+        v.db()
+            .unwrap()
+            .query_row("SELECT count(*) FROM depot_observations", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(count(&b), count(&a));
 }
