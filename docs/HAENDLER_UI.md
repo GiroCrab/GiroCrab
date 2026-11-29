@@ -36,10 +36,13 @@ Ein eigener Reiter der Einstellungen (macOS: Fenster, iPhone/iPad: Blatt), von o
 | Abschnitt | Inhalt |
 | --- | --- |
 | Händlererkennung | Hauptschalter „Händler erkennen“, darunter ein Satz, was aus bedeutet |
-| Händler-Logos | „Logos aus dem Internet laden“ und „Logo-Cache leeren“ (zogen aus „Allgemein“ hierher); aus, solange die Erkennung aus ist |
 | Suchfeld | Filtert beide Listen: eigene Händler nach Name und Suchwort, eingebaute nach Name, Schlüssel und Suchwort |
 | Eigene Händler | Je Zeile Zeichen, Name, Suchwörter, ggf. „Kopie von …“ und die Logo-Domain (`MerchantDomainRow`), rechts Bearbeiten und Löschen (beides auch im Kontextmenü); darunter „Eigenen Händler hinzufügen …“ |
 | Eingebaute Händler | Je Zeile Zeichen, Name, Suchwörter, Logo-Domain, Art, Bearbeiten und der Schalter. Ein von einer Kopie ersetzter Händler zeigt „Ersetzt durch eigenen Händler“, sein Schalter ist gesperrt. Ausgeschaltete und ersetzte stehen oben, sonst nach Name |
+
+Die Logos aus dem Internet (Anbieter und „Logo-Cache leeren“) stehen nicht in diesem Reiter, sondern unter **Einstellungen ›
+Allgemein › Logos** (`LOGOS_UI.md`): dieselbe Einstellung steuert auch die Logos der Banken und hängt nicht an der
+Händlererkennung.
 
 Die beiden Listen sind ausgegraut, solange die Erkennung aus ist. Ein Schalter steht sofort in der neuen Stellung; die
 Änderung läuft im Hintergrund, nach den Änderungen davor (`settingsWriteTask`). Danach lädt alles, was Händlernamen
@@ -63,7 +66,7 @@ versuchen“. Scheitert eine Änderung, springt der Schalter zurück und der Ber
 des Hauptfensters läge auf dem Mac hinter dem Einstellungsfenster). Löschen fragt nach und sagt, ob das Original danach
 wieder erkannt wird.
 
-Ohne geöffneten Tresor ist der ganze Reiter deaktiviert. Mit `--demo-settings merchants` (auch `logos`) öffnet die App
+Ohne geöffneten Tresor ist der ganze Reiter deaktiviert. Mit `--demo-settings merchants` öffnet die App
 diesen Reiter für Bildschirmfotos.
 
 ## Editor

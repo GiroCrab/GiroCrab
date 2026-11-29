@@ -352,6 +352,7 @@ struct SidebarView: View {
                     name: group.name, sfSymbol: group.sfSymbol, balanceCents: group.balanceCents,
                     item: .bank(group.id),
                     isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
+                    logoDomain: group.logoDomain,
                     nameRedaction: [],
                     open: open, toggle: toggle
                 )
@@ -761,6 +762,8 @@ struct SectionHeader: View {
     /// `SidebarView.body` (the whole outline).
     let item: SidebarItem
     var isLoanGroup: Bool = false
+    /// Website domain of the provider of the connection ("Nach Bank"); its logo replaces the symbol once loaded.
+    var logoDomain: String?
     /// Bug report screenshot (#301): category-like group names hide on request, bank names stay visible.
     var nameRedaction: ReportRedaction = .labels
     var open: Bool = true
@@ -781,11 +784,21 @@ struct SectionHeader: View {
             .accessibilityValue(open ? "Ausgeklappt" : "Eingeklappt")
             // styled like the "Gruppen" headers (UserGroupHeader), so both
             // views read the same and no header is smaller than its accounts (#171)
-            Image(systemName: sfSymbol)
-                .appFont(.body, weight: .semibold)
-                .foregroundStyle(.secondary)
-                .modifier(SidebarIconColumn())
-                .accessibilityHidden(true)
+            Group {
+                if let logoDomain {
+                    InstitutionLogoIcon(domain: logoDomain) {
+                        Image(systemName: sfSymbol)
+                            .appFont(.body, weight: .semibold)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Image(systemName: sfSymbol)
+                        .appFont(.body, weight: .semibold)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .modifier(SidebarIconColumn())
+            .accessibilityHidden(true)
             Text(name)
                 .sensitive(nameRedaction)
                 .lineLimit(2) // a second line instead of "…" at large text sizes (#571)
@@ -801,6 +814,41 @@ struct SectionHeader: View {
         }
         .appFont(.body, weight: .semibold) // as big as the account names
         .foregroundStyle(.secondary)
+    }
+}
+
+/// A bank's or broker's logo in the sidebar; the group symbol shows while bank logos are off, the
+/// logo is loading, missing or failed. Rules: `docs/BANKEN_EINSTELLUNGEN_UI.md`.
+struct InstitutionLogoIcon<Fallback: View>: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.textScale) private var textScale
+    let domain: String
+    var size: CGFloat = 20
+    @ViewBuilder let fallback: () -> Fallback
+    @State private var loaded: (domain: String, image: Image)?
+
+    var body: some View {
+        let size = self.size * textScale
+        let logo = model.cachedInstitutionLogo(domain: domain)
+            ?? (model.onlineLogos ? loaded.flatMap { $0.domain == domain ? $0.image : nil } : nil)
+        Group {
+            if let logo {
+                logo.resizable().interpolation(.high).scaledToFit()
+                    .padding(size * 0.12)
+                    .frame(width: size, height: size)
+                    .background(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).fill(Color.white))
+                    .overlay(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
+            } else {
+                fallback()
+            }
+        }
+        .task(id: domain + model.logoProvider) {
+            // also for a logo already in memory: its cache is not observed, so without this a row
+            // created after the logo arrived would keep the symbol
+            let image = await model.institutionLogo(domain: domain)
+            guard !Task.isCancelled else { return }
+            loaded = image.map { (domain, $0) }
+        }
     }
 }
 

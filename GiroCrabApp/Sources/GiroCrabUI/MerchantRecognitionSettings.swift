@@ -43,8 +43,6 @@ struct MerchantRecognitionSettings: View {
                     Text(writeError).appFont(.caption2).foregroundStyle(Theme.tertiary).lineLimit(3)
                 }
             }
-            MerchantLogoSettingsSection()
-                .disabled(!enabled)
             if let loadError {
                 Section {
                     Label("Die Händlerliste konnte nicht geladen werden", systemImage: "exclamationmark.triangle")
