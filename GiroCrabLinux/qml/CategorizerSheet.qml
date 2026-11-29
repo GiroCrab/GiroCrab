@@ -61,7 +61,8 @@ Sheet {
     }
 
     function pick(id) {
-        if (multi) AppModel.setCategoryFor(AppModel.selectedBookings, id)
+        // only the whole selection: a range still being read would leave bookings out
+        if (multi) { if (AppModel.selectionComplete) AppModel.setCategoryFor(AppModel.selectedBookings, id) }
         else if (AppModel.selectedBooking) AppModel.setCategory(AppModel.selectedBooking, id)
         close()
     }

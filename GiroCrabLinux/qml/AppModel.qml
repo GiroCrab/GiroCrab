@@ -265,7 +265,8 @@ QtObject {
     property var selectedBookingID: null
     property var selectedBookingIDs: ({})
     // a newer selection (also a Strg-click) supersedes a pending Strg+A (#1696)
-    onSelectedBookingIDsChanged: { isSelectingAllBookings = false; selectAllAfterReload = false }
+    // the selected bookings beyond the loaded rows are read by id (`requestSelectionBookings`)
+    onSelectedBookingIDsChanged: { isSelectingAllBookings = false; selectAllAfterReload = false; Qt.callLater(requestSelectionBookings) }
     onSelectedBookingIDChanged: {
         isSelectingAllBookings = false; selectAllAfterReload = false
         if (stickyBooking !== null && stickyBooking.id !== selectedBookingID) stickyBooking = null
@@ -2045,7 +2046,37 @@ QtObject {
         }
         return null
     }
-    readonly property var selectedBookings: bookings.filter(b => !!selectedBookingIDs[b.id])
+    /// Selected bookings beyond the loaded rows (a range over unloaded pages), read by id from the
+    /// list model (`listSource.requestBookings`); dropped when the list reloads (an edit).
+    property var selectionExtra: ({})
+    /// Every selected booking known so far: the loaded rows, the sticky one and `selectionExtra`.
+    readonly property var selectedBookings: {
+        const byId = {}
+        for (const b of bookings) if (selectedBookingIDs[b.id]) byId[b.id] = b
+        if (stickyBooking !== null && selectedBookingIDs[stickyBooking.id]) byId[stickyBooking.id] = stickyBooking
+        for (const k in selectionExtra) if (selectedBookingIDs[k] && !byId[k]) byId[k] = selectionExtra[k]
+        return Object.keys(byId).map(k => byId[k])
+    }
+    readonly property int selectedCount: Object.keys(selectedBookingIDs).length
+    /// All selected bookings are read: sums, category and tags cover the whole selection.
+    readonly property bool selectionComplete: selectedBookings.length >= selectedCount
+    onBookingsChanged: { selectionExtra = ({}); Qt.callLater(requestSelectionBookings) }
+    /// Reads the selected bookings that no loaded row holds (once per change of the selection).
+    function requestSelectionBookings() {
+        if (!listSource || !listSource.requestBookings || selectedCount < 2) {
+            if (Object.keys(selectionExtra).length) selectionExtra = ({})
+            return
+        }
+        const have = {}
+        for (const b of selectedBookings) have[b.id] = true
+        const missing = Object.keys(selectedBookingIDs).filter(k => !have[k]).map(Number)
+        if (missing.length) listSource.requestBookings(missing)
+    }
+    function addSelectionBookings(list) {
+        const x = Object.assign({}, selectionExtra)
+        for (const b of list) if (selectedBookingIDs[b.id]) x[b.id] = b
+        selectionExtra = x
+    }
     readonly property bool isMultiSelection: Object.keys(selectedBookingIDs).length > 1
     readonly property var flowLabels: ({ Consumption: qsTr("Konsum"), Income: qsTr("Einnahme"), Investment: qsTr("Investment"),
                                          Perk: qsTr("Perk"), Transfer: qsTr("Umbuchung"), Loan: qsTr("Darlehen") })

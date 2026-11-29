@@ -44,6 +44,8 @@ Rectangle {
             list.wantVisible()
             return null
         },
+        // the selected bookings beyond the loaded rows (`onBookingsReady`)
+        requestBookings: ids => pagedRows.requestBookings(JSON.stringify(ids)),
         // a new selection action starts (also on the booking already selected, which changes
         // no id): a selection still waiting for its row is dropped
         selectionStarted: () => { stream.selectRowWhenLoaded = -1; stream.pendingRange = null; stream.oldestDayPending = false },
@@ -124,6 +126,7 @@ Rectangle {
             AppModel.selectedBookingIDs = ids
             AppModel.selectedBookingID = p.focus
         }
+        onBookingsReady: json => AppModel.addSelectionBookings(JSON.parse(json))
         onMembersChecked: json => {
             const r = JSON.parse(json), gone = {}
             for (const id of r.checked) gone[id] = true
