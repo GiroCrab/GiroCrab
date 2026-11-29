@@ -192,6 +192,10 @@ AssetAccountFrame {
         onCopyAll: AppModel.copyToClipboard(dv.positions.map(p => DepotMetrics.clipboardLine(p.holding, dv.currency)).join("\n"))
         historyAvailable: p => !!dv.heldHistory[p.id]
         onHistoryRequested: p => { const v = dv.heldHistory[p.id]; if (v) dv.openHistory(v) }
+        // DepotDetailView.swift: the single depot lets the purchase price be set (#1987)
+        purchasePriceEdit: p => purchaseSheet.show({ accountId: dv.account.id, isin: p.holding.isin, wkn: p.holding.wkn,
+                                                     name: p.displayName, currency: dv.currency,
+                                                     currentCents: p.holding.purchase_price_cents })
     }
     readonly property var shownSold: loaded ? soldPositions.filter(v => matchesSold(v, DepotState.query)) : []
     SoldPositionsSection {
@@ -204,6 +208,7 @@ AssetAccountFrame {
         request: dv.historyRequest
         onDismissed: dv.historyRequest = null
     }
+    PurchasePriceSheet { id: purchaseSheet; onSaved: dv.reload() }
 
     // activities
     DepotActivitiesView {
