@@ -39,14 +39,46 @@ Rectangle {
 
     // MARK: WealthGrouping
     /// The wrapper (ETF, single security, fund) only tells securities apart.
-    readonly property var groupings: scope === "securities" ? ["account", "assetClass", "instrument"] : ["account", "assetClass"]
-    /// The stored choice, or the class view where the stored one is not offered.
-    readonly property string grouping: groupings.indexOf(prefs.grouping) >= 0 ? prefs.grouping : "assetClass"
+    /// The liquidity grade only groups "Alles" (#1632).
+    readonly property var groupings: scope === "securities" ? ["account", "assetClass", "instrument"]
+                                   : scope === "all" ? ["account", "assetClass", "liquidity"] : ["account", "assetClass"]
+    /// The stored choice, or the class view where the stored one is not offered; the liquidity is no
+    /// classification and falls back to the account view.
+    readonly property string grouping: groupings.indexOf(prefs.grouping) >= 0 ? prefs.grouping
+                                     : prefs.grouping === "liquidity" ? "account" : "assetClass"
     /// Inside one account type the "account" grouping lists the single positions, so it says so.
     function groupingTitle(g) {
         if (g === "account") return scope === "securities" || scope === "tangibles" ? qsTr("Nach Position") : qsTr("Nach Konto")
+        if (g === "liquidity") return qsTr("Nach Liquidität")
         return g === "assetClass" ? qsTr("Nach Anlageklasse") : qsTr("Nach Instrument")
     }
+
+    // MARK: LiquidityGrade (#1632)
+    /// How fast and without loss a value turns into money: 0 sofort, 1 kurzfristig, 2 langfristig, 3 illiquide.
+    /// Grade 0 of the account kinds is what AppModel.liquidAccounts adds up as „Verfügbar“.
+    readonly property var liquidityTitles: [qsTr("Sofort verfügbar"), qsTr("Kurzfristig verfügbar"), qsTr("Langfristig gebunden"), qsTr("Illiquide")]
+    /// An account's money; null where its positions decide (depot) or it is a debt (loan).
+    function liquidityOfKind(kind) {
+        switch (kind) {
+        case "Checking": case "Savings": case "PaymentService": case "CreditCard": case "Cash": return 0
+        // without a maturity (#810) every Festgeld counts as short-term
+        case "TimeDeposit": return 1
+        case "BuildingSavings": return 2
+        default: return null
+        }
+    }
+    /// One position: securities sell within days, money-market funds are cash, Sachwerte and directly
+    /// held property take a long sale; crypto sells within days wherever it is kept.
+    function liquidityOfClassification(c, tangible) {
+        if (c.asset_class === "crypto") return 1
+        if (tangible || AssetClassification.isTangible(c) || c.instrument === "direct") return 3
+        return c.asset_class === "cash" ? 0 : 1
+    }
+    function liquidityOf(row) {
+        const k = row.kind ? liquidityOfKind(row.kind) : null
+        return k !== null ? k : liquidityOfClassification(row.classification, row.scope === "tangibles")
+    }
+    function kindLabel(kind) { const k = AppModel.accountKindChoices.find(x => x.id === kind); return k ? k.text : "" }
     /// Grouped by a classification (asset class or instrument) instead of by account.
     readonly property bool classMode: grouping !== "account" && scope !== "cash"
     /// The selected donut slice: a class or instrument in the grouped view, else a section, account or position.
@@ -166,7 +198,7 @@ Rectangle {
     }
     function makeRows(s, assets) {
         const accountRow = (prefix, a) => ({ id: prefix + a.id, name: a.name, accountName: a.bank_name, cents: a.balance_cents, scope: "cash",
-                                             classification: rowClassification("cash"), quantity: null, identifier: "" })
+                                             classification: rowClassification("cash"), quantity: null, identifier: "", kind: a.kind })
         const rows = s.cash.map(a => accountRow("cash:", a))
             .concat(s.liabilities.filter(a => a.balance_cents > 0).map(a => accountRow("credit:", a)))
         for (const [list, sc] of [[s.securities, "securities"], [s.tangibles, "tangibles"]]) {
@@ -187,7 +219,10 @@ Rectangle {
     /// Under an instrument heading the class is the missing half, and the other way round.
     function rowSubtitle(row) {
         const c = row.classification
-        const last = grouping === "instrument"
+        // under a liquidity grade the kind or class says why the row is there
+        const last = grouping === "liquidity"
+            ? (row.kind ? kindLabel(row.kind) : c.asset_class === "unclassified" ? AssetClassification.instrumentTitleOf(c) : AssetClassification.classTitle(c.asset_class))
+            : grouping === "instrument"
             ? (c.asset_class === "unclassified" ? null : AssetClassification.classTitle(c.asset_class))
             : AssetClassification.instrumentTitleOf(c)
         const q = row.quantity
@@ -197,6 +232,10 @@ Rectangle {
     }
     /// WealthGroup: key, title, order (stable colours and card order), unclassified.
     function groupOf(row) {
+        if (grouping === "liquidity") {
+            const g = liquidityOf(row)
+            return { key: "liquidity:" + g, title: liquidityTitles[g], order: g, unclassified: false }
+        }
         if (grouping === "instrument") {
             const k = row.classification.instrument
             return { key: k, title: AssetClassification.instrumentTitle(k), order: AssetClassification.instrumentIndex(k), unclassified: k === "unclassified" }
@@ -530,7 +569,8 @@ Rectangle {
             RowLayout {
                 visible: wv.classMode
                 Layout.fillWidth: true
-                Text { text: wv.grouping === "instrument" ? qsTr("Instrumente · Vermögenswerte (brutto)") : qsTr("Anlageklassen · Vermögenswerte (brutto)")
+                Text { text: wv.grouping === "instrument" ? qsTr("Instrumente · Vermögenswerte (brutto)")
+                           : wv.grouping === "liquidity" ? qsTr("Liquiditätsgrade · Vermögenswerte (brutto)") : qsTr("Anlageklassen · Vermögenswerte (brutto)")
                        font.pixelSize: Theme.subheadline + 1; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true; elide: Text.ElideRight }
                 Text { text: Fmt.money(wv.classRows.reduce((t, r) => t + r.cents, 0)); font.pixelSize: Theme.body; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
             }
@@ -602,8 +642,10 @@ Rectangle {
                 visible: wv.classMode && wv.scope === "all" && wv.debtAccounts.length > 0
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 text: prefs.includeLiabilities
-                      ? qsTr("Die Anlageklassen zeigen das Bruttovermögen. Abzüglich der Verbindlichkeiten ergibt sich das Nettovermögen oben.")
-                      : qsTr("Die Anlageklassen zeigen das Bruttovermögen. Verbindlichkeiten sind oben derzeit nicht abgezogen.")
+                      ? (wv.grouping === "liquidity" ? qsTr("Die Liquiditätsgrade zeigen das Bruttovermögen. Abzüglich der Verbindlichkeiten ergibt sich das Nettovermögen oben.")
+                                                     : qsTr("Die Anlageklassen zeigen das Bruttovermögen. Abzüglich der Verbindlichkeiten ergibt sich das Nettovermögen oben."))
+                      : (wv.grouping === "liquidity" ? qsTr("Die Liquiditätsgrade zeigen das Bruttovermögen. Verbindlichkeiten sind oben derzeit nicht abgezogen.")
+                                                     : qsTr("Die Anlageklassen zeigen das Bruttovermögen. Verbindlichkeiten sind oben derzeit nicht abgezogen."))
                 font.pixelSize: Theme.caption; color: Theme.secondary
             }
             ListCard { shown: wv.scope === "all"; Layout.fillWidth: true
