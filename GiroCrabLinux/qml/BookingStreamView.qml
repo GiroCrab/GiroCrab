@@ -7,6 +7,68 @@ import QtQuick.Shapes
 // then a scrolling stream of statistics cards and day cards with booking rows.
 Rectangle {
     id: stream
+    // The list on the Rust model BookingListModel (booking_list.rs): every booking of the filter
+    // is a row from the start, only the pages in view are loaded (skeleton rows until then), so
+    // the scroll bar spans the whole history and a jump never builds the rows in between.
+    // „Neue Umsätze“ (cards per account, a short list) keeps AppModel.streamModel.
+    readonly property bool paged: AppModel.sidebarSelection !== "newBookings"
+    onPagedChanged: AppModel.listSource = paged ? pagedSource : null
+    Component.onCompleted: AppModel.listSource = paged ? pagedSource : null
+    readonly property var pagedSource: ({
+        booking: id => { const r = pagedRows.rowOf(id); const j = r >= 0 ? pagedRows.bookingAt(r) : ""; return j ? JSON.parse(j) : null },
+        // `delta` may be ±Infinity (Pos1/Ende); nothing selected counts as just above the first row.
+        // A row whose page is not loaded yet is scrolled to and selected once it is there.
+        neighbor: (id, delta) => {
+            const r = id === null ? -1 : pagedRows.rowOf(id)
+            const t = Math.max(0, Math.min(pagedRows.count - 1, r + delta))
+            const j = pagedRows.bookingAt(t)
+            if (j) return JSON.parse(j).id
+            stream.selectRowWhenLoaded = t
+            list.positionViewAtIndex(t, ListView.Contain)
+            list.wantVisible()
+            return null
+        },
+        keeps: id => stream.pagedFilterNow() === stream.pagedFilter && pagedRows.rowOf(id) >= 0,
+        idsBetween: (a, b) => {
+            const ids = {}
+            const ra = pagedRows.rowOf(a), rb = pagedRows.rowOf(b)
+            if (ra < 0 || rb < 0) { ids[b] = true; return ids }
+            for (let r = Math.min(ra, rb); r <= Math.max(ra, rb); r++) { const j = pagedRows.bookingAt(r); if (j) ids[JSON.parse(j).id] = true }
+            return ids
+        }
+    })
+    BookingListModel {
+        id: pagedRows
+        onBalances: json => ListBalances.merge(JSON.parse(json))
+        onPageLoaded: {
+            Qt.callLater(list.trackTopDay)
+            if (stream.selectRowWhenLoaded < 0) return
+            const j = pagedRows.bookingAt(stream.selectRowWhenLoaded)
+            if (j) { stream.selectRowWhenLoaded = -1; AppModel.selectBooking(JSON.parse(j).id, false, false) }
+        }
+    }
+    /// row to select once its page is loaded (day jump from the balance chart)
+    property int selectRowWhenLoaded: -1
+    /// the filter the model holds; the old list's limit must not make an edit look like a new filter
+    property string pagedFilter: ""
+    function pagedFilterNow() { const f = ListBalances.listFilter(); f.limit = 0; f.offset = 0; return JSON.stringify(f) }
+    function reloadPaged() {
+        if (!stream.paged || !AppModel.isUnlocked) return
+        stream.pagedFilter = stream.pagedFilterNow()
+        pagedRows.setFilter(stream.pagedFilter)
+        Qt.callLater(list.wantVisible)
+    }
+    Connections {
+        target: AppModel
+        enabled: stream.paged
+        function onPageChanged() { Qt.callLater(stream.reloadPaged) }
+    }
+    /// height of a skeleton row: follows the rows drawn so far, so the list hardly moves
+    /// when a page replaces its skeletons
+    property real skeletonHeight: (BookingPrefs.density === "compact" ? 36 : 62) * Theme.textScale
+    /// one shimmer phase for every skeleton row (0 → 1, repeating)
+    property real shimmer: 0
+    NumberAnimation on shimmer { from: 0; to: 1; duration: 1200; loops: Animation.Infinite; running: stream.paged && stream.visible }
     color: Theme.canvas
     readonly property bool isOverview: AppModel.sidebarSelection === "all"
     readonly property bool isNewBookings: AppModel.sidebarSelection === "newBookings"
@@ -98,7 +160,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            model: AppModel.streamModel
+            model: stream.paged ? pagedRows : AppModel.streamModel
             reuseItems: true
             cacheBuffer: 800
             boundsBehavior: Flickable.StopAtBounds
@@ -120,15 +182,21 @@ Rectangle {
             // a line 24 px below the top edge; the balance chart moves its marker there. Reported
             // only when it changes, so a selected booking's day stays until the list moves on.
             property string topDay: ""
+            /// day of the element at `y` in the list ("" above the first one or not loaded yet)
+            function dayAt(y) {
+                const i = indexAt(40, y)
+                if (i < 0) return ""
+                if (stream.paged) return pagedRows.dateAt(i)
+                const item = AppModel.streamItems[i]
+                return !item ? "" : item.type === "header" ? item.day.date : item.type === "row" ? item.booking.booking_date : ""
+            }
             function trackTopDay() {
-                const i = indexAt(40, contentY + 24)
-                const item = i >= 0 ? AppModel.streamItems[i] : null
-                const day = !item ? "" : item.type === "header" ? item.day.date : item.type === "row" ? item.booking.booking_date : ""
+                const day = dayAt(contentY + 24)
                 if (day === topDay) return
                 topDay = day
                 StreamFollow.scrollFocusDay = day
             }
-            readonly property int firstDayIndex: AppModel.streamItems.findIndex(x => x.type === "header")
+            readonly property int firstDayIndex: stream.paged ? 0 : AppModel.streamItems.findIndex(x => x.type === "header")
 
             header: ColumnLayout {
                 width: list.width
@@ -204,6 +272,7 @@ Rectangle {
                 if (n > 50 && h > 0) list.estItemHeight = h / n
             }
             function loadVisible() {
+                if (stream.paged) return
                 const f = list.footerItem
                 if (!AppModel.hasMoreBookings || AppModel.isLoadingMoreBookings || !f || !f.visible) return
                 // A page just published off the GUI thread is not laid out yet: the footer
@@ -215,7 +284,7 @@ Rectangle {
                 AppModel.loadMoreBookings(Math.min(3000, Math.max(AppModel.defaultListLimit,
                                                                   Math.ceil(missing / perBooking) + 100)))
             }
-            onContentYChanged: { Qt.callLater(loadVisible); if (userScrolling) scrollDate.show(); trackTopDay() }
+            onContentYChanged: { if (stream.paged && !wantTimer.running) { list.wantVisible(); wantTimer.start() } Qt.callLater(loadVisible); if (userScrolling) scrollDate.show(); trackTopDay() }
             onHeightChanged: Qt.callLater(loadVisible)
             Connections {
                 target: AppModel
@@ -225,7 +294,7 @@ Rectangle {
             }
             footer: Item {
                 width: list.width
-                visible: AppModel.hasMoreBookings
+                visible: !stream.paged && AppModel.hasMoreBookings
                 height: visible ? info.implicitHeight + 28 + list.placeholderHeight : 0
                 onVisibleChanged: if (visible) Qt.callLater(list.loadVisible)
                 ColumnLayout {
@@ -259,7 +328,9 @@ Rectangle {
                 }
             }
 
-            delegate: Item {
+            delegate: stream.paged ? pagedDelegate : streamDelegate
+            Component { id: streamDelegate
+            Item {
                 id: item
                 required property int index
                 readonly property var modelData: AppModel.streamItems[index] ?? ({ type: "none" })
@@ -294,16 +365,79 @@ Rectangle {
                     x: 20; width: item.width - 40
                 }
             }
+            }
+            // one row of BookingListModel – the day header on the day's first booking,
+            // the unchanged DayCardRow, a skeleton while its page loads
+            Component { id: pagedDelegate
+            Item {
+                id: pd
+                required property int index
+                required property bool loaded
+                required property string bookingJson
+                required property bool dayStart
+                required property bool dayEnd
+                required property real daySum
+                readonly property var b: loaded && bookingJson !== "" ? JSON.parse(bookingJson) : null
+                readonly property bool compact: BookingPrefs.density === "compact"
+                readonly property bool showsHeader: dayStart && !compact && b !== null
+                readonly property int dayGap: index === 0 ? 4 : 14
+                readonly property real headerHeight: showsHeader ? dayGap + pagedHeader.height : 0
+                width: list.width
+                height: headerHeight + (b !== null ? pagedRow.height : stream.skeletonHeight)
+                DayHeader {
+                    id: pagedHeader
+                    visible: pd.showsHeader
+                    day: pd.b ? { date: pd.b.booking_date, sum: pd.daySum } : null
+                    x: 20; y: pd.dayGap; width: pd.width - 40
+                }
+                DayCardRow {
+                    id: pagedRow
+                    visible: pd.b !== null
+                    onHeightChanged: if (pd.b !== null && height > 0) stream.skeletonHeight = Math.round(stream.skeletonHeight * 0.9 + height * 0.1)
+                    booking: pd.b
+                    isLast: pd.dayEnd
+                    x: 20; y: pd.headerHeight; width: pd.width - 40
+                }
+                // skeleton: grey bars in the card, the shared shimmer running across
+                Rectangle {
+                    visible: pd.b === null
+                    x: 20; width: pd.width - 40; height: stream.skeletonHeight
+                    color: Theme.card; border.color: Theme.border
+                    Rectangle { x: 14; y: (parent.height - 36) / 2; width: 36; height: 36; radius: 18; color: Theme.neutralTile }
+                    Rectangle { x: 62; y: parent.height / 2 - 12; width: parent.width * 0.32; height: 10; radius: 5; color: Theme.neutralTile }
+                    Rectangle { x: 62; y: parent.height / 2 + 4; width: parent.width * 0.2; height: 8; radius: 4; color: Theme.neutralTile }
+                    Rectangle { anchors.right: parent.right; anchors.rightMargin: 14; y: parent.height / 2 - 5; width: 70; height: 10; radius: 5; color: Theme.neutralTile }
+                    Rectangle {
+                        width: Math.min(parent.width * 0.3, 260); height: parent.height - 2; y: 1
+                        x: 1 + (parent.width - width - 2) * stream.shimmer
+                        opacity: Math.sin(Math.PI * stream.shimmer)
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0; color: "transparent" }
+                            GradientStop { position: 0.5; color: Qt.rgba(1, 1, 1, Theme.dark ? 0.06 : 0.5) }
+                            GradientStop { position: 1; color: "transparent" }
+                        }
+                    }
+                }
+            }
+            }
+            // the rows in view, at most every 100 ms while the list moves (also while the bar is dragged)
+            function wantVisible() {
+                if (!stream.paged || pagedRows.count === 0) return
+                const top = list.indexAt(40, list.contentY + 1)
+                const bottom = list.indexAt(40, list.contentY + list.height - 2)
+                const first = top >= 0 ? top : Math.max(0, Math.floor((list.contentY - list.originY) / stream.skeletonHeight))
+                pagedRows.want(first, bottom >= 0 ? bottom : first + Math.ceil(list.height / stream.skeletonHeight))
+            }
+            Timer { id: wantTimer; interval: 100; onTriggered: list.wantVisible() }
+            onCountChanged: if (stream.paged) wantTimer.restart()
 
             Rectangle {
                 id: scrollDate
                 /// Day of the topmost visible booking ("" over the cards above the list).
                 property string label: ""
                 function show() {
-                    const i = list.indexAt(40, list.contentY + 1)
-                    const item = i >= 0 ? AppModel.streamItems[i] : null
-                    const day = !item ? "" : item.type === "header" ? item.day.date : item.type === "row" ? item.booking.booking_date : ""
-                    const d = Fmt.date(day)
+                    const d = Fmt.date(list.dayAt(list.contentY + 1))
                     label = d ? d.toLocaleDateString(Fmt.locale, Fmt.pattern("d. MMMM yyyy")) : estimate()
                     hideTimer.restart()
                 }
@@ -351,6 +485,7 @@ Rectangle {
                 if (b && StreamFollow.scrollFocusDay !== b.booking_date) StreamFollow.scrollFocusDay = b.booking_date
             }
             function revealSelection() {
+                if (stream.paged) { const r = pagedRows.rowOf(AppModel.selectedBookingID); if (r >= 0) list.positionViewAtIndex(r, ListView.Contain); return }
                 const i = AppModel.streamItems.findIndex(x => x.type === "row" && x.booking.id === AppModel.selectedBookingID)
                 if (i >= 0) list.positionViewAtIndex(i, ListView.Contain)
             }
@@ -368,6 +503,17 @@ Rectangle {
                 function onStreamItemsChanged() { Qt.callLater(list.trackTopDay) }
                 // click in the balance chart: that day's card to the top, its first booking selected
                 function onScrollToDay(day) {
+                    if (stream.paged) {
+                        const r = pagedRows.rowForDate(day)
+                        list.pinnedTop = false
+                        list.positionViewAtIndex(r, ListView.Beginning)
+                        // its first booking selected, once its page is there if it is not yet
+                        const j = pagedRows.bookingAt(r)
+                        if (j) AppModel.selectBooking(JSON.parse(j).id, false, false)
+                        stream.selectRowWhenLoaded = j ? -1 : r
+                        list.wantVisible()
+                        return
+                    }
                     const i = AppModel.streamItems.findIndex(x => x.type === "header" && x.day.date === day)
                     if (i < 0) return
                     list.pinnedTop = false

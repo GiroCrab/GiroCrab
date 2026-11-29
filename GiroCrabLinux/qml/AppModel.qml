@@ -822,7 +822,8 @@ QtObject {
         ListBalances.reset(p)   // running balances (#577)
         bookings = keepingLingeringRow(p.transactions)
         const sticky = stickyBooking !== null && stickyBooking.id === selectedBookingID
-        if (selectedBookingID !== null && !sticky && !bookings.some(b => b.id === selectedBookingID))
+        if (selectedBookingID !== null && !sticky && !bookings.some(b => b.id === selectedBookingID)
+                && !(listSource && listSource.keeps(selectedBookingID)))
             // „Neue Umsätze“: no booking selected unasked, auto review would check it
             selectedBookingID = bookings.length && sidebarSelection !== "newBookings" ? bookings[0].id : null
         pruneMultiSelection()
@@ -854,7 +855,7 @@ QtObject {
         for (const b of bookings) visible[b.id] = true
         const kept = {}
         let n = 0
-        for (const k of keys) if (visible[k] || Number(k) === selectedBookingID) { kept[k] = true; n++ }
+        for (const k of keys) if (visible[k] || Number(k) === selectedBookingID || (listSource && listSource.keeps(Number(k)))) { kept[k] = true; n++ }
         if (n !== keys.length) selectedBookingIDs = kept
     }
     /// Re-reads one booking from the vault (independent of the list filter).
@@ -1663,10 +1664,17 @@ QtObject {
     readonly property real incomeThisMonth: selectionFlow ? selectionFlow.income : 0
     readonly property int bookingCountLabel: page ? page.total_count : bookings.length
     readonly property var selectedBooking: bookingByID(selectedBookingID)
+    /// The booking list's own model (BookingListModel), set by BookingStreamView while it pages
+    /// through every booking of the filter (all views but „Neue Umsätze“); null otherwise.
+    /// `booking(id)`, `neighbor(id, delta)`, `idsBetween(a, b)` reach every booking of the list,
+    /// not only the first page in `bookings`; `keeps(id)`: the list still shows it after a reload
+    /// with the same filter (an edit), so the selection stays.
+    property var listSource: null
     /// The listed booking with this id, or the sticky one (see stickyBooking).
     function bookingByID(id) {
         if (id === null || id === undefined) return null
         return bookings.find(b => b.id === id) || (stickyBooking !== null && stickyBooking.id === id ? stickyBooking : null)
+            || (listSource ? listSource.booking(id) : null)
     }
     readonly property var selectedAccount: sidebarSelection.startsWith("account:") ? (accountsByID[Number(sidebarSelection.slice(8))] || null) : null
 
@@ -1779,7 +1787,10 @@ QtObject {
     // MARK: selection / editing
     function selectBooking(id, toggle, extend, fromListClick) {
         const list = bookings.map(b => b.id)
-        if (extend && selectedBookingID !== null) {
+        if (extend && selectedBookingID !== null && listSource) {
+            selectedBookingIDs = listSource.idsBetween(selectedBookingID, id)
+            selectedBookingID = id
+        } else if (extend && selectedBookingID !== null) {
             const a = list.indexOf(selectedBookingID), b = list.indexOf(id)
             const ids = {}
             for (let i = Math.min(a, b); i <= Math.max(a, b); i++) ids[list[i]] = true
@@ -1901,6 +1912,11 @@ QtObject {
     /// Moves in the order shown (AppModel+Selection.swift › moveSelection, visibleBookings):
     /// „Neue Umsätze“ groups by account and leaves checked bookings out.
     function moveSelection(delta) {
+        if (listSource) {
+            const n = listSource.neighbor(selectedBookingID, delta)
+            if (n !== null) { const ids = {}; ids[n] = true; selectedBookingIDs = ids; selectedBookingID = n }
+            return
+        }
         const list = sidebarSelection === "newBookings" ? newBookingSections().flatMap(s => s.bookings) : bookings
         if (!list.length) return
         const i = list.findIndex(b => b.id === selectedBookingID)
@@ -1921,6 +1937,7 @@ QtObject {
     /// Jump to `day` in the booking stream: that day, or the nearest earlier
     /// day with bookings (the balance of a quiet day comes from there).
     function jumpToDay(day) {
+        if (listSource) { scrollToDay(day); return }
         const scroll = () => {
             const target = dayGroups.find(g => g.date <= day) || dayGroups[dayGroups.length - 1]
             if (target) scrollToDay(target.date)
