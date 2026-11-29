@@ -154,6 +154,7 @@ struct GeneralSettings: View {
                 Text("Farbe von Abbuchungen in der Buchungsliste: neutral wie der übrige Text, rot wie negative Salden in der Seitenleiste oder kontraststark (orange und blau, auch bei Rot-Grün-Schwäche gut unterscheidbar). Das Vorzeichen bleibt immer sichtbar.")
                     .appFont(.caption).foregroundStyle(.secondary)
             } header: { Text("Ansicht").appSectionHeader() }
+            LogoSettingsSection()
             Section {
                 Picker("Als geprüft markieren", selection: $model.autoReviewDelay) {
                     ForEach(AutoReviewDelay.allCases) { Text($0.title).tag($0) }
@@ -248,7 +249,7 @@ enum SettingsTab: Hashable {
         case "banks": self = .banks
         case "credentials": self = .banks   // FinTS registration now lives under "Banken"
         case "merchants": self = .merchants
-        case "logos": self = .merchants   // merchant logos are a section of "Händler" (#1373)
+        case "logos": self = .general   // the logo provider is a section of "Allgemein" (docs/LOGOS_UI.md)
         case "documents": self = .documents
         case "security": self = .security
         case "external": self = .externalAccess
@@ -258,6 +259,7 @@ enum SettingsTab: Hashable {
     }
 }
 
+/// Einstellungen › Banken. Layout and rules: `docs/BANKEN_EINSTELLUNGEN_UI.md`.
 struct BankConnectionsSettings: View {
     @Environment(\.reportRedaction) private var redaction
     @Environment(AppModel.self) private var model
@@ -286,10 +288,15 @@ struct BankConnectionsSettings: View {
                 }
                 ForEach(model.connections) { c in
                     HStack(spacing: 10) {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        let monogramTile = RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(c.tint.opacity(0.12))
                             .overlay(Text(c.monogram).appFont(.caption, weight: .bold).foregroundStyle(c.tint).sensitive())
                             .frame(width: 30, height: 30)
+                        if let domain = institutionDomainForConnection(connector: c.connector) {
+                            InstitutionLogoIcon(domain: domain, size: 30) { monogramTile }
+                        } else {
+                            monogramTile
+                        }
                         VStack(alignment: .leading, spacing: 1) {
                             Text(c.displayName).fontWeight(.medium).sensitive()
                             Text(protocolName(c.connector) + (c.loginName.isEmpty ? "" : " · \(redaction.masking(c.loginName))"))
@@ -386,9 +393,10 @@ struct BankConnectionsSettings: View {
     }
 }
 
-/// Merchant logos from the internet (GitHub #33), a section of Einstellungen › Händler
-/// (#1373); needs an open vault.
-struct MerchantLogoSettingsSection: View {
+/// Logos from the internet (GitHub #33), a section of Einstellungen › Allgemein: one provider for the
+/// logos of merchants (bookings), banks and brokers (sidebar, bank connections). Layout and rules:
+/// `docs/LOGOS_UI.md`. Needs an open vault.
+struct LogoSettingsSection: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -405,9 +413,9 @@ struct MerchantLogoSettingsSection: View {
             }
             Button("Logo-Cache leeren") { model.clearLogoCache() }
         } header: {
-            Text("Händler-Logos").appSectionHeader()
+            Text("Logos").appSectionHeader()
         } footer: {
-            Text("Ohne Anbieter zeigt GiroCrab mitgelieferte Markenzeichen, sonst Monogramme und Kategorie-Symbole. Mit Anbieter werden Favicons geladen und verschlüsselt im Tresor zwischengespeichert. Übertragen wird nur die Händler-Domain (z. B. lidl.de) – keine Beträge, keine Kontodaten.")
+            Text("Ohne Anbieter zeigt GiroCrab mitgelieferte Markenzeichen, sonst Monogramme und Symbole. Mit Anbieter werden Logos für Händler in Buchungen sowie für Banken und Broker in der Seitenleiste und bei den Bankzugängen geladen und verschlüsselt im Tresor zwischengespeichert. Übertragen wird nur die Website-Domain (z. B. lidl.de) – keine Beträge, keine Kontodaten. Wer Händler-Logos schon eingeschaltet hat, sieht damit auch die Logos der Banken.")
                 .appFont(.footnote)
                 .foregroundStyle(.secondary)
                 .leadingFooter()
