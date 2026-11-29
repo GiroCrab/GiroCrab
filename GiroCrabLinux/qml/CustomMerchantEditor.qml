@@ -82,15 +82,22 @@ Sheet {
                 Sensitive { when: parent.text !== "" }
             }
             Text { text: qsTr("Suchwörter"); font.pixelSize: Theme.body; color: Theme.text; Layout.alignment: Qt.AlignTop; topPadding: 6 }
-            TextArea {
-                id: needlesField
+            // up to five lines high, then it scrolls
+            ScrollView {
                 Layout.fillWidth: true
-                Layout.minimumHeight: 2 * font.pixelSize * 1.6
-                Layout.maximumHeight: 5 * font.pixelSize * 1.6
-                wrapMode: TextEdit.Wrap
-                placeholderText: qsTr("z. B. muster gmbh, muster shop")
-                inputMethodHints: Qt.ImhNoPredictiveText
-                Sensitive { when: parent.text !== "" }
+                Layout.minimumHeight: 2 * needlesField.font.pixelSize * 1.6
+                Layout.maximumHeight: 5 * needlesField.font.pixelSize * 1.6
+                Layout.preferredHeight: needlesField.implicitHeight
+                TextArea {
+                    id: needlesField
+                    wrapMode: TextEdit.Wrap
+                    placeholderText: qsTr("z. B. muster gmbh, muster shop")
+                    inputMethodHints: Qt.ImhNoPredictiveText
+                    // the words are separated by commas: Tab moves on to the actions instead
+                    Keys.onTabPressed: e => { needlesField.nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason); e.accepted = true }
+                    Keys.onBacktabPressed: e => { needlesField.nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason); e.accepted = true }
+                    Sensitive { when: parent.text !== "" }
+                }
             }
         }
         ColumnLayout {

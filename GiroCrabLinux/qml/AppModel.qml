@@ -2585,6 +2585,8 @@ QtObject {
     /// sidebar read the bundled table and stay as they are.
     function merchantsChanged() {
         merchantSettingsRevision++
+        // counts per merchant key from before the change must not come back (loadMerchantStats)
+        merchantStatsCache = ({})
         reloadDashboard()
         // a merchant filter that names nobody any more would show an empty list; the list
         // (with the selected booking's history and a sticky booking) follows
