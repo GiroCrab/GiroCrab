@@ -384,9 +384,11 @@ Rectangle {
                 // bottom edge, so the ListView would create a delegate for each of them (thousands,
                 // the GUI stood still for seconds). Parked at the end of the loaded rows, it creates
                 // only the rows in view; back at the old position it skips ahead to the rows there.
+                // Also for the last page: its rows are already in `bookings`, so the footer is hidden
+                // by now, but it still sits at the end of the loaded rows.
                 function onStreamAppending() {
                     const f = list.footerItem
-                    if (!f || !f.visible || list.contentY + list.height <= f.y) return
+                    if (!f || list.contentY + list.height <= f.y) return
                     list.parkedY = list.contentY
                     list.contentY = Math.max(list.originY, f.y - list.height)
                 }
