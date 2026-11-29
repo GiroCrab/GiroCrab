@@ -50,6 +50,33 @@ final class SyncFinishedReloadTests: XCTestCase {
         XCTAssertEqual(model.uncategorizedFilteredCount, badge + 1)
     }
 
+    /// The selected booking stays selected through the reload: its category suggestion follows the reloaded
+    /// booking, here one whose category the sync (or a merge) removed.
+    func testFinishedSyncRefreshesTheSuggestionOfTheSelectedBooking() async throws {
+        let vault = try XCTUnwrap(model.vault)
+        let connection = try XCTUnwrap(model.connections.first)
+        // a categorised booking that gets a suggestion once it is uncategorised
+        var picked: Booking?
+        for b in model.bookings.prefix(200) where b.categoryId != nil {
+            try vault.setTransactionCategory(transactionId: b.id, categoryId: nil)
+            let suggested = try vault.suggestCategories(bookingIds: [b.id]).first != nil
+            try vault.setTransactionCategory(transactionId: b.id, categoryId: b.categoryId)
+            if suggested { picked = b; break }
+        }
+        let booking = try XCTUnwrap(picked, "the demo vault has a categorised booking with a suggestion")
+        model.selectedBookingID = booking.id
+        XCTAssertNil(model.categorySuggestion)
+        // the category goes away behind the model's back, as in the stored sync
+        try vault.setTransactionCategory(transactionId: booking.id, categoryId: nil)
+
+        model.handle(finished(imported: 0), connection: connection)
+        try await awaitSelectionLoaded()
+
+        XCTAssertEqual(model.selectedBookingID, booking.id)
+        for _ in 0..<500 where model.categorySuggestion == nil { try await Task.sleep(for: .milliseconds(2)) }
+        XCTAssertEqual(model.categorySuggestion?.bookingId, booking.id)
+    }
+
     /// Pull-to-refresh keeps its spinner until the synced bookings are shown, not only until the sync ends.
     func testRefreshWaitsForTheReloadAfterTheSync() async throws {
         var started = 0

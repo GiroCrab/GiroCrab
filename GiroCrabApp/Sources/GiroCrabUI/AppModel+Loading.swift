@@ -56,7 +56,8 @@ extension AppModel {
         plannedVersion += 1
         // the contracts `refreshRecurring` reads besides the series (a setting, no booking scan)
         loadSubscriptionData()
-        refreshSelectedBookingHistory()
+        merchantStatsCache = [:]
+        loadMerchantStats(keepShown: true)
         startSelectionLoad(keepingShown: true)
         // merchant settings from another device may leave the merchant filter empty (#1373)
         if merchantFocus != nil { Task { [weak self] in await self?.leaveStaleMerchantFocus() } }
