@@ -12,7 +12,8 @@ extension XCTestCase {
     func launchApp(view: String = "alle", file: StaticString = #filePath, line: UInt = #line) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["--demo-seed", "--view", view]
+        // Deutsch erzwingen: die Tests suchen deutsche Beschriftungen, egal in welcher Sprache der Simulator läuft
+        app.launchArguments = ["--demo-seed", "--view", view, "-AppleLanguages", "(de)", "-AppleLocale", "de_DE"]
         app.launchEnvironment["GIROCRAB_DEMO_SEED"] = "1"
         app.launchEnvironment["GIROCRAB_NO_KEYCHAIN"] = "1"
         app.launch()

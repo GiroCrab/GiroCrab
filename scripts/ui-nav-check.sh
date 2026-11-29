@@ -29,7 +29,6 @@ run() { # <Bezeichnung> <UDID>
   xcodebuild -quiet test -project "$ROOT/GiroCrabApp/Xcode/GiroCrab.xcodeproj" \
     -scheme GiroCrabNavigationTests -destination "id=$2" \
     -derivedDataPath "$OUT/dd" -resultBundlePath "$OUT/$1.xcresult" \
-    -testLanguage de -testRegion DE \
     CODE_SIGNING_ALLOWED=NO ${only[@]+"${only[@]}"} 2>&1 | tail -n 40
   return "${PIPESTATUS[0]}"
 }
