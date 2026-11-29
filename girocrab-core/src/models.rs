@@ -517,6 +517,10 @@ pub struct UserGroup {
     pub depth: u32,
     /// Sum of all EUR account balances in this group and its subgroups.
     pub balance_cents: i64,
+    /// The same sum per currency (#1844): other currencies alphabetically,
+    /// EUR last; only currencies of counted accounts (empty when none).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub balances: Vec<CurrencyAmount>,
     /// The group's own accounts (without those of its subgroups).
     pub accounts: Vec<Account>,
 }
@@ -526,7 +530,10 @@ pub struct UserGroup {
 pub struct Category {
     pub id: i64,
     pub parent_id: Option<i64>,
+    /// Localized display label, with a suffix for same-named siblings.
     pub name: String,
+    /// Localized name before any display suffix, for editing.
+    pub edit_name: String,
     pub sf_symbol: String,
     pub color_hex: String,
     pub sort_order: i32,

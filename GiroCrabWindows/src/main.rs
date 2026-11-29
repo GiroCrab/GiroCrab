@@ -14,9 +14,11 @@ mod bug_report_ui;
 mod cockpit;
 mod command_palette;
 mod daily;
+mod diag;
 mod girocode;
 mod groups;
 mod groups_ui;
+mod history_ui;
 mod lists;
 mod logos;
 mod manage;
@@ -89,6 +91,23 @@ fn vault_path() -> PathBuf {
     } else {
         "vault.sqlite"
     })
+}
+
+/// Der Tresorpfad fürs Protokoll: der Benutzerordner wird zum Platzhalter. `C:\Users\Alice\…`
+/// schreibt einen Namen in eine Datei, die an Fehlerberichte geht (#2032 review, CWE-532) — die
+/// Zeile soll sagen, *wo* der Tresor liegt, nicht *wer* ihn benutzt.
+fn vault_path_for_log() -> String {
+    let name = vault_path()
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if std::env::var_os("LOCALAPPDATA").is_some() {
+        format!("%LOCALAPPDATA%\\GiroCrab\\{name}")
+    } else if std::env::var_os("XDG_DATA_HOME").is_some() {
+        format!("$XDG_DATA_HOME/GiroCrab/{name}")
+    } else {
+        format!("~/.local/share/GiroCrab/{name}")
+    }
 }
 
 /// Identity of the vault of the current, unlocked session (0 = locked). Background
@@ -1383,12 +1402,49 @@ fn search_rows(query: &str) -> (Vec<BankHit>, Vec<Option<BankSearchResult>>) {
     (hits, raw)
 }
 
+/// Wie lange auf das Einrichten einer Bank gewartet wird. Der Aufruf selbst schreibt nur in den
+/// Tresor (gemessen: 3 ms für einen Eintrag aus dem Verzeichnis), die Grenze greift also nur, wenn etwas
+/// klemmt — und dann muss der Dialog das sagen statt „Bank wird eingerichtet …“ stehen zu lassen.
+const ADD_BANK_TIMEOUT: Duration = Duration::from_secs(30);
+
+const ADD_PANIC_MSG: &str = "Interner Fehler beim Einrichten der Bank. Bitte in der Liste nachsehen, \
+ob sie angelegt wurde, und den Fehler über „Problem melden“ schicken.";
+
+/// Führt `work` in einem Arbeitsfaden aus, wartet höchstens `timeout` und macht aus einem Panic
+/// einen Fehler. Beides fehlte: die Ereignisschleife erfährt das Ergebnis nur über diesen Rückgabewert,
+/// ein Panic oder ein steckender Aufruf ließen den Dialog dauerhaft auf „wird eingerichtet …“ stehen,
+/// ohne Abbruch und ohne Meldung.
+fn run_guarded<T, F>(timeout: Duration, work: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+            .unwrap_or_else(|_| Err(ADD_PANIC_MSG.to_string()));
+        let _ = tx.send(result);
+    });
+    rx.recv_timeout(timeout).unwrap_or_else(|_| {
+        // Kein „unverändert“: der Faden ist abgekoppelt und kann später noch schreiben. Das
+        // Ergebnis ist an dieser Stelle unbekannt, und die Meldung muss das sagen.
+        Err(format!(
+            "Zeitüberschreitung: Das Einrichten der Bank kam nach {} Sekunden nicht zurück. Der \
+Vorgang kann im Hintergrund noch abschließen — bitte in der Liste nachsehen, ob die Bank \
+angelegt wurde, bevor du es erneut versuchst.",
+            timeout.as_secs()
+        ))
+    })
+}
+
 /// Adds the chosen bank (`None` = demo bank) and, for the demo bank, syncs it right away.
 /// Real banks are stored; their first fetch starts with "Jetzt abrufen" (PIN/TAN or browser dialog).
+/// `range`: first-fetch period chosen in the dialog (#1767), stored for the new login.
 fn add_bank(
     vault: &Arc<Vault>,
     hit: Option<&BankSearchResult>,
     login: &str,
+    range: girocrab_core::connectors::HistoryRange,
 ) -> Result<String, String> {
     let e = |e: girocrab_core::CoreError| e.to_string();
     let Some(r) = hit else {
@@ -1399,46 +1455,45 @@ fn add_bank(
                 "demo".into(),
             )
             .map_err(e)?;
+        let note = history_ui::apply(vault, id, range);
         sync_demo_connection(vault, &tokio_runtime()?, id)?;
-        return Ok("Demo-Bank hinzugefügt und abgerufen.".into());
+        return Ok(format!("Demo-Bank hinzugefügt und abgerufen.{note}"));
     };
     let login = login.trim();
     if login.is_empty() {
         return Err("Bitte die Zugangskennung (Login) eingeben.".into());
     }
-    match (r.mode, r.connector) {
-        (BankAccessMode::FinTs, _) => {
-            vault
-                .add_fints_connection(
-                    r.blz.clone(),
-                    r.url.clone(),
-                    r.name.clone(),
-                    login.into(),
-                    String::new(),
-                )
-                .map_err(e)?;
-        }
-        (_, Some(kind)) => {
-            vault
-                .add_bank_connection(kind, r.name.clone(), login.into())
-                .map_err(e)?;
-        }
-        (_, None) => {
-            vault
-                .add_enable_banking_connection(
-                    r.aspsp.clone(),
-                    r.country.clone(),
-                    r.name.clone(),
-                    login.into(),
-                )
-                .map_err(e)?;
-        }
-    }
+    // Kein eigener Dublettenschutz: der Core aktualisiert eine Verbindung mit gleichem Anbieter
+    // und Login, statt eine zweite anzulegen (URL, Anzeigename, Abrufzeitraum). Ein zweiter
+    // Versuch nach einer Zeitüberschreitung legt deshalb nichts doppelt an.
+    let id = match (r.mode, r.connector) {
+        (BankAccessMode::FinTs, _) => vault
+            .add_fints_connection(
+                r.blz.clone(),
+                r.url.clone(),
+                r.name.clone(),
+                login.into(),
+                String::new(),
+            )
+            .map_err(e)?,
+        (_, Some(kind)) => vault
+            .add_bank_connection(kind, r.name.clone(), login.into())
+            .map_err(e)?,
+        (_, None) => vault
+            .add_enable_banking_connection(
+                r.aspsp.clone(),
+                r.country.clone(),
+                r.name.clone(),
+                login.into(),
+            )
+            .map_err(e)?,
+    };
+    let note = history_ui::apply(vault, id, range);
     let file_import = r
         .connector
         .is_some_and(|k| sync_flow::auth_for(k) == sync_flow::Auth::FileImport);
     Ok(format!(
-        "{} hinzugefügt. {}",
+        "{} hinzugefügt. {}{note}",
         r.name,
         sync_flow::added_hint(file_import)
     ))
@@ -1647,6 +1702,16 @@ fn show(win: &MainWindow, vault: &Arc<Vault>, selected: Option<i64>) {
         win.set_busy(false);
     }
     win.set_unlocked(true);
+    // Bei jedem Anzeigen neu: Konten und Gegenparteien, die in der Sitzung dazukommen (Bank
+    // angelegt, Abruf), werden ab dann im Protokoll und auf der Konsole maskiert. Nach dem
+    // Sperren bleiben die Begriffe stehen: lieber zu viel maskiert als zu wenig.
+    if let (Ok(accounts), Ok(counterparties)) = (
+        vault.list_accounts(),
+        vault.counterparty_names(bug_report_ui::MAX_COUNTERPARTY_TERMS),
+    ) {
+        let accounts = accounts.into_iter().map(|a| [a.name, a.owner, a.iban]);
+        diag::set_known_terms(bug_report_ui::known_terms(accounts, counterparties));
+    }
     refresh_dashboard(win, vault.clone());
     match render_header(win, vault, selected) {
         Ok(sel) => {
@@ -2257,6 +2322,13 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Ok(code) = std::env::var("GIROCRAB_LANGUAGE") {
         girocrab_core::i18n::set_language(code);
     }
+    // Protokoll neben dem Tresor: ein Fensterstart zeigt kein stderr, und ein hängender Dialog
+    // hinterlässt sonst keine Spur (siehe `diag`).
+    diag::init(vault_path().with_file_name("girocrab.log"));
+    diag::info(
+        "app",
+        &format!("start v{VERSION} tresor={}", vault_path_for_log()),
+    );
     views_ui::purge_stale_documents();
     let screenshot = screenshot_path_from_args(std::env::args().skip(1));
     if screenshot.is_some() && std::env::var_os("SLINT_BACKEND").is_none() {
@@ -2466,8 +2538,22 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
     {
+        let (weak, vault) = (win.as_weak(), vault.clone());
+        win.on_add_period_reset(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let index = vault
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map_or(history_ui::MAX_INDEX, |v| history_ui::preselect(v));
+            win.set_add_period(index);
+        });
+    }
+    // Raised on lock: an add_bank worker started before it must not touch the dialog or show the old vault.
+    static ADD_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    {
         let (weak, vault, hits) = (win.as_weak(), vault.clone(), hits.clone());
-        win.on_bank_add(move |choice, login| {
+        win.on_bank_add(move |choice, login, period| {
             let (Some(win), Some(v)) = (weak.upgrade(), vault.lock().unwrap().clone()) else {
                 return;
             };
@@ -2479,25 +2565,63 @@ fn main() -> Result<(), slint::PlatformError> {
                 win.set_add_status("Gesperrt: Diese Version darf keine Bank hinzufügen.".into());
                 return;
             }
+            // Ohne Banknamen und BLZ: das Protokoll soll einen Ablauf zeigen, nicht Kontodaten
+            // tragen — dieselbe Regel wie `bug_report::sanitized_log` für „Problem melden“.
+            diag::info(
+                "bank-add",
+                &format!(
+                    "choice={choice} {}",
+                    hit.as_ref()
+                        .map(|r| format!("mode={:?} connector={:?}", r.mode, r.connector))
+                        .unwrap_or_else(|| "demo".to_string())
+                ),
+            );
             win.set_add_busy(true);
             win.set_add_status("Bank wird eingerichtet …".into());
             let weak = win.as_weak();
             let login = login.to_string();
+            // captured at the click, not after the add (#1767)
+            let range = history_ui::range_of(period);
+            let generation = ADD_GENERATION.load(Ordering::SeqCst);
+            let worker_vault = v.clone();
             std::thread::spawn(move || {
-                let result = add_bank(&v, hit.as_ref(), &login);
-                let _ = weak.upgrade_in_event_loop(move |win| {
+                let result = run_guarded(ADD_BANK_TIMEOUT, move || {
+                    // Innerhalb der Frist: ein hängendes Schreiben auf der Platte darf den
+                    // Zeitauslöser nicht aussperren.
+                    diag::info("bank-add", "worker start");
+                    add_bank(&worker_vault, hit.as_ref(), &login, range)
+                });
+                let queued = weak.upgrade_in_event_loop(move |win| {
+                    if ADD_GENERATION.load(Ordering::SeqCst) != generation {
+                        return; // locked meanwhile: stale completion
+                    }
+                    // Stufe info: genau diese Wegmarken braucht ein Bericht über einen Dialog,
+                    // der stehen bleibt, und ohne GIROCRAB_LOG=debug fehlten sie.
+                    diag::info("bank-add", "ui closure");
                     win.set_add_busy(false);
                     match result {
                         Ok(msg) => {
                             let sel = Some(win.get_selected() as i64).filter(|s| *s >= 0);
                             views_ui::invalidate_planned_count();
+                            diag::info("bank-add", "show start");
                             show(&win, &v, sel);
                             win.set_sync_status(msg.into());
                             win.set_add_open(false);
+                            diag::info("bank-add", "show done");
                         }
                         Err(e) => win.set_add_status(e.into()),
                     }
                 });
+                // Erst nach dem Einreihen protokollieren: ein hängendes Schreiben auf der Platte
+                // darf den Abschluss in der Oberfläche nicht aufhalten.
+                match queued {
+                    Ok(()) => diag::info("bank-add", "worker done, queued"),
+                    // Die Ereignisschleife läuft nicht mehr (Programm endet): es gibt kein Fenster,
+                    // das die Meldung noch zeigen könnte, also wenigstens eine Warnung im Protokoll.
+                    Err(err) => {
+                        diag::warn("bank-add", &format!("worker done, not queued: {err:?}"))
+                    }
+                }
             });
         });
     }
@@ -2718,6 +2842,11 @@ fn main() -> Result<(), slint::PlatformError> {
             SESSION.store(0, Ordering::SeqCst);
             win.set_busy(false);
             refunds_ui::reset(&win);
+            ADD_GENERATION.fetch_add(1, Ordering::SeqCst);
+            win.set_add_open(false);
+            win.set_add_busy(false);
+            win.set_add_status("".into());
+            win.set_add_period(history_ui::MAX_INDEX);
             *vault.lock().unwrap() = None;
             bug_report_ui::reset(&win);
             with_state(|st| *st = State::default());
@@ -3542,6 +3671,72 @@ mod tests {
     }
 
     #[test]
+    fn the_start_line_names_the_vault_without_the_user_name() {
+        let line = vault_path_for_log();
+        assert!(
+            line.ends_with("vault.sqlite") || line.ends_with("demo-vault.sqlite"),
+            "unerwartet: {line}"
+        );
+        // Kein Benutzername in einer Zeile, die mit dem Fehlerbericht reist — auch nicht als
+        // Teil eines Ordnerpfads.
+        for key in ["USER", "USERNAME", "HOME", "USERPROFILE"] {
+            let Ok(value) = std::env::var(key) else {
+                continue;
+            };
+            let name = value.rsplit(['/', '\\']).next().unwrap_or("");
+            if name.len() > 2 {
+                assert!(!line.contains(name), "{key} steht im Protokollpfad: {line}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_panic_while_adding_a_bank_ends_the_wait() {
+        let result = run_guarded(Duration::from_secs(5), || -> Result<(), String> {
+            panic!("kaputt")
+        });
+        let err = result.expect_err("ein Panic muss als Fehler zurückkommen");
+        assert!(err.contains("Interner Fehler"), "unerwartet: {err}");
+    }
+
+    #[test]
+    fn a_wedged_worker_ends_the_wait_with_a_timeout_message() {
+        let started = std::time::Instant::now();
+        let result = run_guarded(Duration::from_millis(50), || {
+            std::thread::sleep(Duration::from_secs(5));
+            Ok(())
+        });
+        let err = result.expect_err("eine Zeitüberschreitung muss als Fehler zurückkommen");
+        assert!(err.contains("Zeitüberschreitung"), "unerwartet: {err}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn adding_a_bank_from_the_directory_only_writes_to_the_vault() {
+        // Kein Netz, keine Dialoge: „Hinzufügen“ legt die Verbindung nur im Tresor ab. Wer an
+        // dieser Stelle steht, steht in der Oberfläche — nicht bei der Bank. Bewusst mit dem
+        // ersten Treffer des Verzeichnisses statt mit einer bestimmten Bank.
+        let db = TempDb::new("fints-add");
+        let vault = Vault::open(db.path_string(), vec![7; 32]).unwrap();
+        let (_, raw) = search_rows("Sparkasse");
+        let hit = raw
+            .first()
+            .and_then(|h| h.clone())
+            .expect("FinTS-Verzeichnis liefert keine Sparkasse");
+        let msg = add_bank(
+            &vault,
+            Some(&hit),
+            "meinlogin",
+            history_ui::range_of(history_ui::MAX_INDEX),
+        )
+        .expect("Einrichten muss durchlaufen");
+        assert!(msg.contains(&hit.name), "unerwartet: {msg}");
+        let conns = vault.list_bank_connections().unwrap();
+        assert_eq!(conns.len(), 1);
+        assert_eq!(conns[0].bank_code, hit.blz);
+    }
+
+    #[test]
     fn file_import_is_logged_except_cancelled() {
         use girocrab_core::connectors::SyncSummary;
         use girocrab_core::sync_log::SyncLogFilter;
@@ -3564,6 +3759,7 @@ mod tests {
             history_remaining: 0,
             history_total: 0,
             documents_off: false,
+            approval_skipped: false,
         };
         log_file_import(&vault, 1, &Ok(None));
         let none = SyncLogFilter::default();
