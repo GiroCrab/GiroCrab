@@ -390,13 +390,16 @@ QtObject {
     /// What the rhythm picker offers ([{ unit, interval }]). Without limits from the bank: weekly, monthly,
     /// every 2 months, quarterly, half-yearly, yearly. With limits: what the bank reports for weeks and for
     /// months (up to a year of months); a reported list without a value in that range offers none of the
-    /// usual ones (the bank would refuse them). The rhythm the bank holds for the order and the current
+    /// usual ones (the bank would refuse them) but what it reports (e.g. only "alle 24 Monate"), so the
+    /// unit stays selectable after switching to the other one. The rhythm the bank holds for the order and the current
     /// rhythm are always in the list; any other rhythm the bank does not list is moved to one it lists by
     /// `conform`, as the bank refuses it when sending.
     function rhythmChoices(d, l) {
         const values = (reported, usual, top) => {
             if (!reported || !reported.length) return usual
-            return [...new Set(reported.filter(n => n >= 1 && n <= top))].sort((a, b) => a - b)
+            const valid = [...new Set(reported.filter(n => n >= 1 && n <= 99))].sort((a, b) => a - b)
+            const inRange = valid.filter(n => n <= top)
+            return inRange.length ? inRange : valid
         }
         const list = values(l ? l.weeks : null, [1], 52).map(n => ({ unit: "W", interval: n }))
             .concat(values(l ? l.months : null, [1, 2, 3, 6, 12], 12).map(n => ({ unit: "M", interval: n })))
@@ -497,7 +500,12 @@ QtObject {
     /// `patch`: draft fields (PaymentParser.patch).
     function fillStandingDraft(patch) {
         if (AppModel.activeTransfer !== null) return
-        setStanding(Object.assign({}, patch, { ownTransfer: false }))
+        // another IBAN without a BIC of its own: the previous recipient's BIC goes, as with a
+        // picked recipient (takeStandingRecipient)
+        const key = s => (s || "").replace(/\s/g, "").toUpperCase()
+        const extra = { ownTransfer: false }
+        if (patch.iban !== undefined && patch.bic === undefined && key(patch.iban) !== key(standingDraft.iban)) extra.bic = ""
+        setStanding(Object.assign({}, patch, extra))
     }
     /// The same for a result that arrived later (invoice import): only into the sheet it was started in.
     function fillStandingDraftIfToken(patch, token) {
