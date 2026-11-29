@@ -1110,6 +1110,11 @@ extension AppModel {
     /// the displayed data, not the requested one, decides (review #1471).
     var isOrderSelection: Bool { orderSelectionAccountIDs(of: shownSelection) != nil }
 
+    /// The analyses cards show the investment dashboard only for money
+    /// selections: a pure order selection is an evidence context even in the
+    /// investments scope (#337).
+    var showsInvestmentDashboard: Bool { scope == .investments && !isOrderSelection }
+
     /// Primary-currency evidence of the selection (EUR first, else the entry
     /// with the largest order value) — what the tiles and the header show.
     var orderAccountSummary: OrderAccountSummary? {

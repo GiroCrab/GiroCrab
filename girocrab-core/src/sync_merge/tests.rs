@@ -2980,6 +2980,63 @@ fn corrected_amount_to_zero_leaves_no_parts_of_the_previous_amount() {
 }
 
 #[test]
+fn returning_amount_follows_the_split_stamps() {
+    // B keeps the allocation of -1000 (stamp 300) while it is offline. A
+    // corrects the amount to -2000 and back to -1000 (stamped 350) with its
+    // parts cleared at `clear` before B merges once. The parts follow their own
+    // stamps for the amount the row keeps: a fitting allocation that is the
+    // newer edit stays, a newer clear wins — in either merge order. A clear
+    // never returns over the allocation it replaced: the heal stamps its clear
+    // above the parts it drops (review #1471).
+    for (clear, keeps) in [(200, true), (400, false)] {
+        let dir = temp_dir(&format!("bk-splits-return-{clear}"));
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        shared_account(&a);
+        exec(
+            &a,
+            "INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents, counterparty)
+             VALUES (1, 1, 'e1', '2026-01-01', -1000, 'Shop')",
+        );
+        merge(&b, &a);
+        let id = n(&b, "SELECT id FROM transactions LIMIT 1");
+        b.set_transaction_splits(id, vec![split(None, -600), split(None, -400)])
+            .unwrap();
+        exec(
+            &b,
+            &format!("UPDATE transactions SET splits_ms = 300 WHERE id = {id}"),
+        );
+        // A: the correction away and back, both stamped, parts cleared at `clear`
+        exec(
+            &a,
+            &format!(
+                "UPDATE transactions SET amount_cents = -2000, amount_ms = 250, splits_ms = {clear}
+                 WHERE id = 1"
+            ),
+        );
+        exec(
+            &a,
+            "UPDATE transactions SET amount_cents = -1000, amount_ms = 350 WHERE id = 1",
+        );
+        merge(&b, &a);
+        merge(&a, &b);
+        let expected: Vec<String> = if keeps {
+            ["-:-400", "-:-600"].iter().map(|p| p.to_string()).collect()
+        } else {
+            Vec::new()
+        };
+        assert_eq!(splits_of(&a, 1), expected, "clear at {clear}");
+        assert_eq!(splits_of(&b, id), expected, "clear at {clear}");
+        for v in [&a, &b] {
+            assert_eq!(
+                n(v, "SELECT amount_ms FROM transactions LIMIT 1"),
+                350,
+                "the correction's stamp travels"
+            );
+        }
+    }
+}
+
+#[test]
 fn rejected_allocation_does_not_become_a_higher_clear() {
     // Three peers (#1471): A corrected the amount to -2000 (stamp 200)
     // and holds the explicit clear at 200, B still has the unstamped old

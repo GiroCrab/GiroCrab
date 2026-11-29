@@ -63,7 +63,7 @@ struct BookingStreamView: View {
                         if emptyVault {
                             EmptyVaultCard()
                         }
-                        if !emptyVault && !(model.scope == .investments && model.isOrderSelection) {
+                        if !emptyVault && model.scope != .investments {
                             MerchantLogoTipView()
                         }
                         StreamAnalysisCards(isOverview: isOverview, isNewBookings: isNewBookings, hasAccounts: !model.allAccounts.isEmpty && !model.isOrderSelection)
@@ -320,7 +320,7 @@ private struct StreamAnalysisCards: View {
 
     var body: some View {
         let cards = ViewLayout.cards(statistics: showStatistics, budgets: showBudgets)
-        if model.scope == .investments {
+        if model.showsInvestmentDashboard {
             InvestmentDashboardView()
         } else if cards.any, !isNewBookings, hasAccounts, isOverview || showAnalytics {
             // Overview: always; single account: only when toggled on.
@@ -1027,7 +1027,8 @@ struct BookingRow: View {
                         .overlay {
                             if booking.isPending {
                                 Capsule().strokeBorder(Theme.secondary, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                            }                        }
+                            }
+                        }
                 }
                 // balance after this booking (#577); pending ones have none
                 if let balance {

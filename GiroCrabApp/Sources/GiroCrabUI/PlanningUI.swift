@@ -481,7 +481,8 @@ struct CashflowCard: View {
                                                  respectInTotal: model.sidebarSelection?.usesTotalsContext ?? true) {
                 guard !Task.isCancelled else { return }
                 rows = loaded
-            }        }
+            }
+        }
     }
 
     /// Accounts of the sidebar selection; a category view keeps its account filter.

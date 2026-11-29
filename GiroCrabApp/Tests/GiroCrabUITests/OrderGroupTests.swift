@@ -94,6 +94,26 @@ final class OrderGroupTests: XCTestCase {
         XCTAssertEqual(model.orderSelectionAccountIDs, [amazon.id])
     }
 
+    /// In the investments scope a pure order selection shows no investment
+    /// dashboard — neither the single order account nor the order group; a
+    /// money account keeps it (review #1471).
+    func testInvestmentsScopeShowsNoDashboardForOrderSelections() throws {
+        model.scope = .investments
+
+        model.sidebarSelection = .account(try amazon.id)
+        XCTAssertTrue(model.isOrderSelection)
+        XCTAssertFalse(model.showsInvestmentDashboard)
+
+        model.sidebarSelection = .userGroup(try orderGroupUUID)
+        XCTAssertTrue(model.isOrderSelection)
+        XCTAssertFalse(model.showsInvestmentDashboard)
+
+        let giro = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking })
+        model.sidebarSelection = .account(giro.id)
+        XCTAssertFalse(model.isOrderSelection)
+        XCTAssertTrue(model.showsInvestmentDashboard)
+    }
+
     /// A group that also holds a bank account stays a money context: money
     /// KPIs (filtered), no order tiles; the order bookings stay listed.
     func testMixedGroupStaysAMoneyContext() throws {
