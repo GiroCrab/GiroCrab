@@ -553,14 +553,19 @@ pub(crate) fn merge_bookings(
                     }
                 }
                 // checked against the amount this booking keeps; a 0-€ booking exists only
-                // through its parts, so an empty vector does not apply to it
+                // through its parts, so an empty vector does not apply to it — unless a
+                // stamped correction has just moved the amount to 0: the parts were dropped
+                // with that correction and summed to the previous amount (#1471)
                 let kept_amount = m.manual_amount.unwrap_or(local_amounts[&id].0);
                 if (!m.splits.is_empty()
                     && m.splits
                         .iter()
                         .try_fold(0i128, |sum, p| sum.checked_add(i128::from(p.2)))
                         != Some(i128::from(kept_amount)))
-                    || (m.splits.is_empty() && !old.splits.is_empty() && kept_amount == 0)
+                    || (m.splits.is_empty()
+                        && !old.splits.is_empty()
+                        && kept_amount == 0
+                        && !amount_changed)
                 {
                     m.splits = old.splits.clone();
                     m.splits_ms = old.splits_ms;

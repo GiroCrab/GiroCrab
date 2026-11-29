@@ -173,7 +173,8 @@ struct StreamHeaderCard: View {
                     VStack(alignment: .trailing, spacing: 2) {
                         Text(Money.format(hb.cents, currency: model.balanceCurrency))
                             .sensitive(.amounts)
-                            .appFont(compactHeader ? .subheadline : .largeTitle, weight: .semibold, monospacedDigit: true)                            .foregroundStyle(account?.kind == .loan ? Theme.loan : Theme.text)
+                            .appFont(compactHeader ? .subheadline : .largeTitle, weight: .semibold, monospacedDigit: true)
+                            .foregroundStyle(account?.kind == .loan ? Theme.loan : Theme.text)
                             .lineLimit(1)
                             .minimumScaleFactor(0.6)
                         if !compactHeader {

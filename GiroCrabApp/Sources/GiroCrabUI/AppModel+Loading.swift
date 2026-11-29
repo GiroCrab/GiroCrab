@@ -1202,6 +1202,12 @@ extension AppModel {
     }
 
     var headerBalance: (label: String, cents: Int64)? {
+        // An order selection shows its evidence instead of a balance (#337): the
+        // order value after credits of the primary currency, never signed.
+        if isOrderSelection {
+            guard let summary = orderAccountSummary else { return nil }
+            return (String(localized: "Nach Gutschriften"), summary.orderValueCents - summary.creditValueCents)
+        }
         if let split = headerTotalSplit, let hb = headerBalanceUnsplit { return (hb.label, split.cents) }
         return headerBalanceUnsplit
     }

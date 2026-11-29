@@ -1016,6 +1016,7 @@ fn order_accounts(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
+/// Step 34 (#337): per-account switch for the overall money totals, with its
 /// sync stamp. The one-time refill puts the order connector's existing
 /// accounts out of the totals (a Bestellkonto is a proof account, not a money
 /// account); it runs only when this step introduces the column, so a vault a

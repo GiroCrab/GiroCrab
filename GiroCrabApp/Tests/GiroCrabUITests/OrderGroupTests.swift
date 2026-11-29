@@ -61,8 +61,25 @@ final class OrderGroupTests: XCTestCase {
         XCTAssertEqual(summary.creditValueCents, 10_00)
         XCTAssertEqual(model.orderSelectionCurrency, "EUR")
         XCTAssertNil(model.selectionFlow, "evidence tiles, no money KPIs")
-        // the header value of an order selection: „Nach Gutschriften"
-        XCTAssertEqual(summary.orderValueCents - summary.creditValueCents, 116_38)
+        // the header of an order selection shows the evidence value instead of a
+        // signed balance: „Nach Gutschriften"
+        let header = try XCTUnwrap(model.headerBalance)
+        XCTAssertEqual(header.label, String(localized: "Nach Gutschriften"))
+        XCTAssertEqual(header.cents, 116_38, "order value after credits, positive")
+    }
+
+    /// The bank of the order account sums it like the other local sums: an
+    /// order account carries its evidence value even outside the totals (#337),
+    /// so a bank of only order accounts does not show 0,00 €.
+    func testBankGroupSumCarriesTheOrderAccount() throws {
+        let amazon = try amazon
+        let bank = try XCTUnwrap(model.bankGroup(for: model.bankGroupKey(for: amazon)))
+        XCTAssertTrue(bank.accounts.contains { $0.id == amazon.id })
+        let moneyOnly = bank.accounts
+            .filter { $0.currency == "EUR" && $0.inTotal }
+            .reduce(Int64(0)) { $0 + $1.balanceCents }
+        XCTAssertEqual(bank.balanceCents, moneyOnly + amazon.balanceCents,
+                       "the order account is part of the bank sum")
     }
 
     /// The kind section of the order account sums and selects the same way.

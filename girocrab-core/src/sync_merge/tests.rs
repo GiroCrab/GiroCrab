@@ -2940,6 +2940,46 @@ fn unstamped_amount_conflict_keeps_each_fitting_allocation() {
 }
 
 #[test]
+fn corrected_amount_to_zero_leaves_no_parts_of_the_previous_amount() {
+    // A corrected its booking to 0 (stamped) and dropped the parts, as
+    // `heal_amazon_amounts` does; B still holds the allocation of the previous
+    // amount. The clearing allocation of the correcting side is the consistent
+    // state: it is not the empty vector of a 0-€ booking that exists only
+    // through its parts, so the row ends up at 0 without parts (#1471).
+    let dir = temp_dir("bk-splits-zero");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    shared_account(&a);
+    exec(
+        &a,
+        "INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents, counterparty)
+         VALUES (1, 1, 'e1', '2026-01-01', -1000, 'Shop')",
+    );
+    merge(&b, &a);
+    let id = n(&b, "SELECT id FROM transactions LIMIT 1");
+    b.set_transaction_splits(id, vec![split(None, -600), split(None, -400)])
+        .unwrap();
+    // A: stamped correction to 0, parts dropped the way the heal does it (by SQL:
+    // `set_transaction_splits` refuses to clear a 0-€ booking)
+    exec(
+        &a,
+        "DELETE FROM transaction_splits WHERE transaction_id = 1;
+         UPDATE transactions SET amount_cents = 0, amount_ms = 500, splits_ms = 500 WHERE id = 1",
+    );
+    merge(&b, &a);
+    assert_eq!(
+        (
+            n(&b, "SELECT amount_cents FROM transactions LIMIT 1"),
+            n(
+                &b,
+                "SELECT IFNULL(SUM(amount_cents), 0) FROM transaction_splits"
+            ),
+        ),
+        (0, 0),
+        "0 without parts: the old allocation summed to the previous amount"
+    );
+}
+
+#[test]
 fn rejected_allocation_does_not_become_a_higher_clear() {
     // Three peers (#1471): A corrected the amount to -2000 (stamp 200)
     // and holds the explicit clear at 200, B still has the unstamped old

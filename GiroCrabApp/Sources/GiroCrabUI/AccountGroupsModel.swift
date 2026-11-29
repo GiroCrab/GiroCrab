@@ -149,10 +149,11 @@ extension AppModel {
             return a.localizedCaseInsensitiveCompare(b) == .orderedAscending
         }.map { key in
             let accounts = buckets[key] ?? []
-            // like the other group sums: only effectively included accounts
-            // count (#337; `inTotal` also covers archiving and the own switch)
+            // like the other group sums: effectively included accounts count, and
+            // order accounts with their evidence value even outside the totals
+            // (#337; `inTotal` also covers archiving and the own switch)
             let balance = accounts
-                .filter { $0.currency == "EUR" && $0.inTotal }
+                .filter { $0.currency == "EUR" && ($0.inTotal || $0.kind == .order) }
                 .reduce(Int64(0)) { $0 + $1.balanceCents }
             let symbol: String = {
                 if let cid = accounts.first?.connectionId,
