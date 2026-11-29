@@ -1952,7 +1952,9 @@ impl Vault {
         let suggested_account_id = suggest_account(&tx, &decode(&data), &rows, &file_name)?;
         // the samples look like the booking list: with the user's merchant changes (#1373)
         let merchants = self.merchant_rules(&tx)?;
-        let st = run(&tx, &rows, &file_name, target_account_id, true, true)?;
+        // Preview counts rows and duplicates without resolving categories so
+        // ambiguous category paths do not block imports with categories off.
+        let st = run(&tx, &rows, &file_name, target_account_id, false, false)?;
         let mut cats: Vec<String> = rows
             .iter()
             .map(|r| r.category_path().join(" › "))
@@ -3556,6 +3558,50 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         );
         drop(conn);
         assert_eq!(created, 0);
+        assert_eq!(v.list_categories(None, None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn ambiguous_category_path_does_not_block_preview_or_categoryless_import() {
+        let (_dir, v) = vault();
+        for name in ["Haushalt", "haushalt"] {
+            v.create_category(name.into(), None, "tag".into(), String::new())
+                .unwrap();
+        }
+        let preview = v
+            .preview_moneymoney_import(CSV.as_bytes().to_vec(), "Export.csv".into(), None)
+            .unwrap();
+        assert_eq!(preview.total_rows, 2);
+        assert_eq!(preview.new_bookings, 2);
+        assert!(
+            preview
+                .detected_categories
+                .iter()
+                .any(|c| c == "Haushalt › Supermarkt")
+        );
+
+        let err = v
+            .import_moneymoney_data(
+                CSV.as_bytes().to_vec(),
+                "Export.csv".into(),
+                None,
+                true,
+                true,
+            )
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput { .. }), "{err:?}");
+
+        let imported = v
+            .import_moneymoney_data(
+                CSV.as_bytes().to_vec(),
+                "Export.csv".into(),
+                None,
+                false,
+                true,
+            )
+            .unwrap();
+        assert_eq!(imported.imported, 2);
+        assert_eq!(imported.categories_created, 0);
         assert_eq!(v.list_categories(None, None).unwrap().len(), 2);
     }
 }

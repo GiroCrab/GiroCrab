@@ -2201,6 +2201,190 @@ fn independently_created_same_name_category_trees_survive_sync() {
     }
 }
 
+/// #1869: three devices with same-named sibling categories where a third device
+/// renames and moves one of them must converge to the exact same category tree
+/// and booking placement in every pairwise merge order.
+#[test]
+fn three_vault_same_name_categories_with_rename_and_move_converge_in_every_order() {
+    let orders = [
+        [(0, 1), (0, 2), (1, 2)],
+        [(0, 1), (1, 2), (0, 2)],
+        [(0, 2), (0, 1), (1, 2)],
+        [(0, 2), (1, 2), (0, 1)],
+        [(1, 2), (0, 1), (0, 2)],
+        [(1, 2), (0, 2), (0, 1)],
+    ];
+    let tree = |v: &Vault| -> Vec<(String, String, String)> {
+        let db = v.db().unwrap();
+        let mut st = db
+            .prepare(
+                "SELECT c.uuid, c.name, IFNULL(p.uuid, '')
+                 FROM categories c
+                 LEFT JOIN categories p ON p.id = c.parent_id
+                 WHERE c.deleted_ms IS NULL
+                 ORDER BY c.uuid",
+            )
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let placements = |v: &Vault| -> Vec<(String, String)> {
+        let db = v.db().unwrap();
+        let mut st = db
+            .prepare(
+                "SELECT t.external_id, c.uuid
+                 FROM transactions t
+                 JOIN categories c ON c.id = t.category_id
+                 WHERE t.deleted_ms IS NULL
+                 ORDER BY t.external_id",
+            )
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let expected_tree = vec![
+        ("cat-p".to_string(), "Privat".to_string(), String::new()),
+        ("cat-x".to_string(), "Food".to_string(), String::new()),
+        (
+            "cat-y".to_string(),
+            "Groceries".to_string(),
+            "cat-p".to_string(),
+        ),
+    ];
+    let expected_placements = vec![
+        ("tx-x".to_string(), "cat-x".to_string()),
+        ("tx-y".to_string(), "cat-y".to_string()),
+        ("tx-z".to_string(), "cat-y".to_string()),
+    ];
+
+    for reverse in [false, true] {
+        for order in orders {
+            let tmp = crate::test_support::TempDir::new("cat-3way");
+            let vaults = [
+                open(tmp.path(), "a.db"),
+                open(tmp.path(), "b.db"),
+                open(tmp.path(), "c.db"),
+            ];
+            for v in &vaults {
+                shared_account(v);
+            }
+
+            // Device A: category X ("Food") + parent P ("Privat") + booking tx-x in X.
+            let p_a = vaults[0]
+                .create_category("Privat".into(), None, "tag".into(), "#111111".into())
+                .unwrap();
+            let x_a = vaults[0]
+                .create_category("Food".into(), None, "tag".into(), "#111111".into())
+                .unwrap();
+            {
+                let db = vaults[0].db().unwrap();
+                db.execute(
+                    "UPDATE categories SET uuid = 'cat-p', name_ms = 10, parent_ms = 10 WHERE id = ?1",
+                    [p_a],
+                )
+                .unwrap();
+                db.execute(
+                    "UPDATE categories SET uuid = 'cat-x', name_ms = 10, parent_ms = 10 WHERE id = ?1",
+                    [x_a],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents,
+                         category_id, category_source, category_ms, purpose)
+                     VALUES (1, 1, 'tx-x', '2026-01-01', -100, ?1, 'manual', 10, 'tx-x')",
+                    [x_a],
+                )
+                .unwrap();
+            }
+
+            // Device B: same-named sibling Y ("Food", larger UUID) + booking tx-y in Y.
+            let y_b = vaults[1]
+                .create_category("Food".into(), None, "tag".into(), "#111111".into())
+                .unwrap();
+            {
+                let db = vaults[1].db().unwrap();
+                db.execute(
+                    "UPDATE categories SET uuid = 'cat-y', name_ms = 10, parent_ms = 10 WHERE id = ?1",
+                    [y_b],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents,
+                         category_id, category_source, category_ms, purpose)
+                     VALUES (1, 1, 'tx-y', '2026-01-02', -200, ?1, 'manual', 10, 'tx-y')",
+                    [y_b],
+                )
+                .unwrap();
+            }
+
+            // Device C: same Y, later renamed to "Groceries" and moved under P + booking tx-z in Y.
+            let p_c = vaults[2]
+                .create_category("Privat".into(), None, "tag".into(), "#111111".into())
+                .unwrap();
+            let y_c = vaults[2]
+                .create_category(
+                    "Groceries".into(),
+                    Some(p_c),
+                    "tag".into(),
+                    "#111111".into(),
+                )
+                .unwrap();
+            {
+                let db = vaults[2].db().unwrap();
+                db.execute(
+                    "UPDATE categories SET uuid = 'cat-p', name_ms = 10, parent_ms = 10 WHERE id = ?1",
+                    [p_c],
+                )
+                .unwrap();
+                db.execute(
+                    "UPDATE categories SET uuid = 'cat-y', name_ms = 20, parent_ms = 20 WHERE id = ?1",
+                    [y_c],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents,
+                         category_id, category_source, category_ms, purpose)
+                     VALUES (1, 1, 'tx-z', '2026-01-03', -300, ?1, 'manual', 20, 'tx-z')",
+                    [y_c],
+                )
+                .unwrap();
+            }
+
+            // Run the pairwise schedule, then one more pass so every device has seen every update.
+            for _ in 0..2 {
+                for &(i, j) in &order {
+                    if reverse {
+                        both_ways(&vaults[j], &vaults[i]);
+                    } else {
+                        both_ways(&vaults[i], &vaults[j]);
+                    }
+                }
+            }
+
+            for (idx, v) in vaults.iter().enumerate() {
+                assert_eq!(
+                    tree(v),
+                    expected_tree,
+                    "vault {idx}, reverse={reverse}, order={order:?}"
+                );
+                assert_eq!(
+                    placements(v),
+                    expected_placements,
+                    "vault {idx}, reverse={reverse}, order={order:?}"
+                );
+            }
+            for &(i, j) in &order {
+                assert_zero(&merge(&vaults[i], &vaults[j]));
+                assert_zero(&merge(&vaults[j], &vaults[i]));
+            }
+        }
+    }
+}
+
 #[test]
 fn rule_edit_newest_wins_and_deleted_rule_stays_deleted() {
     let dir = temp_dir("rule-merge");
