@@ -1669,7 +1669,8 @@ QtObject {
     /// `booking(id)`, `neighbor(id, delta)`, `idsBetween(a, b)` reach every booking of the list,
     /// not only the first page in `bookings` (`idsBetween` null: the range is selected later);
     /// `keeps(id)`: the list still holds it after a reload with the same filter (an edit), so
-    /// the selection stays.
+    /// the selection stays; `selectionStarted()`: a new selection action drops one still
+    /// waiting for its row.
     property var listSource: null
     /// The listed booking with this id, or the sticky one (see stickyBooking).
     function bookingByID(id) {
@@ -1787,6 +1788,7 @@ QtObject {
 
     // MARK: selection / editing
     function selectBooking(id, toggle, extend, fromListClick) {
+        if (listSource) listSource.selectionStarted()
         const list = bookings.map(b => b.id)
         if (extend && selectedBookingID !== null && listSource) {
             // null: rows in between are not loaded yet; the list selects the whole range
@@ -1916,6 +1918,7 @@ QtObject {
     /// „Neue Umsätze“ groups by account and leaves checked bookings out.
     function moveSelection(delta) {
         if (listSource) {
+            listSource.selectionStarted()
             const n = listSource.neighbor(selectedBookingID, delta)
             if (n !== null) { const ids = {}; ids[n] = true; selectedBookingIDs = ids; selectedBookingID = n }
             return

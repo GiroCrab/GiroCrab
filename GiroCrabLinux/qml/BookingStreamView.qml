@@ -28,13 +28,16 @@ Rectangle {
         neighbor: (id, delta) => {
             const r = id === null ? -1 : stream.rowOfSelected(id)
             const t = Math.max(0, Math.min(pagedRows.count - 1, r + delta))
-            const j = pagedRows.bookingAt(t)
+            const j = pagedRows.freshAt(t) ? pagedRows.bookingAt(t) : ""
             if (j) return JSON.parse(j).id
             stream.selectRowWhenLoaded = t
             list.positionViewAtIndex(t, ListView.Contain)
             list.wantVisible()
             return null
         },
+        // a new selection action starts (also on the booking already selected, which changes
+        // no id): a selection still waiting for its row is dropped
+        selectionStarted: () => { stream.selectRowWhenLoaded = -1; stream.pendingRange = null; stream.oldestDayPending = false },
         // also a booking whose page left the cache; `checkMembers` drops what an edit moved out
         keeps: id => stream.pagedFilterNow() === stream.pagedFilter && (pagedRows.rowOf(id) >= 0 || pagedRows.knows(id)),
         // null: rows in between are not loaded, the whole range is selected once its ids are
@@ -44,10 +47,13 @@ Rectangle {
             const ra = stream.rowOfSelected(a), rb = pagedRows.rowOf(b)
             if (ra < 0 || rb < 0) { ids[b] = true; return ids }
             for (let r = Math.min(ra, rb); r <= Math.max(ra, rb); r++) {
-                const j = pagedRows.bookingAt(r)
+                // a row not loaded, or from before a refresh (it may have moved): the range
+                // comes from the current list
+                const j = pagedRows.freshAt(r) ? pagedRows.bookingAt(r) : ""
                 if (!j) {
-                    stream.pendingRange = { first: Math.min(ra, rb), last: Math.max(ra, rb), focus: b }
-                    pagedRows.requestIds(ra, rb)
+                    const first = Math.min(ra, rb), last = Math.max(ra, rb)
+                    stream.pendingRange = { first: first, last: last, focus: b }
+                    pagedRows.requestIds(first, last)
                     return null
                 }
                 ids[JSON.parse(j).id] = true
@@ -77,7 +83,7 @@ Rectangle {
                 stream.jumpToRow(pagedRows.rowForDate(d))
                 return
             }
-            if (stream.selectRowWhenLoaded < 0) return
+            if (stream.selectRowWhenLoaded < 0 || !pagedRows.freshAt(stream.selectRowWhenLoaded)) return
             const k = pagedRows.bookingAt(stream.selectRowWhenLoaded)
             if (k) { stream.selectRowWhenLoaded = -1; AppModel.selectBooking(JSON.parse(k).id, false, false) }
         }
@@ -127,7 +133,7 @@ Rectangle {
         if (r < 0) return
         list.pinnedTop = false
         list.positionViewAtIndex(r, ListView.Beginning)
-        const j = pagedRows.bookingAt(r)
+        const j = pagedRows.freshAt(r) ? pagedRows.bookingAt(r) : ""
         if (j) AppModel.selectBooking(JSON.parse(j).id, false, false)
         stream.selectRowWhenLoaded = j ? -1 : r
         list.wantVisible()
@@ -151,9 +157,10 @@ Rectangle {
             // an edit: the selected bookings it moved out of the list leave the selection
             const ids = Object.keys(AppModel.selectedBookingIDs).map(Number)
             if (ids.length > 1) pagedRows.checkMembers(JSON.stringify(ids))
-            // a range still on its way is asked for again on the new revision
-            const p = stream.pendingRange
-            if (p) pagedRows.requestIds(p.first, p.last)
+            // a range still on its way was read from the list before the edit: its rows may
+            // have moved, so it is dropped (the Umschalt-Klick has no effect, rather than a
+            // wrong range)
+            stream.pendingRange = null
             // the selected booking with its page out of the cache: read again by id
             const id = AppModel.selectedBookingID
             if (id !== null && pagedRows.rowOf(id) < 0 && stream.selectedJson !== "") {
