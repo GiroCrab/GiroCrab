@@ -63,6 +63,9 @@ ApplicationWindow {
                             required property var modelData
                             required property int index
                             readonly property bool current: win.tabIndex === index
+                            // HAENDLER_UI.md: without an open vault the whole Händler tab is disabled
+                            readonly property bool usable: tab.modelData.id !== "merchants" || AppModel.isUnlocked
+                            opacity: usable ? 1 : 0.4
                             implicitWidth: Math.max(76, col.implicitWidth + 20); implicitHeight: 50
                             radius: 7
                             color: current ? Theme.withAlpha(Theme.secondary, 0.14) : "transparent"
@@ -73,7 +76,7 @@ ApplicationWindow {
                                 SFIcon { Layout.alignment: Qt.AlignHCenter; symbol: tab.modelData.symbol; size: 20; color: tab.current ? Theme.accent : Theme.secondary }
                                 Text { Layout.alignment: Qt.AlignHCenter; text: tab.modelData.title; font.pixelSize: Theme.callout; color: tab.current ? Theme.accent : Theme.text }
                             }
-                            MouseArea { anchors.fill: parent; onClicked: AppModel.settingsTab = tab.modelData.id }
+                            MouseArea { anchors.fill: parent; enabled: tab.usable; onClicked: AppModel.settingsTab = tab.modelData.id }
                         }
                     }
                 }

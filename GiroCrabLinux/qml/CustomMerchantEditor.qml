@@ -16,6 +16,9 @@ Sheet {
     property var basedOnName: null
     property string error: ""
     property bool saving: false
+    /// Counts presentations: a save answers only the draft it was started from, so a save that
+    /// finishes after Abbrechen and a new draft neither closes nor marks that new draft.
+    property int session: 0
     /// Runs after a successful save, before the sheet closes (the settings list reloads).
     signal saved()
     sheetWidth: 460
@@ -24,6 +27,7 @@ Sheet {
                                     && AppModel.merchantNeedles(needlesField.text).length > 0
 
     function present(name, needles) {
+        session += 1
         nameField.text = name
         needlesField.text = needles
         error = ""
@@ -40,14 +44,17 @@ Sheet {
 
     function save() {
         if (!canSave) return
+        const started = session
         saving = true
         error = ""
         AppModel.saveCustomMerchant(uuid, nameField.text, AppModel.merchantNeedles(needlesField.text),
                                     uuid === null ? basedOn : null, () => {
+            if (started !== sheet.session) return   // an earlier draft: the list reloads anyway
             saving = false
             sheet.saved()
             close()
         }, message => {
+            if (started !== sheet.session) return
             saving = false
             error = message
         })
