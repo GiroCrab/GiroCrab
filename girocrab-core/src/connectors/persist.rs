@@ -123,13 +123,15 @@ fn legacy_candidates(
 const CAMT_ID_PREFIX: &str = "camt:";
 
 /// A FinTS account can deliver the same booking via MT940 (content id `c…`)
-/// and later via camt (`camt:<ref>`), or the other way round (#1715). A stored
-/// row of the other source with the same content takes the new id instead of
-/// being imported a second time. This lists those rows for one fetched
-/// booking, best first, with their current id. Rows whose id the same account
-/// delivers in this fetch are skipped (`fetched` holds `(account id, external
-/// id)`; content ids do not include the account), so two real, identical
-/// bookings stay two rows. Same-source ids are never candidates.
+/// and later via camt (`camt:<ref>`) (#1715). A stored MT940 row with the same
+/// content takes the camt id instead of being imported a second time. This
+/// lists those rows for one fetched camt booking, best first, with their
+/// current id. Rows whose id the same account delivers in this fetch are
+/// skipped (`fetched` holds `(account id, external id)`; content ids do not
+/// include the account), so two real, identical bookings stay two rows.
+/// The other way round is never a switch: a stored `camt:<AcctSvcrRef>` is the
+/// only copy of the bank reference (the camt export writes it from there), so a
+/// fetched MT940 booking must not rename that row.
 /// `store_fetch` pairs the lists one-to-one ([`assign_one_to_one`]) and checks
 /// that no row holds the new id yet.
 fn switched_source_candidates(
@@ -138,11 +140,11 @@ fn switched_source_candidates(
     t: &RemoteTransaction,
     fetched: &HashSet<(i64, &str)>,
 ) -> CoreResult<Vec<(i64, String)>> {
-    let other = if is_content_id(&t.external_id, CONTENT_ID_PREFIX) {
-        format!("{CAMT_ID_PREFIX}*")
-    } else if t.external_id.starts_with(CAMT_ID_PREFIX) {
+    let other = if t.external_id.starts_with(CAMT_ID_PREFIX) {
         format!("{CONTENT_ID_PREFIX}{}", "[0-9a-f]".repeat(16))
     } else {
+        // MT940 (`is_content_id`) or any other id: no stored camt row is ever
+        // renamed, its id carries the bank reference.
         return Ok(Vec::new());
     };
     // Purpose and name differ in form between the two formats, so they are
@@ -389,9 +391,8 @@ mod switch_planning_tests {
 
     #[test]
     fn repeated_id_reserves_one_row() {
-        let db = db(&["camt:a", "camt:b"]);
-        let id = content_id(1);
-        let plan = plan(&db, &[booking(&id), booking(&id)]);
+        let db = db(&[&content_id(8), &content_id(9)]);
+        let plan = plan(&db, &[booking("camt:a"), booking("camt:a")]);
         assert_eq!(plan.len(), 1);
         assert!(plan.contains_key(&0));
     }
@@ -399,8 +400,8 @@ mod switch_planning_tests {
     #[test]
     fn legacy_row_and_switched_row_go_to_different_bookings() {
         for reversed in [false, true] {
-            let db = db(&["h0000000000000001", "camt:a"]);
-            let (one, two) = (content_id(1), content_id(2));
+            let db = db(&["h0000000000000001", &content_id(9)]);
+            let (one, two) = (content_id(1), "camt:a".to_string());
             let mut fetch = vec![booking(&one), booking(&two)];
             if reversed {
                 fetch.reverse();
@@ -414,7 +415,7 @@ mod switch_planning_tests {
             };
             assert_eq!(plan.len(), 2, "reversed: {reversed}");
             assert_eq!(old_of(&one), "h0000000000000001", "reversed: {reversed}");
-            assert_eq!(old_of(&two), "camt:a", "reversed: {reversed}");
+            assert_eq!(old_of(&two), content_id(9), "reversed: {reversed}");
         }
     }
 
@@ -629,20 +630,26 @@ mod joint_planning_tests {
             .unwrap()
     }
 
-    /// `c1` (B, original A) may take the legacy row A or the camt row B, `c2`
-    /// (A) only the legacy row: both get a row of their own in either fetch
-    /// order, no third row stays behind.
+    /// MT940 `c1` (B, original A) and `c2` (A) both match the legacy row A.
+    /// Planning is sorted by id, so `c1` gets it in either fetch order and
+    /// `c2` stays a new booking.
     #[test]
-    fn legacy_and_switched_rows_pair_regardless_of_fetch_order() {
+    fn legacy_row_goes_to_the_same_booking_in_any_fetch_order() {
         let c1 = booking(content_id(1), "B", "A");
         let c2 = booking(content_id(2), "A", "");
-        let want = [
-            (c1.external_id.clone(), "B".to_string()),
-            (c2.external_id.clone(), "A".to_string()),
-        ];
         for fetch in [[&c1, &c2], [&c2, &c1]] {
-            let db = with_rows(&c1, &[("h0000000000000001", "A"), ("camt:old", "B")]);
-            assert_eq!(store(&db, &fetch), want);
+            let db = with_rows(&c1, &[("h0000000000000001", "A")]);
+            let fetched: HashSet<(i64, &str)> =
+                fetch.iter().map(|t| (1, t.external_id.as_str())).collect();
+            let plan = plan_switched_rows(
+                &db,
+                fetch.iter().enumerate().map(|(i, t)| (i, 1, *t)),
+                &fetched,
+            )
+            .unwrap();
+            assert_eq!(plan.len(), 1);
+            let (&i, _) = plan.iter().next().unwrap();
+            assert_eq!(fetch[i].external_id, c1.external_id);
         }
     }
 
@@ -682,10 +689,11 @@ mod joint_planning_tests {
     }
 
     /// Stored `h…` (A) and `camt:old` (B) with equal content; c1 is B with the
-    /// original counterparty A, c2 is A. The legacy row and the switched row
-    /// enter one allocation: c2 gets `h…`, c1 `camt:old`, in either fetch order.
+    /// original counterparty A, c2 is A. Fetched MT940 bookings never take the
+    /// camt row, in either fetch order: its id is the only stored copy of the
+    /// bank reference.
     #[test]
-    fn legacy_and_switched_rows_pair_independent_of_fetch_order() {
+    fn mt940_bookings_never_take_a_camt_row_in_any_fetch_order() {
         let c1 = booking(content_id(1), "B", "A");
         let c2 = booking(content_id(2), "A", "");
         let db = with_rows(&c1, &[("h0000000000000001", "A"), ("camt:old", "B")]);
@@ -697,14 +705,22 @@ mod joint_planning_tests {
                 &fetched,
             )
             .unwrap();
-            let by_id: std::collections::HashMap<&str, &str> = plan
-                .iter()
-                .map(|(i, (_, old))| (order[*i].external_id.as_str(), old.as_str()))
-                .collect();
-            assert_eq!(by_id.len(), 2);
-            assert_eq!(by_id[c1.external_id.as_str()], "camt:old");
-            assert_eq!(by_id[c2.external_id.as_str()], "h0000000000000001");
+            assert!(plan.iter().all(|(_, (_, old))| old.as_str() != "camt:old"));
         }
+    }
+
+    /// camt → MT940: the stored `camt:<AcctSvcrRef>` row keeps its id (the
+    /// bank reference the camt export writes), the MT940 booking gets no row.
+    #[test]
+    fn fetched_mt940_keeps_stored_camt_reference() {
+        let mt940 = booking(content_id(1), "Max Muster", "");
+        let db = with_rows(&mt940, &[("camt:ref-1", "Max Muster")]);
+        let fetched = HashSet::from([(1, mt940.external_id.as_str())]);
+        assert!(
+            plan_switched_rows(&db, [(0, 1, &mt940)], &fetched)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -842,21 +858,24 @@ mod source_switch_tests {
     }
 
     #[test]
-    fn camt_row_takes_mt940_id() {
+    fn camt_row_keeps_its_reference_when_mt940_is_fetched() {
         let db = db();
         store(&db, &booking("camt:R1"));
         let id = cid(1);
-        assert!(adopt(&db, &booking(&id), &[id.as_str()]));
-        assert_eq!(ids(&db), [id]);
+        assert!(!adopt(&db, &booking(&id), &[id.as_str()]));
+        assert_eq!(ids(&db), ["camt:R1"]);
     }
 
     #[test]
     fn row_delivered_in_the_same_fetch_is_not_taken() {
         let db = db();
-        store(&db, &booking("camt:R1"));
-        let id = cid(1);
-        assert!(!adopt(&db, &booking(&id), &["camt:R1", id.as_str()]));
-        assert_eq!(ids(&db), ["camt:R1"]);
+        store(&db, &booking(&cid(1)));
+        assert!(!adopt(
+            &db,
+            &booking("camt:R1"),
+            &["camt:R1", cid(1).as_str()]
+        ));
+        assert_eq!(ids(&db), [cid(1)]);
     }
 
     #[test]
