@@ -39,7 +39,13 @@ Popup {
     readonly property var targets: BookingDetails.categorizeTargets(booking)
     /// targets.allSatisfy { $0.categoryId == booking.categoryId }: only then is a choice ticked.
     readonly property bool sharedCategory: booking !== null && targets.every(t => t.category_id === booking.category_id)
-    readonly property var suggested: targets.length === 1 ? CategorySuggestions.category(CategorySuggestions.forBooking(booking)) : null
+    /// The history's suggestion for a single uncategorised booking; none for a category that has
+    /// sub-categories meanwhile (a heading, not a choice).
+    readonly property var suggested: {
+        if (targets.length !== 1) return null
+        const s = CategorySuggestions.category(CategorySuggestions.forBooking(booking))
+        return s && !categoryRows.some(r => r.isGroup && r.category.id === s.id) ? s : null
+    }
 
     /// BookingCategoryPicker.rows(for:): the tree, flattened depth-first.
     function rows(nodes, depth) {
@@ -122,11 +128,13 @@ Popup {
                 readonly property bool divider: modelData.kind === "divider"
                 readonly property bool selected: pop.isSelected(entry.modelData)
                 readonly property bool choice: pop.isChoice(entry.index)
-                readonly property var category: entry.modelData.kind === "none" ? null : modelData.category
+                // null for „Ohne Kategorie“ and the divider
+                readonly property var category: entry.modelData.category || null
                 readonly property int depth: modelData.kind === "category" ? modelData.depth : 0
                 readonly property color tint: modelData.kind === "none" ? Theme.warning
-                    : modelData.kind === "suggestion" ? Theme.secondary : Theme.readable(category.color_hex)
+                    : modelData.kind === "suggestion" || !category ? Theme.secondary : Theme.readable(category.color_hex)
                 readonly property string title: modelData.kind === "none" ? SidebarModel.uncategorizedLabel
+                    : !category ? ""
                     : modelData.kind === "suggestion" ? qsTr("Vorschlag übernehmen: %1").arg(category.name) : category.name
                 width: ListView.view.width
                 implicitHeight: divider ? 1 : option.implicitHeight + 8
@@ -151,7 +159,7 @@ Popup {
                     SFIcon {
                         symbol: entry.modelData.kind === "none" ? "questionmark.folder"
                             : entry.modelData.kind === "suggestion" ? "clock.arrow.circlepath"
-                            : (entry.category.sf_symbol || "tag.fill")
+                            : ((entry.category && entry.category.sf_symbol) || "tag.fill")
                         size: 12; color: entry.tint
                         Layout.preferredWidth: 16 * Theme.textScale
                     }

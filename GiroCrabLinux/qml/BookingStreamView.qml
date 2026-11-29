@@ -1122,8 +1122,10 @@ Rectangle {
         /// The button part (label + chevron); the suggestion hint behind it is not part of it.
         property alias trigger: trigger
         function openPicker() { stream.categoryPicker.show(booking, trigger) }
-        // a reused row shows another booking: .onChange(of: booking.id) { showsPicker = false }
-        onBookingChanged: if (stream.categoryPicker.parent === trigger) stream.categoryPicker.close()
+        // a reused row shows another booking: .onChange(of: booking.id) { showsPicker = false };
+        // a reload of the same booking keeps the picker open
+        readonly property var bookingID: booking ? booking.id : null
+        onBookingIDChanged: if (stream.categoryPicker.parent === trigger) stream.categoryPicker.close()
         spacing: 3
         // Button { showsPicker = true }: the row's MouseArea passes clicks on it to openPicker()
         RowLayout {
