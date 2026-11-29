@@ -51,6 +51,10 @@ public final class AppModel {
             reconcileLocalApiServer()
             // A link held on the lock screen or while unlocking (docs/payment-link.md).
             if vaultState == .open { resumePaymentLink() }
+            #if os(macOS)
+            // the idle interval starts at the unlock, also when no check saw the lock
+            if vaultState == .open { MacAutoLock.shared?.vaultOpened() }
+            #endif
         }
     }
     /// The vault is open and the lock screen shows the crab's unlock hop for a moment.
@@ -750,11 +754,37 @@ public final class AppModel {
     var webLoginConnection: BankConnection? {
         didSet {
             if let c = webLoginConnection, let gate = bankingGate(for: c) {
+                // a portal login of "Alle Konten abrufen" whose sheet never opens: skipped,
+                // the batch goes on (no sheet, so no onDismiss would continue it)
+                let inBatch = portalBatchConnectionID == c.id
+                if inBatch { portalBatchConnectionID = nil }
                 webLoginConnection = nil
-                showError(gate.title, gate.detail)
+                if inBatch { skipPortalInSyncBatch(c) } else { showError(gate.title, gate.detail) }
+                return
+            }
+            // a portal login of "Alle Konten abrufen" closed: on with the next login once
+            // its sheet is gone (RootView's onDismiss), so the next window is not opened
+            // while this one is still being dismissed
+            if webLoginConnection == nil, let id = portalBatchConnectionID, let closed = oldValue, closed.id == id {
+                portalBatchConnectionID = nil
+                let generation = syncBatchGeneration
+                let openedAt = portalBatchOpenedAt
+                afterWebLoginDismiss = { [weak self] in
+                    self?.continueSyncBatchAfterPortal(generation: generation, connection: closed, openedAt: openedAt)
+                }
             }
         }
     }
+    /// The portal login "Alle Konten abrufen" opened and waits for (`webLoginConnection`).
+    var portalBatchConnectionID: Int64?
+    /// When that window opened (Unix seconds): a login not fetched since then was closed
+    /// without an import and is named as skipped.
+    @ObservationIgnored var portalBatchOpenedAt: Int64 = 0
+    /// Run after the browser login sheet has been dismissed (goes on with "Alle Konten abrufen").
+    @ObservationIgnored var afterWebLoginDismiss: (@MainActor () -> Void)?
+    /// Bumped whenever a sync batch starts or ends: a continuation scheduled for an
+    /// earlier batch must not resume a later one.
+    @ObservationIgnored var syncBatchGeneration = 0
     /// Connector key per login (`fints:<BLZ>`, …) for the banking policy.
     var connectionKeys: [Int64: String] = [:]
     /// Showing the throw-away demo vault (also when the own vault is still empty).
@@ -812,7 +842,11 @@ public final class AppModel {
     /// `vaultRevision` when the running sync started: a result from another vault must not
     /// write this vault's per-connection state (`historyIncomplete`, #1660).
     @ObservationIgnored var syncVaultRevision = 0
-    var toast: String?
+    /// Any assignment other than `showToast` marks the text as unchecked again.
+    var toast: String? { didSet { toastHiding = nil } }
+    /// Names inside `toast` to mask while personal data is hidden; nil = not checked,
+    /// the whole toast is hidden then (`ToastText`, #1998).
+    var toastHiding: [String]?
     /// Text of the error alert. Clearing it also clears title and retry.
     var errorMessage: String? {
         didSet {
@@ -1197,6 +1231,10 @@ public final class AppModel {
                     if name == "collection-files" { self.buildCollection(dueDate: Date().addingTimeInterval(5 * 86_400)) }
                 }
             }
+        #if os(macOS)
+        case "toolbar":
+            ToolbarLayoutStore.shared.isCustomizing = true // Ansicht › Symbolleiste anpassen … (#2049)
+        #endif
         case "tags", "tags-accounts":
             // Konten › Tags verwalten … (#228); `tags-accounts`: the first tag's bookings per account
             showTagManager = true
@@ -1761,18 +1799,21 @@ public final class AppModel {
 
     @discardableResult
     private func performSyncOrAutoAdopt(vault v: Vault, whenIdle onStart: (@MainActor () -> Void)? = nil) async -> Bool {
+        // Locked before this task ran: a released vault is never synced.
+        guard ownVault === v else { return false }
         let ran: Bool
         if let onStart {
-            guard ownVault === v else { return false }
             // Checked right before the sync starts (no await in between), so a
             // vault locked during the wait is never written (#1090).
             ran = await CloudSyncManager.shared.syncWhenIdle(
                 vault: v, onStart: onStart, isCurrent: { [weak self] in self?.ownVault === v })
-            // locked or swapped meanwhile: don't restart auto sync or reload a released vault
-            guard ownVault === v else { return ran }
         } else {
             ran = await CloudSyncManager.shared.sync(vault: v)
         }
+        // Locked or swapped meanwhile (also the sync after unlocking): don't restart
+        // auto sync or reload a released vault. Each unlock opens a new `Vault`, so a
+        // stale run never matches the next session's vault.
+        guard ownVault === v else { return ran }
         CloudSyncManager.shared.startAutoSync(vault: v) { [weak self] in self?.reloadAllInBackground() }
         if CloudSyncManager.shared.legacyFolderWritten {
             self.toast = String(localized: "Ein anderes Gerät nutzt noch eine ältere GiroCrab-Version und schreibt in den alten Ordner. Bitte alle Geräte aktualisieren.")

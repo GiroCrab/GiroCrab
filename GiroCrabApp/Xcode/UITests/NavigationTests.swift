@@ -1,0 +1,54 @@
+import XCTest
+
+/// Jede Hauptansicht und die Seitenleiste sind auf iPhone und iPad erreichbar, und die
+/// Buchungsliste lässt sich bis zum Ende scrollen.
+final class NavigationTests: XCTestCase {
+    func testBookingListOpens() {
+        let app = launchApp(view: "alle")
+        XCTAssertTrue(app.staticTexts["Alle Konten"].waitForExistence(timeout: 10))
+    }
+
+    func testWealthOpens() { assertTitle("Vermögen", in: "vermoegen") }
+    func testDocumentsOpen() { assertTitle("Belege & Postbox", in: "belege") }
+    func testPlannedOpens() { assertTitle("Geplant", in: "geplant") }
+    func testDirectDebitsOpen() { assertTitle("Lastschriften", in: "lastschriften") }
+    func testSubscriptionsOpen() { assertTitle("Abos & Verträge", in: "abos") }
+
+    /// iPhone: die Wurzelansicht, zu der „Zurück“ führt. iPad: die Seitenleiste als Overlay.
+    func testSidebarOpens() {
+        let app = launchApp(view: "alle")
+        showSidebar(in: app)
+        XCTAssertTrue(app.staticTexts["Neue Umsätze"].exists, "Seitenleiste ohne „Neue Umsätze“")
+        XCTAssertTrue(app.staticTexts["Vermögen"].exists, "Seitenleiste ohne „Vermögen“")
+    }
+
+    /// Kontrolle für das ⋯-Menü der Buchungsliste (bisher der einzige Weg zu den Einstellungen).
+    func testBookingListMenuOpensSettings() {
+        let app = launchApp(view: "alle")
+        let more = app.navigationBars.buttons["Mehr"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5), "kein ⋯-Menü („Mehr“)")
+        more.tap()
+        let entry = app.buttons["Einstellungen"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5), "⋯-Menü ohne „Einstellungen“")
+        entry.tap()
+        XCTAssertTrue(app.navigationBars["Einstellungen"].waitForExistence(timeout: 10), "Einstellungen öffnen sich nicht")
+    }
+
+    /// Die Demo-Daten haben 74 Buchungen: mehr als ein Bildschirm, also muss die Liste scrollen.
+    func testBookingListScrollsToEnd() {
+        let app = launchApp(view: "alle")
+        XCTAssertTrue(app.staticTexts["Alle Konten"].waitForExistence(timeout: 10))
+        // Kennung statt Position: auf dem iPad gibt es neben der Liste weitere Scroll-Container
+        let list = app.descendants(matching: .any)["bookings.list"]
+        XCTAssertTrue(list.exists, "keine Buchungsliste")
+        let result = scrollToEnd(of: list)
+        XCTAssertGreaterThan(result.moved, 1, "die Liste ließ sich nicht scrollen")
+        XCTAssertTrue(result.reachedEnd, "das Ende der Liste wurde nicht erreicht")
+    }
+
+    private func assertTitle(_ title: String, in view: String, file: StaticString = #filePath, line: UInt = #line) {
+        let app = launchApp(view: view, file: file, line: line)
+        XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 10),
+                      "Ansicht „\(view)“ zeigt „\(title)“ nicht", file: file, line: line)
+    }
+}
