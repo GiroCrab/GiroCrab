@@ -340,9 +340,9 @@ fn rejected_entries(
                 }
             }
             let has_pdf = has_pdf(m);
-            if !has_pdf
+            if !under
+                && !has_pdf
                 && let Some(id) = document_id(m)
-                && (!under || (!in_item && !dated))
             {
                 out.insert(id.to_string());
             }
@@ -899,6 +899,12 @@ mod statement_list_tests {
             r#"{"statements":[{"statementDate":"2026-10-31","url":"/ok.pdf","files":[{"documentId":"d1"}]}]}"#,
         );
         assert!(l.items.len() == 1 && l.rejected == 0, "{l:?}");
+        // a documentId NESTED inside a dated envelope (no direct element):
+        // the envelope's date covers it, like PDF links — nothing rejected
+        let l = parse_portal_statement_listing(
+            r#"{"statements":[{"statementDate":"2026-10-31","meta":{"documentId":"d1"}}]}"#,
+        );
+        assert!(l.readable && l.items.is_empty() && l.rejected == 0, "{l:?}");
         // an undated entry whose PDF the listing carries anyway counts its
         // PDF, not its documentId — one statement, one failure
         let l = parse_portal_statement_listing(

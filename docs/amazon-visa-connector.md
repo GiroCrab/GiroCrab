@@ -52,9 +52,10 @@ Regeln, keine echten Werte.
   das Abrechnungs-Datum und die `documentId` des zugehörigen PDFs.
 * Ein Listeneintrag ohne nutzbares Schlussdatum zählt als Fehlschlag
   (`rejected`) — ob er seinen PDF-Link oder eine `documentId` ohne Datum trägt;
-  undatierte sichtbare Links ebenso. Das gilt auch unter einer datierten
-  Umschlag-Liste, solange diese keine eigene Abrechnung liefert; innerhalb
-  einer datierten Eintrags mit eigener Abrechnung gehören IDs zu dieser.
+  undatierte sichtbare Links ebenso. Das gilt auch für direkte Listenelemente
+  unter einer datierten Umschlag-Liste, solange diese keine eigene Abrechnung
+  liefert; ein `documentId` tiefer innerhalb einer datierten Eintrags gehört —
+  wie PDF-Links — zu deren Datum.
 * Datei-Objekte (z. B. im `files`-Array) sind keine Anhänge mehr: Ohne eigenes
   erkanntes Schlussdatum gehören sie zum umgebenden Eintrag (bloße Metadaten
   wie `created` zählen nicht als Schlussdatum), mit eigenem erkannten
