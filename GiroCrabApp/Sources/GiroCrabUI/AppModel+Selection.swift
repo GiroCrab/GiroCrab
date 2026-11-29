@@ -352,9 +352,9 @@ extension AppModel {
                 if self.streamTopPending { self.scrollStreamTop() }
                 let publish = Perf.signposter.beginInterval("publishSelection")
                 self.publish(loaded.page, filter: filter)
-                // the data changed under the kept selection: the suggestion reads the selected booking's new
-                // category (a booking that stays selected keeps its id, so its observer does not ask again)
-                if keepingShown { self.loadCategorySuggestion(keepShown: true) }
+                // a booking that stays selected keeps its id, so its observer does not ask again: the suggestion
+                // reads the published booking (its category may have changed, also when a search replaced a sync's reload)
+                self.loadCategorySuggestion(keepShown: true)
                 self.selectionFlow = (loaded.flow.consumptionCents, loaded.flow.investedCents, loaded.flow.incomeCents)
                 self.recurring = loaded.recurring.series
                 self.recurringHidden = loaded.recurring.ignored

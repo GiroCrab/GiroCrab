@@ -329,7 +329,7 @@ extension AppModel {
 
     /// Waits until the running sync (batch included) is over and its bookings are shown, or stops
     /// at a PIN / TAN / setup prompt, which only the user can answer.
-    private func awaitSyncSettled() async {
+    func awaitSyncSettled() async {
         var waited = 0
         // the banking policy check may delay the start a moment
         try? await Task.sleep(for: .milliseconds(150))

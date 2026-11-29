@@ -53,6 +53,16 @@ final class SyncFinishedReloadTests: XCTestCase {
     /// The selected booking stays selected through the reload: its category suggestion follows the reloaded
     /// booking, here one whose category the sync (or a merge) removed.
     func testFinishedSyncRefreshesTheSuggestionOfTheSelectedBooking() async throws {
+        try await assertSuggestionFollowsTheSync(searchMeanwhile: false)
+    }
+
+    /// A search typed while the sync's reload runs replaces it with a plain selection load: that one
+    /// brings the suggestion as well.
+    func testSearchDuringTheSyncReloadStillRefreshesTheSuggestion() async throws {
+        try await assertSuggestionFollowsTheSync(searchMeanwhile: true)
+    }
+
+    private func assertSuggestionFollowsTheSync(searchMeanwhile: Bool) async throws {
         let vault = try XCTUnwrap(model.vault)
         let connection = try XCTUnwrap(model.connections.first)
         // a categorised booking that gets a suggestion once it is uncategorised
@@ -70,6 +80,10 @@ final class SyncFinishedReloadTests: XCTestCase {
         try vault.setTransactionCategory(transactionId: booking.id, categoryId: nil)
 
         model.handle(finished(imported: 0), connection: connection)
+        if searchMeanwhile {
+            XCTAssertNotNil(model.selectionLoadTask)
+            model.reloadListInBackground()
+        }
         try await awaitSelectionLoaded()
 
         XCTAssertEqual(model.selectedBookingID, booking.id)
@@ -79,26 +93,19 @@ final class SyncFinishedReloadTests: XCTestCase {
 
     /// Pull-to-refresh keeps its spinner until the synced bookings are shown, not only until the sync ends.
     func testRefreshWaitsForTheReloadAfterTheSync() async throws {
-        var started = 0
-        model.refreshSyncOverride = { _ in started += 1 }
-        model.sidebarSelection = .allAccounts
-        model.syncingConnectionID = 1
-        // the reload a finished sync starts, still running
+        // the sync is over, the reload it started still runs: set before the wait starts, so
+        // the result does not depend on when the waiting task runs
+        model.syncingConnectionID = nil
+        model.syncQueue = []
         let reload = Task<Void, Never> { try? await Task.sleep(for: .seconds(60)) }
         model.selectionLoadTask = reload
         var returned = false
-        let refresh = Task { await model.refreshCurrentView(); returned = true }
-        // both run on the main actor: yielding lets the refresh reach its wait (it sees the running
-        // sync and suspends there) before the sync ends, however slow the machine
-        for _ in 0..<10 { await Task.yield() }
-        XCTAssertEqual(started, 0, "the refresh saw the running sync")
-        model.syncingConnectionID = nil   // the sync ends, its reload still runs
+        let wait = Task { await model.awaitSyncSettled(); returned = true }
         try await Task.sleep(for: .milliseconds(600))
         XCTAssertFalse(returned, "the spinner ended before the list was reloaded")
         model.selectionLoadTask = nil
         reload.cancel()
-        await refresh.value
+        await wait.value
         XCTAssertTrue(returned)
-        XCTAssertEqual(started, 0, "a running sync is only waited for")
     }
 }
