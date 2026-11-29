@@ -532,3 +532,106 @@ fn pairs_carry_the_account_currency() {
     row(&v, acc, "mm-1", "2026-04-01", -500, "A", "");
     assert_eq!(v.possible_duplicates().unwrap()[0].currency, "CHF");
 }
+
+#[test]
+fn an_untagged_import_gets_the_rule_tags_after_the_merge() {
+    let (_d, v) = vault();
+    let acc = account(&v);
+    let tag = v.create_tag("Fahrt".into(), String::new()).unwrap().id;
+    {
+        let db = v.db().unwrap();
+        let uuids = crate::tags::rule_tag_uuids(&db, &[tag]).unwrap();
+        db.execute(
+            "INSERT INTO rules(name, pattern, tag_uuids) VALUES ('Uber', 'UBER', ?1)",
+            [uuids],
+        )
+        .unwrap();
+    }
+    // both rows untouched (tags_ms = 0), as a fetch and the MoneyMoney import store them
+    let bank = row(
+        &v,
+        acc,
+        "fints-1",
+        "2026-03-02",
+        -1500,
+        "UBER *TRIP",
+        "UBER *TRIP 07:10:00",
+    );
+    let mm = row(
+        &v,
+        acc,
+        "mm-1",
+        "2026-03-01",
+        -1500,
+        "Uber Trip",
+        "UBER TRIP EREF: X",
+    );
+    v.merge_possible_duplicate(bank, mm, false).unwrap();
+    let db = v.db().unwrap();
+    let tagged: i64 = db
+        .query_row(
+            "SELECT count(*) FROM transaction_tags WHERE transaction_id = ?1 AND tag_id = ?2",
+            params![mm, tag],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tagged, 1, "the rule tag is set on the merged booking");
+    let tags_ms: i64 = db
+        .query_row(
+            "SELECT tags_ms FROM transactions WHERE id = ?1",
+            [mm],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(tags_ms > 0, "the tags carry a stamp after the merge");
+}
+
+#[test]
+fn tags_edited_by_hand_stay_closed_to_rule_tags_after_the_merge() {
+    let (_d, v) = vault();
+    let acc = account(&v);
+    let tag = v.create_tag("Fahrt".into(), String::new()).unwrap().id;
+    {
+        let db = v.db().unwrap();
+        let uuids = crate::tags::rule_tag_uuids(&db, &[tag]).unwrap();
+        db.execute(
+            "INSERT INTO rules(name, pattern, tag_uuids) VALUES ('Uber', 'UBER', ?1)",
+            [uuids],
+        )
+        .unwrap();
+    }
+    let bank = row(
+        &v,
+        acc,
+        "fints-1",
+        "2026-03-02",
+        -1500,
+        "UBER *TRIP",
+        "UBER *TRIP 07:10:00",
+    );
+    let mm = row(
+        &v,
+        acc,
+        "mm-1",
+        "2026-03-01",
+        -1500,
+        "Uber Trip",
+        "UBER TRIP EREF: X",
+    );
+    // the rule tag was removed by hand from the imported row: no tags, but stamped
+    v.db()
+        .unwrap()
+        .execute("UPDATE transactions SET tags_ms = 10 WHERE id = ?1", [mm])
+        .unwrap();
+    v.merge_possible_duplicate(bank, mm, false).unwrap();
+    let tagged: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM transaction_tags WHERE transaction_id = ?1",
+            [mm],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tagged, 0, "a tag removed by hand stays removed");
+}
