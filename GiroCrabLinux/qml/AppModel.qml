@@ -3939,11 +3939,14 @@ QtObject {
     }
     /// Opens the form for `pendingPaymentLink` once the vault is open, its accounts are loaded
     /// (also not while they load again, e.g. after a sync: the source account comes from the new list), no sync or bank order is running and no form is open (also not one on its result step:
-    /// the link waits until it is closed, never replaces it). Later changes retry (`resumePaymentLink`).
+    /// the link waits until it is closed, never replaces it). Nor while a cancellation is unsettled
+    /// (`transferCancelsPending`): its result reopens the form with the cancelled draft.
+    /// Later changes retry (`resumePaymentLink`).
     function presentPendingPaymentLink() {
         const payment = pendingPaymentLink
         if (payment === null || !vaultLoaded || vaultState !== "open" || !accountsLoaded || isLoadPending("accounts")
-            || syncingConnectionID !== null || activeTransfer !== null || Payments.transferKindSwitching
+            || syncingConnectionID !== null || activeTransfer !== null || transferCancelsPending > 0
+            || Payments.transferKindSwitching
             || showTransferSheet || Payments.showBatchSheet || Payments.showStandingSheet) return
         pendingPaymentLink = null
         // The link names a recipient, and a savings account books only to own accounts:
@@ -4155,15 +4158,20 @@ QtObject {
     // AppModelTypes.swift › UnconfirmedTransferCancel, RootView "Stornierung nicht bestätigt")
     /// `{ session, outcome, busy }` while the bank has not confirmed a cancellation.
     property var transferCancelNotice: null
+    /// Cancellations whose result has not come back yet: a waiting transfer link holds until
+    /// then, so it cannot take the draft the result's sheet shows (`presentPendingPaymentLink`).
+    property int transferCancelsPending: 0
     /// Cancels the session and tells apart a confirmed cancellation from one the bank has
     /// not confirmed. `confirmedMessage` replaces the sheet's error line only when confirmed.
     function cancelTransferSession(session, confirmedMessage) {
         if (session === null || session === undefined) return
+        transferCancelsPending++
         coreAsync("session_cancel", { session: session },
                   r => settleTransferCancel(session, r ? r.outcome : null, confirmedMessage),
                   () => settleTransferCancel(session, null, confirmedMessage))
     }
     function settleTransferCancel(session, outcome, confirmedMessage) {
+        transferCancelsPending = Math.max(0, transferCancelsPending - 1)
         if (outcome === null || outcome === undefined || outcome === "Cancelled") {
             transferCancelNotice = null
             if (confirmedMessage) { transferError = confirmedMessage; showTransferSheet = true }
@@ -4171,6 +4179,9 @@ QtObject {
             transferError = ""
             transferCancelNotice = { session: session, outcome: outcome, busy: false }
         }
+        // Without a reopened sheet no close hook fires: a link that waited for this result
+        // comes now (later; a reopened sheet keeps it waiting until it is closed).
+        resumePaymentLink()
     }
     /// "Status erneut prüfen": cancel again; the core re-queries before it resends anything.
     function recheckTransferCancel() {
