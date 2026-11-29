@@ -96,14 +96,13 @@ fn same_named_siblings_get_display_suffixes_and_clean_edits() {
     assert_eq!(by_id(a).edit_name, "Sparen");
     assert_eq!(by_id(b).edit_name, "sparen");
 
-    // the vault mutex is not reentrant: drop the connection before update_category
-    let ms_before: i64 = v
-        .db()
+    // Pin name_ms to a fixed old value so saving within the same millisecond still
+    // catches an accidental re-stamp; drop the connection before update_category.
+    v.db()
         .unwrap()
-        .query_row(
-            "SELECT name_ms FROM categories WHERE id = ?1",
+        .execute(
+            "UPDATE categories SET name_ms = 1 WHERE id = ?1",
             [suffixed],
-            |r| r.get(0),
         )
         .unwrap();
     v.update_category(
@@ -124,5 +123,5 @@ fn same_named_siblings_get_display_suffixes_and_clean_edits() {
         )
         .unwrap();
     assert_eq!(stored, by_id(suffixed).edit_name);
-    assert_eq!(ms_after, ms_before);
+    assert_eq!(ms_after, 1);
 }
