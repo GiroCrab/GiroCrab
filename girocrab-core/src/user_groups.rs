@@ -1099,14 +1099,16 @@ impl Vault {
                 .map(|a| a.balance_cents)
                 .sum()
         };
-        // the same rules per currency (#1844); `own` = like `sum_own`
+        // the same rules per currency (#1844) as `sum` / `sum_own`: order accounts
+        // add their evidence value unless archived; `own` = like `sum_own`
         let per_currency = |v: &[Account], own: bool| -> BTreeMap<String, i64> {
             let mut m = BTreeMap::new();
             for a in v {
                 let counts = if own {
-                    a.include_in_total && a.archived_unix.is_none()
+                    (a.include_in_total || a.kind == AccountKind::Order)
+                        && a.archived_unix.is_none()
                 } else {
-                    a.in_total
+                    a.in_total || (a.kind == AccountKind::Order && a.archived_unix.is_none())
                 };
                 if counts && !a.currency.is_empty() {
                     *m.entry(a.currency.clone()).or_insert(0) += a.balance_cents;

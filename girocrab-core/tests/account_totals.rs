@@ -1331,6 +1331,50 @@ fn amazon_default_and_opt_in_match_the_bank_double_counting_contract() {
     );
 }
 
+/// The amounts per currency (`balances`, #1844) follow the rule of `balance_cents`:
+/// an order account adds its evidence value, an archived one nothing (#337).
+#[test]
+fn group_balances_per_currency_follow_the_order_rule() {
+    let (v, tmp) = vault("totals-order-balances");
+    let c = tmp.conn("v.girocrab");
+    let bank = add_account(&c, "Giro Test", "checking", Some("fints:52090000"), 100_000);
+    let order = add_account(&c, "Amazon Test", "order", Some("amazon-orders"), -11638);
+    v.set_account_include_in_total(order, false).unwrap();
+    let group = v
+        .create_user_group("Alles".into(), "folder".into())
+        .unwrap();
+    c.execute(
+        "UPDATE accounts SET user_group_uuid = ?1 WHERE id IN (?2, ?3)",
+        params![group, bank, order],
+    )
+    .unwrap();
+    let balances = || -> (i64, Vec<(String, i64)>) {
+        let g = v
+            .list_user_groups()
+            .unwrap()
+            .into_iter()
+            .find(|g| g.uuid == group)
+            .unwrap();
+        (
+            g.balance_cents,
+            g.balances
+                .into_iter()
+                .map(|b| (b.currency, b.cents))
+                .collect(),
+        )
+    };
+
+    // mixed group: the included bank balance plus the evidence value, in both figures
+    assert_eq!(
+        balances(),
+        (100_000 - 11638, vec![("EUR".to_string(), 100_000 - 11638)])
+    );
+
+    // an archived order account is still listed but counts nowhere
+    v.set_account_archived(order, true).unwrap();
+    assert_eq!(balances(), (100_000, vec![("EUR".to_string(), 100_000)]));
+}
+
 // ------------------------------------------------- order overview (group level)
 
 /// The sidebar sums of order accounts show their evidence value although the

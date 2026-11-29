@@ -80,6 +80,14 @@ final class OrderGroupTests: XCTestCase {
             .reduce(Int64(0)) { $0 + $1.balanceCents }
         XCTAssertEqual(bank.balanceCents, moneyOnly + amazon.balanceCents,
                        "the order account is part of the bank sum")
+
+        // an archived order account is still listed but counts nowhere, like
+        // the core's other sums (review on fa27948d)
+        try model.vault?.setAccountArchived(accountId: amazon.id, archived: true)
+        model.reloadAccounts()
+        let withArchived = try XCTUnwrap(model.bankGroup(for: model.bankGroupKey(for: amazon)))
+        XCTAssertTrue(withArchived.accounts.contains { $0.id == amazon.id }, "still listed")
+        XCTAssertEqual(withArchived.balanceCents, moneyOnly, "archived order accounts do not count")
     }
 
     /// The kind section of the order account sums and selects the same way.

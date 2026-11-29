@@ -53,9 +53,9 @@ final class AccountGroupsTests: XCTestCase {
         for g in model.userGroups {
             // like the core's sum (#337): effectively included accounts — but an
             // excluded group's header keeps its own sum (review point 1 on
-            // #1100); order accounts are evidence and sum either way
+            // #1100); order accounts are evidence and sum either way unless archived
             let summands = g.inTotal
-                ? g.accounts.filter { $0.currency == "EUR" && ($0.inTotal || $0.kind == .order) }
+                ? g.accounts.filter { $0.currency == "EUR" && ($0.inTotal || ($0.kind == .order && !$0.isArchived)) }
                 : g.accounts.filter { $0.currency == "EUR" && ($0.includeInTotal || $0.kind == .order) && !$0.isArchived }
             let sum = summands.reduce(Int64(0)) { $0 + $1.balanceCents }
             XCTAssertEqual(g.balanceCents, sum, "sum of \(g.name)", file: file, line: line)
