@@ -5,8 +5,10 @@ import QtQuick.Layouts
 // SidebarView.swift › AccountRow: signet, the name (owner as tooltip), in „Großzügig“ the owner's
 // initials, the unread count and the balance in one line; below it bank / loan progress / archived
 // date (#624, #667). The layout follows Einstellungen › Allgemein › Seitenleiste (SidebarDensity.swift,
-// #884): „Kompakt“ uses a smaller signet and title. Linux deviation: the count is a larger pill in the
-// strong blue at the end of the name line, readable in both modes and with three digits.
+// #884, #2076): „Kompakt“ uses a smaller signet and title and one line per account – the bank alone,
+// the repayment bar and the archive date stay out, what tells accounts apart (namesakes, owner or IBAN
+// hit while searching) stays. Linux deviation: the count is a larger pill in the strong blue at the
+// end of the name line, readable in both modes and with three digits.
 SidebarRow {
     id: row
     required property var modelData
@@ -37,12 +39,19 @@ SidebarRow {
         return baseSubtitle
     }
     readonly property bool ibanSubtitle: AppModel.isSidebarAccountSearching && account.iban !== "" && searchAwareSubtitle === Fmt.iban(account.iban)
+    /// SidebarDensity.showsStatusLine: the repayment bar and the archive date, „Großzügig“ only
+    readonly property bool showsStatus: !compact && (repaid !== null || archived)
+    /// SidebarDensity.showsSubtitle: „Kompakt“ leaves out the bank alone, unless an account of the
+    /// same name exists (then the bank may be all that tells them apart)
+    readonly property bool showsSubtitle: searchAwareSubtitle !== ""
+        && !(compact && searchAwareSubtitle === AppModel.sidebarBankName(account) && !AppModel.hasNamesake(account))
     /// SidebarView.swift › showsInitials: the initials chip in „Großzügig“, unless the subtitle the row
     /// shows already names the owner (accounts of the same name told apart by owner, or an owner hit
     /// while searching). Archived accounts and loans show a date or the repayment bar there, so they keep it.
     readonly property string initials: SidebarModel.initials(account.owner)
     readonly property bool showsInitials: {
-        if (compact || initials === "") return false
+        // SidebarDensity.hasSeveralOwners: initials tell accounts apart only with more than one owner
+        if (compact || initials === "" || !SidebarModel.severalOwners) return false
         if (repaid !== null || archived) return true
         if (searchAwareSubtitle === account.owner) return false
         return !(AppModel.accountDistinction(account) === account.owner && searchAwareSubtitle.includes(account.owner))
@@ -54,7 +63,9 @@ SidebarRow {
     readonly property bool dialogTarget: AppModel.sidebarDialog !== null && !!AppModel.sidebarDialog.account
                                          && AppModel.sidebarDialog.account.id === account.id
     selectionKey: "account:" + account.id
-    rowHeight: Math.max(compact ? 26 : 34, Math.ceil(content.implicitHeight) + (compact ? 4 : 6))
+    // SidebarRowMinHeight (#2076): one minimum for every one-line row in both densities; a second
+    // line makes the row taller by that line
+    rowHeight: Math.max(26, Math.ceil(content.implicitHeight) + (compact ? 4 : 6))
     opacity: archived ? 0.55 : 1
     TapHandler { acceptedButtons: Qt.RightButton; onTapped: row.contextMenuRequested() }
     Rectangle { anchors.fill: parent; radius: 6; visible: row.dialogTarget; color: Theme.withAlpha(Theme.accent, 0.22) }
@@ -63,7 +74,7 @@ SidebarRow {
         id: content
         anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
         anchors.leftMargin: SidebarModel.rowLeading + row.modelData.indent; anchors.rightMargin: SidebarModel.rowTrailing
-        spacing: row.compact ? 0 : 1
+        spacing: 0
         // line 1: signet, name, initials, count and balance; the name truncates, never the balance (#343)
         RowLayout {
             spacing: row.signetGap
@@ -126,12 +137,12 @@ SidebarRow {
         }
         // line 2 below the name: loan progress, archived date or bank / search hit
         RowLayout {
-            visible: row.repaid !== null || row.archived || row.searchAwareSubtitle !== ""
+            visible: row.showsStatus || row.showsSubtitle
             spacing: 6
             Layout.fillWidth: true
             Layout.leftMargin: signet.width + row.signetGap
             ProgressBar {
-                visible: row.repaid !== null
+                visible: row.showsStatus && row.repaid !== null
                 from: 0; to: 1; value: row.repaid || 0
                 Layout.preferredWidth: row.compact ? 44 : 110; Layout.maximumWidth: Layout.preferredWidth
                 Layout.fillWidth: !row.compact; implicitHeight: 4
@@ -139,24 +150,25 @@ SidebarRow {
                 contentItem: Item { Rectangle { width: parent.width * (row.repaid || 0); height: parent.height; radius: 2; color: Theme.withAlpha(Theme.loan, 0.7) } }
                 Sensitive { amounts: true }   // SidebarView.swift: the bar shows the share too
             }
-            Item { visible: row.repaid !== null && !row.compact; Layout.fillWidth: true; Layout.preferredWidth: 0 }
+            Item { visible: row.showsStatus && row.repaid !== null; Layout.fillWidth: true; Layout.preferredWidth: 0 }
             Text {
-                visible: row.repaid !== null && (row.compact || !row.archived)
+                visible: row.showsStatus && row.repaid !== null && !row.archived
                 text: qsTr("%1 getilgt").arg(Fmt.percent(row.repaid || 0)); font.pixelSize: Theme.caption2; color: Theme.secondary
                 elide: Text.ElideRight; Layout.fillWidth: row.compact
                 wrapMode: row.compact ? Text.Wrap : Text.NoWrap; maximumLineCount: row.compact ? 2 : 1   // lineLimit(2) (#650)
                 Sensitive { amounts: true }
             }
             Text {
-                visible: row.repaid === null
-                text: row.archived ? qsTr("Archiviert %1").arg(new Date(row.account.archived_unix * 1000).toLocaleDateString(Fmt.locale, Fmt.pattern("dd.MM.yy"))) : row.searchAwareSubtitle
+                // „Großzügig“: the archive date (loans show their bar); „Kompakt“: what tells it apart
+                visible: row.showsStatus ? row.repaid === null : row.showsSubtitle
+                text: row.showsStatus && row.archived ? qsTr("Archiviert %1").arg(new Date(row.account.archived_unix * 1000).toLocaleDateString(Fmt.locale, Fmt.pattern("dd.MM.yy"))) : row.searchAwareSubtitle
                 font.pixelSize: Theme.caption2; font.family: row.ibanSubtitle ? "monospace" : Qt.application.font.family
                 color: Theme.secondary; elide: Text.ElideRight; Layout.fillWidth: true
-                HoverHandler { id: archivedHover; enabled: row.archived }
-                ToolTip.visible: row.archived && archivedHover.hovered; ToolTip.delay: 600
+                HoverHandler { id: archivedHover; enabled: row.showsStatus && row.archived }
+                ToolTip.visible: row.showsStatus && row.archived && archivedHover.hovered; ToolTip.delay: 600
                 ToolTip.text: qsTr("Archiviert – wird nicht mehr abgerufen")
                 // owner / IBAN hits, own bank label (#1467)
-                Sensitive { when: !row.archived && (row.searchAwareSubtitle !== row.account.bank_name
+                Sensitive { when: !(row.showsStatus && row.archived) && (row.searchAwareSubtitle !== row.account.bank_name
                                                      || (row.account.bank_label !== null && row.account.bank_label !== undefined)) }
             }
         }

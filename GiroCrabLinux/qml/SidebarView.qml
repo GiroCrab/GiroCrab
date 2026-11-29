@@ -224,7 +224,8 @@ Rectangle {
                                          accessibleName: open ? qsTr("Alle Konten einklappen") : qsTr("Alle Konten ausklappen") }
                         Item { visible: AppModel.allAccounts.length === 0; implicitWidth: SidebarModel.slot }   // keeps the icon axis
                         SFIcon { symbol: "square.grid.2x2"; size: 16; color: Theme.secondary; Layout.preferredWidth: 20 }
-                        Text { text: qsTr("Alle Konten"); font.pixelSize: Theme.body; font.weight: Font.Medium; color: Theme.text
+                        // #2076: black and semibold like the group headers
+                        Text { text: qsTr("Alle Konten"); font.pixelSize: Theme.body; font.weight: Font.DemiBold; color: Theme.text
                                elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 30 }
                         // amounts never truncate; the name gives way (#343)
                         Repeater {
@@ -255,7 +256,7 @@ Rectangle {
                         // the group's colour, like an account's icon
                         SFIcon { symbol: g.sf_symbol; size: 15; Layout.preferredWidth: 20
                                  color: selected || !g.color_hex ? Theme.secondary : Theme.readable(g.color_hex) }
-                        Text { id: userGroupName; text: g.name; font.pixelSize: Theme.body; font.weight: Font.DemiBold; color: Theme.secondary; elide: Text.ElideRight; Layout.fillWidth: true
+                        Text { id: userGroupName; text: g.name; font.pixelSize: Theme.body; font.weight: Font.DemiBold; color: Theme.text; elide: Text.ElideRight; Layout.fillWidth: true
                                wrapMode: Text.Wrap; maximumLineCount: 2
                                Sensitive { labels: true } }
                         SFIcon { visible: !g.in_total; symbol: "eye.slash"; size: 10
@@ -316,7 +317,7 @@ Rectangle {
                                          readonly property string spokenName: modelData.bank ? g.name : AppModel.masking(g.name, AppModel.redactLabels)
                                          accessibleName: open ? qsTr("„%1“ einklappen").arg(spokenName) : qsTr("„%1“ ausklappen").arg(spokenName) }
                         SFIcon { symbol: g.sf_symbol; size: 15; Layout.preferredWidth: 20 }
-                        Text { id: kindGroupName; text: g.name; font.pixelSize: Theme.body; font.weight: Font.DemiBold; color: Theme.secondary; elide: Text.ElideRight; Layout.fillWidth: true
+                        Text { id: kindGroupName; text: g.name; font.pixelSize: Theme.body; font.weight: Font.DemiBold; color: Theme.text; elide: Text.ElideRight; Layout.fillWidth: true
                                wrapMode: Text.Wrap; maximumLineCount: 2
                                Sensitive { labels: true; when: !modelData.bank } }   // bank names stay visible
                         Text { text: Fmt.money(g.balance_cents); font.pixelSize: Theme.caption; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
