@@ -222,7 +222,6 @@ impl Summary {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Resolved {
     state: State,
     pub allocations: Vec<Allocation>,

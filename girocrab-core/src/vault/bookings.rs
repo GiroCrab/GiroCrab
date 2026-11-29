@@ -2404,7 +2404,7 @@ mod own_transfer_tests {
         let mut finisher = BookingFinisher::load(
             &db,
             MerchantRules::builtin().clone(),
-            Arc::new(crate::refunds::Resolved::default()),
+            v.refund_markers(&db).unwrap(),
         )
         .unwrap();
         enrich(&mut booking, &finisher.merchants, false, "");
@@ -2436,9 +2436,7 @@ mod own_transfer_tests {
             }],
             ..MerchantSettings::default()
         });
-        let finisher =
-            BookingFinisher::load(&db, rules, Arc::new(crate::refunds::Resolved::default()))
-                .unwrap();
+        let finisher = BookingFinisher::load(&db, rules, v.refund_markers(&db).unwrap()).unwrap();
         let mut booking = raw();
         finisher.finish(&mut booking, None);
         assert_eq!(booking.flow, FlowKind::Investment);
