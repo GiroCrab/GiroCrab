@@ -21,9 +21,10 @@ LaunchBackground {
         id: main
         anchors.horizontalCenter: parent.horizontalCenter
         // centred with room for one status line below; in a low window keep a fixed 150 px for
-        // the status block (spinner, keyring hint), so it stays inside the window without the
-        // column moving when that block appears
-        y: Math.max(20, Math.min((lock.height - implicitHeight - 40) / 2, lock.height - implicitHeight - 150))
+        // the status block (spinner, keyring hint) below the 16 px gap, so it stays inside the
+        // window without the column moving when that block appears. The reservation wins over
+        // the top margin (at 480 px the column starts near the top edge).
+        y: Math.max(0, Math.min((lock.height - implicitHeight - 40) / 2, lock.height - implicitHeight - 16 - 150))
         width: Math.min(parent.width - 80, 520)
         spacing: 16
         HeroIcon {
@@ -88,10 +89,16 @@ LaunchBackground {
             text: qsTr("Bitte bestätigen Sie die Abfrage des Schlüsselbunds (KWallet oder GNOME Schlüsselbund). Sie kann hinter diesem Fenster oder auf einem anderen Bildschirm liegen.")
             font.pixelSize: Theme.callout + 1; color: Theme.warning
         }
+        // at most four lines, so a long message stays in the reserved space; the whole text on hover
         Text {
+            id: errorText
             visible: lock.error !== ""
             Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+            maximumLineCount: 4; elide: Text.ElideRight
             text: lock.error; font.pixelSize: Theme.callout + 1; color: Theme.negative
+            HoverHandler { id: errorHover }
+            ToolTip.visible: errorText.truncated && errorHover.hovered
+            ToolTip.text: lock.error
         }
         Button {
             visible: AppModel.lockPreview && !AppModel.vaultMayHoldRealData() && !lock.unlocking
