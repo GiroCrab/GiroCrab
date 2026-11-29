@@ -101,6 +101,10 @@ struct FinTsState {
     /// the two-step signature; orders still carry HKTAN (#1641).
     #[serde(default)]
     init_without_hktan: bool,
+    /// Two-step function -> the HITANS version that describes it: HKTAN goes out in that
+    /// version (Sparkasse: chipTAN only in v6, v7 only pushTAN; v7 with 913 is 9110, #1641).
+    #[serde(default)]
+    tan_function_versions: HashMap<String, u32>,
     /// Supported versions per business transaction (from BPD "...S" segments).
     versions: HashMap<String, Vec<u32>>,
     /// HKxxx -> TAN required (HIPINS).
@@ -613,8 +617,12 @@ impl BankConnector for FinTsConnector {
                 .as_ref()
                 .map(|u| kind_from_code(u.kind_code))
                 .unwrap_or(AccountKind::Checking);
-            // Some banks report depots with a generic Kontoart; trust the product name.
+            // Some banks report depots with a generic Kontoart; trust the product name, unless
+            // the bank's list of what the account allows leaves out HKWPD. comdirect's depot
+            // (Kontoart 1) allows it (#805); Deutsche Bank's "maxblue Depotkonto" (Kontoart 1,
+            // HKCAZ/HKSAL) is the depot's cash account and must not get its holdings (#2040).
             if kind == AccountKind::Checking
+                && allowed("HKWPD")
                 && (upd
                     .as_ref()
                     .is_some_and(|u| u.product.to_lowercase().contains("depot"))
