@@ -4157,7 +4157,9 @@ QtObject {
         printBuildTimer.args = [report, options]
         printBuildTimer.restart()
     }
-    property Timer printBuildTimer: Timer { property var args; interval: 60; onTriggered: model.buildPrintJob(args[0], args[1]) }
+    // the arguments go before the build, so the report is not held a second time
+    property Timer printBuildTimer: Timer { property var args; interval: 60
+        onTriggered: { const a = args; args = null; model.buildPrintJob(a[0], a[1]) } }
     function buildPrintJob(report, options) {
         // it runs after the sheet closed: privacy mode or a lock since then builds no report
         if (!exportAllowed) { printJob = null; return }
