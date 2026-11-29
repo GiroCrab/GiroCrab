@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Navigations-UI-Tests (XCUITest) auf iPhone und iPad im Simulator.
-# Prüft u. a., dass Einstellungen aus jeder Hauptansicht und der Seitenleiste erreichbar sind.
+# Prüft, dass sich die Hauptansichten und die Seitenleiste öffnen lassen und die Buchungsliste scrollt.
 # Verwendung: scripts/ui-nav-check.sh [iphone|ipad|both] [Testname …]
-#   Testname z. B. SettingsReachabilityTests/testWealth
+#   Testname z. B. NavigationTests/testWealthOpens
 # Ergebnisse (xcresult) liegen unter build/ui-nav-check/; bei Erfolg ohne Anhänge, bei Fehlern mit Screenshot,
 # Video und UI-Hierarchie. Der Build-Ordner (~1 GB) wird danach gelöscht, es sei denn KEEP_BUILD=1 gesetzt ist
 # (dann sind Folgeläufe schneller).
