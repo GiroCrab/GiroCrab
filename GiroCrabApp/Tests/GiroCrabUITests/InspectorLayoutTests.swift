@@ -126,7 +126,7 @@ final class InspectorLayoutTests: XCTestCase {
                                 totalCents: -2_400, averageCents: -2_400, firstDate: "2026-11-05", lastDate: "2026-11-05")
 
         func historyHeight(for booking: Booking, width: CGFloat, textScale: CGFloat) -> CGFloat {
-            NSHostingView(rootView: MerchantHistoryCard(booking: booking)
+            NSHostingView(rootView: MerchantHistoryCard(booking: booking, presentation: .summary)
                 .environment(model)
                 .environment(\.textScale, textScale)
                 .frame(width: width)).fittingSize.height
@@ -143,6 +143,55 @@ final class InspectorLayoutTests: XCTestCase {
             model.merchantAccountStats = (first.accountId, own)
             XCTAssertEqual(historyHeight(for: first, width: width, textScale: scale), loading, accuracy: 0.5)
             XCTAssertEqual(historyHeight(for: second, width: width, textScale: scale), loading, accuracy: 0.5)
+        }
+    }
+
+    @MainActor
+    func testSwitchingDemoBookingsKeepsTagAndCategoryPositions() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let bakery = try XCTUnwrap(model.bookings.first { $0.counterparty.contains("Bäckerei") })
+        let supermarket = try XCTUnwrap(model.bookings.first { $0.merchant.name == "REWE" })
+        let security = try XCTUnwrap(model.bookings.first { !$0.merchant.isin.isEmpty && $0.tags.isEmpty })
+        XCTAssertFalse(supermarket.tags.isEmpty)
+
+        // Measure the real standard cards above each control, at a fixed inspector width.
+        func top(of section: InspectorSection, booking: Booking, scale: CGFloat) -> CGFloat {
+            let preceding = InspectorLayout.standard.visible.prefix { $0 != section }
+            let stack = VStack(alignment: .leading, spacing: 0) {
+                ForEach(preceding) { item in
+                    InspectorSectionCard(section: item, booking: booking, standardLayout: true)
+                    Divider()
+                }
+            }
+            return NSHostingView(rootView: stack.environment(model).environment(\.textScale, scale)
+                .frame(width: 350)).fittingSize.height
+        }
+
+        for scale in [CGFloat(1), 1.3] {
+            var reference: [CGFloat]?
+            for booking in [bakery, supermarket, security, bakery] {
+                model.selectBooking(booking.id)
+                let selected = try XCTUnwrap(model.selectedBooking)
+                XCTAssertEqual(selected.id, booking.id)
+                let sections: [InspectorSection] = [.tags, .categories]
+                let before = sections.map { top(of: $0, booking: selected, scale: scale) }
+                let deadline = ContinuousClock.now + .seconds(3)
+                while model.merchantStats?.key != selected.merchant.key && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                XCTAssertEqual(model.merchantStats?.key, selected.merchant.key)
+                if selected.id == supermarket.id {
+                    let own = try XCTUnwrap(model.merchantAccountStats)
+                    XCTAssertLessThan(own.stats.count, try XCTUnwrap(model.merchantStats).count)
+                }
+                for (index, section) in sections.enumerated() {
+                    let position = top(of: section, booking: selected, scale: scale)
+                    XCTAssertEqual(position, before[index], accuracy: 0.5)
+                    XCTAssertEqual(position, reference?[index] ?? position, accuracy: 0.5,
+                                   "\(section) for \(selected.merchant.name), scale \(scale)")
+                }
+                reference = before
+            }
         }
     }
     #endif

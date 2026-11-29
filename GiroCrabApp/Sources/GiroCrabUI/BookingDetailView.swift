@@ -45,10 +45,15 @@ struct InspectorView: View {
                                 } else {
                                     ForEach(Array(visibleSections(for: booking).enumerated()), id: \.element.id) { index, section in
                                         if index > 0 { Divider() }
-                                        InspectorSectionCard(section: section, booking: booking) {
+                                        InspectorSectionCard(section: section, booking: booking, standardLayout: layout.isStandard) {
                                             proxy.scrollTo(InspectorSection.note.id)
                                         }
                                         .id(section.id)
+                                        #if os(macOS)
+                                        if layout.isStandard && section == .categories {
+                                            MerchantHistoryCard(booking: booking, presentation: .details)
+                                        }
+                                        #endif
                                     }
                                 }
                             } else {
@@ -525,10 +530,8 @@ struct FlowBadge: View {
 struct MerchantHistoryCard: View {
     @Environment(AppModel.self) private var model
     let booking: Booking
-    #if os(macOS)
-    @Environment(\.textScale) private var textScale
-    @State private var showsDetails = false
-    #endif
+    enum Presentation { case full, summary, details }
+    var presentation: Presentation = .full
 
     private var stats: MerchantStats? {
         guard let stats = model.merchantStats, stats.key == booking.merchant.key else { return nil }
@@ -543,40 +546,39 @@ struct MerchantHistoryCard: View {
     }
 
     private var hasSecurityDetails: Bool {
-        !booking.merchant.isin.isEmpty || !booking.merchant.assetClass.isEmpty
+        !booking.merchant.isin.isEmpty || !booking.merchant.assetClass.isEmpty || !booking.merchant.wkn.isEmpty
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            #if os(macOS)
-            HStack {
-                historyLink
-                Spacer(minLength: 0)
-                detailsButton
-            }
-            // Keep the first row and the date in place while the new merchant loads (#492).
-            statsRow(label: nil, stats, reservesPeriod: true)
-            #else
-            historyLink
-            if let stats {
-                if let accountStats {
-                    statsRow(label: "Alle Konten", stats)
-                    statsRow(label: "Dieses Konto", accountName: booking.accountName, accountStats)
+        if presentation != .details || accountStats != nil || hasSecurityDetails {
+            VStack(alignment: .leading, spacing: 8) {
+                if presentation == .summary {
+                    HStack {
+                        historyLink
+                        Spacer(minLength: 0)
+                        if accountStats != nil {
+                            Text("Alle Konten").appFont(.caption).foregroundStyle(Theme.secondary)
+                        }
+                    }
+                    // Reserve the same space before and after the merchant statistics arrive (#492).
+                    statsRow(label: nil, stats, reservesPeriod: true)
                 } else {
-                    statsRow(label: nil, stats)
+                    if presentation == .full {
+                        historyLink
+                        if let stats { statsRow(label: accountStats == nil ? nil : "Alle Konten", stats) }
+                    }
+                    if let accountStats {
+                        statsRow(label: "Dieses Konto", accountName: booking.accountName, accountStats)
+                    }
+                    if hasSecurityDetails {
+                        if presentation == .full || accountStats != nil { Divider() }
+                        securityDetails
+                    }
                 }
             }
-            if hasSecurityDetails {
-                Divider()
-                securityDetails
-            }
-            #endif
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .flatSection()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .flatSection()
-        #if os(macOS)
-        .onChange(of: booking.id) { showsDetails = false }
-        #endif
     }
 
     private var historyLink: some View {
@@ -595,42 +597,6 @@ struct MerchantHistoryCard: View {
         .help("Alle Buchungen dieses Händlers im gewählten Zeitraum anzeigen")
         .accessibilityHint("Alle Buchungen dieses Händlers im gewählten Zeitraum anzeigen")
     }
-
-    #if os(macOS)
-    private var detailsButton: some View {
-        let spansAccounts = accountStats != nil
-        let available = spansAccounts || hasSecurityDetails
-        return Button { showsDetails = true } label: {
-            HStack(spacing: 4) {
-                if spansAccounts {
-                    Text("Alle Konten").appFont(.caption).foregroundStyle(Theme.secondary)
-                }
-                Label("Details", systemImage: "info.circle")
-                    .labelStyle(.iconOnly)
-                    .appFont(.subheadline)
-            }
-        }
-        .buttonStyle(.plain)
-        .help("Details")
-        .disabled(!available)
-        .opacity(available ? 1 : 0)
-        .accessibilityHidden(!available)
-        .capturablePopover(isPresented: $showsDetails, arrowEdge: .trailing) {
-            VStack(alignment: .leading, spacing: 8) {
-                if let stats, let accountStats {
-                    statsRow(label: "Alle Konten", stats)
-                    statsRow(label: "Dieses Konto", accountName: booking.accountName, accountStats)
-                }
-                if hasSecurityDetails {
-                    if accountStats != nil { Divider() }
-                    securityDetails
-                }
-            }
-            .padding(12)
-            .frame(width: 280 * textScale, alignment: .leading)
-        }
-    }
-    #endif
 
     private var securityDetails: some View {
         HStack(spacing: 14) {
@@ -762,6 +728,10 @@ struct CategoryGridCard: View {
                     }
                 }
             }
+            #if os(macOS)
+            // A late suggestion must not move the category grid under the pointer.
+            suggestionBox
+            #endif
             Button { model.openSplit(booking) } label: {
                 Label("Umsatz aufteilen (Splitbuchung) …", systemImage: "arrow.triangle.branch").frame(maxWidth: .infinity)
             }
@@ -777,10 +747,6 @@ struct CategoryGridCard: View {
             .controlSize(.large)
             Text("In der Liste: C kategorisieren · R Regel erstellen")
                 .appFont(.caption2).foregroundStyle(Theme.tertiary)
-            #if os(macOS)
-            // A late suggestion must not move the category grid under the pointer.
-            suggestionBox
-            #endif
         }
         .flatSection()
         .onChange(of: booking.id) { _, _ in openPath = nil }
@@ -890,7 +856,12 @@ struct CategoryChip: View {
             // Selected: accent fill and border, text in the normal colour – accent-
             // coloured text on an accent fill is unreadable with light accents (yellow).
             .foregroundStyle(Theme.text)
+            #if os(macOS)
+            // Keep the inspector grid's line breaks when a different category is selected.
+            .fontWeight(selected && !usesSystemSurface ? .semibold : nil)
+            #else
             .fontWeight(selected ? .semibold : nil)
+            #endif
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(selected ? Theme.selection : fill))
             .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(selected ? Theme.accent : border, lineWidth: selected ? 1.5 : 1))
             .contentShape(Rectangle())
