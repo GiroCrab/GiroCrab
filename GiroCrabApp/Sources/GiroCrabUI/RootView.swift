@@ -32,6 +32,9 @@ public struct GiroCrabScenes: Scene {
         let model = AppModel(options: options)
         sharedModel = model
         GiroCrabTips.configure(options)
+        #if os(macOS)
+        MacAutoLock.install(for: model)
+        #endif
         return model
     }
 
@@ -68,7 +71,7 @@ public struct GiroCrabScenes: Scene {
             BookingCommands(model: model)
             AppCommands(model: model, openWindow: openWindow)
             SidebarCommands()
-            ToolbarCommands()
+            MainToolbarCommands(model: model)
             ViewCommands(model: model)
         }
         #endif
@@ -497,21 +500,17 @@ struct MainSplitView: View {
     private var bookingColumn: some View {
         Group {
             switch model.mainColumn {
-            // These views have no search of their own. A field is attached anyway, so the toolbar has the
-            // same items in every view: a customized layout is never applied to a different set.
             case .documents: DocumentsView()
-            case .planned: PlannedPaymentsView().toolbarSearchPlaceholder()
-            case .directDebits: DirectDebitsView().toolbarSearchPlaceholder()
-            case .subscriptions: SubscriptionsView().toolbarSearchPlaceholder()
-            case .wealth: WealthView().toolbarSearchPlaceholder()
+            case .planned: PlannedPaymentsView()
+            case .directDebits: DirectDebitsView()
+            case .subscriptions: SubscriptionsView()
+            case .wealth: WealthView()
             case .bookings: AccountColumn()
             }
         }
         #if os(macOS)
-        .background(ToolbarSearchVisibility(hidden: [.planned, .directDebits, .wealth].contains(model.mainColumn)))
-        // The customizable toolbar belongs to the column, not to the view in
-        // it: its items must stay when Belege replaces the booking list
-        // (AppKit crashes on customizable items that come and go).
+        // The toolbar belongs to the column, not to the view in it: its items
+        // stay when Belege replaces the booking list.
         .modifier(MainToolbar())
         // Window title for both views here too, so the toolbar keeps the same
         // compact style (and height) when switching to Belege.
@@ -608,9 +607,14 @@ struct MainSplitView: View {
     /// system `.inspector` shows neither column nor sheet there.
     @Environment(\.reportRedaction) private var reportRedaction
 
-    /// iPhone sheet title: the merchant, else the booking text like the list row, else
-    /// "Buchung" (an empty name left the title blank).
+    /// An iPhone inspector title reflects the current detail type. Booking titles use
+    /// the merchant or the same booking text as the list row.
     private var bookingSheetTitle: String {
+        if model.mainColumn == .planned {
+            return model.plannedPayments.first { $0.id == model.selectedPlannedID }?.kindText ?? String(localized: "Geplant")
+        }
+        if model.mainColumn == .directDebits { return String(localized: "Mandat") }
+        if model.mainColumn == .subscriptions { return String(localized: "Vertrag") }
         guard let b = model.selectedBooking else { return String(localized: "Buchung") }
         let name = b.merchant.name.isEmpty ? b.bookingText : b.merchant.name
         return name.isEmpty ? String(localized: "Buchung") : name
@@ -649,11 +653,11 @@ struct MainSplitView: View {
             // same booking once the window is narrow again.
             set: { if !$0, !inspectorShown { model.showBookingSheet = false } }
         )) {
-            // Title + "Fertig" (UI-Audit INS-3); the merchant is personal, so the
-            // title is masked in the bug report (a parameter text, no `.sensitive()`).
+            // The booking title can contain the merchant. Generic detail titles
+            // can stay visible in the bug report.
             NavigationStack {
                 InspectorView()
-                    .navigationTitle(reportRedaction.masking(bookingSheetTitle))
+                    .navigationTitle(model.mainColumn == .bookings ? reportRedaction.masking(bookingSheetTitle) : bookingSheetTitle)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
@@ -771,6 +775,9 @@ struct MainSplitView: View {
                 .environment(model)
         }
         #if os(macOS)
+        .capturableSheet(isPresented: Bindable(ToolbarLayoutStore.shared).isCustomizing) {
+            ToolbarCustomizeSheet()
+        }
         // the draft is stored once the sheet is really gone, not when another
         // sheet opens on top of it
         .capturableSheet(isPresented: $model.showTagManager, onDismiss: { model.applyTagDraft() }) {
@@ -858,7 +865,12 @@ struct MainSplitView: View {
                 .environment(model)
                 .interactiveDismissDisabled()
         }
-        .capturableSheet(item: $model.webLoginConnection) { c in
+        .capturableSheet(item: $model.webLoginConnection, onDismiss: {
+            // "Alle Konten abrufen": the next login once this window is really gone
+            let next = model.afterWebLoginDismiss
+            model.afterWebLoginDismiss = nil
+            next?()
+        }) { c in
             Group {
                 if c.connector == .tradeRepublic { WebLoginSheet(connection: c) }
                 else if c.connector == .amazonOrders { AmazonWebSheet(connection: c) }
@@ -872,6 +884,18 @@ struct MainSplitView: View {
                 else if c.connector == .berghausCie { BerghausCieWebSheet(connection: c) }
                 else if c.connector == .schwaebischHall { SchwaebischHallWebSheet(connection: c) }
                 else { PortalWebSheet(connection: c) }
+            }
+            // "Alle Konten abrufen": where the batch stands, and a way to end it from here
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if model.isPortalInSyncBatch(c) {
+                    HStack {
+                        SyncBatchProgressLabel()
+                        Spacer()
+                        Button("Alle abbrechen") { model.cancelAllSync() }
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.bar)
+                }
             }
             .environment(model)
         }
@@ -1020,80 +1044,14 @@ struct MacHeroIcon: View {
 #if os(macOS)
 import AppKit
 
-/// A search field for the views of the booking column that have none (Vermögen, Geplant, Lastschriften), so
-/// the toolbar has the same items in every view. Without it the search item comes and goes with the view,
-/// AppKit re-applies a customized layout to a changed set: items jump, and some layouts crash SwiftUI
-/// (`applyItemCustomizations`, #1832). The item is hidden (`ToolbarSearchVisibility`), not removed: a hidden
-/// `NSToolbarItem` stays in `toolbar.items`. macOS 14 cannot hide it and disables the field instead.
-struct ToolbarSearchPlaceholder: ViewModifier {
-    @State private var text = ""
-
-    func body(content: Content) -> some View {
-        content.searchable(text: $text, placement: .toolbar, prompt: "")
-    }
-}
-
-/// Hides (macOS 15+) or disables (macOS 14) the toolbar's search item of the window that hosts the view. The item is not
-/// re-created when the view in the column changes (`NSToolbar.willAddItemNotification` is not sent for it
-/// after launch), so applying the state when it changes and when the view gets its window is enough.
-struct ToolbarSearchVisibility: NSViewRepresentable {
-    let hidden: Bool
-
-    func makeNSView(context: Context) -> SearchVisibilityView { SearchVisibilityView() }
-
-    func updateNSView(_ view: SearchVisibilityView, context: Context) { view.hidesSearch = hidden }
-
-    final class SearchVisibilityView: NSView {
-        var hidesSearch = false { didSet { apply() } }
-        private var enabledObservation: NSKeyValueObservation?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            apply()
-        }
-
-        private func apply() {
-            let items = window?.toolbar?.items.compactMap { $0 as? NSSearchToolbarItem } ?? []
-            items.forEach { ToolbarSearch.setUnavailable(hidesSearch, $0) }
-            // macOS 14: SwiftUI re-enables the field on its own (e.g. after the Privatmodus toggle): disable it again
-            enabledObservation = ToolbarSearch.canHideItems ? nil : items.first.flatMap { item in
-                item.searchField.observe(\.isEnabled) { [weak self, weak item] _, _ in
-                    MainActor.assumeIsolated { if let self, let item { ToolbarSearch.setUnavailable(self.hidesSearch, item) } }
-                }
-            }
-        }
-    }
-}
-
 /// Bearbeiten › Suchen … (⌘F): puts the cursor into the window's toolbar search
 /// field (`.searchable(placement: .toolbar)`; `searchFocused` needs macOS 15).
 enum ToolbarSearch {
-    /// macOS 15+ can hide a toolbar item; macOS 14 cannot, so its search field is disabled instead.
-    nonisolated static var canHideItems: Bool {
-        if #available(macOS 15, *) { return true }
-        return false
-    }
-
-    @MainActor
-    static func setUnavailable(_ unavailable: Bool, _ item: NSSearchToolbarItem) {
-        if canHideItems {
-            if #available(macOS 15, *), item.isHidden != unavailable { item.isHidden = unavailable }
-        } else if item.searchField.isEnabled == unavailable {
-            item.searchField.isEnabled = !unavailable // the item is reused by views with search: re-enable it too
-        }
-    }
-
-    @MainActor
-    private static func isUnavailable(_ item: NSSearchToolbarItem) -> Bool {
-        if #available(macOS 15, *), canHideItems { return item.isHidden }
-        return !item.searchField.isEnabled
-    }
-
     @MainActor
     static func focus() {
         let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.toolbar != nil }
-        // A hidden or disabled item (a view without search, #1832) takes no focus: ⌘F does nothing there.
-        guard let window, let item = window.toolbar?.items.compactMap({ $0 as? NSSearchToolbarItem }).first(where: { !isUnavailable($0) }) else {
+        // A view without search has no search item: ⌘F does nothing there.
+        guard let window, let item = window.toolbar?.items.compactMap({ $0 as? NSSearchToolbarItem }).first else {
             FileHandle.standardError.write("ToolbarSearch: no search field\n".data(using: .utf8)!)
             return
         }
@@ -1102,13 +1060,3 @@ enum ToolbarSearch {
 }
 #endif
 
-extension View {
-    /// macOS only: see `ToolbarSearchPlaceholder`; iOS has no customizable toolbar.
-    func toolbarSearchPlaceholder() -> some View {
-        #if os(macOS)
-        modifier(ToolbarSearchPlaceholder())
-        #else
-        self
-        #endif
-    }
-}
