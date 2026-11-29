@@ -44,7 +44,8 @@ QtObject {
     /// as "Erika Mustermann" (a comma between two single words only). In Rust (`owner_initials`): the
     /// letter test is Unicode's like `Character.isLetter`, the QML engine has no `\p{L}`. Owners repeat
     /// across accounts, so each one is asked once.
-    property var initialsCache: ({})
+    /// Without a prototype: "toString" or "__proto__" are ordinary keys, never inherited members.
+    property var initialsCache: Object.create(null)
     function initials(owner) {
         const text = owner || ""
         if (!Object.prototype.hasOwnProperty.call(initialsCache, text)) {   // not `in`: "toString" is no hit
