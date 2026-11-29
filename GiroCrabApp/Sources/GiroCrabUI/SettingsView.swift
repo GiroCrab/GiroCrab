@@ -249,7 +249,7 @@ enum SettingsTab: Hashable {
         case "banks": self = .banks
         case "credentials": self = .banks   // FinTS registration now lives under "Banken"
         case "merchants": self = .merchants
-        case "logos": self = .merchants   // merchant logos are a section of "Händler" (#1373)
+        case "logos": self = .general   // the logo provider is a section of "Allgemein" (docs/LOGOS_UI.md)
         case "documents": self = .documents
         case "security": self = .security
         case "external": self = .externalAccess

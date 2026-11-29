@@ -168,7 +168,9 @@ public final class AppModel {
     @ObservationIgnored var logoCache: [String: (image: Image, pixels: Int)] = [:]
     /// Bank and broker logos by domain; the in-memory part of the same cache as `logoCache`.
     @ObservationIgnored var institutionLogoCache: [String: Image] = [:]
-    @ObservationIgnored var institutionLogoInflight: [String: Task<Image?, Never>] = [:]
+    /// One request per domain and vault: a request of a vault that was locked or switched meanwhile must
+    /// neither be joined by the next session nor write into the cache.
+    @ObservationIgnored var institutionLogoInflight: [String: (vault: Vault, task: Task<Image?, Never>)] = [:]
 
     // UI state
     var sidebarSelection: SidebarItem? = .allAccounts {

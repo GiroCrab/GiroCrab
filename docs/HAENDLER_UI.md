@@ -66,7 +66,7 @@ versuchen“. Scheitert eine Änderung, springt der Schalter zurück und der Ber
 des Hauptfensters läge auf dem Mac hinter dem Einstellungsfenster). Löschen fragt nach und sagt, ob das Original danach
 wieder erkannt wird.
 
-Ohne geöffneten Tresor ist der ganze Reiter deaktiviert. Mit `--demo-settings merchants` (auch `logos`) öffnet die App
+Ohne geöffneten Tresor ist der ganze Reiter deaktiviert. Mit `--demo-settings merchants` öffnet die App
 diesen Reiter für Bildschirmfotos.
 
 ## Editor

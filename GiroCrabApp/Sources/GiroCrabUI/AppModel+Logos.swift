@@ -52,7 +52,7 @@ extension AppModel {
     func institutionLogo(domain: String) async -> Image? {
         guard onlineLogos, let vault else { return nil }
         if let hit = institutionLogoCache[domain] { return hit }
-        if let running = institutionLogoInflight[domain] { return await running.value }
+        if let running = institutionLogoInflight[domain], running.vault === vault { return await running.task.value }
         let task = Task<Image?, Never> {
             let cached = try? await Self.offMain { () -> Image? in
                 (try? vault.getMerchantLogoPng(domain: domain)).flatMap { Self.decodeLogo($0)?.image }
@@ -61,10 +61,11 @@ extension AppModel {
             guard let data = (try? await vault.fetchLogo(domain: domain)) ?? nil else { return nil }
             return try? await Self.offMain { Self.decodeLogo(data)?.image }
         }
-        institutionLogoInflight[domain] = task
+        institutionLogoInflight[domain] = (vault, task)
         let result = await task.value
-        institutionLogoInflight[domain] = nil
-        if let result, onlineLogos { institutionLogoCache[domain] = result }
+        if institutionLogoInflight[domain]?.vault === vault { institutionLogoInflight[domain] = nil }
+        // only into the cache of the vault it was loaded for
+        if let result, onlineLogos, self.vault === vault { institutionLogoCache[domain] = result }
         return result
     }
 
