@@ -1021,6 +1021,11 @@ fn call(method: &str, a: &Value) -> R {
         )),
         "save_export_file" => save_export_file(a),
         "print_pdf" => print_pdf(a),
+        "print_html_file" => print_html_file(a),
+        "remove_print_html" => {
+            remove_print_html(&arg::<String>(a, "path")?);
+            ok(true)
+        }
         "print_web_assets" => print_web_assets(),
         "psd2_catalog" => ok(girocrab_core::connectors::bank_directory::psd2_catalog()),
         // documents: files are read / written here, bytes never travel through JSON
@@ -1291,6 +1296,43 @@ fn print_web_assets() -> R {
         "paginator": print_assets::PRINT_PAGINATOR,
         "pdf_supported": pdf,
     }))
+}
+
+/// The report WebPrinter.qml lays out, as a file only the user can read (it holds bookings):
+/// `loadHtml` would pass it as a data: URL, which Chromium limits to 2 MB – a report of a few
+/// thousand bookings is more. Returns the path; `remove_print_html` removes it once loaded.
+fn print_html_file(a: &Value) -> R {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let html: String = arg(a, "html")?;
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "{PRINT_HTML_PREFIX}{}-{n}.html",
+        std::process::id()
+    ));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(html.as_bytes()).map_err(|e| e.to_string())?;
+    ok(path.display().to_string())
+}
+
+const PRINT_HTML_PREFIX: &str = "girocrab-druck-";
+
+/// Removes a report written by `print_html_file`; any other path is left alone.
+fn remove_print_html(path: &str) {
+    let p = std::path::Path::new(path);
+    let ours = p.parent() == Some(std::env::temp_dir().as_path())
+        && p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(PRINT_HTML_PREFIX) && n.ends_with(".html"));
+    if ours {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 /// AppModel+Printing.swift › presentExportFile: writes an export (`text`, or the PDF
@@ -4032,6 +4074,38 @@ mod tests {
                 .contains("gibt es nicht")
         );
         let _ = std::fs::remove_file(&file);
+    }
+
+    /// WebPrinter.qml: the report goes through a private temp file (no 2 MB data: URL limit),
+    /// which only `remove_print_html` removes, and nothing else.
+    #[test]
+    fn print_report_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let html = format!(
+            "<html><body>{}</body></html>",
+            "<p>Buchung</p>".repeat(300_000)
+        );
+        let path = print_html_file(&json!({ "html": html })).unwrap();
+        let path = path.as_str().unwrap().to_string();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap().len(),
+            html.len(),
+            "over 2 MB, whole"
+        );
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "only the user may read it");
+        let other = print_html_file(&json!({ "html": "x" })).unwrap();
+        assert_ne!(other.as_str().unwrap(), path, "every report its own file");
+        // a path outside the prefix (or outside the temp folder) stays
+        let foreign = std::env::temp_dir().join(format!("fremd-{}.html", std::process::id()));
+        std::fs::write(&foreign, "x").unwrap();
+        remove_print_html(&foreign.display().to_string());
+        assert!(foreign.exists());
+        let _ = std::fs::remove_file(&foreign);
+        remove_print_html(&path);
+        remove_print_html(other.as_str().unwrap());
+        assert!(!std::path::Path::new(&path).exists());
+        assert!(!std::path::Path::new(other.as_str().unwrap()).exists());
     }
 
     #[test]

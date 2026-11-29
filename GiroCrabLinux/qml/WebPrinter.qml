@@ -9,6 +9,8 @@ import QtWebEngine
 WebEngineView {
     id: view
     property string targetPath: ""
+    /// the report as a private temp file (print_html_file), removed once it is loaded
+    property string htmlPath: ""
     /// Rendering is done: `ok` = the PDF is at `targetPath`.
     signal finished(bool ok)
 
@@ -20,16 +22,33 @@ WebEngineView {
     settings.localContentCanAccessRemoteUrls: false
     settings.pluginsEnabled: false
 
+    // Linux addition: a file instead of loadHtml(), which passes the report as a data: URL –
+    // Chromium refuses those above 2 MB, a few thousand bookings.
     function render(html, path) {
         targetPath = path
-        loadHtml(html, "qrc:/qt/qml/GiroCrab/")
+        try {
+            htmlPath = AppModel.core("print_html_file", { html: html })
+        } catch (e) {
+            finished(false)
+            return
+        }
+        url = "file://" + encodeURI(htmlPath)
     }
+    function removeHtml() {
+        if (htmlPath === "") return
+        try { AppModel.core("remove_print_html", { path: htmlPath }) } catch (e) {}
+        htmlPath = ""
+    }
+    Component.onDestruction: removeHtml()
 
     onLoadingChanged: info => {
-        if (info.status === WebEngineView.LoadSucceededStatus)
+        if (info.status === WebEngineView.LoadSucceededStatus) {
+            removeHtml()   // laid out: the page no longer needs the file
             printToPdf(targetPath, WebEngineView.A4, WebEngineView.Portrait)
-        else if (info.status === WebEngineView.LoadFailedStatus)
+        } else if (info.status === WebEngineView.LoadFailedStatus) {
+            removeHtml()
             finished(false)
+        }
     }
     onPdfPrintingFinished: (filePath, success) => finished(success)
 }

@@ -318,5 +318,8 @@
   "📋 Der geschwärzte Screenshot liegt in deiner Zwischenablage – klicke hier ins Textfeld und drücke **Strg+V**, um ihn einzufügen.": "📋 The redacted screenshot is on your clipboard – click into the text field here and press **Ctrl+V** to paste it.",
   "Ganze Meldung anzeigen": "Show the whole message",
   "Auswahl wird geladen …": "Loading selection …",
-  "Die Auswahl konnte nicht vollständig gelesen werden.": "The selection could not be read completely."
+  "Die Auswahl konnte nicht vollständig gelesen werden.": "The selection could not be read completely.",
+  "etwa %1 Seiten": "about %1 pages",
+  "Druck wird vorbereitet …": "Preparing the printout …",
+  "PDF wird erstellt …": "Creating the PDF …"
 }

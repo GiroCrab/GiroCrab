@@ -159,6 +159,11 @@ Sheet {
                                font.pixelSize: Theme.body; font.weight: Font.DemiBold; color: Theme.text }
                         Text { text: qsTr("Einnahmen %1 · Ausgaben %2").arg(Fmt.money(sheet.selectionTotals.income)).arg(Fmt.money(sheet.selectionTotals.expense))
                                font.pixelSize: Theme.caption; color: Theme.secondary; font.features: { "tnum": 1 }; Sensitive { amounts: true } }
+                        // Linux addition: a long selection says how much paper it is
+                        Text { readonly property int pages: PrintReport.pageEstimate(sheet.selectedRows.length)
+                               visible: pages >= 10
+                               text: qsTr("etwa %1 Seiten").arg(pages.toLocaleString(Fmt.locale, "f", 0))
+                               font.pixelSize: Theme.caption; color: Theme.tertiary; font.features: { "tnum": 1 } }
                     }
                     Item { Layout.fillWidth: true }
                     Button { text: qsTr("Alle auswählen"); enabled: sheet.selectedRows.length < sheet.visibleRows.length; onClicked: sheet.setSelected(sheet.visibleRows, true) }

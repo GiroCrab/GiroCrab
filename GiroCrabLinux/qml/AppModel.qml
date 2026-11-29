@@ -4164,6 +4164,7 @@ QtObject {
         }
         const tmp = decodeURIComponent(String(StandardPaths.writableLocation(StandardPaths.TempLocation)).replace(/^file:\/\//, ""))
         printJob = {
+            pages: PrintReport.pageEstimate(r.rows.length),
             html: PrintReport.html(r, options, "qrc:/qt/qml/GiroCrab/assets/app-icon.png", assets),
             path: tmp + "/girocrab-druck-" + Date.now() + ".pdf",
             job_name: "GiroCrab – " + r.title + " – " + r.period_label
