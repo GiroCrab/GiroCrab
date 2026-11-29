@@ -2198,6 +2198,13 @@ fn independently_created_same_name_category_trees_survive_sync() {
                 .any(|c| c.name == "food (2)" && c.edit_name == "food")
         );
         assert!(cats.iter().any(|c| c.path == "food (2) › Bio"));
+        assert_eq!(
+            uuids(
+                v,
+                "SELECT p.uuid FROM categories c JOIN categories p ON p.id = c.parent_id WHERE c.uuid IN ('cccc', 'dddd') ORDER BY c.uuid"
+            ),
+            ["aaaa", "bbbb"]
+        );
     }
 }
 
