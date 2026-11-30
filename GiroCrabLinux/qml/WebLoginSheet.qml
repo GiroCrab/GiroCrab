@@ -213,7 +213,8 @@ Item {
             AppModel.restoreWebCookies(connection)
             restoreSettle.restart()
             const files = { TradeRepublic: "TrWebLoginFlow.qml", AmazonOrders: "AmazonWebLoginFlow.qml", Fnz: "FnzWebLoginFlow.qml", Quirion: "QuirionWebLoginFlow.qml",
-                            SchwaebischHall: "SchwaebischHallWebLoginFlow.qml", EquatePlus: "EquatePlusWebLoginFlow.qml", Advanzia: "AdvanziaWebLoginFlow.qml" }
+                            SchwaebischHall: "SchwaebischHallWebLoginFlow.qml", EquatePlus: "EquatePlusWebLoginFlow.qml", Advanzia: "AdvanziaWebLoginFlow.qml",
+                            UnionInvestment: "UnionInvestmentWebLoginFlow.qml" }
             flowLoader.setSource(files[kind] || "PortalWebLoginFlow.qml", { browser: sheet, connection: connection })
         }
         Component.onCompleted: if (connection) { lastConnection = connection; Qt.callLater(startFlow) }
