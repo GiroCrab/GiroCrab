@@ -324,3 +324,313 @@ fn set_category_role_monotonic_stamp_beats_ahead_peer() {
     assert_eq!(role, None);
     assert!(role_ms > ahead, "expected role_ms ({role_ms}) > {ahead}");
 }
+
+#[test]
+fn category_role_sync_merge_prefers_newest_edit() {
+    for reverse in [false, true] {
+        let a_dir = crate::test_support::TempDir::new("roles-sync-a");
+        let b_dir = crate::test_support::TempDir::new("roles-sync-b");
+        let a = vault(&a_dir);
+        let b = vault(&b_dir);
+        a.seed_starter_categories().unwrap();
+        b.seed_starter_categories().unwrap();
+
+        let cat_id = |v: &Vault, name: &str| {
+            v.list_categories(None, None)
+                .unwrap()
+                .into_iter()
+                .find(|c| c.name == name)
+                .unwrap()
+                .id
+        };
+        let a_umb = cat_id(&a, "Umbuchungen");
+        let b_umb = cat_id(&b, "Umbuchungen");
+        // Vault A keeps the stamp-0 backfill (`Neutral`); Vault B explicitly changes it.
+        b.set_category_role(b_umb, Some(CategoryRole::Consumption))
+            .unwrap();
+        // Both edit `Freizeit` at different times: Vault A is newer. The older edit sorts
+        // after the newer one, so only the stamp can make the newer one win.
+        let a_frei = cat_id(&a, "Freizeit");
+        let b_frei = cat_id(&b, "Freizeit");
+        b.set_category_role(b_frei, Some(CategoryRole::Neutral))
+            .unwrap();
+        b.db()
+            .unwrap()
+            .execute(
+                "UPDATE categories SET role_ms = 100 WHERE id = ?1",
+                [b_frei],
+            )
+            .unwrap();
+        a.set_category_role(a_frei, Some(CategoryRole::Investment))
+            .unwrap();
+        a.db()
+            .unwrap()
+            .execute(
+                "UPDATE categories SET role_ms = 200 WHERE id = ?1",
+                [a_frei],
+            )
+            .unwrap();
+
+        let (dst, src_path) = if reverse {
+            (&b, a_dir.join("v.db"))
+        } else {
+            (&a, b_dir.join("v.db"))
+        };
+        dst.merge_other_vault(src_path.to_string_lossy().into(), vec![7; 32])
+            .unwrap();
+        let cats = dst.list_categories(None, None).unwrap();
+        let find = |name: &str| cats.iter().find(|c| c.name == name).unwrap();
+        // The explicit `Consumption` itself survives, not just its effect at the root.
+        assert_eq!(find("Umbuchungen").role, Some(CategoryRole::Consumption));
+        assert_eq!(
+            find("Umbuchungen").effective_role,
+            CategoryRole::Consumption
+        );
+        assert_eq!(find("Freizeit").role, Some(CategoryRole::Investment));
+        assert_eq!(find("Freizeit").effective_role, CategoryRole::Investment);
+        let _ = a_umb;
+    }
+}
+
+/// Device A merges duplicate Y into X (`merged_into = X`) before seeing device B's
+/// newer role edit on Y: after the sync Y's newer role counts for survivor X, while
+/// ordinary deleted categories (`merged_into = NULL`) never alter live categories.
+#[test]
+fn merged_duplicate_tombstone_role_counts_for_survivor() {
+    let a_dir = crate::test_support::TempDir::new("roles-tombstone-a");
+    let b_dir = crate::test_support::TempDir::new("roles-tombstone-b");
+    let a = vault(&a_dir);
+    let b = vault(&b_dir);
+
+    let ax = a
+        .create_category("Kaution".into(), None, "tag".into(), "".into())
+        .unwrap();
+    let ay = a
+        .create_category("Kaution Alt".into(), None, "tag".into(), "".into())
+        .unwrap();
+    let a_other = a
+        .create_category("Sonstiges".into(), None, "tag".into(), "".into())
+        .unwrap();
+    // Give X an older role (Consumption @ 100) and mark Y merged into X on device A.
+    {
+        let db = a.db().unwrap();
+        db.execute(
+            "UPDATE categories SET uuid = 'uuid-x', role = 'consumption', role_ms = 100 WHERE id = ?1",
+            [ax],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE categories SET uuid = 'uuid-y', deleted_ms = 200, merged_into = 'uuid-x', role = NULL, role_ms = 0 WHERE id = ?1",
+            [ay],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE categories SET uuid = 'uuid-other', role = 'consumption', role_ms = 100 WHERE id = ?1",
+            [a_other],
+        )
+        .unwrap();
+    }
+
+    // Device B still has Y live and gives Y a newer role (`Neutral` @ 500), plus
+    // an ordinary deleted category `uuid-del` with an even newer role (`Loan` @ 900).
+    // It has the name and parent of the live `Sonstiges`, so a merge that matched by name
+    // would show up there.
+    let bx = b
+        .create_category("Kaution".into(), None, "tag".into(), "".into())
+        .unwrap();
+    let by = b
+        .create_category("Kaution Alt".into(), None, "tag".into(), "".into())
+        .unwrap();
+    let b_del = b
+        .create_category("Sonstiges".into(), None, "tag".into(), "".into())
+        .unwrap();
+    {
+        let db = b.db().unwrap();
+        db.execute(
+            "UPDATE categories SET uuid = 'uuid-x', role = 'consumption', role_ms = 100 WHERE id = ?1",
+            [bx],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE categories SET uuid = 'uuid-y', role = 'neutral', role_ms = 500 WHERE id = ?1",
+            [by],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE categories SET uuid = 'uuid-del', deleted_ms = 600, merged_into = NULL, role = 'loan', role_ms = 900 WHERE id = ?1",
+            [b_del],
+        )
+        .unwrap();
+    }
+
+    a.merge_other_vault(b_dir.join("v.db").to_string_lossy().into(), vec![7; 32])
+        .unwrap();
+    let cats = a.list_categories(None, None).unwrap();
+    let x = cats.iter().find(|c| c.name == "Kaution").unwrap();
+    let other = cats.iter().find(|c| c.name == "Sonstiges").unwrap();
+    assert_eq!(x.role, Some(CategoryRole::Neutral));
+    assert_eq!(x.effective_role, CategoryRole::Neutral);
+    assert_eq!(other.role, Some(CategoryRole::Consumption));
+}
+
+/// A role on a duplicate combined into a category counts for it when reading; setting the
+/// category's own role afterwards wins over it, even when the duplicate's stamp is ahead
+/// of the clock.
+#[test]
+fn own_role_change_beats_role_of_merged_duplicate() {
+    let dir = crate::test_support::TempDir::new("roles-merged-dup");
+    let v = vault(&dir);
+    let id = v
+        .create_category("Kaution".into(), None, "tag".into(), "".into())
+        .unwrap();
+    let dup = v
+        .create_category("Kaution alt".into(), None, "tag".into(), "".into())
+        .unwrap();
+    let ahead = crate::dates::now_ms() + 60_000;
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE categories SET uuid = 'u-kaution' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE categories SET uuid = 'u-dup', deleted_ms = 1, merged_into = 'u-kaution',
+                    role = 'neutral', role_ms = ?2 WHERE id = ?1",
+            rusqlite::params![dup, ahead],
+        )
+        .unwrap();
+    }
+    let find = || {
+        v.list_categories(None, None)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == id)
+            .unwrap()
+    };
+    assert_eq!(find().role, Some(CategoryRole::Neutral));
+    assert_eq!(find().effective_role, CategoryRole::Neutral);
+
+    v.set_category_role(id, Some(CategoryRole::Loan)).unwrap();
+    assert_eq!(find().role, Some(CategoryRole::Loan));
+    v.set_category_role(id, None).unwrap();
+    assert_eq!(find().role, None);
+    assert_eq!(find().effective_role, CategoryRole::Consumption);
+}
+
+/// Device A already combined a duplicate `Sparen & Investieren` into the one it moved under
+/// a custom folder; device B still has the duplicate live at the top level, where schema step 48
+/// gave it `investment` (stamp 0). After the sync the duplicate is merged and its seeded
+/// role stays its own: the survivor keeps `Consumption`, as before roles existed.
+#[test]
+fn seeded_role_of_a_duplicate_live_on_another_device_does_not_count() {
+    for reverse in [false, true] {
+        let a_dir = crate::test_support::TempDir::new("roles-seeded-dup-a");
+        let b_dir = crate::test_support::TempDir::new("roles-seeded-dup-b");
+        let a = vault(&a_dir);
+        let b = vault(&b_dir);
+        for (v, dup_live) in [(&a, false), (&b, true)] {
+            let db = v.db().unwrap();
+            db.execute_batch(
+                "INSERT INTO categories(id, parent_id, name, uuid, name_ms, parent_ms)
+                   VALUES (101, NULL, 'Eigener Ordner', 'u-folder', 1, 1);
+                 INSERT INTO categories(id, parent_id, name, uuid, builtin_role, name_ms, parent_ms)
+                   VALUES (102, 101, 'Sparen & Investieren', 'u-live', 'Sparen & Investieren', 1, 2);",
+            )
+            .unwrap();
+            if dup_live {
+                db.execute(
+                    "INSERT INTO categories(id, parent_id, name, uuid, builtin_role, role, role_ms, name_ms)
+                       VALUES (103, NULL, 'Sparen & Investieren', 'u-dup', 'Sparen & Investieren', 'investment', 0, 1)",
+                    [],
+                )
+                .unwrap();
+            } else {
+                db.execute(
+                    "INSERT INTO categories(id, parent_id, name, uuid, builtin_role, name_ms, deleted_ms, merged_into)
+                       VALUES (103, NULL, 'Sparen & Investieren', 'u-dup', 'Sparen & Investieren', 1, 3, 'u-live')",
+                    [],
+                )
+                .unwrap();
+            }
+        }
+        let (dst, src) = if reverse { (&b, &a_dir) } else { (&a, &b_dir) };
+        dst.merge_other_vault(src.join("v.db").to_string_lossy().into(), vec![7; 32])
+            .unwrap();
+        let cats = dst.list_categories(None, None).unwrap();
+        let live: Vec<_> = cats
+            .iter()
+            .filter(|c| c.name == "Sparen & Investieren")
+            .collect();
+        assert_eq!(live.len(), 1, "reverse={reverse}: {live:?}");
+        assert_eq!(live[0].role, None, "reverse={reverse}");
+        assert_eq!(
+            live[0].effective_role,
+            CategoryRole::Consumption,
+            "reverse={reverse}"
+        );
+    }
+}
+
+/// Review of #1833: a seeded role (stamp 0) belongs to the place it was seeded at. A stale
+/// snapshot that still has `Sparen & Investieren` at the top level (seeded `investment`)
+/// must not attach its default to the newer position below an ordinary folder, where the
+/// other device seeded nothing. A default seeded before a later move goes with that move
+/// (roles stay with the category).
+#[test]
+fn seeded_role_follows_the_parent_that_wins_the_merge() {
+    // (role the moved copy holds, effective role expected below the folder)
+    for (moved_role, expected) in [
+        ("NULL", CategoryRole::Consumption),
+        ("'investment'", CategoryRole::Investment),
+    ] {
+        for reverse in [false, true] {
+            let a_dir = crate::test_support::TempDir::new("roles-stale-seed-a");
+            let b_dir = crate::test_support::TempDir::new("roles-stale-seed-b");
+            let a = vault(&a_dir);
+            let b = vault(&b_dir);
+            for v in [&a, &b] {
+                v.db()
+                    .unwrap()
+                    .execute(
+                        "INSERT INTO categories(id, parent_id, name, uuid, name_ms)
+                           VALUES (101, NULL, 'Haushalt', 'u-folder', 1)",
+                        [],
+                    )
+                    .unwrap();
+            }
+            // a: stale, still at the top level with the role schema step 48 seeded there
+            a.db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO categories(id, parent_id, name, uuid, builtin_role, role, role_ms, name_ms, parent_ms)
+                       VALUES (102, NULL, 'Sparen & Investieren', 'u-inv', 'Sparen & Investieren', 'investment', 0, 1, 1)",
+                    [],
+                )
+                .unwrap();
+            // b: moved below the folder later
+            b.db()
+                .unwrap()
+                .execute(
+                    &format!(
+                        "INSERT INTO categories(id, parent_id, name, uuid, builtin_role, role, role_ms, name_ms, parent_ms)
+                           VALUES (102, 101, 'Sparen & Investieren', 'u-inv', 'Sparen & Investieren', {moved_role}, 0, 1, 5)"
+                    ),
+                    [],
+                )
+                .unwrap();
+            let (dst, src) = if reverse { (&b, &a_dir) } else { (&a, &b_dir) };
+            dst.merge_other_vault(src.join("v.db").to_string_lossy().into(), vec![7; 32])
+                .unwrap();
+            let cats = dst.list_categories(None, None).unwrap();
+            let folder = cats.iter().find(|c| c.name == "Haushalt").unwrap();
+            let inv = cats
+                .iter()
+                .find(|c| c.name == "Sparen & Investieren")
+                .unwrap();
+            let case = format!("moved_role={moved_role}, reverse={reverse}");
+            assert_eq!(inv.parent_id, Some(folder.id), "{case}");
+            assert_eq!(inv.effective_role, expected, "{case}");
+        }
+    }
+}

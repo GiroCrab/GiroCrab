@@ -207,13 +207,13 @@ Item {
         Timer { id: restoreSettle; interval: 300; onTriggered: sheet.cookiesRestored = true }
         function startFlow() {
             if (!connection) return
-            // Advanzia: one session per login (AdvanziaLocalSession: a data store per profile);
-            // another login's cookies leave the profile before this login's come back.
-            if (kind === "Advanzia") AppModel.clearPortalSession(kind)
+            // Clear the live session before restoring this connection's saved cookies.
+            if (kind === "Advanzia" || kind === "UnionInvestment") AppModel.clearPortalSession(kind)
             AppModel.restoreWebCookies(connection)
             restoreSettle.restart()
             const files = { TradeRepublic: "TrWebLoginFlow.qml", AmazonOrders: "AmazonWebLoginFlow.qml", Fnz: "FnzWebLoginFlow.qml", Quirion: "QuirionWebLoginFlow.qml",
-                            SchwaebischHall: "SchwaebischHallWebLoginFlow.qml", EquatePlus: "EquatePlusWebLoginFlow.qml", Advanzia: "AdvanziaWebLoginFlow.qml" }
+                            SchwaebischHall: "SchwaebischHallWebLoginFlow.qml", EquatePlus: "EquatePlusWebLoginFlow.qml", Advanzia: "AdvanziaWebLoginFlow.qml",
+                            UnionInvestment: "UnionInvestmentWebLoginFlow.qml" }
             flowLoader.setSource(files[kind] || "PortalWebLoginFlow.qml", { browser: sheet, connection: connection })
         }
         Component.onCompleted: if (connection) { lastConnection = connection; Qt.callLater(startFlow) }

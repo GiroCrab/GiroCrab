@@ -19,7 +19,7 @@ cask "girocrab@nightly" do
     "girocrab@beta",
   ]
   depends_on arch: :arm64
-  depends_on macos: :sonoma
+  depends_on macos: :sequoia
 
   app "GiroCrab.app"
 

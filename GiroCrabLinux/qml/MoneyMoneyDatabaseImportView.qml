@@ -120,8 +120,17 @@ ColumnLayout {
         : step === "accounts" ? Object.keys(choices).some(k => choices[k].selected)
         : step === "banks" ? !categoriesAmbiguous : true
     // categories are to be imported, but some paths name no single category (#1992)
-    readonly property bool categoriesAmbiguous: importCategories && preview !== null
-        && preview.ambiguous_category_paths.length > 0
+    readonly property bool categoriesAmbiguous: importCategories && ambiguousCategoryPaths.length > 0
+    // the tree's ambiguous paths plus those of the chosen accounts' bookings (#2133)
+    readonly property var ambiguousCategoryPaths: {
+        if (!preview) return []
+        const paths = preview.ambiguous_category_paths.slice()
+        for (const a of preview.accounts) {
+            if (!choice(a).selected) continue
+            for (const p of a.ambiguous_category_paths || []) if (!paths.includes(p)) paths.push(p)
+        }
+        return paths
+    }
 
     function next() {
         error = ""
@@ -592,7 +601,7 @@ ColumnLayout {
                     title: qsTr("Daten")
                     footers: [v.categoriesAmbiguous
                               ? qsTr("Nicht eindeutige Kategorien: %1. Dort haben mehrere Kategorien denselben Namen, auch bei anderer Groß- und Kleinschreibung. Benennen Sie sie in GiroCrab oder in dem Programm, das die Datenbank erstellt hat, eindeutig um, oder übernehmen Sie die Kategorien nicht.")
-                                .arg(v.preview.ambiguous_category_paths.join(", ")) : "",
+                                .arg(v.ambiguousCategoryPaths.join(", ")) : "",
                               v.preview && v.preview.replaces_starter_categories && v.importCategories
                               ? qsTr("Die Kategorien ersetzen die GiroCrab-Startkategorien – Ihr Tresor enthält noch keine Buchungen.") : ""]
                     readonly property int groupCount: v.preview ? new Set(v.preview.accounts.map(a => a.group_name).filter(g => g !== "")).size : 0

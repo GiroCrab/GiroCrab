@@ -159,6 +159,13 @@ pub struct MoneyMoneyDbAccount {
     /// Where a target of `None` ("new account") goes: the account an earlier import created,
     /// or the bank-synced one it was folded into; `None` = a new account (#1437).
     pub reused_account_id: Option<i64>,
+    /// Category paths that name no single category only because of this account's
+    /// bookings (the transfer category of its uncategorised own-account bookings):
+    /// like `MoneyMoneyDbPreview::ambiguous_category_paths`, but only while the
+    /// account is imported (#2133).
+    #[uniffi(default = [])]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub ambiguous_category_paths: Vec<String>,
 }
 
 /// One bank login in MoneyMoney. Secrets are never part of this record.
@@ -253,7 +260,8 @@ pub struct MoneyMoneyDbPreview {
     pub replaces_starter_categories: bool,
     /// Category paths that name no single category (several categories share
     /// the name, also with other case): the import refuses them while
-    /// categories are imported (#1992).
+    /// categories are imported (#1992). Paths that only some accounts' bookings
+    /// use are in `MoneyMoneyDbAccount::ambiguous_category_paths`.
     pub ambiguous_category_paths: Vec<String>,
     /// The database file that was read (inside the folder, if one was given).
     pub database_path: String,
@@ -1915,6 +1923,18 @@ struct AccountRows {
     opening: bool,
 }
 
+impl AccountRows {
+    /// Whether one of these bookings or split parts goes to [`TRANSFERS`]: one
+    /// to or from another own account without a category (`mm_row`). Built from
+    /// the rows the import stores, so pending and skipped bookings don't count.
+    fn uses_transfer_category(&self) -> bool {
+        let transfers = [TRANSFERS.to_string()];
+        self.rows.iter().any(|r| {
+            r.category_parts == transfers || r.splits.iter().any(|p| p.category_parts == transfers)
+        })
+    }
+}
+
 impl Source {
     /// The account groups from the top level down to `key`: (rowid, name).
     /// Groups without a name are skipped.
@@ -2011,19 +2031,6 @@ impl Source {
         } else {
             s
         }
-    }
-
-    /// Whether some imported booking or split part goes to [`TRANSFERS`]: one
-    /// to or from another own account without a category (`mm_row`). Built from
-    /// the rows the import stores, so pending and skipped bookings don't count.
-    fn uses_transfer_category(&self) -> bool {
-        let transfers = [TRANSFERS.to_string()];
-        self.accounts.iter().any(|a| {
-            self.rows_for(a).rows.iter().any(|r| {
-                r.category_parts == transfers
-                    || r.splits.iter().any(|p| p.category_parts == transfers)
-            })
-        })
     }
 
     /// The other own MoneyMoney account a booking's counter account points to:
@@ -2991,8 +2998,8 @@ fn replaces_starter_categories(conn: &Connection, src: &Source) -> CoreResult<bo
 /// the database share the path (names compared ignoring case, as the import
 /// does), or, when the vault keeps its tree, the path matches several live
 /// categories there (names that differ only in case). The import would put
-/// them together without asking, so it refuses them. The vault side also
-/// covers the transfer category of uncategorised own-account bookings.
+/// them together without asking, so it refuses them. The transfer category of
+/// uncategorised own-account bookings is `ambiguous_transfer_path`.
 fn ambiguous_category_paths(
     conn: &Connection,
     src: &Source,
@@ -3003,13 +3010,8 @@ fn ambiguous_category_paths(
     for path in &src.categories.order {
         *count.entry(key(path)).or_default() += 1;
     }
-    let transfers = vec![TRANSFERS.to_string()];
-    let mut paths: Vec<&Vec<String>> = src.categories.order.iter().collect();
-    if !count.contains_key(&key(&transfers)) && src.uses_transfer_category() {
-        paths.push(&transfers);
-    }
     let (mut out, mut reported) = (Vec::new(), HashSet::new());
-    for path in paths {
+    for path in &src.categories.order {
         if count.get(&key(path)).is_some_and(|&n| n > 1) {
             if reported.insert(key(path)) {
                 out.push(path.join(" › "));
@@ -3036,6 +3038,25 @@ fn ambiguous_category_paths(
         }
     }
     Ok(out)
+}
+
+/// [`TRANSFERS`] when several live categories of the vault share its name. It
+/// counts only for accounts with bookings for it (#2133), and only when the
+/// database has no category of that name (its tree is checked then) and the
+/// vault keeps its tree.
+fn ambiguous_transfer_path(
+    conn: &Connection,
+    src: &Source,
+    keeps_tree: bool,
+) -> CoreResult<Option<String>> {
+    let in_tree = src.categories.order.iter().any(|p| match p.as_slice() {
+        [name] => name.to_lowercase() == TRANSFERS.to_lowercase(),
+        _ => false,
+    });
+    if in_tree || !keeps_tree {
+        return Ok(None);
+    }
+    Ok((categories_named(conn, None, TRANSFERS)?.len() > 1).then(|| TRANSFERS.to_string()))
 }
 
 /// Every way to connect a MoneyMoney bank login, best first (FinTS, own
@@ -3082,6 +3103,8 @@ fn preview(
     let mut first: Option<String> = None;
     let mut last: Option<String> = None;
     let (mut existing_accounts, ambiguous) = find_existing_accounts(conn, src)?;
+    let replaces = replaces_starter_categories(conn, src)?;
+    let transfers = ambiguous_transfer_path(conn, src, !replaces)?;
     for a in &src.accounts {
         let r = src.rows_for(a);
         let bank = src.bank(a.bank_key);
@@ -3104,6 +3127,10 @@ fn preview(
             (x, y) => x.or(y),
         };
         last = last.max(l.clone());
+        let ambiguous_category_paths = match &transfers {
+            Some(t) if r.uses_transfer_category() => vec![t.clone()],
+            _ => Vec::new(),
+        };
         accounts.push(MoneyMoneyDbAccount {
             mm_id: a.id,
             name: src.account_name(a),
@@ -3140,6 +3167,7 @@ fn preview(
             balance_source: r.balance_source,
             closed: a.closed,
             reused_account_id: reused_account(conn, a)?,
+            ambiguous_category_paths,
         });
     }
     let mut banks = Vec::new();
@@ -3186,7 +3214,6 @@ fn preview(
             }
         }
     }
-    let replaces = replaces_starter_categories(conn, src)?;
     Ok(MoneyMoneyDbPreview {
         database_path,
         statement_count: listed.len() as u32,
@@ -3531,7 +3558,7 @@ fn import(
         created_groups: Vec::new(),
     };
     if options.import_categories {
-        cx.import_categories()?;
+        cx.import_categories(plan.iter().any(|(_, _, r)| r.uses_transfer_category()))?;
     }
     for (choice, a, r) in plan {
         cx.report.state.account_index += 1;
@@ -3575,10 +3602,14 @@ struct ImportCtx<'a> {
 }
 
 impl ImportCtx<'_> {
-    fn import_categories(&mut self) -> CoreResult<()> {
+    /// `uses_transfers`: a chosen account has bookings for [`TRANSFERS`].
+    fn import_categories(&mut self, uses_transfers: bool) -> CoreResult<()> {
         let conn = self.conn;
         let replaces = replaces_starter_categories(conn, self.src)?;
-        let ambiguous = ambiguous_category_paths(conn, self.src, !replaces)?;
+        let mut ambiguous = ambiguous_category_paths(conn, self.src, !replaces)?;
+        if uses_transfers {
+            ambiguous.extend(ambiguous_transfer_path(conn, self.src, !replaces)?);
+        }
         if !ambiguous.is_empty() {
             // before the first write; the import is one transaction anyway
             return Err(CoreError::invalid(trf(
@@ -4313,3 +4344,35 @@ fn statement_files(explicit: Option<String>, found: Option<PathBuf>) -> Option<S
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+// Outside `tests.rs`: this test needs the per-account field, the ones there run
+// against the code before it too (`docs/fix-proof.md`).
+#[cfg(test)]
+mod account_paths_tests {
+    use super::tests::{PW, card_transfer, fake_db_with, vault_with_transfer_twins};
+
+    /// The preview names twins of the transfer category at the accounts whose
+    /// booked bookings go there, so the dialog weighs only the chosen ones (#2133).
+    #[test]
+    fn preview_names_transfer_twins_at_their_account() {
+        let v = vault_with_transfer_twins();
+        let paths = |booked: u8| {
+            let p = v
+                .preview_moneymoney_database(
+                    fake_db_with(false, &card_transfer(booked)),
+                    PW.into(),
+                    None,
+                )
+                .unwrap();
+            assert!(p.ambiguous_category_paths.is_empty());
+            p.accounts
+                .into_iter()
+                .filter(|a| !a.ambiguous_category_paths.is_empty())
+                .map(|a| (a.mm_id, a.ambiguous_category_paths))
+                .collect::<Vec<_>>()
+        };
+        // still pending: the import skips it
+        assert_eq!(paths(0), []);
+        assert_eq!(paths(1), [(2, vec!["Umbuchungen".to_string()])]);
+    }
+}

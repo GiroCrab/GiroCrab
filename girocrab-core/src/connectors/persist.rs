@@ -1855,6 +1855,9 @@ pub(crate) fn store_fetch(
             let none = HashSet::new();
             let like = format!("{}%", prefix.replace('%', "").replace('_', "\\_"));
             for (account_ref, acc_id) in &account_ids {
+                if data.holds_incomplete.contains(account_ref) {
+                    continue;
+                }
                 let current = current.get(account_ref.as_str()).unwrap_or(&none);
                 let stale: Vec<(i64, String)> = {
                     let mut q = tx.prepare(
