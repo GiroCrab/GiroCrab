@@ -258,10 +258,14 @@ jobs:
         with:
           tool: cargo-cyclonedx
       - name: Generate SBOMs
+        env:
+          TAG_NAME: ${{ github.ref_name }}
         run: |
-          for manifest in Cargo.toml GiroCrabLinux/Cargo.toml GiroCrabWindows/Cargo.toml; do
-            cargo cyclonedx --manifest-path "$manifest" --format json
-          done
+          scripts/set-windows-version.sh "$TAG_NAME"
+          # Inventory all targets for the shared workspace and the multi-architecture Linux packages.
+          cargo cyclonedx --manifest-path Cargo.toml --target all --format json
+          cargo cyclonedx --manifest-path GiroCrabLinux/Cargo.toml --target all --format json
+          cargo cyclonedx --manifest-path GiroCrabWindows/Cargo.toml --target x86_64-pc-windows-msvc --format json
           # cargo-cyclonedx writes one file per package next to its Cargo.toml; the file name differs
           # between tool versions, so collect every new untracked JSON file instead of guessing it.
           git ls-files --others --exclude-standard -- '*.json' > sbom-files.txt
