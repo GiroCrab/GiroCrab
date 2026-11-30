@@ -10,7 +10,8 @@ use super::*;
 /// ([`switched_source_candidates`], one-to-one): same account, booking and
 /// value date, amount, purpose and counterparty. The MT940 row (`c…`) goes and
 /// the camt row stays. An MT940 row that carries data a merge cannot move
-/// (split parts, documents, refund, loan or securities links) stays beside it.
+/// (split parts, a newer removal of split parts, documents, refund, loan or
+/// securities links) stays beside it.
 /// A later fetch skips the deleted id, so the booking is not stored again.
 /// A pair a fetch matches only by the original counterparty (#1721) is not
 /// found: the vault does not store that name, so both rows stay.
@@ -63,15 +64,17 @@ pub(crate) fn merge_switched_duplicates(conn: &Connection) -> CoreResult<()> {
         // The camt row always stays: it holds the bank reference (camt export)
         // and no device's link data decides which row goes, so a merge cannot
         // hide both.
-        if !fixed_data(conn, mt940_id)? {
+        if !fixed_data(conn, mt940_id, *camt_id)? {
             merge_into(conn, mt940_id, *camt_id)?;
         }
     }
     Ok(())
 }
 
-/// Whether booking `id` carries data that [`merge_into`] does not move.
-fn fixed_data(conn: &Connection, id: i64) -> CoreResult<bool> {
+/// Whether the MT940 row `id` carries data that [`merge_into`] does not move:
+/// links, split parts, or a newer split edit that removed the parts the camt
+/// row `camt` still has (a sync merge would take that empty list).
+fn fixed_data(conn: &Connection, id: i64, camt: i64) -> CoreResult<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)
              OR EXISTS (SELECT 1 FROM booking_documents WHERE booking_id = ?1)
@@ -80,8 +83,11 @@ fn fixed_data(conn: &Connection, id: i64) -> CoreResult<bool> {
              OR EXISTS (SELECT 1 FROM loan_links WHERE transaction_id = ?1)
              OR EXISTS (SELECT 1 FROM offline_loan_payments
                          WHERE payment_id = ?1 OR source_id = ?1)
-             OR EXISTS (SELECT 1 FROM security_transactions WHERE cash_transaction_id = ?1)",
-        [id],
+             OR EXISTS (SELECT 1 FROM security_transactions WHERE cash_transaction_id = ?1)
+             OR ((SELECT splits_ms FROM transactions WHERE id = ?1)
+                     > (SELECT splits_ms FROM transactions WHERE id = ?2)
+                 AND EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id = ?2))",
+        params![id, camt],
         |r| r.get(0),
     )?)
 }
@@ -365,6 +371,25 @@ mod tests {
                  cash_transaction_id) VALUES (1, 'wp-1', '2026-11-20', ?1)",
             [m],
         )
+        .unwrap();
+        merge_switched_duplicates(&conn).unwrap();
+        assert_eq!(live(&conn), [m, c]);
+    }
+
+    /// The MT940 row's split parts were removed after the camt row was split:
+    /// the merge moves no split state, so both rows stay and the removal
+    /// survives.
+    #[test]
+    fn newer_split_removal_on_the_mt940_row_keeps_both_rows() {
+        let conn = vault();
+        let m = mt940(&conn, 1);
+        let c = camt(&conn, "R1");
+        conn.execute_batch(&format!(
+            "UPDATE transactions SET splits_ms = 20 WHERE id = {m};
+             UPDATE transactions SET splits_ms = 10 WHERE id = {c};
+             INSERT INTO transaction_splits(transaction_id, amount_cents, uuid, position)
+                 VALUES ({c}, -1299, 's1', 0);"
+        ))
         .unwrap();
         merge_switched_duplicates(&conn).unwrap();
         assert_eq!(live(&conn), [m, c]);
