@@ -1099,13 +1099,18 @@ pub(crate) fn find_or_create_category(
             }
         };
         // Preserve the importer's established transfer semantics explicitly;
-        // this role never grants localisation of an imported name.
+        // this role never grants localisation of an imported name. The `neutral`
+        // role (stamp 0, like schema step 48 seeds it) is what classifies the
+        // bookings (#931); it never overrides a role choice (`role_ms > 0`,
+        // including a reset to inherit).
         if matches!(
             folded.as_str(),
             "umbuchung" | "umbuchungen" | "geldtransit" | "transfer" | "transfers"
         ) {
             conn.execute(
-                "UPDATE categories SET builtin_role='import:transfers' WHERE id=?1",
+                "UPDATE categories SET builtin_role = 'import:transfers',
+                        role = CASE WHEN role IS NULL AND role_ms = 0 THEN 'neutral' ELSE role END
+                  WHERE id = ?1",
                 [id],
             )?;
         }
@@ -1929,7 +1934,7 @@ fn sample(r: &MmRow, i: i64, account_id: i64, merchants: &MerchantRules) -> Book
     // preview of an import: no connection yet, a payment service reads as before
     let paypal = b.account_kind == AccountKind::PaymentService;
     // Preview names are imported user text, never built-in category roles.
-    enrich(&mut b, merchants, paypal, "");
+    enrich(&mut b, merchants, paypal, None);
     b.is_salary = crate::salary::salary_signal(&b);
     b
 }
