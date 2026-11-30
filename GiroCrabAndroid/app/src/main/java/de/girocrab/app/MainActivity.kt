@@ -338,8 +338,9 @@ fun GiroCrabRoot(
                         unlockMessage = null
                         demoEscape = false
                         request.unlock { result ->
-                            // Reading the data is the mapper's job (#1429, 3.1); the handle is
-                            // closed as soon as the copy exists, so the ViewModel holds no handle.
+                            // Reading the data is the mapper's job (#1429, 3.1). The handle goes to
+                            // the ViewModel, which keeps it for the unlocked session and closes it
+                            // on lock/teardown (#1880); only a failing read closes it right here.
                             unlockMessage = if (result is UnlockResult.Opened) {
                                 adoptOwnSnapshot(vm, result.vault, "Tresor geöffnet, Inhalt aber nicht lesbar")
                             } else {

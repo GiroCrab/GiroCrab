@@ -122,4 +122,31 @@ class AppViewModelHandleTest {
         assertEquals("the state has to be locked even if closing the handle fails", VaultState.Locked, vm.state.value.vaultState)
         assertTrue("and no snapshot may stay behind", vm.state.value.data.bookings.isEmpty())
     }
+
+    /**
+     * The import runs on an executor and posts its result later, with no lifecycle check. If the
+     * activity is gone by then, `onCleared` already closed the previous handle — the incoming one
+     * must not be stored, or it would hold the master key with nobody left to close it (review on
+     * #2213).
+     */
+    @Test
+    fun anImportThatArrivesAfterTeardownIsClosedInsteadOfStored() {
+        val store = androidx.lifecycle.ViewModelStore()
+        val vm = androidx.lifecycle.ViewModelProvider(
+            store,
+            androidx.lifecycle.ViewModelProvider.NewInstanceFactory(),
+        )[AppViewModel::class.java]
+        store.clear() // what the activity does on finish: onCleared()
+
+        val late = FakeVault()
+        vm.adoptOwnVault(VaultSnapshot(), late)
+
+        assertTrue("the handle of a dead owner has to be closed", late.closed)
+        assertTrue("nothing may be adopted anymore", vm.state.value.data.bookings.isEmpty())
+        assertEquals(
+            "and the state must not claim an open vault",
+            VaultState.Locked,
+            vm.state.value.vaultState,
+        )
+    }
 }

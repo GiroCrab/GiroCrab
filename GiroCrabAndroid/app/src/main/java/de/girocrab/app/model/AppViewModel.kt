@@ -79,6 +79,8 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     private var ownVault: OwnVault? = null
     /** A background lock that arrived before the vault did (import still running). */
     private var pendingBackgroundLock = false
+    /** Set in [onCleared]; a late import result must never resurrect a dead owner. */
+    private var cleared = false
 
     init { bootstrap() }
 
@@ -95,6 +97,13 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     }
 
     private fun adoptOwn(snapshot: VaultSnapshot, vault: OwnVault?) {
+        if (cleared) {
+            // The import finished after the activity was gone (review on #2213): the result belongs
+            // to nobody, and storing the handle would keep the master key reachable until GC. Close
+            // it here — `onCleared` already closed the previous one, so this is the only owner left.
+            if (vault != null) closeQuietly(vault)
+            return
+        }
         // A second adoption (import after an unlock) must not leak the handle it replaces.
         if (ownVault !== vault) closeOwnVault()
         ownVault = vault
@@ -203,8 +212,12 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     private fun closeOwnVault() {
         val vault = ownVault
         ownVault = null
+        if (vault != null) closeQuietly(vault)
+    }
+
+    private fun closeQuietly(vault: OwnVault) {
         try {
-            vault?.close()
+            vault.close()
         } catch (_: Exception) {
             // Deliberately dropped: see above.
         }
@@ -212,6 +225,7 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
 
     /** The activity is gone for good; the session handle must not outlive it. */
     override fun onCleared() {
+        cleared = true
         closeOwnVault()
         super.onCleared()
     }
