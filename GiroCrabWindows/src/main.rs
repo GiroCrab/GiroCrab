@@ -1412,29 +1412,47 @@ const ADD_BANK_TIMEOUT: Duration = Duration::from_secs(30);
 const ADD_PANIC_MSG: &str = "Interner Fehler beim Einrichten der Bank. Bitte in der Liste nachsehen, \
 ob sie angelegt wurde, und den Fehler über „Problem melden“ schicken.";
 
-/// Führt `work` in einem Arbeitsfaden aus, wartet höchstens `timeout` und macht aus einem Panic
-/// einen Fehler. Beides fehlte: die Ereignisschleife erfährt das Ergebnis nur über diesen Rückgabewert,
-/// ein Panic oder ein steckender Aufruf ließen den Dialog dauerhaft auf „wird eingerichtet …“ stehen,
-/// ohne Abbruch und ohne Meldung.
+#[cfg(test)]
 fn run_guarded<T, F>(timeout: Duration, work: F) -> Result<T, String>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, String> + Send + 'static,
 {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-            .unwrap_or_else(|_| Err(ADD_PANIC_MSG.to_string()));
-        let _ = tx.send(result);
-    });
-    // Kein „unverändert“: der Faden ist abgekoppelt und kann später noch schreiben. Das
-    // Ergebnis ist an dieser Stelle unbekannt, und die Meldung muss das sagen.
-    rx.recv_timeout(timeout)
-        .unwrap_or_else(|_| Err(guard_timeout_msg(timeout)))
+    run_guarded_traced(timeout, work).0
 }
 
-/// Meldung, wenn `run_guarded` die Frist überschreitet. Nur dieser Zweig des Wächters erzeugt sie;
-/// daran erkennt das Protokoll die Zeitüberschreitung (#2070), nicht an der Dauer des Versuchs.
+/// Wartet höchstens `timeout` auf den Arbeitsfaden und liefert zusätzlich den Grund fürs Protokoll,
+/// wenn der Wächter selbst einen Fehler meldet.
+fn run_guarded_traced<T, F>(timeout: Duration, work: F) -> (Result<T, String>, Option<&'static str>)
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    use std::sync::mpsc::RecvTimeoutError;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+            Ok(result) => (result, None),
+            Err(_) => (Err(ADD_PANIC_MSG.into()), Some("panic")),
+        };
+        let _ = tx.send(result);
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(RecvTimeoutError::Disconnected) => {
+            (Err(ADD_PANIC_MSG.into()), Some("worker-disconnected"))
+        }
+        // Kein „unverändert“: der Faden ist abgekoppelt und kann später noch schreiben. Das
+        // Ergebnis ist an dieser Stelle unbekannt, und die Meldung muss das sagen.
+        Err(RecvTimeoutError::Timeout) => (
+            Err(guard_timeout_msg(timeout)),
+            Some("timeout still_running=true"),
+        ),
+    }
+}
+
+/// Meldung, wenn der Wächter die Frist überschreitet.
 fn guard_timeout_msg(timeout: Duration) -> String {
     format!(
         "Zeitüberschreitung: Das Einrichten der Bank kam nach {} Sekunden nicht zurück. Der \
@@ -2598,20 +2616,12 @@ fn main() -> Result<(), slint::PlatformError> {
             let worker_vault = v.clone();
             std::thread::spawn(move || {
                 let worker_attempt = attempt.clone();
-                let result = run_guarded(ADD_BANK_TIMEOUT, move || {
+                let (result, cause) = run_guarded_traced(ADD_BANK_TIMEOUT, move || {
                     // Innerhalb der Frist: ein hängendes Schreiben auf der Platte darf den
                     // Zeitauslöser nicht aussperren.
                     worker_attempt.info("step=vault-write");
                     add_bank(&worker_vault, hit.as_ref(), &login, range)
                 });
-                // Panic und Zeitüberschreitung kommen als die Meldung des jeweiligen Wächterzweigs
-                // zurück (bei der Zeitüberschreitung kann der Faden noch weiterlaufen). Ein
-                // gewöhnlicher Fehler behält seinen Text, wie lange der Versuch auch dauerte.
-                let cause = log_trace::guard_cause(
-                    &result,
-                    ADD_PANIC_MSG,
-                    &guard_timeout_msg(ADD_BANK_TIMEOUT),
-                );
                 let done = log_trace::done_line(&result, cause);
                 let ok = result.is_ok();
                 let ui_attempt = attempt.clone();
@@ -3723,14 +3733,24 @@ mod tests {
     }
 
     #[test]
+    fn an_ordinary_bank_add_error_keeps_its_text_and_has_no_guard_cause() {
+        let (result, cause) = run_guarded_traced(Duration::from_secs(5), || {
+            Err::<(), _>(ADD_PANIC_MSG.into())
+        });
+        assert_eq!(result.unwrap_err(), ADD_PANIC_MSG);
+        assert_eq!(cause, None);
+    }
+
+    #[test]
     fn a_wedged_worker_ends_the_wait_with_a_timeout_message() {
         let started = std::time::Instant::now();
-        let result = run_guarded(Duration::from_millis(50), || {
+        let (result, cause) = run_guarded_traced(Duration::from_millis(50), || {
             std::thread::sleep(Duration::from_secs(5));
             Ok(())
         });
         let err = result.expect_err("eine Zeitüberschreitung muss als Fehler zurückkommen");
         assert!(err.contains("Zeitüberschreitung"), "unerwartet: {err}");
+        assert_eq!(cause, Some("timeout still_running=true"));
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 

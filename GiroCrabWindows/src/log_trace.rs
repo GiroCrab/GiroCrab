@@ -51,21 +51,6 @@ pub fn done_line<T>(result: &Result<T, String>, cause: Option<&str>) -> String {
     }
 }
 
-/// Grund eines über `run_guarded` abgesicherten Vorgangs, erkannt am tatsächlichen Ausgang des
-/// Wächters: an der Meldung, die nur sein Panic- bzw. Zeitüberschreitungszweig erzeugt. Nie an
-/// der Dauer, damit ein gewöhnlicher Fehler seinen Text in der Schlusszeile behält.
-pub fn guard_cause<T>(
-    result: &Result<T, String>,
-    panic_msg: &str,
-    timeout_msg: &str,
-) -> Option<&'static str> {
-    match result {
-        Err(e) if e == panic_msg => Some("panic"),
-        Err(e) if e == timeout_msg => Some("timeout still_running=true"),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,31 +60,33 @@ mod tests {
         use std::time::Duration;
         let short = Duration::from_millis(20);
         let timeout_msg = crate::guard_timeout_msg(short);
-        let late: Result<(), String> = crate::run_guarded(short, || {
+        let (late, cause) = crate::run_guarded_traced(short, || {
             std::thread::sleep(Duration::from_millis(500));
             Ok(())
         });
-        assert_eq!(
-            guard_cause(&late, crate::ADD_PANIC_MSG, &timeout_msg),
-            Some("timeout still_running=true")
-        );
+        assert_eq!(late.unwrap_err(), timeout_msg);
+        assert_eq!(cause, Some("timeout still_running=true"));
 
         let long = Duration::from_secs(5);
-        let long_msg = crate::guard_timeout_msg(long);
-        let panicked: Result<(), String> =
-            crate::run_guarded(long, || -> Result<(), String> { panic!("boom") });
-        assert_eq!(
-            guard_cause(&panicked, crate::ADD_PANIC_MSG, &long_msg),
-            Some("panic")
-        );
+        let (panicked, cause) =
+            crate::run_guarded_traced(long, || -> Result<(), String> { panic!("boom") });
+        assert_eq!(panicked.unwrap_err(), crate::ADD_PANIC_MSG);
+        assert_eq!(cause, Some("panic"));
 
-        // Ein gewöhnlicher Fehler bleibt einer, auch wenn die Frist schon verstrichen wäre:
-        // seine Meldung landet unverändert in der Schlusszeile.
-        let ordinary: Result<(), String> =
-            crate::run_guarded(long, || Err("Bank abgelehnt".into()));
-        let cause = guard_cause(&ordinary, crate::ADD_PANIC_MSG, &timeout_msg);
+        let (ordinary, cause) =
+            crate::run_guarded_traced(long, || Err::<(), _>("Bank abgelehnt".into()));
         assert_eq!(cause, None);
         assert_eq!(done_line(&ordinary, cause), "step=done err=Bank abgelehnt");
+
+        // Even an ordinary error with the same text as the guard's timeout keeps its text.
+        let guard_message = crate::guard_timeout_msg(long);
+        let worker_message = guard_message.clone();
+        let (ordinary, cause) = crate::run_guarded_traced(long, || Err::<(), _>(worker_message));
+        assert_eq!(cause, None);
+        assert_eq!(
+            done_line(&ordinary, cause),
+            format!("step=done err={guard_message}")
+        );
     }
 
     #[test]

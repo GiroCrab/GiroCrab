@@ -206,15 +206,15 @@ pub fn sync_connection<S: Stepper, U: Ui>(
     ui: &U,
     begin: impl FnOnce(String) -> Result<S, String>,
 ) -> Result<SyncSummary, String> {
-    let session = match open_session(kind, bank, ui, begin) {
-        Ok(session) => session,
-        Err(e) => {
-            let attempt = crate::log_trace::Attempt::start("sync");
-            attempt.info("step=sync-start");
-            return finish(&attempt, Err(e));
-        }
+    let attempt = crate::log_trace::Attempt::start("sync");
+    attempt.info("step=sync-start");
+    let session = open_session(kind, bank, ui, begin);
+    let (result, cause) = match session {
+        Ok(ref session) => (run_steps(session, ui, &attempt), None),
+        // Setup errors can include the bank name; keep their full text for the caller.
+        Err(e) => (Err(e), Some("setup")),
     };
-    drive(&session, ui)
+    finish(&attempt, result, cause)
 }
 
 /// Asks for the secret if the connector needs one and opens the session with it.
@@ -248,18 +248,13 @@ fn open_session<S, U: Ui>(
     begin(std::mem::take(&mut *secret))
 }
 
-/// Führt den Abruf-Dialog bis zum Ende. Jede Wegmarke kommt mit Laufnummer (`sync#N`) und Dauer ins
-/// Protokoll (#2070): Art der Rückfrage, jeder Poll, die Frist und das Ergebnis.
-pub fn drive<S: Stepper, U: Ui>(session: &S, ui: &U) -> Result<SyncSummary, String> {
-    let attempt = crate::log_trace::Attempt::start("sync");
-    attempt.info("step=sync-start");
-    let result = run_steps(session, ui, &attempt);
-    finish(&attempt, result)
-}
-
 /// Schlusszeile eines Abrufs: `info` bei Erfolg, `warn` bei einem Fehler. Das Ergebnis bleibt unverändert.
-fn finish<T>(attempt: &crate::log_trace::Attempt, result: Result<T, String>) -> Result<T, String> {
-    let done = crate::log_trace::done_line(&result, None);
+fn finish<T>(
+    attempt: &crate::log_trace::Attempt,
+    result: Result<T, String>,
+    cause: Option<&str>,
+) -> Result<T, String> {
+    let done = crate::log_trace::done_line(&result, cause);
     if result.is_ok() {
         attempt.info(&done);
     } else {
@@ -268,6 +263,7 @@ fn finish<T>(attempt: &crate::log_trace::Attempt, result: Result<T, String>) -> 
     result
 }
 
+/// Führt den Abruf-Dialog bis zum Ende und protokolliert Rückfragen, Polls und die Frist (#2070).
 fn run_steps<S: Stepper, U: Ui>(
     session: &S,
     ui: &U,
@@ -410,6 +406,10 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::VecDeque;
 
+    fn drive<S: Stepper, U: Ui>(session: &S, ui: &U) -> Result<SyncSummary, String> {
+        run_steps(session, ui, &crate::log_trace::Attempt::start("sync"))
+    }
+
     fn challenge(kind: ChallengeKind, url: Option<&str>) -> Challenge {
         Challenge {
             kind,
@@ -545,6 +545,28 @@ mod tests {
     }
     fn done() -> Result<SyncStep, String> {
         Ok(SyncStep::Finished { summary: summary() })
+    }
+
+    #[test]
+    fn sync_setup_failures_keep_their_error_text() {
+        let ui = FakeUi::default();
+        let cancelled = sync_connection(
+            ConnectorKind::FinTsGeneric,
+            "Testbank",
+            &ui,
+            |_| -> Result<FakeSession, String> {
+                panic!("cancelling the PIN prompt must not start the session")
+            },
+        );
+        assert_eq!(cancelled.unwrap_err(), CANCELLED);
+
+        let begin_error = sync_connection(ConnectorKind::EnableBanking, "Testbank", &ui, |_| {
+            Err::<FakeSession, _>("Testbank: Sitzung konnte nicht geöffnet werden.".into())
+        });
+        assert_eq!(
+            begin_error.unwrap_err(),
+            "Testbank: Sitzung konnte nicht geöffnet werden."
+        );
     }
 
     #[test]
