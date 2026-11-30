@@ -3756,4 +3756,39 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         );
         assert!(v.list_categories(None, None).unwrap().is_empty());
     }
+
+    #[test]
+    fn find_or_create_category_respects_explicit_reset_to_inherit() {
+        let dir = crate::test_support::TempDir::new("mm-import-role-reset");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let mut cache = HashMap::new();
+        let mut created = 0;
+        let id = {
+            let db = v.db().unwrap();
+            find_or_create_category(&db, &["Umbuchungen".into()], &mut cache, &mut created).unwrap()
+        };
+        let role_of = || {
+            v.list_categories(None, None)
+                .unwrap()
+                .into_iter()
+                .find(|c| c.id == id)
+                .unwrap()
+                .role
+        };
+        assert_eq!(role_of(), Some(CategoryRole::Neutral));
+
+        // Explicitly clear to inherit (`role = NULL, role_ms > 0`): a later CSV
+        // import of the same category must not restore `Neutral`.
+        v.set_category_role(id, None).unwrap();
+        assert_eq!(role_of(), None);
+        cache.clear();
+        {
+            let db = v.db().unwrap();
+            let again =
+                find_or_create_category(&db, &["Umbuchungen".into()], &mut cache, &mut created)
+                    .unwrap();
+            assert_eq!(again, id);
+        }
+        assert_eq!(role_of(), None);
+    }
 }
