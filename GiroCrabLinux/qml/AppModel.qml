@@ -4223,7 +4223,12 @@ QtObject {
         if (!job) return
         // rendered for a vault that is no longer shown (locked or switched meanwhile): nothing of it
         // leaves the app, neither to the printer nor as an export file
-        if (job.generation !== vaultGeneration) { discardPrintPdf(job.path); return }
+        if (job.generation !== vaultGeneration) {
+            discardPrintPdf(job.path)
+            // a PDF export still waits for its answer: it ends, without a file and without a message
+            if (job.done) job.done(false, null, "")
+            return
+        }
         if (job.done) { job.done(ok, failure, job.path); return }   // PDF export (BookingExport.qml)
         if (!ok) {
             errorTitle = qsTr("Drucken nicht möglich")

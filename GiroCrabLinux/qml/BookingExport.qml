@@ -251,7 +251,11 @@ QtObject {
         filter.with_balances = !!withBalances
         // the tag note of exactly this query, taken when it starts (`exportReport`)
         const tagNote = TagFilter.noteFor(filter)
+        // a reply from a vault that is no longer shown makes no file; `failed("")` ends the
+        // caller's busy state without a message (the switch was the user's)
+        const generation = AppModel.vaultGeneration
         AppModel.coreAsync("list_transactions", { filter: filter }, page => {
+            if (generation !== AppModel.vaultGeneration) { failed(""); return }
             let rows = page.transactions
             if (bookingIDs) rows = rows.filter(b => bookingIDs.indexOf(b.id) >= 0)
             const balances = {}
@@ -357,7 +361,8 @@ QtObject {
             path: tmp + "/girocrab-export-" + Date.now() + ".pdf",
             job_name: "",
             generation: AppModel.vaultGeneration,
-            done: (ok, failure, path) => ok ? done(path) : failed(failure || qsTr("PDF konnte nicht erzeugt werden."))
+            // failure null: dropped for a vault switch (AppModel.finishPrintJob), ended without a message
+            done: (ok, failure, path) => ok ? done(path) : failed(failure === null ? "" : (failure || qsTr("PDF konnte nicht erzeugt werden.")))
         }
     }
 
