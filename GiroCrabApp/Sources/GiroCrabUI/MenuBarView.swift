@@ -82,7 +82,8 @@ public enum MenuBarActions {
                 try? await Task.sleep(for: .milliseconds(500))
                 let prompting = model.pendingLogin != nil || model.activeChallenge != nil
                     || model.setupRequest != nil || model.webLoginConnection != nil
-                let busy = model.syncRun != nil || model.syncingConnectionID != nil
+                let busy = refreshBusy(runActive: model.syncRunActive, syncing: model.syncingConnectionID != nil,
+                                       policyChecking: model.bankingPolicyChecking)
                 switch refreshWatchStep(prompting: prompting, busy: busy, idleChecks: &idleChecks) {
                 case .showMain: showMain(); return
                 case .done: return
@@ -97,6 +98,12 @@ public enum MenuBarActions {
     /// Checks in a row without a run before the watch of `refresh()` ends (~3 s): the run can
     /// look idle briefly between two logins or while the banking policy is refreshed.
     nonisolated static let refreshIdleChecks = 6
+
+    /// Work that keeps the watch going: an unfinished run, a login being fetched, or the
+    /// banking policy download the batch waits for. A finished run (summary still open) is idle.
+    nonisolated static func refreshBusy(runActive: Bool, syncing: Bool, policyChecking: Bool) -> Bool {
+        runActive || syncing || policyChecking
+    }
 
     /// One check of the watch after "Aktualisieren".
     nonisolated static func refreshWatchStep(prompting: Bool, busy: Bool, idleChecks: inout Int) -> RefreshWatchStep {
