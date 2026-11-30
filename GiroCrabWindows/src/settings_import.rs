@@ -952,6 +952,7 @@ mod tests {
             balance_source: String::new(),
             closed: false,
             reused_account_id: None,
+            ambiguous_category_paths: Vec::new(),
         }
     }
 
