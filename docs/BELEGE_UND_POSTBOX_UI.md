@@ -72,6 +72,14 @@ ungelesen).
   jeder Änderung neu gelesen; ein älterer Lesevorgang, der spät fertig wird, überschreibt keinen neueren
   (`sidebarCountsGeneration`).
 
+## Mehrfachauswahl (#1968)
+
+Mit ⌘/⇧-Klick lassen sich mehrere Dokumente wählen. Die Vorschau zeigt dann nur die Zahl der gewählten Dokumente. Das
+Kontextmenü (auf eine gewählte Zeile: für die ganze Auswahl, sonst für die angeklickte Zeile) bietet „Konto zuordnen“,
+„Zuordnung aufheben“ (für die gewählten mit Umsatz) und „N Belege löschen …“ (mit Rückfrage); alle anderen Einträge
+sind ausgegraut. Die Änderung läuft in einem Auftrag abseits des Hauptthreads, danach wird einmal neu geladen. Gelesen
+wird nur ein einzeln gewähltes Dokument.
+
 ## Export
 
 „N exportieren …“ exportiert genau die Dokumente, die in der Liste stehen (nach Jahren sortiert); ohne Filter heißt der
@@ -83,9 +91,11 @@ eine leere ID-Liste hieße im Core „alle“).
 
 Die Filter stehen untereinander ohne Beschriftungsspalte (die Auswahlfelder zeigen auf dem iPhone nur ihren Wert), die
 Filter „Nur …“ sind Schalter (iOS hat keine Ankreuzfelder), die Titel sind linksbündig und
-dürfen umbrechen. Überschrift, Filter und Aktionen sind die erste Zeile der Liste und scrollen mit ihr weg (#1526): Fest
-darüber ließen sie der Liste kaum Platz, bei großer Schrift keinen. Ein Tipp auf eine Zeile öffnet die Vorschau als Blatt und markiert das Dokument als gelesen; die
-Auswahl wird danach zurückgesetzt, damit dasselbe Dokument erneut geöffnet werden kann.
+dürfen umbrechen. Bei einer Bedienungshilfen-Schriftgröße nutzt der Dokumenttitel die ganze Textspalte ohne
+Zeilenlimit. Das Datum steht dann unter „Herkunft · Konto“. Überschrift, Filter und Aktionen sind die erste Zeile
+der Liste und scrollen mit ihr weg (#1526). So bleibt auch bei großer Schrift Platz für die Dokumente. Ein Tipp auf
+eine Zeile öffnet die Vorschau als Blatt und markiert das Dokument als gelesen. Die Auswahl wird danach zurückgesetzt,
+damit dasselbe Dokument erneut geöffnet werden kann.
 
 ## Regeln für Änderungen
 

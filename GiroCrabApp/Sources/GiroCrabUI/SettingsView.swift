@@ -116,7 +116,7 @@ struct GeneralSettings: View {
                 Picker("Seitenleiste", selection: $sidebarDensity) {
                     ForEach(SidebarDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
                 }
-                Text("Der Saldo steht in beiden Ansichten neben dem Kontonamen. Großzügig zeigt zusätzlich die Initialen des Kontoinhabers. Kompakt verwendet kleinere Kontosymbole.")
+                Text("Der Saldo steht in beiden Ansichten neben dem Kontonamen. Großzügig zeigt die Bank unter dem Namen und bei mehreren Kontoinhabern deren Initialen. Kompakt verwendet kleinere Kontosymbole und zeigt Konten einzeilig, außer bei gleichnamigen Konten und Suchtreffern.")
                     .appFont(.caption).foregroundStyle(.secondary)
                 #if os(macOS)
                 // iOS: the system's Dynamic Type setting (Einstellungen › Anzeige & Helligkeit).
@@ -154,6 +154,7 @@ struct GeneralSettings: View {
                 Text("Farbe von Abbuchungen in der Buchungsliste: neutral wie der übrige Text, rot wie negative Salden in der Seitenleiste oder kontraststark (orange und blau, auch bei Rot-Grün-Schwäche gut unterscheidbar). Das Vorzeichen bleibt immer sichtbar.")
                     .appFont(.caption).foregroundStyle(.secondary)
             } header: { Text("Ansicht").appSectionHeader() }
+            LogoSettingsSection()
             Section {
                 Picker("Als geprüft markieren", selection: $model.autoReviewDelay) {
                     ForEach(AutoReviewDelay.allCases) { Text($0.title).tag($0) }
@@ -248,7 +249,7 @@ enum SettingsTab: Hashable {
         case "banks": self = .banks
         case "credentials": self = .banks   // FinTS registration now lives under "Banken"
         case "merchants": self = .merchants
-        case "logos": self = .merchants   // merchant logos are a section of "Händler" (#1373)
+        case "logos": self = .general   // the logo provider is a section of "Allgemein" (docs/LOGOS_UI.md)
         case "documents": self = .documents
         case "security": self = .security
         case "external": self = .externalAccess
@@ -258,6 +259,7 @@ enum SettingsTab: Hashable {
     }
 }
 
+/// Einstellungen › Banken. Layout and rules: `docs/BANKEN_EINSTELLUNGEN_UI.md`.
 struct BankConnectionsSettings: View {
     @Environment(\.reportRedaction) private var redaction
     @Environment(AppModel.self) private var model
@@ -286,10 +288,15 @@ struct BankConnectionsSettings: View {
                 }
                 ForEach(model.connections) { c in
                     HStack(spacing: 10) {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        let monogramTile = RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(c.tint.opacity(0.12))
                             .overlay(Text(c.monogram).appFont(.caption, weight: .bold).foregroundStyle(c.tint).sensitive())
                             .frame(width: 30, height: 30)
+                        if let domain = institutionDomainForConnection(connector: c.connector) {
+                            InstitutionLogoIcon(domain: domain, size: 30) { monogramTile }
+                        } else {
+                            monogramTile
+                        }
                         VStack(alignment: .leading, spacing: 1) {
                             Text(c.displayName).fontWeight(.medium).sensitive()
                             Text(protocolName(c.connector) + (c.loginName.isEmpty ? "" : " · \(redaction.masking(c.loginName))"))
@@ -386,9 +393,10 @@ struct BankConnectionsSettings: View {
     }
 }
 
-/// Merchant logos from the internet (GitHub #33), a section of Einstellungen › Händler
-/// (#1373); needs an open vault.
-struct MerchantLogoSettingsSection: View {
+/// Logos from the internet (GitHub #33), a section of Einstellungen › Allgemein: one provider for the
+/// logos of merchants (bookings), banks and brokers (sidebar, bank connections). Layout and rules:
+/// `docs/LOGOS_UI.md`. Needs an open vault.
+struct LogoSettingsSection: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -405,9 +413,9 @@ struct MerchantLogoSettingsSection: View {
             }
             Button("Logo-Cache leeren") { model.clearLogoCache() }
         } header: {
-            Text("Händler-Logos").appSectionHeader()
+            Text("Logos").appSectionHeader()
         } footer: {
-            Text("Ohne Anbieter zeigt GiroCrab mitgelieferte Markenzeichen, sonst Monogramme und Kategorie-Symbole. Mit Anbieter werden Favicons geladen und verschlüsselt im Tresor zwischengespeichert. Übertragen wird nur die Händler-Domain (z. B. lidl.de) – keine Beträge, keine Kontodaten.")
+            Text("Ohne Anbieter zeigt GiroCrab mitgelieferte Markenzeichen, sonst Monogramme und Symbole. Mit Anbieter werden Logos für Händler in Buchungen sowie für Banken und Broker in der Seitenleiste und bei den Bankzugängen geladen und verschlüsselt im Tresor zwischengespeichert. Übertragen wird nur die Website-Domain (z. B. lidl.de) – keine Beträge, keine Kontodaten. Wer Händler-Logos schon eingeschaltet hat, sieht damit auch die Logos der Banken.")
                 .appFont(.footnote)
                 .foregroundStyle(.secondary)
                 .leadingFooter()
@@ -487,10 +495,13 @@ struct SecuritySettings: View {
                 LabeledContent("Verschlüsselung", value: "SQLCipher 4 (AES-256)")
                 LabeledContent("Hauptschlüssel", value: model.isDemo ? String(localized: "Demo-Schlüssel (Wegwerf)") : String(localized: "Schlüsselbund, geschützt durch \(VaultKeyManager.shared.biometryName)"))
                 #if os(macOS)
-                if !model.isDemo {
+                // `--demo-settings security:touchid` shows these rows in the demo (screenshots)
+                if !model.isDemo || model.demoSettingsSheet == "touchid" {
                     Toggle("Beim Entsperren \(VaultKeyManager.shared.biometryName) verlangen", isOn: $requireBiometrics)
+                        .disabled(model.isDemo)
                         .onChange(of: requireBiometrics) { _, on in
-                            guard on != VaultKeyManager.shared.requireBiometrics else { return }
+                            // the demo (screenshot rows) never changes the real key protection
+                            guard !model.isDemo, on != VaultKeyManager.shared.requireBiometrics else { return }
                             Task {
                                 do { try await VaultKeyManager.shared.setRequireBiometrics(on) }
                                 catch {
@@ -499,6 +510,8 @@ struct SecuritySettings: View {
                                 }
                             }
                         }
+                    // read-only in the demo: these are the real device settings
+                    if requireBiometrics { MacAutoLockRows().disabled(model.isDemo) }
                 }
                 #endif
                 LabeledContent("Datei") { Text(vaultPath).sensitive() } // the path names the user
@@ -543,6 +556,46 @@ struct SecuritySettings: View {
 }
 
 #if os(macOS)
+/// Einstellungen › Sicherheit › Tresor, below "Beim Entsperren Touch ID verlangen" (only while
+/// that is on): lock when the main window goes into the Dock or the app is hidden, and after a time
+/// without input (`MacAutoLock`).
+struct MacAutoLockRows: View {
+    @AppStorage(MacAutoLock.onMinimizeKey, store: AppDefaults.store) private var lockOnMinimize = false
+    @AppStorage(MacAutoLock.idleKey, store: AppDefaults.store) private var lockWhenIdle = false
+    @AppStorage(MacAutoLock.idleMinutesKey, store: AppDefaults.store) private var idleMinutes = MacAutoLock.defaultIdleMinutes
+    @Environment(\.textScale) private var textScale
+
+    var body: some View {
+        Toggle("Sperren beim Ablegen im Dock", isOn: $lockOnMinimize)
+            .toggleStyle(.checkbox)
+            .help("Sperrt, sobald das Hauptfenster im Dock abgelegt (⌘M) oder GiroCrab ausgeblendet wird (⌘H).")
+        Toggle(isOn: $lockWhenIdle) {
+            HStack(spacing: 6) {
+                Text("Sperren nach")
+                TextField("Minuten", value: minutes, format: .number)
+                    .labelsHidden()
+                    .multilineTextAlignment(.trailing)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 52 * textScale)
+                    .disabled(!lockWhenIdle)
+                Stepper("Minuten", value: minutes, in: MacAutoLock.idleMinutesRange)
+                    .labelsHidden()
+                    .disabled(!lockWhenIdle)
+                Text("Minuten Inaktivität")
+            }
+        }
+        .toggleStyle(.checkbox)
+    }
+
+    /// The stored minutes, kept inside `MacAutoLock.idleMinutesRange`.
+    private var minutes: Binding<Int> {
+        Binding(
+            get: { MacAutoLock.idleMinutes(in: AppDefaults.store) },
+            set: { idleMinutes = min(max($0, MacAutoLock.idleMinutesRange.lowerBound), MacAutoLock.idleMinutesRange.upperBound) }
+        )
+    }
+}
+
 /// Einstellungen › Updates (nur im Developer-ID-Build mit Sparkle; im App-Store-
 /// oder Xcode-Build ist kein Updater registriert und der Tab fehlt). Bedienbar
 /// auch ohne geöffneten Tresor.

@@ -570,13 +570,21 @@ fn import_with(
     path: &str,
     tweak: impl FnOnce(&mut MoneyMoneyDbImportOptions),
 ) -> MoneyMoneyDbImportResult {
+    try_import_with(v, path, tweak).unwrap()
+}
+
+/// [`import_with`] for an import that may be refused.
+fn try_import_with(
+    v: &Vault,
+    path: &str,
+    tweak: impl FnOnce(&mut MoneyMoneyDbImportOptions),
+) -> CoreResult<MoneyMoneyDbImportResult> {
     let p = v
         .preview_moneymoney_database(path.into(), PW.into(), None)
         .unwrap();
     let mut o = options_from(&p, false);
     tweak(&mut o);
     v.import_moneymoney_database(path.into(), PW.into(), o)
-        .unwrap()
 }
 
 /// The Girokonto's only booking of `cents`.
@@ -2207,7 +2215,7 @@ fn starter_categories_stay_when_the_vault_has_bookings() {
     assert_eq!(v.list_categories(None, None).unwrap().len(), starter);
 }
 
-/// Soft-deleted bookings are no bookings: the vault counts as empty.
+/// Soft-deleted bookings without a category are no bookings: the vault counts as empty.
 #[test]
 fn deleted_bookings_do_not_count_as_existing() {
     let v = vault();
@@ -2645,6 +2653,118 @@ fn brand_banks_with_pseudo_bank_code_map_to_their_connector() {
         Some(ConnectorKind::GoAndGrow)
     );
     assert_eq!(connector_for("", "Bondora"), Some(ConnectorKind::GoAndGrow));
+    // banks without FinTS that GiroCrab reaches through its own login
+    for (code, name) in [("10110600", "Quirin Privatbank"), ("", "quirion")] {
+        assert_eq!(
+            connector_for(code, name),
+            Some(ConnectorKind::Quirion),
+            "{name}"
+        );
+    }
+    for (code, name) in [("70013000", "FNZ Bank"), ("", "ebase")] {
+        assert_eq!(
+            connector_for(code, name),
+            Some(ConnectorKind::Fnz),
+            "{name}"
+        );
+    }
+}
+
+/// A quirion login gets the quirion connector, and its first fetch takes over
+/// the imported clearing account (same IBAN) and depot (the only one without an
+/// IBAN) instead of adding them a second time.
+#[test]
+fn quirion_login_is_connected_and_its_first_fetch_adopts_the_imported_accounts() {
+    let path = fake_db_with(
+        false,
+        "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, systemid, local_storage) VALUES
+           (4, 'DE', '10110600', 'max@example.com', '', 'GEHEIM-4', 'quirion', 'SYS', 'LS');
+         INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) VALUES
+           (6, 4, '1234567890', '10110600', 0, 'DE44101106001234567890', 'EUR', 'Verrechnungskonto', 'Max Mustermann', 0, 0, 6, 0, 0, 'GEHEIM'),
+           (7, 4, '4711', '10110600', 1, '', 'EUR', 'quirion Depot', 'Max Mustermann', 0, 7, 7, 0, 0, 'GEHEIM');",
+    );
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    let bank = p.banks.iter().find(|b| b.mm_id == 4).unwrap();
+    assert_eq!(bank.connector, Some(ConnectorKind::Quirion));
+    assert_eq!(
+        bank.connection_options
+            .first()
+            .map(|o| (o.via, o.key.as_str())),
+        Some((MoneyMoneyDbConnectionVia::OwnApi, "quirion"))
+    );
+    v.import_moneymoney_database(path, PW.into(), options_from(&p, true))
+        .unwrap();
+    let clearing = account_by_name(&v, "Verrechnungskonto").id;
+    let depot = account_by_name(&v, "quirion Depot").id;
+    let (connection, accounts) = {
+        let db = v.db().unwrap();
+        let connection: i64 = db
+            .query_row(
+                "SELECT id FROM bank_connections WHERE connector = 'quirion'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let accounts: i64 = db
+            .query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get(0))
+            .unwrap();
+        (connection, accounts)
+    };
+    let remote = |external_ref: &str, iban: &str, kind| crate::connectors::RemoteAccount {
+        external_ref: external_ref.into(),
+        name: external_ref.into(),
+        owner: "Max Mustermann".into(),
+        iban: iban.into(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind,
+        balance_cents: 100,
+        balance_date: "2026-11-20".into(),
+    };
+    crate::connectors::store_fetch(
+        &v,
+        ConnectorKind::Quirion,
+        connection,
+        crate::connectors::FetchResult {
+            accounts: vec![
+                remote(
+                    "clearing:1",
+                    "DE44101106001234567890",
+                    AccountKind::Checking,
+                ),
+                remote("depot:1:2", "", AccountKind::Brokerage),
+            ],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let db = v.db().unwrap();
+    let after: i64 = db
+        .query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(after, accounts, "no second clearing account or depot");
+    for (id, external_ref) in [(clearing, "clearing:1"), (depot, "depot:1:2")] {
+        let (cid, found): (i64, String) = db
+            .query_row(
+                "SELECT connection_id, external_ref FROM accounts WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((cid, found.as_str()), (connection, external_ref));
+    }
+}
+
+/// A login at a bank that shut down FinTS (Wüstenrot Bank, now OLB) is not turned into a
+/// FinTS login that can never fetch (#2020): the import leaves its accounts unconnected.
+#[test]
+fn bank_without_fints_gets_no_fints_login() {
+    for blz in ["60420000", "60420020"] {
+        assert_eq!(connector_for(blz, "Wüstenrot"), None, "{blz}");
+    }
 }
 
 #[test]
@@ -3473,6 +3593,109 @@ fn starter_wipe_on_import_soft_deletes_starter_categories() {
     );
 }
 
+/// A deleted booking or split with a category keeps the tree: replacing it
+/// would clear the category before an import revives the account (#1992).
+#[test]
+fn categorised_deleted_bookings_keep_the_tree() {
+    for split in [false, true] {
+        let v = vault();
+        v.seed_starter_categories().unwrap();
+        {
+            let db = v.db().unwrap();
+            db.execute_batch(
+                "INSERT INTO account_groups(id, name) VALUES (1, 'G');
+                 INSERT INTO accounts(id, group_id, external_ref, name) VALUES (1, 1, 'x', 'X');
+                 INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents)
+                 VALUES (1, 1, 'e1', '2026-01-01', -5);",
+            )
+            .unwrap();
+            let cat: i64 = db
+                .query_row(
+                    "SELECT id FROM categories WHERE name = 'Supermarkt'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let sql = if split {
+                "INSERT INTO transaction_splits(transaction_id, category_id, amount_cents, uuid, position)
+                 VALUES (1, ?1, -5, 'split-1', 0)"
+            } else {
+                "UPDATE transactions SET category_id = ?1, category_source = 'manual' WHERE id = 1"
+            };
+            db.execute(sql, [cat]).unwrap();
+        }
+        v.set_account_archived(1, true).unwrap();
+        v.delete_account(1).unwrap();
+        let p = v
+            .preview_moneymoney_database(fake_db(), PW.into(), None)
+            .unwrap();
+        assert!(!p.replaces_starter_categories, "split: {split}");
+    }
+}
+
+/// An account imported without categories, then deleted: importing it again
+/// with categories revives its bookings with their manual categories, and
+/// the starter categories and rules they belong to stay (#1992).
+#[test]
+fn revived_account_keeps_manual_categories_and_rules() {
+    let v = vault();
+    v.seed_starter_categories().unwrap();
+    let p = v
+        .preview_moneymoney_database(fake_db(), PW.into(), None)
+        .unwrap();
+    let mut o = options_from(&p, false);
+    o.import_categories = false;
+    v.import_moneymoney_database(fake_db(), PW.into(), o)
+        .unwrap();
+    let cafe = v
+        .list_categories(None, None)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == "Restaurants & Cafés")
+        .unwrap()
+        .id;
+    let booking: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM transactions WHERE counterparty = 'Bäckerei Schmidt'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    v.set_transaction_category(booking, Some(cafe)).unwrap();
+    let rules = v.list_rules().unwrap().len();
+    for a in v.list_accounts().unwrap() {
+        v.set_account_archived(a.id, true).unwrap();
+        v.delete_account(a.id).unwrap();
+    }
+
+    let p = v
+        .preview_moneymoney_database(fake_db(), PW.into(), None)
+        .unwrap();
+    assert!(!p.replaces_starter_categories);
+    v.import_moneymoney_database(fake_db(), PW.into(), options_from(&p, false))
+        .unwrap();
+    let (category, source): (Option<i64>, String) = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT category_id, category_source FROM transactions
+              WHERE id = ?1 AND deleted_ms IS NULL",
+            [booking],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((category, source.as_str()), (Some(cafe), "manual"));
+    assert!(
+        v.list_categories(None, None)
+            .unwrap()
+            .iter()
+            .any(|c| c.id == cafe)
+    );
+    assert!(v.list_rules().unwrap().len() >= rules, "starter rules stay");
+}
+
 #[test]
 fn import_stamps_manual_category_and_note() {
     let v = vault();
@@ -4095,7 +4318,8 @@ fn database_locked_by_running_moneymoney_is_not_a_wrong_password() {
 }
 
 /// Issue #94: MoneyMoney keeps closed accounts with the same IBAN; they must
-/// not all be merged into the one vault account that has this IBAN.
+/// not all be merged into the one vault account that has this IBAN. Which one is
+/// it, the order in MoneyMoney does not decide: both wait for a choice (#1993).
 #[test]
 fn accounts_sharing_an_iban_are_merged_into_different_vault_accounts() {
     let v = vault();
@@ -4123,8 +4347,407 @@ fn accounts_sharing_an_iban_are_merged_into_different_vault_accounts() {
     let p = v
         .preview_moneymoney_database(path, String::new(), None)
         .unwrap();
-    let ids: Vec<Option<i64>> = p.accounts.iter().map(|a| a.existing_account_id).collect();
-    assert_eq!(ids, vec![Some(existing), None]);
+    let ids: Vec<(Option<i64>, bool)> = p
+        .accounts
+        .iter()
+        .map(|a| (a.existing_account_id, a.target_needs_choice))
+        .collect();
+    assert_eq!(ids, vec![(None, true), (None, true)]);
+    // both may still be pointed at it by hand
+    assert!(v.list_accounts().unwrap().iter().any(|a| a.id == existing));
+}
+
+const WALLET_IBAN: &str = "DE89370400440532013000";
+
+/// A database with a EUR and a USD wallet sharing one IBAN (#1993), in this order unless
+/// `usd_first`: four bookings in euro, one in dollars.
+fn wallets_db(usd_first: bool) -> String {
+    let path = temp("wallets.db").to_string_lossy().to_string();
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let (eur, usd) = if usd_first { (2, 1) } else { (1, 2) };
+    conn.execute_batch(&format!(
+        "INSERT INTO accounts (rowid, account, bankcode, iban, currency, name, kind, type, sort) VALUES
+           (1, '', '', '{WALLET_IBAN}', 'EUR', 'Wallet EUR', 0, 0, {eur}),
+           (2, '', '', '{WALLET_IBAN}', 'USD', 'Wallet USD', 0, 0, {usd});
+         INSERT INTO transactions (rowid, local_account_key, amount, currency, timestamp, booked, unformatted_purpose, name, splitted, split_key) VALUES
+           (1, 1, -1.0, 'EUR', 1772712000, 1, 'Eins', 'Laden', 0, 1),
+           (2, 1, -2.0, 'EUR', 1772798400, 1, 'Zwei', 'Laden', 0, 2),
+           (3, 1, -3.0, 'EUR', 1772884800, 1, 'Drei', 'Laden', 0, 3),
+           (4, 1, -4.0, 'EUR', 1772971200, 1, 'Vier', 'Laden', 0, 4),
+           (5, 2, 5.0, 'USD', 1772712000, 1, 'Fünf', 'Store', 0, 5);"
+    ))
+    .unwrap();
+    path
+}
+
+/// A vault account with the wallets' IBAN that the import does not own; `""` = no currency.
+fn wallet(v: &Vault, name: &str, currency: &str, connected: bool) -> i64 {
+    let db = v.db().unwrap();
+    let gid = Vault::ensure_group(&db, "Girokonten", "building.columns", 1).unwrap();
+    let login = connected.then(|| {
+        db.execute(
+            "INSERT INTO bank_connections(connector, display_name, login_name) VALUES ('fints', 'Bank', ?1)",
+            [name],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    });
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, iban, currency, kind, balance_cents)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'checking', 0)",
+        params![login, gid, format!("bank:{name}"), name, WALLET_IBAN, currency],
+    )
+    .unwrap();
+    db.last_insert_rowid()
+}
+
+/// The preview's (suggested target, needs a choice) of the EUR and the USD wallet.
+fn wallet_targets(v: &Vault, path: &str) -> [(Option<i64>, bool); 2] {
+    let p = v
+        .preview_moneymoney_database(path.into(), String::new(), None)
+        .unwrap();
+    let of = |name: &str| {
+        let a = p.accounts.iter().find(|a| a.name == name).unwrap();
+        (a.existing_account_id, a.target_needs_choice)
+    };
+    [of("Wallet EUR"), of("Wallet USD")]
+}
+
+fn booking_currencies(v: &Vault, account: i64) -> Vec<String> {
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare("SELECT currency FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL")
+        .unwrap();
+    st.query_map([account], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn wallets_sharing_an_iban_get_the_history_of_their_currency() {
+    // #1993: neither MoneyMoney's order nor the order the wallets were set up here decides
+    for usd_first in [false, true] {
+        for usd_created_first in [true, false] {
+            let v = vault();
+            let (eur, usd) = if usd_created_first {
+                let usd = wallet(&v, "Dollar", "USD", false);
+                (wallet(&v, "Euro", "EUR", false), usd)
+            } else {
+                let eur = wallet(&v, "Euro", "EUR", false);
+                (eur, wallet(&v, "Dollar", "USD", false))
+            };
+            let path = wallets_db(usd_first);
+            let case = format!("usd first: {usd_first}, created first: {usd_created_first}");
+            assert_eq!(
+                wallet_targets(&v, &path),
+                [(Some(eur), false), (Some(usd), false)],
+                "{case}"
+            );
+            let p = v
+                .preview_moneymoney_database(path.clone(), String::new(), None)
+                .unwrap();
+            let r = v
+                .import_moneymoney_database(path, String::new(), options_from(&p, false))
+                .unwrap();
+            assert_eq!((r.accounts_merged, r.accounts_created), (2, 0), "{case}");
+            assert_eq!(booking_currencies(&v, eur), vec!["EUR"; 4], "{case}");
+            assert_eq!(booking_currencies(&v, usd), vec!["USD"], "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_wallet_in_another_currency_is_never_the_target() {
+    let v = vault();
+    let usd = wallet(&v, "Dollar", "USD", false);
+    // one the import owns: it would take MoneyMoney's balance
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET external_ref = 'moneymoney-db:77:abcd', balance_cents = 777 WHERE id = ?1",
+            [usd],
+        )
+        .unwrap();
+    let path = wallets_db(false);
+    assert_eq!(
+        wallet_targets(&v, &path),
+        [(None, false), (Some(usd), false)]
+    );
+    // chosen anyway (by an API caller): refused before a booking or the balance is written
+    let p = v
+        .preview_moneymoney_database(path.clone(), String::new(), None)
+        .unwrap();
+    let mut o = options_from(&p, false);
+    for c in &mut o.accounts {
+        c.target_account_id = Some(usd);
+    }
+    let err = v
+        .import_moneymoney_database(path, String::new(), o)
+        .unwrap_err();
+    assert!(err.to_string().contains("in EUR"), "{err}");
+    assert!(booking_currencies(&v, usd).is_empty());
+    assert_eq!(account_by_id(&v, usd).balance_cents, 777);
+    // the refused import is in the Abrufprotokoll, outside the dropped transaction
+    let log = v
+        .list_sync_log(crate::sync_log::SyncLogFilter {
+            connection_id: None,
+            only_errors: false,
+            search: None,
+            limit: 0,
+        })
+        .unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].outcome, crate::sync_log::SyncLogOutcome::Error);
+    assert!(log[0].message.contains("in EUR"), "{}", log[0].message);
+}
+
+#[test]
+fn a_finished_database_import_is_in_the_sync_log() {
+    let v = vault();
+    let path = wallets_db(false);
+    let p = v
+        .preview_moneymoney_database(path.clone(), String::new(), None)
+        .unwrap();
+    v.import_moneymoney_database(path, String::new(), options_from(&p, false))
+        .unwrap();
+    let log = v
+        .list_sync_log(crate::sync_log::SyncLogFilter {
+            connection_id: None,
+            only_errors: false,
+            search: None,
+            limit: 0,
+        })
+        .unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].outcome, crate::sync_log::SyncLogOutcome::Ok);
+    assert_eq!(log[0].imported, 5);
+    // no bank login: the import names the entry itself
+    assert_eq!(log[0].connection_name, "Datenimport");
+}
+
+#[test]
+fn a_refusal_after_a_merge_takes_that_merge_back_too() {
+    // the EUR wallet merges first, then the USD wallet's target is refused: the import is one
+    // transaction, so the EUR target ends up untouched as well (#1993)
+    let v = vault();
+    let eur = wallet(&v, "Euro", "EUR", false);
+    let gbp = wallet(&v, "Pfund", "GBP", false);
+    // one the import owns: a merge would take MoneyMoney's balance
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET external_ref = 'moneymoney-db:77:abcd', balance_cents = 777 WHERE id = ?1",
+            [eur],
+        )
+        .unwrap();
+    let path = wallets_db(false);
+    let p = v
+        .preview_moneymoney_database(path.clone(), String::new(), None)
+        .unwrap();
+    let mut o = options_from(&p, false);
+    for c in &mut o.accounts {
+        c.target_account_id = Some(if c.mm_id == 1 { eur } else { gbp });
+    }
+    let err = v
+        .import_moneymoney_database(path, String::new(), o)
+        .unwrap_err();
+    assert!(err.to_string().contains("in USD"), "{err}");
+    assert!(booking_currencies(&v, eur).is_empty());
+    assert_eq!(account_by_id(&v, eur).balance_cents, 777);
+    let log = v
+        .list_sync_log(crate::sync_log::SyncLogFilter {
+            connection_id: None,
+            only_errors: false,
+            search: None,
+            limit: 0,
+        })
+        .unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].outcome, crate::sync_log::SyncLogOutcome::Error);
+}
+
+#[test]
+fn wallets_in_two_currencies_never_share_an_account_without_one() {
+    // each passes the check alone; together they would mix euro and dollars (#1993)
+    let v = vault();
+    let blank = wallet(&v, "Ohne Währung", "", false);
+    let path = wallets_db(false);
+    let p = v
+        .preview_moneymoney_database(path.clone(), String::new(), None)
+        .unwrap();
+    let mut both = options_from(&p, false);
+    for c in &mut both.accounts {
+        c.target_account_id = Some(blank);
+    }
+    let err = v
+        .import_moneymoney_database(path.clone(), String::new(), both)
+        .unwrap_err();
+    assert!(err.to_string().contains("EUR und USD"), "{err}");
+    assert!(booking_currencies(&v, blank).is_empty());
+    // one of them alone is fine
+    let mut one = options_from(&p, false);
+    for c in &mut one.accounts {
+        c.target_account_id = (c.mm_id == 1).then_some(blank);
+    }
+    v.import_moneymoney_database(path, String::new(), one)
+        .unwrap();
+    assert_eq!(booking_currencies(&v, blank), vec!["EUR"; 4]);
+}
+
+#[test]
+fn the_same_currency_comes_before_none_whatever_its_spelling() {
+    for usd_first in [false, true] {
+        let v = vault();
+        let unknown = wallet(&v, "Ohne Währung", "", false);
+        let eur = wallet(&v, "Euro", "\t eur\n", false);
+        assert_eq!(
+            wallet_targets(&v, &wallets_db(usd_first)),
+            [(Some(eur), false), (Some(unknown), false)],
+            "usd first: {usd_first}"
+        );
+    }
+}
+
+#[test]
+fn equally_good_targets_need_a_choice() {
+    // two of the same currency: no guess, not even "new account"
+    let v = vault();
+    wallet(&v, "Euro 1", "EUR", false);
+    wallet(&v, "Euro 2", "EUR", false);
+    assert_eq!(
+        wallet_targets(&v, &wallets_db(false)),
+        [(None, true), (None, false)]
+    );
+    // a bank-synced one comes before one kept by hand
+    let v = vault();
+    wallet(&v, "Euro von Hand", "EUR", false);
+    let synced = wallet(&v, "Euro", "EUR", true);
+    assert_eq!(
+        wallet_targets(&v, &wallets_db(false)),
+        [(Some(synced), false), (None, false)]
+    );
+    // one without a currency that both wallets fit: neither order decides
+    for usd_first in [false, true] {
+        let v = vault();
+        wallet(&v, "Ohne Währung", "", false);
+        assert_eq!(
+            wallet_targets(&v, &wallets_db(usd_first)),
+            [(None, true), (None, true)],
+            "usd first: {usd_first}"
+        );
+    }
+}
+
+#[test]
+fn an_earlier_import_now_in_another_currency_gets_an_account_of_its_own() {
+    // #1993: the account an earlier import made now has another currency (a fetch changed
+    // it): not suggested, and "Neues Konto" makes one under its own reference instead of
+    // landing in it again (the same reference would merge the two on other devices)
+    let v = vault();
+    let import = |v: &Vault| {
+        let path = wallets_db(false);
+        let p = v
+            .preview_moneymoney_database(path.clone(), String::new(), None)
+            .unwrap();
+        let eur = p.accounts.iter().find(|a| a.name == "Wallet EUR").unwrap();
+        let suggested = (eur.existing_account_id, eur.target_needs_choice);
+        let r = v
+            .import_moneymoney_database(path, String::new(), options_from(&p, false))
+            .unwrap();
+        (suggested, r.accounts_created, r.bookings_new)
+    };
+    import(&v);
+    let old = account_by_name(&v, "Wallet EUR").id;
+    v.db()
+        .unwrap()
+        .execute("UPDATE accounts SET currency = 'GBP' WHERE id = ?1", [old])
+        .unwrap();
+    assert_eq!(import(&v), ((None, false), 1, 4));
+    let new = v
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.name == "Wallet EUR" && a.id != old)
+        .unwrap();
+    assert_eq!(booking_currencies(&v, new.id), vec!["EUR"; 4]);
+    // the old one keeps the first import's bookings, no second set
+    assert_eq!(booking_currencies(&v, old).len(), 4);
+    let ext: String = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT external_ref FROM accounts WHERE id = ?1",
+            [new.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(ext.ends_with(":EUR"), "{ext}");
+    // the next import finds it again
+    assert_eq!(import(&v), ((Some(new.id), false), 0, 0));
+}
+
+#[test]
+fn an_account_of_its_own_stays_when_the_old_one_is_back_in_its_currency() {
+    // #2134: the old account is set back to euro (or has no currency): the account of its
+    // own stays the target, the old one is not suggested and gets nothing a second time
+    for back in ["EUR", ""] {
+        let v = vault();
+        let import = |v: &Vault| {
+            let path = wallets_db(false);
+            let p = v
+                .preview_moneymoney_database(path.clone(), String::new(), None)
+                .unwrap();
+            let eur = p.accounts.iter().find(|a| a.name == "Wallet EUR").unwrap();
+            let suggested = (eur.existing_account_id, eur.target_needs_choice);
+            let r = v
+                .import_moneymoney_database(path, String::new(), options_from(&p, false))
+                .unwrap();
+            (suggested, r.accounts_created, r.bookings_new)
+        };
+        let set_currency = |v: &Vault, id: i64, cur: &str| {
+            v.db()
+                .unwrap()
+                .execute(
+                    "UPDATE accounts SET currency = ?1 WHERE id = ?2",
+                    params![cur, id],
+                )
+                .unwrap();
+        };
+        import(&v);
+        let old = account_by_name(&v, "Wallet EUR").id;
+        set_currency(&v, old, "GBP");
+        import(&v);
+        let new = v
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == "Wallet EUR" && a.id != old)
+            .unwrap();
+        set_currency(&v, old, back);
+        assert_eq!(
+            import(&v),
+            ((Some(new.id), false), 0, 0),
+            "back to {back:?}"
+        );
+        assert_eq!(booking_currencies(&v, new.id).len(), 4, "back to {back:?}");
+        assert_eq!(booking_currencies(&v, old).len(), 4, "back to {back:?}");
+    }
+}
+
+#[test]
+fn a_deleted_account_is_not_found_by_its_iban_alone() {
+    let v = vault();
+    let eur = wallet(&v, "Euro", "EUR", false);
+    v.db()
+        .unwrap()
+        .execute("UPDATE accounts SET deleted_ms = 1 WHERE id = ?1", [eur])
+        .unwrap();
+    assert_eq!(
+        wallet_targets(&v, &wallets_db(false)),
+        [(None, false), (None, false)]
+    );
 }
 
 #[cfg(unix)]
@@ -5032,7 +5655,7 @@ fn the_iban_names_the_source_only_of_a_taken_over_account_in_its_currency() {
                 params![id, ext, currency],
             )
             .unwrap();
-        import_with(
+        let r = try_import_with(
             &v,
             &fake_db_with(false, "UPDATE accounts SET refresh = 16 WHERE rowid = 1;"),
             |o| {
@@ -5041,6 +5664,8 @@ fn the_iban_names_the_source_only_of_a_taken_over_account_in_its_currency() {
                 }
             },
         );
+        // in another currency the import is refused before it writes anything (#1993)
+        assert_eq!(r.is_err(), currency != "EUR", "{ext} {currency}");
         assert_eq!(archived_unix(&v, id), None, "{ext} {currency}");
         assert_eq!(
             archive_unknown(&v.db().unwrap()).unwrap(),
@@ -5168,11 +5793,13 @@ fn a_card_number_names_the_source_only_on_its_login_and_in_its_currency() {
                 params![card, login, currency],
             )
             .unwrap();
-        import_with(&v, &fake_db_with(false, CARD_CLOSED), |o| {
+        let r = try_import_with(&v, &fake_db_with(false, CARD_CLOSED), |o| {
             for c in o.accounts.iter_mut().filter(|c| c.mm_id == 2) {
                 c.target_account_id = Some(card);
             }
         });
+        // in another currency the import is refused before it writes anything (#1993)
+        assert_eq!(r.is_err(), currency != "EUR", "other login: {other_login}");
         assert_eq!(
             archive_state(&v, card),
             (None, 1_790_001_000_124, true),
@@ -5507,6 +6134,203 @@ fn adopt_account_reuses_imported_trade_republic_checking_account_without_iban() 
     }
 }
 
+/// Imported depots (no IBAN) with these numbers on a fresh quirion login.
+fn login_with_imported_depots(numbers: &[&str]) -> (Arc<Vault>, i64, Vec<i64>) {
+    let v = vault();
+    let login = v
+        .add_bank_connection(
+            ConnectorKind::Quirion,
+            String::new(),
+            "nutzer@example.org".into(),
+        )
+        .unwrap();
+    let ids = {
+        let db = v.db().unwrap();
+        let gid = Vault::ensure_group(&db, "Depots", "chart.line.uptrend.xyaxis", 1).unwrap();
+        numbers
+            .iter()
+            .enumerate()
+            .map(|(i, number)| {
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, account_number, currency, kind)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'EUR', 'brokerage')",
+                    params![
+                        login,
+                        gid,
+                        format!("moneymoney-db:dep-{i}"),
+                        format!("Depot {i}"),
+                        *number
+                    ],
+                )
+                .unwrap();
+                db.last_insert_rowid()
+            })
+            .collect()
+    };
+    (v, login, ids)
+}
+
+/// #2112: a depot number matches without leading zeros and spaces, never when
+/// nothing but zeros is left.
+#[test]
+fn depot_numbers_compare_by_digits_without_leading_zeros() {
+    let adopt = |db: &rusqlite::Connection,
+                 login: i64,
+                 external_ref: &str,
+                 number: &str,
+                 fetched: &[&str]| {
+        adopt_account(
+            db,
+            login,
+            external_ref,
+            "",
+            number,
+            "EUR",
+            AccountKind::Brokerage,
+            fetched,
+        )
+        .unwrap()
+    };
+    let (v, login, ids) = login_with_imported_depots(&["0012345678", "998 877 66"]);
+    let db = v.db().unwrap();
+    let fetched = ["99887766", "12345678"];
+    assert_eq!(
+        adopt(&db, login, "depot:1", "99887766", &fetched),
+        Some(ids[1])
+    );
+    assert_eq!(
+        adopt(&db, login, "depot:2", "12345678", &fetched),
+        Some(ids[0])
+    );
+    drop(db);
+    let (v, login, _) = login_with_imported_depots(&["000"]);
+    let db = v.db().unwrap();
+    let fetched = ["0", "11112222"];
+    assert_eq!(adopt(&db, login, "depot:1", "0", &fetched), None);
+}
+
+/// #2112: several depots on a login are matched by their number, never handed
+/// to whichever is fetched first; one to one stays as it was.
+#[test]
+fn depots_without_iban_are_adopted_by_their_number() {
+    let adopt = |db: &rusqlite::Connection,
+                 login: i64,
+                 external_ref: &str,
+                 number: &str,
+                 fetched: &[&str]| {
+        adopt_account(
+            db,
+            login,
+            external_ref,
+            "",
+            number,
+            "EUR",
+            AccountKind::Brokerage,
+            fetched,
+        )
+        .unwrap()
+    };
+    // one imported, two fetched: only the one with its number takes it over
+    let (v, login, ids) = login_with_imported_depots(&["0012345678"]);
+    let db = v.db().unwrap();
+    let fetched = ["87654321", "12345678"];
+    assert_eq!(adopt(&db, login, "depot:1", "87654321", &fetched), None);
+    assert_eq!(
+        adopt(&db, login, "depot:2", "12345678", &fetched),
+        Some(ids[0])
+    );
+    drop(db);
+    // one imported, two fetched, no number fits: nothing is taken over
+    let (v, login, _) = login_with_imported_depots(&["4711"]);
+    let db = v.db().unwrap();
+    let fetched = ["11112222", "33334444"];
+    assert_eq!(adopt(&db, login, "depot:1", "11112222", &fetched), None);
+    assert_eq!(adopt(&db, login, "depot:2", "33334444", &fetched), None);
+    drop(db);
+    // two imported, two fetched: each its own, whatever the order
+    let (v, login, ids) = login_with_imported_depots(&["11112222", "33334444"]);
+    let db = v.db().unwrap();
+    let fetched = ["33334444", "11112222"];
+    assert_eq!(
+        adopt(&db, login, "depot:1", "33334444", &fetched),
+        Some(ids[1])
+    );
+    assert_eq!(
+        adopt(&db, login, "depot:2", "11112222", &fetched),
+        Some(ids[0])
+    );
+    drop(db);
+    // two imported, one fetched, no number fits: no guess either
+    let (v, login, _) = login_with_imported_depots(&["4711", "5822"]);
+    let db = v.db().unwrap();
+    assert_eq!(adopt(&db, login, "depot:1", "9988", &["9988"]), None);
+    drop(db);
+    // one imported, one fetched: taken over as before, whatever its number
+    let (v, login, ids) = login_with_imported_depots(&["4711"]);
+    let db = v.db().unwrap();
+    assert_eq!(
+        adopt(&db, login, "depot:1", "99887766", &["99887766"]),
+        Some(ids[0])
+    );
+}
+
+/// #2112 through the first fetch: two depots, the imported one fits neither
+/// number, so it keeps its history to itself.
+#[test]
+fn first_fetch_with_two_depots_does_not_guess_the_imported_one() {
+    let (v, login, ids) = login_with_imported_depots(&["4711"]);
+    // an unlinked depot of the same bank: the name fallback must not guess either
+    let unlinked = {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, iban, currency, kind, balance_cents, balance_date, sf_symbol, sort_order, created_ms)
+             SELECT NULL, group_id, 'manual:altes-depot', 'Altes Depot', bank_name, '', 'EUR', kind, 0, '2026-11-20', sf_symbol, 2, 1000
+             FROM accounts WHERE id = ?1",
+            params![ids[0]],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    let depot = |external_ref: &str, number: &str| crate::connectors::RemoteAccount {
+        external_ref: external_ref.into(),
+        name: external_ref.into(),
+        owner: "Max Mustermann".into(),
+        iban: String::new(),
+        account_number: number.into(),
+        currency: "EUR".into(),
+        kind: AccountKind::Brokerage,
+        balance_cents: 100,
+        balance_date: "2026-11-20".into(),
+    };
+    crate::connectors::store_fetch(
+        &v,
+        ConnectorKind::Quirion,
+        login,
+        crate::connectors::FetchResult {
+            accounts: vec![depot("depot:1", "11112222"), depot("depot:2", "33334444")],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let db = v.db().unwrap();
+    let external_ref: String = db
+        .query_row(
+            "SELECT external_ref FROM accounts WHERE id = ?1",
+            params![ids[0]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(external_ref, "moneymoney-db:dep-0");
+    let linked: Option<i64> = db
+        .query_row(
+            "SELECT connection_id FROM accounts WHERE id = ?1",
+            params![unlinked],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(linked, None);
+}
+
 /// An imported PayPal account (payment service, EUR, no IBAN) on `connection`.
 fn imported_paypal(db: &rusqlite::Connection, connection: i64, mm_id: &str) -> i64 {
     let gid = Vault::ensure_group(db, "Zahlungsdienste", "creditcard", 1).unwrap();
@@ -5826,4 +6650,143 @@ fn suggests_time_deposit_for_festgeld_names() {
         AccountKind::TimeDeposit
     );
     assert_eq!(kind("Girokonto"), AccountKind::Checking);
+}
+
+/// Two categories of the database on one path (also when only the case
+/// differs) name no single category: the preview lists the path, the import
+/// with categories stores nothing, and one without them works (#1992).
+#[test]
+fn ambiguous_database_categories_stop_the_import() {
+    let path = fake_db_with(
+        false,
+        "INSERT INTO categories (rowid, name, type, group_key, sort) VALUES
+           (6, 'supermarkt', 1, 1, 2),  -- Haushalt › Supermarkt in other case
+           (7, 'Strom', 1, 3, 2);       -- Wohnen › Nebenkosten › Strom again",
+    );
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    assert_eq!(
+        p.ambiguous_category_paths,
+        ["Haushalt › Supermarkt", "Wohnen › Nebenkosten › Strom"]
+    );
+    let err = v
+        .import_moneymoney_database(path.clone(), PW.into(), options_from(&p, false))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("Kategorien: Haushalt › Supermarkt, Wohnen › Nebenkosten › Strom."),
+        "{err}"
+    );
+    assert!(v.list_accounts().unwrap().is_empty(), "nothing is stored");
+    assert!(v.list_categories(None, None).unwrap().is_empty());
+
+    let mut o = options_from(&p, false);
+    o.import_categories = false;
+    let r = v.import_moneymoney_database(path, PW.into(), o).unwrap();
+    assert!(r.bookings_new > 0);
+}
+
+/// Vault categories whose names differ only in case: the import cannot tell
+/// which one a path means while the vault keeps its tree (#1992).
+#[test]
+fn case_only_twins_in_the_vault_are_ambiguous() {
+    let v = vault();
+    // bookings first, so the vault keeps its tree
+    let p = v
+        .preview_moneymoney_database(fake_db(), PW.into(), None)
+        .unwrap();
+    let mut o = options_from(&p, false);
+    o.import_categories = false;
+    v.import_moneymoney_database(fake_db(), PW.into(), o)
+        .unwrap();
+    let own = v
+        .create_category("haushalt".into(), None, "tag".into(), "#123456".into())
+        .unwrap();
+    let twin = v
+        .create_category("HAUSHALT".into(), None, "tag".into(), "#123456".into())
+        .unwrap();
+
+    let p = v
+        .preview_moneymoney_database(fake_db(), PW.into(), None)
+        .unwrap();
+    assert!(!p.replaces_starter_categories);
+    assert_eq!(p.ambiguous_category_paths, ["Haushalt"]);
+    let err = v
+        .import_moneymoney_database(fake_db(), PW.into(), options_from(&p, false))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Kategorien: Haushalt."), "{err}");
+    assert_eq!(v.list_categories(None, None).unwrap().len(), 2);
+
+    // a distinct name resolves it: the path finds the one category left
+    v.update_category(
+        twin,
+        "Haushalt 2".into(),
+        None,
+        "tag".into(),
+        "#123456".into(),
+    )
+    .unwrap();
+    let p = v
+        .preview_moneymoney_database(fake_db(), PW.into(), None)
+        .unwrap();
+    assert!(p.ambiguous_category_paths.is_empty());
+    v.import_moneymoney_database(fake_db(), PW.into(), options_from(&p, false))
+        .unwrap();
+    let cats = v.list_categories(None, None).unwrap();
+    let supermarkt = cats.iter().find(|c| c.name == "Supermarkt").unwrap();
+    assert_eq!(supermarkt.parent_id, Some(own));
+}
+
+/// Twins that differ in a non-ASCII letter's case, and twins of the transfer
+/// category that uncategorised own-account bookings go to, are ambiguous too;
+/// the transfer category only when some booking goes there (#1992).
+#[test]
+fn unicode_and_transfer_twins_are_ambiguous() {
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(fake_db(), PW.into(), None)
+        .unwrap();
+    let mut o = options_from(&p, false);
+    o.import_categories = false;
+    v.import_moneymoney_database(fake_db(), PW.into(), o)
+        .unwrap();
+    for name in ["Ärzte", "ärzte", "Umbuchungen", "UMBUCHUNGEN"] {
+        v.create_category(name.into(), None, "tag".into(), "#123456".into())
+            .unwrap();
+    }
+    let doctors = "INSERT INTO categories (rowid, name, type, group_key, sort)
+                   VALUES (6, 'Ärzte', 1, 0, 4);";
+    let p = v
+        .preview_moneymoney_database(fake_db_with(false, doctors), PW.into(), None)
+        .unwrap();
+    assert_eq!(p.ambiguous_category_paths, ["Ärzte"]);
+
+    // a transfer from the card to the own current account, without a category
+    let transfer = |booked: u8| {
+        format!(
+            "{doctors}
+         INSERT INTO transactions (rowid, local_account_key, account, amount, currency, timestamp,
+           booked, unformatted_purpose, name, splitted, split_key, category_key)
+         VALUES (10, 2, 'DE89370400440532013000', -50.0, 'EUR', 1772712000,
+           {booked}, 'Ausgleich', 'Max Mustermann', 0, 10, 1);"
+        )
+    };
+    // still pending: the import skips it, so nothing goes to the transfer category
+    let p = v
+        .preview_moneymoney_database(fake_db_with(false, &transfer(0)), PW.into(), None)
+        .unwrap();
+    assert_eq!(p.ambiguous_category_paths, ["Ärzte"]);
+    let path = fake_db_with(false, &transfer(1));
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    assert_eq!(p.ambiguous_category_paths, ["Ärzte", "Umbuchungen"]);
+    assert!(
+        v.import_moneymoney_database(path, PW.into(), options_from(&p, false))
+            .is_err()
+    );
+    assert_eq!(v.list_categories(None, None).unwrap().len(), 4);
 }

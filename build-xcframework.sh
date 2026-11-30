@@ -42,6 +42,7 @@ FORCE_IOS=0
 CHECK_ONLY=0
 NO_SIM=0
 NEED_IOS=0
+NEED_SIM=0
 STRICT_ENV=0
 PROFILE=release
 for arg in "$@"; do
@@ -52,6 +53,7 @@ for arg in "$@"; do
     --check) CHECK_ONLY=1 ;;
     --no-sim) NO_SIM=1 ;;
     --need-ios) NEED_IOS=1 ;;
+    --need-sim) NEED_SIM=1 ;;
     --strict-env) STRICT_ENV=1 ;;
     -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
@@ -119,6 +121,11 @@ if [[ $CHECK_ONLY -eq 1 ]]; then
   # Strict checks (notarize.sh) only; plain --check stays as the hooks know it.
   if [[ $NEED_IOS -eq 1 && "$(stamp_value slices)" != *ios* ]]; then
     echo "note: xcframework has no iOS device slice" >&2
+    exit 1
+  fi
+  # Simulator builds (ui-nav-check.sh): "ios-device" must not count as "ios".
+  if [[ $NEED_SIM -eq 1 && ",$(stamp_value slices)," != *,ios,* ]]; then
+    echo "note: xcframework has no iOS simulator slice – rebuild with ./build-xcframework.sh (without --macos-only/--no-sim)" >&2
     exit 1
   fi
   if [[ $STRICT_ENV -eq 1 ]]; then

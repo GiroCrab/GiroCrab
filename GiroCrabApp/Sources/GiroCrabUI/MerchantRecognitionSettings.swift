@@ -43,8 +43,6 @@ struct MerchantRecognitionSettings: View {
                     Text(writeError).appFont(.caption2).foregroundStyle(Theme.tertiary).lineLimit(3)
                 }
             }
-            MerchantLogoSettingsSection()
-                .disabled(!enabled)
             if let loadError {
                 Section {
                     Label("Die Händlerliste konnte nicht geladen werden", systemImage: "exclamationmark.triangle")
@@ -65,6 +63,8 @@ struct MerchantRecognitionSettings: View {
             .disabled(!enabled)
         }
         .formStyle(.grouped)
+        // domain rows report failed writes at the top of the pane, like the switches (#2127)
+        .environment(\.merchantDomainError, $writeError)
         // opened, or a vault swap (demo ↔ own): forget the old vault's switches, read and sort
         .task(id: model.vaultRevision) {
             pending = [:]
@@ -137,6 +137,8 @@ struct MerchantRecognitionSettings: View {
                 if let base = baseName(m) {
                     Text("Kopie von „\(base)“").appFont(.caption2).foregroundStyle(Theme.tertiary)
                 }
+                // logo domain, set here or in a booking's inspector
+                MerchantDomainRow(merchant: m.merchant)
             }
             Spacer()
             Button { editing = MerchantDraft(m) } label: {
@@ -222,6 +224,9 @@ struct MerchantRecognitionSettings: View {
                     .appFont(.caption).foregroundStyle(Theme.secondary).lineLimit(2)
                 if m.replaced {
                     Text("Ersetzt durch eigenen Händler").appFont(.caption2).foregroundStyle(Theme.tertiary)
+                } else {
+                    // a replaced one has no bookings of its own: its copy's row sets the domain
+                    MerchantDomainRow(merchant: m.merchant)
                 }
             }
             Spacer()

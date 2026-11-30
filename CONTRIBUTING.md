@@ -6,6 +6,8 @@ Thanks for helping! / Danke für die Mitarbeit! Issues and PRs may be in English
 bank exports (MT940/CAMT/CSV) or real people's names. Use invented data (e.g. the public example IBAN
 `DE89 3704 0044 0532 0130 00`, "Max Mustermann").
 
+> **Feature freeze (v0.9):** GiroCrab is currently in a feature freeze. Please focus pull requests on **bugfixes, stabilization, and tests** rather than new features. Feature ideas can still be discussed in issues for a later release.
+
 ## Setup
 
 ```bash
@@ -171,6 +173,11 @@ To avoid two people building the same thing (it has happened, e.g. account group
 
 * **Keep PRs small and focused (one concern per PR):** Oversized PRs touching dozens of files or bundling multiple features and schema versions are automatically held for splitting. For larger features, split into (1) schema + core logic and (2) UI + tests.
 * CI runs `cargo fmt --check`, `cargo clippy`, `cargo test -p girocrab-core` and a Swift build.
+* CI also runs **Fix-Proof** ([docs/fix-proof.md](docs/fix-proof.md)): for a `fix:` PR that changes Rust production
+  code of the root workspace, the new or changed Rust tests run once without the fix and once with it. At least one
+  must fail without the fix and pass with it (Swift and port fixes are not checked yet). Check before pushing:
+  `python3 -I tools/fix_proof.py check --base upstream/main`. If a fix cannot be tested automatically, write
+  `Fix-Proof: skip – <reason>` in the PR body.
 * Work through the checklist below. Tick what applies, write "n/a: <why>" for the rest.
 * By contributing you agree to license your work under GPL-3.0-or-later.
 
