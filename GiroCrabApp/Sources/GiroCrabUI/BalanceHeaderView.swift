@@ -63,6 +63,8 @@ struct StreamHeaderCard: View {
     @Environment(\.reportRedaction) private var redaction
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var accessibleBalanceChartHeight: CGFloat = 66
     #endif
     @State private var showDocuments = false
     @AppStorage("showAccountAnalytics") private var showAnalytics: Bool = false
@@ -102,8 +104,57 @@ struct StreamHeaderCard: View {
         ViewLayout.headerAnalysis(statistics: showStatistics, chartCollapsed: chartCollapsed, compact: compactHeader)
     }
 
+    private func balanceSummary(_ hb: (label: String, cents: Int64), stacked: Bool) -> some View {
+        VStack(alignment: stacked ? .leading : .trailing, spacing: 2) {
+            Text(Money.format(hb.cents, currency: model.balanceCurrency))
+                .sensitive(.amounts)
+                .appFont(compactHeader ? .subheadline : .largeTitle, weight: .semibold, monospacedDigit: true)
+                .foregroundStyle(account?.kind == .loan ? Theme.loan : Theme.text)
+                .lineLimit(stacked ? nil : 1)
+                .minimumScaleFactor(stacked ? 1 : 0.6)
+                .fixedSize(horizontal: false, vertical: stacked)
+            if !compactHeader {
+                Text(hb.label).appFont(.caption).foregroundStyle(Theme.secondary)
+                if showLastFetch, let a = account, let fetch = model.lastFetchText(for: a) {
+                    Text(fetch.text)
+                        .sensitive()
+                        .appFont(.caption)
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                        .help(fetch.help ?? "")
+                }
+            }
+            if case .category = model.shownSelection, !model.categoryOtherCurrencies.isEmpty {
+                Text("Zusätzlich: \(model.categoryOtherCurrencies.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
+                    .sensitive(.amounts)
+                    .appFont(.caption, monospacedDigit: true)
+                    .foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
+                    .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
+            }
+            if account == nil, let split = model.headerTotalSplit {
+                Text("Zusätzlich: \(split.others.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
+                    .sensitive(.amounts)
+                    .appFont(.caption, monospacedDigit: true)
+                    .foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
+                    .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
+            }
+        }
+        .contextMenu {
+            Button("\(hb.label) kopieren", systemImage: "doc.on.doc") { copyToPasteboard(Money.clipboard(hb.cents)) }
+        }
+    }
+
     var body: some View {
         @Bindable var model = model
+        let balance = model.headerBalance
+        #if os(iOS)
+        let stackBalance = sizeClass == .compact && dynamicTypeSize.isAccessibilitySize
+            && (model.shownSelection == .allAccounts || account != nil)
+        #else
+        let stackBalance = false
+        #endif
         VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
             HStack(alignment: compactHeader ? .center : .top) {
                 // Minimise the header: more room for the booking list (GitHub #358).
@@ -169,46 +220,14 @@ struct StreamHeaderCard: View {
                 }
                 #endif
                 Spacer()
-                if let hb = model.headerBalance {
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text(Money.format(hb.cents, currency: model.balanceCurrency))
-                            .sensitive(.amounts)
-                            .appFont(compactHeader ? .subheadline : .largeTitle, weight: .semibold, monospacedDigit: true)
-                            .foregroundStyle(account?.kind == .loan ? Theme.loan : Theme.text)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.6)
-                        if !compactHeader {
-                            Text(hb.label).appFont(.caption).foregroundStyle(Theme.secondary)
-                            if showLastFetch, let a = account, let fetch = model.lastFetchText(for: a) {
-                                Text(fetch.text)
-                                    .sensitive()
-                                    .appFont(.caption)
-                                    .foregroundStyle(Theme.secondary)
-                                    .lineLimit(1)
-                                    .help(fetch.help ?? "")
-                            }
-                        }
-                        if case .category = model.shownSelection, !model.categoryOtherCurrencies.isEmpty {
-                            Text("Zusätzlich: \(model.categoryOtherCurrencies.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
-                                .sensitive(.amounts)
-                                .appFont(.caption, monospacedDigit: true)
-                                .foregroundStyle(Theme.secondary)
-                                .lineLimit(1)
-                                .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
-                        }
-                        if account == nil, let split = model.headerTotalSplit {
-                            Text("Zusätzlich: \(split.others.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
-                                .sensitive(.amounts)
-                                .appFont(.caption, monospacedDigit: true)
-                                .foregroundStyle(Theme.secondary)
-                                .lineLimit(1)
-                                .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
-                        }
-                    }
-                    .contextMenu {
-                        Button("\(hb.label) kopieren", systemImage: "doc.on.doc") { copyToPasteboard(Money.clipboard(hb.cents)) }
-                    }
+                if !stackBalance, let balance {
+                    balanceSummary(balance, stacked: false)
                 }
+            }
+
+            if stackBalance, let balance {
+                balanceSummary(balance, stacked: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             if !compactHeader, let a = account, a.kind == .loan {
@@ -218,13 +237,7 @@ struct StreamHeaderCard: View {
             if analysis.controls && model.scope != .investments {
                 VStack(alignment: .leading, spacing: 4) {
                     if analysis.chart {
-                        // iOS: 44 pt = HIG minimum hit region (the chart is tappable);
-                        // macOS: room for the min/max/0 axis labels (GitHub #203).
-                        #if os(iOS)
-                        headerChart.frame(height: 44)
-                        #else
-                        headerChart.frame(height: 56)
-                        #endif
+                        headerChart.frame(height: headerChartHeight)
                     }
                     // below the chart, also while it is hidden (#634)
                     HeaderChartControls(collapsed: $chartCollapsed) { chartUnitMenu }
@@ -232,20 +245,7 @@ struct StreamHeaderCard: View {
             }
 
             if analysis.kpis {
-            #if os(iOS)
-            HStack(spacing: 10) {
-                Text("Konsum \(kpiValue(-model.consumptionThisMonth))").foregroundStyle(Theme.outflow).sensitive(.amounts)
-                Text("Einnahmen \(kpiValue(model.incomeThisMonth))").foregroundStyle(Theme.inflow).sensitive(.amounts)
-                Spacer(minLength: 0)
-            }
-            .appFont(.caption, weight: .medium, monospacedDigit: true)
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
-            #else
-            HStack(spacing: 0) { kpis }
-                .frame(maxWidth: .infinity)
-                .fixedSize(horizontal: false, vertical: true)
-            #endif
+                kpis
             }
 
             filterRow
@@ -256,6 +256,23 @@ struct StreamHeaderCard: View {
     private var isCategory: Bool {
         if case .category = model.shownSelection { return true }
         return false
+    }
+
+    private var usesLargerBalanceAxes: Bool {
+        #if os(iOS)
+        dynamicTypeSize.isAccessibilitySize && chartStyle != .pie && !isCategory
+        #else
+        false
+        #endif
+    }
+
+    private var headerChartHeight: CGFloat {
+        #if os(iOS)
+        // 44 pt is the minimum hit region. Room for the chart axes grows with their labels.
+        usesLargerBalanceAxes ? accessibleBalanceChartHeight : 44
+        #else
+        56
+        #endif
     }
 
     /// Bar width next to the chart type: category sums (line or bars), balance bars.
@@ -293,7 +310,7 @@ struct StreamHeaderCard: View {
         } else if case .category = model.shownSelection {
             CategorySumChart(sums: model.categoryHistory, style: chartStyle)
         } else {
-            BalanceChart(points: model.history) { model.jumpToDay($0) }
+            BalanceChart(points: model.history, usesLargerAxisLabels: usesLargerBalanceAxes) { model.jumpToDay($0) }
         }
     }
 
@@ -302,23 +319,79 @@ struct StreamHeaderCard: View {
         model.selectionFiguresMissing ? "–" : Money.format(cents, currency: model.balanceCurrency)
     }
 
+    #if os(iOS)
+    private var kpis: some View {
+        let consumption = Text("Konsum \(kpiValue(-model.consumptionThisMonth))")
+            .foregroundStyle(Theme.outflow).sensitive(.amounts)
+        let income = Text("Einnahmen \(kpiValue(model.incomeThisMonth))")
+            .foregroundStyle(Theme.inflow).sensitive(.amounts)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                consumption
+                income
+                Spacer(minLength: 0)
+            }
+            .lineLimit(1)
+            VStack(alignment: .leading, spacing: 4) {
+                consumption
+                income
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .appFont(.caption, weight: .medium, monospacedDigit: true)
+    }
+    #else
+    private var kpis: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                consumptionKPI
+                kpiDivider
+                investmentKPI
+                kpiDivider
+                incomeKPI
+                kpiDivider
+                fixedCostsKPI
+            }
+            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 4) {
+                GridRow {
+                    consumptionKPI
+                    investmentKPI
+                }
+                GridRow {
+                    incomeKPI
+                    fixedCostsKPI
+                }
+            }
+            VStack(spacing: 4) {
+                consumptionKPI
+                investmentKPI
+                incomeKPI
+                fixedCostsKPI
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
     /// "Zusätzlich" line of a tile: its value in the currencies other than EUR (#1049); none while loading.
     private func kpiExtra(_ pick: (CurrencyFlow) -> Int64) -> String? {
         model.selectionFiguresMissing ? nil : model.otherCurrencyText(pick)
     }
 
-    @ViewBuilder
-    private var kpis: some View {
+    private var consumptionKPI: some View {
         KPI(title: "Konsumausgaben", subtitle: LocalizedStringKey(model.periodSubtitle), value: kpiValue(-model.consumptionThisMonth), tint: Theme.outflow,
-            extra: kpiExtra { -$0.consumptionCents })
-        kpiDivider
+            extra: kpiExtra { -$0.consumptionCents }, keepsAmountsVisible: true)
+    }
+
+    private var investmentKPI: some View {
         KPI(title: "Investiert", subtitle: "Sparpläne & Perks", value: kpiValue(model.investedThisMonth), tint: Theme.invest,
-            extra: kpiExtra { $0.investedCents })
-        kpiDivider
+            extra: kpiExtra { $0.investedCents }, keepsAmountsVisible: true)
+    }
+
+    private var incomeKPI: some View {
         KPI(title: "Einnahmen", subtitle: LocalizedStringKey(model.periodSubtitle), value: kpiValue(model.incomeThisMonth), tint: Theme.inflow,
-            extra: kpiExtra { $0.incomeCents })
-        kpiDivider
-        fixedCostsKPI
+            extra: kpiExtra { $0.incomeCents }, keepsAmountsVisible: true)
     }
 
     /// Hairline between the flat KPI columns (instead of a bordered tile each).
@@ -337,13 +410,15 @@ struct StreamHeaderCard: View {
         Button { model.showRecurringSheet = true } label: {
             KPI(title: "Fixkosten offen", subtitle: missing ? "Diesen Monat" : "Diesen Monat · \(open) offen",
                 value: missing ? "–" : Money.format(-(model.recurringMonth?.openExpenseCents ?? 0), currency: model.balanceCurrency), tint: Theme.outflow,
-                disclosure: true)
+                disclosure: true, keepsAmountsVisible: true)
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .help("Wiederkehrende Buchungen anzeigen")
         .accessibilityHint("Öffnet die Übersicht der wiederkehrenden Buchungen")
     }
+
+    #endif
 
     @ViewBuilder
     private var filterRow: some View {
@@ -652,6 +727,8 @@ struct KPI: View {
     var disclosure = false
     /// Amounts in currencies other than EUR, which `value` leaves out (#1049).
     var extra: String?
+    /// In the booking header, let the row reflow to make space for the amount.
+    var keepsAmountsVisible = false
 
     var body: some View {
         // Title and amount sit at a fixed distance and the title keeps to one line, so the
@@ -669,11 +746,13 @@ struct KPI: View {
             }
             Text(value).appFont(.title3, weight: .semibold, monospacedDigit: true).foregroundStyle(tint)
                 .lineLimit(1).minimumScaleFactor(0.75)
+                .fixedSize(horizontal: keepsAmountsVisible, vertical: false)
                 .sensitive(.amounts)
             if let extra {
                 Text("Zusätzlich: \(extra)")
                     .appFont(.caption2, monospacedDigit: true).foregroundStyle(Theme.secondary)
-                    .lineLimit(1)
+                    .lineLimit(keepsAmountsVisible ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: keepsAmountsVisible)
                     .sensitive(.amounts)
                     .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
             }
@@ -692,6 +771,7 @@ struct KPI: View {
 struct BalanceChart: View {
     @Environment(AppModel.self) private var model
     let points: [DailyBalance]
+    var usesLargerAxisLabels = false
     /// Click on a day (jump to its bookings).
     var onSelect: ((Date) -> Void)? = nil
     /// Day or bar under the mouse pointer. Only the overlay and the accessibility value read it,
@@ -935,7 +1015,7 @@ struct BalanceChart: View {
     /// Keeps `xStride` at the spacing the axis draws. A new span or text size changes the drawn
     /// spacing without a width change; a stale value could then swallow the next real change.
     private func syncXStride() {
-        let count = Self.xAxisStride(span: xSpan, width: chartWidth.value, textScale: textScale)
+        let count = labelStride(span: xSpan)
         if count != xStride { xStride = count }
     }
 
@@ -986,7 +1066,7 @@ struct BalanceChart: View {
         .onChange(of: points.first?.date) { _, _ in clearHover() }
         .onChange(of: points.count) { _, _ in clearHover() }
         .onChange(of: xSpan) { _, _ in syncXStride() }
-        .onChange(of: textScale) { _, _ in syncXStride() }
+        .onChange(of: axisLabelScale) { _, _ in syncXStride() }
         .onChange(of: style) { _, _ in clearHover() }
         .onChange(of: barUnit) { _, _ in hover.bar = nil }
         .onDisappear { model.chartHoverDay = nil }
@@ -1036,7 +1116,7 @@ struct BalanceChart: View {
                 Circle().fill(Theme.accent).frame(width: 6, height: 6)
                     .offset(x: frame.minX + x - 3, y: frame.minY + y - 3)
                 PlotReadoutLayout(plot: frame, before: x, after: x, left: left) {
-                    readout(m.date.formatted(Self.dayFormat), cents: m.cents)
+                    readout(m.date.formatted(Self.dayFormat), cents: m.cents, plotWidth: frame.width)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -1194,7 +1274,7 @@ struct BalanceChart: View {
                 .frame(width: frame.width, height: frame.height)
                 .offset(x: frame.minX, y: frame.minY)
                 PlotReadoutLayout(plot: frame, before: x0, after: x1, left: b.id * 2 > bars.count) {
-                    readout(barTitle(b), prefix: "Ø ", cents: b.averageCents)
+                    readout(barTitle(b), prefix: "Ø ", cents: b.averageCents, plotWidth: frame.width)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -1223,13 +1303,12 @@ struct BalanceChart: View {
 
     // MARK: shared
 
-    /// Minimum, maximum and zero on a slim trailing axis (zero only if it lies in the shown
-    /// range). Labels closer than a fifth of the height to one already placed are left out,
-    /// so the 56 pt chart never stacks two labels on top of each other.
+    /// Minimum, maximum and zero on the trailing axis (zero only if it lies in the shown
+    /// range). Drop labels that are too close for the plot height and current text size.
     @AxisContentBuilder private func yAxis(min lo: Double, max hi: Double, domain: ClosedRange<Double>) -> some AxisContent {
         // two labels need at least their own height (plus air) between them; the x axis takes its share of the height
-        let plot = chartHeight - 20 * textScale
-        let labelGap = plot > 0 ? 18 * textScale / plot : 0.2
+        let plot = chartHeight - 20 * axisLabelScale
+        let labelGap = plot > 0 ? 18 * axisLabelScale / plot : 0.2
         let values = Self.axisValues(min: lo, max: hi, domain: domain, minGap: Swift.max(0.2, labelGap))
         AxisMarks(position: .trailing, values: values) { v in
             let isZero = v.as(Double.self) == 0
@@ -1252,7 +1331,20 @@ struct BalanceChart: View {
     /// Fits "-88.800 €" in Caption 2; longer labels (millions) widen it only then.
     /// ScaledMetric follows Dynamic Type (iOS), textScale the app setting (macOS).
     @ScaledMetric(relativeTo: .caption2) private var axisLabelWidth: CGFloat = 50
+    @ScaledMetric(relativeTo: .caption2) private var dynamicAxisScale: CGFloat = 1
     @Environment(\.textScale) private var textScale
+
+    private var axisLabelScale: CGFloat { usesLargerAxisLabels ? dynamicAxisScale : textScale }
+
+    private var axisCollisionResolution: AxisValueLabelCollisionResolution {
+        usesLargerAxisLabels ? .greedy : .automatic
+    }
+
+    private func labelStride(span: Double) -> Int {
+        // X labels share the available width with the trailing currency axis.
+        let width = usesLargerAxisLabels ? max(0, chartWidth.value - axisLabelWidth) : chartWidth.value
+        return Self.xAxisStride(span: span, width: width, textScale: axisLabelScale)
+    }
 
     /// Zero first (the reference), then max and min, each only if it keeps its distance.
     static func axisValues(min lo: Double, max hi: Double, domain: ClosedRange<Double>, minGap: Double = 0.2) -> [Double] {
@@ -1295,21 +1387,27 @@ struct BalanceChart: View {
 
     /// `centered`: bar mode puts a year/month label under the middle of its bar, not its start.
     @AxisContentBuilder private func xAxis(span: Double, centered: Bool = false) -> some AxisContent {
-        let count = Self.xAxisStride(span: span, width: chartWidth.value, textScale: textScale)
+        let count = labelStride(span: span)
         if span > 400 {
             AxisMarks(values: .stride(by: .year, count: count)) { v in
                 // centred = midway to the next label: only right if that is the next year
-                AxisValueLabel(centered: centered && count == 1) { Self.axisDate(v, .dateTime.year()) }
+                AxisValueLabel(centered: centered && count == 1, collisionResolution: axisCollisionResolution) {
+                    Self.axisDate(v, .dateTime.year())
+                }
                     .foregroundStyle(Theme.tertiary)
             }
         } else if span < 62 {
             AxisMarks(values: .stride(by: .day, count: count)) { v in
-                AxisValueLabel { Self.axisDate(v, .dateTime.day().month(.abbreviated)) }
+                AxisValueLabel(collisionResolution: axisCollisionResolution) {
+                    Self.axisDate(v, .dateTime.day().month(.abbreviated))
+                }
                     .foregroundStyle(Theme.tertiary)
             }
         } else {
             AxisMarks(values: .stride(by: .month, count: count)) { v in
-                AxisValueLabel(centered: centered && count == 1) { Self.axisDate(v, .dateTime.month(.abbreviated)) }
+                AxisValueLabel(centered: centered && count == 1, collisionResolution: axisCollisionResolution) {
+                    Self.axisDate(v, .dateTime.month(.abbreviated))
+                }
                     .foregroundStyle(Theme.tertiary)
             }
         }
@@ -1320,21 +1418,25 @@ struct BalanceChart: View {
         Text(verbatim: value.as(Date.self)?.formatted(format) ?? "").appFont(.caption2).fixedSize()
     }
 
-    private func readout(_ title: String, prefix: String = "", cents: Int64) -> some View {
+    private func readout(_ title: String, prefix: String = "", cents: Int64, plotWidth: CGFloat) -> some View {
         VStack(spacing: 1) {
             Text(title)
                 .appFont(.caption2)
                 .foregroundStyle(Theme.secondary)
+                .fixedSize(horizontal: false, vertical: usesLargerAxisLabels)
             Text(verbatim: prefix + Money.format(cents, currency: model.balanceCurrency))
                 .sensitive(.amounts)
                 .appFont(.caption, weight: .semibold, monospacedDigit: true)
                 .foregroundStyle(cents < 0 ? Theme.outflow : Theme.text)
+                .fixedSize(horizontal: false, vertical: usesLargerAxisLabels)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
-        // A flat, unbordered plate keeps the readout legible over the chart
-        // without turning it into another card.
+        // Measure wrapped text at the same width at which it is drawn.
+        .frame(width: usesLargerAxisLabels ? plotWidth : nil)
+        .fixedSize(horizontal: false, vertical: usesLargerAxisLabels)
         .background(Theme.systemSurface)
+        .clipped()
     }
 }
 
