@@ -43,14 +43,18 @@ Sheet {
     readonly property var selectedRows: visibleRows.filter(r => !!selected[r.id])
     readonly property var selectionTotals: PrintReport.totals(selectedRows)
 
+    /// Only the answer to the latest opening counts. printSource may answer synchronously
+    /// (locked vault, before the sheet is visible) or after a later opening started.
+    property int loadRequest: 0
     onAboutToShow: {
         report = null
         selected = ({})
         // never a report of hidden data (AppModel.exportAllowed), whatever opened the sheet
         if (!AppModel.exportAllowed) { loading = false; return }
         loading = true
+        const request = ++loadRequest
         AppModel.printSource(r => {
-            if (!sheet.visible) return
+            if (request !== sheet.loadRequest) return
             const s = {}
             if (r) for (const row of r.rows) s[row.id] = true
             selected = s

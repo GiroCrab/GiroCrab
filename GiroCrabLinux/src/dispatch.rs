@@ -4108,13 +4108,23 @@ mod tests {
     #[test]
     fn print_report_file() {
         use std::os::unix::fs::PermissionsExt;
+        /// Removes the test's files on every exit, also after a failed assertion.
+        struct Cleanup(Vec<std::path::PathBuf>);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                for p in &self.0 {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
         let html = format!(
             "<html><body>{}</body></html>",
             "<p>Buchung</p>".repeat(300_000)
         );
         let written = print_html_file(&json!({ "html": html })).unwrap();
         let name = written["name"].as_str().unwrap().to_string();
-        let path = std::env::temp_dir().join(&name).display().to_string();
+        let path = std::env::temp_dir().join(&name);
+        let mut cleanup = Cleanup(vec![path.clone()]);
         assert!(written["url"].as_str().unwrap().starts_with("file:///"));
         assert_eq!(
             std::fs::read_to_string(&path).unwrap().len(),
@@ -4125,9 +4135,11 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600, "only the user may read it");
         let other = print_html_file(&json!({ "html": "x" })).unwrap()["name"].clone();
         let other = other.as_str().unwrap();
+        cleanup.0.push(std::env::temp_dir().join(other));
         assert_ne!(other, name, "every report its own file");
         // another name, a path or a way out of the temp folder is left alone
         let foreign = std::env::temp_dir().join(format!("fremd-{}.html", std::process::id()));
+        cleanup.0.push(foreign.clone());
         std::fs::write(&foreign, "x").unwrap();
         remove_print_html(&format!("fremd-{}.html", std::process::id()));
         remove_print_html(&foreign.display().to_string());
@@ -4136,10 +4148,9 @@ mod tests {
             std::process::id()
         ));
         assert!(foreign.exists());
-        let _ = std::fs::remove_file(&foreign);
         remove_print_html(&name);
         remove_print_html(other);
-        assert!(!std::path::Path::new(&path).exists());
+        assert!(!path.exists());
         assert!(!std::env::temp_dir().join(other).exists());
     }
 

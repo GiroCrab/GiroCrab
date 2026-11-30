@@ -4160,9 +4160,20 @@ QtObject {
         printBuildTimer.args = [report, options]
         printBuildTimer.restart()
     }
-    // the arguments go before the build, so the report is not held a second time
+    // the arguments go before the build, so the report is not held a second time;
+    // a failed build takes the notice away instead of leaving the placeholder job behind
     property Timer printBuildTimer: Timer { property var args; interval: 60
-        onTriggered: { const a = args; args = null; model.buildPrintJob(a[0], a[1]) } }
+        onTriggered: {
+            const a = args
+            args = null
+            try {
+                model.buildPrintJob(a[0], a[1])
+            } catch (e) {
+                model.printJob = null
+                model.errorTitle = qsTr("Drucken nicht möglich")
+                model.errorMessage = e.message || String(e)
+            }
+        } }
     function buildPrintJob(report, options) {
         // it runs after the sheet closed: privacy mode or a lock since then builds no report
         if (!exportAllowed) { printJob = null; return }
