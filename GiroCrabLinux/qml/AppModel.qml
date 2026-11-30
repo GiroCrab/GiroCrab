@@ -4205,15 +4205,25 @@ QtObject {
             pages: PrintReport.pageEstimate(r.rows.length),
             html: PrintReport.html(r, options, "qrc:/qt/qml/GiroCrab/assets/app-icon.png", assets),
             path: tmp + "/girocrab-druck-" + Date.now() + ".pdf",
-            job_name: "GiroCrab – " + r.title + " – " + r.period_label
+            job_name: "GiroCrab – " + r.title + " – " + r.period_label,
+            generation: vaultGeneration
         }
         return "rendering"
     }
     /// WebPrinter.qml is done (or could not be loaded): print dialog, or the reason it failed.
+    /// Removes a rendered report that is not printed; a removal that fails is said (the report would
+    /// stay in the temp folder).
+    function discardPrintPdf(path) {
+        try { core("save_export_file", { from_path: path, discard: true }) }
+        catch (e) { errorTitle = qsTr("Drucken nicht möglich"); errorMessage = parseCoreError(e).message }
+    }
     function finishPrintJob(ok, failure) {
         const job = printJob
         printJob = null
         if (!job) return
+        // rendered for a vault that is no longer shown (locked or switched meanwhile): nothing of it
+        // leaves the app, neither to the printer nor as an export file
+        if (job.generation !== vaultGeneration) { discardPrintPdf(job.path); return }
         if (job.done) { job.done(ok, failure, job.path); return }   // PDF export (BookingExport.qml)
         if (!ok) {
             errorTitle = qsTr("Drucken nicht möglich")
@@ -4222,10 +4232,7 @@ QtObject {
         }
         // rendering took a moment: privacy mode or a lock since then sends nothing to the printer,
         // and the rendered PDF goes (AppModel.exportAllowed)
-        if (!exportAllowed) {
-            try { core("save_export_file", { from_path: job.path, discard: true }) } catch (e) {}
-            return
-        }
+        if (!exportAllowed) { discardPrintPdf(job.path); return }
         try {
             core("print_pdf", { path: job.path, job_name: job.job_name })
         } catch (e) {

@@ -1374,8 +1374,14 @@ fn save_export_file(a: &Value) -> R {
     let text = arg::<Option<String>>(a, "text")?;
     let from = arg::<Option<String>>(a, "from_path")?;
     if arg::<Option<bool>>(a, "discard")?.unwrap_or(false) {
+        // a report that cannot be removed must not stay unnoticed (one already gone is fine)
         if let Some(p) = from {
-            let _ = std::fs::remove_file(p);
+            match std::fs::remove_file(&p) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("{p}: {e}"));
+                }
+                _ => {}
+            }
         }
         return ok(());
     }
@@ -2556,6 +2562,25 @@ mod tests {
     /// Finpension (#975, ConnectionEditSheet.qml › „Finpension-Export importieren …“): the export
     /// file is read here and imported once; an unrecognised file is an `InvalidInput` the sheet
     /// tells apart from other errors (synthetic CSV as in girocrab-core's finpension tests).
+    /// A rendered report that is not printed or saved is removed; a removal that fails is an error
+    /// (it would stay in the temp folder unnoticed), one that is already gone is not.
+    #[test]
+    fn discarding_a_rendered_report() {
+        let dir = std::env::temp_dir().join(format!("girocrab-discard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("bericht.pdf");
+        std::fs::write(&file, "pdf").unwrap();
+        let discard = |p: &std::path::Path| {
+            save_export_file(&json!({ "from_path": p.display().to_string(), "discard": true }))
+        };
+        assert!(discard(&file).is_ok());
+        assert!(!file.exists(), "removed");
+        assert!(discard(&file).is_ok(), "already gone is fine");
+        // a directory cannot be removed as a file: the failure is reported
+        assert!(discard(&dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn finpension_export_file_round_trip() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

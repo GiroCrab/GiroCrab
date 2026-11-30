@@ -356,6 +356,7 @@ QtObject {
             html: PrintReport.html(report, asPrintOptions(o), "", assets),
             path: tmp + "/girocrab-export-" + Date.now() + ".pdf",
             job_name: "",
+            generation: AppModel.vaultGeneration,
             done: (ok, failure, path) => ok ? done(path) : failed(failure || qsTr("PDF konnte nicht erzeugt werden."))
         }
     }
