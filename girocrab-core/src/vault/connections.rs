@@ -251,7 +251,7 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
     )?;
     conn.execute(
         crate::document_links::MOVE_ACCOUNT_SQL,
-        params![dup, keep, crate::document_links::new_auto_rev()],
+        params![dup, keep, crate::document_links::new_move_mark()],
     )?;
     conn.execute(
         "UPDATE loan_links SET loan_account_id = ?1 WHERE loan_account_id = ?2",
@@ -2731,10 +2731,11 @@ mod tests {
 
     /// A linked receipt (#590) on a booking of the duplicate account moves
     /// to the kept account's booking. Links are merged between devices, so
-    /// the move must be the newest edit: otherwise another device brings the
-    /// old booking back.
+    /// the move must sort above the edit it moves: otherwise another device
+    /// brings the old booking back. It keeps the edit's time and extends its
+    /// mark (`document_links`, module docs).
     #[test]
-    fn dedup_moves_linked_receipts_as_an_edit() {
+    fn dedup_moves_linked_receipts_with_a_stamp_above_their_edit() {
         let dir = crate::test_support::TempDir::new("girocrab-dedup-links");
         let v = Vault::open(
             dir.join("v.db").to_string_lossy().to_string(),
@@ -2793,8 +2794,11 @@ mod tests {
         assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
         let after = stamp(&v);
         assert_eq!(after.0, Some(keep_booking));
-        assert!(after.1 > before.1, "a later edit");
-        assert_ne!(after.2, before.2, "with a mark of its own");
+        assert_eq!(after.1, before.1, "at the time of the edit it moves");
+        assert!(
+            after.2.starts_with(&before.2) && after.2 > before.2,
+            "with a mark appended to that edit's"
+        );
         assert_eq!(v.list_documents_for_booking(keep_booking).unwrap().len(), 1);
         let _ = keep_acc;
     }

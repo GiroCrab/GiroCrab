@@ -21,7 +21,7 @@
 //! other unlinked accounts without IBAN stay apart).
 
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::error::CoreResult;
 
@@ -537,6 +537,47 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
         "DELETE FROM main.transaction_splits WHERE transaction_id IN (SELECT id FROM other.transactions)",
         [],
     )?;
+    // A twin that came back is folded again: what an earlier fold into this
+    // bank account paired stays paired (#590). For this merge such a booking
+    // takes the key of its recorded copy, in the scratch copy only: it
+    // matches that copy by key, its edits like its receipts, and only the
+    // others pair by fingerprint, with the copies that are left. Never
+    // across hold and posted booking (#1134) or for a mirrored loan
+    // payment, and each copy once.
+    {
+        let recorded: Vec<(i64, String, String)> = conn
+            .prepare(
+                "SELECT o.id, o.external_id, c.external_id
+                   FROM other.transactions o
+                   JOIN main.folded_bookings f ON f.booking_id = o.id
+                   JOIN main.transactions c ON c.id = f.copy_id AND c.account_id = ?1
+                  WHERE c.external_id != o.external_id
+                  ORDER BY o.id",
+            )?
+            .query_map([bank], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut taken: HashSet<String> = if recorded.is_empty() {
+            HashSet::new()
+        } else {
+            conn.prepare("SELECT external_id FROM other.transactions")?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        let is_payment = crate::offline::loan_payments::is_payment_key;
+        for (id, own, copy) in recorded {
+            if super::bookings::is_hold_id(&own) != super::bookings::is_hold_id(&copy)
+                || is_payment(&own)
+                || is_payment(&copy)
+                || !taken.insert(copy.clone())
+            {
+                continue;
+            }
+            conn.execute(
+                "UPDATE other.transactions SET external_id = ?2 WHERE id = ?1",
+                params![id, copy],
+            )?;
+        }
+    }
     // same vault: categories and rules map onto themselves
     let identity = |table: &str| -> CoreResult<HashMap<i64, i64>> {
         Ok(conn
@@ -557,10 +598,9 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
     crate::offline::loan_payments::remap_folded(conn, &moved)?;
     // which copy each booking became: a linked receipt that arrives later
     // follows it (`folded_booking`), however the bookings look by then. A
-    // twin that came back and is folded again can be paired differently
-    // (identical bookings pair by rank): what an earlier fold into this
-    // bank account recorded stays, or receipts of one booking would end up
-    // on two copies.
+    // twin that came back and is folded again pairs as recorded (above);
+    // where that was not possible, what the earlier fold recorded still
+    // stays, or receipts of one booking would end up on two copies.
     {
         let mut remember = conn.prepare(
             "INSERT INTO main.folded_bookings(booking_id, copy_id) VALUES (?1, ?2)
@@ -612,7 +652,7 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
     // through its own booking map, instead of pairing identical bookings
     // anew. Nobody made this move, so an edit of the user that has not
     // arrived yet still wins (`document_links`, module docs).
-    let rev = crate::document_links::new_auto_rev();
+    let mark = crate::document_links::new_move_mark();
     let linked: Vec<i64> = conn
         .prepare(
             "SELECT DISTINCT booking_id FROM document_links
@@ -629,16 +669,18 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
             )
             .optional()?;
         let copy = recorded.or_else(|| booking_map.get(&old).copied());
+        // with its account in the same move: one mark per receipt
         if let Some(copy) = copy.filter(|copy| *copy != old) {
             conn.execute(
-                crate::document_links::MOVE_BOOKING_SQL,
-                params![old, copy, rev],
+                crate::document_links::MOVE_TO_COPY_SQL,
+                params![old, copy, mark],
             )?;
         }
     }
+    // those without a booking, or whose booking found no copy
     conn.execute(
         crate::document_links::MOVE_ACCOUNT_SQL,
-        params![twin, bank, rev],
+        params![twin, bank, mark],
     )?;
     conn.execute(
         &format!(

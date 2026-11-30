@@ -1170,28 +1170,74 @@ fn a_hand_over_never_outranks_a_move_of_the_user() {
     }
 }
 
-/// The stamp of a move nobody made: one above the edit it moves, with a mark
-/// below every mark of an edit. An edit in that very millisecond still wins.
+/// The stamp of a move nobody made: the time of the edit it moves, and that
+/// edit's mark with one more appended. It sorts right above that edit and
+/// below everything that sorts above the edit, however many such moves
+/// follow each other.
 #[test]
-fn the_mark_of_an_automatic_move_sorts_below_every_edit() {
-    for _ in 0..50 {
-        assert!(new_auto_rev() < new_rev());
-    }
+fn an_automatic_move_keeps_the_time_and_extends_the_mark_of_its_edit() {
     let dir = TempDir::new("links-auto-mark");
     let v = open(&dir, "v.db");
-    seed(&v, &["T1", "T2"]);
+    seed(&v, &["T1", "T2", "T3"]);
     v.attach_document_link(id_of(&v, "T1"), URL.into(), "Rechnung".into())
         .unwrap();
-    exec(&v, "UPDATE document_links SET updated_ms = 1000");
-    let (from, to) = (id_of(&v, "T1"), id_of(&v, "T2"));
-    hand_over(&v.db().unwrap(), from, to).unwrap();
-    assert_eq!(
-        text(
-            &v,
-            "SELECT updated_ms || ':' || substr(rev, 1, 1) FROM document_links"
-        ),
-        "1001:!"
+    exec(
+        &v,
+        "UPDATE document_links SET updated_ms = 1000, rev = '0a'",
     );
+    let (t1, t2, t3) = (id_of(&v, "T1"), id_of(&v, "T2"), id_of(&v, "T3"));
+    hand_over(&v.db().unwrap(), t1, t2).unwrap();
+    hand_over(&v.db().unwrap(), t2, t3).unwrap();
+    assert_eq!(linked(&v), ["T3"]);
+    let rev = text(&v, "SELECT rev FROM document_links");
+    assert_eq!(n(&v, "SELECT updated_ms FROM document_links"), 1000);
+    assert!(
+        rev.starts_with("0a!") && rev.matches('!').count() == 2,
+        "{rev}"
+    );
+    assert!("0a" < rev.as_str() && rev.as_str() < "0b");
+}
+
+/// Two devices move the same reference in the same millisecond: the edit
+/// mark decides. The device that lost then hands its booking over (a settled
+/// hold). That is no edit, so the other device's move still wins, in both
+/// merge orders.
+#[test]
+fn a_hand_over_never_turns_a_lost_tie_into_a_win() {
+    for a_first in [true, false] {
+        let dir = TempDir::new("links-hand-over-tie");
+        let a = open(&dir, "a.db");
+        let b = open(&dir, "b.db");
+        seed(&a, &["T1", "T2", "T3", "T4"]);
+        seed(&b, &["T1", "T2", "T3", "T4"]);
+        a.attach_document_link(id_of(&a, "T1"), URL.into(), "Rechnung".into())
+            .unwrap();
+        both_ways(&a, &b);
+        let move_to = |v: &Vault, ext: &str, rev: &str| {
+            exec(
+                v,
+                &format!(
+                    "UPDATE document_links SET updated_ms = 2000, rev = '{rev}',
+                            booking_id = (SELECT id FROM transactions WHERE external_id = '{ext}')"
+                ),
+            );
+        };
+        move_to(&a, "T2", "0a");
+        move_to(&b, "T3", "0b");
+        let (from, to) = (id_of(&a, "T2"), id_of(&a, "T4"));
+        hand_over(&a.db().unwrap(), from, to).unwrap();
+        assert_eq!(linked(&a), ["T4"]);
+        if a_first {
+            merge(&a, &b);
+            merge(&b, &a);
+        } else {
+            merge(&b, &a);
+            merge(&a, &b);
+        }
+        assert_converged(&a, &b);
+        assert_eq!(linked(&a), ["T3"], "a first: {a_first}");
+        assert_eq!(linked(&b), ["T3"], "a first: {a_first}");
+    }
 }
 
 /// A merge says how many references it brought: the app reloads its

@@ -109,7 +109,8 @@ pub struct MergeStats {
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub refund_links_updated: u32,
-    /// Linked receipts (#590) added or changed: the document views reload.
+    /// Linked receipts (#590) added or changed, by the merge or by a fold
+    /// after it: the document views reload.
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub documents_updated: u32,
@@ -166,6 +167,7 @@ impl Vault {
         };
         let conn = self.db()?;
         let before = conn.total_changes();
+        let links_before = crate::document_links::snapshot(&conn)?;
         let raw_key = Zeroizing::new(format!("x'{}'", hex::encode(&*key)));
         conn.execute(
             "ATTACH DATABASE ?1 AS other KEY ?2",
@@ -175,11 +177,16 @@ impl Vault {
         let detach_res = conn.execute_batch("DETACH DATABASE other");
         // MoneyMoney twins the merge brought in from a device that did not
         // fetch (best effort, like on open: the merge itself is committed)
-        let res = res.and_then(|st| {
+        let res = res.and_then(|mut st| {
             detach_res?;
             let _ = crate::sync_merge::twins::fold_twins(&conn);
             // … and card holds an older build turned into bookings on a switch (#1134)
             let _ = super::connections::drop_switched_holds(&conn);
+            // linked receipts the merge took over and those a fold moved
+            // after it, each once (best effort, like the folds)
+            if let Ok(n) = crate::document_links::changed_since(&conn, &links_before) {
+                st.documents_updated = n;
+            }
             Ok(st)
         });
         // Fold WAL frames into the main file so a plain file copy is complete.

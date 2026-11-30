@@ -30,12 +30,14 @@
 //! [`Row::normalize`], [`hand_over`]), so the other devices take over the new
 //! booking through the exact booking map of their merge instead of working it
 //! out again. Nobody made that move, so its stamp is the smallest one above
-//! the edit it moves: `updated_ms + 1` and a mark that sorts below every
-//! mark of an edit ([`new_auto_rev`]). A reference nobody touched takes the
-//! move on every device, and an edit of the user that had not arrived yet
-//! wins against it, whichever of the two a device sees first. Where both
-//! sides hold the same edit and only one of them still points at a live
-//! booking, that one wins.
+//! the edit it moves: the same `updated_ms`, and that edit's `rev` with a
+//! mark appended ([`new_move_mark`]). It sorts right above its edit and
+//! compares with every other edit the way its edit does, however many such
+//! moves follow each other and whatever the clocks say. A reference nobody
+//! touched takes the move on every device, and an edit of the user that had
+//! not arrived yet wins against it, whichever of the two a device sees
+//! first. Where both sides hold the same edit and only one of them still
+//! points at a live booking, that one wins.
 //!
 //! A booking takes an address once ([`already_linked`]). Two devices that
 //! link it before they meet still make two references: like two attached
@@ -100,18 +102,26 @@ pub(crate) const COUNT_FOR_BOOKING_SQL: &str =
     "(SELECT count(*) FROM document_links l WHERE l.booking_id = t.id AND l.deleted_ms IS NULL)";
 
 /// Moves the live references of booking ?1 to booking ?2, stamped as a move
-/// nobody made (?3: a [`new_auto_rev`]): for a booking that changes its
+/// nobody made (?3: a [`new_move_mark`]): for a booking that changes its
 /// identity. The condition keeps `deleted_ms IS NULL`, or the partial index
 /// does not answer it.
 pub(crate) const MOVE_BOOKING_SQL: &str = "UPDATE document_links
-        SET booking_id = ?2, updated_ms = updated_ms + 1, rev = ?3
+        SET booking_id = ?2, rev = rev || ?3
+      WHERE booking_id = ?1 AND deleted_ms IS NULL";
+
+/// Like [`MOVE_BOOKING_SQL`], for a booking whose copy ?2 belongs to another
+/// account: the reference takes the copy's account in the same move, with
+/// one mark.
+pub(crate) const MOVE_TO_COPY_SQL: &str = "UPDATE document_links
+        SET booking_id = ?2, rev = rev || ?3,
+            account_id = (SELECT account_id FROM transactions WHERE id = ?2)
       WHERE booking_id = ?1 AND deleted_ms IS NULL";
 
 /// Moves the references of account ?1 to account ?2, stamped like
-/// [`MOVE_BOOKING_SQL`] (?3: a [`new_auto_rev`]): for an account that is
+/// [`MOVE_BOOKING_SQL`] (?3: a [`new_move_mark`]): for an account that is
 /// folded into another.
 pub(crate) const MOVE_ACCOUNT_SQL: &str = "UPDATE document_links
-        SET account_id = ?2, updated_ms = updated_ms + 1, rev = ?3
+        SET account_id = ?2, rev = rev || ?3
       WHERE account_id = ?1 AND deleted_ms IS NULL";
 
 /// Booking `from` hands over to booking `to`, which stays (it is deleted or
@@ -122,7 +132,7 @@ pub(crate) fn hand_over(conn: &Connection, from: i64, to: i64) -> CoreResult<()>
         "UPDATE folded_bookings SET copy_id = ?2 WHERE copy_id = ?1",
         [from, to],
     )?;
-    conn.execute(MOVE_BOOKING_SQL, params![from, to, new_auto_rev()])?;
+    conn.execute(MOVE_BOOKING_SQL, params![from, to, new_move_mark()])?;
     Ok(())
 }
 
@@ -158,11 +168,13 @@ pub(crate) fn new_rev() -> String {
 }
 
 /// The mark of a move nobody made (the booking or account of a reference
-/// changed its identity, see the module docs). `!` sorts below every
-/// character of a [`new_rev`], so at the same `updated_ms` an edit wins;
-/// the random part still decides between two such moves the same way on
+/// changed its identity, see the module docs): appended to the `rev` of the
+/// edit it moves, with `updated_ms` left alone. The result sorts right above
+/// that edit, and against any other edit like the edit itself: marks of
+/// edits have one length, so they differ before the appended part. The
+/// random part decides between two such moves of one edit, the same way on
 /// every device.
-pub(crate) fn new_auto_rev() -> String {
+pub(crate) fn new_move_mark() -> String {
     format!("!{}", uuid::Uuid::new_v4())
 }
 
@@ -570,11 +582,29 @@ impl Row {
             self.account = Some(bank);
         }
         if moved {
-            self.updated_ms += 1;
-            self.rev = new_auto_rev();
+            self.rev.push_str(&new_move_mark());
         }
         Ok(())
     }
+}
+
+/// The references of a vault at one moment ([`snapshot`]).
+pub(crate) struct Snapshot(BTreeMap<String, Row>);
+
+/// The references as they are now, to count later what changed
+/// ([`changed_since`]).
+pub(crate) fn snapshot(conn: &Connection) -> CoreResult<Snapshot> {
+    Ok(Snapshot(load(conn, "main")?))
+}
+
+/// How many references were added or changed since `before`, each once:
+/// what a merge took over and what the folds after it moved.
+pub(crate) fn changed_since(conn: &Connection, before: &Snapshot) -> CoreResult<u32> {
+    let changed = load(conn, "main")?
+        .iter()
+        .filter(|(uuid, r)| before.0.get(*uuid) != Some(*r))
+        .count();
+    Ok(u32::try_from(changed).unwrap_or(u32::MAX))
 }
 
 /// Whether `booking` names a live booking.

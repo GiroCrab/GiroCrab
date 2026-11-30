@@ -5649,11 +5649,13 @@ fn folded_twin_hands_over_rules_documents_and_loan_links() {
         bank_booking("mm-2")
     );
     // the linked receipt (#590) follows its booking, stamped as a move
-    // nobody made (`document_links`, module docs)
+    // nobody made (`document_links`, module docs): the time of its edit,
+    // and one mark for booking and account together
     assert_eq!(
         text(
             &v,
-            "SELECT booking_id || ':' || account_id || ':' || (updated_ms > 5) || ':' || (rev != '')
+            "SELECT booking_id || ':' || account_id || ':' || (updated_ms = 5) || ':' ||
+                    (rev LIKE '!%' AND length(rev) = 37)
                FROM document_links"
         ),
         format!("{}:{bank}:1:1", bank_booking("mm-2"))
@@ -5775,11 +5777,108 @@ fn a_move_of_the_user_wins_against_the_folds_move_in_either_arrival_order() {
     }
 }
 
+/// A fold moves a receipt to the copy and to the bank account (#590): one
+/// move, and it keeps the time of the edit it moves. A device whose clock
+/// runs behind stamps its own move of the same receipt only one millisecond
+/// above that edit; it still wins, whichever device merges first.
+#[test]
+fn a_fold_never_outranks_a_move_made_with_a_slow_clock() {
+    for a_first in [true, false] {
+        let dir = temp_dir("twin-link-slow-clock");
+        // both devices: the twin with the receipt on mm-1, edit (1000, 0a)
+        let device = |file: &str, with_bank: bool| {
+            let v = open(&dir, file);
+            let c = comdirect(&v);
+            if with_bank {
+                giro(&v, c, "API1", &["mm-1", "mm-2"]);
+            }
+            let twin = giro(&v, c, MM_GIRO, &["mm-1", "mm-2"]);
+            exec(
+                &v,
+                &format!(
+                    "INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms, rev)
+                         SELECT 'u1', id, account_id, 'https://archiv.example/1', 1000, '0a'
+                           FROM transactions WHERE account_id = {twin} AND external_id = 'mm-1'"
+                ),
+            );
+            (v, twin)
+        };
+        let (a, _) = device("a.db", true);
+        drop(a);
+        let a = open(&dir, "a.db"); // folds the twin and moves the receipt
+        assert_eq!(link_target(&a), "API1:mm-1:1");
+        assert_eq!(
+            text(
+                &a,
+                "SELECT updated_ms || ':' || (rev LIKE '0a!%') FROM document_links"
+            ),
+            "1000:1",
+            "one move, at the time of the edit it moves"
+        );
+        // the other device moved it to mm-2, its clock a millisecond on
+        let (b, twin_b) = device("b.db", false);
+        exec(
+            &b,
+            &format!(
+                "UPDATE document_links SET updated_ms = 1001, rev = '0b', booking_id =
+                     (SELECT id FROM transactions WHERE account_id = {twin_b} AND external_id = 'mm-2')"
+            ),
+        );
+        if a_first {
+            merge(&a, &b);
+            merge(&b, &a);
+        } else {
+            merge(&b, &a);
+            merge(&a, &b);
+        }
+        both_ways(&a, &b);
+        assert_eq!(link_target(&a), "API1:mm-2:1", "a first: {a_first}");
+        assert_eq!(link_target(&b), "API1:mm-2:1", "a first: {a_first}");
+        assert_eq!(merge(&a, &b).changes, 0);
+    }
+}
+
+/// The other device brings the bookings that make an account here a twin:
+/// the merge itself changes no receipt, the fold after it moves one. The
+/// merge reports it, once (#590).
+#[test]
+fn a_merge_counts_the_receipts_its_fold_moved() {
+    let dir = temp_dir("twin-link-count");
+    let a = open(&dir, "a.db");
+    let c = comdirect(&a);
+    giro(&a, c, "API1", &[]);
+    let twin = giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(
+        &a,
+        &format!(
+            "INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms, rev)
+                 SELECT 'u1', id, account_id, 'https://archiv.example/1', 1000, '0a'
+                   FROM transactions WHERE account_id = {twin} AND external_id = 'mm-1'"
+        ),
+    );
+    drop(a);
+    let a = open(&dir, "a.db");
+    assert_eq!(
+        n(&a, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
+        2,
+        "no twin yet: the bank account has none of its bookings"
+    );
+    let b = open(&dir, "b.db");
+    let cb = comdirect(&b);
+    giro(&b, cb, "API1", &["mm-1", "mm-2"]);
+
+    let stats = merge(&a, &b);
+    assert_eq!(link_target(&a), "API1:mm-1:1", "folded after the merge");
+    assert_eq!(stats.documents_updated, 1);
+    assert_eq!(merge(&a, &b).documents_updated, 0);
+}
+
 /// A twin that came back (another device still had it) is folded a second
 /// time, with one more identical booking: by rank its bookings now pair
 /// with other copies than the first time. What the first fold recorded
-/// stays (#590), so a receipt on the second booking keeps reaching the copy
-/// that already holds its earlier receipts.
+/// stays (#590), for the booking as a whole: its receipt and its newer note
+/// both reach the copy that already holds its earlier receipts, and the new
+/// booking pairs with a copy that was still free.
 #[test]
 fn a_second_fold_keeps_the_pairing_the_first_one_recorded() {
     let identical = "UPDATE transactions SET amount_cents = -100, import_fp = 'F'";
@@ -5811,6 +5910,8 @@ fn a_second_fold_keeps_the_pairing_the_first_one_recorded() {
              UPDATE transactions SET deleted_ms = NULL WHERE account_id = {twin};
              INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, import_fp)
                  VALUES ({twin}, 'mm-10', '2026-01-01', -100, 'F');
+             UPDATE transactions SET note = 'Garantie', note_ms = 9000000000000
+              WHERE account_id = {twin} AND external_id = 'mm-2';
              INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms, rev)
                  SELECT 'u1', id, account_id, 'https://archiv.example/9', 1000, '0a'
                    FROM transactions WHERE account_id = {twin} AND external_id = 'mm-2';"
@@ -5823,8 +5924,18 @@ fn a_second_fold_keeps_the_pairing_the_first_one_recorded() {
         1,
         "folded again"
     );
-    assert_eq!(recorded(&a), "mm-1>bank-1 mm-10>bank-2 mm-2>bank-2");
+    // the new booking takes the copy that was left, no two share one
+    assert_eq!(recorded(&a), "mm-1>bank-1 mm-10>bank-3 mm-2>bank-2");
     assert_eq!(link_target(&a), "API1:bank-2:1");
+    assert_eq!(
+        text(
+            &a,
+            "SELECT group_concat(external_id, ' ') FROM transactions
+              WHERE note = 'Garantie' AND deleted_ms IS NULL"
+        ),
+        "bank-2",
+        "the note of the booking goes where its receipt goes"
+    );
 }
 
 /// Booking and account of the one linked receipt: `external_ref:external_id:live`.
@@ -6078,24 +6189,28 @@ fn a_late_reference_follows_the_pairing_when_the_twin_no_longer_looks_like_one()
         if live_again {
             exec(
                 &a,
+                // as a merge revives it: its bookings come back with it
                 &format!(
-                    "UPDATE accounts SET deleted_ms = NULL, created_ms = 9000000000000 WHERE id = {twin_a}"
+                    "UPDATE accounts SET deleted_ms = NULL, created_ms = 9000000000000 WHERE id = {twin_a};
+                     UPDATE transactions SET deleted_ms = NULL WHERE account_id = {twin_a}"
                 ),
             );
         }
 
         merge(&a, &b);
-        let target = text(
-            &a,
-            "SELECT a.external_ref || ':' || t.external_id
-               FROM document_links l JOIN transactions t ON t.id = l.booking_id
-               JOIN accounts a ON a.id = t.account_id",
-        );
         if live_again {
-            assert_ne!(target, "API1:mm-1", "a live account keeps its references");
+            assert_eq!(
+                link_target(&a),
+                format!("{MM_GIRO}:mm-1:1"),
+                "a live account keeps its references, on its live booking"
+            );
+            let docs = a
+                .list_all_documents(crate::documents::DocumentFilter::default())
+                .unwrap();
+            assert_eq!(docs.len(), 1);
+            assert!(docs[0].booking_id.is_some(), "shown with its booking");
             continue;
         }
-        assert_eq!(target, "API1:mm-1");
         assert_eq!(link_target(&a), "API1:mm-1:1", "with the copy's account");
         both_ways(&a, &b);
         assert_eq!(link_target(&a), "API1:mm-1:1");
