@@ -226,7 +226,16 @@ fn load(conn: &Connection, account_id: i64) -> CoreResult<Vec<CryptoPosition>> {
 /// position no longer held gets its closing 0. A position without a price
 /// shows with value 0; while there is one, the history records the priced
 /// positions but no total (it would be too low).
-pub(crate) fn materialize(conn: &Connection, account_id: i64) -> CoreResult<()> {
+///
+/// `fresh` (after a price refresh): only these tickers got a new price. The
+/// history then records only their positions, and a total only when every
+/// position is among them: a cached price is no observation of today. An
+/// empty set (a vault merge) records nothing.
+pub(crate) fn materialize(
+    conn: &Connection,
+    account_id: i64,
+    fresh: Option<&HashSet<String>>,
+) -> CoreResult<()> {
     if !is_crypto(conn, account_id)? {
         return Ok(());
     }
@@ -267,7 +276,6 @@ pub(crate) fn materialize(conn: &Connection, account_id: i64) -> CoreResult<()> 
             [conn.last_insert_rowid()],
         )?;
     }
-    let all_priced = positions.iter().all(|p| p.price_eur.is_some());
     let total = positions
         .iter()
         .try_fold(0i64, |sum, p| sum.checked_add(p.value_cents))
@@ -276,12 +284,24 @@ pub(crate) fn materialize(conn: &Connection, account_id: i64) -> CoreResult<()> 
         "UPDATE accounts SET balance_cents = ?1, balance_date = ?2 WHERE id = ?3",
         params![total, today_iso(), account_id],
     )?;
+    if fresh.is_some_and(|f| f.is_empty()) {
+        return Ok(()); // a vault merge: no observation of its own, not even a closing total
+    }
+    let observed_now =
+        |p: &CryptoPosition| p.price_eur.is_some() && fresh.is_none_or(|f| f.contains(&p.symbol));
     let priced: Vec<&Holding> = holdings
         .iter()
         .zip(&positions)
-        .filter(|(_, p)| p.price_eur.is_some())
+        .filter(|(_, p)| observed_now(p))
         .map(|(h, _)| h)
         .collect();
+    let all_observed = positions.iter().all(observed_now);
+    // a refresh sells nothing: a position left out of `priced` is not closed
+    let previous = if fresh.is_some() {
+        Vec::new()
+    } else {
+        previous
+    };
     // each state its own observation, also for two changes within one millisecond
     let last: Option<i64> = conn.query_row(
         "SELECT MAX(observed_ms) FROM depot_observations WHERE account_id = ?1",
@@ -294,7 +314,7 @@ pub(crate) fn materialize(conn: &Connection, account_id: i64) -> CoreResult<()> 
         account_id,
         Some(priced.as_slice()),
         &previous,
-        all_priced,
+        all_observed,
         observed,
     )
 }
@@ -360,9 +380,13 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
         .query_map([MAX_PRICE_EUR], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     touched.extend(holders_of(conn, &changed_symbols)?);
+    // positions and balance follow the merged data; the history does not record them again:
+    // the device that made the change or fetched the price recorded it, and its observations
+    // come along with the merge (`depot_values::merge_attached`)
+    let nothing_fresh = HashSet::new();
     for id in crypto_account_ids(conn)? {
         if touched.contains(&id) {
-            materialize(conn, id)?;
+            materialize(conn, id, Some(&nothing_fresh))?;
         }
     }
     Ok(())
@@ -449,6 +473,10 @@ impl Vault {
         }
         // 0 means unknown, as everywhere for depot positions (`holdings.purchase_price_cents`)
         let purchase_price_cents = purchase_price_cents.filter(|c| *c > 0);
+        // the cost of the position stays within the value limit: the depot adds up gains and costs
+        if let Some(c) = purchase_price_cents {
+            value_cents(quantity, c as f64 / 100.0)?;
+        }
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         require_crypto(&tx, account_id)?;
@@ -496,20 +524,25 @@ impl Vault {
                 &[&symbol],
             )));
         }
+        // the saved row must be the newest of its ticker (see `NEWEST_OF_TICKER`), also
+        // when a deletion from a device whose clock was ahead carries a later stamp
         match previous {
             Some(id) => tx.execute(
                 "UPDATE crypto_positions SET symbol = ?1, quantity = ?2, purchase_price_cents = ?3,
-                        changed_ms = MAX(?4, changed_ms + 1)
+                        changed_ms = MAX(?4, changed_ms + 1,
+                            (SELECT IFNULL(MAX(o.changed_ms), 0) + 1 FROM crypto_positions o
+                              WHERE o.account_id = crypto_positions.account_id AND o.symbol = ?1))
                   WHERE id = ?5",
                 params![symbol, quantity, purchase_price_cents, now_ms(), id],
             )?,
             None => tx.execute(
                 "INSERT INTO crypto_positions(uuid, account_id, symbol, quantity, purchase_price_cents, changed_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, MAX(?6, (SELECT IFNULL(MAX(changed_ms), 0) + 1
+                     FROM crypto_positions WHERE account_id = ?2 AND symbol = ?3)))",
                 params![uuid::Uuid::new_v4().to_string(), account_id, symbol, quantity, purchase_price_cents, now_ms()],
             )?,
         };
-        materialize(&tx, account_id)?;
+        materialize(&tx, account_id, None)?;
         tx.commit()?;
         Ok(())
     }
@@ -526,11 +559,13 @@ impl Vault {
             "UPDATE crypto_positions SET deleted_ms = ?1, changed_ms = MAX(?1, changed_ms + 1) WHERE id = ?2",
             params![now_ms(), id],
         )?;
-        materialize(&tx, account_id)?;
+        materialize(&tx, account_id, None)?;
         tx.commit()?;
         Ok(())
     }
 }
+
+pub mod prices;
 
 #[cfg(test)]
 mod tests;

@@ -285,7 +285,8 @@ extension AppModel {
     /// documents of those that have any, from the vault open now (`dragDocuments`).
     func dragItem(for booking: Booking) -> BookingDragItem {
         let pin = pinVault()
-        return BookingDragItem(bookings: categorizeTargets(for: booking), accounts: accountsByID) { [weak self] ids in
+        return BookingDragItem(bookings: categorizeTargets(for: booking), accounts: accountsByID,
+                               allowed: { [weak self] in self?.exportAllowed == true }) { [weak self] ids in
             await self?.dragDocuments(for: ids, from: pin) ?? [:]
         }
     }
@@ -422,6 +423,53 @@ extension AppModel {
         documentsChanged()
     }
 
+    /// Several documents at once (#1968): one job off the main thread, then one reload. Every document
+    /// is tried; one that fails does not stop the others, and the first error is shown afterwards.
+    /// Deleting takes the vault the user confirmed for (`pin`, taken at the tap): when it is no longer
+    /// open, nothing is deleted (silently: the confirmed documents are gone with their vault).
+    func deleteDocuments(_ ids: [Int64], in pin: VaultPin?) async {
+        await changeDocuments(ids, in: pin) { try $0.deleteDocument(docId: $1) }
+    }
+
+    /// For callers without a confirmation step: the vault open now.
+    func deleteDocuments(_ ids: [Int64]) async {
+        await deleteDocuments(ids, in: pinVault())
+    }
+
+    func unlinkDocuments(_ ids: [Int64]) async {
+        if await changeDocuments(ids, in: pinVault(), { try $0.linkDocument(docId: $1, bookingId: nil) }) {
+            toast = String(localized: "Zuordnung aufgehoben")
+        }
+    }
+
+    func setDocumentsAccount(_ ids: [Int64], _ accountID: Int64?) async {
+        await changeDocuments(ids, in: pinVault()) { try $0.setDocumentAccount(docId: $1, accountId: accountID) }
+    }
+
+    /// True when every document changed.
+    @discardableResult
+    private func changeDocuments(_ ids: [Int64], in pin: VaultPin?,
+                                 _ change: @escaping @Sendable (Vault, Int64) throws -> Void) async -> Bool {
+        // before any change: the vault the IDs belong to must still be the open one
+        guard !ids.isEmpty, let pin, isCurrent(pin) else { return false }
+        var done = true
+        do {
+            try await pin.run { vault in
+                var failure: (any Error)?
+                for id in ids {
+                    do { try change(vault, id) } catch { if failure == nil { failure = error } }
+                }
+                if let failure { throw failure }
+            }
+        } catch {
+            done = false
+            if isCurrent(pin) { errorMessage = describe(error) }
+        }
+        guard isCurrent(pin) else { return false }
+        documentsChanged()
+        return done
+    }
+
     /// Writes the document to a temp file and shows it in QuickLook.
     func quickLook(_ doc: DocumentInfo) {
         guard let url = writeTemporaryFile(for: doc) else { return }
@@ -429,16 +477,21 @@ extension AppModel {
     }
 
     #if os(macOS)
+    /// Privacy mode or a locked vault: no decrypted copy leaves the app, whatever the menu says.
+    private var documentFilesBlocked: Bool {
+        !isUnlocked || UserDefaults.standard.bool(forKey: PrivacyMode.enabledKey)
+    }
+
     /// Writes the document to the temp directory and reveals it in Finder.
     func showInFinder(_ doc: DocumentInfo) {
-        guard let url = writeTemporaryFile(for: doc) else { return }
+        guard !documentFilesBlocked, let url = writeTemporaryFile(for: doc) else { return }
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     /// Writes the document to the temp directory and copies the file path to the pasteboard
     /// (without opening Finder or the document). The copy is deleted on lock and quit.
     func copyDocumentPath(_ doc: DocumentInfo) {
-        guard let url = writeTemporaryFile(for: doc) else { return }
+        guard !documentFilesBlocked, let url = writeTemporaryFile(for: doc) else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(url.path, forType: .string)
         showToast(String(localized: "Pfad kopiert"))

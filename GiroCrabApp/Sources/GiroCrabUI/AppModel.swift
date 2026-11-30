@@ -42,6 +42,8 @@ public final class AppModel {
     @ObservationIgnored let loanStore = ManualLoanStore()
     /// Sachwerte (GitHub #87), see TangibleAssetsUI.swift.
     @ObservationIgnored let assetStore = AssetStore()
+    /// Crypto holdings (#1836), see CryptoHoldingsUI.swift.
+    @ObservationIgnored let cryptoStore = CryptoStore()
     /// Offline accounts and manual bookings (#679, #81), see OfflineAccountsUI.swift.
     @ObservationIgnored let offlineStore = OfflineStore()
     var vaultState: VaultState = .locked {
@@ -166,6 +168,11 @@ public final class AppModel {
     /// Not observed: signets read it in their body (`cachedLogo`), and filling it
     /// must not re-render every signet on screen.
     @ObservationIgnored var logoCache: [String: (image: Image, pixels: Int)] = [:]
+    /// Bank and broker logos by domain; the in-memory part of the same cache as `logoCache`.
+    @ObservationIgnored var institutionLogoCache: [String: Image] = [:]
+    /// One request per domain and vault: a request of a vault that was locked or switched meanwhile must
+    /// neither be joined by the next session nor write into the cache.
+    @ObservationIgnored var institutionLogoInflight: [String: (vault: Vault, task: Task<Image?, Never>)] = [:]
 
     // UI state
     var sidebarSelection: SidebarItem? = .allAccounts {
@@ -754,11 +761,38 @@ public final class AppModel {
     var webLoginConnection: BankConnection? {
         didSet {
             if let c = webLoginConnection, let gate = bankingGate(for: c) {
+                // a portal login of "Alle Konten abrufen" whose sheet never opens: skipped,
+                // the batch goes on (no sheet, so no onDismiss would continue it)
+                let inBatch = portalBatchConnectionID == c.id
+                if inBatch { portalBatchConnectionID = nil }
                 webLoginConnection = nil
-                showError(gate.title, gate.detail)
+                if inBatch { skipPortalInSyncBatch(c) } else { showError(gate.title, gate.detail) }
+                return
             }
+            // a portal login of "Alle Konten abrufen" closed: on with the next login once
+            // its sheet is gone (RootView's onDismiss), so the next window is not opened
+            // while this one is still being dismissed
+            if webLoginConnection == nil, let id = portalBatchConnectionID, let closed = oldValue, closed.id == id {
+                portalBatchConnectionID = nil
+                let generation = syncBatchGeneration
+                let openedAt = portalBatchOpenedAt
+                afterWebLoginDismiss = { [weak self] in
+                    self?.continueSyncBatchAfterPortal(generation: generation, connection: closed, openedAt: openedAt)
+                }
+            }
+            if webLoginConnection == nil, let closed = oldValue { webLoginClosedInSyncRun(closed) }
         }
     }
+    /// The portal login "Alle Konten abrufen" opened and waits for (`webLoginConnection`).
+    var portalBatchConnectionID: Int64?
+    /// When that window opened (Unix seconds): a login not fetched since then was closed
+    /// without an import and is named as skipped.
+    @ObservationIgnored var portalBatchOpenedAt: Int64 = 0
+    /// Run after the browser login sheet has been dismissed (goes on with "Alle Konten abrufen").
+    @ObservationIgnored var afterWebLoginDismiss: (@MainActor () -> Void)?
+    /// Bumped whenever a sync batch starts or ends: a continuation scheduled for an
+    /// earlier batch must not resume a later one.
+    @ObservationIgnored var syncBatchGeneration = 0
     /// Connector key per login (`fints:<BLZ>`, …) for the banking policy.
     var connectionKeys: [Int64: String] = [:]
     /// Showing the throw-away demo vault (also when the own vault is still empty).
@@ -864,6 +898,7 @@ public final class AppModel {
     }
 
     var activeSession: SyncSession?
+    @ObservationIgnored var pendingPsd2Enrollment: EnableBankingEnrollment?
     var activeTransfer: TransferSession? {
         // the frozen order data belongs to one session: a new one, the end, a cancel or the lock clears it
         didSet {
@@ -946,10 +981,14 @@ public final class AppModel {
     var netRefundsWriteGeneration = 0
     var transferBusy = false
     var syncQueue: [BankConnection] = []
-    /// "Alle abrufen": number of logins in the running batch (0 = single sync).
-    var syncBatchTotal = 0
-    /// Logins the user skipped in the running batch, named when it ends.
-    var syncBatchSkipped: [String] = []
+    /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
+    /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
+    var syncRun: SyncRun?
+    /// What a failed login of the run offers besides "Erneut versuchen" (another FinTS
+    /// registration …). Shown once the run is over; using one closes the window first.
+    @ObservationIgnored var syncRunActions: [Int64: [(title: String, action: @MainActor () -> Void)]] = [:]
+    /// Bookings a browser window of the run imported itself (FNZ), counted when it closes.
+    @ObservationIgnored var syncRunBrowserImports: [Int64: Int] = [:]
     /// Bumped by every sync start, cancel, skip and lock: a deferred step of
     /// an older one (e.g. the end of "Überspringen") checks it before acting.
     @ObservationIgnored var syncGeneration = 0
@@ -1185,6 +1224,9 @@ public final class AppModel {
     /// Screenshot helper: open a sheet pre-filled with fictional data.
     private func presentDemoSheet(_ name: String) {
         switch name {
+        case "sync-run", "sync-run-done":
+            // "Alle abrufen" window (docs/ABRUF_UI.md) with every status, or its end
+            presentDemoSyncRun(finished: name == "sync-run-done")
         case "refund-split", "refund-negative", "refund-linked":
             guard demoActive else { return }
             Task { await prepareRefundDemo(name) }
@@ -1440,6 +1482,7 @@ public final class AppModel {
     }
 
     private func adoptDemoVault(_ v: Vault) {
+        cancelPsd2Enrollment()
         vault = v
         accountsLoaded = false
         lockPreview = false
@@ -1470,6 +1513,7 @@ public final class AppModel {
         do {
             let v = try Vault.open(path: prepared ?? url.path, key: key)
             if prepared == nil { _ = try v.seedDemoData() }
+            cancelPsd2Enrollment()
             vault = v
             accountsLoaded = false
             lockPreview = false
@@ -1820,7 +1864,7 @@ public final class AppModel {
         vault = v
         demoActive = false
         AppDefaults.store.set(true, forKey: Self.realDataKey)
-        logoCache = [:]
+        logoCache = [:]; institutionLogoCache = [:]
         // nothing of the vault shown before (demo) may appear under the new one
         page = nil; bookings = []; history = []; categoryOtherCurrencies = []; listBalances = ListBalances()
         assetClassificationVersion += 1
@@ -1845,6 +1889,7 @@ public final class AppModel {
     }
 
     func useVault(_ v: Vault, demo: Bool) {
+        if vault !== v { cancelPsd2Enrollment() }
         resetSubscriptionState()
         vault = v
         demoActive = demo
@@ -1972,12 +2017,13 @@ public final class AppModel {
         resetSubscriptionState()
         accountsLoaded = false
         groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; categories = []; categoryTree = []; rules = []; tags = []; tagFilter = BookingTagFilter(); showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
-        page = nil; listBalances = ListBalances(); dashboard = nil; merchantStats = nil; merchantAccountStats = nil; categorySuggestion = nil; listSuggestions = [:]; logoCache = [:]
+        page = nil; listBalances = ListBalances(); dashboard = nil; merchantStats = nil; merchantAccountStats = nil; categorySuggestion = nil; listSuggestions = [:]; logoCache = [:]; institutionLogoCache = [:]
     }
 
     /// Locking ends every bank dialog: no session keeps writing into the vault,
     /// no PIN/TAN prompt comes back after unlocking, no PIN stays in memory.
     private func endBankDialogsForLock() {
+        cancelPsd2Enrollment()
         pollTask?.cancel()
         pollTask = nil
         let session = activeSession

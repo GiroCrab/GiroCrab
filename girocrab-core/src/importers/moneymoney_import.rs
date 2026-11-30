@@ -1058,13 +1058,24 @@ pub(crate) fn find_or_create_category(
     let mut parent: Option<i64> = None;
     let mut key = String::new();
     for part in path {
+        let trimmed = part.trim();
+        let folded = trimmed.to_lowercase();
         key.push('\u{1}');
-        key.push_str(&part.to_lowercase());
+        key.push_str(&folded);
         if let Some(id) = cache.get(&key) {
             parent = Some(*id);
             continue;
         }
-        let found = categories_named(conn, parent, part)?.first().copied();
+        let found = match categories_named(conn, parent, trimmed)?.as_slice() {
+            [] => None,
+            [id] => Some(*id),
+            _ => {
+                return Err(CoreError::invalid(trf(
+                    "Der Kategorienpfad „{0}“ ist mehrdeutig.",
+                    &[&path.join(" › ")],
+                )));
+            }
+        };
         let id = match found {
             Some(id) => {
                 // An imported path is user-owned even when it reuses a starter
@@ -1079,20 +1090,18 @@ pub(crate) fn find_or_create_category(
                     |r| r.get(0),
                 )?;
                 conn.execute(
-                    "INSERT INTO categories(parent_id, name, sf_symbol, color_hex, sort_order, name_ms, parent_ms, symbol_ms, color_ms, order_ms)
-                     VALUES (?1, ?2, 'tag', '#8E8E93', ?3, ?4, ?4, ?4, ?4, ?4)",
-                    params![parent, part, order, now_ms()],
+                    "INSERT INTO categories(parent_id, name, sf_symbol, color_hex, sort_order, name_ms, parent_ms, symbol_ms, color_ms, order_ms, uuid)
+                     VALUES (?1, ?2, 'tag', '#8E8E93', ?3, ?4, ?4, ?4, ?4, ?4, ?5)",
+                    params![parent, trimmed, order, now_ms(), uuid::Uuid::new_v4().to_string()],
                 )?;
                 *created += 1;
-                let id = conn.last_insert_rowid();
-                crate::sync_merge::fill_missing_uuids(conn)?;
-                id
+                conn.last_insert_rowid()
             }
         };
         // Preserve the importer's established transfer semantics explicitly;
         // this role never grants localisation of an imported name.
         if matches!(
-            part.trim().to_lowercase().as_str(),
+            folded.as_str(),
             "umbuchung" | "umbuchungen" | "geldtransit" | "transfer" | "transfers"
         ) {
             conn.execute(
@@ -1943,7 +1952,9 @@ impl Vault {
         let suggested_account_id = suggest_account(&tx, &decode(&data), &rows, &file_name)?;
         // the samples look like the booking list: with the user's merchant changes (#1373)
         let merchants = self.merchant_rules(&tx)?;
-        let st = run(&tx, &rows, &file_name, target_account_id, true, true)?;
+        // Preview counts rows and duplicates without resolving categories so
+        // ambiguous category paths do not block imports with categories off.
+        let st = run(&tx, &rows, &file_name, target_account_id, false, false)?;
         let mut cats: Vec<String> = rows
             .iter()
             .map(|r| r.category_path().join(" › "))
@@ -3525,5 +3536,72 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
             statement_account(&mt(&[iban, "DE02120300000000202051"])),
             None
         );
+    }
+
+    #[test]
+    fn import_refuses_an_ambiguous_category_path() {
+        let (_dir, v) = vault();
+        for name in ["Überweisung", "überweisung"] {
+            v.create_category(name.into(), None, "tag".into(), String::new())
+                .unwrap();
+        }
+        let conn = v.db().unwrap();
+        let mut created = 0;
+        assert!(
+            find_or_create_category(
+                &conn,
+                &["Überweisung".into(), "Kind".into()],
+                &mut HashMap::new(),
+                &mut created,
+            )
+            .is_err()
+        );
+        drop(conn);
+        assert_eq!(created, 0);
+        assert_eq!(v.list_categories(None, None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn ambiguous_category_path_does_not_block_preview_or_categoryless_import() {
+        let (_dir, v) = vault();
+        for name in ["Haushalt", "haushalt"] {
+            v.create_category(name.into(), None, "tag".into(), String::new())
+                .unwrap();
+        }
+        let preview = v
+            .preview_moneymoney_import(CSV.as_bytes().to_vec(), "Export.csv".into(), None)
+            .unwrap();
+        assert_eq!(preview.total_rows, 2);
+        assert_eq!(preview.new_bookings, 2);
+        assert!(
+            preview
+                .detected_categories
+                .iter()
+                .any(|c| c == "Haushalt › Supermarkt")
+        );
+
+        let err = v
+            .import_moneymoney_data(
+                CSV.as_bytes().to_vec(),
+                "Export.csv".into(),
+                None,
+                true,
+                true,
+            )
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput { .. }), "{err:?}");
+
+        let imported = v
+            .import_moneymoney_data(
+                CSV.as_bytes().to_vec(),
+                "Export.csv".into(),
+                None,
+                false,
+                true,
+            )
+            .unwrap();
+        assert_eq!(imported.imported, 2);
+        assert_eq!(imported.categories_created, 0);
+        assert_eq!(v.list_categories(None, None).unwrap().len(), 2);
     }
 }

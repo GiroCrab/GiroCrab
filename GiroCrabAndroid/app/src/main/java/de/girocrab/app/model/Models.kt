@@ -1,7 +1,6 @@
 package de.girocrab.app.model
 
 import java.time.LocalDate
-import java.time.temporal.ChronoUnit
 
 /** Domain models mirroring `girocrab-core` (models.rs). All money values are cents (Long). */
 
@@ -176,8 +175,8 @@ data class Rule(
 
 /**
  * A standing order as the core stores it. There is no "next date" field in the core: the dates are
- * [firstDate], [lastDate], [execDay] plus [unit]/[every]. Everything shown as the next run is
- * derived by [nextRun]/[after] and never stored, so a stale value cannot survive a bank fetch.
+ * [firstDate], [lastDate], [execDay] plus [unit]/[every]. Everything shown as the next run comes
+ * from the core via list_planned_payments and is mapped into [nextDate].
  */
 data class StandingOrder(
     val id: String,
@@ -195,6 +194,8 @@ data class StandingOrder(
     val firstDate: LocalDate,
     /** Last execution the bank reported; `null` = open-ended. */
     val lastDate: LocalDate?,
+    /** Next execution the core computed for this order inside the snapshot window. */
+    val nextDate: LocalDate? = null,
 ) {
     /** "wöchentlich", "monatlich", "alle 2 Monate", … */
     val rhythm: String
@@ -207,50 +208,29 @@ data class StandingOrder(
             else -> "alle $step Monate"
         }
 
-    /** First run on or after [today]; `null` once [lastDate] has passed. */
-    fun nextRun(today: LocalDate): LocalDate? = after(today.minusDays(1))
-
-    /** First run strictly after [date]; `null` at the end of the order. */
-    fun after(date: LocalDate): LocalDate? {
-        // Start at the step just before [date], like the core: an old open order must not
-        // fall off the 1000-step cap.
-        val k0: Long = if (unit == "W") {
-            val monday = firstDate.minusDays(firstDate.dayOfWeek.value - 1L)
-            maxOf(0L, ChronoUnit.DAYS.between(monday, date) / (7L * step) - 1)
-        } else {
-            val firstMonths = firstDate.year * 12 + firstDate.monthValue - 1
-            val fromMonths = date.year * 12 + date.monthValue - 1
-            maxOf(0L, (fromMonths - firstMonths).toLong() / step - 1)
-        }
-        for (k in k0..k0 + 1000) {
-            val d = occurrence(k) ?: return null
-            if (d > date && d >= firstDate) return d
-        }
-        return null
-    }
-
     /** How many [unit]s lie between two runs; a stored 0 counts as one, like the core. */
     private val step: Int get() = maxOf(every, 1)
-
-    /**
-     * The k-th run, counted from [firstDate] — not iterated, so a clamped month end (31 → 28/30)
-     * cannot drift into every following month. A weekly run falls on the Monday of
-     * [firstDate]'s week plus [execDay] - 1 (1 = Monday), not on [firstDate]'s weekday;
-     * [execDay] is clamped like the core, so 0 is day 1.
-     */
-    private fun occurrence(k: Long): LocalDate? {
-        val base = if (unit == "W") {
-            val monday = firstDate.minusDays(firstDate.dayOfWeek.value - 1L)
-            val exec = monday.plusDays((execDay.coerceIn(1, 7) - 1).toLong())
-            exec.plusDays(7L * step * k)
-        } else {
-            val months = firstDate.year * 12 + firstDate.monthValue - 1 + step.toLong() * k
-            val m = LocalDate.of((months / 12).toInt(), (months % 12).toInt() + 1, 1)
-            m.withDayOfMonth(minOf(execDay.coerceIn(1, 31), m.lengthOfMonth()))
-        }
-        return if (lastDate != null && base > lastDate) null else base
-    }
 }
+
+/**
+ * What the card may claim when the core reported no run for this order (#1429, 3.2b): ended only
+ * once the bank's last reported execution lies strictly before today. An order that ran today, or an
+ * open one without a run in the window, is not called ended — the card says the window is empty.
+ */
+fun StandingOrder.noNextRunNote(today: LocalDate): String? = when {
+    nextDate != null -> null
+    lastDate != null && lastDate.isBefore(today) -> "keine (beendet)"
+    else -> "kein Termin im Zeitfenster"
+}
+
+/**
+ * One execution of a standing order, computed by the core (list_planned_payments).
+ * The app never derives these dates itself.
+ */
+data class StandingOrderRun(
+    val orderId: String,
+    val date: LocalDate,
+)
 
 /** SEPA scheme of a mandate, as the core stores it (`MandateScheme`). */
 enum class MandateScheme(val label: String) { Core("CORE"), Cor1("COR1"), B2b("B2B") }
@@ -313,15 +293,50 @@ data class Holding(
     val nativeCurrency get() = currency.ifEmpty { quoteCurrency }
 }
 
+/**
+ * A manual loan as the core stores it (GitHub #36): a loan account whose debt comes from a Stand —
+ * the outstanding balance at the end of [anchorDate] — minus the repayments the core links to it,
+ * with only the principal share counting once a rate is set.
+ *
+ * Nothing in this class is calculated here: [remainingCents] and everything below it is the core's
+ * `LoanStatus`. The account itself already carries the debt as a negative balance, so every sum has
+ * to count the loan once — never the account *and* [remainingCents].
+ */
 data class ManualLoan(
-    val id: String,
+    /** The loan account; its balance is the core's own figure for the same debt. */
+    val accountId: String,
     val name: String,
-    val principalCents: Long,
+    /** Original amount for the progress bar; null = not set, the Stand then stands for itself. */
+    val originalCents: Long?,
+    /** Stand date: repayments booked after this day reduce the balance. */
+    val anchorDate: LocalDate,
+    /** Outstanding balance at the end of [anchorDate] (positive cents). */
+    val anchorBalanceCents: Long,
+    /** Nominal rate p.a. in millionths (4.99 % = 49_900); null = no interest. */
+    val interestRatePpm: Long?,
+    /** Rule syntax that links repayments by itself; "" = none. */
+    val matchExpr: String,
     val remainingCents: Long,
-    val interestRatePct: Double,
-    val monthlyPaymentCents: Long,
-    val startDate: LocalDate,
-)
+    /** Date [remainingCents] refers to: the last counted payment, else [anchorDate]. */
+    val asOfDate: LocalDate?,
+    val paymentCount: Int,
+    val paidCents: Long,
+    /** Part of [paidCents] that reduced the debt. */
+    val principalCents: Long,
+    val interestCents: Long,
+    /** Linked bookings on or before the Stand date — shown, not counted. */
+    val beforeAnchorCount: Int,
+    val lastPaymentCents: Long?,
+    val lastPaymentDate: LocalDate?,
+    /** Monthly payments still needed at the last payment's amount; null = not known. */
+    val monthsLeft: Int?,
+) {
+    /** Share repaid, 0…1; null while no original amount is stored. */
+    val repaid: Double?
+        get() = originalCents
+            ?.takeIf { it > 0 }
+            ?.let { (1.0 - remainingCents.toDouble() / it).coerceIn(0.0, 1.0) }
+}
 
 /**
  * The currency most of the money sits in — the one the app adds up in.
@@ -389,6 +404,7 @@ data class VaultSnapshot(
     val tags: List<Tag> = emptyList(),
     val rules: List<Rule> = emptyList(),
     val standingOrders: List<StandingOrder> = emptyList(),
+    val standingOrderRuns: List<StandingOrderRun> = emptyList(),
     val mandates: List<DirectDebitMandate> = emptyList(),
     val holdings: List<Holding> = emptyList(),
     val loans: List<ManualLoan> = emptyList(),

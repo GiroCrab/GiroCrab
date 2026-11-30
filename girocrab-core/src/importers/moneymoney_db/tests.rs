@@ -2653,6 +2653,118 @@ fn brand_banks_with_pseudo_bank_code_map_to_their_connector() {
         Some(ConnectorKind::GoAndGrow)
     );
     assert_eq!(connector_for("", "Bondora"), Some(ConnectorKind::GoAndGrow));
+    // banks without FinTS that GiroCrab reaches through its own login
+    for (code, name) in [("10110600", "Quirin Privatbank"), ("", "quirion")] {
+        assert_eq!(
+            connector_for(code, name),
+            Some(ConnectorKind::Quirion),
+            "{name}"
+        );
+    }
+    for (code, name) in [("70013000", "FNZ Bank"), ("", "ebase")] {
+        assert_eq!(
+            connector_for(code, name),
+            Some(ConnectorKind::Fnz),
+            "{name}"
+        );
+    }
+}
+
+/// A quirion login gets the quirion connector, and its first fetch takes over
+/// the imported clearing account (same IBAN) and depot (the only one without an
+/// IBAN) instead of adding them a second time.
+#[test]
+fn quirion_login_is_connected_and_its_first_fetch_adopts_the_imported_accounts() {
+    let path = fake_db_with(
+        false,
+        "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, systemid, local_storage) VALUES
+           (4, 'DE', '10110600', 'max@example.com', '', 'GEHEIM-4', 'quirion', 'SYS', 'LS');
+         INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) VALUES
+           (6, 4, '1234567890', '10110600', 0, 'DE44101106001234567890', 'EUR', 'Verrechnungskonto', 'Max Mustermann', 0, 0, 6, 0, 0, 'GEHEIM'),
+           (7, 4, '4711', '10110600', 1, '', 'EUR', 'quirion Depot', 'Max Mustermann', 0, 7, 7, 0, 0, 'GEHEIM');",
+    );
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    let bank = p.banks.iter().find(|b| b.mm_id == 4).unwrap();
+    assert_eq!(bank.connector, Some(ConnectorKind::Quirion));
+    assert_eq!(
+        bank.connection_options
+            .first()
+            .map(|o| (o.via, o.key.as_str())),
+        Some((MoneyMoneyDbConnectionVia::OwnApi, "quirion"))
+    );
+    v.import_moneymoney_database(path, PW.into(), options_from(&p, true))
+        .unwrap();
+    let clearing = account_by_name(&v, "Verrechnungskonto").id;
+    let depot = account_by_name(&v, "quirion Depot").id;
+    let (connection, accounts) = {
+        let db = v.db().unwrap();
+        let connection: i64 = db
+            .query_row(
+                "SELECT id FROM bank_connections WHERE connector = 'quirion'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let accounts: i64 = db
+            .query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get(0))
+            .unwrap();
+        (connection, accounts)
+    };
+    let remote = |external_ref: &str, iban: &str, kind| crate::connectors::RemoteAccount {
+        external_ref: external_ref.into(),
+        name: external_ref.into(),
+        owner: "Max Mustermann".into(),
+        iban: iban.into(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind,
+        balance_cents: 100,
+        balance_date: "2026-11-20".into(),
+    };
+    crate::connectors::store_fetch(
+        &v,
+        ConnectorKind::Quirion,
+        connection,
+        crate::connectors::FetchResult {
+            accounts: vec![
+                remote(
+                    "clearing:1",
+                    "DE44101106001234567890",
+                    AccountKind::Checking,
+                ),
+                remote("depot:1:2", "", AccountKind::Brokerage),
+            ],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let db = v.db().unwrap();
+    let after: i64 = db
+        .query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(after, accounts, "no second clearing account or depot");
+    for (id, external_ref) in [(clearing, "clearing:1"), (depot, "depot:1:2")] {
+        let (cid, found): (i64, String) = db
+            .query_row(
+                "SELECT connection_id, external_ref FROM accounts WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((cid, found.as_str()), (connection, external_ref));
+    }
+}
+
+/// A login at a bank that shut down FinTS (Wüstenrot Bank, now OLB) is not turned into a
+/// FinTS login that can never fetch (#2020): the import leaves its accounts unconnected.
+#[test]
+fn bank_without_fints_gets_no_fints_login() {
+    for blz in ["60420000", "60420020"] {
+        assert_eq!(connector_for(blz, "Wüstenrot"), None, "{blz}");
+    }
 }
 
 #[test]
@@ -4577,6 +4689,54 @@ fn an_earlier_import_now_in_another_currency_gets_an_account_of_its_own() {
 }
 
 #[test]
+fn an_account_of_its_own_stays_when_the_old_one_is_back_in_its_currency() {
+    // #2134: the old account is set back to euro (or has no currency): the account of its
+    // own stays the target, the old one is not suggested and gets nothing a second time
+    for back in ["EUR", ""] {
+        let v = vault();
+        let import = |v: &Vault| {
+            let path = wallets_db(false);
+            let p = v
+                .preview_moneymoney_database(path.clone(), String::new(), None)
+                .unwrap();
+            let eur = p.accounts.iter().find(|a| a.name == "Wallet EUR").unwrap();
+            let suggested = (eur.existing_account_id, eur.target_needs_choice);
+            let r = v
+                .import_moneymoney_database(path, String::new(), options_from(&p, false))
+                .unwrap();
+            (suggested, r.accounts_created, r.bookings_new)
+        };
+        let set_currency = |v: &Vault, id: i64, cur: &str| {
+            v.db()
+                .unwrap()
+                .execute(
+                    "UPDATE accounts SET currency = ?1 WHERE id = ?2",
+                    params![cur, id],
+                )
+                .unwrap();
+        };
+        import(&v);
+        let old = account_by_name(&v, "Wallet EUR").id;
+        set_currency(&v, old, "GBP");
+        import(&v);
+        let new = v
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == "Wallet EUR" && a.id != old)
+            .unwrap();
+        set_currency(&v, old, back);
+        assert_eq!(
+            import(&v),
+            ((Some(new.id), false), 0, 0),
+            "back to {back:?}"
+        );
+        assert_eq!(booking_currencies(&v, new.id).len(), 4, "back to {back:?}");
+        assert_eq!(booking_currencies(&v, old).len(), 4, "back to {back:?}");
+    }
+}
+
+#[test]
 fn a_deleted_account_is_not_found_by_its_iban_alone() {
     let v = vault();
     let eur = wallet(&v, "Euro", "EUR", false);
@@ -5972,6 +6132,203 @@ fn adopt_account_reuses_imported_trade_republic_checking_account_without_iban() 
             .unwrap();
         assert_eq!(ext, "tr:cash");
     }
+}
+
+/// Imported depots (no IBAN) with these numbers on a fresh quirion login.
+fn login_with_imported_depots(numbers: &[&str]) -> (Arc<Vault>, i64, Vec<i64>) {
+    let v = vault();
+    let login = v
+        .add_bank_connection(
+            ConnectorKind::Quirion,
+            String::new(),
+            "nutzer@example.org".into(),
+        )
+        .unwrap();
+    let ids = {
+        let db = v.db().unwrap();
+        let gid = Vault::ensure_group(&db, "Depots", "chart.line.uptrend.xyaxis", 1).unwrap();
+        numbers
+            .iter()
+            .enumerate()
+            .map(|(i, number)| {
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, account_number, currency, kind)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'EUR', 'brokerage')",
+                    params![
+                        login,
+                        gid,
+                        format!("moneymoney-db:dep-{i}"),
+                        format!("Depot {i}"),
+                        *number
+                    ],
+                )
+                .unwrap();
+                db.last_insert_rowid()
+            })
+            .collect()
+    };
+    (v, login, ids)
+}
+
+/// #2112: a depot number matches without leading zeros and spaces, never when
+/// nothing but zeros is left.
+#[test]
+fn depot_numbers_compare_by_digits_without_leading_zeros() {
+    let adopt = |db: &rusqlite::Connection,
+                 login: i64,
+                 external_ref: &str,
+                 number: &str,
+                 fetched: &[&str]| {
+        adopt_account(
+            db,
+            login,
+            external_ref,
+            "",
+            number,
+            "EUR",
+            AccountKind::Brokerage,
+            fetched,
+        )
+        .unwrap()
+    };
+    let (v, login, ids) = login_with_imported_depots(&["0012345678", "998 877 66"]);
+    let db = v.db().unwrap();
+    let fetched = ["99887766", "12345678"];
+    assert_eq!(
+        adopt(&db, login, "depot:1", "99887766", &fetched),
+        Some(ids[1])
+    );
+    assert_eq!(
+        adopt(&db, login, "depot:2", "12345678", &fetched),
+        Some(ids[0])
+    );
+    drop(db);
+    let (v, login, _) = login_with_imported_depots(&["000"]);
+    let db = v.db().unwrap();
+    let fetched = ["0", "11112222"];
+    assert_eq!(adopt(&db, login, "depot:1", "0", &fetched), None);
+}
+
+/// #2112: several depots on a login are matched by their number, never handed
+/// to whichever is fetched first; one to one stays as it was.
+#[test]
+fn depots_without_iban_are_adopted_by_their_number() {
+    let adopt = |db: &rusqlite::Connection,
+                 login: i64,
+                 external_ref: &str,
+                 number: &str,
+                 fetched: &[&str]| {
+        adopt_account(
+            db,
+            login,
+            external_ref,
+            "",
+            number,
+            "EUR",
+            AccountKind::Brokerage,
+            fetched,
+        )
+        .unwrap()
+    };
+    // one imported, two fetched: only the one with its number takes it over
+    let (v, login, ids) = login_with_imported_depots(&["0012345678"]);
+    let db = v.db().unwrap();
+    let fetched = ["87654321", "12345678"];
+    assert_eq!(adopt(&db, login, "depot:1", "87654321", &fetched), None);
+    assert_eq!(
+        adopt(&db, login, "depot:2", "12345678", &fetched),
+        Some(ids[0])
+    );
+    drop(db);
+    // one imported, two fetched, no number fits: nothing is taken over
+    let (v, login, _) = login_with_imported_depots(&["4711"]);
+    let db = v.db().unwrap();
+    let fetched = ["11112222", "33334444"];
+    assert_eq!(adopt(&db, login, "depot:1", "11112222", &fetched), None);
+    assert_eq!(adopt(&db, login, "depot:2", "33334444", &fetched), None);
+    drop(db);
+    // two imported, two fetched: each its own, whatever the order
+    let (v, login, ids) = login_with_imported_depots(&["11112222", "33334444"]);
+    let db = v.db().unwrap();
+    let fetched = ["33334444", "11112222"];
+    assert_eq!(
+        adopt(&db, login, "depot:1", "33334444", &fetched),
+        Some(ids[1])
+    );
+    assert_eq!(
+        adopt(&db, login, "depot:2", "11112222", &fetched),
+        Some(ids[0])
+    );
+    drop(db);
+    // two imported, one fetched, no number fits: no guess either
+    let (v, login, _) = login_with_imported_depots(&["4711", "5822"]);
+    let db = v.db().unwrap();
+    assert_eq!(adopt(&db, login, "depot:1", "9988", &["9988"]), None);
+    drop(db);
+    // one imported, one fetched: taken over as before, whatever its number
+    let (v, login, ids) = login_with_imported_depots(&["4711"]);
+    let db = v.db().unwrap();
+    assert_eq!(
+        adopt(&db, login, "depot:1", "99887766", &["99887766"]),
+        Some(ids[0])
+    );
+}
+
+/// #2112 through the first fetch: two depots, the imported one fits neither
+/// number, so it keeps its history to itself.
+#[test]
+fn first_fetch_with_two_depots_does_not_guess_the_imported_one() {
+    let (v, login, ids) = login_with_imported_depots(&["4711"]);
+    // an unlinked depot of the same bank: the name fallback must not guess either
+    let unlinked = {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, iban, currency, kind, balance_cents, balance_date, sf_symbol, sort_order, created_ms)
+             SELECT NULL, group_id, 'manual:altes-depot', 'Altes Depot', bank_name, '', 'EUR', kind, 0, '2026-11-20', sf_symbol, 2, 1000
+             FROM accounts WHERE id = ?1",
+            params![ids[0]],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    let depot = |external_ref: &str, number: &str| crate::connectors::RemoteAccount {
+        external_ref: external_ref.into(),
+        name: external_ref.into(),
+        owner: "Max Mustermann".into(),
+        iban: String::new(),
+        account_number: number.into(),
+        currency: "EUR".into(),
+        kind: AccountKind::Brokerage,
+        balance_cents: 100,
+        balance_date: "2026-11-20".into(),
+    };
+    crate::connectors::store_fetch(
+        &v,
+        ConnectorKind::Quirion,
+        login,
+        crate::connectors::FetchResult {
+            accounts: vec![depot("depot:1", "11112222"), depot("depot:2", "33334444")],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let db = v.db().unwrap();
+    let external_ref: String = db
+        .query_row(
+            "SELECT external_ref FROM accounts WHERE id = ?1",
+            params![ids[0]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(external_ref, "moneymoney-db:dep-0");
+    let linked: Option<i64> = db
+        .query_row(
+            "SELECT connection_id FROM accounts WHERE id = ?1",
+            params![unlinked],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(linked, None);
 }
 
 /// An imported PayPal account (payment service, EUR, no IBAN) on `connection`.

@@ -62,6 +62,9 @@ public struct GiroCrabScenes: Scene {
                 #endif
         }
         .handlesExternalEvents(matching: [PaymentLink.scheme])
+        #if os(iOS)
+        .commands { AppMenuCommands(model: model) }
+        #endif
         #if os(macOS)
         // Fits a 13" MacBook Air (1470 × 956 pt) with room for the Dock.
         .defaultSize(width: 1280, height: 820)
@@ -508,7 +511,10 @@ struct MainSplitView: View {
             case .bookings: AccountColumn()
             }
         }
-        #if os(macOS)
+        #if os(iOS)
+        // the booking list and the asset account bring their own ⋯ menu (`MainToolbar`)
+        .modifier(ColumnAppMenu(column: model.mainColumn))
+        #else
         // The toolbar belongs to the column, not to the view in it: its items
         // stay when Belege replaces the booking list.
         .modifier(MainToolbar())
@@ -607,9 +613,14 @@ struct MainSplitView: View {
     /// system `.inspector` shows neither column nor sheet there.
     @Environment(\.reportRedaction) private var reportRedaction
 
-    /// iPhone sheet title: the merchant, else the booking text like the list row, else
-    /// "Buchung" (an empty name left the title blank).
+    /// An iPhone inspector title reflects the current detail type. Booking titles use
+    /// the merchant or the same booking text as the list row.
     private var bookingSheetTitle: String {
+        if model.mainColumn == .planned {
+            return model.plannedPayments.first { $0.id == model.selectedPlannedID }?.kindText ?? String(localized: "Geplant")
+        }
+        if model.mainColumn == .directDebits { return String(localized: "Mandat") }
+        if model.mainColumn == .subscriptions { return String(localized: "Vertrag") }
         guard let b = model.selectedBooking else { return String(localized: "Buchung") }
         let name = b.merchant.name.isEmpty ? b.bookingText : b.merchant.name
         return name.isEmpty ? String(localized: "Buchung") : name
@@ -648,11 +659,11 @@ struct MainSplitView: View {
             // same booking once the window is narrow again.
             set: { if !$0, !inspectorShown { model.showBookingSheet = false } }
         )) {
-            // Title + "Fertig" (UI-Audit INS-3); the merchant is personal, so the
-            // title is masked in the bug report (a parameter text, no `.sensitive()`).
+            // The booking title can contain the merchant. Generic detail titles
+            // can stay visible in the bug report.
             NavigationStack {
                 InspectorView()
-                    .navigationTitle(reportRedaction.masking(bookingSheetTitle))
+                    .navigationTitle(model.mainColumn == .bookings ? reportRedaction.masking(bookingSheetTitle) : bookingSheetTitle)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
@@ -746,6 +757,13 @@ struct MainSplitView: View {
     }
     #endif
 
+    /// A sync prompt presented from the main window only outside "Alle abrufen": during a
+    /// run the sync window hosts it, and a dismissal there must not clear it here.
+    private func outsideSyncRun<T>(_ key: ReferenceWritableKeyPath<AppModel, T?>) -> Binding<T?> {
+        Binding(get: { model.syncRun == nil ? model[keyPath: key] : nil },
+                set: { if model.syncRun == nil { model[keyPath: key] = $0 } })
+    }
+
     var body: some View {
         @Bindable var model = model
         splitView
@@ -755,10 +773,11 @@ struct MainSplitView: View {
         .manualLoanSheets(model)
         .openingBalanceSheet(model)
         .offlineAccountSheets(model)
+        .cryptoHoldingSheets(model)
         .tangibleAssetSheets(model)
         .modifier(AdvanziaBackgroundModifier())
         #if os(macOS)
-        // AppModel.openSettings(_:), e.g. the merchant-logo tip → Settings › Händler-Logos
+        // AppModel.openSettings(_:), e.g. the merchant-logo tip → Settings › Allgemein › Logos
         .onChange(of: model.settingsRequested) { _, requested in
             guard requested else { return }
             model.settingsRequested = false
@@ -855,33 +874,45 @@ struct MainSplitView: View {
                 .environment(model)
                 .interactiveDismissDisabled()
         }
-        .capturableSheet(item: $model.activeChallenge) { _ in
+        // "Alle abrufen" over several logins: one window for the whole run, which hosts
+        // the prompts below (docs/ABRUF_UI.md); they show here only outside a run.
+        .capturableSheet(isPresented: Binding(get: { model.syncRun != nil },
+                                              set: { if !$0 { model.closeSyncRun() } })) {
+            SyncRunSheet()
+                .environment(model)
+                .interactiveDismissDisabled()
+        }
+        .capturableSheet(item: outsideSyncRun(\.activeChallenge)) { _ in
             TwoFactorSheet()
                 .environment(model)
                 .interactiveDismissDisabled()
         }
-        .capturableSheet(item: $model.webLoginConnection) { c in
-            Group {
-                if c.connector == .tradeRepublic { WebLoginSheet(connection: c) }
-                else if c.connector == .amazonOrders { AmazonWebSheet(connection: c) }
-                else if c.connector == .fnz { FnzWebSheet(connection: c) }
-                else if c.connector == .equatePlus { EquatePlusWebSheet(connection: c) }
-                else if c.connector == .quirion { QuirionWebSheet(connection: c) }
-                else if c.connector == .sharinbox { SharinboxWebSheet(connection: c) }
-                else if c.connector == .axaShareplan { AxaShareplanWebSheet(connection: c) }
-                else if c.connector == .unionInvestment { UnionInvestmentWebSheet(connection: c) }
-                else if c.connector == .airPlus { AirPlusWebSheet(connection: c) }
-                else if c.connector == .berghausCie { BerghausCieWebSheet(connection: c) }
-                else if c.connector == .schwaebischHall { SchwaebischHallWebSheet(connection: c) }
-                else { PortalWebSheet(connection: c) }
-            }
-            .environment(model)
+        .capturableSheet(item: outsideSyncRun(\.webLoginConnection), onDismiss: {
+            // "Alle Konten abrufen": the next login once this window is really gone
+            let next = model.afterWebLoginDismiss
+            model.afterWebLoginDismiss = nil
+            next?()
+        }) { c in
+            WebLoginContent(connection: c)
+                // "Alle Konten abrufen": where the batch stands, and a way to end it from here
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if model.isPortalInSyncBatch(c) {
+                        HStack {
+                            SyncBatchProgressLabel()
+                            Spacer()
+                            Button("Alle abbrechen") { model.cancelAllSync() }
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.bar)
+                    }
+                }
+                .environment(model)
         }
-        .capturableSheet(item: $model.setupRequest) { req in
+        .capturableSheet(item: outsideSyncRun(\.setupRequest)) { req in
             BankSetupSheet(request: req)
                 .environment(model)
         }
-        .capturableSheet(item: $model.pendingLogin) { login in
+        .capturableSheet(item: outsideSyncRun(\.pendingLogin)) { login in
             PinSheet(connection: login.connection)
                 .environment(model)
         }
@@ -904,22 +935,8 @@ struct MainSplitView: View {
         } message: {
             Text(model.transferCancelNotice?.message ?? "")
         }
-        .alert(model.errorTitle ?? String(localized: "Etwas ist schiefgelaufen"),
-               isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
-            if let retry = model.errorRetry {
-                Button("Erneut versuchen") { model.errorOnClose = nil; model.errorMessage = nil; retry() }
-            }
-            ForEach(Array(model.errorAlternatives.enumerated()), id: \.offset) { _, alt in
-                Button(alt.title) { model.errorOnClose = nil; model.errorMessage = nil; alt.action() }
-            }
-            if let close = model.errorCloseTitle {
-                Button(close, role: .cancel) { model.errorMessage = nil }
-            } else {
-                Button("OK", role: .cancel) { model.errorMessage = nil }
-            }
-        } message: {
-            Text(model.errorMessage ?? "")
-        }
+        // while the sync window is open, its own copy of the alert shows instead
+        .modifier(ModelErrorAlert(enabled: model.syncRun == nil))
         // After the upgrade: GiroCrab's own FinTS registration or keep the user's (asked once).
         .alert("Welche FinTS-Registrierung soll GiroCrab verwenden?",
                isPresented: Binding(get: { model.offerProductIDChoice }, set: { _ in })) {

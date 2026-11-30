@@ -52,6 +52,17 @@ fn set_active_vault(v: Option<Arc<Vault>>) {
     *target = None;
 }
 
+/// Whether `identity` (from `pin_refund_target`) still names `v`: every activation of a vault
+/// ends the token (`set_active_vault`), so a request issued before a lock or switch fails.
+fn is_pinned_vault(v: &Vault, identity: &str) -> bool {
+    REFUND_TARGET
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|(token, vault)| (token == identity).then(|| vault.upgrade()).flatten())
+        .is_some_and(|target| std::ptr::eq(target.as_ref(), v))
+}
+
 fn pin_refund_target(v: &Arc<Vault>) -> String {
     let mut target = REFUND_TARGET.lock().unwrap();
     if let Some((token, current)) = &*target
@@ -286,6 +297,44 @@ fn set_connection_account_choices(v: &Arc<Vault>, a: &Value) -> R {
         .set_connection_account_choices(arg(a, "connection_id")?, arg(a, "enabled_refs")?)
         .map_err(|e| e.to_string())?;
     ok(())
+}
+
+/// Largest Finpension export read (a CSV/JSON of holdings and cash bookings is far smaller).
+const MAX_FINPENSION_FILE: u64 = 32 * 1024 * 1024;
+
+/// PortalUI.swift › importFinpension (#975): the export file the user picked, read here so
+/// its bytes never travel through QML. Takes `self: Arc<Vault>`, so not part of `vault_methods!`.
+/// An `InvalidInput` (nothing recognised) comes back as `{kind, message}` for
+/// `AppModel.parseCoreError`, the sheet then shows its own hint (`catch CoreError.InvalidInput`).
+/// `vault_identity` (`refund_vault_identity` when the import started) binds it to that vault
+/// like `pinVault()` on the Mac: a request that reaches the worker after a lock or switch
+/// is refused instead of writing to the vault now in front.
+fn import_finpension_file(v: &Arc<Vault>, a: &Value) -> R {
+    use std::io::Read;
+    let identity: String = arg(a, "vault_identity")?;
+    if !is_pinned_vault(v, &identity) {
+        return Err(crate::i18n::tr("Tresor ist gesperrt"));
+    }
+    let path: String = arg(a, "path")?;
+    // the read itself is bounded: a file that grows while it is read stays capped
+    let mut data = Vec::new();
+    std::fs::File::open(&path)
+        .and_then(|f| f.take(MAX_FINPENSION_FILE + 1).read_to_end(&mut data))
+        .map_err(|e| e.to_string())?;
+    if data.len() as u64 > MAX_FINPENSION_FILE {
+        return Err(crate::i18n::tr("Die Datei ist zu groß."));
+    }
+    ok(v.clone()
+        .import_finpension_export(arg(a, "connection_id")?, data)
+        .map_err(|e| {
+            let v = match e {
+                girocrab_core::CoreError::InvalidInput { message } => {
+                    json!({ "kind": "InvalidInput", "message": message })
+                }
+                other => json!({ "kind": "Other", "message": other.to_string() }),
+            };
+            format!("\u{1}{v}")
+        })?)
 }
 
 /// Sammelüberweisung / Dauerauftrag / Lastschrift: `self: Arc<Self>`, each returns
@@ -566,7 +615,7 @@ fn call(method: &str, a: &Value) -> R {
                 "amounts_to_save": draft.amounts_to_save.map(|parts| parts.iter().map(i64::to_string).collect::<Vec<_>>()),
             }))
         }
-        "open_demo" => open_demo(),
+        "open_demo" => open_demo(arg::<Option<bool>>(a, "fresh")?.unwrap_or(false)),
         "connector_kind_key" => ok(girocrab_core::banking_gate::connector_kind_key(arg(
             a, "kind",
         )?)),
@@ -762,7 +811,11 @@ fn call(method: &str, a: &Value) -> R {
         "literal_search_term" => ok(crate::search_terms::literal_search_term(&arg::<String>(
             a, "text",
         )?)),
+        // SidebarDensity.initials(of:) with Unicode's letter test (SidebarModel.initials)
+        "owner_initials" => ok(crate::initials::owner_initials(&arg::<String>(a, "owner")?)),
         "set_connection_account_choices" => set_connection_account_choices(&vault()?, a),
+        // Finpension export (#975), a local file: no login, no network
+        "import_finpension_file" => import_finpension_file(&vault()?, a),
         // catalog / directory (free functions of the core)
         "bank_catalog" => ok(girocrab_core::bank_catalog()),
         "fints_presets" => ok(girocrab_core::connectors::fints_presets::fints_presets()),
@@ -1028,6 +1081,16 @@ fn call(method: &str, a: &Value) -> R {
         }
         // --- transfer ---
         "validate_iban" => ok(girocrab_core::connectors::validate_iban(arg(a, "iban")?)),
+        // girocrab://transfer (src/payment_link.rs): null = no girocrab link (ignored), an
+        // error = the message „Link nicht übernommen“ shows. The link itself is never logged.
+        "parse_payment_link" => {
+            let url: String = arg(a, "url")?;
+            if crate::payment_link::handles(&url) {
+                ok(crate::payment_link::payment(&url).map_err(|f| f.message())?)
+            } else {
+                Ok(Value::Null)
+            }
+        }
         "parse_payment_text" => ok(girocrab_core::payment_input::parse_payment_text(arg(
             a, "text",
         )?)),
@@ -1362,6 +1425,16 @@ fn session_step(method: &str, a: &Value) -> R {
             if let (Session::Sync(s), Some(o)) = (&s, step.as_object_mut()) {
                 o.insert("fetching".into(), Value::Bool(s.is_fetching()));
             }
+            // AppModel+Transfer.swift › tanComparison (#949, #1475): whether this step's
+            // challenge is the TAN of the order itself (not its login SCA), read right after
+            // the step on the same thread, so the flag belongs to this reply and QML never
+            // reads it from the session's state when a later reply arrives.
+            if let (Session::Transfer(t), Some(o)) = (&s, step.as_object_mut()) {
+                o.insert(
+                    "order_approval".into(),
+                    Value::Bool(t.awaits_order_approval()),
+                );
+            }
             let last = ["Finished", "Done", "InstantDeclined", "OutcomeUnknown"];
             if last.iter().any(|k| step.get(k).is_some()) {
                 crate::sessions::remove(id);
@@ -1521,18 +1594,66 @@ pub fn remove_quicklook_files() {
     }
 }
 
+/// (developer) GIROCRAB_DEMO_VAULT=<file>: a ready demo vault (e.g. 30k bookings from
+/// `OUT=<file> cargo run --release --example category_perf`) opened as is, for profiling.
+/// AppModel.swift reads it only in openDemoVault (`--demo-seed`, „Demo anzeigen“, the end of the
+/// lock preview, a cancelled unlock); the first start without real data and an empty own vault
+/// make a fresh demo there (makeDemoVault): `fresh`. A path that does not exist is refused
+/// instead of becoming a new, empty vault (a typo would measure an empty list).
+fn prepared_demo_vault(setting: Option<String>, fresh: bool) -> Result<Option<String>, String> {
+    let Some(path) = setting.filter(|p| !p.is_empty() && !fresh) else {
+        return Ok(None);
+    };
+    if !std::path::Path::new(&path).is_file() {
+        return Err(format!("GIROCRAB_DEMO_VAULT: {path} gibt es nicht."));
+    }
+    Ok(Some(path))
+}
+
+/// Where a fresh demo is made: the throw-away file in the temp dir, but never the file
+/// GIROCRAB_DEMO_VAULT names (it is deleted and seeded anew, a prepared vault would be lost).
+fn fresh_demo_path(setting: Option<&str>) -> std::path::PathBuf {
+    let dir = std::env::temp_dir();
+    let usual = dir.join("GiroCrab-Demo.girocrab");
+    let same = |a: &std::path::Path, b: &std::path::Path| match (a.canonicalize(), b.canonicalize())
+    {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    };
+    match setting.filter(|p| !p.is_empty()) {
+        Some(p) if same(std::path::Path::new(p), &usual) => {
+            dir.join("GiroCrab-Demo-frisch.girocrab")
+        }
+        _ => usual,
+    }
+}
+
 /// `AppModel.makeDemoVault`: throw-away vault in the temp dir with fixed key.
-fn open_demo() -> R {
+fn open_demo(fresh: bool) -> R {
+    // a missing prepared vault is refused before anything is stopped: the own vault stays as it was
+    let setting = std::env::var("GIROCRAB_DEMO_VAULT").ok();
+    let prepared = prepared_demo_vault(setting.clone(), fresh)?;
     // the socket never serves the demo (AppModel+LocalApi.swift › localApiTarget)
     crate::local_api::stop();
     remove_quicklook_files();
-    let path = std::env::temp_dir().join("GiroCrab-Demo.girocrab");
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    let path = fresh_demo_path(setting.as_deref());
+    if prepared.is_none() {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
+    // throw-away demo key (the demo vault holds only fictitious data)
     let key: Vec<u8> = (0..32u32).map(|i| ((i * 7 + 3) & 0xFF) as u8).collect();
-    let v = Vault::open(path.display().to_string(), key).map_err(|e| e.to_string())?;
-    v.seed_demo_data().map_err(|e| e.to_string())?;
+    let v = Vault::open(
+        prepared
+            .clone()
+            .unwrap_or_else(|| path.display().to_string()),
+        key,
+    )
+    .map_err(|e| e.to_string())?;
+    if prepared.is_none() {
+        v.seed_demo_data().map_err(|e| e.to_string())?;
+    }
     set_active_vault(Some(v));
     // again after the swap: a job that reconciled in the gap above may have started it
     // on the own vault; from here on `local_api_target` sees the demo and refuses
@@ -1671,6 +1792,11 @@ fn dispatch_vault(v: &Vault, method: &str, a: &Value) -> Option<R> {
                 crate::refunds::edit(v, a)
             }
         })()),
+        // Regeln und Tags als Datei (RuleTagExchangeUI.swift, #1057); the file is read and
+        // written here, errors keep their CoreError kind (`InvalidInput`: no GiroCrab file).
+        "export_rules_tags_file" => Some(export_rules_tags_file(v, a)),
+        "preview_rules_tags_file" => Some(preview_rules_tags_file(v, a)),
+        "import_rules_and_tags_selected" => Some(import_rules_and_tags_selected(v, a)),
         "split_editor_data" => Some(split_editor_data(v, a)),
         "set_transaction_splits" => Some(set_transaction_splits(v, a)),
         _ => dispatch_vault_methods(v, method, a),
@@ -1730,6 +1856,61 @@ fn camt053_export(v: &Vault, a: &Value) -> R {
     })?)
 }
 
+/// Largest rules/tags file the import reads (AppModel+RuleExchange.swift › previewRulesTagsFile).
+const RULES_TAGS_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// AppModel+RuleExchange.swift › exportRulesFile / exportTagsFile: the rules or tags
+/// `ids` (empty = all) as JSON, written to `path` (save panel).
+fn export_rules_tags_file(v: &Vault, a: &Value) -> R {
+    let ids: Vec<i64> = arg(a, "ids")?;
+    let json = if arg::<String>(a, "kind")? == "tags" {
+        v.export_tags(ids)
+    } else {
+        v.export_rules(ids)
+    }
+    .map_err(|e| core_error_json(&e))?;
+    std::fs::write(local_path(arg(a, "path")?), json).map_err(|e| e.to_string())?;
+    ok(())
+}
+
+/// AppModel+RuleExchange.swift › previewRulesTagsFile: the chosen file (never more than
+/// `RULES_TAGS_MAX_BYTES` read) and what it holds, `{ json, preview }`; QML hands `json`
+/// back to `import_rules_and_tags_selected`.
+fn preview_rules_tags_file(v: &Vault, a: &Value) -> R {
+    use std::io::Read;
+    let path = local_path(arg(a, "path")?);
+    let unreadable = || crate::i18n::tr("Die Datei ist zu groß oder nicht lesbar.");
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)
+        .and_then(|f| f.take(RULES_TAGS_MAX_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|_| unreadable())?;
+    if bytes.len() as u64 > RULES_TAGS_MAX_BYTES {
+        return Err(unreadable());
+    }
+    // not UTF-8: refused as it is (a lossy decode would turn a broken byte into U+FFFD, which
+    // the core would then import as part of a name)
+    let json = String::from_utf8(bytes).map_err(|_| {
+        core_error_json(&girocrab_core::CoreError::InvalidInput {
+            message: "UTF-8".into(),
+        })
+    })?;
+    let preview = v
+        .preview_rules_and_tags(json.clone())
+        .map_err(|e| core_error_json(&e))?;
+    ok(json!({ "json": json, "preview": preview }))
+}
+
+/// AppModel+RuleExchange.swift › importRulesAndTags: the chosen rules (file positions)
+/// and tags of a previewed file.
+fn import_rules_and_tags_selected(v: &Vault, a: &Value) -> R {
+    ok(v.import_rules_and_tags_selected(
+        arg(a, "json")?,
+        arg(a, "rule_indices")?,
+        arg(a, "tag_names")?,
+    )
+    .map_err(|e| core_error_json(&e))?)
+}
+
 macro_rules! vault_methods {
     ($($name:ident ( $($p:ident),* ))*) => {
         fn dispatch_vault_methods(v: &Vault, method: &str, _a: &Value) -> Option<R> {
@@ -1764,6 +1945,9 @@ vault_methods! {
     list_connection_enable_banking_apps()
     set_connection_enable_banking_app(connection_id, application_id, private_key_pem)
     set_comdirect_postbox(connection_id, enabled) comdirect_postbox_enabled(connection_id)
+    // Dokumentenabruf je Bankzugang (ConnectionsUI.swift › „Dokumente abrufen“, #954)
+    documents_fetch_supported(connection_id) documents_fetch_enabled(connection_id)
+    set_documents_fetch(connection_id, enabled)
     set_document_account(doc_id, account_id)
     fints_product_id_mode() set_fints_product_id_mode(mode) fints_product_id_source()
     list_holdings(account_id) balance_history(account_ids, days)
@@ -1905,6 +2089,10 @@ vault_methods! {
     set_asset_class_override(security_key, value) set_instrument_override(security_key, value)
     // --- Händler-Logos (AppModel+Logos, MerchantLogoSettingsSection); logos: `merchant_logo` ---
     online_logo_provider() clear_logo_cache() set_merchant_domain(merchant_key, domain)
+    // --- Händlererkennung (AppModel+Merchants, MerchantRecognitionSettings, #1373) ---
+    merchant_recognition() merchant_recognition_enabled()
+    set_merchant_recognition_enabled(enabled) set_builtin_merchant_enabled(key, enabled)
+    save_custom_merchant(uuid, name, needles, based_on) delete_custom_merchant(uuid)
 }
 
 #[cfg(test)]
@@ -2164,6 +2352,60 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    /// TAN-Abgleich (#949): every step of a transfer says whether its challenge is the TAN of
+    /// the order itself. The demo bank asks for a push at the login first (`false`), then for
+    /// the order's push once it was sent (`true`).
+    #[test]
+    fn transfer_step_carries_order_approval() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let pushes: Vec<Value> = call_ok("list_bank_connections", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["connector"] == "VolksbankKasselGoettingen")
+            .map(|c| c["id"].clone())
+            .collect();
+        let mut session = None;
+        for a in call_ok("list_accounts", json!({})).as_array().unwrap() {
+            if !pushes.contains(&a["connection_id"]) {
+                continue;
+            }
+            let r: Value = serde_json::from_str(&call_json(
+                "begin_transfer",
+                &json!({ "request": { "account_id": a["id"], "recipient_name": "Mia Beispiel",
+                    "recipient_iban": "DE89370400440532013000", "recipient_bic": null,
+                    "amount_cents": 1250, "purpose": "Test", "instant": false,
+                    "execution_date": null }, "secret": "", "demo": true })
+                .to_string(),
+            ))
+            .unwrap();
+            if let Some(id) = r["ok"].as_u64() {
+                session = Some(id);
+                break;
+            }
+        }
+        let id = session.expect("a demo account accepts a transfer");
+        let mut step = call_ok("session_start", json!({ "session": id }));
+        assert!(step.get("NeedsChallenge").is_some(), "{step}");
+        // the login's push: nothing to compare yet
+        assert_eq!(step["order_approval"], json!(false), "{step}");
+        for _ in 0..5 {
+            if step["order_approval"] == json!(true) {
+                break;
+            }
+            assert!(
+                step.get("NeedsChallenge").is_some() || step.get("StillWaiting").is_some(),
+                "{step}"
+            );
+            step = call_ok("session_poll", json!({ "session": id }));
+        }
+        // the order was sent: its own TAN, the one the sheet compares
+        assert!(step.get("NeedsChallenge").is_some(), "{step}");
+        assert_eq!(step["order_approval"], json!(true), "{step}");
+        crate::sessions::remove(id);
+    }
+
     /// Automatischer Abruf (#546, AutoSync.qml): `begin_quiet_sync` registers a SyncSession in
     /// the registry that `session_start` drives like a manual one (demo bank, no network).
     #[test]
@@ -2207,6 +2449,120 @@ mod tests {
         assert!(
             missing.get("err").is_some(),
             "unknown connection is refused"
+        );
+    }
+
+    /// Finpension (#975, ConnectionEditSheet.qml › „Finpension-Export importieren …“): the export
+    /// file is read here and imported once; an unrecognised file is an `InvalidInput` the sheet
+    /// tells apart from other errors (synthetic CSV as in girocrab-core's finpension tests).
+    #[test]
+    fn finpension_export_file_round_trip() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let id = call_ok(
+            "add_bank_connection",
+            json!({ "connector": "Finpension", "display_name": "Finpension", "login_name": "3a" }),
+        );
+        let dir = std::env::temp_dir().join(format!("girocrab-finpension-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("export.csv");
+        std::fs::write(
+            &file,
+            "Datum,Beschreibung,Betrag,Währung,Referenz\n\
+             15.03.2026,Einzahlung,100.00,CHF,R-1\n\
+             2026-03-31,Verwaltungsgebühr,-12.34,CHF,R-2\n",
+        )
+        .unwrap();
+        let identity = call_ok("refund_vault_identity", json!({}));
+        let args = json!({ "connection_id": id, "path": file.display().to_string(),
+                           "vault_identity": identity });
+        let s = call_ok("import_finpension_file", args.clone());
+        assert_eq!(s["transactions_imported"], json!(2));
+        let again = call_ok("import_finpension_file", args.clone());
+        assert_eq!(again["transactions_imported"], json!(0), "no duplicates");
+        let junk = dir.join("junk.txt");
+        std::fs::write(&junk, "x").unwrap();
+        let r: Value = serde_json::from_str(&call_json(
+            "import_finpension_file",
+            &json!({ "connection_id": id, "path": junk.display().to_string(),
+                     "vault_identity": identity })
+            .to_string(),
+        ))
+        .unwrap();
+        let e = r["err"].as_str().expect("refused");
+        let e: Value = serde_json::from_str(e.strip_prefix('\u{1}').unwrap()).unwrap();
+        assert_eq!(e["kind"], json!("InvalidInput"));
+        // started before another vault came to the front: refused, nothing written there
+        call_ok("open_demo", json!({}));
+        let r: Value =
+            serde_json::from_str(&call_json("import_finpension_file", &args.to_string())).unwrap();
+        let e = r["err"].as_str().expect("a stale import is refused");
+        assert!(!e.starts_with('\u{1}'), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dokumentenabruf je Bankzugang (#954, ConnectionEditSheet.qml): offered only where the bank
+    /// delivers documents, on by default, switched off and on again; „Belege & Postbox“ filters by
+    /// bank login (#1042, `DocumentFilter.connection_id`).
+    #[test]
+    fn documents_fetch_per_connection_round_trip() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let conns = call_ok("list_bank_connections", json!({}));
+        let conns = conns.as_array().unwrap();
+        let supported: Vec<&Value> = conns
+            .iter()
+            .filter(|c| {
+                call_ok(
+                    "documents_fetch_supported",
+                    json!({ "connection_id": c["id"] }),
+                ) == json!(true)
+            })
+            .collect();
+        let conn = supported
+            .first()
+            .expect("a demo bank that delivers documents");
+        let id = conn["id"].clone();
+        let enabled = || call_ok("documents_fetch_enabled", json!({ "connection_id": id }));
+        assert_eq!(enabled(), json!(true), "on by default");
+        call_ok(
+            "set_documents_fetch",
+            json!({ "connection_id": id, "enabled": false }),
+        );
+        assert_eq!(enabled(), json!(false));
+        call_ok(
+            "set_documents_fetch",
+            json!({ "connection_id": id, "enabled": true }),
+        );
+        assert_eq!(enabled(), json!(true));
+        let unknown: Value = serde_json::from_str(&call_json(
+            "documents_fetch_supported",
+            &json!({ "connection_id": -1 }).to_string(),
+        ))
+        .unwrap();
+        assert!(
+            unknown.get("err").is_some(),
+            "unknown connection is refused"
+        );
+        // #1042: only documents of accounts of that login; the field may be left out
+        let accounts = call_ok("list_accounts", json!({}));
+        let of_conn: Vec<Value> = accounts
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["connection_id"] == id)
+            .map(|a| a["id"].clone())
+            .collect();
+        let docs = call_ok(
+            "list_all_documents",
+            json!({ "filter": { "account_id": null, "doc_type": null, "search": null,
+                    "unlinked_only": false, "connection_id": id } }),
+        );
+        assert!(
+            docs.as_array()
+                .unwrap()
+                .iter()
+                .all(|d| of_conn.contains(&d["account_id"]))
         );
     }
 
@@ -2436,6 +2792,112 @@ mod tests {
         assert_eq!(call_ok("net_refunds_in_stats", json!({})), json!(true));
         call_ok("set_net_refunds_in_stats", json!({ "on": false }));
         assert_eq!(call_ok("net_refunds_in_stats", json!({})), json!(false));
+    }
+
+    /// Einstellungen › Händler (#1373): master switch and a bundled merchant off and on, an
+    /// own merchant created, changed and deleted; a copy replaces its original while it lives.
+    #[test]
+    fn merchant_recognition_round_trips() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let r = call_ok("merchant_recognition", json!({}));
+        assert_eq!(r["enabled"], json!(true));
+        assert_eq!(r["custom"], json!([]));
+        let rewe = r["builtin"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["key"] == json!("rewe"))
+            .expect("REWE is bundled")
+            .clone();
+        assert_eq!(rewe["enabled"], json!(true));
+        assert_eq!(rewe["replaced"], json!(false));
+        assert!(rewe["kind"].is_string());
+
+        // master switch off and on
+        call_ok(
+            "set_merchant_recognition_enabled",
+            json!({ "enabled": false }),
+        );
+        assert_eq!(
+            call_ok("merchant_recognition_enabled", json!({})),
+            json!(false)
+        );
+        call_ok(
+            "set_merchant_recognition_enabled",
+            json!({ "enabled": true }),
+        );
+        assert_eq!(
+            call_ok("merchant_recognition_enabled", json!({})),
+            json!(true)
+        );
+
+        // a bundled merchant off and on; an unknown key is refused
+        let builtin = |key: &str| {
+            call_ok("merchant_recognition", json!({}))["builtin"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["key"] == json!(key))
+                .unwrap()
+                .clone()
+        };
+        call_ok(
+            "set_builtin_merchant_enabled",
+            json!({ "key": "rewe", "enabled": false }),
+        );
+        assert_eq!(builtin("rewe")["enabled"], json!(false));
+        call_ok(
+            "set_builtin_merchant_enabled",
+            json!({ "key": "rewe", "enabled": true }),
+        );
+        assert_eq!(builtin("rewe")["enabled"], json!(true));
+        let unknown: Value = serde_json::from_str(&call_json(
+            "set_builtin_merchant_enabled",
+            &json!({ "key": "no-such-merchant", "enabled": false }).to_string(),
+        ))
+        .unwrap();
+        assert!(unknown.get("err").is_some());
+
+        // own merchant: created (missing uuid / based_on = None), changed, deleted
+        let own = call_ok(
+            "save_custom_merchant",
+            json!({ "name": "Supermarkt Ecke", "needles": ["muster markt", "ecke"] }),
+        );
+        let uuid = own["uuid"].as_str().unwrap().to_string();
+        assert_eq!(own["name"], json!("Supermarkt Ecke"));
+        assert_eq!(own["based_on"], json!(""));
+        let changed = call_ok(
+            "save_custom_merchant",
+            json!({ "uuid": uuid, "name": "Laden Ecke", "needles": ["ecke"], "based_on": null }),
+        );
+        assert_eq!(changed["uuid"], json!(uuid));
+        assert_eq!(changed["needles"], json!(["ecke"]));
+        let custom = call_ok("merchant_recognition", json!({}))["custom"].clone();
+        assert_eq!(custom.as_array().unwrap().len(), 1);
+        assert_eq!(custom[0]["name"], json!("Laden Ecke"));
+        // no search word: the core's message, nothing stored
+        let empty: Value = serde_json::from_str(&call_json(
+            "save_custom_merchant",
+            &json!({ "uuid": null, "name": "Leer", "needles": [], "based_on": null }).to_string(),
+        ))
+        .unwrap();
+        assert!(empty.get("err").is_some());
+        call_ok("delete_custom_merchant", json!({ "uuid": uuid }));
+        assert_eq!(
+            call_ok("merchant_recognition", json!({}))["custom"],
+            json!([])
+        );
+
+        // a copy of a bundled merchant replaces it until it is deleted
+        let copy = call_ok(
+            "save_custom_merchant",
+            json!({ "name": "Mein REWE", "needles": rewe["needles"], "based_on": "rewe" }),
+        );
+        assert_eq!(copy["based_on"], json!("rewe"));
+        assert_eq!(builtin("rewe")["replaced"], json!(true));
+        call_ok("delete_custom_merchant", json!({ "uuid": copy["uuid"] }));
+        assert_eq!(builtin("rewe")["replaced"], json!(false));
     }
 
     /// AppModel.decodeLogo: PNG width, the largest image of an ICO, unknown formats.
@@ -2866,6 +3328,127 @@ mod tests {
         assert!(row["booking_count"].as_u64().unwrap() > 0);
         drop(v);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Regeln und Tags als Datei (#1057, RuleTagExchange.qml): a rule with its tag and a
+    /// tag alone go to a file, are deleted and come back through preview and import; a
+    /// file that is no GiroCrab rules/tags file is refused as `InvalidInput`.
+    #[test]
+    fn rules_and_tags_file_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("girocrab-exchange-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let v = Vault::open(dir.join("v.girocrab").display().to_string(), vec![10; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let call = |m: &str, a: Value| {
+            dispatch_vault(&v, m, &a)
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{m}: {e}"))
+        };
+        let tag_named = |name: &str| {
+            call("list_tags", json!({}))
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == json!(name))
+                .cloned()
+        };
+        let cat = call("list_categories", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["depth"] == json!(1))
+            .unwrap()["id"]
+            .clone();
+        let tag = call(
+            "create_tag",
+            json!({ "name": "Austausch", "color_hex": "#FF9500" }),
+        );
+        let alone = call(
+            "create_tag",
+            json!({ "name": "Nur Datei", "color_hex": "#2E86DE" }),
+        );
+        let rule = call(
+            "save_rule",
+            json!({ "rule": {
+                "id": 0, "name": "Austauschregel", "category_id": cat, "field": "Any", "match_kind": "Keyword",
+                "pattern": "AUSTAUSCH", "case_sensitive": false, "min_amount_cents": null, "max_amount_cents": null,
+                "account_ids": [], "priority": 999, "enabled": true, "match_count": 0, "tag_ids": [tag["id"]] } }),
+        );
+        let rules_file = dir.join("GiroCrab-Regel.json").display().to_string();
+        let tags_file = dir.join("GiroCrab-Tag.json").display().to_string();
+        call(
+            "export_rules_tags_file",
+            json!({ "kind": "rules", "ids": [rule], "path": format!("file://{rules_file}") }),
+        );
+        call(
+            "export_rules_tags_file",
+            json!({ "kind": "tags", "ids": [alone["id"]], "path": tags_file }),
+        );
+        call("delete_rule", json!({ "rule_id": rule }));
+        call("delete_tag", json!({ "id": tag["id"] }));
+        call("delete_tag", json!({ "id": alone["id"] }));
+        assert!(tag_named("Austausch").is_none() && tag_named("Nur Datei").is_none());
+
+        let read = call("preview_rules_tags_file", json!({ "path": rules_file }));
+        let preview = &read["preview"];
+        assert_eq!(preview["rules"].as_array().unwrap().len(), 1, "{preview}");
+        assert_eq!(preview["rules"][0]["name"], json!("Austauschregel"));
+        assert!(preview["rules"][0]["problem"].is_null(), "{preview}");
+        assert_eq!(preview["tags"][0]["exists"], json!(false));
+        let report = call(
+            "import_rules_and_tags_selected",
+            json!({ "json": read["json"], "rule_indices": [0], "tag_names": [] }),
+        );
+        assert_eq!(report["rules_imported"], json!(1), "{report}");
+        assert_eq!(report["tags_created"], json!(1), "{report}");
+        let back = call("list_rules", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["pattern"] == json!("AUSTAUSCH"))
+            .cloned()
+            .expect("the rule is back");
+        assert_eq!(back["category_id"], cat);
+        let tag = tag_named("Austausch").expect("its tag is back");
+        assert_eq!(back["tag_ids"], json!([tag["id"]]));
+
+        let read = call("preview_rules_tags_file", json!({ "path": tags_file }));
+        assert!(read["preview"]["rules"].as_array().unwrap().is_empty());
+        let report = call(
+            "import_rules_and_tags_selected",
+            json!({ "json": read["json"], "rule_indices": [], "tag_names": ["Nur Datei"] }),
+        );
+        assert_eq!(report["tags_created"], json!(1), "{report}");
+        assert_eq!(
+            tag_named("Nur Datei").unwrap()["color_hex"],
+            json!("#2E86DE")
+        );
+
+        let foreign = dir.join("fremd.json");
+        std::fs::write(&foreign, r#"{"format":"etwas-anderes","version":1}"#).unwrap();
+        let e = dispatch_vault(
+            &v,
+            "preview_rules_tags_file",
+            &json!({ "path": foreign.display().to_string() }),
+        )
+        .unwrap()
+        .unwrap_err();
+        assert!(e.contains("InvalidInput"), "{e}");
+        // a broken byte in a name is refused, not turned into U+FFFD and imported
+        let mut broken = std::fs::read(&tags_file).unwrap();
+        let at = broken.windows(4).position(|w| w == b"Nur ").unwrap();
+        broken[at + 1] = 0xFF;
+        std::fs::write(&foreign, broken).unwrap();
+        let e = dispatch_vault(
+            &v,
+            "preview_rules_tags_file",
+            &json!({ "path": foreign.display().to_string() }),
+        )
+        .unwrap()
+        .unwrap_err();
+        assert!(e.contains("InvalidInput"), "{e}");
+        drop(v);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// „Auf welche Buchungen soll die Regel angewendet werden?“: `apply_rule` with only
@@ -3357,6 +3940,47 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// A fresh demo is never made in the file GIROCRAB_DEMO_VAULT names (it would be deleted).
+    #[test]
+    fn a_fresh_demo_never_replaces_the_prepared_vault() {
+        let usual = std::env::temp_dir().join("GiroCrab-Demo.girocrab");
+        assert_eq!(fresh_demo_path(None), usual);
+        assert_eq!(fresh_demo_path(Some("")), usual);
+        assert_eq!(fresh_demo_path(Some("/somewhere/else.girocrab")), usual);
+        let named = fresh_demo_path(Some(&usual.display().to_string()));
+        assert_ne!(
+            named, usual,
+            "the file GIROCRAB_DEMO_VAULT names is never deleted"
+        );
+        assert_eq!(named.parent(), usual.parent());
+    }
+
+    /// GIROCRAB_DEMO_VAULT (#2148): only where the Mac reads it, and never as a new empty vault.
+    #[test]
+    fn prepared_demo_vault_only_when_asked_and_present() {
+        let file = std::env::temp_dir().join(format!(
+            "girocrab-demo-vorbereitet-{}.girocrab",
+            std::process::id()
+        ));
+        std::fs::write(&file, "x").unwrap();
+        let set = Some(file.display().to_string());
+        assert_eq!(prepared_demo_vault(set.clone(), false), Ok(set.clone()));
+        assert_eq!(
+            prepared_demo_vault(set.clone(), true),
+            Ok(None),
+            "first start / empty vault: fresh demo"
+        );
+        assert_eq!(prepared_demo_vault(None, false), Ok(None));
+        assert_eq!(prepared_demo_vault(Some(String::new()), false), Ok(None));
+        let typo = Some(format!("{}x", file.display()));
+        assert!(
+            prepared_demo_vault(typo, false)
+                .unwrap_err()
+                .contains("gibt es nicht")
+        );
+        let _ = std::fs::remove_file(&file);
+    }
+
     #[test]
     fn transfer_helpers() {
         assert_eq!(
@@ -3591,8 +4215,8 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    /// Depot view (DepotDetailView.qml, DepotPositionsTable.qml, DepotActivitiesView.qml, #564/#625):
-    /// the fields DepotMetrics.qml reads, round-tripped as JSON.
+    /// Depot and Sachwerte views (DepotDetailView.qml, DepotPositionsTable.qml, DepotActivitiesView.qml,
+    /// TangibleAccountDetailView.qml, #564/#625): the fields DepotMetrics.qml reads, round-tripped as JSON.
     #[test]
     fn depot_view_calls() {
         let path =
@@ -3679,6 +4303,13 @@ mod tests {
         }
         assert!(holdings > 0, "demo depots hold positions");
         assert!(linked > 0, "demo activities link to clearing bookings");
+        // Sachwerte: items as positions, yesterday's unit value of a priced item
+        for c in call("classified_assets", json!({ "account_id": tangible[0] }))
+            .as_array()
+            .unwrap()
+        {
+            assert!(c["asset_item_id"].is_i64());
+        }
         let _ = std::fs::remove_file(path);
     }
 

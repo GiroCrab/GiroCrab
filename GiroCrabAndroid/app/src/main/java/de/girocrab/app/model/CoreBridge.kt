@@ -151,6 +151,7 @@ object DemoData {
             Account("a_cbk", "g_cbk", "Commerzbank", "Girokonto", "DE75512108001245126199", AccountKind.Giro, 91_877),
             Account("a_cdi", "g_cdi", "comdirect", "Verrechnungskonto", "DE68210501700012345678", AccountKind.Giro, 342_050),
             Account("a_tr", "g_tr", "Trade Republic", "Depot", null, AccountKind.Depot, 0),
+            Account("a_kredit", "g_dkb", "DKB", "Autokredit", null, AccountKind.Loan, -1_120_000),
             Account("a_pp", "g_pp", "PayPal", "PayPal-Konto", null, AccountKind.Wallet, 12_340),
         )
 
@@ -203,6 +204,12 @@ object DemoData {
             Holding("h4", "a_tr", "Apple Inc.", "US0378331005", 12.0, 23_150, 24_000, wkn = "865985", currency = "USD", nativePurchasePriceCents = 2_174, fxRateToEur = 0.92),
             Holding("h5", "a_tr", "iShares MSCI World (USD)", "IE00B0M62Q58", 20.0, 11_240, 19_500, currency = "USD", nativePurchasePriceCents = 1_060, fxRateToEur = 0.92),
         )
+        // A real vault gets the runs and the next dates from the core; demo data has no core.
+        val demoRuns = listOf(
+            StandingOrderRun("so1", today.plusMonths(1).withDayOfMonth(1)),
+            StandingOrderRun("so2", today.plusMonths(1).withDayOfMonth(15)),
+            StandingOrderRun("so3", today.plusMonths(3).withDayOfMonth(1)),
+        )
         return VaultSnapshot(
             groups = groups,
             accounts = accounts.map { if (it.kind == AccountKind.Depot) it.copy(balanceCents = holdings.sumOf { h -> h.valueCents }) else it },
@@ -210,10 +217,14 @@ object DemoData {
             categories = categories,
             tags = tags,
             rules = rules,
+            // Demo runs: a real vault gets these from the core; demo data has no core behind it.
+            standingOrderRuns = demoRuns,
+            // Same rule as the mapper: the earliest run of an order is its next execution, so the card
+            // in demo mode shows the date the planned tab lists (no core to compute it here).
             standingOrders = listOf(
-                StandingOrder("so1", "a_spk", "Hausverwaltung Berlin", "DE44500105175407324931", -98_000, "Miete", "M", 1, 1, today.minusYears(2).withDayOfMonth(1), null),
-                StandingOrder("so2", "a_cdi", "Trade Republic", "DE86100123456789012345", -50_000, "Sparplan", "M", 1, 15, today.minusYears(1).withDayOfMonth(15), null),
-                StandingOrder("so3", "a_cbk", "Allianz Versicherung", "DE23100400000123456789", -12_450, "Versicherung", "M", 3, 1, today.minusYears(3).withDayOfMonth(1), null),
+                StandingOrder("so1", "a_spk", "Hausverwaltung Berlin", "DE44500105175407324931", -98_000, "Miete", "M", 1, 1, today.minusYears(2).withDayOfMonth(1), null, nextDate = demoRuns.nextRun("so1")),
+                StandingOrder("so2", "a_cdi", "Trade Republic", "DE86100123456789012345", -50_000, "Sparplan", "M", 1, 15, today.minusYears(1).withDayOfMonth(15), null, nextDate = demoRuns.nextRun("so2")),
+                StandingOrder("so3", "a_cbk", "Allianz Versicherung", "DE23100400000123456789", -12_450, "Versicherung", "M", 3, 1, today.minusYears(3).withDayOfMonth(1), null, nextDate = demoRuns.nextRun("so3")),
             ),
             mandates = listOf(
                 DirectDebitMandate("m1", "a_spk", "Vattenfall Europe Sales", "DE89370400440532013000", "VAT-2024-0042", today.minusYears(2), MandateScheme.Core, false, 8_900, "Abschlag Strom", "", true, today.withDayOfMonth(5), "RCUR"),
@@ -221,7 +232,31 @@ object DemoData {
                 DirectDebitMandate("m3", "a_dkb", "Netflix International B.V.", "NL91ABNA0417164300", "NFX-5599", today.minusYears(1), MandateScheme.Cor1, true, 1_299, "Standard mit Werbung", "", true, today.withDayOfMonth(7), "OOFF"),
             ),
             holdings = holdings,
-            loans = listOf(ManualLoan("l1", "Autokredit", 1_800_000, 1_120_000, 3.9, 38_500, today.minusYears(2))),
+            // A loan is an account plus a Stand: the balance above is the debt, the record below the
+            // core's own status for it — never a second figure for the same money.
+            loans = listOf(
+                ManualLoan(
+                    accountId = "a_kredit",
+                    name = "Autokredit",
+                    originalCents = 1_800_000,
+                    anchorDate = today.minusMonths(6).withDayOfMonth(1),
+                    // Stand am Anker minus Tilgung ergibt den Rest: 1_332_000 - 212_000 = 1_120_000,
+                    // und 231_000 gezahlt = 212_000 Tilgung + 19_000 Zins.
+                    anchorBalanceCents = 1_332_000,
+                    interestRatePpm = 39_000,
+                    matchExpr = "",
+                    remainingCents = 1_120_000,
+                    asOfDate = today.withDayOfMonth(1),
+                    paymentCount = 6,
+                    paidCents = 231_000,
+                    principalCents = 212_000,
+                    interestCents = 19_000,
+                    beforeAnchorCount = 0,
+                    lastPaymentCents = 38_500,
+                    lastPaymentDate = today.withDayOfMonth(1),
+                    monthsLeft = 30,
+                ),
+            ),
             assets = listOf(
                 TangibleAsset("ta1", "Fahrrad (E-Bike)", 180_000, today.minusYears(1), "Kaufbeleg im Ordner"),
                 TangibleAsset("ta2", "Pkw", 1_450_000, today.minusYears(3)),
@@ -231,4 +266,8 @@ object DemoData {
             },
         )
     }
+
+/** The earliest demo run of [id] — the same rule the mapper applies to the core's rows. */
+private fun List<StandingOrderRun>.nextRun(id: String): LocalDate? =
+    filter { it.orderId == id }.minOfOrNull { it.date }
 }

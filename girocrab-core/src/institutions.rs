@@ -1,0 +1,235 @@
+//! The website domain of the institution behind a bank connection or account (bank, broker, payment
+//! service, building society), for its logo. Matched by a stable identifier, never by the name the
+//! user sees: the connector, the institution code of the BIC, and for local savings and cooperative
+//! banks their name in the Bundesbank directory. Unknown or ambiguous institutes give `None`.
+//!
+//! Only this domain is ever sent to a logo provider; the logo itself is fetched and cached by
+//! `Vault::fetch_logo` (`insights.rs`), under the user's single logo setting.
+
+use crate::connectors::fints_directory;
+use crate::models::{AccountKind, ConnectorKind};
+
+/// What a connector alone settles. Not every connector names an institute: a generic FinTS or PSD2
+/// login does not, and a card login also carries other products (see `institution_domain`).
+fn connector_domain(connector: ConnectorKind) -> Option<&'static str> {
+    use ConnectorKind::*;
+    Some(match connector {
+        TradeRepublic => "traderepublic.com",
+        ScalableCapital => "scalable.capital",
+        Ibkr => "interactivebrokers.com",
+        Quirion => "quirion.de",
+        Comdirect => "comdirect.de",
+        Direkt1822 => "1822direkt.de",
+        Bunq => "bunq.com",
+        PayPal => "paypal.com",
+        VolksbankKasselGoettingen => "vr.de",
+        AmazonOrders | AmazonVisa => "amazon.de",
+        SchwaebischHall => "schwaebisch-hall.de",
+        Bhw => "bhw.de",
+        Advanzia => "advanzia.com",
+        HanseaticBank => "hanseaticbank.de",
+        Easybank => "easybank.at",
+        VolkswagenBank => "volkswagenbank.de",
+        UnionInvestment => "union-investment.de",
+        Kontist => "kontist.com",
+        Finpension => "finpension.ch",
+        AmericanExpress => "americanexpress.com",
+        _ => return None,
+    })
+}
+
+/// First four letters of the BIC (the institution code) to domain; only institutions whose code is
+/// theirs alone (the cooperative and savings banks share theirs).
+const BY_BIC_INSTITUTION: &[(&str, &str)] = &[
+    ("COBA", "commerzbank.de"),
+    ("DEUT", "deutsche-bank.de"),
+    ("INGD", "ing.de"),
+    ("HYVE", "hypovereinsbank.de"),
+    ("PBNK", "postbank.de"),
+    ("NTSB", "n26.com"),
+];
+
+/// Payment services reached through another login (a card login carries PayPal and Amazon too) are
+/// told apart by their exact bank name, lower case; only for payment services.
+const BY_PAYMENT_SERVICE_NAME: &[(&str, &str)] =
+    &[("paypal", "paypal.com"), ("amazon", "amazon.de")];
+
+/// The domain for a connection itself (Einstellungen › Banken): only what its connector alone
+/// settles. A generic FinTS login names no institute and gives `None`.
+pub fn institution_domain_for_connection(connector: ConnectorKind) -> Option<String> {
+    connector_domain(connector).map(str::to_string)
+}
+
+/// The domain for an account: its connector, else the BIC code of its IBAN, else the group a local
+/// institute belongs to. `None` when the institute is unclear.
+pub fn institution_domain(
+    connector: Option<ConnectorKind>,
+    kind: AccountKind,
+    iban: String,
+    bank_name: String,
+) -> Option<String> {
+    if let Some(connector) = connector {
+        // A card login also carries other products (PayPal, Amazon): only its cards are the card
+        // issuer's, the rest is told apart by name.
+        if connector == ConnectorKind::AmericanExpress && kind != AccountKind::CreditCard {
+            return payment_service_domain(kind, &bank_name);
+        }
+        if let Some(domain) = connector_domain(connector) {
+            return Some(domain.to_string());
+        }
+    }
+    if let Some(domain) = payment_service_domain(kind, &bank_name) {
+        return Some(domain);
+    }
+    let bic = fints_directory::bic_for_iban(iban.clone())?;
+    if let Some(code) = bic.get(..4)
+        && let Some((_, domain)) = BY_BIC_INSTITUTION
+            .iter()
+            .find(|(c, _)| c.eq_ignore_ascii_case(code))
+    {
+        return Some((*domain).to_string());
+    }
+    fints_directory::bank_name_for_iban(iban).and_then(|name| group_brand_domain(&name))
+}
+
+fn payment_service_domain(kind: AccountKind, bank_name: &str) -> Option<String> {
+    if kind != AccountKind::PaymentService {
+        return None;
+    }
+    let name = bank_name.trim().to_lowercase();
+    BY_PAYMENT_SERVICE_NAME
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, d)| (*d).to_string())
+}
+
+/// A local institute (Sparkasse Frankfurt, Volksbank Göttingen) shows the logo of its group.
+/// Matched on the bank's name in the Bundesbank directory, not on what the user typed. The words are
+/// narrow on purpose: a Bausparkasse is no Sparkasse, and anything else stays unmapped.
+fn group_brand_domain(directory_name: &str) -> Option<String> {
+    let name = directory_name.to_lowercase();
+    if name.contains("sparkasse") && !name.contains("bausparkasse") {
+        return Some("sparkasse.de".to_string());
+    }
+    ["volksbank", "raiffeisenbank", "vr bank", "vr-bank"]
+        .iter()
+        .any(|w| name.contains(w))
+        .then(|| "vr.de".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn domain(
+        c: Option<ConnectorKind>,
+        kind: AccountKind,
+        iban: &str,
+        name: &str,
+    ) -> Option<String> {
+        institution_domain(c, kind, iban.into(), name.into())
+    }
+
+    #[test]
+    fn broker_and_card_map_by_connector() {
+        use ConnectorKind::*;
+        assert_eq!(
+            domain(Some(TradeRepublic), AccountKind::Brokerage, "", "").as_deref(),
+            Some("traderepublic.com")
+        );
+        assert_eq!(
+            domain(Some(AmericanExpress), AccountKind::CreditCard, "", "").as_deref(),
+            Some("americanexpress.com")
+        );
+        assert_eq!(
+            domain(Some(SchwaebischHall), AccountKind::Loan, "", "").as_deref(),
+            Some("schwaebisch-hall.de")
+        );
+    }
+
+    #[test]
+    fn payment_service_behind_a_card_login_is_told_apart_by_name() {
+        let c = Some(ConnectorKind::AmericanExpress);
+        let k = AccountKind::PaymentService;
+        assert_eq!(domain(c, k, "", "PayPal").as_deref(), Some("paypal.com"));
+        assert_eq!(domain(c, k, "", " Amazon ").as_deref(), Some("amazon.de"));
+        assert_eq!(domain(c, k, "", "Sonstiges"), None);
+        // the name alone decides nothing for a bank account
+        assert_eq!(
+            domain(
+                Some(ConnectorKind::FinTsGeneric),
+                AccountKind::Checking,
+                "",
+                "PayPal"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn bank_maps_by_bic_institution_code() {
+        let fints = Some(ConnectorKind::FinTsGeneric);
+        // the well-known sample IBAN of a private bank; a savings bank's code is shared
+        assert_eq!(
+            domain(fints, AccountKind::Checking, "DE89370400440532013000", "").as_deref(),
+            Some("commerzbank.de")
+        );
+        assert_eq!(
+            domain(fints, AccountKind::Checking, "DE75512108001245126199", ""),
+            None
+        );
+        assert_eq!(domain(None, AccountKind::Cash, "", ""), None);
+    }
+
+    #[test]
+    fn local_institutes_show_their_group_logo() {
+        assert_eq!(
+            group_brand_domain("Frankfurter Sparkasse").as_deref(),
+            Some("sparkasse.de")
+        );
+        assert_eq!(
+            group_brand_domain("Kreissparkasse Göttingen").as_deref(),
+            Some("sparkasse.de")
+        );
+        assert_eq!(
+            group_brand_domain("Volksbank Kassel Göttingen").as_deref(),
+            Some("vr.de")
+        );
+        assert_eq!(
+            group_brand_domain("Raiffeisenbank Seligenstadt").as_deref(),
+            Some("vr.de")
+        );
+        assert_eq!(
+            group_brand_domain("Landesbausparkasse Hessen-Thüringen"),
+            None
+        );
+        assert_eq!(group_brand_domain("Volkswagen Bank"), None);
+    }
+
+    #[test]
+    fn local_institute_is_found_by_its_iban() {
+        // test IBANs built from the BLZ of a savings bank and a cooperative bank
+        assert_eq!(
+            domain(None, AccountKind::Checking, "DE98500502010000012345", "").as_deref(),
+            Some("sparkasse.de")
+        );
+        assert_eq!(
+            domain(None, AccountKind::Checking, "DE93520900000000012345", "").as_deref(),
+            Some("vr.de")
+        );
+    }
+
+    #[test]
+    fn a_connection_maps_by_its_connector_alone() {
+        use ConnectorKind::*;
+        assert_eq!(
+            institution_domain_for_connection(AmericanExpress).as_deref(),
+            Some("americanexpress.com")
+        );
+        assert_eq!(
+            institution_domain_for_connection(VolksbankKasselGoettingen).as_deref(),
+            Some("vr.de")
+        );
+        assert_eq!(institution_domain_for_connection(FinTsGeneric), None);
+    }
+}

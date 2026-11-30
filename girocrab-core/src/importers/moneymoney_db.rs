@@ -893,6 +893,9 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
         }
         // bunq's German branch code; GiroCrab talks to the bunq Public API.
         BUNQ_DE_BLZ => return Some(ConnectorKind::Bunq),
+        // no FinTS access: GiroCrab's own logins, as the bank search routes them
+        QUIRION_BLZ => return Some(ConnectorKind::Quirion),
+        FNZ_BLZ => return Some(ConnectorKind::Fnz),
         c if c.len() == 8 && crate::connectors::fints_presets::known_fints_blz(c) => {
             return Some(ConnectorKind::FinTsGeneric);
         }
@@ -916,6 +919,10 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
         Some(ConnectorKind::Monefit)
     } else if n.contains("go and grow") || n.contains("go & grow") || n.contains("bondora") {
         Some(ConnectorKind::GoAndGrow)
+    } else if n.contains("quirion") {
+        Some(ConnectorKind::Quirion)
+    } else if n.contains("fnz") || n.contains("ebase") {
+        Some(ConnectorKind::Fnz)
     } else {
         None // incl. any other German bank with an 8-digit code
     }
@@ -923,6 +930,10 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
 
 /// bunq's German bank code (BUNQDE82).
 const BUNQ_DE_BLZ: &str = "37019000";
+/// Quirin Privatbank, quirion's bank (QUBKDEBB).
+const QUIRION_BLZ: &str = "10110600";
+/// FNZ Bank, formerly ebase.
+const FNZ_BLZ: &str = "70013000";
 
 /// Open Bank S.A. (Santander, issuer of the Amazon Visa via Zinia): German
 /// bank code 50034200 (OPENDEFF), or the login's name.
@@ -2328,9 +2339,15 @@ fn reused_by_ref(conn: &Connection, ext: &str) -> CoreResult<Option<i64>> {
 /// gave it (or the bank account that one was folded into) is now in another known currency
 /// (#1993). Then `a` gets an account of its own under `<ext_ref>:<currency>`: one with the
 /// same reference would be merged with the other one on the user's other devices.
+/// Once that account exists, `a` stays in it, also when the old one is back in `a`'s
+/// currency or has none (#2134): else its bookings would land in both.
 fn own_ref(conn: &Connection, a: &SrcAccount) -> CoreResult<String> {
     let ext = ext_ref(a);
     let source = a.currency.trim().to_uppercase();
+    let own = format!("{ext}:{source}");
+    if reused_by_ref(conn, &own)?.is_some() {
+        return Ok(own);
+    }
     let Some(id) = reused_by_ref(conn, &ext)? else {
         return Ok(ext);
     };
@@ -2343,7 +2360,7 @@ fn own_ref(conn: &Connection, a: &SrcAccount) -> CoreResult<String> {
     Ok(if cur.is_empty() || cur == source {
         ext
     } else {
-        format!("{ext}:{source}")
+        own
     })
 }
 
@@ -2596,8 +2613,11 @@ fn find_connection(
 /// an account created by this importer instead of adding a second one. Matched
 /// by IBAN; without one (credit cards, PayPal) by the card number among the
 /// imported accounts of that kind linked to this bank login, else only when
-/// exactly one of them is. `fetched_cards`: the numbers of every card in this
-/// fetch, so the fallback never takes a card another fetched card matches.
+/// exactly one of them is. `fetched_cards`: the numbers of every card (for a
+/// depot: of every depot) in this fetch, so the fallback never takes a card
+/// another fetched card matches. A depot is matched by its depot number; without
+/// a match it takes the only imported one only when this fetch has no other
+/// depot (#2112).
 /// Without an IBAN the imported accounts of a never-synced login of the same
 /// institution count too (#834: PayPal imported as a direct login, then set up
 /// through Enable Banking), and a different currency never matches.
@@ -2673,6 +2693,15 @@ pub(crate) fn adopt_account(
             rows.retain(|r| own_ids.contains(&r.0));
         }
         let card = kind == AccountKind::CreditCard;
+        let depot = kind == AccountKind::Brokerage;
+        // cards compare by card number, depots by depot number (#2112)
+        let same_number = |a: &str, b: &str| {
+            if depot {
+                same_depot_number(a, b)
+            } else {
+                same_card_number(a, b)
+            }
+        };
         // the other way reports a marked account under another reference
         // (FinTS `<number>-Depot`, REST its depot id): the only live one of
         // its kind and currency is it, deleted leftovers and archived ones
@@ -2703,13 +2732,22 @@ pub(crate) fn adopt_account(
         if let Some(id) = marked {
             Some(id)
         } else {
-            // several cards on one login (main and partner card): the number
-            // decides; other kinds have no card number to compare
+            // several cards on one login (main and partner card) or several
+            // depots: the number decides; other kinds have no number to compare
             let by_number = if card {
                 card_by_number(
                     rows.iter().map(|(id, number, _, _)| (*id, number.as_str())),
                     account_number,
                 )
+            } else if depot {
+                let mut hits = rows
+                    .iter()
+                    .filter(|(_, number, _, _)| same_depot_number(number, account_number));
+                match (hits.next(), hits.next()) {
+                    (None, _) => CardMatch::None,
+                    (Some((id, _, _, _)), None) => CardMatch::One(*id),
+                    _ => CardMatch::Tie,
+                }
             } else {
                 CardMatch::None
             };
@@ -2725,7 +2763,7 @@ pub(crate) fn adopt_account(
                     *row == id
                         && fetched_cards
                             .iter()
-                            .filter(|fetched| same_card_number(number, fetched))
+                            .filter(|fetched| same_number(number, fetched))
                             .count()
                             > 1
                 })
@@ -2738,6 +2776,13 @@ pub(crate) fn adopt_account(
             if contested || tie {
                 return Ok(None);
             }
+            // several depots in this fetch or several imported ones, and none named
+            // by its number: no guess, a visible twin beats history on the wrong
+            // depot (#2112). One imported and one fetched still pass, whatever
+            // their numbers.
+            if depot && by_number.is_none() && (fetched_cards.len() > 1 || rows.len() > 1) {
+                return Ok(None);
+            }
             // else the only one of its kind (also a replacement card with a new
             // number), preferring those without an IBAN; widened: the only one,
             // with or without an IBAN. In both those whose state is known first: a
@@ -2745,9 +2790,10 @@ pub(crate) fn adopt_account(
             // that another card of this fetch matches by number waits for that one,
             // whatever the order.
             let taken_by_number = |number: &str| {
-                card && fetched_cards
-                    .iter()
-                    .any(|fetched| same_card_number(number, fetched))
+                (card || depot)
+                    && fetched_cards
+                        .iter()
+                        .any(|fetched| same_number(number, fetched))
             };
             let fits = |number: &str, has_iban: bool, widened: bool| {
                 !taken_by_number(number) && (widened || !has_iban)
@@ -2876,6 +2922,14 @@ fn same_card_number(a: &str, b: &str) -> bool {
         (tail.len() == 4).then_some(tail)
     };
     last_four(a).is_some_and(|x| last_four(b) == Some(x))
+}
+
+/// Whether two depot numbers name the same depot: by their digits without
+/// leading zeros (`0012345678` = `12345678`); a number without digits names none.
+fn same_depot_number(a: &str, b: &str) -> bool {
+    let key = |s: &str| digits(s).trim_start_matches('0').to_string();
+    let a = key(a);
+    !a.is_empty() && a == key(b)
 }
 
 /// Which candidate a card number names (`card_by_number`).
