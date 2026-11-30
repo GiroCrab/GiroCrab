@@ -24,6 +24,12 @@ class ParseCentsTest {
     }
 
     @Test
+    fun leadingPlusPreservesGrouping() {
+        assertEquals(125000L, parseCents("+1.250"))
+        assertEquals(125000L, parseCents("+1.250,00"))
+    }
+
+    @Test
     fun malformedOrNonPositiveIsRejected() {
         assertNull(parseCents("1.23.4"))
         assertNull(parseCents("1234.567,89"))
@@ -31,6 +37,9 @@ class ParseCentsTest {
         assertNull(parseCents("abc"))
         assertNull(parseCents("0"))
         assertNull(parseCents("-12.50"))
+        assertNull(parseCents("-1.250"))
+        assertNull(parseCents("++12.50"))
+        assertNull(parseCents("+-12.50"))
     }
 
     @Test

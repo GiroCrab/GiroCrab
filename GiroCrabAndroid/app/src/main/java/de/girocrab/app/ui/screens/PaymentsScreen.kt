@@ -178,7 +178,8 @@ fun formatIban(raw: String) = raw.filter { !it.isWhitespace() }.uppercase(Locale
  * or appears once with exactly three digits after 1–3 digits without a leading zero ("1.250").
  */
 fun parseCents(text: String): Long? {
-    val t = text.trim()
+    val t = text.trim().removePrefix("+")
+    if (t.startsWith('+') || t.startsWith('-')) return null
     val lastDot = t.lastIndexOf('.')
     val lastComma = t.lastIndexOf(',')
     val normalized = when {
