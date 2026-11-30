@@ -368,7 +368,7 @@ struct AssetEditorSheet: View {
             }
             // values and quantities have their own sheets ("Bewertungen bearbeiten …", "Anzahl bearbeiten …")
             if let item = existing, let missing = item.missingPriceDate, item.setup.priceSource != "manual" {
-                missingPriceSection(missing)
+                missingPriceSection(missing, symbol: item.setup.priceSource)
             }
         }
         .formStyle(.grouped)
@@ -425,13 +425,14 @@ struct AssetEditorSheet: View {
         }
     }
 
-    private func missingPriceSection(_ date: String) -> some View {
+    /// `symbol`: the stored item's metal, not the type picker's (the price is saved at once).
+    private func missingPriceSection(_ date: String, symbol: String) -> some View {
         Section {
             HStack {
                 TextField("Kurs je Feinunze", text: $missingPriceText, prompt: Text("z. B. \(Money.plain(350_00))"))
                 Button("Speichern") {
                     guard let c = Money.parseCents(missingPriceText), c > 0 else { return }
-                    apply { try $0.setAssetPrice(symbol: source, date: date, priceCents: c) }
+                    apply { try $0.setAssetPrice(symbol: symbol, date: date, priceCents: c) }
                     missingPriceText = ""
                 }
                 .disabled(Money.parseCents(missingPriceText).map { $0 <= 0 } ?? true)

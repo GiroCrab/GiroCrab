@@ -385,7 +385,8 @@ Sheet {
                             enabled: { const c = Fmt.parseCents(sheet.missingPriceText); return c !== null && c > 0 }
                             onClicked: {
                                 const date = missingSection.missing
-                                sheet.apply("set_asset_price", { symbol: sheet.source, date: date, price_cents: Fmt.parseCents(sheet.missingPriceText) })
+                                // the stored item's metal, not the type picker's (the price is saved at once)
+                                sheet.apply("set_asset_price", { symbol: sheet.existing.setup.price_source, date: date, price_cents: Fmt.parseCents(sheet.missingPriceText) })
                                 sheet.missingPriceText = ""
                             }
                         }
