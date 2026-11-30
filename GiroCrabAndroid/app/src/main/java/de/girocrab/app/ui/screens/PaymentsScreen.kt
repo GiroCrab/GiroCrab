@@ -171,12 +171,49 @@ fun isValidIban(raw: String): Boolean {
 
 fun formatIban(raw: String) = raw.filter { !it.isWhitespace() }.uppercase(Locale.ROOT).chunked(4).joinToString(" ")
 
-/** Parses an amount like "12,50" into cents; null if invalid or ≤ 0. */
+/**
+ * Parses an amount like "12,50", "12.50" or "1.250,00" into cents; null if invalid or ≤ 0.
+ * Separators follow the core's `parse_cents` (money.rs): with both `.` and `,` the last one is the
+ * decimal separator. A single kind is a thousands separator only when it repeats in groups of three,
+ * or appears once with exactly three digits after 1–3 digits without a leading zero ("1.250").
+ */
 fun parseCents(text: String): Long? {
-    val t = text.trim().replace(".", "").replace(',', '.')
-    val v = t.toBigDecimalOrNull() ?: return null
+    val t = text.trim()
+    val lastDot = t.lastIndexOf('.')
+    val lastComma = t.lastIndexOf(',')
+    val normalized = when {
+        lastDot >= 0 && lastComma >= 0 -> {
+            val dec = if (lastDot > lastComma) '.' else ','
+            val group = if (dec == '.') ',' else '.'
+            val parts = t.split(dec)
+            if (parts.size != 2 || !isDigitGrouped(parts[0], group)) return null
+            parts[0].replace(group.toString(), "") + "." + parts[1]
+        }
+        lastDot >= 0 || lastComma >= 0 -> {
+            val sep = if (lastDot >= 0) '.' else ','
+            val parts = t.split(sep)
+            val head = parts[0]
+            val thousands = parts.size > 2 ||
+                (parts[1].length == 3 && head.length in 1..3 && !head.startsWith('0') && head.all { it.isDigit() })
+            when {
+                !thousands -> "$head.${parts[1]}"
+                isDigitGrouped(t, sep) -> t.replace(sep.toString(), "")
+                else -> return null
+            }
+        }
+        else -> t
+    }
+    val v = normalized.toBigDecimalOrNull() ?: return null
     val c = v.movePointRight(2).setScale(0, java.math.RoundingMode.HALF_UP).toLong()
     return c.takeIf { it > 0 }
+}
+
+/** True if [s] has no [sep] or is "1–3 digits" followed by groups of exactly three digits. */
+private fun isDigitGrouped(s: String, sep: Char): Boolean {
+    val parts = s.split(sep)
+    if (parts.size == 1) return true
+    return parts[0].length in 1..3 && parts[0].all { it.isDigit() } &&
+        parts.drop(1).all { p -> p.length == 3 && p.all { it.isDigit() } }
 }
 
 /** Offline stand-in for the bank's Verification of Payee: compares the name with known recipients. */
