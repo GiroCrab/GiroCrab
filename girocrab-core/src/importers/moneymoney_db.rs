@@ -2339,9 +2339,15 @@ fn reused_by_ref(conn: &Connection, ext: &str) -> CoreResult<Option<i64>> {
 /// gave it (or the bank account that one was folded into) is now in another known currency
 /// (#1993). Then `a` gets an account of its own under `<ext_ref>:<currency>`: one with the
 /// same reference would be merged with the other one on the user's other devices.
+/// Once that account exists, `a` stays in it, also when the old one is back in `a`'s
+/// currency or has none (#2134): else its bookings would land in both.
 fn own_ref(conn: &Connection, a: &SrcAccount) -> CoreResult<String> {
     let ext = ext_ref(a);
     let source = a.currency.trim().to_uppercase();
+    let own = format!("{ext}:{source}");
+    if reused_by_ref(conn, &own)?.is_some() {
+        return Ok(own);
+    }
     let Some(id) = reused_by_ref(conn, &ext)? else {
         return Ok(ext);
     };
@@ -2354,7 +2360,7 @@ fn own_ref(conn: &Connection, a: &SrcAccount) -> CoreResult<String> {
     Ok(if cur.is_empty() || cur == source {
         ext
     } else {
-        format!("{ext}:{source}")
+        own
     })
 }
 

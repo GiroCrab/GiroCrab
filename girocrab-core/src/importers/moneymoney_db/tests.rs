@@ -4689,6 +4689,54 @@ fn an_earlier_import_now_in_another_currency_gets_an_account_of_its_own() {
 }
 
 #[test]
+fn an_account_of_its_own_stays_when_the_old_one_is_back_in_its_currency() {
+    // #2134: the old account is set back to euro (or has no currency): the account of its
+    // own stays the target, the old one is not suggested and gets nothing a second time
+    for back in ["EUR", ""] {
+        let v = vault();
+        let import = |v: &Vault| {
+            let path = wallets_db(false);
+            let p = v
+                .preview_moneymoney_database(path.clone(), String::new(), None)
+                .unwrap();
+            let eur = p.accounts.iter().find(|a| a.name == "Wallet EUR").unwrap();
+            let suggested = (eur.existing_account_id, eur.target_needs_choice);
+            let r = v
+                .import_moneymoney_database(path, String::new(), options_from(&p, false))
+                .unwrap();
+            (suggested, r.accounts_created, r.bookings_new)
+        };
+        let set_currency = |v: &Vault, id: i64, cur: &str| {
+            v.db()
+                .unwrap()
+                .execute(
+                    "UPDATE accounts SET currency = ?1 WHERE id = ?2",
+                    params![cur, id],
+                )
+                .unwrap();
+        };
+        import(&v);
+        let old = account_by_name(&v, "Wallet EUR").id;
+        set_currency(&v, old, "GBP");
+        import(&v);
+        let new = v
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == "Wallet EUR" && a.id != old)
+            .unwrap();
+        set_currency(&v, old, back);
+        assert_eq!(
+            import(&v),
+            ((Some(new.id), false), 0, 0),
+            "back to {back:?}"
+        );
+        assert_eq!(booking_currencies(&v, new.id).len(), 4, "back to {back:?}");
+        assert_eq!(booking_currencies(&v, old).len(), 4, "back to {back:?}");
+    }
+}
+
+#[test]
 fn a_deleted_account_is_not_found_by_its_iban_alone() {
     let v = vault();
     let eur = wallet(&v, "Euro", "EUR", false);
