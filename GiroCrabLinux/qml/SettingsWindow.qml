@@ -110,7 +110,12 @@ ApplicationWindow {
     component Pane: Loader {
         required property int index
         property Component pane
-        active: win.tabIndex === index || status === Loader.Ready
+        /// shown once: stays built afterwards (state and scroll position kept)
+        property bool shown: false
+        readonly property bool current: win.tabIndex === index
+        onCurrentChanged: if (current) shown = true
+        Component.onCompleted: if (current) shown = true
+        active: shown
         sourceComponent: pane
     }
 }
