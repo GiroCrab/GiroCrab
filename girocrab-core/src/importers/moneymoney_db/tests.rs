@@ -7087,3 +7087,59 @@ fn category_only_reimport_keeps_explicit_roles_and_resets() {
         .unwrap();
     assert_eq!(state(&local), expected);
 }
+
+/// A role choice on the untouched starter tree, even a reset to inherit,
+/// keeps the tree on the first import: without it the import would replace it.
+#[test]
+fn role_reset_on_the_starter_tree_keeps_it_on_first_import() {
+    let dir = crate::test_support::TempDir::new("mm-roles-starter-reset");
+    let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+    let mm = fake_db_with(
+        false,
+        "INSERT INTO categories (rowid, name, type, group_key, sort) VALUES
+           (10, 'Ausgelegt', 1, 0, 10);",
+    );
+    v.seed_starter_categories().unwrap();
+    let preview = v
+        .preview_moneymoney_database(mm.clone(), PW.into(), None)
+        .unwrap();
+    assert!(preview.replaces_starter_categories);
+
+    let cat = v
+        .list_categories(None, None)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.parent_id.is_some())
+        .unwrap();
+    v.set_category_role(cat.id, None).unwrap();
+    let stamp = |v: &Vault| -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT role_ms FROM categories WHERE id = ?1 AND deleted_ms IS NULL",
+                [cat.id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let chosen = stamp(&v);
+    assert!(chosen > 0);
+
+    let preview = v
+        .preview_moneymoney_database(mm.clone(), PW.into(), None)
+        .unwrap();
+    assert!(!preview.replaces_starter_categories);
+    let mut options = options_from(&preview, false);
+    options.accounts.clear();
+    v.import_moneymoney_database(mm, PW.into(), options)
+        .unwrap();
+
+    let after = v
+        .list_categories(None, None)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == cat.id)
+        .unwrap();
+    assert_eq!((after.name, after.role), (cat.name, None));
+    assert_eq!(stamp(&v), chosen);
+}
