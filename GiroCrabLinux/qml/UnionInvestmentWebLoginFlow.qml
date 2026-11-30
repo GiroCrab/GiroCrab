@@ -203,15 +203,34 @@ WebLoginFlow {
     }
 
     function start() {
+        const model = AppModel
+        let identity
+        try { identity = model.core("refund_vault_identity") }
+        catch (e) { notice = e.message; return }
+        const owner = flow
+        const login = connection
         running = true
         notice = ""
         const gen = ++generation
-        const id = connection.id
+        const id = login.id
+        const isCurrent = () => model.webLoginConnection === login && owner && gen === owner.generation
+        // The sheet can unload this flow before the worker returns.
+        const finish = () => {
+            try { model.core("checkpoint") } catch (e) {}
+            if (isCurrent()) owner.running = false
+            model.documentsVersion++
+            model.reloadAll()
+            // Accounts another login already delivers wait for a choice (#346).
+            model.checkPendingAccountSelection()
+        }
         let summary = null, downloaded = 0, failed = 0
         progress = qsTr("Depot und Positionen abrufen …")
         run("return await window.__gcUnion.collect();", {}, gen)
-            .then(snapshot => AppModel.corePromise("import_unioninvestment_snapshot", { connection_id: id, snapshot_json: snapshot }))
+            .then(snapshot => model.corePromise("import_unioninvestment_snapshot", {
+                connection_id: id, snapshot_json: snapshot, vault_identity: identity
+            }))
             .then(s => {
+                if (!isCurrent()) return null
                 summary = s
                 if (!includeDocuments.checked || !flow.documentsOn) return null
                 progress = qsTr("Postbox auflisten …")
@@ -229,7 +248,9 @@ WebLoginFlow {
                             try { path = JSON.parse(metadata).path } catch (e) {}
                             const step = typeof path === "string" && path
                                 ? run("return await window.__gcUnion.pdf(path);", { path: path }, gen)
-                                    .then(b64 => AppModel.corePromise("import_unioninvestment_document", { connection_id: id, document_json: metadata, bytes_base64: b64 }))
+                                    .then(b64 => model.corePromise("import_unioninvestment_document", {
+                                        connection_id: id, document_json: metadata, bytes_base64: b64, vault_identity: identity
+                                    }))
                                 : Promise.reject(new Error(unreadable))
                             return step.then(stored => {
                                 if (stored) downloaded++
@@ -246,24 +267,17 @@ WebLoginFlow {
                     })
             })
             .then(() => {
+                if (!isCurrent()) { finish(); return }
                 const message = qsTr("Union Investment: %1 Depots aktualisiert, %2 neue PDFs.")
                     .arg(summary.accounts_updated).arg(downloaded)
                 AppModel.toast = message
-                if (failed === 0) { finish(); close(true); return }
+                if (failed === 0) { finish(); if (isCurrent()) close(true); return }
                 notice = message + " " + qsTr("%1 PDFs nicht abrufbar. Ein erneuter Abruf lädt nur fehlende Dokumente.").arg(failed)
                 finish()
             }, e => {
-                if (e !== cancelled) notice = e && e.message ? e.message : String(e)
+                if (isCurrent() && e !== cancelled) notice = e && e.message ? e.message : String(e)
                 finish()
             })
-    }
-    function finish() {
-        try { AppModel.core("checkpoint") } catch (e) {}
-        running = false
-        AppModel.documentsVersion++
-        AppModel.reloadAll()
-        // accounts another login already delivers wait for a choice (#346)
-        AppModel.checkPendingAccountSelection()
     }
 
     Button { text: qsTr("Schließen"); onClicked: flow.close(false) }

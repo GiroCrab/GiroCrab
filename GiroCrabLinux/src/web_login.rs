@@ -110,6 +110,14 @@ fn bytes(a: &Value) -> Result<Vec<u8>, String> {
 
 pub fn call(method: &str, a: &Value, vault: fn() -> Result<Arc<Vault>, String>) -> R {
     let id = || arg::<i64>(a, "connection_id");
+    let pinned_vault = || {
+        let identity: String = arg(a, "vault_identity")?;
+        let v = vault()?;
+        if !crate::dispatch::is_pinned_vault(&v, &identity) {
+            return Err(crate::i18n::tr("Tresor ist gesperrt"));
+        }
+        Ok(v)
+    };
     match method {
         // SAFETY: Core.call runs on the GUI thread, where the QML objects live.
         "web_attach" => ok(unsafe { girocrab_web_attach() }),
@@ -252,13 +260,13 @@ pub fn call(method: &str, a: &Value, vault: fn() -> Result<Arc<Vault>, String>) 
         "import_sharinbox_document" => ok(vault()?
             .import_sharinbox_document(id()?, arg(a, "document_json")?, bytes(a)?)
             .map_err(err)?),
-        "import_unioninvestment_snapshot" => ok(vault()?
+        "import_unioninvestment_snapshot" => ok(pinned_vault()?
             .import_unioninvestment_snapshot(id()?, arg(a, "snapshot_json")?)
             .map_err(err)?),
         "pending_unioninvestment_documents" => ok(vault()?
             .pending_unioninvestment_documents(id()?, arg(a, "documents_json")?)
             .map_err(err)?),
-        "import_unioninvestment_document" => ok(vault()?
+        "import_unioninvestment_document" => ok(pinned_vault()?
             .import_unioninvestment_document(id()?, arg(a, "document_json")?, bytes(a)?)
             .map_err(err)?),
         "import_schwaebisch_hall_snapshot" => ok(vault()?

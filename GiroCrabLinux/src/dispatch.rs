@@ -54,7 +54,7 @@ fn set_active_vault(v: Option<Arc<Vault>>) {
 
 /// Whether `identity` (from `pin_refund_target`) still names `v`: every activation of a vault
 /// ends the token (`set_active_vault`), so a request issued before a lock or switch fails.
-fn is_pinned_vault(v: &Vault, identity: &str) -> bool {
+pub(crate) fn is_pinned_vault(v: &Vault, identity: &str) -> bool {
     REFUND_TARGET
         .lock()
         .unwrap()
@@ -2419,6 +2419,33 @@ mod tests {
             missing.get("err").is_some(),
             "unknown connection is refused"
         );
+    }
+
+    #[test]
+    fn unioninvestment_imports_require_current_vault_identity() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let active = vault().unwrap();
+        let old_identity = pin_refund_target(&active);
+        // Even reactivating the same vault ends the pin from the previous login.
+        set_active_vault(Some(active.clone()));
+        let current_identity = pin_refund_target(&active);
+        for method in [
+            "import_unioninvestment_snapshot",
+            "import_unioninvestment_document",
+        ] {
+            let call = |args: Value| crate::web_login::call(method, &args, vault).unwrap_err();
+            assert!(call(json!({})).contains("argument `vault_identity`"));
+            assert_eq!(
+                call(json!({"vault_identity": old_identity})),
+                crate::i18n::tr("Tresor ist gesperrt")
+            );
+            // A current pin lets the request reach normal import argument validation.
+            assert!(
+                call(json!({"vault_identity": current_identity}))
+                    .contains("argument `connection_id`")
+            );
+        }
     }
 
     /// Finpension (#975, ConnectionEditSheet.qml › „Finpension-Export importieren …“): the export
