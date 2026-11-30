@@ -240,6 +240,57 @@ jobs:
           sha256sum *.deb *.flatpak > SHA256SUMS-linux.txt
           gh release upload "$TAG_NAME" *.deb *.flatpak SHA256SUMS-linux.txt --clobber --repo "$REPO"
 
+  sbom:
+    # CycloneDX SBOM of every Rust workspace that ships a release asset (#1805): root (core + MCP),
+    # Linux and Windows have their own lockfiles. `cargo cyclonedx` only reads `cargo metadata`, no build.
+    # The Swift packages of the macOS/iOS app are not covered (built locally by scripts/notarize.sh).
+    needs: draft-release
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Prebuilt binary instead of `cargo install`, like cargo-audit in ci.yml.
+      - name: Install cargo-cyclonedx
+        uses: taiki-e/install-action@18101caa61cb89118e2ee749786f33c6d1f8a8cb # v2
+        with:
+          tool: cargo-cyclonedx
+      - name: Generate SBOMs
+        run: |
+          for manifest in Cargo.toml GiroCrabLinux/Cargo.toml GiroCrabWindows/Cargo.toml; do
+            cargo cyclonedx --manifest-path "$manifest" --format json
+          done
+          # cargo-cyclonedx writes one file per package next to its Cargo.toml; the file name differs
+          # between tool versions, so collect every new untracked JSON file instead of guessing it.
+          git ls-files --others --exclude-standard -- '*.json' > sbom-files.txt
+          if [[ ! -s sbom-files.txt ]]; then
+            echo "error: cargo cyclonedx wrote no SBOM" >&2
+            exit 1
+          fi
+          mkdir dist-sbom
+          while IFS= read -r f; do
+            dir=$(dirname "$f")
+            [[ "$dir" == . ]] && dir=root
+            out="dist-sbom/girocrab-sbom-${dir//\//-}.cdx.json"
+            if [[ -e "$out" ]]; then
+              echo "error: two SBOMs for $dir" >&2
+              exit 1
+            fi
+            cp "$f" "$out"
+          done < sbom-files.txt
+          ls -l dist-sbom
+      - name: Checksums & attach SBOMs to draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          cd dist-sbom
+          sha256sum *.cdx.json > SHA256SUMS-sbom.txt
+          gh release upload "$TAG_NAME" *.cdx.json SHA256SUMS-sbom.txt --clobber --repo "$REPO"
+
   sync-docs-website:
     # Stable releases only. README goes through a PR (main is protected); the website is pushed to
     # GiroCrab/girocrab.de with WEBSITE_DEPLOY_TOKEN (docs/docs-website-sync.md). No token => website skipped.
