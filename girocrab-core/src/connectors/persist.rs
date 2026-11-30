@@ -1215,6 +1215,14 @@ pub(crate) fn store_fetch(
             .filter(|a| a.kind == AccountKind::CreditCard && !a.account_number.is_empty())
             .map(|a| a.account_number.as_str())
             .collect();
+        // every fetched depot counts, also one without a number: with several,
+        // the only imported depot is not handed to whichever comes first (#2112)
+        let fetched_depots: Vec<&str> = data
+            .accounts
+            .iter()
+            .filter(|a| a.kind == AccountKind::Brokerage)
+            .map(|a| a.account_number.as_str())
+            .collect();
         for acc in &data.accounts {
             if blocked_refs.contains(&acc.external_ref) {
                 continue;
@@ -1240,14 +1248,18 @@ pub(crate) fn store_fetch(
                     &acc.account_number,
                     &acc.currency,
                     acc.kind,
-                    &fetched_cards,
+                    if acc.kind == AccountKind::Brokerage {
+                        &fetched_depots
+                    } else {
+                        &fetched_cards
+                    },
                 )?,
             };
             // Sub-accounts known from an earlier import/sync without a connection
             // (e.g. comdirect Depot / Tagesgeld): link them to this connection.
             let existing = match existing {
                 Some(id) => Some(id),
-                None => adopt_unlinked(&tx, connection_id, &bank_name, acc)?,
+                None => adopt_unlinked(&tx, connection_id, &bank_name, acc, fetched_depots.len())?,
             };
             // A deleted duplicate of an imported account (created before the
             // import could be taken over) gives way to the imported account,
@@ -3814,7 +3826,9 @@ fn adopt_past_deleted_twin(
 
 /// Links an unconnected stored account to `connection_id` when it matches the
 /// remote one by account number / IBAN (ignoring spaces and leading zeros) or is
-/// the single unlinked depot of the same bank. Sets `connection_id`, `external_ref` and `kind`;
+/// the single unlinked depot of the same bank while the fetch has at most one depot
+/// (`fetched_depots`; several depots are matched by number only, #2112).
+/// Sets `connection_id`, `external_ref` and `kind`;
 /// a stored Festgeld or Bausparvertrag stays one when the bank reports Savings (#1002, #1630).
 /// A new kind brings its symbol (unless the user picked one) and its section along, as in
 /// `store_fetch`: that later update sees the kind already set and would skip both.
@@ -3823,6 +3837,7 @@ fn adopt_unlinked(
     connection_id: i64,
     bank_name: &str,
     acc: &RemoteAccount,
+    fetched_depots: usize,
 ) -> CoreResult<Option<i64>> {
     let norm = |x: &str| {
         x.chars()
@@ -3854,7 +3869,9 @@ fn adopt_unlinked(
                 .any(|f| !f.is_empty() && ours.contains(f))
         })
         .map(|r| r.0);
+    // several depots in this fetch: the name says nothing about which one it is (#2112)
     if found.is_none()
+        && fetched_depots <= 1
         && (acc.kind == AccountKind::Brokerage || acc.name.to_lowercase().contains("depot"))
     {
         let same_bank = |b: &str| b.eq_ignore_ascii_case(bank_name);
