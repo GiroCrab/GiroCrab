@@ -890,7 +890,7 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
             "{label}: category count"
         );
         for (id, (top_role, is_transfer)) in &legacy_cats {
-            let role = new_roles[id];
+            let role = new_roles[id].0;
             // The one category effect v47 applied: a transfer ancestor beats the top-level
             // role (`BookingFinisher::finish`), investment beats loan (`classify_by_kind`).
             let legacy = if *is_transfer {
@@ -1490,5 +1490,5 @@ fn salary_category_moved_below_transfers_keeps_its_role_for_the_flow() {
         .find(|t| t.id == booking.id)
         .unwrap()
         .flow;
-    assert_ne!(flow, crate::merchants::FlowKind::Transfer);
+    assert_eq!(flow, crate::merchants::FlowKind::Income);
 }

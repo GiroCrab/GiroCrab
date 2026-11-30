@@ -319,7 +319,8 @@ pub(super) struct BookingFinisher {
     /// Refund link markers (#714); documentation only, no effect on sums.
     refunds: Arc<crate::refunds::Resolved>,
     language: crate::i18n::Lang,
-    category_roles: HashMap<i64, CategoryRole>,
+    /// Effective role per category and whether it was chosen in GiroCrab (`Vault::category_roles`).
+    category_roles: HashMap<i64, (CategoryRole, bool)>,
     paths: HashMap<i64, (String, String, String, String)>,
     salary_ibans: HashSet<String>,
     overrides: HashMap<String, String>,
@@ -398,9 +399,11 @@ impl BookingFinisher {
             t.category_color_hex = color.clone();
             t.category_symbol = sym.clone();
         }
-        let category_role = t
-            .category_id
-            .and_then(|c| self.category_roles.get(&c).copied());
+        let (category_role, role_chosen) =
+            match t.category_id.and_then(|c| self.category_roles.get(&c)) {
+                Some(&(role, chosen)) => (Some(role), chosen),
+                None => (None, false),
+            };
         let transfer_category = category_role == Some(CategoryRole::Neutral);
         enrich(
             t,
@@ -430,7 +433,9 @@ impl BookingFinisher {
         // GiroCrab category role. Recognise the specific security-purchase category
         // rather than treating every custom savings category as an investment.
         // This runs on reads, so previously imported bookings are covered too.
+        // A role chosen in GiroCrab (#931) wins over the name.
         if !transfer_category
+            && !role_chosen
             && ((t.amount_cents < 0
                 && t.flow == FlowKind::Consumption
                 && is_imported_security_purchase_category(&t.category_path))
@@ -2379,6 +2384,30 @@ mod own_transfer_tests {
         let page = v.list_transactions(BookingFilter::default()).unwrap();
         assert_eq!(page.investment_cents, -250_00);
         assert_eq!(page.consumption_cents, -115_00);
+    }
+
+    /// Review of #2218: a role chosen in GiroCrab (#931) beats the name of an imported
+    /// securities category, also when it is inherited from a parent; without a choice the
+    /// name still makes the purchase an investment.
+    #[test]
+    fn chosen_role_beats_the_securities_category_name() {
+        let (_dir, v, ids) = vault_with(&[(
+            "Unbekanntes Wertpapier",
+            -250_00,
+            "Kauf",
+            Some("Ausgaben/Sparen & Anlegen/Wertpapieranlage"),
+        )]);
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Investment);
+        let cats = v.list_categories(None, None).unwrap();
+        let id_of = |name: &str| cats.iter().find(|c| c.name == name).unwrap().id;
+        v.set_category_role(id_of("Wertpapieranlage"), Some(CategoryRole::Consumption))
+            .unwrap();
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Consumption);
+        v.set_category_role(id_of("Wertpapieranlage"), None)
+            .unwrap();
+        v.set_category_role(id_of("Sparen & Anlegen"), Some(CategoryRole::Consumption))
+            .unwrap();
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Consumption);
     }
 
     #[test]

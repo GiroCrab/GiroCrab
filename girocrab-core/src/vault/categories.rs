@@ -142,20 +142,24 @@ impl Vault {
 
     /// Effective financial role of every live category (#931): walks up `parent_id`
     /// until the first explicit role ([`Self::explicit_roles`]) is found, defaulting to
-    /// `CategoryRole::Consumption`.
-    pub(crate) fn category_roles(conn: &Connection) -> CoreResult<HashMap<i64, CategoryRole>> {
+    /// `CategoryRole::Consumption`. The flag says whether that role is a choice made in
+    /// GiroCrab (`role_ms > 0`), not a default seeded by schema step 48 or an import.
+    pub(crate) fn category_roles(
+        conn: &Connection,
+    ) -> CoreResult<HashMap<i64, (CategoryRole, bool)>> {
         let explicit = Self::explicit_roles(conn)?;
         let mut stmt =
             conn.prepare("SELECT id, parent_id FROM categories WHERE deleted_ms IS NULL")?;
-        let rows: HashMap<i64, (Option<i64>, Option<CategoryRole>)> = stmt
+        let rows: HashMap<i64, (Option<i64>, Option<(CategoryRole, i64)>)> = stmt
             .query_map([], |r| {
                 let id: i64 = r.get(0)?;
-                Ok((id, (r.get(1)?, explicit.get(&id).and_then(|e| e.0))))
+                let role = explicit.get(&id).and_then(|&(role, ms)| Some((role?, ms)));
+                Ok((id, (r.get(1)?, role)))
             })?
             .collect::<Result<_, _>>()?;
         let mut out = HashMap::with_capacity(rows.len());
         for &id in rows.keys() {
-            let mut resolved = CategoryRole::Consumption;
+            let mut resolved = (CategoryRole::Consumption, false);
             let mut cur = Some(id);
             // Match the display tree's depth bound (`0..=32` = 33 nodes from root to depth 32);
             // malformed cycles cannot hang a load. One more than the walk before #931
@@ -164,8 +168,8 @@ impl Vault {
                 let Some((parent, role)) = cur.and_then(|c| rows.get(&c)) else {
                     break;
                 };
-                if let Some(explicit) = role {
-                    resolved = *explicit;
+                if let Some((explicit, ms)) = role {
+                    resolved = (*explicit, *ms > 0);
                     break;
                 }
                 cur = *parent;
