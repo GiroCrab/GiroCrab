@@ -62,6 +62,9 @@ public struct GiroCrabScenes: Scene {
                 #endif
         }
         .handlesExternalEvents(matching: [PaymentLink.scheme])
+        #if os(iOS)
+        .commands { AppMenuCommands(model: model) }
+        #endif
         #if os(macOS)
         // Fits a 13" MacBook Air (1470 × 956 pt) with room for the Dock.
         .defaultSize(width: 1280, height: 820)
@@ -508,7 +511,10 @@ struct MainSplitView: View {
             case .bookings: AccountColumn()
             }
         }
-        #if os(macOS)
+        #if os(iOS)
+        // the booking list and the asset account bring their own ⋯ menu (`MainToolbar`)
+        .modifier(ColumnAppMenu(column: model.mainColumn))
+        #else
         // The toolbar belongs to the column, not to the view in it: its items
         // stay when Belege replaces the booking list.
         .modifier(MainToolbar())
@@ -771,7 +777,7 @@ struct MainSplitView: View {
         .tangibleAssetSheets(model)
         .modifier(AdvanziaBackgroundModifier())
         #if os(macOS)
-        // AppModel.openSettings(_:), e.g. the merchant-logo tip → Settings › Händler-Logos
+        // AppModel.openSettings(_:), e.g. the merchant-logo tip → Settings › Allgemein › Logos
         .onChange(of: model.settingsRequested) { _, requested in
             guard requested else { return }
             model.settingsRequested = false

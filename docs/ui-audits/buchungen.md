@@ -100,6 +100,7 @@
 - **Ort:** `TagsUI.swift` (`TagsCard`), `BookingDetailView.swift` (`CategoryGridCard`) und `InspectorLayout.swift`.
 - **Beobachtung:** Bei Standardgröße stehen acht Vorschläge plus „+3 weitere“, elf Hauptkategorien und Unterkategorien vor der Historie. Beim Wechsel zwischen Buchungen kostet der Weg dorthin Scrollen.
 - **Vorschlag:** Kompaktere oder erst bei Fokus sichtbare Vorschläge und ein kompakteres Raster als Varianten vergleichen. Die Kategorie-Direktwahl aus [#1890](https://github.com/GiroCrab/GiroCrab/pull/1890) berücksichtigen.
+- **Stand:** [PR #2052](https://github.com/GiroCrab/GiroCrab/pull/2052) behandelt das macOS-Standardlayout. Die Nachprüfung auf iOS steht aus.
 - **Prüfung:** Am Mac bei Standardgröße prüfen, ob die Historie ohne Scrollen erreichbar wird und wiederholtes Kategorisieren per Maus und Tastatur flüssig bleibt.
 
 ### Buchungssuche und Filter

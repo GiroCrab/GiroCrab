@@ -52,6 +52,17 @@ fn set_active_vault(v: Option<Arc<Vault>>) {
     *target = None;
 }
 
+/// Whether `identity` (from `pin_refund_target`) still names `v`: every activation of a vault
+/// ends the token (`set_active_vault`), so a request issued before a lock or switch fails.
+fn is_pinned_vault(v: &Vault, identity: &str) -> bool {
+    REFUND_TARGET
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|(token, vault)| (token == identity).then(|| vault.upgrade()).flatten())
+        .is_some_and(|target| std::ptr::eq(target.as_ref(), v))
+}
+
 fn pin_refund_target(v: &Arc<Vault>) -> String {
     let mut target = REFUND_TARGET.lock().unwrap();
     if let Some((token, current)) = &*target
@@ -286,6 +297,44 @@ fn set_connection_account_choices(v: &Arc<Vault>, a: &Value) -> R {
         .set_connection_account_choices(arg(a, "connection_id")?, arg(a, "enabled_refs")?)
         .map_err(|e| e.to_string())?;
     ok(())
+}
+
+/// Largest Finpension export read (a CSV/JSON of holdings and cash bookings is far smaller).
+const MAX_FINPENSION_FILE: u64 = 32 * 1024 * 1024;
+
+/// PortalUI.swift › importFinpension (#975): the export file the user picked, read here so
+/// its bytes never travel through QML. Takes `self: Arc<Vault>`, so not part of `vault_methods!`.
+/// An `InvalidInput` (nothing recognised) comes back as `{kind, message}` for
+/// `AppModel.parseCoreError`, the sheet then shows its own hint (`catch CoreError.InvalidInput`).
+/// `vault_identity` (`refund_vault_identity` when the import started) binds it to that vault
+/// like `pinVault()` on the Mac: a request that reaches the worker after a lock or switch
+/// is refused instead of writing to the vault now in front.
+fn import_finpension_file(v: &Arc<Vault>, a: &Value) -> R {
+    use std::io::Read;
+    let identity: String = arg(a, "vault_identity")?;
+    if !is_pinned_vault(v, &identity) {
+        return Err(crate::i18n::tr("Tresor ist gesperrt"));
+    }
+    let path: String = arg(a, "path")?;
+    // the read itself is bounded: a file that grows while it is read stays capped
+    let mut data = Vec::new();
+    std::fs::File::open(&path)
+        .and_then(|f| f.take(MAX_FINPENSION_FILE + 1).read_to_end(&mut data))
+        .map_err(|e| e.to_string())?;
+    if data.len() as u64 > MAX_FINPENSION_FILE {
+        return Err(crate::i18n::tr("Die Datei ist zu groß."));
+    }
+    ok(v.clone()
+        .import_finpension_export(arg(a, "connection_id")?, data)
+        .map_err(|e| {
+            let v = match e {
+                girocrab_core::CoreError::InvalidInput { message } => {
+                    json!({ "kind": "InvalidInput", "message": message })
+                }
+                other => json!({ "kind": "Other", "message": other.to_string() }),
+            };
+            format!("\u{1}{v}")
+        })?)
 }
 
 /// Sammelüberweisung / Dauerauftrag / Lastschrift: `self: Arc<Self>`, each returns
@@ -566,7 +615,7 @@ fn call(method: &str, a: &Value) -> R {
                 "amounts_to_save": draft.amounts_to_save.map(|parts| parts.iter().map(i64::to_string).collect::<Vec<_>>()),
             }))
         }
-        "open_demo" => open_demo(),
+        "open_demo" => open_demo(arg::<Option<bool>>(a, "fresh")?.unwrap_or(false)),
         "connector_kind_key" => ok(girocrab_core::banking_gate::connector_kind_key(arg(
             a, "kind",
         )?)),
@@ -765,6 +814,8 @@ fn call(method: &str, a: &Value) -> R {
         // SidebarDensity.initials(of:) with Unicode's letter test (SidebarModel.initials)
         "owner_initials" => ok(crate::initials::owner_initials(&arg::<String>(a, "owner")?)),
         "set_connection_account_choices" => set_connection_account_choices(&vault()?, a),
+        // Finpension export (#975), a local file: no login, no network
+        "import_finpension_file" => import_finpension_file(&vault()?, a),
         // catalog / directory (free functions of the core)
         "bank_catalog" => ok(girocrab_core::bank_catalog()),
         "fints_presets" => ok(girocrab_core::connectors::fints_presets::fints_presets()),
@@ -1543,18 +1594,49 @@ pub fn remove_quicklook_files() {
     }
 }
 
+/// (developer) GIROCRAB_DEMO_VAULT=<file>: a ready demo vault (e.g. 30k bookings from
+/// `OUT=<file> cargo run --release --example category_perf`) opened as is, for profiling.
+/// AppModel.swift reads it only in openDemoVault (`--demo-seed`, „Demo anzeigen“, the end of the
+/// lock preview, a cancelled unlock); the first start without real data and an empty own vault
+/// make a fresh demo there (makeDemoVault): `fresh`. A path that does not exist is refused
+/// instead of becoming a new, empty vault (a typo would measure an empty list).
+fn prepared_demo_vault(setting: Option<String>, fresh: bool) -> Result<Option<String>, String> {
+    let Some(path) = setting.filter(|p| !p.is_empty() && !fresh) else {
+        return Ok(None);
+    };
+    if !std::path::Path::new(&path).is_file() {
+        return Err(format!("GIROCRAB_DEMO_VAULT: {path} gibt es nicht."));
+    }
+    Ok(Some(path))
+}
+
+/// Where a fresh demo is made: the throw-away file in the temp dir, but never the file
+/// GIROCRAB_DEMO_VAULT names (it is deleted and seeded anew, a prepared vault would be lost).
+fn fresh_demo_path(setting: Option<&str>) -> std::path::PathBuf {
+    let dir = std::env::temp_dir();
+    let usual = dir.join("GiroCrab-Demo.girocrab");
+    let same = |a: &std::path::Path, b: &std::path::Path| match (a.canonicalize(), b.canonicalize())
+    {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    };
+    match setting.filter(|p| !p.is_empty()) {
+        Some(p) if same(std::path::Path::new(p), &usual) => {
+            dir.join("GiroCrab-Demo-frisch.girocrab")
+        }
+        _ => usual,
+    }
+}
+
 /// `AppModel.makeDemoVault`: throw-away vault in the temp dir with fixed key.
-fn open_demo() -> R {
+fn open_demo(fresh: bool) -> R {
+    // a missing prepared vault is refused before anything is stopped: the own vault stays as it was
+    let setting = std::env::var("GIROCRAB_DEMO_VAULT").ok();
+    let prepared = prepared_demo_vault(setting.clone(), fresh)?;
     // the socket never serves the demo (AppModel+LocalApi.swift › localApiTarget)
     crate::local_api::stop();
     remove_quicklook_files();
-    // (developer) GIROCRAB_DEMO_VAULT=<file>: a ready demo vault (e.g. 30k bookings from
-    // `OUT=<file> cargo run --release --example category_perf`) opened as is, for profiling
-    // (AppModel.swift › openDemoVault).
-    let prepared = std::env::var("GIROCRAB_DEMO_VAULT")
-        .ok()
-        .filter(|p| !p.is_empty());
-    let path = std::env::temp_dir().join("GiroCrab-Demo.girocrab");
+    let path = fresh_demo_path(setting.as_deref());
     if prepared.is_none() {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
@@ -1863,6 +1945,9 @@ vault_methods! {
     list_connection_enable_banking_apps()
     set_connection_enable_banking_app(connection_id, application_id, private_key_pem)
     set_comdirect_postbox(connection_id, enabled) comdirect_postbox_enabled(connection_id)
+    // Dokumentenabruf je Bankzugang (ConnectionsUI.swift › „Dokumente abrufen“, #954)
+    documents_fetch_supported(connection_id) documents_fetch_enabled(connection_id)
+    set_documents_fetch(connection_id, enabled)
     set_document_account(doc_id, account_id)
     fints_product_id_mode() set_fints_product_id_mode(mode) fints_product_id_source()
     list_holdings(account_id) balance_history(account_ids, days)
@@ -2004,6 +2089,10 @@ vault_methods! {
     set_asset_class_override(security_key, value) set_instrument_override(security_key, value)
     // --- Händler-Logos (AppModel+Logos, MerchantLogoSettingsSection); logos: `merchant_logo` ---
     online_logo_provider() clear_logo_cache() set_merchant_domain(merchant_key, domain)
+    // --- Händlererkennung (AppModel+Merchants, MerchantRecognitionSettings, #1373) ---
+    merchant_recognition() merchant_recognition_enabled()
+    set_merchant_recognition_enabled(enabled) set_builtin_merchant_enabled(key, enabled)
+    save_custom_merchant(uuid, name, needles, based_on) delete_custom_merchant(uuid)
 }
 
 #[cfg(test)]
@@ -2363,6 +2452,120 @@ mod tests {
         );
     }
 
+    /// Finpension (#975, ConnectionEditSheet.qml › „Finpension-Export importieren …“): the export
+    /// file is read here and imported once; an unrecognised file is an `InvalidInput` the sheet
+    /// tells apart from other errors (synthetic CSV as in girocrab-core's finpension tests).
+    #[test]
+    fn finpension_export_file_round_trip() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let id = call_ok(
+            "add_bank_connection",
+            json!({ "connector": "Finpension", "display_name": "Finpension", "login_name": "3a" }),
+        );
+        let dir = std::env::temp_dir().join(format!("girocrab-finpension-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("export.csv");
+        std::fs::write(
+            &file,
+            "Datum,Beschreibung,Betrag,Währung,Referenz\n\
+             15.03.2026,Einzahlung,100.00,CHF,R-1\n\
+             2026-03-31,Verwaltungsgebühr,-12.34,CHF,R-2\n",
+        )
+        .unwrap();
+        let identity = call_ok("refund_vault_identity", json!({}));
+        let args = json!({ "connection_id": id, "path": file.display().to_string(),
+                           "vault_identity": identity });
+        let s = call_ok("import_finpension_file", args.clone());
+        assert_eq!(s["transactions_imported"], json!(2));
+        let again = call_ok("import_finpension_file", args.clone());
+        assert_eq!(again["transactions_imported"], json!(0), "no duplicates");
+        let junk = dir.join("junk.txt");
+        std::fs::write(&junk, "x").unwrap();
+        let r: Value = serde_json::from_str(&call_json(
+            "import_finpension_file",
+            &json!({ "connection_id": id, "path": junk.display().to_string(),
+                     "vault_identity": identity })
+            .to_string(),
+        ))
+        .unwrap();
+        let e = r["err"].as_str().expect("refused");
+        let e: Value = serde_json::from_str(e.strip_prefix('\u{1}').unwrap()).unwrap();
+        assert_eq!(e["kind"], json!("InvalidInput"));
+        // started before another vault came to the front: refused, nothing written there
+        call_ok("open_demo", json!({}));
+        let r: Value =
+            serde_json::from_str(&call_json("import_finpension_file", &args.to_string())).unwrap();
+        let e = r["err"].as_str().expect("a stale import is refused");
+        assert!(!e.starts_with('\u{1}'), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dokumentenabruf je Bankzugang (#954, ConnectionEditSheet.qml): offered only where the bank
+    /// delivers documents, on by default, switched off and on again; „Belege & Postbox“ filters by
+    /// bank login (#1042, `DocumentFilter.connection_id`).
+    #[test]
+    fn documents_fetch_per_connection_round_trip() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let conns = call_ok("list_bank_connections", json!({}));
+        let conns = conns.as_array().unwrap();
+        let supported: Vec<&Value> = conns
+            .iter()
+            .filter(|c| {
+                call_ok(
+                    "documents_fetch_supported",
+                    json!({ "connection_id": c["id"] }),
+                ) == json!(true)
+            })
+            .collect();
+        let conn = supported
+            .first()
+            .expect("a demo bank that delivers documents");
+        let id = conn["id"].clone();
+        let enabled = || call_ok("documents_fetch_enabled", json!({ "connection_id": id }));
+        assert_eq!(enabled(), json!(true), "on by default");
+        call_ok(
+            "set_documents_fetch",
+            json!({ "connection_id": id, "enabled": false }),
+        );
+        assert_eq!(enabled(), json!(false));
+        call_ok(
+            "set_documents_fetch",
+            json!({ "connection_id": id, "enabled": true }),
+        );
+        assert_eq!(enabled(), json!(true));
+        let unknown: Value = serde_json::from_str(&call_json(
+            "documents_fetch_supported",
+            &json!({ "connection_id": -1 }).to_string(),
+        ))
+        .unwrap();
+        assert!(
+            unknown.get("err").is_some(),
+            "unknown connection is refused"
+        );
+        // #1042: only documents of accounts of that login; the field may be left out
+        let accounts = call_ok("list_accounts", json!({}));
+        let of_conn: Vec<Value> = accounts
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["connection_id"] == id)
+            .map(|a| a["id"].clone())
+            .collect();
+        let docs = call_ok(
+            "list_all_documents",
+            json!({ "filter": { "account_id": null, "doc_type": null, "search": null,
+                    "unlinked_only": false, "connection_id": id } }),
+        );
+        assert!(
+            docs.as_array()
+                .unwrap()
+                .iter()
+                .all(|d| of_conn.contains(&d["account_id"]))
+        );
+    }
+
     /// „TAN auslassen“ (#1827): a sync step says whether the fetch runs; a login question
     /// cannot be skipped (`InvalidInput`, the dialog ends like a failed step) and a skip
     /// without a session is refused.
@@ -2589,6 +2792,112 @@ mod tests {
         assert_eq!(call_ok("net_refunds_in_stats", json!({})), json!(true));
         call_ok("set_net_refunds_in_stats", json!({ "on": false }));
         assert_eq!(call_ok("net_refunds_in_stats", json!({})), json!(false));
+    }
+
+    /// Einstellungen › Händler (#1373): master switch and a bundled merchant off and on, an
+    /// own merchant created, changed and deleted; a copy replaces its original while it lives.
+    #[test]
+    fn merchant_recognition_round_trips() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let r = call_ok("merchant_recognition", json!({}));
+        assert_eq!(r["enabled"], json!(true));
+        assert_eq!(r["custom"], json!([]));
+        let rewe = r["builtin"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["key"] == json!("rewe"))
+            .expect("REWE is bundled")
+            .clone();
+        assert_eq!(rewe["enabled"], json!(true));
+        assert_eq!(rewe["replaced"], json!(false));
+        assert!(rewe["kind"].is_string());
+
+        // master switch off and on
+        call_ok(
+            "set_merchant_recognition_enabled",
+            json!({ "enabled": false }),
+        );
+        assert_eq!(
+            call_ok("merchant_recognition_enabled", json!({})),
+            json!(false)
+        );
+        call_ok(
+            "set_merchant_recognition_enabled",
+            json!({ "enabled": true }),
+        );
+        assert_eq!(
+            call_ok("merchant_recognition_enabled", json!({})),
+            json!(true)
+        );
+
+        // a bundled merchant off and on; an unknown key is refused
+        let builtin = |key: &str| {
+            call_ok("merchant_recognition", json!({}))["builtin"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["key"] == json!(key))
+                .unwrap()
+                .clone()
+        };
+        call_ok(
+            "set_builtin_merchant_enabled",
+            json!({ "key": "rewe", "enabled": false }),
+        );
+        assert_eq!(builtin("rewe")["enabled"], json!(false));
+        call_ok(
+            "set_builtin_merchant_enabled",
+            json!({ "key": "rewe", "enabled": true }),
+        );
+        assert_eq!(builtin("rewe")["enabled"], json!(true));
+        let unknown: Value = serde_json::from_str(&call_json(
+            "set_builtin_merchant_enabled",
+            &json!({ "key": "no-such-merchant", "enabled": false }).to_string(),
+        ))
+        .unwrap();
+        assert!(unknown.get("err").is_some());
+
+        // own merchant: created (missing uuid / based_on = None), changed, deleted
+        let own = call_ok(
+            "save_custom_merchant",
+            json!({ "name": "Supermarkt Ecke", "needles": ["muster markt", "ecke"] }),
+        );
+        let uuid = own["uuid"].as_str().unwrap().to_string();
+        assert_eq!(own["name"], json!("Supermarkt Ecke"));
+        assert_eq!(own["based_on"], json!(""));
+        let changed = call_ok(
+            "save_custom_merchant",
+            json!({ "uuid": uuid, "name": "Laden Ecke", "needles": ["ecke"], "based_on": null }),
+        );
+        assert_eq!(changed["uuid"], json!(uuid));
+        assert_eq!(changed["needles"], json!(["ecke"]));
+        let custom = call_ok("merchant_recognition", json!({}))["custom"].clone();
+        assert_eq!(custom.as_array().unwrap().len(), 1);
+        assert_eq!(custom[0]["name"], json!("Laden Ecke"));
+        // no search word: the core's message, nothing stored
+        let empty: Value = serde_json::from_str(&call_json(
+            "save_custom_merchant",
+            &json!({ "uuid": null, "name": "Leer", "needles": [], "based_on": null }).to_string(),
+        ))
+        .unwrap();
+        assert!(empty.get("err").is_some());
+        call_ok("delete_custom_merchant", json!({ "uuid": uuid }));
+        assert_eq!(
+            call_ok("merchant_recognition", json!({}))["custom"],
+            json!([])
+        );
+
+        // a copy of a bundled merchant replaces it until it is deleted
+        let copy = call_ok(
+            "save_custom_merchant",
+            json!({ "name": "Mein REWE", "needles": rewe["needles"], "based_on": "rewe" }),
+        );
+        assert_eq!(copy["based_on"], json!("rewe"));
+        assert_eq!(builtin("rewe")["replaced"], json!(true));
+        call_ok("delete_custom_merchant", json!({ "uuid": copy["uuid"] }));
+        assert_eq!(builtin("rewe")["replaced"], json!(false));
     }
 
     /// AppModel.decodeLogo: PNG width, the largest image of an ICO, unknown formats.
@@ -3629,6 +3938,47 @@ mod tests {
         assert_eq!(account(&fresh)["balance_cents"], json!(-400_000 + whole));
         drop(v);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// A fresh demo is never made in the file GIROCRAB_DEMO_VAULT names (it would be deleted).
+    #[test]
+    fn a_fresh_demo_never_replaces_the_prepared_vault() {
+        let usual = std::env::temp_dir().join("GiroCrab-Demo.girocrab");
+        assert_eq!(fresh_demo_path(None), usual);
+        assert_eq!(fresh_demo_path(Some("")), usual);
+        assert_eq!(fresh_demo_path(Some("/somewhere/else.girocrab")), usual);
+        let named = fresh_demo_path(Some(&usual.display().to_string()));
+        assert_ne!(
+            named, usual,
+            "the file GIROCRAB_DEMO_VAULT names is never deleted"
+        );
+        assert_eq!(named.parent(), usual.parent());
+    }
+
+    /// GIROCRAB_DEMO_VAULT (#2148): only where the Mac reads it, and never as a new empty vault.
+    #[test]
+    fn prepared_demo_vault_only_when_asked_and_present() {
+        let file = std::env::temp_dir().join(format!(
+            "girocrab-demo-vorbereitet-{}.girocrab",
+            std::process::id()
+        ));
+        std::fs::write(&file, "x").unwrap();
+        let set = Some(file.display().to_string());
+        assert_eq!(prepared_demo_vault(set.clone(), false), Ok(set.clone()));
+        assert_eq!(
+            prepared_demo_vault(set.clone(), true),
+            Ok(None),
+            "first start / empty vault: fresh demo"
+        );
+        assert_eq!(prepared_demo_vault(None, false), Ok(None));
+        assert_eq!(prepared_demo_vault(Some(String::new()), false), Ok(None));
+        let typo = Some(format!("{}x", file.display()));
+        assert!(
+            prepared_demo_vault(typo, false)
+                .unwrap_err()
+                .contains("gibt es nicht")
+        );
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

@@ -601,7 +601,7 @@ struct DayCardRow: View {
     }
 
     private func selectRow(toggle: Bool = false, extend: Bool = false, togglesDetails: Bool = true) {
-        if density == .compact, model.selectedBookingID == booking.id, !toggle, !extend {
+        if density != .spacious, model.selectedBookingID == booking.id, !toggle, !extend {
             if togglesDetails { compactDetailsCollapsed.toggle() }
         } else {
             compactDetailsCollapsed = false
@@ -803,7 +803,7 @@ struct BookingRow: View {
     private var showsCategoryChip: Bool { !hiddenCategoryChipAccounts.contains(booking.accountId) }
 
     private var showsDetails: Bool {
-        density.showsDetails(isActive: density == .compact && model.selectedBookingID == booking.id && !compactDetailsCollapsed)
+        density.showsDetails(isActive: model.selectedBookingID == booking.id && !compactDetailsCollapsed)
     }
 
     private var effectiveDensity: BookingDensity { showsDetails ? .spacious : density }
@@ -1505,9 +1505,6 @@ struct WindowTitle: ViewModifier {
 /// the parent re-creates this modifier) did exactly that.
 struct MainToolbar: ViewModifier {
     @Environment(AppModel.self) private var model
-    #if os(iOS)
-    @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
-    #endif
 
     func body(content: Content) -> some View {
         #if os(iOS)
@@ -1523,16 +1520,8 @@ struct MainToolbar: ViewModifier {
                     Button { model.openBookingExport() } label: { Label("Umsätze exportieren …", systemImage: "square.and.arrow.up") }
                     Button { model.showPrintSheet = true } label: { Label("Drucken …", systemImage: "printer") }
                     Button { model.openRuleEditor() } label: { Label("Regeln", systemImage: "wand.and.stars") }
-                    Toggle(isOn: $privacyMode) { Label("Privatmodus", systemImage: "eye.slash") }
-                    Button { model.showSettings = true } label: { Label("Einstellungen", systemImage: "gearshape") }
-                    if model.hasOwnVault {
-                        Button { model.lock() } label: { Label("Tresor sperren", systemImage: "lock") }
-                    }
-                    if model.demoActive && (model.hasOwnVault || AppModel.vaultMayHoldRealData) {
-                        Button { model.showOwnVault() } label: { Label(AppModel.vaultMayHoldRealData ? "Zurück zum eigenen Tresor" : "Eigenes Konto anlegen", systemImage: "lock.open") }
-                    } else if !model.demoActive {
-                        Button { model.showDemo() } label: { Label("Demo-Daten-Vorschau starten", systemImage: "theatermasks") }
-                    }
+                    Divider()
+                    AppMenuItems()
                 } label: { Label("Mehr", systemImage: "ellipsis.circle") }
             }
         }

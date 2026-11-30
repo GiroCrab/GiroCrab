@@ -24,6 +24,12 @@ struct MerchantSignet: View {
         merchant.domainCandidates.joined(separator: "|") + merchant.domain + model.logoProvider + "\(model.logoVersion)"
     }
 
+    /// A logo names the counterparty if it belongs to a person, or if it was set by hand for a
+    /// merchant that is not a known brand (own merchants have `known = false`, #2127).
+    static func logoIsPersonal(isPerson: Bool, known: Bool, domainSource: String) -> Bool {
+        isPerson || (!known && domainSource == "override")
+    }
+
     var body: some View {
         let size = self.size * textScale   // grows with the text size (#343)
         // A logo loaded before "Aus" was picked must vanish at once, not after the task reran (#422).
@@ -49,8 +55,9 @@ struct MerchantSignet: View {
                 // downloaded favicon (Google s2, 128 px) – real brand logo
                 shape.fill(Color.white)
                 img.resizable().interpolation(.high).scaledToFit().padding(size * 0.14)
-                    // a logo set by hand for a counterparty taken for a person can name them
-                    .sensitive(merchant.isPerson ? .personal : [])
+                    // a logo set by hand for a person or an own merchant can name them
+                    .sensitive(Self.logoIsPersonal(isPerson: merchant.isPerson, known: merchant.known,
+                                                   domainSource: merchant.domainSource) ? .personal : [])
             } else if !merchant.svgPath.isEmpty {
                 // simple-icons vector glyph in the brand colour
                 shape.fill(brand.opacity(0.09))

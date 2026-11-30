@@ -524,16 +524,21 @@ impl Vault {
                 &[&symbol],
             )));
         }
+        // the saved row must be the newest of its ticker (see `NEWEST_OF_TICKER`), also
+        // when a deletion from a device whose clock was ahead carries a later stamp
         match previous {
             Some(id) => tx.execute(
                 "UPDATE crypto_positions SET symbol = ?1, quantity = ?2, purchase_price_cents = ?3,
-                        changed_ms = MAX(?4, changed_ms + 1)
+                        changed_ms = MAX(?4, changed_ms + 1,
+                            (SELECT IFNULL(MAX(o.changed_ms), 0) + 1 FROM crypto_positions o
+                              WHERE o.account_id = crypto_positions.account_id AND o.symbol = ?1))
                   WHERE id = ?5",
                 params![symbol, quantity, purchase_price_cents, now_ms(), id],
             )?,
             None => tx.execute(
                 "INSERT INTO crypto_positions(uuid, account_id, symbol, quantity, purchase_price_cents, changed_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, MAX(?6, (SELECT IFNULL(MAX(changed_ms), 0) + 1
+                     FROM crypto_positions WHERE account_id = ?2 AND symbol = ?3)))",
                 params![uuid::Uuid::new_v4().to_string(), account_id, symbol, quantity, purchase_price_cents, now_ms()],
             )?,
         };
