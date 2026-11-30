@@ -258,10 +258,11 @@ pub struct MoneyMoneyDbPreview {
     /// The vault has no bookings yet, so MoneyMoney's categories replace
     /// GiroCrab's starter categories (and their rules) instead of being added.
     pub replaces_starter_categories: bool,
-    /// Category paths that name no single category (several categories share
-    /// the name, also with other case): the import refuses them while
-    /// categories are imported (#1992). Paths that only some accounts' bookings
-    /// use are in `MoneyMoneyDbAccount::ambiguous_category_paths`.
+    /// Category paths shared by multiple source categories, a source category and
+    /// a source group, or multiple vault categories when keeping the vault's tree.
+    /// The import compares names ignoring case and refuses these paths while
+    /// categories are imported (#1992, #2229). Paths that only some accounts'
+    /// bookings use are in `MoneyMoneyDbAccount::ambiguous_category_paths`.
     pub ambiguous_category_paths: Vec<String>,
     /// The database file that was read (inside the folder, if one was given).
     pub database_path: String,
@@ -617,6 +618,8 @@ struct SrcCategories {
     by_id: HashMap<i64, Vec<String>>,
     /// all category paths in MoneyMoney order
     order: Vec<Vec<String>>,
+    /// paths of source category groups, including empty groups
+    group_paths: Vec<Vec<String>>,
     /// (category or category-group path, `#RRGGBB`) – groups first
     colors: Vec<(Vec<String>, String)>,
     /// (category path, rule expression, restricted to certain accounts), in
@@ -747,9 +750,6 @@ fn apply_category_colors(
 /// explicit reset to inherit, which stamps `role_ms > 0`) was made in GiroCrab yet.
 /// The role keeps stamp 0 like the seeded ones: it is no user choice, so any
 /// choice on another device wins over it on sync.
-/// A category that shares its path with a category group lands in the
-/// group's category; it gets no role there, else the group's categories
-/// would inherit it.
 fn apply_category_roles(
     conn: &Connection,
     src: &Source,
@@ -760,6 +760,8 @@ fn apply_category_roles(
             .map(|p| format!("\u{1}{}", p.to_lowercase()))
             .collect()
     };
+    // Keep using the creation cache's keys here: a name containing its path
+    // separator can resolve to the same entry as a group of a different path.
     let groups: HashSet<String> = src
         .categories
         .order
@@ -1577,11 +1579,14 @@ fn read_categories(conn: &Connection, have: &HashSet<String>) -> CoreResult<SrcC
     let mut group_ids: Vec<&i64> = groups.keys().collect();
     group_ids.sort();
     for g in group_ids {
-        if let (Some(color), path) = (&groups[g].2, group_path(*g))
-            && !path.is_empty()
-        {
-            cats.colors.push((path, color.clone()));
+        let path = group_path(*g);
+        if path.is_empty() {
+            continue;
         }
+        if let Some(color) = &groups[g].2 {
+            cats.colors.push((path.clone(), color.clone()));
+        }
+        cats.group_paths.push(path);
     }
     let sql = select(
         conn,
@@ -3049,26 +3054,37 @@ fn replaces_starter_categories(conn: &Connection, src: &Source) -> CoreResult<bo
         .any(|&(_, stamp)| stamp > 0))
 }
 
-/// Category paths that name no single category (#1992): several categories of
-/// the database share the path (names compared ignoring case, as the import
-/// does), or, when the vault keeps its tree, the path matches several live
-/// categories there (names that differ only in case). The import would put
-/// them together without asking, so it refuses them. The transfer category of
-/// uncategorised own-account bookings is `ambiguous_transfer_path`.
+/// Category paths that name no single category (#1992, #2229): a source
+/// category shares its path with another category or a category group, or,
+/// when the vault keeps its tree, the path matches several live categories
+/// there. Names are compared ignoring case, as in the import. The transfer
+/// category of uncategorised own-account bookings is `ambiguous_transfer_path`.
 fn ambiguous_category_paths(
     conn: &Connection,
     src: &Source,
     keeps_tree: bool,
 ) -> CoreResult<Vec<String>> {
     let key = |path: &[String]| path.iter().map(|p| p.to_lowercase()).collect::<Vec<_>>();
+    let categories = &src.categories;
     let mut count: HashMap<Vec<String>, u32> = HashMap::new();
-    for path in &src.categories.order {
+    for path in categories.order.iter().chain(&categories.group_paths) {
         *count.entry(key(path)).or_default() += 1;
     }
+    // The ancestry limit can leave an imported group prefix that has no
+    // full path of its own in group_paths.
+    for path in &categories.order {
+        let path_key = key(path);
+        for depth in 1..path_key.len() {
+            if let Some(matches) = count.get_mut(&path_key[..depth]) {
+                *matches = (*matches).max(2);
+            }
+        }
+    }
     let (mut out, mut reported) = (Vec::new(), HashSet::new());
-    for path in &src.categories.order {
-        if count.get(&key(path)).is_some_and(|&n| n > 1) {
-            if reported.insert(key(path)) {
+    for path in &categories.order {
+        let path_key = key(path);
+        if count.get(&path_key).is_some_and(|&n| n > 1) {
+            if reported.insert(path_key) {
                 out.push(path.join(" › "));
             }
             continue;
