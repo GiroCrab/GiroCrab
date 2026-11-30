@@ -421,6 +421,14 @@ pub(crate) fn store_fetch(
             .filter(|a| a.kind == AccountKind::CreditCard && !a.account_number.is_empty())
             .map(|a| a.account_number.as_str())
             .collect();
+        // every fetched depot counts, also one without a number: with several,
+        // the only imported depot is not handed to whichever comes first (#2112)
+        let fetched_depots: Vec<&str> = data
+            .accounts
+            .iter()
+            .filter(|a| a.kind == AccountKind::Brokerage)
+            .map(|a| a.account_number.as_str())
+            .collect();
         for acc in &data.accounts {
             if blocked_refs.contains(&acc.external_ref) {
                 continue;
@@ -446,7 +454,11 @@ pub(crate) fn store_fetch(
                     &acc.account_number,
                     &acc.currency,
                     acc.kind,
-                    &fetched_cards,
+                    if acc.kind == AccountKind::Brokerage {
+                        &fetched_depots
+                    } else {
+                        &fetched_cards
+                    },
                 )?,
             };
             // Sub-accounts known from an earlier import/sync without a connection

@@ -6086,6 +6086,148 @@ fn adopt_account_reuses_imported_trade_republic_checking_account_without_iban() 
     }
 }
 
+/// Imported depots (no IBAN) with these numbers on a fresh quirion login.
+fn login_with_imported_depots(numbers: &[&str]) -> (Arc<Vault>, i64, Vec<i64>) {
+    let v = vault();
+    let login = v
+        .add_bank_connection(
+            ConnectorKind::Quirion,
+            String::new(),
+            "nutzer@example.org".into(),
+        )
+        .unwrap();
+    let ids = {
+        let db = v.db().unwrap();
+        let gid = Vault::ensure_group(&db, "Depots", "chart.line.uptrend.xyaxis", 1).unwrap();
+        numbers
+            .iter()
+            .enumerate()
+            .map(|(i, number)| {
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, account_number, currency, kind)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'EUR', 'brokerage')",
+                    params![
+                        login,
+                        gid,
+                        format!("moneymoney-db:dep-{i}"),
+                        format!("Depot {i}"),
+                        *number
+                    ],
+                )
+                .unwrap();
+                db.last_insert_rowid()
+            })
+            .collect()
+    };
+    (v, login, ids)
+}
+
+#[test]
+fn depot_numbers_compare_by_digits_without_leading_zeros() {
+    assert!(same_depot_number("0012345678", "12345678"));
+    assert!(same_depot_number("123 456 78", "12345678"));
+    assert!(!same_depot_number("1234", "12345678"));
+    assert!(!same_depot_number("", ""));
+    assert!(!same_depot_number("000", "0"));
+}
+
+/// #2112: several depots on a login are matched by their number, never handed
+/// to whichever is fetched first; one to one stays as it was.
+#[test]
+fn depots_without_iban_are_adopted_by_their_number() {
+    let adopt = |db: &rusqlite::Connection,
+                 login: i64,
+                 external_ref: &str,
+                 number: &str,
+                 fetched: &[&str]| {
+        adopt_account(
+            db,
+            login,
+            external_ref,
+            "",
+            number,
+            "EUR",
+            AccountKind::Brokerage,
+            fetched,
+        )
+        .unwrap()
+    };
+    // one imported, two fetched: only the one with its number takes it over
+    let (v, login, ids) = login_with_imported_depots(&["0012345678"]);
+    let db = v.db().unwrap();
+    let fetched = ["87654321", "12345678"];
+    assert_eq!(adopt(&db, login, "depot:1", "87654321", &fetched), None);
+    assert_eq!(
+        adopt(&db, login, "depot:2", "12345678", &fetched),
+        Some(ids[0])
+    );
+    drop(db);
+    // one imported, two fetched, no number fits: nothing is taken over
+    let (v, login, _) = login_with_imported_depots(&["4711"]);
+    let db = v.db().unwrap();
+    let fetched = ["11112222", "33334444"];
+    assert_eq!(adopt(&db, login, "depot:1", "11112222", &fetched), None);
+    assert_eq!(adopt(&db, login, "depot:2", "33334444", &fetched), None);
+    drop(db);
+    // two imported, two fetched: each its own, whatever the order
+    let (v, login, ids) = login_with_imported_depots(&["11112222", "33334444"]);
+    let db = v.db().unwrap();
+    let fetched = ["33334444", "11112222"];
+    assert_eq!(
+        adopt(&db, login, "depot:1", "33334444", &fetched),
+        Some(ids[1])
+    );
+    assert_eq!(
+        adopt(&db, login, "depot:2", "11112222", &fetched),
+        Some(ids[0])
+    );
+    drop(db);
+    // one imported, one fetched: taken over as before, whatever its number
+    let (v, login, ids) = login_with_imported_depots(&["4711"]);
+    let db = v.db().unwrap();
+    assert_eq!(
+        adopt(&db, login, "depot:1", "99887766", &["99887766"]),
+        Some(ids[0])
+    );
+}
+
+/// #2112 through the first fetch: two depots, the imported one fits neither
+/// number, so it keeps its history to itself.
+#[test]
+fn first_fetch_with_two_depots_does_not_guess_the_imported_one() {
+    let (v, login, ids) = login_with_imported_depots(&["4711"]);
+    let depot = |external_ref: &str, number: &str| crate::connectors::RemoteAccount {
+        external_ref: external_ref.into(),
+        name: external_ref.into(),
+        owner: "Max Mustermann".into(),
+        iban: String::new(),
+        account_number: number.into(),
+        currency: "EUR".into(),
+        kind: AccountKind::Brokerage,
+        balance_cents: 100,
+        balance_date: "2026-11-20".into(),
+    };
+    crate::connectors::store_fetch(
+        &v,
+        ConnectorKind::Quirion,
+        login,
+        crate::connectors::FetchResult {
+            accounts: vec![depot("depot:1", "11112222"), depot("depot:2", "33334444")],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let db = v.db().unwrap();
+    let external_ref: String = db
+        .query_row(
+            "SELECT external_ref FROM accounts WHERE id = ?1",
+            params![ids[0]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(external_ref, "moneymoney-db:dep-0");
+}
+
 /// An imported PayPal account (payment service, EUR, no IBAN) on `connection`.
 fn imported_paypal(db: &rusqlite::Connection, connection: i64, mm_id: &str) -> i64 {
     let gid = Vault::ensure_group(db, "Zahlungsdienste", "creditcard", 1).unwrap();
