@@ -57,6 +57,9 @@ extension AppModel {
         merchantStatsCache = [:]
         loadMerchantStats(keepShown: true)
         startSelectionLoad(keepingShown: true)
+        // what `reloadAll` refreshes besides: now also after a manual sync (#2128)
+        loadCategorySuggestion(keepShown: true)
+        loadSubscriptionData()
         // merchant settings from another device may leave the merchant filter empty (#1373)
         if merchantFocus != nil { Task { [weak self] in await self?.leaveStaleMerchantFocus() } }
     }
@@ -1074,7 +1077,9 @@ extension AppModel {
     }
 
     /// The query behind the badge: what the „Ohne Kategorie“ list loads (`currentFilter`, which leaves out detected own
-    /// transfers like the list, #302) for the sidebar's period and `categorySumFilter`, counted in SQL (limit 1).
+    /// transfers like the list, #302) for the sidebar's period and `categorySumFilter`. Not a plain SQL count:
+    /// `count_transactions` classifies every booking like the list, and after any write that first rebuilds the
+    /// booking-class cache. Count it off the main thread where possible (`startSelectionLoad`, #2128).
     /// No chosen accounts = all of them, as in the list.
     func uncategorizedCountFilter(_ sums: (accounts: [Int64], checked: Bool?, direction: BookingDirection, amount: AmountFilter)) -> BookingFilter {
         let (from, to) = periodRange

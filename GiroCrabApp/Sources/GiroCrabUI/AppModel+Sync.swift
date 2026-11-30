@@ -802,13 +802,15 @@ extension AppModel {
                 } else {
                     AutoSync.clearScaBlock(connectionID: connection.id, defaults: AppDefaults.store)
                 }
-                reloadAllInBackground()
             } else {
                 // A manual sync went through (any approval the bank wanted, the
                 // user gave): the bank fetches again, so the back-off ends (#1997).
                 AutoSync.clearScaBlock(connectionID: connection.id, defaults: AppDefaults.store)
-                reloadAll()
             }
+            // The sync wrote to the vault (at least the sync log), so the booking-class cache
+            // is stale: rebuilding it for the „Ohne Kategorie“ count and the list blocked the
+            // main thread for seconds (#2128). Load like a quiet sync, off the main thread.
+            reloadAllInBackground()
             // A regular BHW sync can bring mailbox PDFs too (automatic statements).
             if connection.connector == .bhw && !statementsFetch {
                 Task { @MainActor in
