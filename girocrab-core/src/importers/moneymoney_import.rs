@@ -1049,6 +1049,40 @@ pub(crate) fn categories_named(
     Ok(out)
 }
 
+/// Category paths of the file that differ from another only in case, every
+/// spelling in file order (#2133). `find_or_create_category` compares names
+/// ignoring case, so their bookings would land in one category. Only the
+/// first level that differs is listed. (Categories with the very same name
+/// can't be told apart in an export at all.)
+fn case_variant_paths(rows: &[MmRow]) -> Vec<String> {
+    let mut spellings: HashMap<Vec<String>, Vec<String>> = HashMap::new();
+    let mut order = Vec::new();
+    for r in rows {
+        let path: Vec<String> = r
+            .category_path()
+            .iter()
+            .map(|p| p.trim().to_string())
+            .collect();
+        for i in 1..=path.len() {
+            let key: Vec<String> = path[..i].iter().map(|p| p.to_lowercase()).collect();
+            let shown = path[..i].join(" › ");
+            let list = spellings.entry(key.clone()).or_insert_with(|| {
+                order.push(key);
+                Vec::new()
+            });
+            if !list.contains(&shown) {
+                list.push(shown);
+            }
+        }
+    }
+    let ambiguous = |k: &[String]| spellings.get(k).is_some_and(|s| s.len() > 1);
+    order
+        .iter()
+        .filter(|k| ambiguous(k) && !(1..k.len()).any(|i| ambiguous(&k[..i])))
+        .flat_map(|k| spellings[k].iter().cloned())
+        .collect()
+}
+
 pub(crate) fn find_or_create_category(
     conn: &Connection,
     path: &[String],
@@ -1993,6 +2027,15 @@ impl Vault {
         preserve_notes: bool,
     ) -> Result<MoneyMoneyImportResult, CoreError> {
         let rows = parse_export(&data)?;
+        if preserve_categories {
+            let variants = case_variant_paths(&rows);
+            if !variants.is_empty() {
+                return Err(CoreError::invalid(trf(
+                    "Nicht eindeutige Kategorien: {0}. In der Datei unterscheiden sie sich nur in der Groß- und Kleinschreibung und kämen in dieselbe Kategorie. Benennen Sie sie in dem Programm, aus dem die Datei stammt, eindeutig um, oder übernehmen Sie die Kategorien nicht. Es wurde nichts importiert.",
+                    &[&variants.join(", ")],
+                )));
+            }
+        }
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         let st = run(
@@ -3603,5 +3646,55 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         assert_eq!(imported.imported, 2);
         assert_eq!(imported.categories_created, 0);
         assert_eq!(v.list_categories(None, None).unwrap().len(), 2);
+    }
+
+    /// Categories of the file that differ only in case would land in one
+    /// category: with categories the import refuses them before the first
+    /// write and lists the first level that differs; without them it goes
+    /// through (#2133).
+    #[test]
+    fn case_variants_in_the_file_stop_the_import_with_categories() {
+        let (_dir, v) = vault();
+        let row = |date: &str, category: &str, cents: &str| {
+            format!(
+                "\"{date}\";\"{date}\";\"{category}\";\"Markt\";\"Einkauf\";\"\";\"\";\"{cents}\";\"EUR\";\"\"\n"
+            )
+        };
+        let header = CSV.lines().next().unwrap();
+        let csv = format!(
+            "{header}\n{}{}{}{}",
+            row("01.03.2026", "Haushalt\\Supermarkt", "-10,00"),
+            row("02.03.2026", "Haushalt\\Supermarkt", "-11,00"),
+            row("03.03.2026", "haushalt\\Supermarkt", "-12,00"),
+            row("04.03.2026", "Freizeit\\Sport", "-13,00"),
+        );
+        let err = v
+            .import_moneymoney_data(
+                csv.as_bytes().to_vec(),
+                "Export.csv".into(),
+                None,
+                true,
+                true,
+            )
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput { .. }), "{err:?}");
+        assert!(
+            err.to_string().contains("Kategorien: Haushalt, haushalt. "),
+            "{err}"
+        );
+        assert!(v.list_categories(None, None).unwrap().is_empty());
+        assert!(v.list_accounts().unwrap().is_empty());
+
+        let imported = v
+            .import_moneymoney_data(
+                csv.as_bytes().to_vec(),
+                "Export.csv".into(),
+                None,
+                false,
+                true,
+            )
+            .unwrap();
+        assert_eq!(imported.imported, 4);
+        assert_eq!(imported.categories_created, 0);
     }
 }
