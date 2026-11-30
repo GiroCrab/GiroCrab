@@ -1483,11 +1483,7 @@ struct WindowTitle: ViewModifier {
     func body(content: Content) -> some View {
         #if os(macOS)
         let title = redaction.isDisjoint(with: [.personal, .labels]) ? model.title : "GiroCrab"
-        if #available(macOS 15.0, *) {
-            content.navigationTitle(title).toolbar(removing: .title)
-        } else {
-            content.navigationTitle(title)
-        }
+        content.navigationTitle(title).toolbar(removing: .title)
         #else
         content.navigationTitle("")
         #endif

@@ -1047,36 +1047,23 @@ struct BalanceChart: View {
     private static let lineColor = Theme.accent.opacity(0.8)
     private static let lineStroke = StrokeStyle(lineWidth: 1.5)
 
-    /// Area and line of the balance. On macOS 15 / iOS 18 one plot each instead of two marks per
-    /// point: Charts builds every mark again at each new width.
+    /// Area and line of the balance: one plot each instead of two marks per point, because Charts
+    /// builds every mark again at each new width.
     ///
-    /// Deliberately not a `@ChartContentBuilder` with `if #available` inside: `ChartContentBuilder`'s
-    /// `buildPartialBlock` is obsoleted from macOS 15 / iOS 18 on, and the Xcode on the CI runner
-    /// (macos-26 image) still picks it for a block inside such a check, then rejects it
-    /// ("'buildPartialBlock(first:)' is unavailable"). Newer compilers accept that code, so a local
-    /// build passing proves nothing. Here the plots are joined with an explicit call to the
-    /// macOS 15 `buildBlock`, and the type erasure matches what `buildLimitedAvailability` does.
+    /// Deliberately not a `@ChartContentBuilder`: `buildPartialBlock` is obsoleted from macOS 15 /
+    /// iOS 18 on, and the Xcode on the CI runner (macos-26 image) still picks it for such a block
+    /// and rejects it ("'buildPartialBlock(first:)' is unavailable"). Newer compilers accept that
+    /// code, so a local build passing proves nothing. Here the plots are joined with an explicit
+    /// call to the `buildBlock` of macOS 15.
     private static func balanceSeries(_ cur: Prepared) -> AnyChartContent {
-        if #available(macOS 15, iOS 18, *) {
-            let area = AreaPlot(cur.plotted, x: .value("Tag", \.date), yStart: .value("Min", \.floor), yEnd: .value("Saldo", \.euros))
-                .foregroundStyle(Theme.chartAreaFill)
-                .interpolationMethod(.monotone)
-            let line = LinePlot(cur.plotted, x: .value("Tag", \.date), y: .value("Saldo", \.euros))
-                .foregroundStyle(lineColor)
-                .lineStyle(lineStroke)
-                .interpolationMethod(.monotone)
-            return AnyChartContent(erasing: ChartContentBuilder.buildBlock(area, line))
-        }
-        let floor = cur.yDomain.lowerBound
-        return AnyChartContent(erasing: ForEach(cur.drawn) { p in
-            AreaMark(x: .value("Tag", p.date, unit: .day), yStart: .value("Min", floor), yEnd: .value("Saldo", p.euros))
-                .foregroundStyle(Theme.chartAreaFill)
-                .interpolationMethod(.monotone)
-            LineMark(x: .value("Tag", p.date, unit: .day), y: .value("Saldo", p.euros))
-                .foregroundStyle(lineColor)
-                .lineStyle(lineStroke)
-                .interpolationMethod(.monotone)
-        })
+        let area = AreaPlot(cur.plotted, x: .value("Tag", \.date), yStart: .value("Min", \.floor), yEnd: .value("Saldo", \.euros))
+            .foregroundStyle(Theme.chartAreaFill)
+            .interpolationMethod(.monotone)
+        let line = LinePlot(cur.plotted, x: .value("Tag", \.date), y: .value("Saldo", \.euros))
+            .foregroundStyle(lineColor)
+            .lineStyle(lineStroke)
+            .interpolationMethod(.monotone)
+        return AnyChartContent(erasing: ChartContentBuilder.buildBlock(area, line))
     }
 
     @ViewBuilder private var lineChart: some View {
