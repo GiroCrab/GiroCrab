@@ -392,14 +392,15 @@ QtObject {
             vaultState = "locked"
             unlock()
         } else {
-            openDemo()
+            openDemo(true)   // first start (makeDemoVault): always a fresh demo
         }
     }
 
     /// `openDemoVault()`: throw-away demo vault; the personal vault stays open in the background.
-    function openDemo() {
+    /// `fresh` (makeDemoVault: first start, empty own vault): never GIROCRAB_DEMO_VAULT.
+    function openDemo(fresh) {
         try {
-            core("open_demo")
+            core("open_demo", { fresh: fresh === true })
             vaultSwitched()
             lockPreview = false
             demoActive = true
@@ -439,7 +440,7 @@ QtObject {
                 if (r.account_count === 0 && !r.has_connections) {
                     // Nothing synced yet: show demo bookings so the UI can be judged.
                     defaults.hasRealData = "false"
-                    openDemo()
+                    openDemo(true)
                     toast = qsTr("Ihr Tresor ist noch leer – Sie sehen Demo-Daten")
                 } else {
                     // The key is there: "Buchungen werden geladen …" until the accounts are

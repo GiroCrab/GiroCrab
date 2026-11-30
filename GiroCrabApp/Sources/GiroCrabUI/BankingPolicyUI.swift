@@ -16,6 +16,9 @@ extension AppModel {
         }
     }
 
+    /// The banking policy is being downloaded; a batch waiting for it has not started yet.
+    var bankingPolicyChecking: Bool { bankingPolicy.isChecking }
+
     /// Connector key of a login (`fints:<BLZ>`, `enablebanking:<country>:<bank>`, …).
     func connectionKey(_ connection: BankConnection) -> String {
         connectionKeys[connection.id] ?? connectorKindKey(kind: connection.connector)
