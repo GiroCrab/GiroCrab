@@ -455,6 +455,8 @@ struct MoneyMoneyDatabaseImportView: View {
             }
         }
         .labelsHidden()
+        // shows the chosen account's name (privacy mode); "Neues Konto" / "Bitte wählen" stay readable
+        .sensitive(choice.wrappedValue.undecided || choice.wrappedValue.target == nil ? [] : .personal)
     }
 
     /// "Daten" section of step 3: what is taken over besides the bookings.
