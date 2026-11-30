@@ -2268,7 +2268,7 @@ fn three_vault_same_name_categories_with_rename_and_move_converge_in_every_order
         ("tx-z".to_string(), "cat-y".to_string()),
     ];
 
-    for reverse in [false, true] {
+    for dir_mask in 0u8..8 {
         for order in orders {
             let tmp = crate::test_support::TempDir::new("cat-3way");
             let vaults = [
@@ -2363,8 +2363,8 @@ fn three_vault_same_name_categories_with_rename_and_move_converge_in_every_order
 
             // Run the pairwise schedule, then one more pass so every device has seen every update.
             for _ in 0..2 {
-                for &(i, j) in &order {
-                    if reverse {
+                for (step, &(i, j)) in order.iter().enumerate() {
+                    if (dir_mask >> step) & 1 != 0 {
                         both_ways(&vaults[j], &vaults[i]);
                     } else {
                         both_ways(&vaults[i], &vaults[j]);
@@ -2376,12 +2376,12 @@ fn three_vault_same_name_categories_with_rename_and_move_converge_in_every_order
                 assert_eq!(
                     tree(v),
                     expected_tree,
-                    "vault {idx}, reverse={reverse}, order={order:?}"
+                    "vault {idx}, dir_mask={dir_mask:#05b}, order={order:?}"
                 );
                 assert_eq!(
                     placements(v),
                     expected_placements,
-                    "vault {idx}, reverse={reverse}, order={order:?}"
+                    "vault {idx}, dir_mask={dir_mask:#05b}, order={order:?}"
                 );
             }
             for &(i, j) in &order {
