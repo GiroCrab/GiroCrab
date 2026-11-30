@@ -163,7 +163,14 @@ fn merge_into(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
     // Loan and securities links move instead of keeping `from`: whether a
     // device knows such a link must not decide which row goes. Another device
     // may delete `from` without it, and that deletion would drop the link here.
-    // A link `to` already has stays (a loan link per booking).
+    // One loan link per booking: a user decision of `from` (manual link or
+    // exclusion) replaces an automatic rule link of `to`; of two user
+    // decisions, `to`'s stays.
+    conn.execute(
+        "DELETE FROM loan_links WHERE transaction_id = ?2 AND source = 'rule'
+            AND EXISTS (SELECT 1 FROM loan_links WHERE transaction_id = ?1 AND source != 'rule')",
+        params![from, to],
+    )?;
     conn.execute(
         "UPDATE OR IGNORE loan_links SET transaction_id = ?2 WHERE transaction_id = ?1",
         params![from, to],
@@ -397,6 +404,31 @@ mod tests {
             )
             .unwrap();
         assert_eq!(links, (c, c));
+    }
+
+    /// The camt row only has an automatic rule link; the MT940 row carries the
+    /// user's manual link to another loan. The user's decision wins.
+    #[test]
+    fn manual_loan_link_replaces_a_rule_link_of_the_camt_row() {
+        let conn = vault();
+        let m = mt940(&conn, 1);
+        let c = camt(&conn, "R1");
+        conn.execute_batch(&format!(
+            "INSERT INTO accounts(id, group_id, external_ref, name)
+                 VALUES (2, 1, 'l', 'Darlehen'), (3, 1, 'k', 'Kredit');
+             INSERT INTO loan_links(transaction_id, loan_account_id, source)
+                 VALUES ({m}, 2, 'manual'), ({c}, 3, 'rule');"
+        ))
+        .unwrap();
+        merge_switched_duplicates(&conn).unwrap();
+        let link: (i64, i64, String) = conn
+            .query_row(
+                "SELECT transaction_id, loan_account_id, source FROM loan_links",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(link, (c, 2, "manual".into()));
     }
 
     /// The MT940 row's split parts were removed after the camt row was split:
