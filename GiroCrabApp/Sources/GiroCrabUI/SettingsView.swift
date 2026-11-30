@@ -420,7 +420,7 @@ struct LogoSettingsSection: View {
         } header: {
             Text("Logos").appSectionHeader()
         } footer: {
-            Text("Ohne Anbieter zeigt GiroCrab mitgelieferte Markenzeichen, sonst Monogramme und Symbole. Mit Anbieter werden Logos für Händler in Buchungen sowie für Banken und Broker in der Seitenleiste und bei den Bankzugängen geladen und verschlüsselt im Tresor zwischengespeichert. Übertragen wird nur die Website-Domain (z. B. lidl.de) – keine Beträge, keine Kontodaten. Wer Händler-Logos schon eingeschaltet hat, sieht damit auch die Logos der Banken.")
+            Text("Ohne Anbieter zeigt GiroCrab mitgelieferte Markenzeichen, sonst Monogramme und Symbole. Mit Anbieter werden Logos für Händler in Buchungen, für Banken und Broker in der Seitenleiste und bei den Bankzugängen sowie für Wertpapierpositionen in der Depotansicht (abschaltbar) geladen und verschlüsselt im Tresor zwischengespeichert. Übertragen wird nur die Website-Domain (z. B. lidl.de) – keine Beträge, keine Kontodaten. Wer Händler-Logos schon eingeschaltet hat, sieht damit auch die Logos der Banken.")
                 .appFont(.footnote)
                 .foregroundStyle(.secondary)
                 .leadingFooter()

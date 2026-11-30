@@ -78,7 +78,7 @@ Zeilen im Raster bleiben, auch während ein Logo nachlädt. Wie der Name wird si
 
 Schalter: Einstellungen › Allgemein › Logos › „Logos in der Depotansicht“ (Tresor-Einstellung `logos.positions`, Standard an).
 Aus, oder ohne Logo-Anbieter, hat die Tabelle gar keine Kachel (reine Tabelle) und fragt nach nichts (`AppModel.positionLogos`).
-Der Schalter gilt nur für Positionen; Händler und Banken folgen weiter allein dem Anbieter.
+Der Schalter gilt nur für Positionen; Händler und Banken folgen weiter allein dem Anbieter. Der Text unter „Logos“ nennt die Positionen, weil mit der Domain eines Emittenten oder Unternehmens erkennbar wird, welches Wertpapier jemand hält.
 
 ## Darstellung
 
