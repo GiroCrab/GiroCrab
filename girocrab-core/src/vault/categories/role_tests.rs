@@ -950,6 +950,24 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
                     FlowKind::Consumption
                 };
             }
+            // v47's name step for imported securities categories (`BookingFinisher::finish`)
+            let leaf = b
+                .category_path
+                .rsplit('›')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            let purchase = b.category_path.contains('›')
+                && matches!(leaf.as_str(), "wertpapieranlage" | "etf-sparpläne");
+            if !transfer_cat
+                && ((b.amount_cents < 0 && legacy == FlowKind::Consumption && purchase)
+                    || (b.amount_cents > 0
+                        && legacy == FlowKind::Income
+                        && leaf == "wertpapierverkäufe"))
+            {
+                legacy = FlowKind::Investment;
+            }
             let own_iban = {
                 let iban = crate::iban::normalize_iban(&b.counterparty_iban);
                 !iban.is_empty() && own_ibans.contains(&iban)
@@ -1056,7 +1074,42 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
     let demo_dir = crate::test_support::TempDir::new("roles-regression-demo");
     let demo_vault = vault(&demo_dir);
     demo_vault.seed_demo_data().unwrap();
+    // one purchase that only the name of its imported securities category makes an investment
+    let securities = demo_vault
+        .create_category("Sparen & Anlegen".into(), None, "tag".into(), "".into())
+        .and_then(|root| {
+            demo_vault.create_category(
+                "Wertpapieranlage".into(),
+                Some(root),
+                "tag".into(),
+                "".into(),
+            )
+        })
+        .unwrap();
+    let purchase = demo_vault
+        .list_transactions(BookingFilter::default())
+        .unwrap()
+        .transactions
+        .into_iter()
+        .find(|t| t.amount_cents < 0 && t.flow == FlowKind::Consumption && t.category_id.is_some())
+        .unwrap();
+    demo_vault
+        .set_transaction_category(purchase.id, Some(securities))
+        .unwrap();
     verify_vault("fresh-demo", &demo_vault);
+    let flow = demo_vault
+        .list_transactions(BookingFilter::default())
+        .unwrap()
+        .transactions
+        .into_iter()
+        .find(|t| t.id == purchase.id)
+        .unwrap()
+        .flow;
+    assert_eq!(
+        flow,
+        FlowKind::Investment,
+        "name fallback still applies without a chosen role"
+    );
 
     // 2. Real v47 fixture vault migrated to v48
     let mig_dir = crate::test_support::TempDir::new("roles-regression-v47");

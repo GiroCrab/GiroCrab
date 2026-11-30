@@ -2391,15 +2391,35 @@ mod own_transfer_tests {
     /// name still makes the purchase an investment.
     #[test]
     fn chosen_role_beats_the_securities_category_name() {
-        let (_dir, v, ids) = vault_with(&[(
-            "Unbekanntes Wertpapier",
-            -250_00,
-            "Kauf",
-            Some("Ausgaben/Sparen & Anlegen/Wertpapieranlage"),
-        )]);
+        let (_dir, v, ids) = vault_with(&[
+            (
+                "Unbekanntes Wertpapier",
+                -250_00,
+                "Kauf",
+                Some("Ausgaben/Sparen & Anlegen/Wertpapieranlage"),
+            ),
+            (
+                "Unbekanntes Wertpapier",
+                300_00,
+                "Verkauf",
+                Some("Einnahmen/Wertpapierverkäufe"),
+            ),
+        ]);
         assert_eq!(flow_of(&v, ids[0]), FlowKind::Investment);
         let cats = v.list_categories(None, None).unwrap();
         let id_of = |name: &str| cats.iter().find(|c| c.name == name).unwrap().id;
+        // a seeded role (stamp 0) is no choice: the name still decides
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE categories SET role = 'income', role_ms = 0 WHERE id = ?1",
+                [id_of("Einnahmen")],
+            )
+            .unwrap();
+        assert_eq!(flow_of(&v, ids[1]), FlowKind::Investment);
+        v.set_category_role(id_of("Einnahmen"), Some(CategoryRole::Income))
+            .unwrap();
+        assert_eq!(flow_of(&v, ids[1]), FlowKind::Income);
         v.set_category_role(id_of("Wertpapieranlage"), Some(CategoryRole::Consumption))
             .unwrap();
         assert_eq!(flow_of(&v, ids[0]), FlowKind::Consumption);
