@@ -36,6 +36,14 @@ WebLoginFlow {
   const prefixes = ['/customer-functional-service/', '/anlageziel-functional-service/', '/postbox'];
   const nativeFetch = window.fetch;
   let authorization = null;
+  // Portal requests are numbered when they start; a bearer is kept only from a request newer than
+  // the one that delivered the stored bearer, so an older response finishing late never replaces it.
+  let sequence = 0, storedSequence = 0;
+  const keep = (value, n) => {
+    if (n <= storedSequence) return;
+    storedSequence = n;
+    authorization = value;
+  };
   const trusted = url => {
     try { const u = new URL(url, location.href);
       return u.origin === origin && prefixes.some(p => u.pathname.startsWith(p));
@@ -47,29 +55,30 @@ WebLoginFlow {
       return value && /^Bearer /i.test(value) ? value : null;
     } catch { return null; }
   };
-  const remember = (url, headers) => {
+  const remember = (url, headers, n) => {
     if (!trusted(url)) return;
     const value = bearer(headers);
-    if (value) authorization = value;
+    if (value) keep(value, n);
   };
   window.fetch = function(input, init) {
     const url = input instanceof Request ? input.url : String(input);
     // The bearer this request sends, read before the page can change a shared Headers object.
     const sent = trusted(url) ? bearer(init?.headers || (input instanceof Request ? input.headers : {})) : null;
+    const n = ++sequence;
     const response = nativeFetch.apply(this, arguments);
-    if (sent) response.then(r => { if (r.ok) authorization = sent; }).catch(() => {});
+    if (sent) response.then(r => { if (r.ok) keep(sent, n); }).catch(() => {});
     return response;
   };
   const open = XMLHttpRequest.prototype.open;
   const setHeader = XMLHttpRequest.prototype.setRequestHeader;
   const requests = new WeakMap();
   XMLHttpRequest.prototype.open = function(method, url) {
-    const request = {url: String(url), headers: {}};
+    const request = {url: String(url), headers: {}, n: ++sequence};
     requests.set(this, request);
     this.addEventListener('load', () => {
       // A reopened XHR has a newer record; this listener belongs to a superseded request.
       if (requests.get(this) !== request) return;
-      if (this.status >= 200 && this.status < 300) remember(request.url, request.headers);
+      if (this.status >= 200 && this.status < 300) remember(request.url, request.headers, request.n);
     }, {once:true});
     return open.apply(this, arguments);
   };
@@ -100,7 +109,10 @@ WebLoginFlow {
       return await read(r);
     } finally { clearTimeout(timeout); }
   };
-  const json = (path, accept) => request(path, accept, r => r.json());
+  // A parser error quotes part of the response body (names, depot data): replace it with a fixed text.
+  const json = (path, accept) => request(path, accept, r => r.json().catch(() => {
+    throw new Error('Union Investment: Die Portalantwort konnte nicht gelesen werden.');
+  }));
   const attachment = /^\\/postbox\\/depot\\/(\\d+)\\/message\\/(\\d+)\\/attachment\\/(\\d+)$/;
   const ownerAttachment = /^\\/postbox\\/user\\/depotowner\\/(\\d+)\\/message\\/(\\d+)\\/attachment\\/(\\d+)$/;
   // A postbox PDF is small; a larger response is refused while it streams, before it fills memory.
@@ -218,11 +230,14 @@ WebLoginFlow {
     }
     function cancel() { if (!running) close(false) }
 
-    /// The page script's own message; text that is long or carries a URL is never shown (tokens).
+    /// Only the page script's own messages („Union Investment: …“) are shown. Any other text (parser
+    /// errors quote the response body), long text or text with a URL (tokens) never reaches the sheet.
     function portalError(e) {
         if (e === null) return new Error(qsTr("Union Investment: Bitte erneut anmelden."))
         const message = e && e.message ? e.message : String(e)
-        return new Error(message && message.length <= 160 && message.indexOf("://") < 0 ? message : unreadable)
+        const own = !!message && message.indexOf("Union Investment: ") === 0
+            && message.length <= 160 && message.indexOf("://") < 0
+        return new Error(own ? message : unreadable)
     }
 
     function run(script, args, gen) {
@@ -252,8 +267,9 @@ WebLoginFlow {
             if (isCurrent()) owner.running = false
             model.documentsVersion++
             model.reloadAll()
-            // Accounts another login already delivers wait for a choice (#346).
-            model.checkPendingAccountSelection()
+            // Accounts another login already delivers wait for a choice (#346). A stale run does not
+            // open it over another active login; the choice stays pending in the core for later.
+            if (isCurrent() || model.webLoginConnection === null) model.checkPendingAccountSelection()
         }
         let summary = null, downloaded = 0, failed = 0
         progress = qsTr("Depot und Positionen abrufen …")
@@ -309,7 +325,14 @@ WebLoginFlow {
                 notice = message + " " + qsTr("%1 PDFs nicht abrufbar. Ein erneuter Abruf lädt nur fehlende Dokumente.").arg(failed)
                 finish()
             }, e => {
-                if (isCurrent() && e !== cancelled) notice = e && e.message ? e.message : String(e)
+                if (isCurrent() && e !== cancelled) {
+                    const error = e && e.message ? e.message : String(e)
+                    // The depot import is already stored when only the postbox failed: say so.
+                    notice = summary
+                        ? qsTr("Union Investment: %1 Depots aktualisiert, %2 neue PDFs.")
+                            .arg(summary.accounts_updated).arg(downloaded) + " " + error
+                        : error
+                }
                 finish()
             })
     }
