@@ -92,6 +92,26 @@ WebLoginFlow {
   const json = (path, accept) => request(path, accept, r => r.json());
   const attachment = /^\\/postbox\\/depot\\/(\\d+)\\/message\\/(\\d+)\\/attachment\\/(\\d+)$/;
   const ownerAttachment = /^\\/postbox\\/user\\/depotowner\\/(\\d+)\\/message\\/(\\d+)\\/attachment\\/(\\d+)$/;
+  // A postbox PDF is small; a larger response is refused while it streams, before it fills memory.
+  const MAX_PDF = 50 * 1024 * 1024;
+  const tooLarge = () => new Error('Union Investment: Das Dokument ist zu groß.');
+  const limitedBytes = async r => {
+    if (Number(r.headers.get('content-length')) > MAX_PDF) throw tooLarge();
+    const reader = r.body.getReader();
+    const parts = [];
+    let size = 0;
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > MAX_PDF) { reader.cancel().catch(() => {}); throw tooLarge(); }
+      parts.push(value);
+    }
+    const out = new Uint8Array(size);
+    let offset = 0;
+    for (const p of parts) { out.set(p, offset); offset += p.length; }
+    return out;
+  };
   const base64 = bytes => {
     let binary = '';
     for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
@@ -158,7 +178,7 @@ WebLoginFlow {
     },
     pdf: async path => {
       if (typeof path !== 'string' || !(attachment.test(path) || ownerAttachment.test(path))) throw new Error('Union Investment: Ungültiger Dokumentpfad.');
-      const bytes = new Uint8Array(await request(path, undefined, r => r.arrayBuffer()));
+      const bytes = await request(path, undefined, limitedBytes);
       if (bytes.length < 5 || String.fromCharCode(...bytes.subarray(0, 5)) !== '%PDF-')
         throw new Error('Union Investment: Der Download ist kein PDF.');
       return base64(bytes);
