@@ -543,6 +543,53 @@ fn a_merge_unions_observations_and_derives_the_depot_again() {
     assert!(merge_attached(&db, &HashMap::new()).unwrap().is_empty());
 }
 
+fn stored_values(db: &Connection) -> Vec<i64> {
+    db.prepare("SELECT value_cents FROM main.depot_observations ORDER BY kind")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn a_clash_of_two_devices_resolves_the_same_way_on_both() {
+    let dir = crate::test_support::TempDir::new("dobs-clash");
+    let a = open(&dir);
+    let c = connected(&a);
+    store_fetch(
+        &a,
+        ConnectorKind::Comdirect,
+        c,
+        fetch(vec![holding("IE00B4L5Y983", "ETF", 1.0, 100)], 100),
+    )
+    .unwrap();
+    let id = depot(&a);
+    let map: HashMap<i64, i64> = [(id, id)].into();
+    let db = a.db().unwrap();
+    // another device stamped the very same keys (same observed_ms) with a higher value
+    db.execute_batch(
+        "ATTACH DATABASE ':memory:' AS other;
+         CREATE TABLE other.depot_observations AS SELECT * FROM main.depot_observations;
+         UPDATE other.depot_observations SET value_cents = 150;",
+    )
+    .unwrap();
+    crate::depot_values::merge_attached(&db, &map).unwrap();
+    assert_eq!(
+        stored_values(&db),
+        [150, 150],
+        "the greater row wins the clash"
+    );
+    drop(db);
+    assert_eq!(derived(&a, id).last().unwrap().2, 150);
+    // the lower row of the other device does not replace it: same result on both sides
+    let db = a.db().unwrap();
+    db.execute_batch("UPDATE other.depot_observations SET value_cents = 120;")
+        .unwrap();
+    assert!(merge_attached(&db, &map).unwrap().is_empty());
+    assert_eq!(stored_values(&db), [150, 150]);
+}
+
 #[test]
 #[ignore = "timing at the size of a real imported history: cargo test --release -p girocrab-core --lib perf_of -- --ignored --nocapture"]
 fn perf_of_a_real_sized_imported_history() {

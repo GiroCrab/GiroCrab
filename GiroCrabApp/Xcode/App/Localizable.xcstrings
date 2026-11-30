@@ -16696,6 +16696,23 @@
         }
       }
     },
+    "Fragt GiroCrab beim Abruf nach der PIN, ist die PIN oder das Passwort Ihres Online-Bankings gemeint – bei vielen Banken das Passwort der Web-Anmeldung, nicht die PIN der Banking-App. Nach mehreren Fehlversuchen sperrt die Bank den Zugang; im Zweifel bei der Bank nachfragen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fragt GiroCrab beim Abruf nach der PIN, ist die PIN oder das Passwort Ihres Online-Bankings gemeint – bei vielen Banken das Passwort der Web-Anmeldung, nicht die PIN der Banking-App. Nach mehreren Fehlversuchen sperrt die Bank den Zugang; im Zweifel bei der Bank nachfragen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When GiroCrab asks for the PIN while fetching data, it means your online banking PIN or password – for many banks, this is the web login password, not the banking app PIN. After several failed attempts, the bank will lock access; if in doubt, ask your bank."
+          }
+        }
+      }
+    },
     "Freigabe starten" : {
       "extractionState" : "manual",
       "localizations" : {

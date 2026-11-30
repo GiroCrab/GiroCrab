@@ -1402,6 +1402,8 @@ fn search_rows(query: &str) -> (Vec<BankHit>, Vec<Option<BankSearchResult>>) {
     (hits, raw)
 }
 
+mod log_trace;
+
 /// Wie lange auf das Einrichten einer Bank gewartet wird. Der Aufruf selbst schreibt nur in den
 /// Tresor (gemessen: 3 ms für einen Eintrag aus dem Verzeichnis), die Grenze greift also nur, wenn etwas
 /// klemmt — und dann muss der Dialog das sagen statt „Bank wird eingerichtet …“ stehen zu lassen.
@@ -1410,31 +1412,54 @@ const ADD_BANK_TIMEOUT: Duration = Duration::from_secs(30);
 const ADD_PANIC_MSG: &str = "Interner Fehler beim Einrichten der Bank. Bitte in der Liste nachsehen, \
 ob sie angelegt wurde, und den Fehler über „Problem melden“ schicken.";
 
-/// Führt `work` in einem Arbeitsfaden aus, wartet höchstens `timeout` und macht aus einem Panic
-/// einen Fehler. Beides fehlte: die Ereignisschleife erfährt das Ergebnis nur über diesen Rückgabewert,
-/// ein Panic oder ein steckender Aufruf ließen den Dialog dauerhaft auf „wird eingerichtet …“ stehen,
-/// ohne Abbruch und ohne Meldung.
+#[cfg(test)]
 fn run_guarded<T, F>(timeout: Duration, work: F) -> Result<T, String>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, String> + Send + 'static,
 {
+    run_guarded_traced(timeout, work).0
+}
+
+/// Wartet höchstens `timeout` auf den Arbeitsfaden und liefert zusätzlich den Grund fürs Protokoll,
+/// wenn der Wächter selbst einen Fehler meldet.
+fn run_guarded_traced<T, F>(timeout: Duration, work: F) -> (Result<T, String>, Option<&'static str>)
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    use std::sync::mpsc::RecvTimeoutError;
+
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-            .unwrap_or_else(|_| Err(ADD_PANIC_MSG.to_string()));
+        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+            Ok(result) => (result, None),
+            Err(_) => (Err(ADD_PANIC_MSG.into()), Some("panic")),
+        };
         let _ = tx.send(result);
     });
-    rx.recv_timeout(timeout).unwrap_or_else(|_| {
+    match rx.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(RecvTimeoutError::Disconnected) => {
+            (Err(ADD_PANIC_MSG.into()), Some("worker-disconnected"))
+        }
         // Kein „unverändert“: der Faden ist abgekoppelt und kann später noch schreiben. Das
         // Ergebnis ist an dieser Stelle unbekannt, und die Meldung muss das sagen.
-        Err(format!(
-            "Zeitüberschreitung: Das Einrichten der Bank kam nach {} Sekunden nicht zurück. Der \
+        Err(RecvTimeoutError::Timeout) => (
+            Err(guard_timeout_msg(timeout)),
+            Some("timeout still_running=true"),
+        ),
+    }
+}
+
+/// Meldung, wenn der Wächter die Frist überschreitet.
+fn guard_timeout_msg(timeout: Duration) -> String {
+    format!(
+        "Zeitüberschreitung: Das Einrichten der Bank kam nach {} Sekunden nicht zurück. Der \
 Vorgang kann im Hintergrund noch abschließen — bitte in der Liste nachsehen, ob die Bank \
 angelegt wurde, bevor du es erneut versuchst.",
-            timeout.as_secs()
-        ))
-    })
+        timeout.as_secs()
+    )
 }
 
 /// Adds the chosen bank (`None` = demo bank) and, for the demo bank, syncs it right away.
@@ -2567,15 +2592,20 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             // Ohne Banknamen und BLZ: das Protokoll soll einen Ablauf zeigen, nicht Kontodaten
             // tragen — dieselbe Regel wie `bug_report::sanitized_log` für „Problem melden“.
-            diag::info(
-                "bank-add",
-                &format!(
-                    "choice={choice} {}",
-                    hit.as_ref()
-                        .map(|r| format!("mode={:?} connector={:?}", r.mode, r.connector))
-                        .unwrap_or_else(|| "demo".to_string())
-                ),
+            // Die Laufnummer (`bank-add#N`) verbindet alle Zeilen dieses Versuchs (#2070).
+            let attempt = log_trace::Attempt::start("bank-add");
+            let who = hit.as_ref().map_or_else(
+                || "demo".to_string(),
+                |r| {
+                    format!(
+                        "mode={:?} connector={:?} blz_len={}",
+                        r.mode,
+                        r.connector,
+                        r.blz.len()
+                    )
+                },
             );
+            attempt.info(&format!("step=choose choice={choice} {who}"));
             win.set_add_busy(true);
             win.set_add_status("Bank wird eingerichtet …".into());
             let weak = win.as_weak();
@@ -2585,29 +2615,33 @@ fn main() -> Result<(), slint::PlatformError> {
             let generation = ADD_GENERATION.load(Ordering::SeqCst);
             let worker_vault = v.clone();
             std::thread::spawn(move || {
-                let result = run_guarded(ADD_BANK_TIMEOUT, move || {
+                let worker_attempt = attempt.clone();
+                let (result, cause) = run_guarded_traced(ADD_BANK_TIMEOUT, move || {
                     // Innerhalb der Frist: ein hängendes Schreiben auf der Platte darf den
                     // Zeitauslöser nicht aussperren.
-                    diag::info("bank-add", "worker start");
+                    worker_attempt.info("step=vault-write");
                     add_bank(&worker_vault, hit.as_ref(), &login, range)
                 });
+                let done = log_trace::done_line(&result, cause);
+                let ok = result.is_ok();
+                let ui_attempt = attempt.clone();
                 let queued = weak.upgrade_in_event_loop(move |win| {
                     if ADD_GENERATION.load(Ordering::SeqCst) != generation {
                         return; // locked meanwhile: stale completion
                     }
                     // Stufe info: genau diese Wegmarken braucht ein Bericht über einen Dialog,
                     // der stehen bleibt, und ohne GIROCRAB_LOG=debug fehlten sie.
-                    diag::info("bank-add", "ui closure");
+                    ui_attempt.info("step=ui-closure");
                     win.set_add_busy(false);
                     match result {
                         Ok(msg) => {
                             let sel = Some(win.get_selected() as i64).filter(|s| *s >= 0);
                             views_ui::invalidate_planned_count();
-                            diag::info("bank-add", "show start");
+                            ui_attempt.info("step=show-start");
                             show(&win, &v, sel);
                             win.set_sync_status(msg.into());
                             win.set_add_open(false);
-                            diag::info("bank-add", "show done");
+                            ui_attempt.info("step=show-done");
                         }
                         Err(e) => win.set_add_status(e.into()),
                     }
@@ -2615,12 +2649,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 // Erst nach dem Einreihen protokollieren: ein hängendes Schreiben auf der Platte
                 // darf den Abschluss in der Oberfläche nicht aufhalten.
                 match queued {
-                    Ok(()) => diag::info("bank-add", "worker done, queued"),
+                    Ok(()) if ok => attempt.info(&format!("{done} queued")),
+                    Ok(()) => attempt.warn(&format!("{done} queued")),
                     // Die Ereignisschleife läuft nicht mehr (Programm endet): es gibt kein Fenster,
                     // das die Meldung noch zeigen könnte, also wenigstens eine Warnung im Protokoll.
-                    Err(err) => {
-                        diag::warn("bank-add", &format!("worker done, not queued: {err:?}"))
-                    }
+                    Err(err) => attempt.warn(&format!("{done} not queued: {err:?}")),
                 }
             });
         });
@@ -3700,14 +3733,24 @@ mod tests {
     }
 
     #[test]
+    fn an_ordinary_bank_add_error_keeps_its_text_and_has_no_guard_cause() {
+        let (result, cause) = run_guarded_traced(Duration::from_secs(5), || {
+            Err::<(), _>(ADD_PANIC_MSG.into())
+        });
+        assert_eq!(result.unwrap_err(), ADD_PANIC_MSG);
+        assert_eq!(cause, None);
+    }
+
+    #[test]
     fn a_wedged_worker_ends_the_wait_with_a_timeout_message() {
         let started = std::time::Instant::now();
-        let result = run_guarded(Duration::from_millis(50), || {
+        let (result, cause) = run_guarded_traced(Duration::from_millis(50), || {
             std::thread::sleep(Duration::from_secs(5));
             Ok(())
         });
         let err = result.expect_err("eine Zeitüberschreitung muss als Fehler zurückkommen");
         assert!(err.contains("Zeitüberschreitung"), "unerwartet: {err}");
+        assert_eq!(cause, Some("timeout still_running=true"));
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 

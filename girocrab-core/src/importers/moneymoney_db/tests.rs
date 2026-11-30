@@ -73,7 +73,7 @@ fn temp(name: &str) -> PathBuf {
     crate::test_support::thread_temp_path(&format!("mmdb-{name}"))
 }
 
-fn fake_db_with(compat3: bool, extra: &str) -> String {
+pub(crate) fn fake_db_with(compat3: bool, extra: &str) -> String {
     let path = temp("src.sqlite");
     let c = Connection::open(&path).unwrap();
     c.execute_batch(&format!("PRAGMA key = '{}';", PW.replace('\'', "''")))
@@ -6740,11 +6740,9 @@ fn case_only_twins_in_the_vault_are_ambiguous() {
     assert_eq!(supermarkt.parent_id, Some(own));
 }
 
-/// Twins that differ in a non-ASCII letter's case, and twins of the transfer
-/// category that uncategorised own-account bookings go to, are ambiguous too;
-/// the transfer category only when some booking goes there (#1992).
+/// Twins that differ in a non-ASCII letter's case are ambiguous too (#1992).
 #[test]
-fn unicode_and_transfer_twins_are_ambiguous() {
+fn unicode_twins_are_ambiguous() {
     let v = vault();
     let p = v
         .preview_moneymoney_database(fake_db(), PW.into(), None)
@@ -6753,40 +6751,82 @@ fn unicode_and_transfer_twins_are_ambiguous() {
     o.import_categories = false;
     v.import_moneymoney_database(fake_db(), PW.into(), o)
         .unwrap();
-    for name in ["Ärzte", "ärzte", "Umbuchungen", "UMBUCHUNGEN"] {
+    for name in ["Ärzte", "ärzte"] {
         v.create_category(name.into(), None, "tag".into(), "#123456".into())
             .unwrap();
     }
-    let doctors = "INSERT INTO categories (rowid, name, type, group_key, sort)
-                   VALUES (6, 'Ärzte', 1, 0, 4);";
-    let p = v
-        .preview_moneymoney_database(fake_db_with(false, doctors), PW.into(), None)
-        .unwrap();
-    assert_eq!(p.ambiguous_category_paths, ["Ärzte"]);
-
-    // a transfer from the card to the own current account, without a category
-    let transfer = |booked: u8| {
-        format!(
-            "{doctors}
-         INSERT INTO transactions (rowid, local_account_key, account, amount, currency, timestamp,
-           booked, unformatted_purpose, name, splitted, split_key, category_key)
-         VALUES (10, 2, 'DE89370400440532013000', -50.0, 'EUR', 1772712000,
-           {booked}, 'Ausgleich', 'Max Mustermann', 0, 10, 1);"
-        )
-    };
-    // still pending: the import skips it, so nothing goes to the transfer category
-    let p = v
-        .preview_moneymoney_database(fake_db_with(false, &transfer(0)), PW.into(), None)
-        .unwrap();
-    assert_eq!(p.ambiguous_category_paths, ["Ärzte"]);
-    let path = fake_db_with(false, &transfer(1));
+    let path = fake_db_with(false, DOCTORS);
     let p = v
         .preview_moneymoney_database(path.clone(), PW.into(), None)
         .unwrap();
-    assert_eq!(p.ambiguous_category_paths, ["Ärzte", "Umbuchungen"]);
+    assert_eq!(p.ambiguous_category_paths, ["Ärzte"]);
     assert!(
         v.import_moneymoney_database(path, PW.into(), options_from(&p, false))
             .is_err()
     );
-    assert_eq!(v.list_categories(None, None).unwrap().len(), 4);
+    assert_eq!(v.list_categories(None, None).unwrap().len(), 2);
+}
+
+/// A category "Ärzte" in the database.
+const DOCTORS: &str = "INSERT INTO categories (rowid, name, type, group_key, sort)
+                       VALUES (6, 'Ärzte', 1, 0, 4);";
+
+/// A transfer from the card (2) to the own current account (1) without a
+/// category: the import puts it into the transfer category. `booked` 0 =
+/// still pending, which the import skips.
+pub(crate) fn card_transfer(booked: u8) -> String {
+    format!(
+        "INSERT INTO transactions (rowid, local_account_key, account, amount, currency, timestamp,
+           booked, unformatted_purpose, name, splitted, split_key, category_key)
+         VALUES (10, 2, 'DE89370400440532013000', -50.0, 'EUR', 1772712000,
+           {booked}, 'Ausgleich', 'Max Mustermann', 0, 10, 1);"
+    )
+}
+
+/// A vault that keeps its tree, with twins of the transfer category.
+pub(crate) fn vault_with_transfer_twins() -> Arc<Vault> {
+    let v = vault();
+    for name in ["Umbuchungen", "UMBUCHUNGEN"] {
+        v.create_category(name.into(), None, "tag".into(), "#123456".into())
+            .unwrap();
+    }
+    v
+}
+
+/// Twins of the transfer category stop only an import whose chosen accounts
+/// have a booking for it (#2133): the current account alone goes through with
+/// its categories, and the twins stay apart.
+#[test]
+fn transfer_twins_count_only_for_chosen_accounts() {
+    let v = vault_with_transfer_twins();
+    let path = fake_db_with(false, &card_transfer(1));
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    // only the card's bookings go to the transfer category
+    assert!(
+        p.ambiguous_category_paths.is_empty(),
+        "{:?}",
+        p.ambiguous_category_paths
+    );
+
+    let err = v
+        .import_moneymoney_database(path.clone(), PW.into(), options_from(&p, false))
+        .unwrap_err();
+    assert!(err.to_string().contains("Umbuchungen"), "{err}");
+    assert_eq!(v.list_categories(None, None).unwrap().len(), 2);
+
+    let mut o = options_from(&p, false);
+    for c in &mut o.accounts {
+        c.import = c.mm_id == 1;
+    }
+    let res = v.import_moneymoney_database(path, PW.into(), o).unwrap();
+    assert!(res.categories_created > 0);
+    let twins = v
+        .list_categories(None, None)
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.edit_name.to_lowercase() == "umbuchungen")
+        .count();
+    assert_eq!(twins, 2);
 }

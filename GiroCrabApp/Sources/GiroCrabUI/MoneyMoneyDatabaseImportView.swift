@@ -224,7 +224,17 @@ struct MoneyMoneyDatabaseImportView: View {
 
     /// Categories are to be imported, but some paths name no single category.
     private var categoriesAmbiguous: Bool {
-        importCategories && !(preview?.ambiguousCategoryPaths.isEmpty ?? true)
+        importCategories && !ambiguousCategoryPaths.isEmpty
+    }
+
+    /// The tree's ambiguous paths plus those of the chosen accounts' bookings (#2133).
+    private var ambiguousCategoryPaths: [String] {
+        guard let p = preview else { return [] }
+        var paths = p.ambiguousCategoryPaths
+        for a in p.accounts where choices[a.mmId]?.selected ?? true {
+            paths += a.ambiguousCategoryPaths.filter { !paths.contains($0) }
+        }
+        return paths
     }
 
     private func next() {
@@ -401,7 +411,7 @@ struct MoneyMoneyDatabaseImportView: View {
             VStack(alignment: .leading, spacing: 6) {
                 if categoriesAmbiguous {
                     // the import refuses them (#1992); category names are labels
-                    footerText("Nicht eindeutige Kategorien: \(p.ambiguousCategoryPaths.joined(separator: ", ")). Dort haben mehrere Kategorien denselben Namen, auch bei anderer Groß- und Kleinschreibung. Benennen Sie sie in GiroCrab oder in dem Programm, das die Datenbank erstellt hat, eindeutig um, oder übernehmen Sie die Kategorien nicht.")
+                    footerText("Nicht eindeutige Kategorien: \(ambiguousCategoryPaths.joined(separator: ", ")). Dort haben mehrere Kategorien denselben Namen, auch bei anderer Groß- und Kleinschreibung. Benennen Sie sie in GiroCrab oder in dem Programm, das die Datenbank erstellt hat, eindeutig um, oder übernehmen Sie die Kategorien nicht.")
                         .sensitive(.labels)
                 }
                 if p.replacesStarterCategories && importCategories {
