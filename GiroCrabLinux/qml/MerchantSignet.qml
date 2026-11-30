@@ -2,8 +2,8 @@ import QtQuick
 import QtQuick.Shapes
 
 // MerchantSignet.swift › MerchantSignet: person initials, downloaded favicon (Tier 2, only
-// with online logos on, MerchantLogos.qml), brand SVG (simple-icons), category symbol for
-// unknown merchants, else the brand monogram.
+// with online logos on, MerchantLogos.qml), brand SVG (simple-icons), chart symbol for an
+// unknown security issuer, category symbol for unknown merchants, else the brand monogram.
 Item {
     id: root
     property var merchant
@@ -34,7 +34,11 @@ Item {
     readonly property bool smallLogo: logo !== null && !sharpLogo && !hasSvg && merchant
                                       && (merchant.domain_source === "dictionary" || merchant.domain_source === "override")
     readonly property bool showsLogo: sharpLogo || smallLogo
+    /// the core marks an unknown security issuer with the chart symbol (bookings.rs); it beats the category symbol
+    readonly property bool chartSymbol: merchant && !merchant.known && merchant.sf_symbol === "chart.line.uptrend.xyaxis"
+                                        && !hasSvg && !person && !showsLogo
     readonly property bool useCategory: merchant && !merchant.known && categorySymbol !== "" && !hasSvg && !person && !showsLogo
+                                        && !chartSymbol
 
     /// `.task(id:)`: candidates + domain + provider + logoVersion – a reused row or a new
     /// provider asks again; a cached logo is drawn above without a request.
@@ -49,7 +53,7 @@ Item {
         color: root.person ? Theme.personFill
              : root.showsLogo ? "white"
              : root.useCategory ? Theme.neutralTile
-             : Theme.withAlpha(root.brand, root.hasSvg ? 0.09 : 0.10)
+             : Theme.withAlpha(root.brand, root.hasSvg || root.chartSymbol ? 0.09 : 0.10)
         border.width: root.person ? 0 : 1
         border.color: root.sharpLogo ? Theme.border : Theme.withAlpha(root.brand, 0.16)
     }
@@ -65,7 +69,7 @@ Item {
         smooth: true; mipmap: true
     }
     Text {
-        visible: root.person || (!root.hasSvg && !root.useCategory && !root.showsLogo)
+        visible: root.person || (!root.hasSvg && !root.useCategory && !root.chartSymbol && !root.showsLogo)
         anchors.centerIn: parent
         text: root.merchant ? root.merchant.monogram : ""
         font.pixelSize: root.px * (root.person ? 0.36 : (text.length > 2 ? 0.30 : 0.40))
@@ -75,11 +79,11 @@ Item {
         Sensitive { when: root.person || !(root.merchant && root.merchant.known) }
     }
     SFIcon {
-        visible: root.useCategory
+        visible: root.useCategory || root.chartSymbol
         anchors.centerIn: parent
-        symbol: root.categorySymbol
+        symbol: root.chartSymbol ? root.merchant.sf_symbol : root.categorySymbol
         size: root.px * 0.5
-        color: Theme.secondary
+        color: root.chartSymbol ? Theme.readable(root.merchant.color_hex) : Theme.secondary
     }
     Shape {
         visible: root.hasSvg && !root.person && !root.sharpLogo
