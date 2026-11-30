@@ -2401,7 +2401,12 @@ mod own_transfer_tests {
             .1
         };
         let mut booking = raw();
-        let mut finisher = BookingFinisher::load(&db, MerchantRules::builtin().clone()).unwrap();
+        let mut finisher = BookingFinisher::load(
+            &db,
+            MerchantRules::builtin().clone(),
+            v.refund_markers(&db).unwrap(),
+        )
+        .unwrap();
         enrich(&mut booking, &finisher.merchants, false, "");
         assert_eq!(booking.merchant.domain_source, "company");
         finisher.finish(&mut booking, None);
@@ -2431,7 +2436,7 @@ mod own_transfer_tests {
             }],
             ..MerchantSettings::default()
         });
-        let finisher = BookingFinisher::load(&db, rules).unwrap();
+        let finisher = BookingFinisher::load(&db, rules, v.refund_markers(&db).unwrap()).unwrap();
         let mut booking = raw();
         finisher.finish(&mut booking, None);
         assert_eq!(booking.flow, FlowKind::Investment);
