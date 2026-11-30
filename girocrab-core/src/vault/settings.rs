@@ -234,6 +234,14 @@ pub const KNOWN_SETTINGS: &[(&str, &str, &str, &str, bool, &str)] = &[
         "off",
     ),
     (
+        "logos.positions",
+        "Logos in der Depotansicht",
+        "1 = Wertpapierpositionen zeigen ihr Logo, sofern ein Logo-Anbieter eingestellt ist. 0 = nur das Symbol der Anlageklasse. Standard: 1.",
+        "Händler-Logos",
+        false,
+        "1",
+    ),
+    (
         "bitcoin.esplora_url",
         "Eigener Bitcoin-Server (Esplora)",
         "Optional: Adresse eines eigenen Esplora- oder mempool-Servers (z. B. https://node.local/api) für alle Bitcoin-Wallets. Leer = mempool.space. http ist nur im eigenen Netz erlaubt.",

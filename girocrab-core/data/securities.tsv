@@ -1,0 +1,13 @@
+# Website of the issuer of a security, for the logo of a depot position (see src/securities.rs).
+# Embedded with include_str! and parsed once on first use. `cargo test -q -p girocrab-core
+# --lib securities` checks every row.
+#
+# One security per line, tab-separated; lines starting with # and blank lines are ignored.
+# Columns: isin, domain (host only: no www, path or country page), name (only for readers of
+# the diff; the core does not read it).
+# Rows are sorted by ISIN, one per ISIN. Only the domain ever leaves the device, never the ISIN.
+DE0007164600	sap.com	SAP SE
+DE0007236101	siemens.com	Siemens AG
+DE0008404005	allianz.com	Allianz SE
+US0378331005	apple.com	Apple Inc.
+US5949181045	microsoft.com	Microsoft Corp.

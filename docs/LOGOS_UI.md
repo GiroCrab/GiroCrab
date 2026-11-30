@@ -15,8 +15,9 @@ sonst Monogramme und Symbole, und es geht kein Netzzugriff hinaus.
 | --- | --- | --- |
 | Händler | Buchungsliste, Inspektor, Sparpläne | Händlerverzeichnis nach Name (`merchants.tsv`, `HAENDLER_UI.md`) |
 | Bank, Broker, Zahlungsdienst | Gruppenkopf in „Nach Bank“, Liste „Verbundene Banken“ (`BANKEN_EINSTELLUNGEN_UI.md`) | Stabile Kennung des Zugangs, siehe unten |
+| Wertpapierposition (ETF, Fonds, Aktie) | Positionstabelle in Depot und Vermögen (`DEPOT_UND_VERMOEGEN_UI.md`) | ISIN oder WKN, sonst der Name der Position im Verzeichnis, siehe unten |
 
-Konto- und Depotzeilen behalten das Symbol ihrer Kontoart. Wo die Zuordnung unklar ist, das Logo fehlt oder ein Fehler
+Konto- und Depotzeilen (die Konten selbst) behalten das Symbol ihrer Kontoart. Wo die Zuordnung unklar ist, das Logo fehlt oder ein Fehler
 auftritt, bleibt das Symbol beziehungsweise die Kachel.
 
 ## Einstellungen › Allgemein › Logos
@@ -54,6 +55,30 @@ Kontonamen: weder die Gruppe noch ihr Logo hängen daran.
 **Bewusste Doppelung:** Banken, PayPal und Amazon stehen auch im Händlerverzeichnis, mit derselben Domain. Das
 Verzeichnis findet sie über Buchungstext, die Zuordnung der Institute über eine feste Kennung. Ein Folge-Schritt kann die
 Domain aus dem Verzeichnis ableiten.
+
+## Wertpapierpositionen
+
+Die Zuordnung liegt im Kern (`institutions::security_logo_domain`, FFI `securityLogoDomain(isin:wkn:name:)`) und nutzt
+dasselbe Verzeichnis wie die Händler (`merchants.tsv`). Reihenfolge:
+
+1. **ISIN oder WKN** einer Zeile des Händlerverzeichnisses (ETF, Emittent, Aktie).
+2. **ISIN** in `securities.tsv`: eine Zeile je Wertpapier mit der Website des Unternehmens (`girocrab-core/data/`, nach ISIN
+   sortiert, nur Hostnamen). Ein exakter Treffer ohne Suchwörter, sie erfasst also nie einen Buchungstext. Die Datei steckt in der App,
+   es wird nichts nachgeladen. Heute enthält sie wenige Einträge; sie soll aus einer offenen Quelle (Wikidata) erzeugt werden.
+3. **Name der Position**, wie ein Buchungstext verglichen: „iShares Core MSCI World UCITS ETF (Acc)“ trifft die ETF-Zeile,
+   „Xtrackers MSCI World Swap UCITS ETF 1C“ den Emittenten. Eine genauere ETF-Zeile steht vor ihrem Emittenten. Suchwörter
+   gelten ab dem Wortanfang; Emittentenzeilen tragen deshalb nur lange, eindeutige Namen, keine kurzen Kürzel.
+4. Sonst **kein Logo**. Es wird nicht geraten, ein falsches Logo ist schlimmer als das Klassensymbol.
+
+Aus dem Händlerverzeichnis zählen nur ETF-, Emittenten- und Aktienzeilen; die Marke eines Händlers (Amazon, Netflix) leiht einer Position kein Logo.
+Eigene Sachwerte fragen nie nach einem Logo, ihr Name ist persönlich. Bei eingeschalteten Logos steht die Kachel immer vor dem Namen (30 pt): mit
+Logo das Logo, sonst das Symbol der Klasse (ETF und Fonds Kurve, Aktie Balken, Anleihe Prozent, Krypto Münze), damit die
+Zeilen im Raster bleiben, auch während ein Logo nachlädt. Wie der Name wird sie bei verdeckten Bezeichnungen ausgeblendet
+(`.sensitive(.labels)`).
+
+Schalter: Einstellungen › Allgemein › Logos › „Logos in der Depotansicht“ (Tresor-Einstellung `logos.positions`, Standard an).
+Aus, oder ohne Logo-Anbieter, hat die Tabelle gar keine Kachel (reine Tabelle) und fragt nach nichts (`AppModel.positionLogos`).
+Der Schalter gilt nur für Positionen; Händler und Banken folgen weiter allein dem Anbieter.
 
 ## Darstellung
 

@@ -245,6 +245,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
 
     private func wideRow(_ p: DepotPosition) -> some View {
         HStack(spacing: 10) {
+            PositionLogoIcon(position: p)
             nameBlock(p).frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .trailing, spacing: 1) {
                 Text(quantityText(p)).sensitive(.amounts)
@@ -290,6 +291,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
         let open = expanded.contains(p.id)
         return VStack(spacing: 0) {
             HStack(spacing: 10) {
+                PositionLogoIcon(position: p)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(p.displayName).sensitive(p.isOwnItem ? .personal : .labels)
                         .appFont(.body, weight: .semibold).foregroundStyle(Theme.text).lineLimit(open ? 3 : 1)

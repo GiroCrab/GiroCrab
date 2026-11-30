@@ -24125,6 +24125,17 @@
         }
       }
     },
+    "Logos in der Depotansicht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Logos in the Portfolio View"
+          }
+        }
+      }
+    },
     "Lokale Sitzung löschen?" : {
       "extractionState" : "manual",
       "localizations" : {

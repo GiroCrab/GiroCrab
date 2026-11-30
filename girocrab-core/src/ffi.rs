@@ -136,6 +136,11 @@ fn institution_domain_for_connection(connector: ConnectorKind) -> Option<String>
 }
 
 #[uniffi::export]
+fn security_logo_domain(isin: String, wkn: String, name: String) -> Option<String> {
+    crate::institutions::security_logo_domain(isin, wkn, name)
+}
+
+#[uniffi::export]
 fn validate_iban(iban: String) -> bool {
     crate::connectors::validate_iban(iban)
 }

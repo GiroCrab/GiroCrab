@@ -111,6 +111,7 @@ Regeln:
 
 Spalten (breit): Position | Menge / Einheit | Kurs | Marktwert ▾ | Anteil | GuV € / % und ✎ (Klassifizierung ändern),
 darunter eine Summenzeile. Überschriften sortieren; die Sortierung gilt je Ansicht.
+Vor dem Namen steht eine Kachel (`PositionLogoIcon`): das Logo des ETF-Emittenten oder Unternehmens, wenn unter Einstellungen › Allgemein › Logos ein Anbieter gewählt ist und das Verzeichnis die Position kennt, sonst das Symbol ihrer Klasse. Ohne Anbieter oder bei ausgeschaltetem „Logos in der Depotansicht“ gibt es keine Kachel (`LOGOS_UI.md`).
 Die Tabelle ist in Depot, Sachwerte-Konto und `Vermögen` dieselbe Komponente. In `Vermögen › Wertpapiere` steht unter jeder Position, in welchem Depot sie liegt (`depotLabel`); die Depotliste darüber springt per Klick (Chevron) ins Depot.
 
 ## Mobile Ansicht (iPhone, kompakte Breite)

@@ -6,6 +6,12 @@ import GiroCrabCore
 extension AppModel {
     // MARK: - Logos (Tier 2)
 
+    /// Positions in the depot view show their logo: a provider is set and
+    /// Einstellungen › Allgemein › Logos › „Logos in der Depotansicht“ is on (default).
+    var positionLogos: Bool {
+        onlineLogos && settings.first { $0.key == "logos.positions" }?.value != "0"
+    }
+
     /// Cached PNG/ICO from the vault or the favicon of the selected provider
     /// for the first candidate domain that yields a real logo (default globe
     /// rejected in Rust). Requests for the same merchant are shared; results

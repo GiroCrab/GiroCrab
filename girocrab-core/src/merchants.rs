@@ -508,8 +508,42 @@ pub fn known_brand_domains() -> Vec<&'static str> {
     entries()
         .iter()
         .map(|e| e.domain)
+        .chain(crate::securities::known_domains())
         .filter(|d| !d.is_empty())
         .collect()
+}
+
+/// Rows that stand for a security: ETF, issuer and stock. A payee's brand never lends its logo
+/// to a position.
+fn security_entries() -> impl Iterator<Item = &'static Entry> {
+    entries()
+        .iter()
+        .filter(|e| matches!(e.kind, K::Etf | K::EtfIssuer | K::Stock) && !e.domain.is_empty())
+}
+
+/// Domain of the dictionary row with this ISIN or WKN (ETF, issuer or stock), for the logo of a
+/// depot position.
+pub(crate) fn security_domain_by_id(isin: &str, wkn: &str) -> Option<&'static str> {
+    let (isin, wkn) = (isin.trim(), wkn.trim());
+    security_entries()
+        .find(|e| {
+            (!isin.is_empty() && e.isin.eq_ignore_ascii_case(isin))
+                || (!wkn.is_empty() && e.wkn.eq_ignore_ascii_case(wkn))
+        })
+        .map(|e| e.domain)
+}
+
+/// Domain of the ETF or issuer a position is named after, matched like a booking text
+/// ("iShares Core MSCI World UCITS ETF (Acc)" finds the ETF row, "Xtrackers …" the issuer). A
+/// more exact ETF row stands before its issuer. `None` when the dictionary does not know it:
+/// no guessing, a wrong logo is worse than the class symbol. Needles match from the start of a
+/// word, so a short issuer abbreviation would also hit longer words: only long, clear names
+/// belong in the issuer rows.
+pub(crate) fn security_domain_by_name(name: &str) -> Option<&'static str> {
+    let text = normalise(name);
+    security_entries()
+        .find(|e| e.needles.iter().any(|n| needle_in(&text, n)))
+        .map(|e| e.domain)
 }
 
 const LEGAL_SUFFIXES: &[&str] = &[

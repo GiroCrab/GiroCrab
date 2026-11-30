@@ -117,6 +117,17 @@ fn group_brand_domain(directory_name: &str) -> Option<String> {
         .then(|| "vr.de".to_string())
 }
 
+/// Domain whose logo stands for a securities position (ETF issuer, listed company), `None`
+/// when the tables do not know it. Needs no network: only the domain leaves the core later,
+/// never ISIN, name or quantity (see `docs/LOGOS_UI.md`). The first hit wins: ISIN or WKN of a
+/// merchant row, ISIN of `securities.tsv`, the issuer named in the position's name.
+pub fn security_logo_domain(isin: String, wkn: String, name: String) -> Option<String> {
+    crate::merchants::security_domain_by_id(&isin, &wkn)
+        .or_else(|| crate::securities::domain_for_isin(&isin))
+        .or_else(|| crate::merchants::security_domain_by_name(&name))
+        .map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,5 +242,50 @@ mod tests {
             Some("vr.de")
         );
         assert_eq!(institution_domain_for_connection(FinTsGeneric), None);
+    }
+
+    #[test]
+    fn a_position_gets_the_logo_of_its_etf_or_issuer() {
+        let d = |isin: &str, wkn: &str, name: &str| {
+            security_logo_domain(isin.into(), wkn.into(), name.into())
+        };
+        // by ISIN, whatever the name says
+        assert_eq!(
+            d("ie00b4l5y983", "", "Fondsname der Bank").as_deref(),
+            Some("ishares.com")
+        );
+        // by WKN
+        assert_eq!(d("", "A2PB5L", "").as_deref(), Some("franklintempleton.de"));
+        // by the ETF's own name, before its issuer's
+        assert_eq!(
+            d("", "", "Vanguard FTSE All-World UCITS ETF").as_deref(),
+            Some("de.vanguard")
+        );
+        assert_eq!(
+            d("", "", "Xtrackers MSCI World Swap UCITS ETF 1C").as_deref(),
+            Some("dws.com")
+        );
+        // by the ISIN of the securities table, whatever the name says
+        assert_eq!(
+            d("US0378331005", "", "Apple Inc.").as_deref(),
+            Some("apple.com")
+        );
+        // the merchant row stands before the table, the table before the name
+        assert_eq!(
+            d("IE00B4L5Y983", "", "Vanguard Sammlung").as_deref(),
+            Some("ishares.com")
+        );
+        // unknown: no guess
+        assert_eq!(d("DE0001234567", "", "Musterfonds Welt"), None);
+        assert_eq!(d("", "", ""), None);
+    }
+
+    #[test]
+    fn a_payees_brand_does_not_lend_its_logo_to_a_position() {
+        // "Amazon" and "Netflix" are merchants, not securities
+        assert_eq!(
+            security_logo_domain(String::new(), String::new(), "Amazon Aktie".into()),
+            None
+        );
     }
 }

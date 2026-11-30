@@ -2287,6 +2287,10 @@ fn english(de: &str) -> Option<&'static str> {
             "Merchant logo provider: off, duckduckgo or google. Logos are cached encrypted; only the merchant domain (e.g. lidl.de) is sent. Default: off."
         }
         "Händler-Logos" => "Merchant logos",
+        "Logos in der Depotansicht" => "Logos in the portfolio view",
+        "1 = Wertpapierpositionen zeigen ihr Logo, sofern ein Logo-Anbieter eingestellt ist. 0 = nur das Symbol der Anlageklasse. Standard: 1." => {
+            "1 = securities positions show their logo if a logo provider is set. 0 = only the asset class symbol. Default: 1."
+        }
         "Zeitraum beim ersten Abruf" => "Period of the first fetch",
         "max = so weit Bank und Anbindung es zulassen, sonst Anzahl Tage. Gilt für neue Zugänge und Konten ohne Umsätze." => {
             "max = as far back as the bank and the connection allow, otherwise a number of days. Applies to new logins and to accounts without transactions."

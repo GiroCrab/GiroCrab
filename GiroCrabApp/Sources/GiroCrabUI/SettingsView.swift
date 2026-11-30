@@ -411,6 +411,11 @@ struct LogoSettingsSection: View {
                 Text("DuckDuckGo").tag("duckduckgo")
                 Text("Google").tag("google")
             }
+            Toggle("Logos in der Depotansicht", isOn: Binding(
+                get: { model.settings.first { $0.key == "logos.positions" }?.value != "0" },
+                set: { model.saveSettingInBackground("logos.positions", $0 ? "1" : "0") }
+            ))
+            .disabled(!model.onlineLogos)
             Button("Logo-Cache leeren") { model.clearLogoCache() }
         } header: {
             Text("Logos").appSectionHeader()

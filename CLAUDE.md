@@ -268,7 +268,7 @@ whenever `README.md`, `docs/screenshots/**`, `docs/assets/**` or a release chang
 - Check the TestFlight version/build before running; a build number must be higher than any already uploaded for that version.
 
 ## Data tables
-`girocrab-core/data/*.tsv` are embedded at compile time and parsed by `src/data_tables.rs`: `bic_directory.tsv` (BIC, bank name),
+`girocrab-core/data/*.tsv` are embedded at compile time and parsed by `src/data_tables.rs`: `bic_directory.tsv` (BIC, bank name), `securities.tsv` (ISIN, website domain),
 `fints_directory.tsv` (FinTS endpoints), `merchants.tsv` (merchant dictionary). Never read them whole; `grep -n` a key instead.
 
 ## Bank-Konnektoren: End-to-End-Pflicht (kein reiner Core-Merge)

@@ -70,6 +70,7 @@ pub mod salary;
 mod schema;
 pub mod search_expr;
 pub mod secret;
+mod securities;
 pub mod security_transactions;
 pub mod smart_search;
 pub mod standing_orders;
