@@ -51,7 +51,7 @@ const DAYS_WITHOUT_TAN: i64 = 90;
 
 /// Whether `e` is a TAN demand (0030) for statements that reach back further
 /// than banks serve without one (#1627). The start is the login-wide
-/// `ctx.since`, the date the statements requests are sent with. Any other TAN
+/// `ctx.since`, the earliest date any account's statements are requested from. Any other TAN
 /// demand does not qualify: a shorter period would not help there.
 pub(super) fn tan_beyond_free_period(ctx: &ConnectContext, e: &CoreError) -> bool {
     matches!(e, CoreError::Bank { code, .. } if code == "0030")

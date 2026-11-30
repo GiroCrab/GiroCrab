@@ -220,7 +220,9 @@ impl FinTsConnector {
     ) -> CoreResult<(Vec<RemoteTransaction>, Option<Closing>)> {
         let format = self.st.camt_formats.first().cloned().unwrap_or_default();
         // never ask for more than the bank keeps: an older start ends in a partial reply (3997)
-        let since = stored_since(&ctx.since, &today(), self.st.caz_storage_days);
+        // This account's own start, not the login's earliest: a dormant savings account must
+        // not pull a current account's request beyond the 90 days banks serve without a TAN.
+        let since = stored_since(ctx.since_for(label), &today(), self.st.caz_storage_days);
         let (from, to) = request_period(&since);
         let mut touchdown: Option<String> = None;
         let mut txs = Vec::new();
@@ -330,7 +332,7 @@ impl FinTsConnector {
             (String::new(), String::new())
         } else {
             // Never ask for more than the bank keeps: an older start date is an error.
-            let since = stored_since(&ctx.since, &today(), self.st.kku_storage_days);
+            let since = stored_since(ctx.since_for(label), &today(), self.st.kku_storage_days);
             (since.replace('-', ""), today().replace('-', ""))
         };
         let mut touchdown: Option<String> = None;
@@ -396,7 +398,7 @@ impl FinTsConnector {
         } else {
             Self::ktv(acc)
         };
-        let since = stored_since(&ctx.since, &today(), self.st.kaz_storage_days);
+        let since = stored_since(ctx.since_for(label), &today(), self.st.kaz_storage_days);
         let (from, to) = request_period(&since);
         let mut touchdown: Option<String> = None;
         let mut data = Vec::<u8>::new();
