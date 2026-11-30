@@ -58,6 +58,16 @@ Tresordatei wird nie überschrieben.
 **Hintergrundwechsel.** `AppUiState.backgroundLocked` sperrt das Fenster, nicht den Tresor:
 `VaultUnlocker.releaseSoftLock()` prüft den Schlüssel ohne zweites `open`, `VaultState` bleibt `Own`.
 
+**Tresor-Handle.** Seit #1880 bleibt der geöffnete `OwnVault` für die entsperrte Sitzung im
+`AppViewModel` — wie `ownVault` im Apple-Client. `lock()` und das Ende des ViewModels schließen ihn,
+der Hintergrundwechsel nicht; eine zweite Übernahme (Import nach dem Entsperren) schließt den
+vorherigen Handle. Damit sind `applyRules`, `saveRule`, `previewRule` und seitenweises
+`listTransactions` am Kern erreichbar — die Regel-Anwendung im Client ist bis zum Umbau der
+Aufrufstellen noch die Kotlin-Fassung aus #1867. Weil der Handle offen bleibt, läuft vor dem
+Datei-Export ein `Vault::checkpoint()`: ohne ihn fehlten der Kopie die Frames, die noch im WAL
+stehen. Der Schlüssel bleibt damit so lange im Speicher wie die Sitzung — `Zeroizing` wischt beim
+Schließen, `mlock` gibt es nicht.
+
 **Datenabbildung.** `VaultSnapshot` hat zwölf Listen; gefüllt werden heute sieben: Gruppen, Konten,
 Buchungen, Kategorien, Tags, Holdings und Sachwerte. Die restlichen vier (Regeln, Daueraufträge,
 Mandate, Kredite) gehören zu 3.2b; Ankündigungen stammen nicht aus dem Tresor, sondern aus der
