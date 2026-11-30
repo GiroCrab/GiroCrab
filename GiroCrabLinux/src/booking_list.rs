@@ -33,7 +33,8 @@ pub mod qobject {
         #[qobject]
         #[base = QAbstractListModel]
         #[qml_element]
-        #[qproperty(i32, count)]
+        /// Rows of the list (read-only for QML: only the model changes it, with the row signals).
+        #[qproperty(i32, count, READ, NOTIFY)]
         type BookingListModel = super::BookingListRust;
     }
 
@@ -574,6 +575,8 @@ pub struct BookingListRust {
     generation: u64,
     /// the vault the rows come from (`vault_id`): another one starts a new list
     vault: usize,
+    /// the latest `setFilter`: its count runs off the GUI thread, an older answer is dropped
+    filter_request: u64,
     pages: RefCell<Pages>,
 }
 
@@ -725,20 +728,15 @@ impl qobject::BookingListModel {
     fn row_for_date(&self, date: &QString) -> i32 {
         let (filter, count) = (&self.rust().filter, self.rust().count);
         let day = date.to_string();
-        // bookings on that day or later, minus those on that day: the rows above it (counts
-        // only, no booking is loaded)
-        let (Some(on_or_after), Some(on)) = (
-            count_rows(&narrowed(filter, Some(&day), None)),
-            count_rows(&narrowed(filter, Some(&day), Some(&day))),
-        ) else {
+        // the rows above it: the bookings from the next day on, in one count (one vault state,
+        // a sync in between cannot make two counts disagree); no booking is loaded
+        let Some(above) =
+            next_day(&day).and_then(|next| count_rows(&narrowed(filter, Some(&next), None)))
+        else {
             return -1;
         };
-        // the list row: one further when the lingering booking lies after the day
-        let row = self
-            .rust()
-            .pages
-            .borrow()
-            .row_for_rank(on_or_after - on, &day);
+        // the list row: one further when the lingering booking stands before it
+        let row = self.rust().pages.borrow().row_for_rank(above, &day);
         if count > 0 && row >= count {
             return -2;
         }
@@ -843,11 +841,35 @@ impl qobject::BookingListModel {
         });
     }
 
+    /// Counts the rows off the GUI thread (a search over a long history takes a while), then
+    /// applies the filter; answers asked for before are dropped at once (a new list revision).
     fn set_filter(mut self: Pin<&mut Self>, filter_json: &QString) {
         let filter = filter_json.to_string();
-        let vault = vault_id(&crate::dispatch::shown_vault());
+        let shown = crate::dispatch::shown_vault();
+        let vault = vault_id(&shown);
+        let request = {
+            let mut rust = self.as_mut().rust_mut();
+            rust.generation += 1;
+            rust.filter_request += 1;
+            rust.filter_request
+        };
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let counted = shown.as_ref().and_then(|v| count_rows_in(v, &filter));
+            let _ = thread.queue(move |model| {
+                // a newer filter, or another vault in front: that call applies its own count
+                if model.rust().filter_request != request
+                    || vault != vault_id(&crate::dispatch::shown_vault())
+                {
+                    return;
+                }
+                model.apply_filter(filter, vault, counted);
+            });
+        });
+    }
+
+    fn apply_filter(mut self: Pin<&mut Self>, filter: String, vault: usize, counted: Option<i32>) {
         let same = filter == self.rust().filter && vault == self.rust().vault && vault != 0;
-        let counted = count_rows(&filter);
         if same {
             // an edit or a sync: the rows stay on screen and are fetched again; a changed
             // number of rows is added or taken at the end, the view does not jump. A failed
@@ -863,8 +885,9 @@ impl qobject::BookingListModel {
                     c + i32::from(pages.linger.is_some())
                 }
             };
+            // the list revision went up in `set_filter` already: a check asked for right after
+            // it (the selection an edit moved out) belongs to this revision
             self.as_mut().resize(count);
-            self.as_mut().rust_mut().generation += 1;
             let start = self.rust().pages.borrow_mut().rewant();
             self.fetch(start);
             return;
@@ -879,8 +902,16 @@ impl qobject::BookingListModel {
             rust.generation += 1;
             rust.pages.borrow_mut().reset(count);
         }
-        self.as_mut().set_count(count);
+        self.as_mut().put_count(count);
         self.as_mut().end_reset_model();
+    }
+
+    /// Writes `count` and tells bindings (silent for an unchanged value).
+    fn put_count(mut self: Pin<&mut Self>, count: i32) {
+        if self.rust().count != count {
+            self.as_mut().rust_mut().count = count;
+            self.as_mut().count_changed();
+        }
     }
 
     /// The same list with `count` rows: added or taken at the end, the rest refreshed.
@@ -893,8 +924,7 @@ impl qobject::BookingListModel {
             self.as_mut().begin_remove_rows(&root, count, old - 1);
         }
         self.rust().pages.borrow_mut().resize(count);
-        // the setter writes the field and tells bindings (it stays silent for an unchanged value)
-        self.as_mut().set_count(count);
+        self.as_mut().put_count(count);
         if count > old {
             self.as_mut().end_insert_rows();
         } else if count < old {
@@ -934,7 +964,7 @@ impl qobject::BookingListModel {
             .map_or(Vec::new(), |(_, d)| d);
         let count = self.rust().pages.borrow().count;
         self.as_mut().rust_mut().generation += 1;
-        self.as_mut().set_count(count);
+        self.as_mut().put_count(count);
         self.as_mut().end_remove_rows();
         // the rows from the lingering one on are placeholders until fetched again, and the day
         // before it lost a booking (day end, day sum, header) – also when it was the last row
@@ -965,6 +995,31 @@ struct Fetched {
 }
 
 /// `filter` with its period narrowed to `from..=to` (never widened).
+/// The day after an ISO day (`2024-02-28` → `2024-02-29`); None for anything else.
+fn next_day(day: &str) -> Option<String> {
+    let mut parts = day.splitn(3, '-').map(|p| p.parse::<u32>().ok());
+    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if d == 0 || d > days {
+        return None;
+    }
+    let (y, m, d) = if d < days {
+        (y, m, d + 1)
+    } else if m < 12 {
+        (y, m + 1, 1)
+    } else {
+        (y + 1, 1, 1)
+    };
+    Some(format!("{y:04}-{m:02}-{d:02}"))
+}
+
 fn narrowed(filter: &str, from: Option<&str>, to: Option<&str>) -> String {
     let Ok(mut v) = serde_json::from_str::<serde_json::Value>(filter) else {
         return filter.to_string();
@@ -997,8 +1052,7 @@ fn parse_filter(filter: &str, offset: i32, limit: i32) -> Option<girocrab_core::
 /// Place of booking `id` (dated `date`) in the core list: the bookings after its day plus its
 /// place within the day (newest first, as the list sorts). None when it is not in the list.
 fn core_rank(vault: &Vault, filter: &str, id: i64, date: &str) -> Option<i32> {
-    let after = count_rows_in(vault, &narrowed(filter, Some(date), None))?
-        - count_rows_in(vault, &narrowed(filter, Some(date), Some(date)))?;
+    let after = count_rows_in(vault, &narrowed(filter, Some(&next_day(date)?), None))?;
     let day = fetch_ids(vault, &narrowed(filter, Some(date), Some(date)), 0, 0).ok()?;
     day.iter()
         .position(|(x, _)| *x == id)
@@ -1486,6 +1540,20 @@ mod tests {
         assert!(range_between(&v, list, end(3), (-1, all[5].1.as_str()), None).is_empty());
         drop(v);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_next_day_crosses_months_years_and_leap_days() {
+        assert_eq!(next_day("2024-02-28").as_deref(), Some("2024-02-29"));
+        assert_eq!(next_day("2024-02-29").as_deref(), Some("2024-03-01"));
+        assert_eq!(next_day("2023-02-28").as_deref(), Some("2023-03-01"));
+        assert_eq!(next_day("1900-02-28").as_deref(), Some("1900-03-01"));
+        assert_eq!(next_day("2000-02-28").as_deref(), Some("2000-02-29"));
+        assert_eq!(next_day("2026-04-30").as_deref(), Some("2026-05-01"));
+        assert_eq!(next_day("2026-12-31").as_deref(), Some("2027-01-01"));
+        assert_eq!(next_day("2026-06-15").as_deref(), Some("2026-06-16"));
+        assert_eq!(next_day("2026-02-30"), None);
+        assert_eq!(next_day("kein Datum"), None);
     }
 
     #[test]
