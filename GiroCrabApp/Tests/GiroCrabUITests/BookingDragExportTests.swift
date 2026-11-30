@@ -114,5 +114,27 @@ final class BookingDragExportTests: XCTestCase {
         }
         XCTAssertEqual(try BookingDragExport.decode(json).transactions.map(\.id), ids)
     }
+
+    /// Privacy mode at drag start: the sidebar still gets the ids, other apps get no booking data.
+    func testDragProviderWithoutJSONKeepsOnlyTheIDs() {
+        let bookings = Array(model.bookings.prefix(2))
+        let provider = BookingDragItem(bookings: bookings, accounts: model.accountsByID).itemProvider(json: false)
+        XCTAssertTrue(provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier))
+        XCTAssertFalse(provider.hasItemConformingToTypeIdentifier(UTType.girocrabTransactions.identifier))
+    }
+
+    /// Privacy mode switched on after the drag began: the JSON request fails without data.
+    func testDragProviderRefusesJSONWhenNoLongerAllowed() async {
+        let bookings = Array(model.bookings.prefix(2))
+        let provider = BookingDragItem(bookings: bookings, accounts: model.accountsByID,
+                                       allowed: { false }).itemProvider()
+        let (data, error): (Data?, Error?) = await withCheckedContinuation { continuation in
+            _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.girocrabTransactions.identifier) { data, error in
+                continuation.resume(returning: (data, error))
+            }
+        }
+        XCTAssertNil(data)
+        XCTAssertNotNil(error)
+    }
     #endif
 }

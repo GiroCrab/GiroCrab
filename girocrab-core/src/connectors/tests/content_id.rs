@@ -140,6 +140,25 @@ fn legacy_content_ids_are_adopted_not_duplicated() {
 }
 
 #[test]
+fn switching_from_mt940_to_camt_does_not_duplicate_booking() {
+    let (v, conn) = setup();
+    let salary = tx("2026-11-05", 250_000, "SVWZ+Gehalt");
+    // first delivered as MT940: content id
+    let mut mt940 = salary.clone();
+    mt940.external_id = ContentIds::default().next(&mt940);
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![mt940])).unwrap();
+    assert_eq!(ext_ids(&v).len(), 1);
+    // the same booking now comes from camt under a reference id (#1715)
+    let mut camt = salary;
+    camt.external_id = "camt:REF1".into();
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![camt])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    let stored = ext_ids(&v);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0], "camt:REF1");
+}
+
+#[test]
 fn deleted_legacy_booking_stays_deleted_when_adopted() {
     let (v, conn) = setup();
     let mut old = tx("2026-11-05", -350, "Café");

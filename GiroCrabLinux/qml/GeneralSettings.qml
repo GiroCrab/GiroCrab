@@ -82,6 +82,19 @@ ScrollView {
             }
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
                    text: qsTr("Kompakt öffnet die aktive Buchung mit allen Details. Standard zeigt einen kurzen Verwendungszweck. Großzügig zeigt alle Buchungen ausführlich.") }
+            // SidebarDensity.swift (#884): layout of the sidebar's account rows
+            SettingsFormRow {
+                label: qsTr("Seitenleiste")
+                AppComboBox {
+                    Layout.preferredWidth: 200 * Theme.textScale
+                    model: SidebarModel.densities
+                    textRole: "title"; valueRole: "id"
+                    currentIndex: SidebarModel.densities.findIndex(d => d.id === SidebarModel.density)
+                    onActivated: SidebarModel.setDensity(currentValue)
+                }
+            }
+            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
+                   text: qsTr("Der Saldo steht in beiden Ansichten neben dem Kontonamen. Großzügig zeigt die Bank unter dem Namen und bei mehreren Kontoinhabern deren Initialen. Kompakt verwendet kleinere Kontosymbole und zeigt Konten einzeilig, außer bei gleichnamigen Konten und Suchtreffern.") }
             // TextSize.swift (#343): Schriftgröße
             SettingsFormRow {
                 label: qsTr("Schriftgröße")
@@ -234,27 +247,6 @@ ScrollView {
             }
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
                    text: qsTr("Diagrammart (Linie, Balken, Kreis) und Balkenbreite wählen Sie auch direkt unter dem Diagramm. Balken zeigen den durchschnittlichen Saldo je Monat (bei kurzen Zeiträumen je Tag, ab sechs Jahren je Jahr) und machen Trends und Jahre vergleichbar. Gestrichelte Linien markieren den Jahreswechsel.") }
-        }
-        // SettingsView.swift › MerchantLogoSettingsSection (GitHub #33); needs an open vault
-        SettingsFormSection {
-            title: qsTr("Händler-Logos")
-            enabled: AppModel.isUnlocked
-            footer: qsTr("Ohne Anbieter zeigt GiroCrab mitgelieferte Markenzeichen, sonst Monogramme und Kategorie-Symbole. Mit Anbieter werden Favicons geladen und verschlüsselt im Tresor zwischengespeichert. Übertragen wird nur die Händler-Domain (z. B. lidl.de) – keine Beträge, keine Kontodaten.")
-            SettingsFormRow {
-                label: qsTr("Logos aus dem Internet laden")
-                AppComboBox {
-                    Layout.preferredWidth: 200 * Theme.textScale
-                    model: [{ id: "off", title: qsTr("Aus") }, { id: "duckduckgo", title: qsTr("DuckDuckGo") },
-                            { id: "google", title: qsTr("Google") }]
-                    textRole: "title"; valueRole: "id"
-                    currentIndex: Math.max(0, ["off", "duckduckgo", "google"].indexOf(MerchantLogos.provider))
-                    onActivated: MerchantLogos.setProvider(currentValue)
-                }
-            }
-            Button {
-                text: qsTr("Logo-Cache leeren")
-                onClicked: MerchantLogos.clearLogoCache()
-            }
         }
         // AutomationSettings.swift › AutoSyncSettingsSection (#546): kept outside the vault (QSettings
         // `[autoSync] hours`), so it is active again after a relaunch. Logic: AutoSync.qml

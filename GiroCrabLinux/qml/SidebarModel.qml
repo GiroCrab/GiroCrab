@@ -28,6 +28,44 @@ QtObject {
     property bool documentsCollapsed: String(store.value("documentsCollapsed", false)) === "true"
     onDocumentsCollapsedChanged: store.setValue("documentsCollapsed", documentsCollapsed)
 
+    // MARK: SidebarDensity.swift (#884): layout of the account rows, `sidebarDensity` like the Mac's
+    // UserDefaults key (GiroCrab.conf, never in the vault)
+    readonly property Settings prefs: Settings { property string sidebarDensity: "spacious" }
+    readonly property var densities: [
+        { id: "spacious", title: qsTr("Großzügig") },
+        { id: "compact", title: qsTr("Kompakt") }]
+    /// "spacious" (default: name, owner initials, count and balance in one line) or "compact"
+    /// (smaller signet and title); unknown values count as the default.
+    readonly property string density: prefs.sidebarDensity === "compact" ? "compact" : "spacious"
+    readonly property bool compact: density === "compact"
+    /// SidebarDensity.hasSeveralOwners (#2076): the owner initials tell accounts apart only when
+    /// the accounts have more than one owner
+    readonly property bool severalOwners: {
+        const owners = new Set()
+        for (const a of AppModel.allAccounts) {
+            const o = (a.owner || "").trim().toLowerCase()
+            if (o !== "") owners.add(o)
+        }
+        return owners.size > 1
+    }
+    function setDensity(id) { prefs.sidebarDensity = id }
+    /// SidebarDensity.initials(of:): first and last name ("Erika Mustermann" → "EM"). Skips titles and
+    /// other abbreviations ("Dr."), words without a leading letter ("&") and reads "Mustermann, Erika"
+    /// as "Erika Mustermann" (a comma between two single words only). In Rust (`owner_initials`): the
+    /// letter test is Unicode's like `Character.isLetter`, the QML engine has no `\p{L}`. Owners repeat
+    /// across accounts, so each one is asked once.
+    /// Without a prototype: "toString" or "__proto__" are ordinary keys, never inherited members.
+    property var initialsCache: Object.create(null)
+    function initials(owner) {
+        const text = owner || ""
+        if (!Object.prototype.hasOwnProperty.call(initialsCache, text)) {   // not `in`: "toString" is no hit
+            let result = ""
+            try { result = AppModel.core("owner_initials", { owner: text }) } catch (e) {}
+            initialsCache[text] = result
+        }
+        return initialsCache[text]
+    }
+
     // MARK: layout (SidebarView.swift › DisclosureChevron, rowInsets)
     /// The one leading column of the sidebar: every chevron sits in it, rows without one reserve it.
     readonly property int slot: 14
@@ -123,10 +161,10 @@ QtObject {
         }
         function copy(c, parent, name, depth) {
             const created = AppModel.core("create_category", { name: name, parent_id: parent, sf_symbol: c.sf_symbol, color_hex: c.color_hex })
-            if (depth < 16) for (const child of (children[c.id] || [])) copy(child, created, child.name, depth + 1)
+            if (depth < 16) for (const child of (children[c.id] || [])) copy(child, created, child.edit_name, depth + 1)
             return created
         }
-        const newRoot = AppModel.run(() => copy(root, root.parent_id, root.name + " " + qsTr("Kopie"), 0))
+        const newRoot = AppModel.run(() => copy(root, root.parent_id, root.edit_name + " " + qsTr("Kopie"), 0))
         AppModel.reloadCategories()
         if (root.parent_id !== null && root.parent_id !== undefined) expandCategoryPath(root.parent_id)
         return newRoot === undefined ? null : newRoot
