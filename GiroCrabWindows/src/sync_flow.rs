@@ -229,33 +229,83 @@ pub fn sync_connection<S: Stepper, U: Ui>(
     drive(&session, ui)
 }
 
+/// Führt den Abruf-Dialog bis zum Ende. Jede Wegmarke kommt mit Laufnummer (`sync#N`) und Dauer ins
+/// Protokoll (#2070): Art der Rückfrage, jeder Poll, die Frist und das Ergebnis.
 pub fn drive<S: Stepper, U: Ui>(session: &S, ui: &U) -> Result<SyncSummary, String> {
+    let attempt = crate::log_trace::Attempt::start("sync");
+    attempt.info("step=sync-start");
+    let result = run_steps(session, ui, &attempt);
+    let done = crate::log_trace::done_line(&result, None);
+    if result.is_ok() {
+        attempt.info(&done);
+    } else {
+        attempt.warn(&done);
+    }
+    result
+}
+
+fn run_steps<S: Stepper, U: Ui>(
+    session: &S,
+    ui: &U,
+    attempt: &crate::log_trace::Attempt,
+) -> Result<SyncSummary, String> {
     let deadline = Instant::now() + DIALOG_TIMEOUT;
+    let mut polls = 0u32;
+    let mut poll = |challenge: &Challenge| {
+        polls += 1;
+        let secs = poll_secs(challenge);
+        attempt.info(&format!("step=poll poll={polls} interval_s={secs}"));
+        wait_and_poll(session, ui, challenge)
+    };
     let mut step = session.start()?;
     loop {
         if Instant::now() > deadline {
+            attempt.warn("step=deadline");
             session.cancel();
             return Err("Zeitüberschreitung: Der Abruf wurde abgebrochen.".into());
         }
         step = match step {
             SyncStep::Finished { summary } => return Ok(summary),
-            SyncStep::StillWaiting { challenge } => wait_and_poll(session, ui, &challenge)?,
-            SyncStep::NeedsChallenge { challenge } => match challenge.kind {
-                ChallengeKind::DecoupledPush | ChallengeKind::Progress => {
-                    wait_and_poll(session, ui, &challenge)?
-                }
-                ChallengeKind::Code | ChallengeKind::ImageCode => submit(session, ui, &challenge)?,
-                ChallengeKind::Redirect => {
-                    let url = challenge.redirect_url.as_deref().unwrap_or_default();
-                    if let Err(e) = safe_https_url(url).and_then(|u| ui.open_url(u)) {
-                        session.cancel();
-                        return Err(format!("Die Bank-Seite konnte nicht geöffnet werden: {e}"));
+            SyncStep::StillWaiting { challenge } => poll(&challenge)?,
+            SyncStep::NeedsChallenge { challenge } => {
+                attempt.info(&format!(
+                    "step=challenge kind={}",
+                    kind_name(&challenge.kind)
+                ));
+                match challenge.kind {
+                    ChallengeKind::DecoupledPush | ChallengeKind::Progress => poll(&challenge)?,
+                    ChallengeKind::Code | ChallengeKind::ImageCode => {
+                        submit(session, ui, &challenge)?
                     }
-                    submit(session, ui, &challenge)?
+                    ChallengeKind::Redirect => {
+                        let url = challenge.redirect_url.as_deref().unwrap_or_default();
+                        if let Err(e) = safe_https_url(url).and_then(|u| ui.open_url(u)) {
+                            session.cancel();
+                            return Err(format!(
+                                "Die Bank-Seite konnte nicht geöffnet werden: {e}"
+                            ));
+                        }
+                        submit(session, ui, &challenge)?
+                    }
                 }
-            },
+            }
         };
     }
+}
+
+/// Name der Rückfrage-Art fürs Protokoll.
+fn kind_name(kind: &ChallengeKind) -> &'static str {
+    match kind {
+        ChallengeKind::Code => "Code",
+        ChallengeKind::ImageCode => "ImageCode",
+        ChallengeKind::DecoupledPush => "DecoupledPush",
+        ChallengeKind::Progress => "Progress",
+        ChallengeKind::Redirect => "Redirect",
+    }
+}
+
+fn poll_secs(challenge: &Challenge) -> u64 {
+    challenge.poll_interval_seconds.clamp(1, 30) as u64
 }
 
 fn wait_and_poll<S: Stepper, U: Ui>(
@@ -263,7 +313,7 @@ fn wait_and_poll<S: Stepper, U: Ui>(
     ui: &U,
     challenge: &Challenge,
 ) -> Result<SyncStep, String> {
-    let interval = Duration::from_secs(challenge.poll_interval_seconds.clamp(1, 30) as u64);
+    let interval = Duration::from_secs(poll_secs(challenge));
     if !ui.wait_push(challenge, interval) {
         session.cancel();
         return Err(CANCELLED.into());
