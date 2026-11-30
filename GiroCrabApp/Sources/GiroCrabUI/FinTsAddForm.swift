@@ -44,6 +44,12 @@ struct FinTsAddForm: View {
     private var needsMediumHint: Bool {
         isPostbank || bankName_lc.contains("deutsche bank") || bankName_lc.contains("norisbank")
     }
+    /// What the later "PIN" prompt means (#1566): many banks want the web-login password,
+    /// not the banking app's PIN. Deutsche Bank / Miles & More explain it in their own line.
+    static func secretHint(blz: String, bankName: String) -> String {
+        if blz == "50070439" || bankName.lowercased().contains("deutsche bank") { return "" }
+        return String(localized: "Fragt GiroCrab beim Abruf nach der PIN, ist die PIN oder das Passwort Ihres Online-Bankings gemeint – bei vielen Banken das Passwort der Web-Anmeldung, nicht die PIN der Banking-App. Nach mehreren Fehlversuchen sperrt die Bank den Zugang; im Zweifel bei der Bank nachfragen.")
+    }
     private var canAdd: Bool {
         blzValid && urlValid && !login.trimmingCharacters(in: .whitespaces).isEmpty
             // the bank rejects every login without the TAN medium name
@@ -121,6 +127,7 @@ struct FinTsAddForm: View {
                     isMilesAndMore ? String(localized: "Miles & More: Mit der Deutsche Bank ID und dem Passwort der Kreditkarte anmelden. Als TAN-Medium den Gerätenamen aus der BestSign-Verwaltung eintragen – ohne ihn lehnt die Bank die Anmeldung ab.") : "",
                     isPostbank ? String(localized: "Postbank: Als Anmeldename die Postbank ID verwenden, nicht die Kontonummer.") : "",
                     isDeutscheBank ? String(localized: "Deutsche Bank: Als Anmeldename die Deutsche Bank ID verwenden. Wo GiroCrab nach der PIN fragt, das Kennwort der Deutsche Bank ID eingeben, nicht die Online Banking PIN.") : "",
+                    Self.secretHint(blz: blz, bankName: found?.name ?? bankName),
                     isMilesAndMore ? "" : needsMediumHint
                         ? String(localized: "Fordert die Bank ein TAN-Medium (Fehler 9210), tragen Sie den Gerätenamen aus der BestSign- oder App-Verwaltung ein.")
                         : String(localized: "Das TAN-Medium brauchen Sie nur, wenn die Bank danach fragt."),
