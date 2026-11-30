@@ -30,6 +30,17 @@ class ParseCentsTest {
     }
 
     @Test
+    fun loneCommaFollowsCoreGuess() {
+        // Like the core's `parse_cents`: three digits after 1–3 digits without a leading zero are grouping.
+        assertEquals(125000L, parseCents("1,250"))
+        assertEquals(1234500L, parseCents("12,345"))
+        // Otherwise the lone comma is the decimal separator.
+        assertEquals(125L, parseCents("1,25"))
+        assertEquals(50L, parseCents("0,500"))
+        assertEquals(125000L, parseCents("1250,00"))
+    }
+
+    @Test
     fun malformedOrNonPositiveIsRejected() {
         assertNull(parseCents("1.23.4"))
         assertNull(parseCents("1234.567,89"))

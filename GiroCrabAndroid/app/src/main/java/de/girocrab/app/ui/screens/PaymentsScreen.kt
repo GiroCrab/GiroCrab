@@ -654,8 +654,12 @@ private fun CollectionDialog(
     var accountId by rememberSaveable { mutableStateOf(accounts.firstOrNull { it.kind == AccountKind.Giro }?.id) }
     var amounts by remember { mutableStateOf(mapOf<String, String>()) }
     val acc = accounts.firstOrNull { it.id == accountId }
-    val items = mandates.filter { it.id in selected && it.collectableFrom(accountId) }.mapNotNull { m -> parseCents(amounts[m.id].orEmpty())?.let { Triple(m, it, seqOf(m)) } }
-    val valid = name.isNotBlank() && creditorId.isNotBlank() && acc?.iban?.let(::isValidIban) == true && items.isNotEmpty()
+    val chosen = mandates.filter { it.id in selected && it.collectableFrom(accountId) }
+    val items = chosen.mapNotNull { m -> parseCents(amounts[m.id].orEmpty())?.let { Triple(m, it, seqOf(m)) } }
+    // Every chosen mandate needs a valid amount: otherwise it would drop out of the file unnoticed,
+    // and the file's count and sum would no longer match the selection.
+    val valid = name.isNotBlank() && creditorId.isNotBlank() && acc?.iban?.let(::isValidIban) == true &&
+        items.isNotEmpty() && items.size == chosen.size
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -683,6 +687,8 @@ private fun CollectionDialog(
                         OutlinedTextField(
                             amounts[m.id].orEmpty(), { amounts = amounts + (m.id to it) }, label = { Text("€") }, singleLine = true,
                             enabled = m.collectableFrom(accountId) && m.id in selected, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            isError = m.collectableFrom(accountId) && m.id in selected &&
+                                amounts[m.id].orEmpty().isNotBlank() && parseCents(amounts[m.id].orEmpty()) == null,
                             modifier = Modifier.width(100.dp),
                         )
                     }
