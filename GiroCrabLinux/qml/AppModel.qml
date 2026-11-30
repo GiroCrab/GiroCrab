@@ -4112,8 +4112,11 @@ QtObject {
             if (gen !== vaultGeneration) { done(null); return }
             done(printReportOf(page, filter))
         }, err => {
-            errorTitle = qsTr("Drucken nicht möglich")
-            errorMessage = parseCoreError(err).message
+            // a failure from a vault that is no longer shown must not raise (or replace) an error
+            if (gen === vaultGeneration) {
+                errorTitle = qsTr("Drucken nicht möglich")
+                errorMessage = parseCoreError(err).message
+            }
             done(null)
         })
     }
