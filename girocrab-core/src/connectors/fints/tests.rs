@@ -784,6 +784,47 @@ fn tan_functions_are_learned_and_fallbacks_follow_the_preference_order() {
     );
 }
 
+/// An app with a typed code is no app approval (#2188): the DK method field in HITANS decides,
+/// the name only where the bank leaves that field empty.
+#[test]
+fn tan_function_with_app_in_its_name_but_no_decoupled_method_is_not_preferred() {
+    let mut c = FinTsConnector::new("12345678");
+    c.learn_bpd(&reply(b"HITANS:9:7:4+1+1+1+N:N:0:903:2:APPTAN:HHD::TAN-App manuell:6:1:TAN:3:J:2:N:0:0:N:N:00:0:N:1:0:0:0:N:N:946:2:SECUREGO:Decoupled::SecureGo plus:::Freigabe:2048:J:2:N:0:0:N:N:00:0:N:1:60:2:2:J:J'HIRMS:12:2:3+3920::Zugelassene Zwei-Schritt-Verfahren:903:946'"));
+    assert_eq!(c.st.sec_func, "946");
+    // left empty, the name still marks an app approval
+    let mut c = FinTsConnector::new("12345678");
+    c.learn_bpd(&reply(b"HITANS:9:6:4+1+1+1+J:N:0:910:2:HHD1.3.0:::chipTAN manuell:6:1:x:921:2:PUSH:::pushTAN:6:1:x'HIRMS:12:2:3+3920::Zugelassene Zwei-Schritt-Verfahren:910:921'"));
+    assert_eq!(c.st.sec_func, "921");
+}
+
+/// The bank's app-approval polling from HITANS v7 replaces the fixed 3 s (#2188).
+#[test]
+fn decoupled_polling_follows_the_hitans_v7_parameters() {
+    const APPROVAL: &str = "HIRMS:3:2:4+3955::Sicherheitsfreigabe erfolgt ueber anderen Kanal.'HITAN:4:6:4+4++TASK1+Bitte in der App freigeben.'";
+    let interval = |hitans: &str| {
+        let mut c = FinTsConnector::new("12345678");
+        c.learn_bpd(&reply(
+            format!("{hitans}HIRMS:12:2:3+3920::Zugelassene Zwei-Schritt-Verfahren:946'")
+                .as_bytes(),
+        ));
+        match c.challenge_from(&reply(APPROVAL.as_bytes())).unwrap() {
+            Some(Phase::Challenge(ch) | Phase::Pending(ch)) => ch.poll_interval_seconds,
+            _ => panic!("no approval"),
+        }
+    };
+    assert_eq!(
+        interval(
+            "HITANS:9:7:4+1+1+1+N:N:0:946:2:SECUREGO:Decoupled::SecureGo plus:::Freigabe:2048:J:2:N:0:0:N:N:00:0:N:1:40:5:5:J:J'"
+        ),
+        5
+    );
+    // v6 carries no polling: the fixed 3 s stay
+    assert_eq!(
+        interval("HITANS:9:6:4+1+1+1+J:N:0:946:2:SECUREGO:Decoupled::SecureGo plus:6:1:x'"),
+        3
+    );
+}
+
 /// Sparkasse's list for a chipTAN user (#1641): QR first, then the manual method, whose code
 /// can be typed, before the optical and USB ones.
 #[test]

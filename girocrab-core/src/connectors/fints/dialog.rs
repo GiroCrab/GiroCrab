@@ -533,6 +533,7 @@ impl FinTsConnector {
             self.st.tan_method_name.clone()
         };
         if reply.has("3955") || reply.has("3956") {
+            let (_, poll_interval, _) = self.decoupled_polling();
             let c = Challenge {
                 kind: ChallengeKind::DecoupledPush,
                 title: tr("Bitte in der Banking-App freigeben").into(),
@@ -549,7 +550,7 @@ impl FinTsConnector {
                 redirect_url: None,
                 image: None,
                 expires_in_seconds: Some(300),
-                poll_interval_seconds: 3,
+                poll_interval_seconds: poll_interval,
             };
             self.challenge = Some(c.clone());
             return Ok(Some(if reply.has("3956") {
@@ -779,9 +780,11 @@ impl FinTsConnector {
             let task = self.task_reference.clone().ok_or_else(|| {
                 CoreError::protocol(trf("{0}: Freigabe ohne Auftragsreferenz", &[&seg_id]))
             })?;
+            let (first, next, polls) = self.decoupled_polling();
             let mut approved = false;
-            for _ in 0..60 {
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            for n in 0..polls {
+                let wait = if n == 0 { first } else { next };
+                tokio::time::sleep(std::time::Duration::from_secs(wait.into())).await;
                 if ctx.cancelled.is_set() {
                     return Err(CoreError::SessionClosed);
                 }
