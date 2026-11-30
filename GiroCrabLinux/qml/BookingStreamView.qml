@@ -237,7 +237,8 @@ Rectangle {
     property real skeletonHeight: (BookingPrefs.density === "compact" ? 36 : 62) * Theme.textScale
     /// one shimmer phase for every skeleton row (0 → 1, repeating)
     property real shimmer: 0
-    NumberAnimation on shimmer { from: 0; to: 1; duration: 1200; loops: Animation.Infinite; running: stream.paged && stream.visible }
+    NumberAnimation on shimmer { from: 0; to: 1; duration: 1200; loops: Animation.Infinite
+                                 running: stream.visible && (stream.paged || AppModel.isLoadingSelection) }
     color: Theme.canvas
     readonly property bool isOverview: AppModel.sidebarSelection === "all"
     readonly property bool isNewBookings: AppModel.sidebarSelection === "newBookings"
@@ -326,6 +327,29 @@ Rectangle {
 
         ListView {
             id: list
+            // while a slow selection load runs (AppModel.isLoadingSelection, also the first list
+            // after the start): skeleton rows in the shape of the list instead of a spinner. They lie
+            // over the rows (hidden meanwhile) right below the header and take no room of their own,
+            // so nothing moves when the list fades in.
+            Column {
+                visible: AppModel.isLoadingSelection
+                z: 10
+                // in the list's view (not its scrolling content): below the header as it stands now
+                y: (list.headerItem ? list.headerItem.y + list.headerItem.height : 0) - list.contentY + 6
+                width: list.width
+                spacing: 0
+                Accessible.role: Accessible.Indicator
+                Accessible.name: qsTr("Buchungen werden geladen …")
+                Repeater {
+                    model: 8
+                    SkeletonRow {
+                        required property int index
+                        x: 20; width: parent.width - 40; height: stream.skeletonHeight
+                        radius: index === 0 || index === 7 ? 10 : 0
+                        shimmer: stream.shimmer
+                    }
+                }
+            }
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -395,13 +419,6 @@ Rectangle {
                 BudgetProgressCard {
                     visible: stream.showsAnalytics && AppModel.showBudgets
                     Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
-                }
-                // ProgressView while a slow selection load runs (AppModel.isLoadingSelection)
-                BusyIndicator {
-                    visible: AppModel.isLoadingSelection
-                    running: visible
-                    Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 40
-                    implicitWidth: 24; implicitHeight: 24; padding: 0
                 }
                 ColumnLayout {
                     visible: AppModel.dayGroups.length === 0 && !stream.emptyVault && !stream.isNewBookings && !AppModel.isLoadingSelection
@@ -571,25 +588,10 @@ Rectangle {
                     x: 20; y: pd.headerHeight; width: pd.width - 40
                 }
                 // skeleton: grey bars in the card, the shared shimmer running across
-                Rectangle {
+                SkeletonRow {
                     visible: pd.b === null
                     x: 20; width: pd.width - 40; height: stream.skeletonHeight
-                    color: Theme.card; border.color: Theme.border
-                    Rectangle { x: 14; y: (parent.height - 36) / 2; width: 36; height: 36; radius: 18; color: Theme.neutralTile }
-                    Rectangle { x: 62; y: parent.height / 2 - 12; width: parent.width * 0.32; height: 10; radius: 5; color: Theme.neutralTile }
-                    Rectangle { x: 62; y: parent.height / 2 + 4; width: parent.width * 0.2; height: 8; radius: 4; color: Theme.neutralTile }
-                    Rectangle { anchors.right: parent.right; anchors.rightMargin: 14; y: parent.height / 2 - 5; width: 70; height: 10; radius: 5; color: Theme.neutralTile }
-                    Rectangle {
-                        width: Math.min(parent.width * 0.3, 260); height: parent.height - 2; y: 1
-                        x: 1 + (parent.width - width - 2) * stream.shimmer
-                        opacity: Math.sin(Math.PI * stream.shimmer)
-                        gradient: Gradient {
-                            orientation: Gradient.Horizontal
-                            GradientStop { position: 0; color: "transparent" }
-                            GradientStop { position: 0.5; color: Qt.rgba(1, 1, 1, Theme.dark ? 0.06 : 0.5) }
-                            GradientStop { position: 1; color: "transparent" }
-                        }
-                    }
+                    shimmer: stream.shimmer
                 }
             }
             }

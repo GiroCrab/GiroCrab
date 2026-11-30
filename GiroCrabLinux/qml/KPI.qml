@@ -29,7 +29,11 @@ Rectangle {
             Item { Layout.fillWidth: kpi.disclosure }
         }
         // .lineLimit(1).minimumScaleFactor(0.75): the amount shrinks at large text sizes instead of being cut (#650)
+        // one height for every value: the dash while a selection loads is no shorter than an amount,
+        // so the header does not move when the figures arrive
+        FontMetrics { id: valueMetrics; font.pixelSize: Theme.title3; font.weight: Font.DemiBold }
         Text { text: kpi.value; font.pixelSize: Theme.title3; font.weight: Font.DemiBold; font.features: { "tnum": 1 }; color: kpi.tint; elide: Text.ElideRight; Layout.fillWidth: true
+               Layout.preferredHeight: Math.ceil(valueMetrics.height); verticalAlignment: Text.AlignVCenter
                fontSizeMode: Text.HorizontalFit; minimumPixelSize: Math.round(Theme.title3 * 0.75); Sensitive { amounts: true } }
         Item { Layout.fillHeight: true; implicitHeight: 2 }
         Text { text: kpi.subtitle; font.pixelSize: Theme.caption2; color: Theme.tertiary; wrapMode: Text.WordWrap; maximumLineCount: 2; Layout.fillWidth: true }
