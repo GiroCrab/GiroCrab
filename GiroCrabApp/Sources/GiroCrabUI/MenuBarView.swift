@@ -70,17 +70,39 @@ public enum MenuBarActions {
     }
 
     /// "Aktualisieren": fetches all logins. Stays in the background, unless a
-    /// PIN, TAN or set-up question needs the main window.
+    /// PIN, TAN, set-up question or portal login needs the main window.
     static func refresh() {
         guard let model, model.isUnlocked else { return }
         model.requestSyncAll()
         Task { @MainActor in
-            try? await Task.sleep(for: .seconds(1.5))
-            if model.pendingLogin != nil || model.activeChallenge != nil
-                || model.setupRequest != nil || model.webLoginConnection != nil {
-                showMain()
+            // portal logins of "Alle Konten abrufen" open at the end of the run (#2141):
+            // watch the whole run, not one check after 1.5 s
+            var idleChecks = 0
+            while !Task.isCancelled, model.isUnlocked {
+                try? await Task.sleep(for: .milliseconds(500))
+                let prompting = model.pendingLogin != nil || model.activeChallenge != nil
+                    || model.setupRequest != nil || model.webLoginConnection != nil
+                let busy = model.syncRun != nil || model.syncingConnectionID != nil
+                switch refreshWatchStep(prompting: prompting, busy: busy, idleChecks: &idleChecks) {
+                case .showMain: showMain(); return
+                case .done: return
+                case .wait: continue
+                }
             }
         }
+    }
+
+    enum RefreshWatchStep: Equatable { case showMain, done, wait }
+
+    /// Checks in a row without a run before the watch of `refresh()` ends (~3 s): the run can
+    /// look idle briefly between two logins or while the banking policy is refreshed.
+    nonisolated static let refreshIdleChecks = 6
+
+    /// One check of the watch after "Aktualisieren".
+    nonisolated static func refreshWatchStep(prompting: Bool, busy: Bool, idleChecks: inout Int) -> RefreshWatchStep {
+        if prompting { return .showMain }
+        idleChecks = busy ? 0 : idleChecks + 1
+        return idleChecks >= refreshIdleChecks ? .done : .wait
     }
 
     // MARK: right-click menu
