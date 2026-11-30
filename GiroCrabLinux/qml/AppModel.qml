@@ -3978,9 +3978,19 @@ QtObject {
     property var exportSaveRequest: null
     /// Built export files (one per account) waiting for the folder dialog (Main.qml).
     property var exportFolderRequest: null
+    /// AppModel+Loading.swift › exportAllowed (#2100, #2126): bookings may leave the app (export file,
+    /// printout or its PDF) only while privacy mode is off and the vault is open – privacy mode hides
+    /// amounts and personal data on screen, so no file or report may carry them (CWE-200). Checked when
+    /// a dialog opens and again right before a file is handed over or a report is built.
+    readonly property bool exportAllowed: !PrivacyMode.enabled && isUnlocked
+    /// Strg+P, the command palette, the print demo sheet.
+    function openPrintSheet() {
+        if (!exportAllowed) return
+        showPrintSheet = true
+    }
     /// Opens the export dialog; `selection`: use the current multi-/single selection (context menu).
     function openBookingExport(selection) {
-        if (!isUnlocked) return
+        if (!exportAllowed) return
         if (selection) {
             exportBookingIDs = Object.keys(selectedBookingIDs).map(Number)
             if (!exportBookingIDs.length && selectedBookingID !== null) exportBookingIDs = [selectedBookingID]
@@ -4061,6 +4071,8 @@ QtObject {
     /// into a PDF), then finishPrintJob() hands the PDF to the print dialog.
     property var printJob: null   // { html, path, job_name } while the report is rendered
     function printReport(report, options) {
+        // it runs after the sheet closed: privacy mode or a lock since then builds no report
+        if (!exportAllowed) return
         const r = Object.assign({}, report, { generated_at: new Date() })
         if (options.show_daily_balance && r.rows.length) {
             const earliest = r.rows.map(x => x.date).reduce((a, b) => (a < b ? a : b))
@@ -5213,7 +5225,7 @@ QtObject {
         case "print":
             // Print dialog (GitHub #53) on last month's demo bookings.
             period = previousMonthPeriod()
-            showPrintSheet = true
+            openPrintSheet()
             break
         case "transfer": case "transfer-confirm": case "transfer-girocode": case "transfer-clipboard":
             if (transferAccounts.length) sidebarSelection = "account:" + transferAccounts[0].id

@@ -361,12 +361,25 @@ QtObject {
     // MARK: - AppModel+Printing › presentExportFile / presentExportFiles
 
     /// Writes export bytes through the save dialog (Main.qml, which asks about replacing).
-    function presentExportFile(file) { AppModel.exportSaveRequest = file }
+    /// The file was built asynchronously: privacy mode or a lock since then drops it (AppModel.exportAllowed).
+    function presentExportFile(file) {
+        if (!AppModel.exportAllowed) { discard([file]); return }
+        AppModel.exportSaveRequest = file
+    }
+    /// Removes built files that are not saved (their temp file, if any).
+    function discard(files) {
+        for (const file of files) {
+            if (!file || !file.from_path) continue
+            try { AppModel.core("save_export_file", { from_path: file.from_path, discard: true }) } catch (e) {}
+        }
+    }
     /// The save dialog's answer: `path` chosen, or `null` = cancelled.
     function saveExportRequest(path) {
         const file = AppModel.exportSaveRequest
         AppModel.exportSaveRequest = null
         if (!file) return
+        // switched on while the save dialog was open: nothing is written
+        if (!AppModel.exportAllowed) { discard([file]); return }
         try {
             if (path === null) {
                 if (file.from_path) AppModel.core("save_export_file", { from_path: file.from_path, discard: true })
@@ -380,18 +393,16 @@ QtObject {
         }
     }
     /// Saves one file per account into a folder the user picks (Main.qml), never replacing existing files.
-    function presentExportFiles(files) { if (files.length) AppModel.exportFolderRequest = files }
+    function presentExportFiles(files) {
+        if (!files.length) return
+        if (!AppModel.exportAllowed) { discard(files); return }
+        AppModel.exportFolderRequest = files
+    }
     /// The folder dialog's answer: `dir` chosen, or `null` = cancelled.
     function saveExportFiles(dir) {
         const files = AppModel.exportFolderRequest || []
         AppModel.exportFolderRequest = null
-        if (dir === null) {
-            for (const file of files) {
-                if (!file.from_path) continue
-                try { AppModel.core("save_export_file", { from_path: file.from_path, discard: true }) } catch (e) {}
-            }
-            return
-        }
+        if (dir === null || !AppModel.exportAllowed) { discard(files); return }
         if (!files.length) return
         let saved = 0, firstName = files[0].filename
         for (const file of files) {

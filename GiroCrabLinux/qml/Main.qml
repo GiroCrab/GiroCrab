@@ -87,7 +87,7 @@ ApplicationWindow {
             // RootView.swift: one export command (#831), ⇧⌘E
             Action { text: qsTr("Umsätze exportieren …"); shortcut: "Ctrl+Shift+E"; enabled: AppModel.isUnlocked; onTriggered: AppModel.openBookingExport(false) }
             AppMenuSeparator {}
-            Action { text: qsTr("Drucken …"); shortcut: "Ctrl+P"; enabled: AppModel.isUnlocked; onTriggered: AppModel.showPrintSheet = true }
+            Action { text: qsTr("Drucken …"); shortcut: "Ctrl+P"; enabled: AppModel.exportAllowed; onTriggered: AppModel.openPrintSheet() }
             AppMenuSeparator {}
             Action { text: qsTr("Einstellungen …"); shortcut: "Ctrl+,"; onTriggered: AppModel.openSettings() }
             AppMenuSeparator {}

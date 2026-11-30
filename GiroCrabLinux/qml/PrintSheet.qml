@@ -42,7 +42,8 @@ Sheet {
     readonly property var selectionTotals: PrintReport.totals(selectedRows)
 
     onAboutToShow: {
-        report = AppModel.printSource()
+        // never a report of hidden data (AppModel.exportAllowed), whatever opened the sheet
+        report = AppModel.exportAllowed ? AppModel.printSource() : null
         const s = {}
         if (report) for (const r of report.rows) s[r.id] = true
         selected = s
@@ -55,7 +56,7 @@ Sheet {
     }
 
     function printSelection() {
-        if (!report || !selectedRows.length) return
+        if (!report || !selectedRows.length || !AppModel.exportAllowed) return
         const r = Object.assign({}, report, { rows: selectedRows })
         const opts = optionValues()
         // close() unloads the sheet (lazy Loader in Main.qml): read everything first and
@@ -77,7 +78,7 @@ Sheet {
             Text { text: qsTr("Drucken"); font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: Theme.text }
             Item { Layout.fillWidth: true }
             Button {
-                text: qsTr("Drucken …"); highlighted: true; enabled: sheet.selectedRows.length > 0; onClicked: sheet.printSelection()
+                text: qsTr("Drucken …"); highlighted: true; enabled: sheet.selectedRows.length > 0 && AppModel.exportAllowed; onClicked: sheet.printSelection()
                 Shortcut { sequences: ["Return", "Enter"]; enabled: sheet.visible && sheet.selectedRows.length > 0; onActivated: sheet.printSelection() }
             }
         }

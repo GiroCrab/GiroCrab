@@ -33,7 +33,7 @@ Sheet {
         if (!m.bankingBlocksAll) add(qsTr("Alle Konten abrufen"), action + " · " + Fmt.keys("Strg+R"), "arrow.triangle.2.circlepath", () => m.requestSyncAll())
         add(qsTr("Regeln bearbeiten"), action, "wand.and.stars", () => m.openRuleEditor(null))
         add(qsTr("Umsätze exportieren"), action, "square.and.arrow.up", () => m.openBookingExport(false))
-        add(qsTr("Buchungen drucken"), action + " · " + Fmt.keys("Strg+P"), "printer", () => m.showPrintSheet = true)
+        add(qsTr("Buchungen drucken"), action + " · " + Fmt.keys("Strg+P"), "printer", () => m.openPrintSheet())
         add(qsTr("Wiederkehrende Buchungen"), action, "repeat", () => m.showRecurringSheet = true)
         add(qsTr("Zeitraum: Seit letztem Gehalt"), view, "banknote", () => m.choosePeriod("sinceSalary"))
         add(qsTr("Zeitraum: 12 Monate"), view, "calendar", () => m.choosePeriod("months12"))
