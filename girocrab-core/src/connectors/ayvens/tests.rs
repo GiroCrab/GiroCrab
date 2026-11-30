@@ -357,7 +357,7 @@ async fn one_failed_account_keeps_the_others() {
 }
 
 #[tokio::test]
-async fn a_cancelled_fetch_sends_no_booking_request() {
+async fn a_cancelled_fetch_sends_no_request_to_the_bank() {
     let (base, log) = serve_with(true);
     let mut c = AyvensConnector::with_base(base);
     let ctx = ctx("erika", "geheim", "2026-01-01");
@@ -368,9 +368,10 @@ async fn a_cancelled_fetch_sends_no_booking_request() {
     )
     .await
     .unwrap();
+    let before = log.lock().unwrap().len();
     ctx.cancelled.set();
     let err = c.fetch(&ctx).await.unwrap_err();
     assert!(matches!(err, CoreError::SessionClosed), "{err:?}");
     let log = log.lock().unwrap().clone();
-    assert!(!log.iter().any(|r| r.contains("transactions")), "{log:?}");
+    assert!(log.len() == before, "{:?}", &log[before..]);
 }

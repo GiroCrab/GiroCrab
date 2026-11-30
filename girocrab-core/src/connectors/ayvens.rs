@@ -385,6 +385,10 @@ impl BankConnector for AyvensConnector {
     }
 
     async fn fetch(&mut self, ctx: &ConnectContext) -> CoreResult<FetchResult> {
+        // cancelled before the fetch: no request to the bank at all
+        if ctx.cancelled.is_set() {
+            return Err(CoreError::SessionClosed);
+        }
         let current = self.get("/api/savings/account-current").await?;
         let list = current["accounts"]
             .as_array()
