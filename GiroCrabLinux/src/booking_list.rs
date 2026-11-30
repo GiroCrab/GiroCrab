@@ -308,6 +308,10 @@ impl Pages {
         let last_page = (count - 1).max(-1) / PAGE;
         self.pages.retain(|&p, _| p <= last_page && count > 0);
         self.lru.retain(|&p| p <= last_page && count > 0);
+        // the last page keeps only the rows still in the list (its valid start)
+        if let Some(rows) = self.pages.get_mut(&last_page) {
+            rows.truncate((count - last_page * PAGE).max(0) as usize);
+        }
         if self.linger.as_ref().is_some_and(|(r, _)| *r >= count) {
             self.linger = None;
         }
@@ -557,12 +561,20 @@ impl Pages {
         self.dates.contains_key(&id)
     }
 
+    /// The row of booking `id` among the cached pages: a current page first; a page from
+    /// before a refresh (the booking may stand in two of them for a moment) only after that.
     fn row_of(&self, id: i64) -> Option<i32> {
-        self.pages.iter().find_map(|(p, rows)| {
-            rows.iter()
-                .position(|r| r.id == id)
-                .map(|i| p * PAGE + i as i32)
-        })
+        let find = |current: bool| {
+            self.pages.iter().find_map(|(p, rows)| {
+                if self.stale.contains(p) == current {
+                    return None;
+                }
+                rows.iter()
+                    .position(|r| r.id == id)
+                    .map(|i| p * PAGE + i as i32)
+            })
+        };
+        find(true).or_else(|| find(false))
     }
 }
 
@@ -810,24 +822,10 @@ impl qobject::BookingListModel {
         let from = vault_id(&vault);
         let thread = self.qt_thread();
         std::thread::spawn(move || {
-            let (mut checked, mut present) = (Vec::new(), Vec::new());
-            for (day, ids) in by_day {
-                // the whole day in one read (limit 0: all of it)
-                let Some(Ok(on_day)) = vault
-                    .as_ref()
-                    .map(|v| fetch_ids(v, &narrowed(&filter, Some(&day), Some(&day)), 0, 0))
-                else {
-                    continue; // unknown: left out, so kept
-                };
-                let on_day: HashSet<i64> = on_day.into_iter().map(|(id, _)| id).collect();
-                for id in ids {
-                    checked.push(id);
-                    if on_day.contains(&id) {
-                        present.push(id);
-                    }
-                }
-            }
-            let json = serde_json::json!({ "checked": checked, "present": present }).to_string();
+            let Some(v) = vault.as_ref() else { return };
+            let m = members_in(v, &filter, by_day);
+            let json =
+                serde_json::json!({ "checked": m.checked, "present": m.present }).to_string();
             let _ = thread.queue(move |mut model| {
                 // only for the list revision and vault it read (a newer check follows every edit)
                 let shown = vault_id(&crate::dispatch::shown_vault());
@@ -835,6 +833,13 @@ impl qobject::BookingListModel {
                     && from == shown
                     && from == model.rust().vault
                 {
+                    // an edit moved them to another day: later reads by day look there
+                    {
+                        let mut pages = model.rust().pages.borrow_mut();
+                        for (id, date) in m.moved {
+                            pages.dates.insert(id, date);
+                        }
+                    }
                     model.as_mut().members_checked(QString::from(&json));
                 }
             });
@@ -892,7 +897,13 @@ impl qobject::BookingListModel {
             self.fetch(start);
             return;
         }
-        let count = counted.unwrap_or(0);
+        // a failed count keeps the list that is shown (the next reload counts again); only rows
+        // of another vault never stay
+        let count = match counted {
+            Some(c) => c,
+            None if vault == self.rust().vault => return,
+            None => 0,
+        };
         // a new filter, or the same one of another vault: a new list
         self.as_mut().begin_reset_model();
         {
@@ -1088,8 +1099,12 @@ fn range_between(
     };
     // a lingering end counts as the slot before core row `row`: the core rows end one earlier
     let hi_core = if ends_linger(later) { hi - 1 } else { hi };
+    // a failed read is no range (never a part of it, e.g. the lingering booking alone)
     let mut out = if hi_core >= lo {
-        fetch_ids(vault, filter, lo, hi_core - lo + 1).unwrap_or_default()
+        match fetch_ids(vault, filter, lo, hi_core - lo + 1) {
+            Ok(rows) => rows,
+            Err(_) => return Vec::new(),
+        }
     } else {
         Vec::new()
     };
@@ -1098,6 +1113,59 @@ fn range_between(
         && (ends_linger(a.0) || ends_linger(b.0) || (lo < *row && *row <= hi))
     {
         out.insert(((row - lo) as usize).min(out.len()), (*id, date.clone()));
+    }
+    out
+}
+
+/// The answer of `checkMembers`: of the checked bookings, those still in the list, and the
+/// bookings an edit moved to another day (their new date).
+#[derive(Debug, Default, PartialEq)]
+struct Members {
+    checked: Vec<i64>,
+    present: Vec<i64>,
+    moved: Vec<(i64, String)>,
+}
+
+/// Which of the bookings (by their last known day) the list still holds: one read per day; a
+/// booking missing on its day is looked up by id (an edit may have changed its date) and checked
+/// on its new day. A day that cannot be read leaves its bookings out (unknown, so kept).
+fn members_in(vault: &Vault, filter: &str, by_day: HashMap<String, Vec<i64>>) -> Members {
+    let mut out = Members::default();
+    let mut days: HashMap<String, Option<HashSet<i64>>> = HashMap::new();
+    let mut day_ids = |day: &str| -> Option<HashSet<i64>> {
+        days.entry(day.to_string())
+            .or_insert_with(|| {
+                fetch_ids(vault, &narrowed(filter, Some(day), Some(day)), 0, 0)
+                    .ok()
+                    .map(|r| r.into_iter().map(|(id, _)| id).collect())
+            })
+            .clone()
+    };
+    for (day, ids) in by_day {
+        let Some(on_day) = day_ids(&day) else {
+            continue;
+        };
+        for id in ids {
+            if on_day.contains(&id) {
+                out.checked.push(id);
+                out.present.push(id);
+                continue;
+            }
+            match vault.booking_date(id) {
+                // deleted
+                Ok(None) => out.checked.push(id),
+                Ok(Some(d)) if d == day => out.checked.push(id),
+                Ok(Some(d)) => {
+                    let Some(there) = day_ids(&d) else { continue };
+                    out.checked.push(id);
+                    if there.contains(&id) {
+                        out.present.push(id);
+                    }
+                    out.moved.push((id, d));
+                }
+                Err(_) => {}
+            }
+        }
     }
     out
 }
@@ -1350,6 +1418,39 @@ mod tests {
     }
 
     #[test]
+    fn a_shorter_list_keeps_no_row_past_its_new_end() {
+        let mut p = Pages::default();
+        p.reset(250);
+        p.pages.insert(2, rows(200, &vec![("2026-01-01", 1); 50]));
+        p.dates.insert(249, "2026-01-01".into());
+        p.resize(230);
+        assert_eq!(
+            p.pages[&2].len(),
+            30,
+            "rows 200..230 stay, the rest is gone"
+        );
+        assert!(p.row(229).is_some());
+        assert!(p.row(230).is_none() && p.row_of(249).is_none());
+        assert!(p.knows(249), "the dates stay for membership checks");
+    }
+
+    #[test]
+    fn a_current_page_wins_over_a_stale_one_for_the_same_booking() {
+        let mut p = Pages::default();
+        p.reset(300);
+        // booking 150 was at row 150 (page 1, stale), an edit moved it to row 99 (page 0, current)
+        p.pages.insert(1, rows(100, &vec![("2026-01-01", 1); 100]));
+        p.refresh();
+        let mut first = rows(0, &vec![("2026-01-02", 1); 100]);
+        first[99].id = 150;
+        p.pages.insert(0, first);
+        p.stale.remove(&0);
+        assert_eq!(p.row_of(150), Some(99));
+        // only in a stale page: that row still counts for display
+        assert_eq!(p.row_of(160), Some(160));
+    }
+
+    #[test]
     fn the_day_jump_counts_a_lingering_booking_after_the_day() {
         let mut p = Pages::default();
         p.reset(10);
@@ -1554,6 +1655,38 @@ mod tests {
         assert_eq!(next_day("2026-06-15").as_deref(), Some("2026-06-16"));
         assert_eq!(next_day("2026-02-30"), None);
         assert_eq!(next_day("kein Datum"), None);
+    }
+
+    #[test]
+    fn a_booking_moved_to_another_day_is_still_a_member() {
+        let path =
+            std::env::temp_dir().join(format!("girocrab-members-{}.girocrab", std::process::id()));
+        let v = Vault::open(path.display().to_string(), vec![7; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let list = r#"{"account_ids":[],"category_id":null,"include_subcategories":true,
+            "uncategorized_only":false,"search":null,"date_from":null,"date_to":null,"limit":0,
+            "offset":0,"scope":"All","merchant_key":null,"direction":"All","checked":null,
+            "whole_days":false}"#;
+        let all = fetch_ids(&v, list, 0, 0).unwrap();
+        let (a, b) = (
+            all[0].clone(),
+            all.iter().find(|(_, d)| *d != all[0].1).unwrap().clone(),
+        );
+        // `b` is remembered on `a`'s day (as if an edit had changed its date since)
+        let mut by_day = HashMap::new();
+        by_day.insert(a.1.clone(), vec![a.0, b.0, -1]);
+        let m = members_in(&v, list, by_day);
+        assert!(
+            m.present.contains(&a.0) && m.present.contains(&b.0),
+            "{m:?}"
+        );
+        assert_eq!(m.moved, vec![(b.0, b.1.clone())]);
+        assert!(
+            m.checked.contains(&-1) && !m.present.contains(&-1),
+            "a deleted booking leaves"
+        );
+        drop(v);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
