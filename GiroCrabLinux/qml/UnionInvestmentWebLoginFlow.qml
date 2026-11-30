@@ -41,16 +41,23 @@ WebLoginFlow {
       return u.origin === origin && prefixes.some(p => u.pathname.startsWith(p));
     } catch { return false; }
   };
+  const bearer = headers => {
+    try {
+      const value = new Headers(headers || {}).get('authorization');
+      return value && /^Bearer /i.test(value) ? value : null;
+    } catch { return null; }
+  };
   const remember = (url, headers) => {
     if (!trusted(url)) return;
-    const value = new Headers(headers || {}).get('authorization');
-    if (value && /^Bearer /i.test(value)) authorization = value;
+    const value = bearer(headers);
+    if (value) authorization = value;
   };
   window.fetch = function(input, init) {
     const url = input instanceof Request ? input.url : String(input);
-    const headers = init?.headers || (input instanceof Request ? input.headers : {});
+    // The bearer this request sends, read before the page can change a shared Headers object.
+    const sent = trusted(url) ? bearer(init?.headers || (input instanceof Request ? input.headers : {})) : null;
     const response = nativeFetch.apply(this, arguments);
-    if (trusted(url)) response.then(r => { if (r.ok) remember(url, headers); }).catch(() => {});
+    if (sent) response.then(r => { if (r.ok) authorization = sent; }).catch(() => {});
     return response;
   };
   const open = XMLHttpRequest.prototype.open;
@@ -60,6 +67,8 @@ WebLoginFlow {
     const request = {url: String(url), headers: {}};
     requests.set(this, request);
     this.addEventListener('load', () => {
+      // A reopened XHR has a newer record; this listener belongs to a superseded request.
+      if (requests.get(this) !== request) return;
       if (this.status >= 200 && this.status < 300) remember(request.url, request.headers);
     }, {once:true});
     return open.apply(this, arguments);
@@ -78,12 +87,14 @@ WebLoginFlow {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 30000);
     try {
+      const sent = authorization;
       const r = await nativeFetch.call(window, origin + path, {
         method: 'GET', credentials: 'omit', redirect: 'error',
-        headers: {'Authorization':authorization, 'Accept':accept}, signal:controller.signal
+        headers: {'Authorization':sent, 'Accept':accept}, signal:controller.signal
       });
       if (!r.ok) {
-        if (r.status === 401 || r.status === 403) authorization = null;
+        // Keep a newer bearer the page stored while this request was pending.
+        if ((r.status === 401 || r.status === 403) && authorization === sent) authorization = null;
         throw new Error('Union Investment: Abruf fehlgeschlagen (HTTP ' + r.status + '). Bitte erneut anmelden.');
       }
       return await read(r);
@@ -96,7 +107,7 @@ WebLoginFlow {
   const MAX_PDF = 50 * 1024 * 1024;
   const tooLarge = () => new Error('Union Investment: Das Dokument ist zu groß.');
   const limitedBytes = async r => {
-    if (Number(r.headers.get('content-length')) > MAX_PDF) throw tooLarge();
+    if (Number(r.headers.get('content-length')) > MAX_PDF) { r.body?.cancel().catch(() => {}); throw tooLarge(); }
     const reader = r.body.getReader();
     const parts = [];
     let size = 0;
@@ -162,7 +173,8 @@ WebLoginFlow {
             docs.push({ownerIndex:owner[1], id:owner[2], attachmentId:owner[3], sentDate:m.sentDate, subject:typeof m.subject === 'string' ? m.subject : '', path:m.attachmentHref});
             continue;
           }
-          if (!match) { problem('Pfad ' + String(m.attachmentHref).replace(/\\d+/g, '#').slice(0, 60)); continue; }
+          // No path text in the message: a portal path may carry personal data.
+          if (!match) { problem('unbekannter Anhangspfad'); continue; }
           if (!depotNumber) { problem('Depotindex ' + Number(m.depotIndex) + ' unbekannt'); continue; }
           if (String(m.depotIndex) !== match[1]) { problem('Depotindex ' + Number(m.depotIndex) + ' weicht vom Pfad ab'); continue; }
           docs.push({depotNumber, id:match[2], attachmentId:match[3], sentDate:m.sentDate, subject:typeof m.subject === 'string' ? m.subject : '', path:m.attachmentHref});
@@ -255,7 +267,9 @@ WebLoginFlow {
                 if (!includeDocuments.checked || !flow.documentsOn) return null
                 progress = qsTr("Postbox auflisten …")
                 return run("return await window.__gcUnion.documents();", {}, gen)
-                    .then(list => AppModel.corePromise("pending_unioninvestment_documents", { connection_id: id, documents_json: list }))
+                    .then(list => AppModel.corePromise("pending_unioninvestment_documents", {
+                        connection_id: id, documents_json: list, vault_identity: identity
+                    }))
                     .then(pending => {
                         // QuirionFailureStreak: abort after 3 failures in a row (expired session, portal change).
                         let streak = 0

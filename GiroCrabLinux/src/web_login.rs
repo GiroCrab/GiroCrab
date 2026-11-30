@@ -263,7 +263,7 @@ pub fn call(method: &str, a: &Value, vault: fn() -> Result<Arc<Vault>, String>) 
         "import_unioninvestment_snapshot" => ok(pinned_vault()?
             .import_unioninvestment_snapshot(id()?, arg(a, "snapshot_json")?)
             .map_err(err)?),
-        "pending_unioninvestment_documents" => ok(vault()?
+        "pending_unioninvestment_documents" => ok(pinned_vault()?
             .pending_unioninvestment_documents(id()?, arg(a, "documents_json")?)
             .map_err(err)?),
         "import_unioninvestment_document" => ok(pinned_vault()?
