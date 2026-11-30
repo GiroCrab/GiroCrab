@@ -4765,6 +4765,13 @@ QtObject {
     property string settingsTab: "general"
     /// `--demo-settings banks:edit|add|remove`: sheet the bank settings open on appear.
     property string demoSettingsSheet: ""
+    /// AppVersionDisplay.text: the core version, the app version only when it differs (Sicherheit and
+    /// the line under every settings pane).
+    readonly property string versionText: {
+        const core = coreOrNull("core_version") || ""
+        const app = Qt.application.version
+        return app === "" || app === core ? core : core + " (App " + app + ")"
+    }
     function openSettings(tab) { if (tab) settingsTab = tab; showSettings = true }
     property bool showSyncLog: false
     property bool showHelp: false
