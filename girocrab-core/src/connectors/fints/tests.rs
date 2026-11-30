@@ -3779,4 +3779,37 @@ async fn a_failed_card_fetch_still_lists_the_holds_of_the_other_accounts() {
         r.warnings
     );
     assert_eq!(r.hold_prefix.as_deref(), Some(super::camt::HOLD_PREFIX));
+    // only the failed card keeps its holds, the giro account is reconciled
+    let giro = r
+        .accounts
+        .iter()
+        .find(|a| a.iban.replace(' ', "") == IBAN_A)
+        .map(|a| a.external_ref.clone())
+        .expect("giro account");
+    assert_eq!(r.holds_incomplete.len(), 1, "{:?}", r.holds_incomplete);
+    assert!(!r.holds_incomplete[0].is_empty());
+    assert!(
+        !r.holds_incomplete.contains(&giro),
+        "{:?}",
+        r.holds_incomplete
+    );
+}
+
+#[tokio::test]
+async fn an_empty_card_list_gives_no_requested_start() {
+    // #2155: a reply without card data proves no day, so old holds are not
+    // looked for from the requested start
+    const EMPTY_CARD: &str =
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIKKU:3:1:3+5232000011112222'";
+    let (url, _) = mock_bank(vec![ACCEPT, EMPTY_CARD]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1], "HKKKU": [1]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![
+        upd_acc("0532013000", "", IBAN_A, "Girokonto", &["HKCAZ"]),
+        upd_acc("5232000011112222", "", "", "Visa", &["HKKKU"]),
+    ];
+
+    let r = c.fetch(&test_ctx()).await.unwrap();
+
+    assert!(r.holds_since.is_empty(), "{:?}", r.holds_since);
 }

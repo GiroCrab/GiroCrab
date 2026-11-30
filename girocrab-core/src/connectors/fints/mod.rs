@@ -782,8 +782,10 @@ impl BankConnector for FinTsConnector {
                             errors.push(statements::truncated_warning(label));
                         }
                         if all_read && !truncated {
+                            // an empty list proves no day: a reply without card data
+                            // would otherwise retire every old hold since the start
                             let since = self.card_since(ctx);
-                            if !since.is_empty() {
+                            if !since.is_empty() && !t.is_empty() {
                                 result.holds_since.insert(label.clone(), since);
                             }
                         } else {
