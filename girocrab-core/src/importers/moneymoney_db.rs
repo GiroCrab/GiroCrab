@@ -747,16 +747,30 @@ fn apply_category_colors(
 /// explicit reset to inherit, which stamps `role_ms > 0`) was made in GiroCrab yet.
 /// The role keeps stamp 0 like the seeded ones: it is no user choice, so any
 /// choice on another device wins over it on sync.
+/// A category that shares its path with a category group lands in the
+/// group's category; it gets no role there, else the group's categories
+/// would inherit it.
 fn apply_category_roles(
     conn: &Connection,
     src: &Source,
     cache: &HashMap<String, i64>,
 ) -> CoreResult<()> {
-    for path in &src.categories.neutral_paths {
-        let key: String = path
-            .iter()
+    let key = |path: &[String]| -> String {
+        path.iter()
             .map(|p| format!("\u{1}{}", p.to_lowercase()))
-            .collect();
+            .collect()
+    };
+    let groups: HashSet<String> = src
+        .categories
+        .order
+        .iter()
+        .flat_map(|path| (1..path.len()).map(|n| key(&path[..n])))
+        .collect();
+    for path in &src.categories.neutral_paths {
+        let key = key(path);
+        if groups.contains(&key) {
+            continue;
+        }
         if let Some(id) = cache.get(&key) {
             conn.execute(
                 "UPDATE categories SET role = 'neutral'

@@ -7143,3 +7143,42 @@ fn role_reset_on_the_starter_tree_keeps_it_on_first_import() {
     assert_eq!((after.name, after.role), (cat.name, None));
     assert_eq!(stamp(&v), chosen);
 }
+
+/// A hidden category with the name of a category group at the same level
+/// lands in the group's category. It gives it no role, so the group's
+/// categories keep counting; other hidden categories still turn neutral (#931).
+#[test]
+fn hidden_category_named_like_a_group_leaves_the_group_role_alone() {
+    use crate::models::CategoryRole;
+
+    let path = fake_db_with(
+        false,
+        "ALTER TABLE categories ADD COLUMN showInDiagrams INTEGER DEFAULT 1;
+         INSERT INTO categories (rowid, name, type, group_key, sort, showInDiagrams) VALUES
+           (8, 'Haushalt', 1, 0, 99, 0),     -- like the group Haushalt
+           (9, 'Ausgelegt', 1, 0, 100, 0);",
+    );
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    assert!(p.ambiguous_category_paths.is_empty());
+    let mut o = options_from(&p, false);
+    o.accounts.clear();
+    v.import_moneymoney_database(path, PW.into(), o).unwrap();
+    let roles: HashMap<String, (Option<CategoryRole>, CategoryRole)> = v
+        .list_categories(None, None)
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.path, (c.role, c.effective_role)))
+        .collect();
+    assert_eq!(roles["Haushalt"], (None, CategoryRole::Consumption));
+    assert_eq!(
+        roles["Haushalt › Supermarkt"],
+        (None, CategoryRole::Consumption)
+    );
+    assert_eq!(
+        roles["Ausgelegt"],
+        (Some(CategoryRole::Neutral), CategoryRole::Neutral)
+    );
+}
