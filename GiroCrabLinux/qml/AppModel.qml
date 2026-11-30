@@ -2947,11 +2947,11 @@ QtObject {
     function assetPrice(symbol, date) {
         try { const p = core("asset_price_on", { symbol: symbol, date: date }); return p ? p.value_cents : null } catch (e) { return null }
     }
-    /// Value of one piece of an item on `date` (gold: price × fine weight).
+    /// Value of one piece of an item on `date` (metal: price × fine weight).
     function assetUnitValue(itemID, date) {
         try { const v = core("asset_unit_value_on", { item_id: itemID, date: date }); return v === undefined ? null : v } catch (e) { return null }
     }
-    /// Fetches missing gold prices (no request without automatic items), off the GUI thread.
+    /// Fetches missing metal prices (no request without automatic items), off the GUI thread.
     /// `userInitiated` shows the outcome; the automatic runs stay quiet.
     function refreshAssetPrices(userInitiated) {
         if (!isUnlocked || assetRefreshing) return
@@ -2960,8 +2960,8 @@ QtObject {
             assetRefreshing = false
             if (r.requested) { reloadAccounts(); reloadHistory() }
             if (!userInitiated) return
-            if (r.error !== null) toast = qsTr("Goldpreis konnte nicht geladen werden: %1").arg(r.error)
-            else if (r.requested) toast = qsTr("Goldpreis aktualisiert")
+            if (r.error !== null) toast = qsTr("Metallkurse konnten nicht geladen werden: %1").arg(r.error)
+            else if (r.requested) toast = qsTr("Metallkurse aktualisiert")
         }, err => {
             assetRefreshing = false
             if (userInitiated) toast = parseCoreError(err).message
