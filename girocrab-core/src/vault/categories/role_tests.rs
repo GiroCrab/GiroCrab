@@ -950,16 +950,14 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
                     FlowKind::Consumption
                 };
             }
-            // v47's name step for imported securities categories (`BookingFinisher::finish`)
-            let leaf = b
-                .category_path
-                .rsplit('›')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_lowercase();
-            let purchase = b.category_path.contains('›')
-                && matches!(leaf.as_str(), "wertpapieranlage" | "etf-sparpläne");
+            // v47's name step for imported securities categories (`BookingFinisher::finish`,
+            // `is_imported_security_purchase_category` / `is_security_sale_category`)
+            let parts: Vec<&str> = b.category_path.split('›').map(str::trim).collect();
+            let leaf = parts.last().map(|p| p.to_lowercase()).unwrap_or_default();
+            let purchase = parts.len() >= 2
+                && matches!(leaf.as_str(), "wertpapieranlage" | "etf-sparpläne")
+                && (parts[parts.len() - 2].eq_ignore_ascii_case("Sparen & Anlegen")
+                    || parts[parts.len() - 2].eq_ignore_ascii_case("Sparen & Investieren"));
             if !transfer_cat
                 && ((b.amount_cents < 0 && legacy == FlowKind::Consumption && purchase)
                     || (b.amount_cents > 0
