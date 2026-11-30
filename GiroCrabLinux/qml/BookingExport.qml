@@ -261,7 +261,7 @@ QtObject {
             const balances = {}
             for (const b of page.running_balances || []) balances[b.booking_id] = b.balance_cents
             done(rows, balances, tagNote)
-        }, failed)
+        }, e => failed(generation !== AppModel.vaultGeneration ? "" : e))
     }
 
     function exportPeriodLabel(preset, bookingIDs, o) {

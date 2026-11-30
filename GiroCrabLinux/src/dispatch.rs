@@ -2559,9 +2559,6 @@ mod tests {
         }
     }
 
-    /// Finpension (#975, ConnectionEditSheet.qml › „Finpension-Export importieren …“): the export
-    /// file is read here and imported once; an unrecognised file is an `InvalidInput` the sheet
-    /// tells apart from other errors (synthetic CSV as in girocrab-core's finpension tests).
     /// A rendered report that is not printed or saved is removed; a removal that fails is an error
     /// (it would stay in the temp folder unnoticed), one that is already gone is not.
     #[test]
@@ -2581,6 +2578,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Finpension (#975, ConnectionEditSheet.qml › „Finpension-Export importieren …“): the export
+    /// file is read here and imported once; an unrecognised file is an `InvalidInput` the sheet
+    /// tells apart from other errors (synthetic CSV as in girocrab-core's finpension tests).
     #[test]
     fn finpension_export_file_round_trip() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
