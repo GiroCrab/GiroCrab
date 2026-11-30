@@ -190,6 +190,14 @@ struct PrintSheet: View {
     // MARK: Output
 
     private func print() {
+        // The print panel offers "Save as PDF": in privacy mode or with a locked vault the report
+        // (amounts, counterparties, purposes) must not be built at all (CWE-200).
+        guard model.exportAllowed else {
+            #if os(macOS)
+            NSSound.beep()
+            #endif
+            return
+        }
         guard var r = report else { return }
         r.rows = selectedRows
         r.generatedAt = Date()
@@ -204,7 +212,12 @@ struct PrintSheet: View {
         let html = PrintReportBuilder.html(r, options: options, paper: paper)
         // The print panel opens as a sheet on the main window; close ours first.
         dismiss()
-        DispatchQueue.main.async { HTMLPrinter.shared.print(html: html, jobName: jobName, paper: paper) }
+        let model = model
+        DispatchQueue.main.async {
+            // Asked again right before the print panel opens (privacy mode / lock during the load).
+            HTMLPrinter.shared.print(html: html, jobName: jobName, paper: paper,
+                                     allowed: { [weak model] in model?.exportAllowed ?? false })
+        }
         #else
         let html = PrintReportBuilder.html(r, options: options)
         let controller = UIPrintInteractionController.shared
@@ -266,6 +279,12 @@ final class HTMLPrinter: NSObject, WKNavigationDelegate {
     private var webView: WKWebView?
     private var jobName = ""
     private var paperSize = NSSize(width: 595, height: 842)
+    /// Whether the report may still be shown: checked when the job starts and again right before the
+    /// print panel (with "Save as PDF") opens, so privacy mode or a vault lock during the load cancels it (CWE-367).
+    private var isAllowed: @MainActor () -> Bool = { false }
+
+    /// Whether a report is being loaded for (or shown in) the print panel.
+    var isPending: Bool { webView != nil }
 
     /// Paper of the user's page setup in its orientation (landscape = wider than
     /// high), used to lay out the report pages.
@@ -278,7 +297,10 @@ final class HTMLPrinter: NSObject, WKNavigationDelegate {
             : .init(widthMM: short, heightMM: long)
     }
 
-    func print(html: String, jobName: String, paper: PrintReportBuilder.Paper) {
+    func print(html: String, jobName: String, paper: PrintReportBuilder.Paper,
+               allowed: @escaping @MainActor () -> Bool) {
+        guard allowed() else { return }
+        isAllowed = allowed
         self.jobName = jobName
         self.paperSize = NSSize(width: paper.widthMM * 72 / 25.4, height: paper.heightMM * 72 / 25.4)
         // One page wide in CSS pixels (96 per inch), so the laid-out pages are not reflowed.
@@ -297,6 +319,13 @@ final class HTMLPrinter: NSObject, WKNavigationDelegate {
     }
 
     private func runPrint(_ web: WKWebView) {
+        guard isAllowed() else {
+            // Privacy mode or a locked vault since the job started: drop the report, no print panel.
+            web.stopLoading()
+            webView?.stopLoading()
+            webView = nil
+            return
+        }
         let info = NSPrintInfo.shared.copy() as! NSPrintInfo
         info.paperSize = paperSize
         info.orientation = paperSize.width > paperSize.height ? .landscape : .portrait
