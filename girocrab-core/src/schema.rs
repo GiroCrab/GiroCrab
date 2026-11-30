@@ -89,7 +89,8 @@
 //! - 50: repair (#1715, #2114): a booking a FinTS account stored twice, under its MT940 and
 //!   its camt id, becomes one row (`connectors::merge_switched_duplicates`). Both stay when
 //!   the MT940 row carries data the repair cannot move (split parts or a newer removal of
-//!   them, documents, refund, loan or securities links).
+//!   them, documents, refund links, offline-loan payments); loan and securities links move
+//!   to the camt row.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run

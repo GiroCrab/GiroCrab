@@ -10,14 +10,15 @@ use super::*;
 /// ([`switched_source_candidates`], one-to-one): same account, booking and
 /// value date, amount, purpose and counterparty. The MT940 row (`c…`) goes and
 /// the camt row stays. An MT940 row that carries data a merge cannot move
-/// (split parts, a newer removal of split parts, documents, refund, loan or
-/// securities links) stays beside it.
+/// (split parts, a newer removal of split parts, documents, refund links,
+/// offline-loan payments) stays beside it.
 /// A later fetch skips the deleted id, so the booking is not stored again.
 /// A pair a fetch matches only by the original counterparty (#1721) is not
 /// found: the vault does not store that name, so both rows stay.
 /// Category, note, check mark and tags move like a sync merge moves them: the
 /// newer edit stamp wins. The stamps stay as they were, so two devices that run
 /// this step agree, and an edit made after the step on any device still wins.
+/// Loan and securities links move to the camt row too.
 pub(crate) fn merge_switched_duplicates(conn: &Connection) -> CoreResult<()> {
     let mt940 = format!("{CONTENT_ID_PREFIX}{}", "[0-9a-f]".repeat(16));
     // `+m.external_id`: the GLOB's prefix `c` would otherwise range-scan the
@@ -80,10 +81,8 @@ fn fixed_data(conn: &Connection, id: i64, camt: i64) -> CoreResult<bool> {
              OR EXISTS (SELECT 1 FROM booking_documents WHERE booking_id = ?1)
              OR EXISTS (SELECT 1 FROM refund_links
                          WHERE (refund_id = ?1 OR original_id = ?1) AND deleted_ms IS NULL)
-             OR EXISTS (SELECT 1 FROM loan_links WHERE transaction_id = ?1)
              OR EXISTS (SELECT 1 FROM offline_loan_payments
                          WHERE payment_id = ?1 OR source_id = ?1)
-             OR EXISTS (SELECT 1 FROM security_transactions WHERE cash_transaction_id = ?1)
              OR ((SELECT splits_ms FROM transactions WHERE id = ?1)
                      > (SELECT splits_ms FROM transactions WHERE id = ?2)
                  AND EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id = ?2))",
@@ -159,6 +158,18 @@ fn merge_into(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
     conn.execute(
         "UPDATE transactions SET salary_flag = (SELECT salary_flag FROM transactions WHERE id = ?1)
           WHERE id = ?2 AND salary_flag IS NULL",
+        params![from, to],
+    )?;
+    // Loan and securities links move instead of keeping `from`: whether a
+    // device knows such a link must not decide which row goes. Another device
+    // may delete `from` without it, and that deletion would drop the link here.
+    // A link `to` already has stays (a loan link per booking).
+    conn.execute(
+        "UPDATE OR IGNORE loan_links SET transaction_id = ?2 WHERE transaction_id = ?1",
+        params![from, to],
+    )?;
+    conn.execute(
+        "UPDATE security_transactions SET cash_transaction_id = ?2 WHERE cash_transaction_id = ?1",
         params![from, to],
     )?;
     crate::sync_merge::soft_delete_booking(conn, from)
@@ -360,20 +371,32 @@ mod tests {
         assert_eq!(live(&conn), [m, c]);
     }
 
-    /// A securities transaction's cash booking stays: the link keeps a live row.
+    /// A manual loan link and a securities cash link move to the camt row, so
+    /// a device that knows them decides like one that does not: the MT940 row
+    /// goes on both, and no deletion from another device drops the links.
     #[test]
-    fn mt940_row_linked_to_a_securities_transaction_stays() {
+    fn loan_and_securities_links_move_to_the_camt_row() {
         let conn = vault();
         let m = mt940(&conn, 1);
         let c = camt(&conn, "R1");
-        conn.execute(
-            "INSERT INTO security_transactions(account_id, external_id, booking_date,
-                 cash_transaction_id) VALUES (1, 'wp-1', '2026-11-20', ?1)",
-            [m],
-        )
+        conn.execute_batch(&format!(
+            "INSERT INTO accounts(id, group_id, external_ref, name) VALUES (2, 1, 'l', 'Darlehen');
+             INSERT INTO loan_links(transaction_id, loan_account_id, source) VALUES ({m}, 2, 'manual');
+             INSERT INTO security_transactions(account_id, external_id, booking_date,
+                 cash_transaction_id) VALUES (1, 'wp-1', '2026-11-20', {m});"
+        ))
         .unwrap();
         merge_switched_duplicates(&conn).unwrap();
-        assert_eq!(live(&conn), [m, c]);
+        assert_eq!(live(&conn), [c]);
+        let links: (i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT transaction_id FROM loan_links WHERE loan_account_id = 2),
+                        (SELECT cash_transaction_id FROM security_transactions)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(links, (c, c));
     }
 
     /// The MT940 row's split parts were removed after the camt row was split:
