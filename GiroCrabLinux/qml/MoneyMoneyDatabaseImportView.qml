@@ -116,9 +116,10 @@ ColumnLayout {
 
     readonly property var visibleSteps: needsEnableBankingSetup ? ["source", "accounts", "banks", "enableBanking"] : ["source", "accounts", "banks"]
     readonly property bool isLastStep: visibleSteps[visibleSteps.length - 1] === step
-    readonly property bool canContinue: step === "source" ? (filePath !== "" && !loading)
+    // not while a preview is read again (statements folder): it can still ask for a target (#1993)
+    readonly property bool canContinue: !loading && (step === "source" ? filePath !== ""
         : step === "accounts" ? Object.keys(choices).some(k => choices[k].selected) && !undecidedSelected
-        : step === "banks" ? !categoriesAmbiguous : true
+        : step === "banks" ? !categoriesAmbiguous : true)
     // categories are to be imported, but some paths name no single category (#1992)
     readonly property bool categoriesAmbiguous: importCategories && ambiguousCategoryPaths.length > 0
     // the tree's ambiguous paths plus those of the chosen accounts' bookings (#2133)
@@ -356,7 +357,7 @@ ColumnLayout {
     }
 
     function runImport() {
-        if (!preview) return
+        if (!preview || loading) return
         error = ""
         // a reloaded preview (statements folder) can leave a target to choose (#1993)
         if (!Object.keys(choices).some(k => choices[k].selected) || undecidedSelected) { go("accounts"); return }

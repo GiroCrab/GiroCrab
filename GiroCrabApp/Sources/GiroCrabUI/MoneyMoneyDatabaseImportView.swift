@@ -248,6 +248,8 @@ struct MoneyMoneyDatabaseImportView: View {
     private var isLastStep: Bool { visibleSteps.last == step }
 
     private var canContinue: Bool {
+        // a preview being read again (statements folder) can still ask for a target (#1993)
+        guard !loading else { return false }
         switch step {
         case .source: return fileURL != nil && !loading
         case .accounts: return Choice.ready(choices.values)
@@ -1069,7 +1071,7 @@ struct MoneyMoneyDatabaseImportView: View {
     }
 
     private func runImport() {
-        guard let url = fileURL, let preview else { return }
+        guard let url = fileURL, let preview, !loading else { return }
         error = nil
         // a reloaded preview (statements folder) can leave a target to choose (#1993)
         guard Choice.ready(choices.values) else { go(.accounts); return }
