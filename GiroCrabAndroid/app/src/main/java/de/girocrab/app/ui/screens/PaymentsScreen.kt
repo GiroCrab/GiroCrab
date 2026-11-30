@@ -139,6 +139,15 @@ fun expandStandingOrders(
     }
 }
 
+/**
+ * The next run per order for the standing-order card: the earliest core-reported run on or after
+ * [today]. Like the planned tab, a run from a snapshot loaded before midnight is history, not next.
+ */
+fun nextStandingOrderRuns(runs: List<StandingOrderRun>, today: LocalDate): Map<String, LocalDate> =
+    runs.filter { it.date >= today }
+        .groupBy { it.orderId }
+        .mapValues { (_, list) -> list.minOf { it.date } }
+
 /** Detects monthly recurring expenses: ≥3 distinct months, amounts within 10 % of each other. */
 fun detectRecurring(bookings: List<Booking>, today: LocalDate): List<RecurringContract> =
     bookings.filter { it.amountCents < 0 && it.counterparty.isNotBlank() }
@@ -512,7 +521,11 @@ private fun TotalCell(label: String, cents: Long, masked: Boolean, modifier: Mod
 
 @Composable
 private fun StandingOrdersTab(state: AppUiState, today: LocalDate, masked: Boolean) {
-    val orders = state.data.standingOrders.sortedBy { it.nextDate ?: LocalDate.MAX }
+    // Checked against today, not taken from the snapshot: one loaded before midnight still carries
+    // yesterday's run as the order's next date.
+    val nextRuns = nextStandingOrderRuns(state.data.standingOrderRuns, today)
+    fun nextOf(o: StandingOrder): LocalDate? = nextRuns[o.id] ?: o.nextDate?.takeUnless { it < today }
+    val orders = state.data.standingOrders.sortedBy { nextOf(it) ?: LocalDate.MAX }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (orders.isEmpty()) item { Text("Keine Daueraufträge vorhanden.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         items(orders, key = { it.id }) { o ->
@@ -525,8 +538,8 @@ private fun StandingOrdersTab(state: AppUiState, today: LocalDate, masked: Boole
                     }
                     Text(if (masked) "••••" else formatIban(o.iban), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (o.purpose.isNotBlank() && !masked) Text(o.purpose, style = MaterialTheme.typography.bodySmall)
-                    val next = o.nextDate
-                    val note = o.noNextRunNote(today)
+                    val next = nextOf(o)
+                    val note = o.copy(nextDate = next).noNextRunNote(today)
                     Text(
                         "${o.rhythm} · seit ${o.firstDate.format(dateFmt)} · " +
                             "nächste Ausführung ${next?.format(dateFmt) ?: note}" +

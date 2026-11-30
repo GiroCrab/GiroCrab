@@ -56,4 +56,22 @@ class StandingOrderHorizonTest {
         )
         assertEquals(0, foreign.size)
     }
+
+    /** The card follows the tab: a run that passed since the snapshot is not the next one. */
+    @Test
+    fun theCardSkipsARunThatPassedSinceTheSnapshot() {
+        val runs = listOf(
+            StandingOrderRun("so1", LocalDate.parse("2026-11-25")),
+            StandingOrderRun("so1", LocalDate.parse("2026-12-01")),
+            StandingOrderRun("so2", LocalDate.parse("2026-11-20")),
+        )
+        // so2 has no run left: it gets no date, so the card shows its note instead.
+        assertEquals(mapOf("so1" to LocalDate.parse("2026-12-01")), nextStandingOrderRuns(runs, today))
+    }
+
+    @Test
+    fun aRunTodayIsStillTheNextOne() {
+        val runs = listOf(StandingOrderRun("so1", LocalDate.parse("2026-12-01")), StandingOrderRun("so1", today))
+        assertEquals(today, nextStandingOrderRuns(runs, today)["so1"])
+    }
 }
