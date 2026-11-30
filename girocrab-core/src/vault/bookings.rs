@@ -403,10 +403,6 @@ impl BookingFinisher {
             self.paypal_accounts.contains(&t.account_id),
             top_role,
         );
-        // MoneyMoney imports can retain their category names without a built-in
-        // GiroCrab category role. Recognise the specific security-purchase category
-        // rather than treating every custom savings category as an investment.
-        // This runs on reads, so previously imported bookings are covered too.
         t.is_salary = crate::salary::is_salary(t, &self.salary_ibans);
         // A salary stays income although its booking text names a transfer
         // (comdirect: "Übertrag / Überweisung"); a transfer category still wins.
@@ -425,6 +421,10 @@ impl BookingFinisher {
                 FlowKind::Consumption
             };
         }
+        // MoneyMoney imports can retain their category names without a built-in
+        // GiroCrab category role. Recognise the specific security-purchase category
+        // rather than treating every custom savings category as an investment.
+        // This runs on reads, so previously imported bookings are covered too.
         if !transfer_category
             && ((t.amount_cents < 0
                 && t.flow == FlowKind::Consumption
