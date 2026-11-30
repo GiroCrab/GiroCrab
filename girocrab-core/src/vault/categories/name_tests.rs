@@ -9,6 +9,7 @@ fn raw(id: i64, parent: Option<i64>, name: &str, uuid: &str) -> RawCategoryRow {
         String::new(),
         0,
         None,
+        None,
         Some(uuid.into()),
     )
 }
@@ -29,14 +30,14 @@ fn disambiguate_category_rows_assigns_uuid_ordered_suffixes_and_clean_edit_names
     // Lower UUID keeps the plain name even when its local ID differs; higher UUID
     // skips "(2)" because a literal "Sparen (2)" sibling already reserves it.
     assert_eq!(by_id(10).2, "sparen");
-    assert_eq!(by_id(10).7, "sparen");
+    assert_eq!(by_id(10).8, "sparen");
     assert_eq!(by_id(20).2, "Sparen (3)");
-    assert_eq!(by_id(20).7, "Sparen");
+    assert_eq!(by_id(20).8, "Sparen");
     assert_eq!(by_id(30).2, "Sparen (2)");
-    assert_eq!(by_id(30).7, "Sparen (2)");
+    assert_eq!(by_id(30).8, "Sparen (2)");
     // Different parent does not collide with top-level siblings.
     assert_eq!(by_id(40).2, "Sparen");
-    assert_eq!(by_id(40).7, "Sparen");
+    assert_eq!(by_id(40).8, "Sparen");
 }
 
 #[test]

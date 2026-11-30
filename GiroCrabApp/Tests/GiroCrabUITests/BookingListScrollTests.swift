@@ -18,7 +18,7 @@ final class BookingListScrollTests: XCTestCase {
                           styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0 // nothing flashes up on the developer's screen
-        window.contentView = NSHostingView(rootView: MainSplitView().environment(model).environment(\.bookingDensity, .standard))
+        window.contentView = NSHostingView(rootView: MainSplitView().environment(model).environment(\.bookingDensity, .spacious)) // rows keep their height when selected (#1748)
         window.orderFront(nil)
         try await wait(for: "list") { (try? self.list()) != nil }
     }

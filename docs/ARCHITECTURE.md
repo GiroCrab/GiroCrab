@@ -52,7 +52,8 @@ and `migrate` runs the missing ones in a single transaction.
 | 45 | `offline_loan_payments` (#1970): source links between original bookings and mirrored principal payments, and `offline_loan_source_moves` for booking replacements. |
 | 46 | crypto holdings (#1836): `crypto_positions` (ticker, quantity, purchase price per unit; merged by uuid, newest edit wins) and `crypto_prices` (the last EUR price per ticker). The positions are written into `holdings` of their depot. |
 | 47 | Replace the unique live sibling-name index with a lookup index. Separate category UUIDs can share a name. Older schema-aware clients refuse the upgraded snapshot before merging it. |
-| 48+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 48 | `categories.role` / `role_ms`: financial role of a category, inherited down the tree (#931); seeded with stamp 0: `investment`/`loan`/`neutral` only where `builtin_role` decided the classification before, plus the defaults `income` (top-level `Einnahmen`) and `salary` (`Gehalt`), which change no classification yet |
+| 49+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 
