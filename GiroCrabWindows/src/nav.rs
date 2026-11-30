@@ -478,11 +478,14 @@ fn build_with(
             } else {
                 let mut sums: std::collections::BTreeMap<String, i64> =
                     std::collections::BTreeMap::new();
-                for a in members
-                    .iter()
-                    .filter(|a| counts(a) && !a.currency.is_empty())
-                {
-                    *sums.entry(a.currency.clone()).or_insert(0) += a.balance_cents;
+                // no currency counts as EUR, codes upper case, like the core (#2154)
+                for a in members.iter().filter(|a| counts(a)) {
+                    let code = if a.currency.is_empty() {
+                        "EUR".to_string()
+                    } else {
+                        a.currency.to_ascii_uppercase()
+                    };
+                    *sums.entry(code).or_insert(0) += a.balance_cents;
                 }
                 let eur = sums.remove("EUR");
                 sums.into_iter()
@@ -490,17 +493,8 @@ fn build_with(
                     .collect()
             };
             if totals.is_empty() {
-                // no counted account with a currency: show an EUR sum like
-                // Linux and macOS (#1844); only currency-less accounts remain,
-                // so nothing is summed across currencies
-                let cents: i64 = match core {
-                    Some(g) => g.balance_cents,
-                    None => members
-                        .iter()
-                        .filter(|a| counts(a))
-                        .map(|a| a.balance_cents)
-                        .sum(),
-                };
+                // no counted account: show an EUR sum like Linux and macOS (#1844)
+                let cents = core.map_or(0, |g| g.balance_cents);
                 totals.push(("EUR".to_string(), cents));
             }
             let text = totals
@@ -1169,6 +1163,23 @@ mod tests {
             group_amount(&rows, "Privat").as_deref(),
             Some(crate::daily::MASK)
         );
+    }
+
+    #[test]
+    fn currency_less_account_reads_the_same_with_and_without_search() {
+        let mut cash = account(1, "Kasse", "A", AccountKind::Cash, 100);
+        cash.currency = String::new();
+        cash.user_group_uuid = Some("x".into());
+        // core balances after #2154: no currency counts as EUR
+        let groups = [user_group("x", "X", None, 0, true, &[("EUR", 100)])];
+        let accounts = [cash];
+        let folded = HashSet::new();
+        for query in ["", "kasse"] {
+            let mut inp = input(&accounts, &[], &folded, GroupMode::Groups, query);
+            inp.user_groups = &groups;
+            let rows = build_with(&inp, &HashSet::new(), &money);
+            assert_eq!(group_amount(&rows, "X").as_deref(), Some("100 EUR"));
+        }
     }
 
     #[test]

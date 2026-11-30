@@ -1074,15 +1074,24 @@ impl Vault {
         // (own switch, group, archiving). Review point on #1100: an excluded
         // group's header keeps showing its own balance — the exclusion only
         // pulls it out of the overview figures, never zeroes its own sum.
+        // an account without a currency counts as EUR, codes upper case,
+        // like „Alle Konten“ (#2154)
+        let code = |a: &Account| -> String {
+            if a.currency.is_empty() {
+                "EUR".into()
+            } else {
+                a.currency.to_ascii_uppercase()
+            }
+        };
         let sum = |v: &[Account]| {
             v.iter()
-                .filter(|a| a.currency == "EUR" && a.in_total)
+                .filter(|a| code(a) == "EUR" && a.in_total)
                 .map(|a| a.balance_cents)
                 .sum()
         };
         let sum_own = |v: &[Account]| {
             v.iter()
-                .filter(|a| a.currency == "EUR" && a.include_in_total && a.archived_unix.is_none())
+                .filter(|a| code(a) == "EUR" && a.include_in_total && a.archived_unix.is_none())
                 .map(|a| a.balance_cents)
                 .sum()
         };
@@ -1095,8 +1104,8 @@ impl Vault {
                 } else {
                     a.in_total
                 };
-                if counts && !a.currency.is_empty() {
-                    *m.entry(a.currency.clone()).or_insert(0) += a.balance_cents;
+                if counts {
+                    *m.entry(code(a)).or_insert(0) += a.balance_cents;
                 }
             }
             m
