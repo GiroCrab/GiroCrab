@@ -784,6 +784,28 @@
         }
       }
     },
+    "%lld Belege löschen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete %lld Documents…"
+          }
+        }
+      }
+    },
+    "%lld Belege löschen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete %lld Documents?"
+          }
+        }
+      }
+    },
     "%lld Belege nach „%@“ exportiert" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -791,6 +813,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld receipts exported to “%@”"
+          }
+        }
+      }
+    },
+    "%lld Belege werden unwiderruflich gelöscht." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld documents will be deleted permanently."
           }
         }
       }
@@ -972,6 +1005,17 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "%lld Dokumente ausgewählt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld Documents Selected"
           }
         }
       }
@@ -12789,6 +12833,17 @@
         }
       }
     },
+    "Die Vorschau zeigt ein einzelnes Dokument." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The preview shows a single document."
+          }
+        }
+      }
+    },
     "Die Webseite meldet:" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24064,6 +24119,17 @@
         }
       }
     },
+    "Logos" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Logos"
+          }
+        }
+      }
+    },
     "Logos aus dem Internet laden" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27909,6 +27975,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Without a provider, GiroCrab shows the bundled brand marks, otherwise monograms and category symbols. With a provider, favicons are fetched and cached encrypted in the vault. Only the merchant domain (e.g. lidl.de) is sent – no amounts, no account data."
+          }
+        }
+      }
+    },
+    "Ohne Anbieter zeigt GiroCrab mitgelieferte Markenzeichen, sonst Monogramme und Symbole. Mit Anbieter werden Logos für Händler in Buchungen sowie für Banken und Broker in der Seitenleiste und bei den Bankzugängen geladen und verschlüsselt im Tresor zwischengespeichert. Übertragen wird nur die Website-Domain (z. B. lidl.de) – keine Beträge, keine Kontodaten. Wer Händler-Logos schon eingeschaltet hat, sieht damit auch die Logos der Banken." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Without a provider, GiroCrab shows bundled brand marks, otherwise monograms and symbols. With a provider, logos are loaded for merchants in bookings and for banks and brokers in the sidebar and the bank connections, and cached encrypted in the vault. Only the website domain (e.g. lidl.de) is sent – no amounts, no account data. If you already turned merchant logos on, you will see the banks' logos too."
           }
         }
       }
