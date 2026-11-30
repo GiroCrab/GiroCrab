@@ -894,6 +894,7 @@ impl Vault {
                         budget_cents: k.6,
                         role: k.7,
                         effective_role,
+                        inherited_role,
                     });
                     walk(
                         Some(k.0),

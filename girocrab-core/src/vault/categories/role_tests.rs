@@ -1587,3 +1587,116 @@ fn import_reusing_a_builtin_root_keeps_its_seeded_role() {
     assert_eq!(after.role, Some(CategoryRole::Investment));
     assert_eq!(after.effective_role, CategoryRole::Investment);
 }
+
+/// `inherited_role` is what "inherit" would give: the parent's effective role, also
+/// when the category has a role of its own (#931).
+#[test]
+fn inherited_role_is_the_parent_effective_role() {
+    let dir = crate::test_support::TempDir::new("roles-inherited");
+    let v = vault(&dir);
+    let root = v
+        .create_category("Finanzen".into(), None, "tag".into(), "".into())
+        .unwrap();
+    let child = v
+        .create_category("Kaution".into(), Some(root), "tag".into(), "".into())
+        .unwrap();
+    let find = |id: i64| {
+        let c = v
+            .list_categories(None, None)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == id)
+            .unwrap();
+        (c.effective_role, c.inherited_role)
+    };
+    assert_eq!(
+        find(root),
+        (CategoryRole::Consumption, CategoryRole::Consumption)
+    );
+    v.set_category_role(root, Some(CategoryRole::Investment))
+        .unwrap();
+    assert_eq!(
+        find(root),
+        (CategoryRole::Investment, CategoryRole::Consumption)
+    );
+    assert_eq!(
+        find(child),
+        (CategoryRole::Investment, CategoryRole::Investment)
+    );
+    v.set_category_role(child, Some(CategoryRole::Neutral))
+        .unwrap();
+    assert_eq!(
+        find(child),
+        (CategoryRole::Neutral, CategoryRole::Investment)
+    );
+}
+
+/// The picker offers "inherit" and all six roles; `Income` and `Salary` say that they
+/// have no effect yet (ADR 0003).
+#[test]
+fn role_choices_offer_inherit_and_every_role() {
+    use crate::models::category_role_choices;
+    use CategoryRole::*;
+    let entries = |role, inherited| {
+        category_role_choices(role, inherited)
+            .into_iter()
+            .map(|c| (c.role, c.label, c.selected))
+            .collect::<Vec<_>>()
+    };
+    with_language(Lang::De, || {
+        assert_eq!(
+            entries(None, Investment),
+            [
+                (None, "Erben (aktuell: Investment)".to_string(), true),
+                (Some(Consumption), "Konsum".into(), false),
+                (Some(Income), "Einkommen (noch ohne Wirkung)".into(), false),
+                (Some(Salary), "Gehalt (noch ohne Wirkung)".into(), false),
+                (Some(Investment), "Investment".into(), false),
+                (Some(Loan), "Darlehen".into(), false),
+                (Some(Neutral), "Neutral".into(), false),
+            ]
+        );
+        for role in [Consumption, Income, Salary, Investment, Loan, Neutral] {
+            let picked = entries(Some(role), Income);
+            assert_eq!(picked.len(), 7);
+            assert!(picked.iter().all(|e| e.2 == (e.0 == Some(role))));
+            assert_eq!(picked[0].1, "Erben (aktuell: Einkommen)");
+        }
+    });
+    with_language(Lang::En, || {
+        let labels: Vec<String> = category_role_choices(None, Salary)
+            .into_iter()
+            .map(|c| c.label)
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Inherit (currently: Salary)",
+                "Spending",
+                "Income (no effect yet)",
+                "Salary (no effect yet)",
+                "Investment",
+                "Loan",
+                "Neutral",
+            ]
+        );
+    });
+}
+
+/// The seeded `Gehalt` category shows its role as the picker's choice (#931).
+#[test]
+fn seeded_salary_category_shows_its_role_in_the_picker() {
+    let dir = crate::test_support::TempDir::new("roles-picker-salary");
+    let v = vault(&dir);
+    v.seed_starter_categories().unwrap();
+    let salary = v
+        .list_categories(None, None)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.role == Some(CategoryRole::Salary))
+        .expect("the starter tree seeds a salary category");
+    let choices = crate::models::category_role_choices(salary.role, salary.inherited_role);
+    let selected: Vec<_> = choices.iter().filter(|c| c.selected).collect();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].role, Some(CategoryRole::Salary));
+}

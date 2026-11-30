@@ -588,6 +588,63 @@ impl CategoryRole {
             _ => None,
         }
     }
+
+    /// Display name of the role, in the core's UI language.
+    pub fn label(self) -> &'static str {
+        crate::i18n::tr(match self {
+            Self::Consumption => "Konsum",
+            Self::Income => "Einkommen",
+            Self::Salary => "Gehalt",
+            Self::Investment => "Investment",
+            Self::Loan => "Darlehen",
+            Self::Neutral => "Neutral",
+        })
+    }
+
+    /// Whether choosing the role changes how bookings count. `Income` and `Salary`
+    /// are stored and inherited but have no effect yet (ADR 0003, #931).
+    pub fn has_effect(self) -> bool {
+        !matches!(self, Self::Income | Self::Salary)
+    }
+}
+
+/// One entry of the role picker of a category (#931).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CategoryRoleChoice {
+    /// What to pass to `Vault::set_category_role`; `None` = inherit from the parent.
+    pub role: Option<CategoryRole>,
+    pub label: String,
+    /// The category's current setting.
+    pub selected: bool,
+}
+
+/// The entries of the role picker for a category with `role` (`Category.role`) and
+/// `inherited_role` (`Category.inherited_role`): "inherit" first, then every role. A role
+/// without effect yet (`Income`, `Salary`) says so in its label (ADR 0003). Every front end
+/// shows this list as it is.
+pub fn category_role_choices(
+    role: Option<CategoryRole>,
+    inherited_role: CategoryRole,
+) -> Vec<CategoryRoleChoice> {
+    use CategoryRole::*;
+    let inherit = CategoryRoleChoice {
+        role: None,
+        label: crate::i18n::trf("Erben (aktuell: {0})", &[&inherited_role.label()]),
+        selected: role.is_none(),
+    };
+    let roles = [Consumption, Income, Salary, Investment, Loan, Neutral]
+        .into_iter()
+        .map(|r| CategoryRoleChoice {
+            role: Some(r),
+            label: if r.has_effect() {
+                r.label().to_string()
+            } else {
+                crate::i18n::trf("{0} (noch ohne Wirkung)", &[&r.label()])
+            },
+            selected: role == Some(r),
+        });
+    std::iter::once(inherit).chain(roles).collect()
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -618,6 +675,10 @@ pub struct Category {
     /// Resolved financial role after inheriting down the category tree (root default: `Consumption`).
     #[cfg_attr(feature = "serde", serde(default))]
     pub effective_role: CategoryRole,
+    /// The role this category gets when set to inherit: its parent's `effective_role`
+    /// (`Consumption` at the top level). The role picker shows it (#931).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub inherited_role: CategoryRole,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

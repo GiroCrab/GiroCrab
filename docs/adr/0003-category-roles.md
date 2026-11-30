@@ -165,8 +165,9 @@ role, and one without inherits from its new parent. The schema step `category_ro
     over the category's name also removed its classification.
   - Moving `ETF-Sparpläne` or `Aktien` to the top level after the update gives `Consumption`
     until the user sets a role; before, the keyword check made them investments.
-- `Income` and `Salary` are stored, inherited and synced but change nothing yet. A role editor
-  hides them or ships together with their effect.
+- `Income` and `Salary` are stored, inherited and synced but change nothing yet. The role
+  editor offers them anyway, so users can set up their categories before the effect lands; its
+  labels mark them as without effect (`category_role_choices`).
 - Re-evaluate this ADR when roles are to beat the other heuristics, when split parts are
   classified per part (#1662), or when a second axis beyond direction and role is needed.
 

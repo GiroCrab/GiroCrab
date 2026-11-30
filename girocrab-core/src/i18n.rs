@@ -2443,6 +2443,13 @@ fn english(de: &str) -> Option<&'static str> {
         "Am Socket-Pfad liegt bereits eine andere Datei." => {
             "Another file already exists at the socket path."
         }
+        "Konsum" => "Spending",
+        "Einkommen" => "Income",
+        "Investment" => "Investment",
+        "Darlehen" => "Loan",
+        "Neutral" => "Neutral",
+        "Erben (aktuell: {0})" => "Inherit (currently: {0})",
+        "{0} (noch ohne Wirkung)" => "{0} (no effect yet)",
         _ => return None,
     })
 }
