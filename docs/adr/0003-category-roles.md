@@ -6,16 +6,17 @@
 
 ## Context
 
-This ADR accompanies #1833. Where it describes current behaviour, it means the code after that
-PR, so it is merged together with or after #1833.
+This ADR was written for #1833. That PR was split into seven parts, all merged: #2050, #2071,
+#2194, #2207, #2218, #2227 and #2210. Where the ADR describes current behaviour, it means the
+code after them.
 
 The core classifies a booking (`FlowKind`) when it reads it, in `classify_by_kind`
 ([`merchants.rs`](../../girocrab-core/src/merchants.rs)) and `BookingFinisher`
 ([`vault/bookings.rs`](../../girocrab-core/src/vault/bookings.rs)), from several signals: text
 keywords, bundled merchant kinds, account kinds, own IBANs, payment-service pairing, salary
-marks, loan links and the category. Before #1833 the category contributed the `builtin_role`
-of its top-level ancestor (#678), plus whether any ancestor was a transfer category. That
-leaves gaps:
+marks, loan links and the category. Before the role model the category contributed the
+`builtin_role` of its top-level ancestor (#678), plus whether any ancestor was a transfer
+category. That left gaps:
 
 1. **Custom categories have no meaning.** A user cannot mark a category of their own as neutral
    (outlays, deposits, money passed on), investment or loan.
@@ -97,6 +98,8 @@ counterpart booking.
 - The migration and the importers set a role only where nobody chose one
   (`role IS NULL AND role_ms = 0`), and keep stamp `0`: what the core sets itself is no choice,
   so any user choice wins over it on sync.
+- A chosen role, including an explicit "inherit", counts as a change to the starter tree: a
+  database import no longer replaces that tree.
 
 ### Existing vaults keep their classification
 
@@ -118,9 +121,15 @@ the later steps of #931:
 Every other category starts without a role and inherits from its parent. A built-in category
 moved elsewhere thus keeps the classification its position gave it; `Gehalt` under
 `Umbuchungen` stays `Neutral`, under `Sparen & Investieren` `Investment`. These roles are ones nobody chose (stamp `0`), so any user
-choice wins over them. From then on only roles count: a moved category keeps its explicit
-role, and one without inherits from its new parent. The schema step `category_roles` in
-[`schema.rs`](../../girocrab-core/src/schema.rs) implements this.
+choice wins over them. From then on roles count instead of names: a moved category keeps its
+explicit role, and one without inherits from its new parent. The schema step `category_roles`
+in [`schema.rs`](../../girocrab-core/src/schema.rs) implements this.
+
+One name check stays, for imported securities categories: purchases in `Wertpapieranlage` or
+`ETF-Sparpläne` directly below `Sparen & Anlegen` or `Sparen & Investieren`, and sales in
+`Wertpapierverkäufe`, count as investments. In imported trees they often sit below spending
+or income categories. The check applies only while the role a category carries or inherits
+was not chosen in GiroCrab (`role_ms = 0`); a chosen role wins over it.
 
 ## Not covered
 
@@ -137,9 +146,9 @@ role, and one without inherits from its new parent. The schema step `category_ro
 
 - **Keep `builtin_role` and name checks.** Custom categories cannot have a meaning, moving
   built-ins breaks their classification, front ends match German names (drivers 1 and 4).
-- **A role only on top-level categories.** Close to the state before #1833: a sub-category
-  cannot differ from its parent (an outlay category under "Freizeit"), and a moved built-in
-  still loses its meaning (driver 1).
+- **A role only on top-level categories.** Close to the state before the role model: a
+  sub-category cannot differ from its parent (an outlay category under "Freizeit"), and a moved
+  built-in still loses its meaning (driver 1).
 - **Copy the role to every category instead of inheriting.** Changing a parent's role would not
   reach its children, and a copied role could not be told apart from a chosen one (driver 3).
 - **Every category starts as `Consumption`.** Simpler, but investments, loans and transfers of
@@ -182,6 +191,9 @@ role, and one without inherits from its new parent. The schema step `category_ro
   into a duplicate), moved built-ins, rearranged trees of the previous schema version, and
   the comparison with an independent copy of the old classification (KPIs and cash flow) on
   a demo vault and on the fixture of the previous schema version.
+- `chosen_role_beats_the_securities_category_name` in
+  [`vault/bookings.rs`](../../girocrab-core/src/vault/bookings.rs): the name check for
+  securities categories applies only without a chosen role.
 - Importer tests: `showInDiagrams = 0` becomes `Neutral`; an explicit "inherit" survives a
-  re-import.
+  re-import and keeps the starter tree (`role_reset_on_the_starter_tree_keeps_it_on_first_import`).
 - [`scripts/lint-serde-feature.sh`](../../scripts/lint-serde-feature.sh) (CI) for the new fields.
