@@ -115,24 +115,66 @@ pub(super) fn storage_days(
     }
 }
 
-/// Picks the TAN function from the codes allowed by 3920: app/decoupled
-/// methods first (SecureGo plus, pushTAN …), then a fixed preference list,
-/// never 999 (one-step).
-fn choose_tan_function(allowed: &[String], names: &HashMap<String, String>) -> String {
-    let by_name = allowed.iter().find(|a| {
+/// What HITANS says about a two-step function besides its name (#2188).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct TanMethod {
+    /// DK TAN method ("Decoupled", "DecoupledPush", "HHD", …); empty when the bank leaves it out.
+    dk_method: String,
+    /// HITANS v7: most status queries of an app approval and the seconds before the first
+    /// and each further one (0 = not given).
+    max_polls: u32,
+    first_wait: u32,
+    next_wait: u32,
+}
+
+impl TanMethod {
+    /// `Some(true)` for an app approval, `None` when the bank does not say.
+    fn decoupled(&self) -> Option<bool> {
+        (!self.dk_method.is_empty())
+            .then(|| self.dk_method.to_ascii_lowercase().starts_with("decoupled"))
+    }
+
+    /// Takes what `other` states; empty fields keep what is known (v6 after v7 or the other way).
+    fn merge(&mut self, other: TanMethod) {
+        if !other.dk_method.is_empty() {
+            self.dk_method = other.dk_method;
+        }
+        if other.max_polls > 0 {
+            self.max_polls = other.max_polls;
+            self.first_wait = other.first_wait;
+            self.next_wait = other.next_wait;
+        }
+    }
+}
+
+/// Picks the TAN function from the codes allowed by 3920: app approvals first (DK method
+/// "Decoupled" in HITANS; by name – SecureGo plus, pushTAN … – only where the bank leaves that
+/// field empty, #2188), then a fixed preference list, never 999 (one-step).
+fn choose_tan_function(
+    allowed: &[String],
+    names: &HashMap<String, String>,
+    methods: &HashMap<String, TanMethod>,
+) -> String {
+    let decoupled = |a: &String| methods.get(a).and_then(TanMethod::decoupled);
+    let by_name = |a: &&String| {
         let n = names.get(*a).map(|s| s.to_lowercase()).unwrap_or_default();
-        [
-            "decoupled",
-            "securego",
-            "pushtan",
-            "push",
-            "app",
-            "banking-app",
-        ]
+        decoupled(a).is_none()
+            && [
+                "decoupled",
+                "securego",
+                "pushtan",
+                "push",
+                "app",
+                "banking-app",
+            ]
+            .iter()
+            .any(|k| n.contains(k))
+    };
+    let pick = allowed
         .iter()
-        .any(|k| n.contains(k))
-    });
-    if let Some(a) = by_name {
+        .find(|a| decoupled(a) == Some(true))
+        .or_else(|| allowed.iter().find(by_name));
+    if let Some(a) = pick {
         return a.clone();
     }
     // chipTAN: QR (913) shows an image; manual (910) takes a typed code; optical (911) and
@@ -249,6 +291,19 @@ impl FinTsConnector {
             .unwrap_or_else(|| self.version("HKTAN"))
     }
 
+    /// Seconds before the first and each further status query of an app approval and how many
+    /// queries: the bank's HITANS v7 values for the chosen function (waits 1–30 s, about 5 min
+    /// in all at most), else 3 s and 60 queries (#2188).
+    pub(super) fn decoupled_polling(&self) -> (u32, u32, u32) {
+        match self.st.tan_methods.get(&self.st.sec_func) {
+            Some(m) if m.max_polls > 0 => {
+                let next = m.next_wait.clamp(1, 30);
+                (m.first_wait.clamp(1, 30), next, m.max_polls.min(300 / next))
+            }
+            _ => (3, 3, 60),
+        }
+    }
+
     /// HKTAN versions both sides support other than the one in use, highest first.
     pub(super) fn other_hktan_versions(&self) -> Vec<u32> {
         let current = self.hktan_version();
@@ -281,7 +336,7 @@ impl FinTsConnector {
             .collect();
         let mut ordered = Vec::new();
         while !rest.is_empty() {
-            let pick = choose_tan_function(&rest, &names);
+            let pick = choose_tan_function(&rest, &names, &self.st.tan_methods);
             rest.retain(|code| *code != pick);
             let name = names.get(&pick).cloned().unwrap_or_default();
             ordered.push((pick, name));
@@ -435,6 +490,7 @@ impl FinTsConnector {
             if !version.is_empty() && version != self.st.bpd_version {
                 self.st.pain_formats.clear();
                 self.st.tan_function_versions.clear();
+                self.st.tan_methods.clear();
                 self.st.bpd_version = version.to_string();
             }
         }
@@ -538,6 +594,10 @@ impl FinTsConnector {
             let known = self.st.tan_function_versions.entry(code).or_default();
             *known = (*known).max(version);
         }
+        // DK method and polling limits of each function (#2188), kept the same way
+        for (code, method) in Self::tan_methods(reply) {
+            self.st.tan_methods.entry(code).or_default().merge(method);
+        }
         // Allowed TAN methods for this user.
         if let Some(c) = reply.code("3920") {
             let allowed: Vec<String> =
@@ -569,8 +629,11 @@ impl FinTsConnector {
                 && (self.st.sec_func.is_empty() || !allowed.contains(&self.st.sec_func))
             {
                 // Prefer app based / decoupled methods.
-                let pick =
-                    choose_tan_function(if usable.is_empty() { &allowed } else { &usable }, &names);
+                let pick = choose_tan_function(
+                    if usable.is_empty() { &allowed } else { &usable },
+                    &names,
+                    &self.st.tan_methods,
+                );
                 self.st.tan_method_name = names.get(&pick).cloned().unwrap_or_default();
                 self.st.sec_func = pick;
                 // a new function: the bank may take HKTAN in the init again (#1641)
@@ -625,6 +688,39 @@ impl FinTsConnector {
                         *v = (*v).max(s.version());
                     }
                 }
+            }
+        }
+        out
+    }
+
+    /// code -> DK method (+3) and, from v7, max. status queries and the waits before the first
+    /// and each further one (+21 … +23) of each two-step function (#2188).
+    fn tan_methods(reply: &BankReply) -> HashMap<String, TanMethod> {
+        let mut out: HashMap<String, TanMethod> = HashMap::new();
+        for s in reply.all("HITANS") {
+            let Some(el) = s.elements.get(4) else {
+                continue;
+            };
+            let t: Vec<&str> = el.iter().map(|v| v.text()).collect();
+            for i in 0..t.len().saturating_sub(5) {
+                if !(t[i].len() == 3
+                    && t[i].starts_with('9')
+                    && (t[i + 1] == "1" || t[i + 1] == "2"))
+                {
+                    continue;
+                }
+                let num =
+                    |k: usize| -> u32 { t.get(i + k).and_then(|v| v.parse().ok()).unwrap_or(0) };
+                let mut m = TanMethod {
+                    dk_method: t[i + 3].to_string(),
+                    ..TanMethod::default()
+                };
+                if s.version() >= 7 {
+                    m.max_polls = num(21);
+                    m.first_wait = num(22);
+                    m.next_wait = num(23);
+                }
+                out.entry(t[i].to_string()).or_default().merge(m);
             }
         }
         out

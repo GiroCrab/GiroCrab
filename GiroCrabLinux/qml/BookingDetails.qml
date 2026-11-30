@@ -114,7 +114,8 @@ QtObject {
         }
         const title = shownName(b)
         if (b.counterparty !== title) add("counterparty", qsTr("Gegenpartei"), b.counterparty)
-        add("category", qsTr("Kategorie"), b.category_path || b.category_name, "labels")
+        // always shown: in an expanded row this field is the only way to the category picker
+        add("category", qsTr("Kategorie"), b.category_path || b.category_name || SidebarModel.uncategorizedLabel, "labels")
         // tag names often name people: hidden like personal data (#228)
         add("tags", qsTr("Tags"), (b.tags || []).map(t => t.name).join(", "))
         add("note", qsTr("Notiz"), b.note)

@@ -31,6 +31,46 @@ async fn rah10_without_keyfile_never_falls_back_to_pin_tan() {
     );
 }
 
+/// A login at a bank that shut down FinTS says so instead of asking for a server
+/// address nobody can enter or calling the dead one it stored (#2020); an address
+/// set by hand is still used.
+#[tokio::test]
+async fn bank_without_fints_says_so_unless_an_address_is_set() {
+    let with_url = |url: &str| {
+        let mut ctx = test_ctx();
+        ctx.settings
+            .insert("fints.url.60420000".into(), SecretString::new(url.into()));
+        ctx
+    };
+    for ctx in [test_ctx(), with_url("https://fints.wuestenrot.de")] {
+        let mut connector = FinTsConnector::for_key("fints:60420000");
+        match connector.begin(&ctx).await {
+            Err(CoreError::InvalidInput { message }) => assert_eq!(
+                message,
+                crate::i18n::tr(
+                    "Diese Bank bietet kein FinTS mehr an. Über diesen Zugang lassen sich keine Konten abrufen."
+                )
+            ),
+            other => panic!("unexpected: {other:?}"),
+        }
+        assert!(connector.client.is_none());
+    }
+
+    let ctx = with_url("https://example.invalid/fints");
+    let mut connector = FinTsConnector::for_key("fints:60420000");
+    assert!(matches!(
+        connector.begin(&ctx).await,
+        Err(CoreError::MissingSetting { key }) if key == "fints.product_id"
+    ));
+
+    // any other bank without an address still asks for it
+    let mut connector = FinTsConnector::for_key("fints:12345678");
+    assert!(matches!(
+        connector.begin(&test_ctx()).await,
+        Err(CoreError::MissingSetting { key }) if key == "fints.url.12345678"
+    ));
+}
+
 fn test_ctx() -> ConnectContext {
     ConnectContext {
         connection_id: 1,
@@ -199,6 +239,21 @@ async fn comdirect_login_gives_up_with_the_first_error_when_no_code_fits() {
 }
 
 #[tokio::test]
+async fn comdirect_login_with_a_locked_access_tries_no_other_bank_code() {
+    // the lock (3938) holds under every bank code: no other one is tried, and the lock is
+    // what the user is told, for a new login (sync dialog) as for a saved one (dialog init)
+    let locked: &'static str = format!("{WRONG_BLZ}HIRMS:4:2:3{LOCKED_3938}'").leak();
+    let new_login = serde_json::json!({"system_id": "", "sec_func": "", "tan_method_name": "", "tan_medium": "", "versions": {}, "tan_required": {}});
+    for state in [new_login, synced()] {
+        let (url, seen) = mock_bank(vec![locked, ACCEPT, ACCEPT]);
+        let mut c = comdirect_connector("20041177", &url, state);
+        assert_access_locked(c.login(&test_ctx()).await);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(c.blz, "20041177");
+    }
+}
+
+#[tokio::test]
 async fn other_banks_and_other_errors_are_not_retried() {
     // not comdirect: the bank code is the bank's, nothing to try
     let (url, seen) = mock_bank(vec![WRONG_BLZ, ACCEPT]);
@@ -358,6 +413,83 @@ async fn sync_dialog_9040_explains_the_refused_login() {
     assert_login_refused(c.sync_dialog(&test_ctx()).await);
     c.finish(&test_ctx()).await;
     assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+/// BW-Bank's warning on a locked access (#2084): no error code, the dialog stays open.
+const LOCKED_3938: &str = "+3938::Ihr Zugang ist vorläufig gesperrt - Bitte PIN-Sperre aufheben.";
+
+fn assert_access_locked(result: CoreResult<impl std::fmt::Debug>) {
+    let Err(CoreError::Bank { code, message }) = result else {
+        panic!("expected a bank error, got {result:?}");
+    };
+    assert_eq!(code, "3938");
+    assert!(
+        message.contains("PIN-Sperre im Online-Banking"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Ihr Zugang ist vorläufig gesperrt"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn sync_dialog_3938_reports_the_locked_access_and_sends_nothing_more() {
+    // BW-Bank's answer to a new login (#2084): HKSYN done, chipTAN allowed, access locked.
+    // Neither HKTAB nor HKEND may follow (both carry the PIN), nor the two-step init.
+    let reply: &'static str = format!(
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'HIRMS:3:2:5+0020::Auftrag ausgeführt.'HIRMS:4:2:4+3920::Zugelassene Zwei-Schritt-Verfahren für den Benutzer.:913:912:911:910{LOCKED_3938}'HISYN:5:4:5+NEWSYS'HITABS:6:4:4+1+1+0+N'"
+    )
+    .leak();
+    let (url, seen) = mock_bank(vec![reply, ACCEPT, ACCEPT]);
+    let state = serde_json::json!({"system_id": "", "sec_func": "", "tan_method_name": "", "tan_medium": "", "versions": {}, "tan_required": {}});
+    let mut c = two_step_connector(&url, state);
+    assert_access_locked(c.login(&test_ctx()).await);
+    c.finish(&test_ctx()).await;
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn sync_dialog_3938_in_the_hktab_reply_ends_the_login() {
+    // HKSYN passes, only the answer to HKTAB reports the lock: no HKEND, no login after it
+    let hktab_locked: &'static str = format!(
+        "HNHBK:1:3+000000000000+300+DIALOG1+2'HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'HIRMS:3:2:3{LOCKED_3938}'"
+    )
+    .leak();
+    let (url, seen) = mock_bank(vec![SYNCED, hktab_locked, ACCEPT, ACCEPT]);
+    let state = serde_json::json!({"system_id": "", "sec_func": "", "tan_method_name": "", "tan_medium": "", "versions": {}, "tan_required": {}});
+    let mut c = two_step_connector(&url, state);
+    assert_access_locked(c.login(&test_ctx()).await);
+    c.finish(&test_ctx()).await;
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert_eq!(c.st.system_id, "NEWSYS");
+}
+
+#[tokio::test]
+async fn dialog_init_3938_reports_the_locked_access_and_is_not_retried() {
+    // a saved login skips the sync: the init answer carries the warning, alone or with a 9110
+    // for the HKTAN, or only the answer to the first HKTAN fallback does
+    let warned: &'static str = format!(
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'HIRMS:3:2:4+0020::Auftrag ausgeführt.{LOCKED_3938}'"
+    )
+    .leak();
+    let refused_and_locked: &'static str = format!("{REJECT_9110}HIRMS:3:2:4{LOCKED_3938}'").leak();
+    for (replies, sent) in [
+        (vec![warned, ACCEPT, ACCEPT], 1),
+        (vec![refused_and_locked, ACCEPT, ACCEPT], 1),
+        (vec![REJECT_9110, warned, ACCEPT, ACCEPT], 2),
+    ] {
+        let (url, seen) = mock_bank(replies);
+        let state =
+            state_with_functions("913", &[("913", "chipTAN-QR"), ("911", "chipTAN optisch")]);
+        let mut c = two_step_connector(&url, state);
+        assert_access_locked(c.open_dialog(&test_ctx()).await);
+        c.finish(&test_ctx()).await;
+        assert_eq!(seen.lock().unwrap().len(), sent, "{sent}");
+        // the function the bank answered with the lock is not taken over
+        assert_eq!(c.st.sec_func, "913");
+        assert!(!c.st.init_without_hktan);
+    }
 }
 
 /// Answer to HKSYN: a dialog, a new system ID and HKTAB in the BPD.
@@ -649,6 +781,47 @@ fn tan_functions_are_learned_and_fallbacks_follow_the_preference_order() {
         FinTsConnector::new("52090000")
             .tan_function_fallbacks("913")
             .is_empty()
+    );
+}
+
+/// An app with a typed code is no app approval (#2188): the DK method field in HITANS decides,
+/// the name only where the bank leaves that field empty.
+#[test]
+fn tan_function_with_app_in_its_name_but_no_decoupled_method_is_not_preferred() {
+    let mut c = FinTsConnector::new("12345678");
+    c.learn_bpd(&reply(b"HITANS:9:7:4+1+1+1+N:N:0:903:2:APPTAN:HHD::TAN-App manuell:6:1:TAN:3:J:2:N:0:0:N:N:00:0:N:1:0:0:0:N:N:946:2:SECUREGO:Decoupled::SecureGo plus:::Freigabe:2048:J:2:N:0:0:N:N:00:0:N:1:60:2:2:J:J'HIRMS:12:2:3+3920::Zugelassene Zwei-Schritt-Verfahren:903:946'"));
+    assert_eq!(c.st.sec_func, "946");
+    // left empty, the name still marks an app approval
+    let mut c = FinTsConnector::new("12345678");
+    c.learn_bpd(&reply(b"HITANS:9:6:4+1+1+1+J:N:0:910:2:HHD1.3.0:::chipTAN manuell:6:1:x:921:2:PUSH:::pushTAN:6:1:x'HIRMS:12:2:3+3920::Zugelassene Zwei-Schritt-Verfahren:910:921'"));
+    assert_eq!(c.st.sec_func, "921");
+}
+
+/// The bank's app-approval polling from HITANS v7 replaces the fixed 3 s (#2188).
+#[test]
+fn decoupled_polling_follows_the_hitans_v7_parameters() {
+    const APPROVAL: &str = "HIRMS:3:2:4+3955::Sicherheitsfreigabe erfolgt ueber anderen Kanal.'HITAN:4:6:4+4++TASK1+Bitte in der App freigeben.'";
+    let interval = |hitans: &str| {
+        let mut c = FinTsConnector::new("12345678");
+        c.learn_bpd(&reply(
+            format!("{hitans}HIRMS:12:2:3+3920::Zugelassene Zwei-Schritt-Verfahren:946'")
+                .as_bytes(),
+        ));
+        match c.challenge_from(&reply(APPROVAL.as_bytes())).unwrap() {
+            Some(Phase::Challenge(ch) | Phase::Pending(ch)) => ch.poll_interval_seconds,
+            _ => panic!("no approval"),
+        }
+    };
+    assert_eq!(
+        interval(
+            "HITANS:9:7:4+1+1+1+N:N:0:946:2:SECUREGO:Decoupled::SecureGo plus:::Freigabe:2048:J:2:N:0:0:N:N:00:0:N:1:40:5:5:J:J'"
+        ),
+        5
+    );
+    // v6 carries no polling: the fixed 3 s stay
+    assert_eq!(
+        interval("HITANS:9:6:4+1+1+1+J:N:0:946:2:SECUREGO:Decoupled::SecureGo plus:6:1:x'"),
+        3
     );
 }
 
@@ -2603,6 +2776,10 @@ async fn a_tan_the_bank_wants_during_the_fetch_is_asked_for_and_sent() {
     let r = c.fetch(&ctx).await.unwrap();
     drop(ctx);
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(
+        !r.approval_skipped,
+        "the TAN was given, nothing was skipped"
+    );
     assert_eq!(r.accounts[0].balance_cents, 123_456);
     assert!(r.balances_unknown.is_empty());
     let asked = asked.await.unwrap();
@@ -2694,6 +2871,9 @@ async fn an_automatic_fetch_leaves_out_what_the_bank_wants_a_tan_for() {
     assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
     assert!(r.warnings[0].starts_with(IBAN_A), "{:?}", r.warnings);
     assert!(r.warnings[0].contains("HKSAL"), "{:?}", r.warnings);
+    // #1997: the sync says that an approval was demanded and the job left out,
+    // so a scheduled sync that comes back as .finished keeps its back-off
+    assert!(r.approval_skipped);
     assert_eq!(r.balances_unknown, vec![IBAN_A.to_string()]);
     let b = r
         .accounts
@@ -2703,6 +2883,68 @@ async fn an_automatic_fetch_leaves_out_what_the_bank_wants_a_tan_for() {
     assert_eq!(b.balance_cents, 347_655);
     // still known for the next sync
     assert!(c.st.sca_seen.contains("HKSAL"));
+}
+
+#[tokio::test]
+async fn a_failed_fetch_names_the_approval_when_every_job_was_skipped() {
+    // #1997: all jobs left out, nothing read: the aggregate error must carry a code
+    // that names the approval ("SCA"), or the app records no back-off and the
+    // scheduled sync logs in to the bank again at every interval
+    let (url, seen) = mock_bank(vec![]);
+    let mut c = savings_needing_sca_seen(&url, &["HKSAL"]);
+    match c.fetch(&test_ctx()).await {
+        Err(CoreError::Bank { code, message }) => {
+            assert_eq!(code, "SCA");
+            assert!(message.contains("HKSAL"), "{message:?}");
+        }
+        other => panic!("expected the SCA bank error, got {other:?}"),
+    }
+    assert!(seen.lock().unwrap().is_empty(), "no request went out");
+}
+
+#[tokio::test]
+async fn a_failed_fetch_names_the_approval_when_the_bank_wants_a_tan_nobody_can_type() {
+    // #1997: a quiet fetch gets 0030 for the job: the TAN cannot be typed, the
+    // job was not read; the fetch must say that an approval was skipped, or the
+    // app records no back-off and the scheduled sync logs in again every interval
+    let (url, _seen) = mock_bank(vec![SAL_TAN_DEMANDED]);
+    let mut c = savings_needing_sca(&url);
+    match c.fetch(&test_ctx()).await {
+        Err(CoreError::Bank { code, .. }) => assert_eq!(code, "SCA"),
+        other => panic!("expected the SCA bank error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_skipped_automatic_statement_does_not_report_a_skipped_approval() {
+    // #2125: the bank wants a TAN for the PDF statement (HKEKP), the balance needs none:
+    // the optional statement is only logged, the scheduled sync must not get the back-off
+    let (url, seen) = mock_bank(vec![SAL_A]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKSAL": [7], "HKEKP": [2], "HKTAN": [6]}, "tan_required": {"HKEKP": true}, "sca_seen": ["HKEKP"]});
+    let mut c = two_step_connector(&url, state);
+    let mut savings = upd_acc("0532013000", "", IBAN_A, "Tagesgeld", &["HKSAL", "HKEKP"]);
+    savings.kind_code = 10;
+    c.upd = vec![savings];
+    let ctx = ConnectContext {
+        documents: crate::connectors::Documents::On {
+            statements: vec![IBAN_A.to_string()],
+            catchup_since: None,
+        },
+        ..test_ctx()
+    };
+    let r = c.fetch(&ctx).await.unwrap();
+    assert!(
+        !seen.lock().unwrap().iter().flatten().any(|i| i == "HKEKP"),
+        "{:?}",
+        seen.lock().unwrap()
+    );
+    assert_eq!(r.accounts[0].balance_cents, 123_456);
+    assert!(r.statements_fetched.is_empty());
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(
+        !r.approval_skipped,
+        "only the optional statement was left out"
+    );
 }
 
 #[tokio::test]
@@ -3485,4 +3727,26 @@ async fn a_tan_skipped_before_the_bookings_does_not_leave_out_the_balance() {
     // the late HKSAL was asked for; but the depot's holdings were not read (#1743), so no other
     // figure stands in for its value: the stored balance stays
     assert_eq!(r.balances_unknown, vec![IBAN_A.to_string()]);
+}
+
+#[tokio::test]
+async fn a_partial_card_reply_is_no_complete_list() {
+    // #2113: only a complete card list may retire stored holds
+    let complete = |reply: &'static str| async move {
+        let (url, _) = mock_bank(vec![reply]);
+        let mut state = synced();
+        state["versions"] = serde_json::json!({"HKKKU": [1]});
+        let mut c = two_step_connector(&url, state);
+        let acc = sepa_acc("", "5232000011112222");
+        let (_, _, complete) = c
+            .statements_card(&test_ctx(), "HKKKU", &acc, "card", "EUR")
+            .await
+            .unwrap();
+        complete
+    };
+    const OK: &str =
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIKKU:3:1:3+5232000011112222'";
+    const PARTIAL: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:4+3997::Teilweise ausgefuehrt'HIKKU:4:1:3+5232000011112222'";
+    assert!(complete(OK).await);
+    assert!(!complete(PARTIAL).await);
 }
