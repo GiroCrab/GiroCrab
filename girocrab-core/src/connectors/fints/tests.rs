@@ -1249,7 +1249,7 @@ fn builds_dkkku_with_ktv_and_hkkku_with_kti() {
     let acc = sepa_acc("", "5232000011112222");
     assert_eq!(
         FinTsConnector::card_request("DKKKU", 2, &acc, true, "20260901", "20261117", None),
-        b"DKKKU:3:2+5232000011112222::280:20041155+5232000011112222++20260901+20261117'".to_vec()
+        b"DKKKU:3:2+5232000011112222::280:20041155+5232000011112222+20260901+20261117'".to_vec()
     );
     assert_eq!(
         FinTsConnector::card_request("HKKKU", 1, &acc, true, "", "", Some("A:1")),

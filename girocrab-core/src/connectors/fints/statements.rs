@@ -302,11 +302,11 @@ impl FinTsConnector {
         };
         let mut b = SegmentBuilder::new(tx, 3, version)
             .raw(&account)
-            .de(&[&acc.account_number])
-            .de(&[&acc.sub_account])
-            .raw(from)
-            .raw(to)
-            .raw("");
+            .de(&[&acc.account_number]);
+        if tx != "DKKKU" {
+            b = b.de(&[&acc.sub_account]);
+        }
+        b = b.raw(from).raw(to).raw("");
         if let Some(t) = touchdown {
             b = b.de(&[t]);
         }
@@ -357,8 +357,10 @@ impl FinTsConnector {
                     .all(&reply_id)
                     .map(|s| s.elements.len().saturating_sub(6))
                     .collect();
+                let min_date = t.iter().map(|tx| tx.booking_date.as_str()).min().unwrap_or("-");
+                let max_date = t.iter().map(|tx| tx.booking_date.as_str()).max().unwrap_or("-");
                 crate::depot_debug::log(&format!(
-                    "fints {tx} v{v} page {page}: {reply_id} segments={} groups={groups:?} parsed={} balance={}",
+                    "fints {tx} v{v} page {page}: from={from} to={to} {reply_id} segments={} groups={groups:?} parsed={} dates={min_date}..{max_date} balance={}",
                     groups.len(),
                     t.len(),
                     bal.is_some()
