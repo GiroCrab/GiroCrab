@@ -9,13 +9,6 @@ use crate::error::{CoreError, CoreResult};
 use crate::i18n::{role_name, tr, trf};
 use crate::models::*;
 
-/// Classification metadata never passes through a booking's display fields.
-#[derive(Default)]
-pub(super) struct CategoryFlow {
-    pub(super) top_role: String,
-    pub(super) is_transfer: bool,
-}
-
 pub(crate) type CategoryRow = (
     i64,
     Option<i64>,
@@ -147,28 +140,41 @@ impl Vault {
             .collect())
     }
 
-    pub(super) fn category_flows(conn: &Connection) -> CoreResult<HashMap<i64, CategoryFlow>> {
-        let mut stmt = conn.prepare(
-            "SELECT id, parent_id, builtin_role FROM categories WHERE deleted_ms IS NULL",
-        )?;
-        let rows: HashMap<i64, (Option<i64>, Option<String>)> = stmt
-            .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+    /// Effective financial role of every live category (#931): walks up `parent_id`
+    /// until the first explicit role ([`Self::explicit_roles`]) is found, defaulting to
+    /// `CategoryRole::Consumption`. The flag says whether that role is a choice made in
+    /// GiroCrab (`role_ms > 0`), not a default seeded by schema step 48 or an import.
+    pub(crate) fn category_roles(
+        conn: &Connection,
+    ) -> CoreResult<HashMap<i64, (CategoryRole, bool)>> {
+        let explicit = Self::explicit_roles(conn)?;
+        let mut stmt =
+            conn.prepare("SELECT id, parent_id FROM categories WHERE deleted_ms IS NULL")?;
+        let rows: HashMap<i64, (Option<i64>, Option<(CategoryRole, i64)>)> = stmt
+            .query_map([], |r| {
+                let id: i64 = r.get(0)?;
+                let role = explicit.get(&id).and_then(|&(role, ms)| Some((role?, ms)));
+                Ok((id, (r.get(1)?, role)))
+            })?
             .collect::<Result<_, _>>()?;
-        let mut out = HashMap::new();
-        for id in rows.keys() {
-            let mut flow = CategoryFlow::default();
-            let mut cur = Some(*id);
-            // Match the display tree's depth bound; malformed cycles cannot hang a load.
-            for _ in 0..32 {
+        let mut out = HashMap::with_capacity(rows.len());
+        for &id in rows.keys() {
+            let mut resolved = (CategoryRole::Consumption, false);
+            let mut cur = Some(id);
+            // Match the display tree's depth bound (`0..=32` = 33 nodes from root to depth 32);
+            // malformed cycles cannot hang a load. One more than the walk before #931
+            // (`0..32`); schema step 48 (`category_roles`) seeds the roles that keep the old classification.
+            for _ in 0..=32 {
                 let Some((parent, role)) = cur.and_then(|c| rows.get(&c)) else {
                     break;
                 };
-                flow.top_role = role.clone().unwrap_or_default();
-                flow.is_transfer |=
-                    matches!(role.as_deref(), Some("Umbuchungen" | "import:transfers"));
+                if let Some((explicit, ms)) = role {
+                    resolved = (*explicit, *ms > 0);
+                    break;
+                }
                 cur = *parent;
             }
-            out.insert(*id, flow);
+            out.insert(id, resolved);
         }
         Ok(out)
     }

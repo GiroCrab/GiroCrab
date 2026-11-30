@@ -154,9 +154,9 @@ fn drop_points(
 pub const TROY_OUNCE_GRAMS: f64 = 31.103_476_8;
 /// Value source of items priced by hand.
 pub const MANUAL_SOURCE: &str = "manual";
-/// Price symbols the app can fetch (Frankfurter API). Silver, platinum and
-/// palladium (`XAG`, `XPT`, `XPD`) work the same way and only need to be added here.
-pub const PRICE_SYMBOLS: &[&str] = &["XAU"];
+/// Price symbols the app can fetch (Frankfurter API, EUR per troy ounce):
+/// gold, silver, platinum and palladium (#2230).
+pub const PRICE_SYMBOLS: &[&str] = &["XAU", "XAG", "XPT", "XPD"];
 const EXTERNAL_REF_PREFIX: &str = "tangible-";
 const MAX_NAME_CHARS: usize = 100;
 const MAX_NOTE_CHARS: usize = 2000;

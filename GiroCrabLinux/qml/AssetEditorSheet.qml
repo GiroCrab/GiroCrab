@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// TangibleAssetsUI.swift › AssetEditorSheet: create / edit a Sachwert. A missing gold price
+// TangibleAssetsUI.swift › AssetEditorSheet: create / edit a Sachwert. A missing metal price
 // is saved right away (edit mode only). Driven by `AppModel.assetEditor` { accountId, itemId }.
 Sheet {
     id: sheet
@@ -20,8 +20,12 @@ Sheet {
     readonly property var units: [{ id: "g", grams: 1 }, { id: "kg", grams: 1000 }, { id: "oz", grams: NumberText.troyOunceGrams }]
 
     property string name: ""
-    /// "XAU" (gold) or "manual".
+    /// A metal symbol ("XAU", "XAG", "XPT", "XPD", #2230) or "manual".
     property string source: "manual"
+    /// The type choices: manual, then the metals the price API values (`PRICE_SYMBOLS`).
+    readonly property var sources: ["manual", "XAU", "XAG", "XPT", "XPD"]
+    /// Fineness (‰) of investment coins and bars, which the weight presets assume.
+    readonly property real standardPurity: ({ XAU: 999.9, XAG: 999, XPT: 999.5, XPD: 999.5 })[source] || 999.9
     /// Grams of a denomination, or `customDenomination`.
     property real denomination: NumberText.troyOunceGrams
     property string weightText: ""
@@ -33,7 +37,7 @@ Sheet {
     property string priceText: ""
     /// "total" or "piece": whether the price field holds the total or the price of one piece.
     property string priceMode: "total"
-    /// The text the price field was prefilled with (gold value on the purchase date); while
+    /// The text the price field was prefilled with (metal value on the purchase date); while
     /// unchanged it follows date, weight and quantity and is saved as "no purchase price".
     property var autoPriceText: null
     property string note: ""
@@ -66,7 +70,7 @@ Sheet {
     readonly property var startValue: purchasePrice === null || purchasePrice === undefined || quantity === null ? null : Math.round(purchasePrice / quantity)
     /// { grams per piece, fineness ‰ } or null
     readonly property var weight: {
-        if (denomination !== customDenomination) return { grams: denomination, purity: 999.9 }
+        if (denomination !== customDenomination) return { grams: denomination, purity: standardPurity }
         const w = NumberText.parseNumber(weightText)
         if (w === null || w <= 0) return null
         const p = purityText.trim() === "" ? 1000 : NumberText.parseNumber(purityText)
@@ -117,7 +121,7 @@ Sheet {
             source = s.price_source
             if (s.price_source !== "manual") {
                 const w = weights.find(w => Math.abs(w.grams - s.weight_grams) < 0.0005)
-                if (s.purity_permille === 999.9 && w) {
+                if (s.purity_permille === standardPurity && w) {
                     denomination = w.grams
                 } else {
                     denomination = customDenomination
@@ -140,7 +144,7 @@ Sheet {
         Qt.callLater(() => nameField.forceActiveFocus())
     }
 
-    /// Gold: an empty (or still prefilled) price field shows the gold value on the purchase
+    /// Metal: an empty (or still prefilled) price field shows the metal value on the purchase
     /// date – of all pieces or one, as the field label says. `force` (the user picked another
     /// purchase date) replaces an entered price too: it belonged to the old date.
     function prefillPrice(force) {
@@ -160,7 +164,7 @@ Sheet {
     onPrefillKeyChanged: prefillPrice(false)
 
     /// Switching total ⇄ per piece keeps the amount meaning the same.
-    /// A gold value still prefilled is left to `prefillPrice`.
+    /// A metal value still prefilled is left to `prefillPrice`.
     function setPriceMode(mode) {
         const c = Fmt.parseCents(priceText.trim())
         if (!priceIsAuto && quantity !== null && c !== null)
@@ -217,7 +221,7 @@ Sheet {
 
                 FormSection {
                     footer: sheet.automatic
-                        ? qsTr("Der Wert folgt dem täglichen Goldpreis (EUR je Feinunze, Frankfurter API). Abgefragt werden nur Metall und Zeitraum.")
+                        ? qsTr("Der Wert folgt dem täglichen Metallkurs (EUR je Feinunze, Frankfurter API). Abgefragt werden nur Metall und Zeitraum.")
                         : qsTr("Für Dinge ohne Kurs, z. B. Haus, Auto oder Kunst: Sie tragen den Wert zu Stichtagen selbst ein.")
                     RowLayout {
                         Layout.fillWidth: true
@@ -239,24 +243,23 @@ Sheet {
                             Accessible.name: qsTr("Name")
                         }
                     }
-                    // more price sources (silver, …) are added here later
                     FormRow {
                         label: qsTr("Typ")
                         AppComboBox {
                             implicitWidth: 220
-                            model: [qsTr("Manuell"), qsTr("Gold")]
-                            currentIndex: sheet.source === "manual" ? 0 : 1
-                            onActivated: i => sheet.source = i === 0 ? "manual" : "XAU"
+                            model: [qsTr("Manuell"), qsTr("Gold"), qsTr("Silber"), qsTr("Platin"), qsTr("Palladium")]
+                            currentIndex: Math.max(0, sheet.sources.indexOf(sheet.source))
+                            onActivated: i => sheet.source = sheet.sources[i]
                         }
                     }
                 }
 
-                // gold: the denomination first, it sets the price below
+                // metal: the denomination first, it sets the price below
                 FormSection {
                     visible: sheet.automatic
                     footer: sheet.denomination === sheet.customDenomination
                         ? qsTr("Gewicht und Feingehalt, z. B. 585 ‰ für 14 Karat.")
-                        : qsTr("Anlagegold (Münzen und Barren) mit 999,9 ‰ Feingehalt.")
+                        : qsTr("Anlagemünzen und -barren mit %1 ‰ Feingehalt.").arg(NumberText.format(sheet.standardPurity, 1))
                     FormRow {
                         label: qsTr("Stückelung")
                         AppComboBox {
@@ -285,18 +288,18 @@ Sheet {
                     }
                     FormRow {
                         visible: sheet.weight !== null
-                        label: qsTr("Feingold je Stück")
+                        label: qsTr("Feingewicht je Stück")
                         value: { const w = sheet.weight; if (!w) return ""; const fine = w.grams * w.purity / 1000
                                  return NumberText.format(fine, 3) + " g · " + NumberText.format(fine / NumberText.troyOunceGrams, 4) + " oz" }
-                        amounts: true   // how much gold the user owns
+                        amounts: true   // how much metal the user owns
                     }
                 }
 
                 // purchase: date, quantity, then the price (total or per piece)
                 FormSection {
                     footer: !sheet.automatic ? ""
-                        : sheet.priceIsAuto ? qsTr("Vorbelegt mit dem Goldwert am Kaufdatum. Ohne eigene Angabe gilt dieser Wert.")
-                        : qsTr("Ohne Kaufpreis gilt der Goldwert am Kaufdatum.")
+                        : sheet.priceIsAuto ? qsTr("Vorbelegt mit dem Metallwert am Kaufdatum. Ohne eigene Angabe gilt dieser Wert.")
+                        : qsTr("Ohne Kaufpreis gilt der Metallwert am Kaufdatum.")
                     FormRow {
                         label: qsTr("Kaufdatum")
                         DateField {
@@ -371,18 +374,19 @@ Sheet {
                     readonly property var missing: sheet.existing && sheet.existing.setup.price_source !== "manual" ? sheet.existing.missing_price_date : null
                     visible: missing !== null && missing !== undefined
                     title: missing ? "⚠ " + qsTr("Kurs am %1 fehlt").arg(Fmt.medium(missing)) : ""
-                    footer: qsTr("Für diesen Tag hat die Kurs-API keinen Goldpreis (die Daten reichen etwa bis 2000 zurück). Ihr Wert gilt bis zum ersten verfügbaren Kurs und wird nie überschrieben.")
+                    footer: qsTr("Für diesen Tag hat die Kurs-API keinen Kurs (die Daten reichen etwa bis 2000 zurück). Ihr Wert gilt bis zum ersten verfügbaren Kurs und wird nie überschrieben.")
                     RowLayout {
                         Layout.fillWidth: true
                         TextField { Layout.fillWidth: true; placeholderText: qsTr("z. B. %1").arg(Fmt.plain(35000))
                                     text: sheet.missingPriceText; onTextEdited: sheet.missingPriceText = text
-                                    Accessible.name: qsTr("Goldpreis je Feinunze") }
+                                    Accessible.name: qsTr("Kurs je Feinunze") }
                         Button {
                             text: qsTr("Speichern")
                             enabled: { const c = Fmt.parseCents(sheet.missingPriceText); return c !== null && c > 0 }
                             onClicked: {
                                 const date = missingSection.missing
-                                sheet.apply("set_asset_price", { symbol: "XAU", date: date, price_cents: Fmt.parseCents(sheet.missingPriceText) })
+                                // the stored item's metal, not the type picker's (the price is saved at once)
+                                sheet.apply("set_asset_price", { symbol: sheet.existing.setup.price_source, date: date, price_cents: Fmt.parseCents(sheet.missingPriceText) })
                                 sheet.missingPriceText = ""
                             }
                         }

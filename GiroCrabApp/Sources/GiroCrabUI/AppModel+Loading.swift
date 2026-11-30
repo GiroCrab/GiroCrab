@@ -52,12 +52,16 @@ extension AppModel {
         reloadTags()
         reloadSettings()
         reloadDashboard()
+        // Cached merchant totals are stale whatever the load's outcome; a scan still
+        // running from before the change must not write back. The selected booking's
+        // history restarts once the selection load has published the new page:
+        // started now, it would read the booking's old row.
+        merchantStatsTask?.cancel()
+        merchantStatsCache = [:]
         // iCloud may bring only a new scheduled transfer: reload an open „Geplant“ page (#1745)
         plannedVersion += 1
         // the contracts `refreshRecurring` reads besides the series (a setting, no booking scan)
         loadSubscriptionData()
-        merchantStatsCache = [:]
-        loadMerchantStats(keepShown: true)
         startSelectionLoad(keepingShown: true)
         // merchant settings from another device may leave the merchant filter empty (#1373)
         if merchantFocus != nil { Task { [weak self] in await self?.leaveStaleMerchantFocus() } }

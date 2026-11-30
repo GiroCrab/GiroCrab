@@ -622,6 +622,8 @@ struct SrcCategories {
     /// (category path, rule expression, restricted to certain accounts), in
     /// MoneyMoney order; only categories with a non-blank rule
     rules: Vec<(Vec<String>, String, bool)>,
+    /// Category paths with `showInDiagrams = 0` → `CategoryRole::Neutral` (#931).
+    neutral_paths: Vec<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -734,6 +736,46 @@ fn apply_category_colors(
                 "UPDATE categories SET color_hex = ?1, color_ms = ?4
                  WHERE id = ?2 AND upper(color_hex) = ?3 AND deleted_ms IS NULL",
                 params![color, id, DEFAULT_CATEGORY_COLOR, now],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Marks categories hidden from MoneyMoney's diagrams (`showInDiagrams = 0`)
+/// as `CategoryRole::Neutral` (#931) – only where no role choice (including an
+/// explicit reset to inherit, which stamps `role_ms > 0`) was made in GiroCrab yet.
+/// The role keeps stamp 0 like the seeded ones: it is no user choice, so any
+/// choice on another device wins over it on sync.
+/// A category that shares its path with a category group lands in the
+/// group's category; it gets no role there, else the group's categories
+/// would inherit it.
+fn apply_category_roles(
+    conn: &Connection,
+    src: &Source,
+    cache: &HashMap<String, i64>,
+) -> CoreResult<()> {
+    let key = |path: &[String]| -> String {
+        path.iter()
+            .map(|p| format!("\u{1}{}", p.to_lowercase()))
+            .collect()
+    };
+    let groups: HashSet<String> = src
+        .categories
+        .order
+        .iter()
+        .flat_map(|path| (1..path.len()).map(|n| key(&path[..n])))
+        .collect();
+    for path in &src.categories.neutral_paths {
+        let key = key(path);
+        if groups.contains(&key) {
+            continue;
+        }
+        if let Some(id) = cache.get(&key) {
+            conn.execute(
+                "UPDATE categories SET role = 'neutral'
+                 WHERE id = ?1 AND role IS NULL AND role_ms = 0 AND deleted_ms IS NULL",
+                [id],
             )?;
         }
     }
@@ -1552,6 +1594,8 @@ fn read_categories(conn: &Connection, have: &HashSet<String>) -> CoreResult<SrcC
             "rules",
             "apply_to_account",
             "color",
+            "showindiagrams",
+            "show_in_diagrams",
         ],
         "ORDER BY group_key, sort, rowid",
     )?;
@@ -1565,10 +1609,11 @@ fn read_categories(conn: &Connection, have: &HashSet<String>) -> CoreResult<SrcC
             vtext(get(r, 4)?),
             vtext(get(r, 5)?),
             mm_color(&vtext(get(r, 6)?)),
+            vint(get(r, 7)?).or(vint(get(r, 8)?)),
         ))
     })?;
     for row in rows {
-        let (id, name, typ, group, rules, apply_to_account, color) = row?;
+        let (id, name, typ, group, rules, apply_to_account, color, show_in_diagrams) = row?;
         // rowid 1 / type 0 / empty name = "Ohne Kategorie"
         if name.is_empty() || typ == Some(0) {
             continue;
@@ -1583,6 +1628,9 @@ fn read_categories(conn: &Connection, have: &HashSet<String>) -> CoreResult<SrcC
         }
         if let Some(color) = color {
             cats.colors.push((path.clone(), color));
+        }
+        if show_in_diagrams == Some(0) {
+            cats.neutral_paths.push(path.clone());
         }
         cats.order.push(path.clone());
         cats.by_id.insert(id, path);
@@ -2979,6 +3027,8 @@ fn unique<T>(mut it: impl Iterator<Item = T>) -> Option<T> {
 /// bookings whose categories and rules are still the untouched starter seed
 /// (#1992): nothing can be assigned to them yet and nothing of the user's is
 /// lost. Any own or edited category or rule keeps the tree.
+/// An explicit GiroCrab role choice on a live category (including a reset to
+/// inherit) keeps the tree too.
 fn replaces_starter_categories(conn: &Connection, src: &Source) -> CoreResult<bool> {
     if src.categories.order.is_empty() {
         return Ok(false);
@@ -2991,7 +3041,12 @@ fn replaces_starter_categories(conn: &Connection, src: &Source) -> CoreResult<bo
         [],
         |r| r.get(0),
     )?;
-    Ok(bookings == 0 && crate::demo::is_untouched_starter(conn)?)
+    if bookings != 0 || !crate::demo::is_untouched_starter(conn)? {
+        return Ok(false);
+    }
+    Ok(!Vault::explicit_roles(conn)?
+        .values()
+        .any(|&(_, stamp)| stamp > 0))
 }
 
 /// Category paths that name no single category (#1992): several categories of
@@ -3639,6 +3694,7 @@ impl ImportCtx<'_> {
             )?;
         }
         apply_category_colors(conn, self.src, &self.cat_cache)?;
+        apply_category_roles(conn, self.src, &self.cat_cache)?;
         import_category_rules(conn, self.src, &mut self.cat_cache, &mut self.res)
     }
 
@@ -3891,15 +3947,42 @@ impl ImportCtx<'_> {
         r: &AccountRows,
     ) -> CoreResult<()> {
         let conn = self.conn;
-        let (group, sym, order) = group_for(kind);
-        let gid = Vault::ensure_group(conn, group, sym, order)?;
-        conn.execute(
-            "UPDATE accounts SET kind = ?1, sf_symbol = CASE WHEN symbol_ms > 0 THEN sf_symbol ELSE ?2 END, group_id = ?3, balance_cents = ?4, balance_date = ?5,
-                include_in_total = CASE WHEN ?1 = 'order' AND kind <> 'order' AND total_ms = 0 THEN 0 ELSE include_in_total END,
-                total_ms = CASE WHEN ?1 = 'order' AND kind <> 'order' AND total_ms = 0 AND include_in_total <> 0 THEN MAX(?7, total_ms + 1) ELSE total_ms END
-             WHERE id = ?6",
-            params![kind.as_str(), kind.sf_symbol(), gid, r.balance_cents, r.balance_date, account_id, now_ms()],
+        // a kind the user picked (kind_ms > 0) stays, with its section (#2164):
+        // only an import that sets the kind needs the section of MoneyMoney's
+        let picked: bool = conn.query_row(
+            "SELECT kind_ms > 0 FROM accounts WHERE id = ?1",
+            [account_id],
+            |r| r.get(0),
         )?;
+        let gid = if picked {
+            None
+        } else {
+            let (group, sym, order) = group_for(kind);
+            Some(Vault::ensure_group(conn, group, sym, order)?)
+        };
+        conn.execute(
+            "UPDATE accounts SET kind = CASE WHEN kind_ms > 0 THEN kind ELSE ?1 END,
+                    sf_symbol = CASE WHEN symbol_ms > 0 OR kind_ms > 0 THEN sf_symbol ELSE ?2 END,
+                    group_id = IFNULL(?3, group_id),
+                    include_in_total = CASE WHEN kind_ms = 0 AND ?1 = 'order' AND kind <> 'order' AND total_ms = 0 THEN 0 ELSE include_in_total END,
+                    total_ms = CASE WHEN kind_ms = 0 AND ?1 = 'order' AND kind <> 'order' AND total_ms = 0 AND include_in_total <> 0 THEN MAX(?7, total_ms + 1) ELSE total_ms END,
+                    balance_cents = ?4, balance_date = ?5 WHERE id = ?6",
+            params![
+                kind.as_str(),
+                kind.sf_symbol(),
+                gid,
+                r.balance_cents,
+                r.balance_date,
+                account_id,
+                now_ms(),
+            ],
+        )?;
+        // the follow-up steps go by the kind the account now has
+        let kind = AccountKind::from_str(&conn.query_row(
+            "SELECT kind FROM accounts WHERE id = ?1",
+            [account_id],
+            |r| r.get::<_, String>(0),
+        )?);
         if kind == AccountKind::Loan {
             Vault::derive_initial_balance(conn, account_id)?;
         }

@@ -844,6 +844,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Verwendungszweck darf höchstens 140 Zeichen lang sein." => {
             "The payment reference can be at most 140 characters."
         }
+        "Die beiden Buchungen lassen sich nicht (mehr) zusammenführen." => {
+            "These two bookings can't be merged (any more)."
+        }
         "Dieses Konto hat keine Bankverbindung." => "This account has no bank connection.",
         "Dieses Konto ist archiviert oder vom Abruf ausgenommen." => {
             "This account is archived or excluded from syncing."
@@ -1461,6 +1464,42 @@ fn english(de: &str) -> Option<&'static str> {
             "Volkswagen Bank: unexpected answer to the TAN request."
         }
         // ------------------------------------------------------------ connectors/monefit.rs
+        "Ayvens Bank (ehemals LeasePlan Bank): Salden und alle Umsätze der Tagesgeldkonten; Anmeldung mit Benutzername, Passwort und SMS-Code. Festgeld wird noch nicht abgerufen. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich." => {
+            "Ayvens Bank (formerly LeasePlan Bank): balances and all bookings of the savings accounts; login with user name, password and SMS code. Term deposits are not fetched yet. Unofficial: uses the web app's interface, changes are possible."
+        }
+        "Ayvens Bank: Unerwartete Antwort der Schnittstelle (HTTP {0})." => {
+            "Ayvens Bank: Unexpected response from the interface (HTTP {0})."
+        }
+        "Ayvens Bank: Sitzung abgelaufen. Bitte erneut abrufen." => {
+            "Ayvens Bank: Session expired. Please sync again."
+        }
+        "Ayvens Bank: Anmeldung fehlgeschlagen. Bitte Benutzername und Passwort prüfen." => {
+            "Ayvens Bank: Login failed. Please check user name and password."
+        }
+        "Bitte den SMS-Code eingeben, den die Ayvens Bank an die hinterlegte Mobilnummer gesendet hat." => {
+            "Please enter the SMS code Ayvens Bank sent to your registered mobile number."
+        }
+        "Ayvens Bank: Der Anmeldedienst antwortet nicht (HTTP {0}). Bitte später erneut versuchen." => {
+            "Ayvens Bank: The login service is not responding (HTTP {0}). Please try again later."
+        }
+        "Ayvens Bank: Benutzername und Passwort erforderlich." => {
+            "Ayvens Bank: User name and password required."
+        }
+        "Ayvens Bank: Der SMS-Code konnte nicht angefordert werden (HTTP {0})." => {
+            "Ayvens Bank: The SMS code could not be requested (HTTP {0})."
+        }
+        "Ayvens Bank: Der SMS-Code wurde abgelehnt. Bitte den Abruf erneut starten." => {
+            "Ayvens Bank: The SMS code was refused. Please start the sync again."
+        }
+        "Ayvens Bank: Für Konto {0} kamen keine Umsätze. Bei mehreren Konten ist der Abruf noch nicht geprüft." => {
+            "Ayvens Bank: No bookings came for account {0}. With several accounts the fetch is not verified yet."
+        }
+        "Ayvens Bank: Die Umsätze von Konto {0} konnten nicht geladen werden ({1}). Sie lassen sich in den Einstellungen des Zugangs unter „Umsätze“ › „Beim nächsten Abruf“ erneut abrufen." => {
+            "Ayvens Bank: The bookings of account {0} could not be loaded ({1}). They can be fetched again in the login's settings under “Transactions” › “On the next fetch”."
+        }
+        "Ayvens Bank: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen." => {
+            "Ayvens Bank: Incomplete booking in the response. No data was taken over."
+        }
         "Monefit: Unerwartete Antwort der API (HTTP {0})." => {
             "Monefit: Unexpected API response (HTTP {0})."
         }
@@ -2027,6 +2066,22 @@ fn english(de: &str) -> Option<&'static str> {
         "Export fehlgeschlagen: {0}" => "Export failed: {0}",
         "GiroCrab-Belege" => "GiroCrab Receipts",
         "ohne-Datum" => "no-date",
+        // ------------------------------------------------------------ document_links.rs
+        "Der Link fehlt." => "The link is missing.",
+        "Der Link ist zu lang (höchstens 2048 Bytes)." => {
+            "The link is too long (2048 bytes at most)."
+        }
+        "Der Link ist ungültig." => "The link is not valid.",
+        "Nur Links, die mit http:// oder https:// beginnen, lassen sich verknüpfen." => {
+            "Only links that start with http:// or https:// can be attached."
+        }
+        "Links mit eingebetteten Zugangsdaten werden nicht gespeichert." => {
+            "Links with embedded credentials are not stored."
+        }
+        "Dieser Link hängt schon an der Buchung." => {
+            "This link is already attached to the transaction."
+        }
+        "Ein verlinkter Beleg hat keine Datei." => "A linked receipt has no file.",
         // ------------------------------------------------------------ money.rs
         "Kein Betrag angegeben" => "No amount entered",
         "Kein gültiger Betrag: „{0}“" => "Not a valid amount: “{0}”",
@@ -2091,6 +2146,9 @@ fn english(de: &str) -> Option<&'static str> {
         "{0} (nur für bestimmte Konten)" => "{0} (specific accounts only)",
         "Nicht eindeutige Kategorien: {0}. Dort haben mehrere Kategorien denselben Namen, auch bei anderer Groß- und Kleinschreibung. Benennen Sie sie in GiroCrab oder in dem Programm, das die Datenbank erstellt hat, eindeutig um, oder übernehmen Sie die Kategorien nicht. Es wurde nichts importiert." => {
             "Ambiguous categories: {0}. Several categories there have the same name, also with different capitalization. Give them distinct names in GiroCrab or in the program that created the database, or don't import the categories. Nothing was imported."
+        }
+        "Nicht eindeutige Kategorien: {0}. In der Datei unterscheiden sie sich nur in der Groß- und Kleinschreibung und kämen in dieselbe Kategorie. Benennen Sie sie in dem Programm, aus dem die Datei stammt, eindeutig um, oder übernehmen Sie die Kategorien nicht. Es wurde nichts importiert." => {
+            "Ambiguous categories: {0}. In the file they differ only in capitalization and would end up in the same category. Give them distinct names in the program the file comes from, or don't import the categories. Nothing was imported."
         }
         "Der Suchausdruck ist unvollständig." => "The search expression is incomplete.",
         "Unerwartete schließende Klammer." => "Unexpected closing parenthesis.",

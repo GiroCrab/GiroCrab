@@ -39,6 +39,11 @@ unsafe extern "C" {
 
 /// The vault on screen (demo or personal) – `AppModel.vault`. `None` = locked.
 static VAULT: Mutex<Option<Arc<Vault>>> = Mutex::new(None);
+/// The vault on screen, for the booking list model (booking_list.rs), which loads its pages
+/// off the GUI thread.
+pub(crate) fn shown_vault() -> Option<Arc<Vault>> {
+    VAULT.lock().unwrap().clone()
+}
 /// The unlocked personal vault – `AppModel.ownVault` (stays open while the demo is shown).
 static OWN: Mutex<Option<Arc<Vault>>> = Mutex::new(None);
 static REFUND_TARGET: Mutex<Option<(String, std::sync::Weak<Vault>)>> = Mutex::new(None);
@@ -1016,6 +1021,11 @@ fn call(method: &str, a: &Value) -> R {
         )),
         "save_export_file" => save_export_file(a),
         "print_pdf" => print_pdf(a),
+        "print_html_file" => print_html_file(a),
+        "remove_print_html" => {
+            remove_print_html(&arg::<String>(a, "name")?);
+            ok(true)
+        }
         "print_web_assets" => print_web_assets(),
         "psd2_catalog" => ok(girocrab_core::connectors::bank_directory::psd2_catalog()),
         // documents: files are read / written here, bytes never travel through JSON
@@ -1286,6 +1296,70 @@ fn print_web_assets() -> R {
         "paginator": print_assets::PRINT_PAGINATOR,
         "pdf_supported": pdf,
     }))
+}
+
+/// The report WebPrinter.qml lays out, as a file only the user can read (it holds bookings):
+/// `loadHtml` would pass it as a data: URL, which Chromium limits to 2 MB – a report of a few
+/// thousand bookings is more. Returns `{ name, url }`; `remove_print_html` removes it by that
+/// file name once loaded (the temp folder itself never travels as text: a byte that is no UTF-8
+/// would come back changed).
+fn print_html_file(a: &Value) -> R {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let html: String = arg(a, "html")?;
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "{PRINT_HTML_PREFIX}{}-{n}.html",
+        std::process::id()
+    ));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Err(e) = f.write_all(html.as_bytes()) {
+        // e.g. a full temp folder: no half report stays behind
+        drop(f);
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("{}: {e}", path.display()));
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_string();
+    ok(serde_json::json!({ "name": name, "url": file_url(&path) }))
+}
+
+/// `file://` URL of a local path, every byte outside the unreserved set percent-encoded
+/// (a temp folder may hold `#`, `?`, `%` or spaces).
+fn file_url(path: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut url = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            url.push(b as char);
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    url
+}
+
+const PRINT_HTML_PREFIX: &str = "girocrab-druck-";
+
+/// Removes a report written by `print_html_file`, named by its file name in the temp folder;
+/// any other name (another prefix, a path) is left alone.
+fn remove_print_html(name: &str) {
+    let ours = name.starts_with(PRINT_HTML_PREFIX)
+        && name.ends_with(".html")
+        && !name.contains('/')
+        && !name.contains("..");
+    if ours {
+        let _ = std::fs::remove_file(std::env::temp_dir().join(name));
+    }
 }
 
 /// AppModel+Printing.swift › presentExportFile: writes an export (`text`, or the PDF
@@ -2021,7 +2095,7 @@ vault_methods! {
     update_category(id, name, parent_id, sf_symbol, color_hex) delete_category(id)
     // sidebar drag & drop of categories, „Nach oben“ / „Nach unten“ (#977)
     reorder_categories(parent_id, ids)
-    set_category_budget(category_id, budget_cents)
+    set_category_budget(category_id, budget_cents) set_category_role(category_id, role)
     list_transaction_splits(transaction_id)
     // --- import / export ---
     export_bookings_csv(filter)
@@ -3147,6 +3221,27 @@ mod tests {
             "set_category_budget",
             json!({ "category_id": cat["id"], "budget_cents": 12000 }),
         );
+        // Category role (#931): the JSON argument names and the enum spelling at the bridge.
+        let role_of = |field: &str| {
+            call("list_categories", json!({}))
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["id"] == cat["id"])
+                .unwrap()[field]
+                .clone()
+        };
+        call(
+            "set_category_role",
+            json!({ "category_id": cat["id"], "role": "Neutral" }),
+        );
+        assert_eq!(role_of("role"), json!("Neutral"));
+        assert_eq!(role_of("effective_role"), json!("Neutral"));
+        call(
+            "set_category_role",
+            json!({ "category_id": cat["id"], "role": null }),
+        );
+        assert_eq!(role_of("role"), Value::Null);
         call(
             "update_category",
             json!({ "id": cat["id"], "name": "Umbenannt", "parent_id": null,
@@ -4006,6 +4101,72 @@ mod tests {
                 .contains("gibt es nicht")
         );
         let _ = std::fs::remove_file(&file);
+    }
+
+    /// WebPrinter.qml: the report goes through a private temp file (no 2 MB data: URL limit),
+    /// which only `remove_print_html` removes, and nothing else.
+    #[test]
+    fn print_report_file() {
+        use std::os::unix::fs::PermissionsExt;
+        /// Removes the test's files on every exit, also after a failed assertion.
+        struct Cleanup(Vec<std::path::PathBuf>);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                for p in &self.0 {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+        let html = format!(
+            "<html><body>{}</body></html>",
+            "<p>Buchung</p>".repeat(300_000)
+        );
+        let written = print_html_file(&json!({ "html": html })).unwrap();
+        let name = written["name"].as_str().unwrap().to_string();
+        let path = std::env::temp_dir().join(&name);
+        let mut cleanup = Cleanup(vec![path.clone()]);
+        assert!(written["url"].as_str().unwrap().starts_with("file:///"));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap().len(),
+            html.len(),
+            "over 2 MB, whole"
+        );
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "only the user may read it");
+        let other = print_html_file(&json!({ "html": "x" })).unwrap()["name"].clone();
+        let other = other.as_str().unwrap();
+        cleanup.0.push(std::env::temp_dir().join(other));
+        assert_ne!(other, name, "every report its own file");
+        // another name, a path or a way out of the temp folder is left alone
+        let foreign = std::env::temp_dir().join(format!("fremd-{}.html", std::process::id()));
+        cleanup.0.push(foreign.clone());
+        std::fs::write(&foreign, "x").unwrap();
+        remove_print_html(&format!("fremd-{}.html", std::process::id()));
+        remove_print_html(&foreign.display().to_string());
+        remove_print_html(&format!(
+            "{PRINT_HTML_PREFIX}../fremd-{}.html",
+            std::process::id()
+        ));
+        assert!(foreign.exists());
+        remove_print_html(&name);
+        remove_print_html(other);
+        assert!(!path.exists());
+        assert!(!std::env::temp_dir().join(other).exists());
+    }
+
+    /// A temp folder with `#`, `?`, `%` or a space still gives the URL of the file itself.
+    #[test]
+    fn print_report_file_url() {
+        assert_eq!(
+            file_url(std::path::Path::new(
+                "/tmp/a b#c?d%e/girocrab-druck-1-0.html"
+            )),
+            "file:///tmp/a%20b%23c%3Fd%25e/girocrab-druck-1-0.html"
+        );
+        assert_eq!(
+            file_url(std::path::Path::new("/tmp/Bericht ä.html")),
+            "file:///tmp/Bericht%20%C3%A4.html"
+        );
     }
 
     #[test]

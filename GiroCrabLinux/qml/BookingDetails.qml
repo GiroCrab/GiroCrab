@@ -30,7 +30,9 @@ QtObject {
     /// otherwise the row alone (like a file manager).
     function categorizeTargets(b) {
         if (!b) return []
-        return AppModel.isMultiSelection && AppModel.selectedBookingIDs[b.id] ? AppModel.selectedBookings : [b]
+        if (!(AppModel.isMultiSelection && AppModel.selectedBookingIDs[b.id])) return [b]
+        // a range still being read: nothing yet, it would leave bookings out
+        return AppModel.selectionComplete ? AppModel.selectedBookings : []
     }
 
     // MARK: ListPurpose (#497)

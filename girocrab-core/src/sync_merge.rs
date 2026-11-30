@@ -35,7 +35,7 @@ mod categories;
 mod rules;
 pub(crate) mod twins;
 
-pub(crate) use accounts::{merge_accounts, merge_connections};
+pub(crate) use accounts::{merge_accounts, merge_connections, merge_kind_owner_amount};
 pub(crate) use bookings::merge_bookings;
 pub(crate) use categories::{RoleEntry, merge_categories, role_winners};
 pub(crate) use rules::merge_rules;
@@ -765,6 +765,25 @@ fn synced_state(v: &crate::vault::Vault) -> Vec<String> {
         )
         .into_iter()
         .map(|(_, l)| (l.clone(), l))
+        .collect(),
+    );
+    section(
+        "document_link",
+        rows(
+            "SELECT uuid, booking_id, account_id, url, title, doc_date, created_at, updated_ms,
+                    rev, deleted_ms
+             FROM document_links",
+        )
+        .into_iter()
+        .map(|mut r| {
+            if let Value::Integer(id) = r[1] {
+                r[1] = Value::Text(booking_key(&db, id).unwrap());
+            }
+            if let Value::Integer(id) = r[2] {
+                r[2] = Value::Text(account_key(&db, id).unwrap());
+            }
+            (show(&r[..1]), show(&r))
+        })
         .collect(),
     );
     section(

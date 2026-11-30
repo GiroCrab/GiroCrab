@@ -399,6 +399,12 @@ public final class AppModel {
     /// Accounts whose subscription bookings wait for the next reload (all of them when the flag is set).
     @ObservationIgnored var pendingSubscriptionReload: Set<Int64>?
     @ObservationIgnored var reloadsAllSubscriptionAccounts = false
+    var showDuplicatesSheet = false
+    /// Pairs offered in "Mögliche Doppel …" (bank booking vs. imported MoneyMoney row).
+    var possibleDuplicates: [PossibleDuplicate] = []
+    /// Vault the shown pairs were loaded from (actions refuse any other).
+    var duplicatesPin: VaultPin?
+    var duplicatesTask: Task<Void, Never>?
     var showAddBank = false
     /// Series hidden with "Nicht wiederkehrend" (can be shown again).
     var recurringHidden: [IgnoredRecurring] = []
@@ -1499,6 +1505,8 @@ public final class AppModel {
 
     private func adoptDemoVault(_ v: Vault) {
         cancelPsd2Enrollment()
+        // pairs of the previous vault must not stay on screen
+        closeDuplicates()
         vault = v
         accountsLoaded = false
         lockPreview = false
@@ -1530,6 +1538,8 @@ public final class AppModel {
             let v = try Vault.open(path: prepared ?? url.path, key: key)
             if prepared == nil { _ = try v.seedDemoData() }
             cancelPsd2Enrollment()
+            // pairs of the own vault must not stay on screen over the demo
+            closeDuplicates()
             vault = v
             accountsLoaded = false
             lockPreview = false
@@ -1905,7 +1915,11 @@ public final class AppModel {
     }
 
     func useVault(_ v: Vault, demo: Bool) {
-        if vault !== v { cancelPsd2Enrollment() }
+        if vault !== v {
+            cancelPsd2Enrollment()
+            // pairs of the previous vault (demo ↔ own) must not stay on screen
+            closeDuplicates()
+        }
         resetSubscriptionState()
         vault = v
         demoActive = demo
@@ -2007,6 +2021,7 @@ public final class AppModel {
         enableBankingUploadGate.close()
         enableBankingUploadGate = EnableBankingUploadGate()
         enableBankingLoginConflicts = []
+        closeDuplicates()
         scopeLoadTask?.cancel()
         categoryRefreshTask?.cancel()
         dashboardTask?.cancel()

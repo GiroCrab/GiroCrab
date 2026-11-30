@@ -11,6 +11,8 @@ Item {
     id: pane
     readonly property string versionText: AppModel.versionText
     onVisibleChanged: if (visible) AppModel.vaultInfo = AppModel.core("vault_info")
+    // built on its first showing (SettingsWindow › Pane): already visible then, so no change fires
+    Component.onCompleted: if (visible) AppModel.vaultInfo = AppModel.core("vault_info")
 
     KeyPasteSheet { id: keyPaste }
     // .confirmationDialog("GiroCrab zurücksetzen?"): Linux has no owner check (Touch ID /

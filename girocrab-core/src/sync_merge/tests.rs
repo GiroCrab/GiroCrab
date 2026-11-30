@@ -5169,6 +5169,236 @@ fn bank_label_of_a_twin_goes_with_the_fold() {
     );
 }
 
+/// Kind, owner and whether both carry a stamp, of account `id`.
+fn kind_owner(v: &Vault, id: i64) -> String {
+    text(
+        v,
+        &format!(
+            "SELECT kind || ':' || owner || ':' || (kind_ms > 0 AND owner_ms > 0)
+               FROM accounts WHERE id = {id}"
+        ),
+    )
+}
+
+/// #2164 review: a kind and owner picked on a twin that is still live go with
+/// it when it is folded, like its note.
+#[test]
+fn kind_and_owner_of_a_twin_go_with_the_fold() {
+    let dir = temp_dir("twin-kind-fold");
+    let a = open(&dir, "a.db");
+    let ca = comdirect(&a);
+    let twin = giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+    a.set_account_kind(twin, crate::models::AccountKind::Savings)
+        .unwrap();
+    a.set_account_owner(twin, "Anna".into()).unwrap();
+    let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+    drop(a);
+    let a = open(&dir, "a.db");
+    assert_eq!(
+        n(
+            &a,
+            &format!("SELECT deleted_ms IS NOT NULL FROM accounts WHERE id = {twin}")
+        ),
+        1,
+        "the twin is folded"
+    );
+    assert_eq!(kind_owner(&a, bank), "savings:Anna:1");
+}
+
+/// #2164 review: a kind and owner set on the twin by a device that hadn't
+/// folded it yet reach the bank account the twin was folded into here; a newer
+/// edit on the bank account stays.
+#[test]
+fn kind_and_owner_on_an_already_folded_twin_reach_the_bank_account() {
+    let dir = temp_dir("twin-kind");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let ca = comdirect(&a);
+    let cb = comdirect(&b);
+    giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+    let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+    let twin = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    for v in [&a, &b] {
+        exec(v, "UPDATE bank_connections SET created_ms = 1");
+        exec(v, "UPDATE accounts SET created_ms = 1");
+    }
+    drop(a);
+    let a = open(&dir, "a.db");
+    b.set_account_kind(twin, crate::models::AccountKind::Savings)
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    b.set_account_owner(twin, "Anna".into()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    a.set_account_owner(bank, "Ben".into()).unwrap();
+    merge(&a, &b);
+    assert_eq!(
+        text(
+            &a,
+            &format!("SELECT kind || ':' || owner FROM accounts WHERE id = {bank}")
+        ),
+        "savings:Ben"
+    );
+}
+
+/// #2164 review: without an IBAN a twin matches its bank account by kind and
+/// number. After the bank account's kind changed, a later edit of the folded
+/// twin from a device that hadn't folded it yet still reaches it.
+#[test]
+fn an_edit_on_a_folded_twin_reaches_the_bank_account_after_a_kind_change() {
+    let dir = temp_dir("twin-kind-twice");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let ca = comdirect(&a);
+    let cb = comdirect(&b);
+    giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+    let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+    let twin = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    for v in [&a, &b] {
+        exec(v, "UPDATE bank_connections SET created_ms = 1");
+        exec(v, "UPDATE accounts SET created_ms = 1, iban = ''");
+    }
+    drop(a);
+    let a = open(&dir, "a.db");
+    assert_eq!(
+        text(&a, &format!("SELECT iban FROM accounts WHERE id = {bank}")),
+        "",
+        "matched without an IBAN"
+    );
+    // first merge: B's kind reaches the bank account
+    b.set_account_kind(twin, crate::models::AccountKind::Savings)
+        .unwrap();
+    merge(&a, &b);
+    assert_eq!(
+        text(&a, &format!("SELECT kind FROM accounts WHERE id = {bank}")),
+        "savings"
+    );
+    // second merge: a newer owner from B still finds it
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    b.set_account_owner(twin, "Anna".into()).unwrap();
+    merge(&a, &b);
+    assert_eq!(
+        text(&a, &format!("SELECT owner FROM accounts WHERE id = {bank}")),
+        "Anna"
+    );
+}
+
+/// #2164 review: a depot „Abrufweg umstellen“ marked matches its bank depot by
+/// the mark and the number with or without the sub-account `00`. After the
+/// kind changed away from a depot, a later edit of the folded depot from a
+/// device that hadn't folded it yet still reaches the bank account.
+#[test]
+fn an_edit_on_a_folded_switched_depot_reaches_the_bank_account_after_a_kind_change() {
+    let dir = temp_dir("twin-switched-kind");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    switched_depot_pair(&a, "102211000");
+    let cb = comdirect(&b);
+    exec(&b, "INSERT INTO account_groups(id, name) VALUES (1, 'G')");
+    b.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, account_number, currency, kind)
+             VALUES (?1, 1, 'moneymoney-db:switch:E5AA', 'Depot', '1022110', 'EUR', 'brokerage')",
+            params![cb],
+        )
+        .unwrap();
+    let twin = b.db().unwrap().last_insert_rowid();
+    for v in [&a, &b] {
+        exec(v, "UPDATE bank_connections SET created_ms = 1");
+        exec(v, "UPDATE accounts SET created_ms = 1");
+    }
+    drop(a);
+    let a = open(&dir, "a.db");
+    let bank = n(
+        &a,
+        "SELECT id FROM accounts WHERE external_ref = '102211000-Depot' AND deleted_ms IS NULL",
+    );
+    // first merge: B's kind reaches the bank depot
+    b.set_account_kind(twin, crate::models::AccountKind::Savings)
+        .unwrap();
+    merge(&a, &b);
+    assert_eq!(
+        text(&a, &format!("SELECT kind FROM accounts WHERE id = {bank}")),
+        "savings"
+    );
+    // second merge: a newer owner from B still finds it
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    b.set_account_owner(twin, "Anna".into()).unwrap();
+    merge(&a, &b);
+    assert_eq!(
+        text(&a, &format!("SELECT owner FROM accounts WHERE id = {bank}")),
+        "Anna"
+    );
+}
+
+/// #2164 review: a depot twin without an IBAN folded unlinked or from another
+/// login of the same bank matches its bank depot only as a depot. After the
+/// kind changed away from a depot, a later edit of the folded twin from a
+/// device that hadn't folded it yet still reaches the bank depot.
+#[test]
+fn an_edit_on_an_unlinked_or_other_login_depot_twin_reaches_the_bank_after_a_kind_change() {
+    for unlinked in [true, false] {
+        let dir = temp_dir(if unlinked {
+            "twin-kind-unlinked"
+        } else {
+            "twin-kind-login"
+        });
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let mut twin = 0;
+        for (v, is_a) in [(&a, true), (&b, false)] {
+            exec(v, "INSERT INTO account_groups(id, name) VALUES (1, 'G')");
+            let bank = ffb_login(v, "login-a");
+            let other = ffb_login(v, "login-b");
+            if is_a {
+                depot(v, bank, "ffb:depot:1000000001", "FFB Fondsdepot");
+                exec(
+                    v,
+                    "UPDATE accounts SET bank_name = 'FFB (FIL Fondsbank)' WHERE external_ref LIKE 'ffb:%'",
+                );
+            }
+            v.db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, account_number, currency, kind)
+                     VALUES (?1, 1, 'moneymoney-db:22:4de55d4e', 'FFB-Fondsdepot', 'FIL Fondsbank GmbH', '1000000001', 'EUR', 'brokerage')",
+                    [if unlinked { None } else { Some(other) }],
+                )
+                .unwrap();
+            if !is_a {
+                twin = v.db().unwrap().last_insert_rowid();
+            }
+            exec(v, "UPDATE bank_connections SET created_ms = 1");
+            exec(v, "UPDATE accounts SET created_ms = 1");
+        }
+        drop(a);
+        let a = open(&dir, "a.db");
+        assert_eq!(
+            live_refs(&a),
+            "ffb:depot:1000000001",
+            "folded, unlinked {unlinked}"
+        );
+        let bank = n(
+            &a,
+            "SELECT id FROM accounts WHERE external_ref = 'ffb:depot:1000000001'",
+        );
+        // first merge: B's kind reaches the bank depot
+        b.set_account_kind(twin, crate::models::AccountKind::Savings)
+            .unwrap();
+        merge(&a, &b);
+        assert_eq!(
+            text(&a, &format!("SELECT kind FROM accounts WHERE id = {bank}")),
+            "savings",
+            "unlinked {unlinked}"
+        );
+        // second merge: a newer owner from B still finds it
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        b.set_account_owner(twin, "Anna".into()).unwrap();
+        merge(&a, &b);
+        assert_eq!(
+            text(&a, &format!("SELECT owner FROM accounts WHERE id = {bank}")),
+            "Anna",
+            "unlinked {unlinked}"
+        );
+    }
+}
+
 /// Archive time, stamp and #998 mark of account `id` as `unix:ms:unknown`
 /// (`-` = active).
 fn archive_state(v: &Vault, id: i64) -> String {
@@ -5667,7 +5897,10 @@ fn folded_twin_hands_over_rules_documents_and_loan_links() {
                  SELECT id, {twin}, x'00' FROM transactions WHERE account_id = {twin} AND external_id = 'mm-1';
              INSERT INTO loan_links(transaction_id, loan_account_id)
                  SELECT t.id, a.id FROM transactions t, accounts a
-                  WHERE t.account_id = {twin} AND t.external_id = 'mm-2' AND a.external_ref = 'L1';"
+                  WHERE t.account_id = {twin} AND t.external_id = 'mm-2' AND a.external_ref = 'L1';
+             INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms)
+                 SELECT 'u1', id, {twin}, 'https://archiv.example/1', 5 FROM transactions
+                  WHERE account_id = {twin} AND external_id = 'mm-2';"
         ),
     );
     drop(v);
@@ -5698,6 +5931,683 @@ fn folded_twin_hands_over_rules_documents_and_loan_links() {
         n(&v, "SELECT transaction_id FROM loan_links"),
         bank_booking("mm-2")
     );
+    // the linked receipt (#590) follows its booking, stamped as a move
+    // nobody made (`document_links`, module docs): the time of its edit,
+    // and one mark for booking and account together
+    assert_eq!(
+        text(
+            &v,
+            "SELECT booking_id || ':' || account_id || ':' || (updated_ms = 5) || ':' ||
+                    (rev LIKE '!%' AND length(rev) = 37)
+               FROM document_links"
+        ),
+        format!("{}:{bank}:1:1", bank_booking("mm-2"))
+    );
+}
+
+/// A device that still has the twin links a receipt to one of its bookings
+/// (#590). On the device that folded the twin long ago the reference reaches
+/// the bank account's copy, and the two converge on it.
+#[test]
+fn a_reference_on_a_folded_twin_reaches_the_bank_copy() {
+    let dir = temp_dir("twin-link");
+    let a = open(&dir, "a.db");
+    let c = comdirect(&a);
+    let bank = giro(&a, c, "API1", &["mm-1", "mm-2"]);
+    giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+    drop(a);
+    let a = open(&dir, "a.db"); // folds the twin
+    assert_eq!(
+        n(&a, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
+        1
+    );
+
+    let b = open(&dir, "b.db"); // did not fetch: only the imported account
+    let cb = comdirect(&b);
+    let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    let booking_b = n(
+        &b,
+        &format!(
+            "SELECT id FROM transactions WHERE account_id = {twin_b} AND external_id = 'mm-1'"
+        ),
+    );
+    b.attach_document_link(booking_b, "https://archiv.example/1".into(), "Bon".into())
+        .unwrap();
+
+    merge(&a, &b);
+    let on_bank = |v: &Vault| {
+        text(
+            v,
+            "SELECT a.external_ref || ':' || t.external_id || ':' || (t.deleted_ms IS NULL)
+               FROM document_links l JOIN transactions t ON t.id = l.booking_id
+               JOIN accounts a ON a.id = t.account_id",
+        )
+    };
+    assert_eq!(on_bank(&a), "API1:mm-1:1");
+    assert_eq!(
+        n(&a, "SELECT account_id FROM document_links"),
+        bank,
+        "the account follows too"
+    );
+    assert_eq!(
+        a.list_documents_for_booking(n(
+            &a,
+            &format!(
+                "SELECT id FROM transactions WHERE account_id = {bank} AND external_id = 'mm-1'"
+            ),
+        ))
+        .unwrap()
+        .len(),
+        1
+    );
+    both_ways(&a, &b);
+    assert_eq!(on_bank(&b), "API1:mm-1:1");
+    assert_eq!(merge(&a, &b).changes, 0);
+}
+
+/// A device folded the twin before it ever saw the reference (#590). On
+/// another one, which still has the twin, the user linked a receipt to a
+/// twin booking and later moved it to another booking. These two states can
+/// reach the first device in either order (an older snapshot, then the
+/// newer one). The move the fold makes there must never outrank the user's
+/// later move: both orders end on the booking the user chose, and a state
+/// the user did not touch again still follows its booking to the copy.
+#[test]
+fn a_move_of_the_user_wins_against_the_folds_move_in_either_arrival_order() {
+    for old_first in [true, false] {
+        let dir = temp_dir("twin-link-order");
+        let a = open(&dir, "a.db");
+        let c = comdirect(&a);
+        giro(&a, c, "API1", &["mm-1", "mm-2"]);
+        giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+        drop(a);
+        let a = open(&dir, "a.db"); // folds the twin
+
+        // the other device at two points in time: the receipt on mm-1
+        // (stamp 1000), then moved by the user to mm-2 (stamp 2000)
+        let snapshot = |file: &str, ext: &str, ms: i64, rev: &str| {
+            let b = open(&dir, file);
+            let cb = comdirect(&b);
+            let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+            exec(
+                &b,
+                &format!(
+                    "INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms, rev)
+                         SELECT 'u1', id, account_id, 'https://archiv.example/1', {ms}, '{rev}'
+                           FROM transactions WHERE account_id = {twin_b} AND external_id = '{ext}'"
+                ),
+            );
+            b
+        };
+        let old = snapshot("b-old.db", "mm-1", 1000, "0a");
+        let new = snapshot("b-new.db", "mm-2", 2000, "0b");
+        if old_first {
+            merge(&a, &old);
+            assert_eq!(
+                link_target(&a),
+                "API1:mm-1:1",
+                "untouched: follows the fold"
+            );
+            merge(&a, &new);
+        } else {
+            merge(&a, &new);
+            merge(&a, &old);
+        }
+        assert_eq!(link_target(&a), "API1:mm-2:1", "old first: {old_first}");
+        both_ways(&a, &new);
+        assert_eq!(link_target(&new), "API1:mm-2:1", "old first: {old_first}");
+        assert_eq!(merge(&a, &new).changes, 0);
+    }
+}
+
+/// A fold moves a receipt to the copy and to the bank account (#590): one
+/// move, and it keeps the time of the edit it moves. A device whose clock
+/// runs behind stamps its own move of the same receipt only one millisecond
+/// above that edit; it still wins, whichever device merges first.
+#[test]
+fn a_fold_never_outranks_a_move_made_with_a_slow_clock() {
+    for a_first in [true, false] {
+        let dir = temp_dir("twin-link-slow-clock");
+        // both devices: the twin with the receipt on mm-1, edit (1000, 0a)
+        let device = |file: &str, with_bank: bool| {
+            let v = open(&dir, file);
+            let c = comdirect(&v);
+            if with_bank {
+                giro(&v, c, "API1", &["mm-1", "mm-2"]);
+            }
+            let twin = giro(&v, c, MM_GIRO, &["mm-1", "mm-2"]);
+            exec(
+                &v,
+                &format!(
+                    "INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms, rev)
+                         SELECT 'u1', id, account_id, 'https://archiv.example/1', 1000, '0a'
+                           FROM transactions WHERE account_id = {twin} AND external_id = 'mm-1'"
+                ),
+            );
+            (v, twin)
+        };
+        let (a, _) = device("a.db", true);
+        drop(a);
+        let a = open(&dir, "a.db"); // folds the twin and moves the receipt
+        assert_eq!(link_target(&a), "API1:mm-1:1");
+        assert_eq!(
+            text(
+                &a,
+                "SELECT updated_ms || ':' || (rev LIKE '0a!%') FROM document_links"
+            ),
+            "1000:1",
+            "one move, at the time of the edit it moves"
+        );
+        // the other device moved it to mm-2, its clock a millisecond on
+        let (b, twin_b) = device("b.db", false);
+        exec(
+            &b,
+            &format!(
+                "UPDATE document_links SET updated_ms = 1001, rev = '0b', booking_id =
+                     (SELECT id FROM transactions WHERE account_id = {twin_b} AND external_id = 'mm-2')"
+            ),
+        );
+        if a_first {
+            merge(&a, &b);
+            merge(&b, &a);
+        } else {
+            merge(&b, &a);
+            merge(&a, &b);
+        }
+        both_ways(&a, &b);
+        assert_eq!(link_target(&a), "API1:mm-2:1", "a first: {a_first}");
+        assert_eq!(link_target(&b), "API1:mm-2:1", "a first: {a_first}");
+        assert_eq!(merge(&a, &b).changes, 0);
+    }
+}
+
+/// The other device brings the bookings that make an account here a twin:
+/// the merge itself changes no receipt, the fold after it moves one. The
+/// merge reports it, once (#590).
+#[test]
+fn a_merge_counts_the_receipts_its_fold_moved() {
+    let dir = temp_dir("twin-link-count");
+    let a = open(&dir, "a.db");
+    let c = comdirect(&a);
+    giro(&a, c, "API1", &[]);
+    let twin = giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(
+        &a,
+        &format!(
+            "INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms, rev)
+                 SELECT 'u1', id, account_id, 'https://archiv.example/1', 1000, '0a'
+                   FROM transactions WHERE account_id = {twin} AND external_id = 'mm-1'"
+        ),
+    );
+    drop(a);
+    let a = open(&dir, "a.db");
+    assert_eq!(
+        n(&a, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
+        2,
+        "no twin yet: the bank account has none of its bookings"
+    );
+    let b = open(&dir, "b.db");
+    let cb = comdirect(&b);
+    giro(&b, cb, "API1", &["mm-1", "mm-2"]);
+
+    let stats = merge(&a, &b);
+    assert_eq!(link_target(&a), "API1:mm-1:1", "folded after the merge");
+    assert_eq!(stats.documents_updated, 1);
+    assert_eq!(merge(&a, &b).documents_updated, 0);
+}
+
+/// A twin that came back (another device still had it) is folded a second
+/// time, with one more identical booking: by rank its bookings now pair
+/// with other copies than the first time. What the first fold recorded
+/// stays (#590), for the booking as a whole: its receipt and its newer note
+/// both reach the copy that already holds its earlier receipts, and the new
+/// booking pairs with a copy that was still free.
+#[test]
+fn a_second_fold_keeps_the_pairing_the_first_one_recorded() {
+    let identical = "UPDATE transactions SET amount_cents = -100, import_fp = 'F'";
+    let dir = temp_dir("twin-link-refold");
+    let a = open(&dir, "a.db");
+    let c = comdirect(&a);
+    giro(&a, c, "API1", &["bank-1", "bank-2", "bank-3"]);
+    let twin = giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(&a, identical);
+    drop(a);
+    let a = open(&dir, "a.db"); // folds the twin: mm-1 -> bank-1, mm-2 -> bank-2
+    let recorded = |v: &Vault| {
+        text(
+            v,
+            "SELECT group_concat(pair, ' ') FROM
+               (SELECT o.external_id || '>' || c.external_id AS pair
+                  FROM folded_bookings f JOIN transactions o ON o.id = f.booking_id
+                  JOIN transactions c ON c.id = f.copy_id ORDER BY o.external_id)",
+        )
+    };
+    assert_eq!(recorded(&a), "mm-1>bank-1 mm-2>bank-2");
+
+    // the twin is live again, with a third identical booking that sorts
+    // between the two, and a receipt on the second
+    exec(
+        &a,
+        &format!(
+            "UPDATE accounts SET deleted_ms = NULL, created_ms = 9000000000000 WHERE id = {twin};
+             UPDATE transactions SET deleted_ms = NULL WHERE account_id = {twin};
+             INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, import_fp)
+                 VALUES ({twin}, 'mm-10', '2026-01-01', -100, 'F');
+             UPDATE transactions SET note = 'Garantie', note_ms = 9000000000000
+              WHERE account_id = {twin} AND external_id = 'mm-2';
+             INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms, rev)
+                 SELECT 'u1', id, account_id, 'https://archiv.example/9', 1000, '0a'
+                   FROM transactions WHERE account_id = {twin} AND external_id = 'mm-2';"
+        ),
+    );
+    drop(a);
+    let a = open(&dir, "a.db"); // folds it again
+    assert_eq!(
+        n(&a, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
+        1,
+        "folded again"
+    );
+    // the new booking takes the copy that was left, no two share one
+    assert_eq!(recorded(&a), "mm-1>bank-1 mm-10>bank-3 mm-2>bank-2");
+    assert_eq!(link_target(&a), "API1:bank-2:1");
+    assert_eq!(
+        text(
+            &a,
+            "SELECT group_concat(external_id, ' ') FROM transactions
+              WHERE note = 'Garantie' AND deleted_ms IS NULL"
+        ),
+        "bank-2",
+        "the note of the booking goes where its receipt goes"
+    );
+}
+
+/// Booking and account of the one linked receipt: `external_ref:external_id:live`.
+fn link_target(v: &Vault) -> String {
+    text(
+        v,
+        "SELECT a.external_ref || ':' || t.external_id || ':' || (t.deleted_ms IS NULL)
+           FROM document_links l JOIN transactions t ON t.id = l.booking_id
+           JOIN accounts a ON a.id = t.account_id AND a.id = l.account_id",
+    )
+}
+
+/// The same reference was moved on both devices in the same millisecond, on
+/// one that folded the twin and on one that still has it (#590). The edit
+/// mark decides, and its booking is read after the fold: both merge orders
+/// end on the same booking of the bank account.
+#[test]
+fn a_tie_across_a_folded_twin_ends_the_same_in_both_merge_orders() {
+    for (rev_a, rev_b, winner) in [("r1", "r2", "mm-1"), ("r2", "r1", "mm-2")] {
+        for a_first in [true, false] {
+            let dir = temp_dir("twin-link-tie");
+            let a = open(&dir, "a.db");
+            let c = comdirect(&a);
+            let bank = giro(&a, c, "API1", &["mm-1", "mm-2"]);
+            giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+            drop(a);
+            let a = open(&dir, "a.db"); // folds the twin
+            let b = open(&dir, "b.db");
+            let cb = comdirect(&b);
+            let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+            let link = |account: i64, ext: &str, rev: &str| {
+                format!(
+                    "INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms, rev)
+                         SELECT 'u1', id, account_id, 'https://archiv.example/1', 7, '{rev}'
+                           FROM transactions WHERE account_id = {account} AND external_id = '{ext}'"
+                )
+            };
+            exec(&a, &link(bank, "mm-2", rev_a));
+            exec(&b, &link(twin_b, "mm-1", rev_b));
+            if a_first {
+                merge(&a, &b);
+                merge(&b, &a);
+            } else {
+                merge(&b, &a);
+                merge(&a, &b);
+            }
+            assert_converged(&a, &b);
+            let want = format!("API1:{winner}:1");
+            assert_eq!(link_target(&a), want, "{rev_a}/{rev_b}, a first: {a_first}");
+            assert_eq!(link_target(&b), want, "{rev_a}/{rev_b}, a first: {a_first}");
+        }
+    }
+}
+
+/// Two identical bookings share a fingerprint, and the fold paired them with
+/// the bank's copies in external-id order. A reference another device makes
+/// afterwards on the second one reaches the second copy, not none (#590).
+#[test]
+fn a_late_reference_on_one_of_two_identical_twin_bookings_finds_its_copy() {
+    let identical = "UPDATE transactions SET amount_cents = -100, import_fp = 'F'";
+    let dir = temp_dir("twin-link-same");
+    let a = open(&dir, "a.db");
+    let c = comdirect(&a);
+    giro(&a, c, "API1", &["bank-1", "bank-2"]);
+    giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(&a, identical);
+    drop(a);
+    let a = open(&dir, "a.db"); // folds the twin: mm-1 -> bank-1, mm-2 -> bank-2
+    assert_eq!(
+        n(&a, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
+        1
+    );
+    assert_eq!(
+        n(
+            &a,
+            "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL"
+        ),
+        2
+    );
+
+    let b = open(&dir, "b.db");
+    let cb = comdirect(&b);
+    let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(&b, identical);
+    let second = n(
+        &b,
+        &format!(
+            "SELECT id FROM transactions WHERE account_id = {twin_b} AND external_id = 'mm-2'"
+        ),
+    );
+    b.attach_document_link(second, "https://archiv.example/2".into(), "Bon 2".into())
+        .unwrap();
+
+    merge(&a, &b);
+    assert_eq!(link_target(&a), "API1:bank-2:1");
+    both_ways(&a, &b);
+    assert_eq!(link_target(&b), "API1:bank-2:1");
+}
+
+/// A hold and the posted booking of one payment can share a fingerprint. The
+/// fold pairs the twin's booking with the posted one (a hold pairs only with
+/// a hold, #1134), and a reference another device makes afterwards on the
+/// twin's booking reaches that posted booking, not the hold (#590).
+#[test]
+fn a_late_reference_on_a_twin_booking_never_lands_on_a_hold() {
+    let identical = "UPDATE transactions SET amount_cents = -100, import_fp = 'F'";
+    let dir = temp_dir("twin-link-hold");
+    let a = open(&dir, "a.db");
+    let c = comdirect(&a);
+    giro(&a, c, "API1", &["pending-hold-0", "z-final"]);
+    giro(&a, c, MM_GIRO, &["mm-1"]);
+    exec(&a, identical);
+    drop(a);
+    let a = open(&dir, "a.db"); // folds the twin: mm-1 -> z-final
+    assert_eq!(
+        n(
+            &a,
+            "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL"
+        ),
+        2
+    );
+
+    let b = open(&dir, "b.db");
+    let cb = comdirect(&b);
+    let twin_b = giro(&b, cb, MM_GIRO, &["mm-1"]);
+    exec(&b, identical);
+    let booking = n(
+        &b,
+        &format!(
+            "SELECT id FROM transactions WHERE account_id = {twin_b} AND external_id = 'mm-1'"
+        ),
+    );
+    b.attach_document_link(booking, "https://archiv.example/2".into(), "Bon".into())
+        .unwrap();
+
+    merge(&a, &b);
+    assert_eq!(link_target(&a), "API1:z-final:1");
+    both_ways(&a, &b);
+    assert_eq!(link_target(&b), "API1:z-final:1");
+}
+
+/// The fold may take over the twin's newer text. The bank's booking then no
+/// longer has the fingerprint they were paired by; a reference made later
+/// on the twin's booking still reaches it.
+#[test]
+fn a_late_reference_finds_the_copy_whose_text_the_fold_changed() {
+    let fp = crate::importers::moneymoney_import::fingerprint("2026-01-01", -102, "", "", "");
+    let twin_text = format!(
+        "UPDATE transactions SET import_fp = '{fp}', purpose = 'Neuer Zweck', text_ms = 99
+          WHERE external_id = 'mm-1'"
+    );
+    let dir = temp_dir("twin-link-text");
+    let a = open(&dir, "a.db");
+    let c = comdirect(&a);
+    giro(&a, c, "API1", &["mm-0", "mm-8", "bank-1"]);
+    giro(&a, c, MM_GIRO, &["mm-0", "mm-8", "mm-1"]);
+    exec(&a, &twin_text);
+    drop(a);
+    let a = open(&dir, "a.db"); // folds the twin: mm-1 -> bank-1, with its text
+
+    assert_eq!(
+        text(
+            &a,
+            "SELECT purpose FROM transactions WHERE external_id = 'bank-1'"
+        ),
+        "Neuer Zweck",
+        "folded"
+    );
+
+    let b = open(&dir, "b.db");
+    let cb = comdirect(&b);
+    let twin_b = giro(&b, cb, MM_GIRO, &["mm-0", "mm-8", "mm-1"]);
+    exec(&b, &twin_text);
+    let booking = n(
+        &b,
+        &format!(
+            "SELECT id FROM transactions WHERE account_id = {twin_b} AND external_id = 'mm-1'"
+        ),
+    );
+    b.attach_document_link(booking, "https://archiv.example/7".into(), "Bon".into())
+        .unwrap();
+
+    merge(&a, &b);
+    assert_eq!(link_target(&a), "API1:bank-1:1");
+}
+
+/// The fold paired two identical bookings in id order. A third one that
+/// sorts in between arrives later, with a new reference on the second: that
+/// reference still reaches the copy the fold chose.
+#[test]
+fn a_late_reference_follows_the_folds_pairing_not_todays_rank() {
+    let identical = "UPDATE transactions SET amount_cents = -100, import_fp = 'F'";
+    for bank in [
+        &["bank-1", "bank-2", "bank-3"][..],
+        &["bank-1", "bank-2"][..],
+    ] {
+        let dir = temp_dir("twin-link-rank");
+        let a = open(&dir, "a.db");
+        let c = comdirect(&a);
+        giro(&a, c, "API1", bank);
+        giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+        exec(&a, identical);
+        drop(a);
+        let a = open(&dir, "a.db"); // folds the twin: mm-1 -> bank-1, mm-2 -> bank-2
+
+        let b = open(&dir, "b.db");
+        let cb = comdirect(&b);
+        let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-10", "mm-2"]);
+        exec(&b, identical);
+        let second = n(
+            &b,
+            &format!(
+                "SELECT id FROM transactions WHERE account_id = {twin_b} AND external_id = 'mm-2'"
+            ),
+        );
+        b.attach_document_link(second, "https://archiv.example/8".into(), "Bon".into())
+            .unwrap();
+
+        merge(&a, &b);
+        assert_eq!(link_target(&a), "API1:bank-2:1", "{bank:?}");
+    }
+}
+
+/// Bookings that reach the twin after the fold can make it stop looking like
+/// one (`twin_score` counts them). What the fold recorded still holds: a
+/// late reference reaches the copy, and takes its account. An account that
+/// is live again keeps its references.
+#[test]
+fn a_late_reference_follows_the_pairing_when_the_twin_no_longer_looks_like_one() {
+    for live_again in [false, true] {
+        let dir = temp_dir("twin-link-outgrown");
+        let a = open(&dir, "a.db");
+        let c = comdirect(&a);
+        giro(&a, c, "API1", &["mm-1", "mm-2"]);
+        let twin_a = giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+        drop(a);
+        let a = open(&dir, "a.db"); // folds the twin: 2 of 2 found
+
+        let b = open(&dir, "b.db");
+        let cb = comdirect(&b);
+        // two more the bank never had: 2 of 4 is not "most"
+        let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2", "mm-7", "mm-8"]);
+        let booking = n(
+            &b,
+            &format!(
+                "SELECT id FROM transactions WHERE account_id = {twin_b} AND external_id = 'mm-1'"
+            ),
+        );
+        b.attach_document_link(booking, "https://archiv.example/3".into(), "Bon".into())
+            .unwrap();
+        if live_again {
+            exec(
+                &a,
+                // as a merge revives it: its bookings come back with it
+                &format!(
+                    "UPDATE accounts SET deleted_ms = NULL, created_ms = 9000000000000 WHERE id = {twin_a};
+                     UPDATE transactions SET deleted_ms = NULL WHERE account_id = {twin_a}"
+                ),
+            );
+        }
+
+        merge(&a, &b);
+        if live_again {
+            assert_eq!(
+                link_target(&a),
+                format!("{MM_GIRO}:mm-1:1"),
+                "a live account keeps its references, on its live booking"
+            );
+            let docs = a
+                .list_all_documents(crate::documents::DocumentFilter::default())
+                .unwrap();
+            assert_eq!(docs.len(), 1);
+            assert!(docs[0].booking_id.is_some(), "shown with its booking");
+            continue;
+        }
+        assert_eq!(link_target(&a), "API1:mm-1:1", "with the copy's account");
+        both_ways(&a, &b);
+        assert_eq!(link_target(&a), "API1:mm-1:1");
+    }
+}
+
+/// A device without the fold's record of the pairing does not guess between
+/// identical bookings: the reference stays with the bank account, without a
+/// booking, to be linked again.
+#[test]
+fn a_late_reference_is_never_guessed_between_identical_bookings() {
+    let identical = "UPDATE transactions SET amount_cents = -100, import_fp = 'F'";
+    let dir = temp_dir("twin-link-no-guess");
+    let a = open(&dir, "a.db");
+    let c = comdirect(&a);
+    let bank = giro(&a, c, "API1", &["bank-1", "bank-2"]);
+    giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(&a, identical);
+    drop(a);
+    let a = open(&dir, "a.db"); // folds the twin
+    exec(&a, "DELETE FROM folded_bookings"); // as if another device had folded
+
+    let b = open(&dir, "b.db");
+    let cb = comdirect(&b);
+    let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(&b, identical);
+    let second = n(
+        &b,
+        &format!(
+            "SELECT id FROM transactions WHERE account_id = {twin_b} AND external_id = 'mm-2'"
+        ),
+    );
+    b.attach_document_link(second, "https://archiv.example/9".into(), "Bon".into())
+        .unwrap();
+
+    merge(&a, &b);
+    let docs = a
+        .list_all_documents(crate::documents::DocumentFilter::default())
+        .unwrap();
+    assert_eq!(docs.len(), 1);
+    assert_eq!((docs[0].booking_id, docs[0].account_id), (None, Some(bank)));
+}
+
+/// The twin's booking and the bank's copy carry the same link when the twin
+/// is folded: both references end up on the bank's copy, like two files.
+#[test]
+fn a_fold_keeps_both_references_where_both_copies_had_the_same_link() {
+    let dir = temp_dir("twin-link-double");
+    let a = open(&dir, "a.db");
+    let c = comdirect(&a);
+    giro(&a, c, "API1", &["mm-1"]);
+    giro(&a, c, MM_GIRO, &["mm-1"]);
+    exec(
+        &a,
+        "INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms, rev)
+         SELECT 'u' || id, id, account_id, 'https://archiv.example/1', 7, 'r' || id
+           FROM transactions WHERE external_id = 'mm-1'",
+    );
+    assert_eq!(n(&a, "SELECT count(*) FROM document_links"), 2);
+    drop(a);
+    let a = open(&dir, "a.db"); // folds the twin
+    let bank = n(
+        &a,
+        "SELECT t.id FROM transactions t JOIN accounts a ON a.id = t.account_id
+          WHERE a.external_ref = 'API1'",
+    );
+    assert_eq!(a.list_documents_for_booking(bank).unwrap().len(), 2);
+}
+
+/// Both devices hold a reference on the second of two identical twin
+/// bookings. One folds the twin (the reference moves to the second bank
+/// copy); the other imports a third identical booking whose id sorts in
+/// between, so pairing by rank would now land on another copy there. The
+/// fold's move is stamped, so both end on the copy the fold chose (#590).
+#[test]
+fn a_fold_decides_the_copy_even_when_the_other_device_gains_an_identical_booking() {
+    let identical = "UPDATE transactions SET amount_cents = -100, import_fp = 'F'";
+    let shared = |account: i64| {
+        format!(
+            "INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms, rev)
+                 SELECT 'u1', id, account_id, 'https://archiv.example/2', 5, 'r'
+                   FROM transactions WHERE account_id = {account} AND external_id = 'mm-2'"
+        )
+    };
+    for a_first in [true, false] {
+        let dir = temp_dir("twin-link-shift");
+        let a = open(&dir, "a.db");
+        let c = comdirect(&a);
+        giro(&a, c, "API1", &["bank-1", "bank-2"]);
+        let twin_a = giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+        exec(&a, identical);
+        exec(&a, &shared(twin_a));
+        drop(a);
+        let a = open(&dir, "a.db"); // folds: the reference moves to bank-2
+        assert_eq!(link_target(&a), "API1:bank-2:1");
+
+        let b = open(&dir, "b.db");
+        let cb = comdirect(&b);
+        let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2", "mm-10"]);
+        exec(&b, identical);
+        exec(&b, &shared(twin_b));
+
+        if a_first {
+            merge(&a, &b);
+            merge(&b, &a);
+        } else {
+            merge(&b, &a);
+            merge(&a, &b);
+        }
+        merge(&a, &b);
+        merge(&b, &a);
+        assert_eq!(link_target(&a), "API1:bank-2:1", "a first: {a_first}");
+        assert_eq!(link_target(&b), "API1:bank-2:1", "a first: {a_first}");
+    }
 }
 
 // ------------------------------------- MoneyMoney twins without a bank login

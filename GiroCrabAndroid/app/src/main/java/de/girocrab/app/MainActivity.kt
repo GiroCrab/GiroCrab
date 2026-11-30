@@ -133,6 +133,16 @@ class MainActivity : FragmentActivity() {
                     onRestoreBackup = { restoreLauncher.launch(arrayOf("*/*")) },
                 )
                 GiroCrabIntro(skip = intent?.getBooleanExtra("skip_intro", false) == true)
+                exportProblem?.let { message ->
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { exportProblem = null },
+                        title = { Text("Sicherung") },
+                        text = { Text(message) },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(onClick = { exportProblem = null }) { Text("OK") }
+                        },
+                    )
+                }
               }
             }
         }
@@ -143,9 +153,29 @@ class MainActivity : FragmentActivity() {
     // so "Sicherung erstellen" silently did nothing.
     private val vaultFile get() = File(NativeVaultOpener().defaultVaultPath(filesDir))
 
+    /** Set when creating a backup failed; shown as a dialog in [GiroCrabRoot]'s host. */
+    private var exportProblem by mutableStateOf<String?>(null)
+
     private val exportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        if (uri != null && vaultFile.exists()) runCatching {
-            contentResolver.openOutputStream(uri)?.use { out -> vaultFile.inputStream().use { it.copyTo(out) } }
+        if (uri == null) return@registerForActivityResult
+        // The vault handle stays open for the session (#1880), so committed frames can still sit in
+        // the WAL file: flush them first and copy only on a clean checkpoint. Without this the copy
+        // would look fine and silently miss whatever was committed since the vault was opened.
+        val problem = vm.checkpointVault()
+        if (problem != null) {
+            exportProblem = problem
+            return@registerForActivityResult
+        }
+        val target = vaultFile
+        if (!target.exists()) {
+            exportProblem = "Keine Tresordatei gefunden — die Sicherung wurde nicht erstellt."
+            return@registerForActivityResult
+        }
+        exportProblem = runCatching {
+            contentResolver.openOutputStream(uri)?.use { out -> target.inputStream().use { it.copyTo(out) } }
+                ?: error("no stream")
+        }.exceptionOrNull()?.let {
+            "Sicherung nicht geschrieben (${it.javaClass.simpleName}: ${it.message})."
         }
     }
 
@@ -308,8 +338,9 @@ fun GiroCrabRoot(
                         unlockMessage = null
                         demoEscape = false
                         request.unlock { result ->
-                            // Reading the data is the mapper's job (#1429, 3.1); the handle is
-                            // closed as soon as the copy exists, so the ViewModel holds no handle.
+                            // Reading the data is the mapper's job (#1429, 3.1). The handle goes to
+                            // the ViewModel, which keeps it for the unlocked session and closes it
+                            // on lock/teardown (#1880); only a failing read closes it right here.
                             unlockMessage = if (result is UnlockResult.Opened) {
                                 adoptOwnSnapshot(vm, result.vault, "Tresor geöffnet, Inhalt aber nicht lesbar")
                             } else {
@@ -580,19 +611,16 @@ private fun GiroCrabIntro(skip: Boolean) {
 }
 
 /**
- * Reads the vault into the snapshot the screens show (#1429, 3.1) and closes the handle in the same
- * breath: the ViewModel keeps data, never a native handle. A failure after a successful open is
- * reported as exactly that — the vault did open, only reading it back did not work.
+ * Reads the vault into the snapshot the screens show (#1429, 3.1) and hands the handle to the
+ * ViewModel, which keeps it for the unlocked session and closes it on lock (#1880). A failure
+ * after a successful open closes it here — nobody else owns it in that case — and is reported as
+ * exactly that: the vault did open, only reading it back did not work.
  */
 private fun adoptOwnSnapshot(vm: AppViewModel, vault: OwnVault, failure: String): String? = try {
-    val snapshot = try {
-        vault.snapshot()
-    } finally {
-        vault.close()
-    }
-    vm.adoptOwnVault(snapshot)
+    vm.adoptOwnVault(vault.snapshot(), vault)
     null
 } catch (e: Exception) {
+    runCatching { vault.close() }
     "$failure (${e.javaClass.simpleName}: ${e.message})."
 }
 

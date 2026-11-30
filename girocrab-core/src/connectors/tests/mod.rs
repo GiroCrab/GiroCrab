@@ -1788,6 +1788,225 @@ fn automatic_names_and_bank_name_are_updated_user_names_kept() {
     std::fs::remove_file(path).ok();
 }
 
+/// #2164: a kind the user picked stays when a later retrieval reports another
+/// one (like a picked symbol); an unedited kind still follows the bank.
+#[test]
+fn a_kind_the_user_picked_is_not_overwritten_by_a_fetch() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::EnableBanking, String::new(), "Bank".into())
+        .unwrap();
+    let fetch = |ext: &str, kind| {
+        store_fetch(
+            &v,
+            ConnectorKind::EnableBanking,
+            conn,
+            FetchResult {
+                accounts: vec![RemoteAccount {
+                    external_ref: ext.into(),
+                    name: ext.into(),
+                    owner: String::new(),
+                    iban: String::new(),
+                    account_number: String::new(),
+                    currency: "EUR".into(),
+                    kind,
+                    balance_cents: 0,
+                    balance_date: "2026-11-11".into(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    let kind_of = |ext: &str| -> (i64, String) {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id, kind FROM accounts WHERE external_ref = ?1",
+                [ext],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    fetch("P", AccountKind::Checking);
+    fetch("U", AccountKind::Checking);
+    v.set_account_kind(kind_of("P").0, AccountKind::Cash)
+        .unwrap();
+    fetch("P", AccountKind::Savings);
+    fetch("U", AccountKind::Savings);
+    assert_eq!(kind_of("P").1, "cash");
+    assert_eq!(kind_of("U").1, "savings");
+    std::fs::remove_file(path).ok();
+}
+
+/// #2164 (PR review): a card balance the bank does not report is kept by the
+/// kind the account keeps: a credit card the user picked keeps its known
+/// balance although the bank calls it a savings account; an unedited account
+/// the bank calls a savings account takes the reported 0 as before.
+#[test]
+fn a_picked_credit_card_keeps_its_balance_when_the_bank_reports_none() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::EnableBanking, String::new(), "Bank".into())
+        .unwrap();
+    let fetch = |ext: &str, balance: i64, reported: bool| {
+        store_fetch(
+            &v,
+            ConnectorKind::EnableBanking,
+            conn,
+            FetchResult {
+                accounts: vec![RemoteAccount {
+                    external_ref: ext.into(),
+                    name: ext.into(),
+                    owner: String::new(),
+                    iban: String::new(),
+                    account_number: String::new(),
+                    currency: "EUR".into(),
+                    kind: AccountKind::Savings,
+                    balance_cents: balance,
+                    balance_date: "2026-11-11".into(),
+                }],
+                balances_reported: if reported { vec![ext.into()] } else { vec![] },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    let account = |ext: &str| -> (i64, i64) {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id, balance_cents FROM accounts WHERE external_ref = ?1",
+                [ext],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    fetch("K", -90_000, true);
+    fetch("U", -90_000, true);
+    v.set_account_kind(account("K").0, AccountKind::CreditCard)
+        .unwrap();
+    fetch("K", 0, false);
+    fetch("U", 0, false);
+    assert_eq!(account("K").1, -90_000);
+    assert_eq!(account("U").1, 0);
+    std::fs::remove_file(path).ok();
+}
+
+/// #2164 (PR review): the original loan amount is derived by the kind the
+/// account has after the fetch, not the one the bank reports: a Loan the user
+/// picked gets one, an account the bank calls a loan but the user re-filed does not.
+#[test]
+fn the_loan_amount_follows_the_kind_the_account_keeps() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::EnableBanking, String::new(), "Bank".into())
+        .unwrap();
+    let fetch = |ext: &str, kind| {
+        store_fetch(
+            &v,
+            ConnectorKind::EnableBanking,
+            conn,
+            FetchResult {
+                accounts: vec![RemoteAccount {
+                    external_ref: ext.into(),
+                    name: ext.into(),
+                    owner: String::new(),
+                    iban: String::new(),
+                    account_number: String::new(),
+                    currency: "EUR".into(),
+                    kind,
+                    balance_cents: -90_000,
+                    balance_date: "2026-11-11".into(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    let account_of = |ext: &str| -> (i64, Option<i64>) {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id, initial_balance_cents FROM accounts WHERE external_ref = ?1",
+                [ext],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    for (ext, picked) in [("L", AccountKind::Loan), ("G", AccountKind::Cash)] {
+        fetch(ext, AccountKind::Savings);
+        let id = account_of(ext).0;
+        v.set_account_kind(id, picked).unwrap();
+        // repayments of +5000 each: before them the balance was -100000
+        for (i, d) in ["2026-09-01", "2026-10-01"].iter().enumerate() {
+            v.db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+                     VALUES (?1, ?2, ?3, 5000)",
+                    rusqlite::params![id, format!("{ext}{i}"), d],
+                )
+                .unwrap();
+        }
+    }
+    fetch("L", AccountKind::Savings);
+    fetch("G", AccountKind::Loan);
+    assert_eq!(account_of("L").1, Some(100_000));
+    assert_eq!(account_of("G").1, None);
+    std::fs::remove_file(path).ok();
+}
+
+/// #2164 review: an owner the user cleared stays cleared when the bank reports
+/// one; an owner nobody edited is still filled in.
+#[test]
+fn an_owner_the_user_cleared_is_not_refilled_by_a_fetch() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::EnableBanking, String::new(), "Bank".into())
+        .unwrap();
+    let fetch = |ext: &str, owner: &str| {
+        store_fetch(
+            &v,
+            ConnectorKind::EnableBanking,
+            conn,
+            FetchResult {
+                accounts: vec![RemoteAccount {
+                    external_ref: ext.into(),
+                    name: ext.into(),
+                    owner: owner.into(),
+                    iban: String::new(),
+                    account_number: String::new(),
+                    currency: "EUR".into(),
+                    kind: AccountKind::Checking,
+                    balance_cents: 0,
+                    balance_date: "2026-11-11".into(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    let owner_of = |ext: &str| -> (i64, String) {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id, owner FROM accounts WHERE external_ref = ?1",
+                [ext],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    fetch("C", "Max Mustermann");
+    fetch("U", "");
+    v.set_account_owner(owner_of("C").0, String::new()).unwrap();
+    fetch("C", "Max Mustermann");
+    fetch("U", "Erika Mustermann");
+    assert_eq!(owner_of("C").1, "");
+    assert_eq!(owner_of("U").1, "Erika Mustermann");
+    std::fs::remove_file(path).ok();
+}
+
 /// #1002: a stored Festgeld stays one when a later retrieval reports the account as Savings.
 #[test]
 fn stored_time_deposit_is_not_turned_back_into_savings() {

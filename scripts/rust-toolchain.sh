@@ -22,7 +22,7 @@ fi
 
 CARGO="${CARGO:-cargo}"
 
-export MACOSX_DEPLOYMENT_TARGET=14.0
+export MACOSX_DEPLOYMENT_TARGET=15.0
 
 if [[ "$(uname -m)" == "x86_64" ]]; then
   MAC_TARGET="x86_64-apple-darwin"

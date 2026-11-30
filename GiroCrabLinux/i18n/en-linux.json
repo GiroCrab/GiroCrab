@@ -261,7 +261,7 @@
   "Tresor-Schlüssel übernommen": "Vault key applied",
   "Türkis": "Turquoise",
   "Umbuchung erkannt: Der Buchungstext deutet auf eine Übertragung zwischen eigenen Konten oder eine Abrechnung hin.": "Transfer detected: the booking text points to a transfer between your own accounts or a statement settlement.",
-  "Umbuchung erkannt: Die Buchung hat die Kategorie „Umbuchungen“.": "Transfer detected: the transaction has the category “Umbuchungen”.",
+  "Umbuchung erkannt: Die Kategorie der Buchung zählt nicht als Einnahme oder Ausgabe.": "Transfer detected: the booking's category does not count as income or expense.",
   "Umbuchung erkannt: Die Gegenkonto-IBAN gehört zu einem eigenen Konto.": "Transfer detected: the counter account IBAN belongs to one of your own accounts.",
   "Ungenutzte entfernen …": "Remove Unused …",
   "Union Investment: Bitte erneut anmelden.": "Union Investment: Please sign in again.",
@@ -317,5 +317,10 @@
   "„%1“ gibt es schon. Um beide zu vereinen: „Zusammenführen …“.": "“%1” already exists. To combine both: “Merge …”.",
   "„Systemsprache“ folgt der Sprache Ihrer Arbeitsumgebung (z. B. Systemeinstellungen › Region & Sprache).": "“System Language” follows the language of your desktop (e.g. System Settings › Region & Language).",
   "📋 Der geschwärzte Screenshot liegt in deiner Zwischenablage – klicke hier ins Textfeld und drücke **Strg+V**, um ihn einzufügen.": "📋 The redacted screenshot is on your clipboard – click into the text field here and press **Ctrl+V** to paste it.",
-  "Ganze Meldung anzeigen": "Show the whole message"
+  "Ganze Meldung anzeigen": "Show the whole message",
+  "Auswahl wird geladen …": "Loading selection …",
+  "Die Auswahl konnte nicht vollständig gelesen werden.": "The selection could not be read completely.",
+  "etwa %1 Seiten": "about %1 pages",
+  "Druck wird vorbereitet …": "Preparing the printout …",
+  "PDF wird erstellt …": "Creating the PDF …"
 }

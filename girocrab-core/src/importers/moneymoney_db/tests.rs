@@ -1701,15 +1701,33 @@ fn kind_override_on_reimport() {
         account_by_name(&v, "Visa-Karte").kind,
         AccountKind::Checking
     );
-    // changing the kind on a later run re-files the importer's own account
+    let kind_ms = || -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT kind_ms FROM accounts WHERE name = 'Visa-Karte'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    // changing the kind on a later run re-files the importer's own account;
+    // the import is no edit and stamps nothing (#2164)
     o.accounts
         .iter_mut()
         .for_each(|c| c.kind = AccountKind::CreditCard);
+    v.import_moneymoney_database(path.clone(), PW.into(), o.clone())
+        .unwrap();
+    let visa = account_by_name(&v, "Visa-Karte");
+    assert_eq!(visa.kind, AccountKind::CreditCard);
+    assert_eq!(kind_ms(), 0);
+    // a kind picked in the app stays on a later run (#2164)
+    v.set_account_kind(visa.id, AccountKind::Cash).unwrap();
+    o.accounts
+        .iter_mut()
+        .for_each(|c| c.kind = AccountKind::Checking);
     v.import_moneymoney_database(path, PW.into(), o).unwrap();
-    assert_eq!(
-        account_by_name(&v, "Visa-Karte").kind,
-        AccountKind::CreditCard
-    );
+    assert_eq!(account_by_name(&v, "Visa-Karte").kind, AccountKind::Cash);
     assert_eq!(v.list_accounts().unwrap().len(), 1);
 }
 
@@ -6875,4 +6893,338 @@ fn transfer_twins_count_only_for_chosen_accounts() {
         .filter(|c| c.edit_name.to_lowercase() == "umbuchungen")
         .count();
     assert_eq!(twins, 2);
+}
+
+/// #931: categories hidden from diagrams (`showInDiagrams = 0`) import with
+/// `CategoryRole::Neutral`; visible ones stay `None` (`Consumption`), and a
+/// re-import does not overwrite an explicit role set in GiroCrab.
+#[test]
+fn show_in_diagrams_zero_maps_to_neutral_role() {
+    let v = vault();
+    let mm = fake_db_with(
+        false,
+        "ALTER TABLE categories ADD COLUMN showInDiagrams INTEGER DEFAULT 1;
+         INSERT INTO categories (rowid, name, type, group_key, sort, showInDiagrams) VALUES
+           (10, 'Ausgelegt', 1, 0, 10, 0),
+           (11, 'Kino', 1, 0, 11, 1);",
+    );
+    import_with(&v, &mm, |_| {});
+    let find = |name: &str| {
+        v.list_categories(None, None)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.name == name)
+            .unwrap()
+    };
+    let outlay = find("Ausgelegt");
+    assert_eq!(outlay.role, Some(crate::models::CategoryRole::Neutral));
+    assert_eq!(outlay.effective_role, crate::models::CategoryRole::Neutral);
+    // No user choice: stamp 0 like a seeded role, so a choice made on another
+    // device wins on sync even when it is older than this import.
+    let role_ms: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT role_ms FROM categories WHERE id = ?1",
+            [outlay.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(role_ms, 0);
+    let cinema = find("Kino");
+    assert_eq!(cinema.role, None);
+    assert_eq!(
+        cinema.effective_role,
+        crate::models::CategoryRole::Consumption
+    );
+
+    // Explicit user edit in GiroCrab (both a different role and resetting to
+    // inherit with `None`, which stamps `role_ms > 0`) survives a re-import.
+    v.set_category_role(outlay.id, Some(crate::models::CategoryRole::Consumption))
+        .unwrap();
+    import_with(&v, &mm, |_| {});
+    assert_eq!(
+        find("Ausgelegt").role,
+        Some(crate::models::CategoryRole::Consumption)
+    );
+
+    v.set_category_role(outlay.id, None).unwrap();
+    import_with(&v, &mm, |_| {});
+    assert_eq!(find("Ausgelegt").role, None);
+    assert_eq!(
+        find("Ausgelegt").effective_role,
+        crate::models::CategoryRole::Consumption
+    );
+
+    // Sync precedence: an explicit reset to inherit on another device beats
+    // the role this import set, although the reset is older than the import.
+    let remote_dir = crate::test_support::TempDir::new("mm-role-sync-remote");
+    let local_dir = crate::test_support::TempDir::new("mm-role-sync-local");
+    let remote = Vault::open(
+        remote_dir.join("v.db").to_string_lossy().into(),
+        vec![7; 32],
+    )
+    .unwrap();
+    let local = Vault::open(local_dir.join("v.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+    let r_id = remote
+        .create_category("Ausgelegt".into(), None, "tag".into(), "".into())
+        .unwrap();
+    let l_id = local
+        .create_category("Ausgelegt".into(), None, "tag".into(), "".into())
+        .unwrap();
+    remote
+        .db()
+        .unwrap()
+        .execute(
+            "UPDATE categories SET uuid = 'uuid-ausgelegt', role = NULL, role_ms = 1700000000000 WHERE id = ?1",
+            [r_id],
+        )
+        .unwrap();
+    local
+        .db()
+        .unwrap()
+        .execute(
+            "UPDATE categories SET uuid = 'uuid-ausgelegt', role = NULL, role_ms = 0 WHERE id = ?1",
+            [l_id],
+        )
+        .unwrap();
+    // Seed a dummy booking on `local` so the importer updates the existing category
+    // tree instead of replacing an empty vault's tree.
+    let grp: i64 = local
+        .db()
+        .unwrap()
+        .query_row(
+            "INSERT INTO account_groups(name, sf_symbol, sort_order) VALUES ('G', 'bank', 1) RETURNING id",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let acc: i64 = local
+        .db()
+        .unwrap()
+        .query_row(
+            "INSERT INTO accounts(group_id, external_ref, name) VALUES (?1, 'a1', 'Giro') RETURNING id",
+            [grp],
+            |r| r.get(0),
+        )
+        .unwrap();
+    local
+        .db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents) VALUES (?1, 't1', '2026-01-01', -100)",
+            [acc],
+        )
+        .unwrap();
+    import_with(&local, &mm, |_| {});
+    // The import marks the existing category, as a role nobody chose.
+    let (role, role_ms): (Option<String>, i64) = local
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT role, role_ms FROM categories WHERE uuid = 'uuid-ausgelegt'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((role.as_deref(), role_ms), (Some("neutral"), 0));
+    local
+        .merge_other_vault(
+            remote_dir.join("v.db").to_string_lossy().into(),
+            vec![7; 32],
+        )
+        .unwrap();
+    let merged = local
+        .list_categories(None, None)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == "Ausgelegt")
+        .unwrap();
+    assert_eq!(merged.role, None);
+    assert_eq!(
+        merged.effective_role,
+        crate::models::CategoryRole::Consumption
+    );
+}
+
+#[test]
+fn category_only_reimport_keeps_explicit_roles_and_resets() {
+    use crate::models::CategoryRole;
+
+    let local_dir = crate::test_support::TempDir::new("mm-roles-local");
+    let peer_dir = crate::test_support::TempDir::new("mm-roles-peer");
+    let local = Vault::open(local_dir.join("v.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+    let peer = Vault::open(peer_dir.join("v.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+    let mm = fake_db_with(
+        false,
+        "ALTER TABLE categories ADD COLUMN showInDiagrams INTEGER DEFAULT 1;
+         INSERT INTO categories (rowid, name, type, group_key, sort, showInDiagrams) VALUES
+           (10, 'Ausgelegt', 1, 0, 10, 0),
+           (11, 'Vorschuss', 1, 0, 11, 0);",
+    );
+    let import = |replaces| {
+        let preview = local
+            .preview_moneymoney_database(mm.clone(), PW.into(), None)
+            .unwrap();
+        assert_eq!(preview.replaces_starter_categories, replaces);
+        let mut options = options_from(&preview, false);
+        options.accounts.clear();
+        local
+            .import_moneymoney_database(mm.clone(), PW.into(), options)
+            .unwrap();
+        assert_eq!(
+            local
+                .list_transactions(BookingFilter::default())
+                .unwrap()
+                .total_count,
+            0
+        );
+    };
+    let state = |vault: &Vault| {
+        let entries = vault.list_categories(None, None).unwrap();
+        let db = vault.db().unwrap();
+        ["Ausgelegt", "Vorschuss"].map(|name| {
+            let cat = entries.iter().find(|c| c.name == name).unwrap();
+            let stamp: i64 = db
+                .query_row(
+                    "SELECT role_ms FROM categories WHERE id = ?1",
+                    [cat.id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            (cat.id, cat.role, cat.effective_role, stamp)
+        })
+    };
+
+    local.seed_starter_categories().unwrap();
+    import(true);
+    let [outlay, advance] = state(&local);
+    assert_eq!(outlay.1, Some(CategoryRole::Neutral));
+    assert_eq!(advance.1, Some(CategoryRole::Neutral));
+
+    local.set_category_role(outlay.0, None).unwrap();
+    let cleared = state(&local);
+    assert_eq!(cleared[0].1, None);
+    assert_eq!(cleared[0].2, CategoryRole::Consumption);
+    assert!(cleared[0].3 > 0);
+    import(false);
+    assert_eq!(state(&local), cleared);
+
+    local
+        .set_category_role(advance.0, Some(CategoryRole::Loan))
+        .unwrap();
+    let expected = state(&local);
+    assert_eq!(expected[0].1, None);
+    assert_eq!(expected[0].2, CategoryRole::Consumption);
+    assert_eq!(expected[1].1, Some(CategoryRole::Loan));
+    assert_eq!(expected[1].2, CategoryRole::Loan);
+    assert!(expected.iter().all(|row| row.3 > 0));
+
+    import(false);
+    assert_eq!(state(&local), expected);
+    peer.merge_other_vault(local_dir.join("v.db").to_string_lossy().into(), vec![7; 32])
+        .unwrap();
+    let roles = |rows: [(i64, Option<CategoryRole>, CategoryRole, i64); 2]| {
+        rows.map(|(_, role, effective, stamp)| (role, effective, stamp))
+    };
+    assert_eq!(roles(state(&peer)), roles(expected));
+    local
+        .merge_other_vault(peer_dir.join("v.db").to_string_lossy().into(), vec![7; 32])
+        .unwrap();
+    assert_eq!(state(&local), expected);
+}
+
+/// A role choice on the untouched starter tree, even a reset to inherit,
+/// keeps the tree on the first import: without it the import would replace it.
+#[test]
+fn role_reset_on_the_starter_tree_keeps_it_on_first_import() {
+    let dir = crate::test_support::TempDir::new("mm-roles-starter-reset");
+    let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+    let mm = fake_db_with(
+        false,
+        "INSERT INTO categories (rowid, name, type, group_key, sort) VALUES
+           (10, 'Ausgelegt', 1, 0, 10);",
+    );
+    v.seed_starter_categories().unwrap();
+    let preview = v
+        .preview_moneymoney_database(mm.clone(), PW.into(), None)
+        .unwrap();
+    assert!(preview.replaces_starter_categories);
+
+    let cat = v
+        .list_categories(None, None)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.parent_id.is_some())
+        .unwrap();
+    v.set_category_role(cat.id, None).unwrap();
+    let stamp = |v: &Vault| -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT role_ms FROM categories WHERE id = ?1 AND deleted_ms IS NULL",
+                [cat.id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let chosen = stamp(&v);
+    assert!(chosen > 0);
+
+    let preview = v
+        .preview_moneymoney_database(mm.clone(), PW.into(), None)
+        .unwrap();
+    assert!(!preview.replaces_starter_categories);
+    let mut options = options_from(&preview, false);
+    options.accounts.clear();
+    v.import_moneymoney_database(mm, PW.into(), options)
+        .unwrap();
+
+    let after = v
+        .list_categories(None, None)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == cat.id)
+        .unwrap();
+    assert_eq!((after.name, after.role), (cat.name, None));
+    assert_eq!(stamp(&v), chosen);
+}
+
+/// A hidden category with the name of a category group at the same level
+/// lands in the group's category. It gives it no role, so the group's
+/// categories keep counting; other hidden categories still turn neutral (#931).
+#[test]
+fn hidden_category_named_like_a_group_leaves_the_group_role_alone() {
+    use crate::models::CategoryRole;
+
+    let path = fake_db_with(
+        false,
+        "ALTER TABLE categories ADD COLUMN showInDiagrams INTEGER DEFAULT 1;
+         INSERT INTO categories (rowid, name, type, group_key, sort, showInDiagrams) VALUES
+           (8, 'Haushalt', 1, 0, 99, 0),     -- like the group Haushalt
+           (9, 'Ausgelegt', 1, 0, 100, 0);",
+    );
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    assert!(p.ambiguous_category_paths.is_empty());
+    let mut o = options_from(&p, false);
+    o.accounts.clear();
+    v.import_moneymoney_database(path, PW.into(), o).unwrap();
+    let roles: HashMap<String, (Option<CategoryRole>, CategoryRole)> = v
+        .list_categories(None, None)
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.path, (c.role, c.effective_role)))
+        .collect();
+    assert_eq!(roles["Haushalt"], (None, CategoryRole::Consumption));
+    assert_eq!(
+        roles["Haushalt › Supermarkt"],
+        (None, CategoryRole::Consumption)
+    );
+    assert_eq!(
+        roles["Ausgelegt"],
+        (Some(CategoryRole::Neutral), CategoryRole::Neutral)
+    );
 }
