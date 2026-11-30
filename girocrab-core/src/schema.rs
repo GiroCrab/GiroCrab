@@ -86,6 +86,11 @@
 //! - 49: sync stamps for the account kind, owner and original loan amount (#2164):
 //!   `accounts.kind_ms`, `owner_ms` and `initial_balance_ms`; 0 = no user edit yet, so any
 //!   edit from another device wins.
+//! - 50: repair (#1715, #2114): a booking a FinTS account stored twice, under its MT940 and
+//!   its camt id, becomes one row (`connectors::merge_switched_duplicates`). Both stay when
+//!   the MT940 row carries data the repair cannot move (split parts or a newer removal of
+//!   them, documents, refund links, offline-loan payments); loan and securities links move
+//!   to the camt row.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -151,6 +156,7 @@ const STEPS: &[Step] = &[
     Step::Sql(CATEGORY_SIBLING_LOOKUP), // 47
     Step::Hook(category_roles), // 48 (#931)
     Step::Hook(account_kind_owner_stamps), // 49 (#2164)
+    Step::Hook(crate::connectors::merge_switched_duplicates), // 50: repair (#1715, #2114)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1344,7 +1350,7 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 49);
+        assert_eq!(SCHEMA_VERSION, 50);
     }
 
     /// #2164: step 49 adds the three account stamps at 0 and leaves the category roles of

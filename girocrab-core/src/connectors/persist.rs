@@ -129,6 +129,15 @@ const CAMT_ID_PREFIX: &str = "camt:";
 /// current id. Rows whose id the same account delivers in this fetch are
 /// skipped (`fetched` holds `(account id, external id)`; content ids do not
 /// include the account), so two real, identical bookings stay two rows.
+/// Another currency is no match (an empty fetched one does not decide).
+/// Deleted rows are no candidates: the repair step (#2114) leaves the MT940
+/// row of a merged pair deleted, its booking lives on under its camt id, and a
+/// new identical camt booking must not take that row (it would stay hidden).
+/// The MT940 id keeps its deleted row, so an MT940 fetch still skips it.
+/// Users cannot delete bank bookings, and the other deleted MT940 rows
+/// (pending, pre-booked or no-movement entries an older version stored) have
+/// no matching camt booking, so excluding them suppresses nothing that a fetch
+/// would bring back.
 /// The other way round is never a switch: a stored `camt:<AcctSvcrRef>` is the
 /// only copy of the bank reference (the camt export writes it from there), so a
 /// fetched MT940 booking must not rename that row.
@@ -149,11 +158,14 @@ fn switched_source_candidates(
     };
     // Purpose and name differ in form between the two formats, so they are
     // compared normalised here instead of in SQL (`switch_purpose`, `same_party`).
+    // `+external_id`: the GLOB's prefix (`c`) would otherwise range-scan the
+    // `(account_id, external_id)` key, which also holds every `camt:` row.
     let mut candidates = tx.prepare_cached(
         "SELECT id, external_id, counterparty, purpose, counterparty_iban FROM transactions
-          WHERE account_id = ?1 AND external_id GLOB ?2
+          WHERE account_id = ?1 AND +external_id GLOB ?2 AND deleted_ms IS NULL
             AND booking_date = ?3 AND value_date = ?4 AND amount_cents = ?5
-          ORDER BY id",
+            AND (?6 = '' OR upper(currency) = upper(?6))
+          ORDER BY external_id",
     )?;
     let rows = candidates.query_map(
         params![
@@ -161,7 +173,8 @@ fn switched_source_candidates(
             other,
             t.booking_date,
             t.value_date,
-            t.amount_cents
+            t.amount_cents,
+            t.currency
         ],
         |r| {
             Ok((
@@ -195,7 +208,8 @@ fn switched_source_candidates(
             found.push((rank, id, external_id));
         }
     }
-    // Stable: equal ranks keep the id order of the query.
+    // Stable: equal ranks keep the external id order of the query (the same
+    // on every device, unlike row ids).
     found.sort_by_key(|(rank, _, _)| *rank);
     Ok(found
         .into_iter()
@@ -229,15 +243,11 @@ fn iban_conflict(stored: &str, fetched: &str) -> bool {
 }
 
 /// Same counterparty across camt and MT940 (#1715): equal without whitespace,
-/// or the name MT940 cut (`?32`+`?33`) is a prefix of at least 20 characters
-/// of the full one. An empty name never matches.
+/// or the stored MT940 name, which MT940 cuts (`?32`+`?33`), is a prefix of at
+/// least 20 characters of the fetched camt one. Never the other way round: a
+/// shorter camt name is another party. An empty name never matches.
 fn same_party(stored: &str, fetched: &str) -> bool {
-    let (a, b) = (squash(stored), squash(fetched));
-    let (short, long) = if a.len() <= b.len() {
-        (&a, &b)
-    } else {
-        (&b, &a)
-    };
+    let (short, long) = (squash(stored), squash(fetched));
     !short.is_empty()
         && (short == long || (short.chars().count() >= 20 && long.starts_with(short.as_str())))
 }
@@ -346,6 +356,7 @@ mod switch_planning_tests {
             "CREATE TABLE transactions(id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL,
                external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
+               deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -444,6 +455,11 @@ mod switch_planning_tests {
             "Stadtwerke  Musterstadt"
         ));
         assert!(same_party(
+            "Stadtwerke Musterstadt Versorgungs GmbHund Co",
+            "Stadtwerke Musterstadt Versorgungs GmbH und Co KG Nord"
+        ));
+        // Only MT940 cuts names: a shorter camt name is another party.
+        assert!(!same_party(
             "Stadtwerke Musterstadt Versorgungs GmbH und Co KG Nord",
             "Stadtwerke Musterstadt Versorgungs GmbHund Co"
         ));
@@ -583,6 +599,7 @@ mod joint_planning_tests {
             "CREATE TABLE transactions(id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL,
                external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
+               deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -791,6 +808,7 @@ mod source_switch_tests {
             "CREATE TABLE transactions(id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL,
                 external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                 amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
+                deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
                 UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -962,6 +980,9 @@ fn adopt_legacy_content_id(
 
 #[cfg(test)]
 mod legacy_adoption_tests;
+
+mod switch_repair;
+pub(crate) use switch_repair::merge_switched_duplicates;
 
 /// The row stored under a fetched booking's `(account_id, external_id)`,
 /// soft-deleted ones included: the one read that decides whether the booking
