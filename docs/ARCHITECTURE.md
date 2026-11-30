@@ -55,7 +55,8 @@ and `migrate` runs the missing ones in a single transaction.
 | 48 | `categories.role` / `role_ms`: financial role of a category, inherited down the tree (#931); seeded with stamp 0: `investment`/`loan`/`neutral` only where `builtin_role` decided the classification before, plus the defaults `income` (top-level `Einnahmen`) and `salary` (`Gehalt`), which change no classification yet |
 | 49 | sync stamps for the account kind, owner and original loan amount (#2164): `accounts.kind_ms`, `owner_ms` and `initial_balance_ms`. A user edit of these fields reaches the other devices; the newer edit wins, an equal stamp the larger value (a cleared amount counts as the smaller one), 0 = not edited yet. Also drops the unique category sibling-name index again, for vaults of development builds that numbered this step 47. |
 | 50 | repair (#1715, #2114): a booking a FinTS account stored twice, under its MT940 id (`c…`) and its camt id (`camt:…`), becomes one row: the MT940 row is soft-deleted, newer edits move by their stamps. Both stay when the MT940 row carries data the repair cannot move (split parts or a newer removal of them, documents, refund links, offline-loan payments); loan and securities links move to the camt row. No tables change. |
-| 51+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 51 | linked receipts (#590): `document_links`, references to documents kept outside the vault (URL, title, date; the address is never fetched), merged by `uuid`, newest edit wins, deletions stay as tombstones; `folded_bookings`, the device-local record of which copy took over a folded booking |
+| 52+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 

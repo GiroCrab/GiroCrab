@@ -91,6 +91,9 @@
 //!   the MT940 row carries data the repair cannot move (split parts or a newer removal of
 //!   them, documents, refund links, offline-loan payments); loan and securities links move
 //!   to the camt row.
+//! - 51: linked receipts (#590): table `document_links`, references to documents kept outside
+//!   the vault (URL, title, date); synced by `uuid`, unlike the files in `booking_documents`.
+//!   Plus `folded_bookings`, the device-local record of which copy took over a folded booking.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -157,6 +160,7 @@ const STEPS: &[Step] = &[
     Step::Hook(category_roles), // 48 (#931)
     Step::Hook(account_kind_owner_stamps), // 49 (#2164)
     Step::Hook(crate::connectors::merge_switched_duplicates), // 50: repair (#1715, #2114)
+    Step::Sql(crate::document_links::SCHEMA), // 51: linked receipts (#590)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1350,7 +1354,7 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 50);
+        assert_eq!(SCHEMA_VERSION, 51);
     }
 
     /// #2164: step 49 adds the three account stamps at 0 and leaves the category roles of
