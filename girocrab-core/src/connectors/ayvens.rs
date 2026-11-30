@@ -392,6 +392,10 @@ impl BankConnector for AyvensConnector {
         let several = list.len() > 1;
         let mut out = FetchResult::default();
         for a in list {
+            // cancelled during the fetch: no further request to the bank
+            if ctx.cancelled.is_set() {
+                return Err(CoreError::SessionClosed);
+            }
             let (id, account) = parse_account(a).ok_or_else(|| unexpected(200))?;
             let account_ref = account.external_ref.clone();
             let since = ctx.since_for(&account_ref).to_string();

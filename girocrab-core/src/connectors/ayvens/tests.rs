@@ -355,3 +355,22 @@ async fn one_failed_account_keeps_the_others() {
     );
     assert!(failed.contains("„Beim nächsten Abruf“"), "{failed}");
 }
+
+#[tokio::test]
+async fn a_cancelled_fetch_sends_no_booking_request() {
+    let (base, log) = serve_with(true);
+    let mut c = AyvensConnector::with_base(base);
+    let ctx = ctx("erika", "geheim", "2026-01-01");
+    c.begin(&ctx).await.unwrap();
+    c.respond(
+        &ctx,
+        ChallengeResponse::Code(SecretString::new("123456".into())),
+    )
+    .await
+    .unwrap();
+    ctx.cancelled.set();
+    let err = c.fetch(&ctx).await.unwrap_err();
+    assert!(matches!(err, CoreError::SessionClosed), "{err:?}");
+    let log = log.lock().unwrap().clone();
+    assert!(!log.iter().any(|r| r.contains("transactions")), "{log:?}");
+}
