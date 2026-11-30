@@ -134,6 +134,10 @@ const CAMT_ID_PREFIX: &str = "camt:";
 /// row of a merged pair deleted, its booking lives on under its camt id, and a
 /// new identical camt booking must not take that row (it would stay hidden).
 /// The MT940 id keeps its deleted row, so an MT940 fetch still skips it.
+/// Users cannot delete bank bookings, and the other deleted MT940 rows
+/// (pending, pre-booked or no-movement entries an older version stored) have
+/// no matching camt booking, so excluding them suppresses nothing that a fetch
+/// would bring back.
 /// The other way round is never a switch: a stored `camt:<AcctSvcrRef>` is the
 /// only copy of the bank reference (the camt export writes it from there), so a
 /// fetched MT940 booking must not rename that row.
