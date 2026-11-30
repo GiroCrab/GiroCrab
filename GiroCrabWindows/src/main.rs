@@ -1427,16 +1427,21 @@ where
             .unwrap_or_else(|_| Err(ADD_PANIC_MSG.to_string()));
         let _ = tx.send(result);
     });
-    rx.recv_timeout(timeout).unwrap_or_else(|_| {
-        // Kein „unverändert“: der Faden ist abgekoppelt und kann später noch schreiben. Das
-        // Ergebnis ist an dieser Stelle unbekannt, und die Meldung muss das sagen.
-        Err(format!(
-            "Zeitüberschreitung: Das Einrichten der Bank kam nach {} Sekunden nicht zurück. Der \
+    // Kein „unverändert“: der Faden ist abgekoppelt und kann später noch schreiben. Das
+    // Ergebnis ist an dieser Stelle unbekannt, und die Meldung muss das sagen.
+    rx.recv_timeout(timeout)
+        .unwrap_or_else(|_| Err(guard_timeout_msg(timeout)))
+}
+
+/// Meldung, wenn `run_guarded` die Frist überschreitet. Nur dieser Zweig des Wächters erzeugt sie;
+/// daran erkennt das Protokoll die Zeitüberschreitung (#2070), nicht an der Dauer des Versuchs.
+fn guard_timeout_msg(timeout: Duration) -> String {
+    format!(
+        "Zeitüberschreitung: Das Einrichten der Bank kam nach {} Sekunden nicht zurück. Der \
 Vorgang kann im Hintergrund noch abschließen — bitte in der Liste nachsehen, ob die Bank \
 angelegt wurde, bevor du es erneut versuchst.",
-            timeout.as_secs()
-        ))
-    })
+        timeout.as_secs()
+    )
 }
 
 /// Adds the chosen bank (`None` = demo bank) and, for the demo bank, syncs it right away.
@@ -2599,15 +2604,14 @@ fn main() -> Result<(), slint::PlatformError> {
                     worker_attempt.info("step=vault-write");
                     add_bank(&worker_vault, hit.as_ref(), &login, range)
                 });
-                // Ein Panic kommt als dessen Meldung zurück, eine Zeitüberschreitung erst nach
-                // Ablauf der Frist — und dann kann der Faden noch weiterlaufen.
-                let cause = match &result {
-                    Err(e) if e == ADD_PANIC_MSG => Some("panic"),
-                    Err(_) if attempt.elapsed() >= ADD_BANK_TIMEOUT => {
-                        Some("timeout still_running=true")
-                    }
-                    _ => None,
-                };
+                // Panic und Zeitüberschreitung kommen als die Meldung des jeweiligen Wächterzweigs
+                // zurück (bei der Zeitüberschreitung kann der Faden noch weiterlaufen). Ein
+                // gewöhnlicher Fehler behält seinen Text, wie lange der Versuch auch dauerte.
+                let cause = log_trace::guard_cause(
+                    &result,
+                    ADD_PANIC_MSG,
+                    &guard_timeout_msg(ADD_BANK_TIMEOUT),
+                );
                 let done = log_trace::done_line(&result, cause);
                 let ok = result.is_ok();
                 let ui_attempt = attempt.clone();

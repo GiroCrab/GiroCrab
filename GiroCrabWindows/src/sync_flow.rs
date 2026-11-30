@@ -198,12 +198,32 @@ fn looks_like_isin(word: &str) -> bool {
 }
 
 /// Asks for the secret if needed, opens the session with it and drives it to the end.
+/// A run that stops before the bank dialog (cancelled or empty PIN, file import, unsupported
+/// connector, failed session start) still gets its `sync#N` start and final line (#2070).
 pub fn sync_connection<S: Stepper, U: Ui>(
     kind: ConnectorKind,
     bank: &str,
     ui: &U,
     begin: impl FnOnce(String) -> Result<S, String>,
 ) -> Result<SyncSummary, String> {
+    let session = match open_session(kind, bank, ui, begin) {
+        Ok(session) => session,
+        Err(e) => {
+            let attempt = crate::log_trace::Attempt::start("sync");
+            attempt.info("step=sync-start");
+            return finish(&attempt, Err(e));
+        }
+    };
+    drive(&session, ui)
+}
+
+/// Asks for the secret if the connector needs one and opens the session with it.
+fn open_session<S, U: Ui>(
+    kind: ConnectorKind,
+    bank: &str,
+    ui: &U,
+    begin: impl FnOnce(String) -> Result<S, String>,
+) -> Result<S, String> {
     let secret = match auth_for(kind) {
         Auth::Secret => match ui.ask_secret(bank) {
             Some(s) if !s.trim().is_empty() => s,
@@ -225,8 +245,7 @@ pub fn sync_connection<S: Stepper, U: Ui>(
     };
     // Move the PIN out: the core wipes its copy when the session ends, ours is left empty.
     let mut secret = secret;
-    let session = begin(std::mem::take(&mut *secret))?;
-    drive(&session, ui)
+    begin(std::mem::take(&mut *secret))
 }
 
 /// Führt den Abruf-Dialog bis zum Ende. Jede Wegmarke kommt mit Laufnummer (`sync#N`) und Dauer ins
@@ -235,6 +254,11 @@ pub fn drive<S: Stepper, U: Ui>(session: &S, ui: &U) -> Result<SyncSummary, Stri
     let attempt = crate::log_trace::Attempt::start("sync");
     attempt.info("step=sync-start");
     let result = run_steps(session, ui, &attempt);
+    finish(&attempt, result)
+}
+
+/// Schlusszeile eines Abrufs: `info` bei Erfolg, `warn` bei einem Fehler. Das Ergebnis bleibt unverändert.
+fn finish<T>(attempt: &crate::log_trace::Attempt, result: Result<T, String>) -> Result<T, String> {
     let done = crate::log_trace::done_line(&result, None);
     if result.is_ok() {
         attempt.info(&done);
@@ -668,6 +692,25 @@ mod tests {
         assert_eq!(auth_for(ConnectorKind::EnableBanking), Auth::Browser);
         assert_eq!(auth_for(ConnectorKind::Finpension), Auth::FileImport);
         assert_eq!(auth_for(ConnectorKind::PayPal), Auth::ApiSignature);
+    }
+
+    #[test]
+    fn early_stops_keep_their_message_and_open_no_session() {
+        let ui = FakeUi::default();
+        let out = sync_connection::<FakeSession, _>(ConnectorKind::Finpension, "Fp", &ui, |_| {
+            panic!("file import opens no session")
+        });
+        assert_eq!(
+            out.unwrap_err(),
+            "Fp: Dieser Zugang wird per Exportdatei importiert."
+        );
+
+        let out =
+            sync_connection::<FakeSession, _>(ConnectorKind::EnableBanking, "N26", &ui, |_| {
+                Err("Bank nicht erreichbar".into())
+            });
+        assert_eq!(out.unwrap_err(), "Bank nicht erreichbar");
+        assert_eq!(*ui.asked_pin.borrow(), 0);
     }
 
     #[test]

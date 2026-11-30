@@ -51,9 +51,56 @@ pub fn done_line<T>(result: &Result<T, String>, cause: Option<&str>) -> String {
     }
 }
 
+/// Grund eines über `run_guarded` abgesicherten Vorgangs, erkannt am tatsächlichen Ausgang des
+/// Wächters: an der Meldung, die nur sein Panic- bzw. Zeitüberschreitungszweig erzeugt. Nie an
+/// der Dauer, damit ein gewöhnlicher Fehler seinen Text in der Schlusszeile behält.
+pub fn guard_cause<T>(
+    result: &Result<T, String>,
+    panic_msg: &str,
+    timeout_msg: &str,
+) -> Option<&'static str> {
+    match result {
+        Err(e) if e == panic_msg => Some("panic"),
+        Err(e) if e == timeout_msg => Some("timeout still_running=true"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guard_cause_comes_from_the_guard_not_the_clock() {
+        use std::time::Duration;
+        let short = Duration::from_millis(20);
+        let timeout_msg = crate::guard_timeout_msg(short);
+        let late: Result<(), String> = crate::run_guarded(short, || {
+            std::thread::sleep(Duration::from_millis(500));
+            Ok(())
+        });
+        assert_eq!(
+            guard_cause(&late, crate::ADD_PANIC_MSG, &timeout_msg),
+            Some("timeout still_running=true")
+        );
+
+        let long = Duration::from_secs(5);
+        let long_msg = crate::guard_timeout_msg(long);
+        let panicked: Result<(), String> =
+            crate::run_guarded(long, || -> Result<(), String> { panic!("boom") });
+        assert_eq!(
+            guard_cause(&panicked, crate::ADD_PANIC_MSG, &long_msg),
+            Some("panic")
+        );
+
+        // Ein gewöhnlicher Fehler bleibt einer, auch wenn die Frist schon verstrichen wäre:
+        // seine Meldung landet unverändert in der Schlusszeile.
+        let ordinary: Result<(), String> =
+            crate::run_guarded(long, || Err("Bank abgelehnt".into()));
+        let cause = guard_cause(&ordinary, crate::ADD_PANIC_MSG, &timeout_msg);
+        assert_eq!(cause, None);
+        assert_eq!(done_line(&ordinary, cause), "step=done err=Bank abgelehnt");
+    }
 
     #[test]
     fn attempts_get_their_own_running_number() {
