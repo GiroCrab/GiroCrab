@@ -123,9 +123,8 @@ extension AppModel {
         logoVersion += 1
         reloadBookings()
         reloadMerchantStats()
-        // Einstellungen › Händler and the contracts show the domain too (#2026)
+        // Einstellungen › Händler shows the domain too
         merchantSettingsRevision += 1
-        if !subscriptionBookings.isEmpty { scheduleSubscriptionBookingsReload() }
     }
 
     static func image(from data: Data) -> Image? {

@@ -53,7 +53,7 @@ private struct SubscriptionDetailView: View {
         }
     }
 
-    /// Own expression: with the name and symbol fields of #2026 the view grew past what the type
+    /// Own expression: with the name field of #2026 the view grew past what the type
     /// checker manages in reasonable time, so the body is split into `inspector` and `information`.
     private var inspector: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -143,7 +143,7 @@ private struct SubscriptionDetailView: View {
 
     // MARK: fields
 
-    /// Own expression: with the name and symbol fields of #2026 the whole `body` was too much for
+    /// Own expression: with the name field of #2026 the whole `body` was too much for
     /// the type checker, which gave up on it ("unable to type-check in reasonable time").
     private var information: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -201,12 +201,6 @@ private struct SubscriptionDetailView: View {
             fieldRow("Symbol") {
                 SubscriptionSymbolPicker(symbol: Binding(get: { manual?.symbol }, set: { manual?.symbol = $0 }))
             }
-            fieldRow("Logo-Domain") {
-                TextField("Logo-Domain", text: Binding(get: { manual?.domain ?? "" },
-                                                       set: { manual?.domain = $0.isEmpty ? nil : $0 }),
-                          prompt: Text("z. B. enbw.com"))
-                    .textFieldStyle(.roundedBorder).autocorrectionDisabled().sensitive()
-            }
             fieldRow("Eine Zahlung am") {
                 DatePicker("", selection: Binding(
                     get: { DateText.parseISODay(manual?.startDate ?? "") ?? Self.fallbackDate },
@@ -216,46 +210,12 @@ private struct SubscriptionDetailView: View {
         }
     }
 
-    /// Name and symbol of a detected series (#2026): empty name = the detected one, shown as the prompt.
+    /// Name of a detected series (#2026): empty name = the detected one, shown as the prompt.
     private func seriesFields(_ s: RecurringSeries) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            fieldRow("Name") {
-                TextField("Name", text: Binding(get: { draft.name ?? "" }, set: { draft.name = $0.isEmpty ? nil : $0 }),
-                          prompt: Text(s.name))
-                    .textFieldStyle(.roundedBorder).sensitive()
-            }
-            fieldRow("Symbol") {
-                HStack(spacing: 8) {
-                    SubscriptionSymbolPicker(symbol: $draft.symbol)
-                    if draft.symbol != nil {
-                        Button("Händler-Logo") { draft.symbol = nil }
-                            .buttonStyle(.borderless).appFont(.caption)
-                            .help("Statt des Symbols wieder das Logo des Händlers zeigen")
-                    }
-                }
-            }
-            // the logo domain belongs to the merchant (all its bookings), like in the booking inspector;
-            // the row stands from the start so the fields below do not move when the bookings arrive
-            if draft.symbol == nil, model.merchantRecognitionEnabled {
-                let bookings = model.subscriptionBookings[item.id]
-                if let merchant = bookings?.first?.merchant {
-                    fieldRow("Logo") {
-                        VStack(alignment: .leading, spacing: 2) {
-                            MerchantDomainRow(merchant: merchant)
-                            Text("Gilt für alle Buchungen von „\(merchant.name)“.")
-                                .appFont(.caption2).foregroundStyle(Theme.tertiary).sensitive()
-                        }
-                    }
-                } else if bookings == nil {
-                    fieldRow("Logo") {
-                        VStack(alignment: .leading, spacing: 2) {
-                            ProgressView().controlSize(.small)
-                            // keeps the height of the hint line below the domain row
-                            Text(verbatim: " ").appFont(.caption2).hidden()
-                        }
-                    }
-                }
-            }
+        fieldRow("Name") {
+            TextField("Name", text: Binding(get: { draft.name ?? "" }, set: { draft.name = $0.isEmpty ? nil : $0 }),
+                      prompt: Text(s.name))
+                .textFieldStyle(.roundedBorder).sensitive()
         }
     }
 
