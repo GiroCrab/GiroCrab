@@ -85,11 +85,13 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 currentIndex: win.tabIndex
-                GeneralSettings {}
-                BankConnectionsSettings { enabled: AppModel.isUnlocked }
-                MerchantRecognitionSettings { enabled: AppModel.isUnlocked }
-                SecuritySettings { id: security }
-                ExternalAccessSettings { enabled: AppModel.isUnlocked }
+                // Each pane is built when it is first shown and kept afterwards (all five at once took
+                // most of the time the window needed to open).
+                Pane { index: 0; pane: Component { GeneralSettings {} } }
+                Pane { index: 1; pane: Component { BankConnectionsSettings { enabled: AppModel.isUnlocked } } }
+                Pane { index: 2; pane: Component { MerchantRecognitionSettings { enabled: AppModel.isUnlocked } } }
+                Pane { index: 3; pane: Component { SecuritySettings {} } }
+                Pane { index: 4; pane: Component { ExternalAccessSettings { enabled: AppModel.isUnlocked } } }
             }
             // AppVersion.swift › AppVersionFooter: a subtle line under every pane. Linux shows the
             // core version it was built on (the same number as „Kern-Version“ in Sicherheit), plus
@@ -99,9 +101,16 @@ ApplicationWindow {
                 Layout.topMargin: 6; Layout.bottomMargin: 6
                 horizontalAlignment: TextEdit.AlignHCenter
                 readOnly: true; selectByMouse: true
-                text: "GiroCrab " + security.versionText
+                text: "GiroCrab " + AppModel.versionText
                 font.pixelSize: Theme.caption2; color: Theme.tertiary
             }
         }
+    }
+
+    component Pane: Loader {
+        required property int index
+        property Component pane
+        active: win.tabIndex === index || status === Loader.Ready
+        sourceComponent: pane
     }
 }

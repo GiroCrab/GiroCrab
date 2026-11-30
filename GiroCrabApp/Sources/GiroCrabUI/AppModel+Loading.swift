@@ -35,9 +35,9 @@ extension AppModel {
         plannedVersion += 1
     }
 
-    /// `reloadAll` for changes nobody asked for in the UI (iCloud merge, scheduled sync): the
-    /// small lookups reload at once, everything that scans the bookings loads in the
-    /// background and replaces the shown data in one go.
+    /// `reloadAll` for changes that come from outside the UI (bank sync, iCloud merge, local
+    /// interface): the small lookups reload at once, everything that scans the bookings loads in
+    /// the background and replaces the shown data in one go.
     func reloadAllInBackground() {
         guard isUnlocked else { return }
         // a sync can change the effective total set: supersede edit snapshots
@@ -54,6 +54,8 @@ extension AppModel {
         reloadDashboard()
         // iCloud may bring only a new scheduled transfer: reload an open „Geplant“ page (#1745)
         plannedVersion += 1
+        // the contracts `refreshRecurring` reads besides the series (a setting, no booking scan)
+        loadSubscriptionData()
         merchantStatsCache = [:]
         loadMerchantStats(keepShown: true)
         startSelectionLoad(keepingShown: true)
@@ -157,6 +159,7 @@ extension AppModel {
     /// account change (only the amounts differ) must not scan every booking again.
     /// A failed load keeps the list empty (no fallback to every category) and reports the error.
     func loadScopeCategories() {
+        scopeCategoriesAwaitRefresh = false
         scopeCategoryTask?.cancel()
         let scope = scope
         guard scope != .all, let vault else {
@@ -1142,7 +1145,8 @@ extension AppModel {
     }
 
     /// The query behind the badge: what the „Ohne Kategorie“ list loads (`currentFilter`, which leaves out detected own
-    /// transfers like the list, #302) for the sidebar's period and `categorySumFilter`, counted in SQL (limit 1).
+    /// transfers like the list, #302) for the sidebar's period and `categorySumFilter`. Leaving out the transfers needs
+    /// each booking's class, so the first count after a write rebuilds them for the whole vault (#2128).
     /// No chosen accounts = all of them, as in the list.
     func uncategorizedCountFilter(_ sums: (accounts: [Int64], checked: Bool?, direction: BookingDirection, amount: AmountFilter)) -> BookingFilter {
         let (from, to) = periodRange

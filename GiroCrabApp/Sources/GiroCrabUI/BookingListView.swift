@@ -601,7 +601,7 @@ struct DayCardRow: View {
     }
 
     private func selectRow(toggle: Bool = false, extend: Bool = false, togglesDetails: Bool = true) {
-        if density == .compact, model.selectedBookingID == booking.id, !toggle, !extend {
+        if density != .spacious, model.selectedBookingID == booking.id, !toggle, !extend {
             if togglesDetails { compactDetailsCollapsed.toggle() }
         } else {
             compactDetailsCollapsed = false
@@ -803,7 +803,7 @@ struct BookingRow: View {
     private var showsCategoryChip: Bool { !hiddenCategoryChipAccounts.contains(booking.accountId) }
 
     private var showsDetails: Bool {
-        density.showsDetails(isActive: density == .compact && model.selectedBookingID == booking.id && !compactDetailsCollapsed)
+        density.showsDetails(isActive: model.selectedBookingID == booking.id && !compactDetailsCollapsed)
     }
 
     private var effectiveDensity: BookingDensity { showsDetails ? .spacious : density }

@@ -1079,10 +1079,19 @@ impl Vault {
         // is the evidence value, so a group of order accounts sums it even
         // while the overall money totals keep them out — no double counting:
         // Verfügbar / wealth / dashboard filter exactly as before (#337).
+        // an account without a currency counts as EUR, codes upper case,
+        // like „Alle Konten“ (#2154)
+        let code = |a: &Account| -> String {
+            if a.currency.is_empty() {
+                "EUR".into()
+            } else {
+                a.currency.to_ascii_uppercase()
+            }
+        };
         let sum = |v: &[Account]| {
             v.iter()
                 .filter(|a| {
-                    a.currency == "EUR"
+                    code(a) == "EUR"
                         && (a.in_total
                             || (a.kind == AccountKind::Order && a.archived_unix.is_none()))
                 })
@@ -1092,7 +1101,7 @@ impl Vault {
         let sum_own = |v: &[Account]| {
             v.iter()
                 .filter(|a| {
-                    a.currency == "EUR"
+                    code(a) == "EUR"
                         && (a.include_in_total || a.kind == AccountKind::Order)
                         && a.archived_unix.is_none()
                 })
@@ -1110,8 +1119,8 @@ impl Vault {
                 } else {
                     a.in_total || (a.kind == AccountKind::Order && a.archived_unix.is_none())
                 };
-                if counts && !a.currency.is_empty() {
-                    *m.entry(a.currency.clone()).or_insert(0) += a.balance_cents;
+                if counts {
+                    *m.entry(code(a)).or_insert(0) += a.balance_cents;
                 }
             }
             m

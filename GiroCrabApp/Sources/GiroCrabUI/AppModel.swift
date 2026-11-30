@@ -90,6 +90,9 @@ public final class AppModel {
     @ObservationIgnored var categoriesRequest: CategorySumsRequest?
     /// A background refresh (sync, merge, filter change) is to bring new sums.
     @ObservationIgnored var categoriesAwaitRefresh = false
+    /// A sync or merge may have filled a category of the scope: the next published selection load
+    /// reloads the set, also when a search replaced the sync's load (`loadScopeCategories` clears it).
+    @ObservationIgnored var scopeCategoriesAwaitRefresh = false
     /// "Zusätzlich" next to the sidebar totals (#1049): per category (with subcategories) what it holds in
     /// currencies other than EUR, which its total leaves out. Empty when no booking has another currency.
     var categoryOtherTotals: [Int64: [CurrencyAmount]] = [:]

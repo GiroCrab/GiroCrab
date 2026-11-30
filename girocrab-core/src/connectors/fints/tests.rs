@@ -784,6 +784,47 @@ fn tan_functions_are_learned_and_fallbacks_follow_the_preference_order() {
     );
 }
 
+/// An app with a typed code is no app approval (#2188): the DK method field in HITANS decides,
+/// the name only where the bank leaves that field empty.
+#[test]
+fn tan_function_with_app_in_its_name_but_no_decoupled_method_is_not_preferred() {
+    let mut c = FinTsConnector::new("12345678");
+    c.learn_bpd(&reply(b"HITANS:9:7:4+1+1+1+N:N:0:903:2:APPTAN:HHD::TAN-App manuell:6:1:TAN:3:J:2:N:0:0:N:N:00:0:N:1:0:0:0:N:N:946:2:SECUREGO:Decoupled::SecureGo plus:::Freigabe:2048:J:2:N:0:0:N:N:00:0:N:1:60:2:2:J:J'HIRMS:12:2:3+3920::Zugelassene Zwei-Schritt-Verfahren:903:946'"));
+    assert_eq!(c.st.sec_func, "946");
+    // left empty, the name still marks an app approval
+    let mut c = FinTsConnector::new("12345678");
+    c.learn_bpd(&reply(b"HITANS:9:6:4+1+1+1+J:N:0:910:2:HHD1.3.0:::chipTAN manuell:6:1:x:921:2:PUSH:::pushTAN:6:1:x'HIRMS:12:2:3+3920::Zugelassene Zwei-Schritt-Verfahren:910:921'"));
+    assert_eq!(c.st.sec_func, "921");
+}
+
+/// The bank's app-approval polling from HITANS v7 replaces the fixed 3 s (#2188).
+#[test]
+fn decoupled_polling_follows_the_hitans_v7_parameters() {
+    const APPROVAL: &str = "HIRMS:3:2:4+3955::Sicherheitsfreigabe erfolgt ueber anderen Kanal.'HITAN:4:6:4+4++TASK1+Bitte in der App freigeben.'";
+    let interval = |hitans: &str| {
+        let mut c = FinTsConnector::new("12345678");
+        c.learn_bpd(&reply(
+            format!("{hitans}HIRMS:12:2:3+3920::Zugelassene Zwei-Schritt-Verfahren:946'")
+                .as_bytes(),
+        ));
+        match c.challenge_from(&reply(APPROVAL.as_bytes())).unwrap() {
+            Some(Phase::Challenge(ch) | Phase::Pending(ch)) => ch.poll_interval_seconds,
+            _ => panic!("no approval"),
+        }
+    };
+    assert_eq!(
+        interval(
+            "HITANS:9:7:4+1+1+1+N:N:0:946:2:SECUREGO:Decoupled::SecureGo plus:::Freigabe:2048:J:2:N:0:0:N:N:00:0:N:1:40:5:5:J:J'"
+        ),
+        5
+    );
+    // v6 carries no polling: the fixed 3 s stay
+    assert_eq!(
+        interval("HITANS:9:6:4+1+1+1+J:N:0:946:2:SECUREGO:Decoupled::SecureGo plus:6:1:x'"),
+        3
+    );
+}
+
 /// Sparkasse's list for a chipTAN user (#1641): QR first, then the manual method, whose code
 /// can be typed, before the optical and USB ones.
 #[test]
@@ -2872,6 +2913,38 @@ async fn a_failed_fetch_names_the_approval_when_the_bank_wants_a_tan_nobody_can_
         Err(CoreError::Bank { code, .. }) => assert_eq!(code, "SCA"),
         other => panic!("expected the SCA bank error, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn a_skipped_automatic_statement_does_not_report_a_skipped_approval() {
+    // #2125: the bank wants a TAN for the PDF statement (HKEKP), the balance needs none:
+    // the optional statement is only logged, the scheduled sync must not get the back-off
+    let (url, seen) = mock_bank(vec![SAL_A]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKSAL": [7], "HKEKP": [2], "HKTAN": [6]}, "tan_required": {"HKEKP": true}, "sca_seen": ["HKEKP"]});
+    let mut c = two_step_connector(&url, state);
+    let mut savings = upd_acc("0532013000", "", IBAN_A, "Tagesgeld", &["HKSAL", "HKEKP"]);
+    savings.kind_code = 10;
+    c.upd = vec![savings];
+    let ctx = ConnectContext {
+        documents: crate::connectors::Documents::On {
+            statements: vec![IBAN_A.to_string()],
+            catchup_since: None,
+        },
+        ..test_ctx()
+    };
+    let r = c.fetch(&ctx).await.unwrap();
+    assert!(
+        !seen.lock().unwrap().iter().flatten().any(|i| i == "HKEKP"),
+        "{:?}",
+        seen.lock().unwrap()
+    );
+    assert_eq!(r.accounts[0].balance_cents, 123_456);
+    assert!(r.statements_fetched.is_empty());
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(
+        !r.approval_skipped,
+        "only the optional statement was left out"
+    );
 }
 
 #[tokio::test]

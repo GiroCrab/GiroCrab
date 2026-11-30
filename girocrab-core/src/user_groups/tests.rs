@@ -1251,6 +1251,43 @@ fn group_balances_list_every_currency() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// An account without a currency counts as EUR and codes are upper case,
+/// like „Alle Konten“ (#2154): the group row never drops such an account.
+#[test]
+fn group_sums_count_empty_currency_as_eur() {
+    let dir = temp_dir("empty-currency");
+    let v = open(&dir, "a.db");
+    let ids = seed(&v);
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE accounts SET currency = '' WHERE id = ?1",
+            params![ids[0]],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE accounts SET currency = 'usd' WHERE id = ?1",
+            params![ids[1]],
+        )
+        .unwrap();
+    }
+    let x = v.create_user_group("X".into(), "folder".into()).unwrap();
+    v.move_account_to_group(ids[0], Some(x.clone()), None)
+        .unwrap();
+    v.move_account_to_group(ids[1], Some(x.clone()), None)
+        .unwrap();
+    let want = (
+        100_00,
+        vec![("USD".to_string(), 5_000_00), ("EUR".to_string(), 100_00)],
+    );
+    assert_eq!(currency_sums(group(&v, "X")), want);
+    // an excluded group keeps its own sums by the same rule
+    v.update_user_group(x, "X".into(), "folder".into(), false)
+        .unwrap();
+    assert_eq!(currency_sums(group(&v, "X")), want);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn subgroups_nest_sum_up_and_inherit_the_total_switch() {
     let dir = temp_dir("nest");

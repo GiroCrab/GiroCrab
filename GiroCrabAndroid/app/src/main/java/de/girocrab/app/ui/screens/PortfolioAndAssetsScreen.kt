@@ -276,6 +276,43 @@ private fun loanSchedule(l: ManualLoan): String {
 }
 
 /**
+ * The record the demo editor saves. While the Stand (date and balance) stays as it was, the status
+ * that belongs to it — remaining debt, linked payments, months left — stays too, so saving without
+ * a change shows the same debt as before and as its account (#2137). Only a new Stand starts over.
+ */
+internal fun editedLoan(
+    initial: ManualLoan?,
+    name: String,
+    originalCents: Long?,
+    anchorDate: LocalDate,
+    anchorBalanceCents: Long,
+    interestRatePpm: Long?,
+): ManualLoan {
+    if (initial != null && initial.anchorDate == anchorDate && initial.anchorBalanceCents == anchorBalanceCents) {
+        return initial.copy(name = name, originalCents = originalCents, interestRatePpm = interestRatePpm)
+    }
+    return ManualLoan(
+        accountId = initial?.accountId ?: "l_${System.nanoTime()}",
+        name = name,
+        originalCents = originalCents,
+        anchorDate = anchorDate,
+        anchorBalanceCents = anchorBalanceCents,
+        interestRatePpm = interestRatePpm,
+        matchExpr = initial?.matchExpr ?: "",
+        remainingCents = anchorBalanceCents,
+        asOfDate = anchorDate,
+        paymentCount = 0,
+        paidCents = 0,
+        principalCents = 0,
+        interestCents = 0,
+        beforeAnchorCount = 0,
+        lastPaymentCents = null,
+        lastPaymentDate = null,
+        monthsLeft = null,
+    )
+}
+
+/**
  * Demo editor. A real loan is a core account with a Stand, so writing one needs the core's
  * `createManualLoan`/`updateManualLoan` — Stufe 2 (#1430). Until then the fields here only fill
  * the demo snapshot, where no core knows better.
@@ -329,26 +366,14 @@ private fun LoanEditorDialog(
             TextButton(
                 enabled = error == null,
                 onClick = {
-                    val day = standD!!
                     onSave(
-                        ManualLoan(
-                            accountId = initial?.accountId ?: "l_${System.nanoTime()}",
+                        editedLoan(
+                            initial = initial,
                             name = name.trim(),
                             originalCents = principalC,
-                            anchorDate = day,
+                            anchorDate = standD!!,
                             anchorBalanceCents = balanceC!!,
                             interestRatePpm = ratePct!!.let { if (it > 0) Math.round(it * 10_000) else null },
-                            matchExpr = "",
-                            remainingCents = balanceC,
-                            asOfDate = day,
-                            paymentCount = 0,
-                            paidCents = 0,
-                            principalCents = 0,
-                            interestCents = 0,
-                            beforeAnchorCount = 0,
-                            lastPaymentCents = null,
-                            lastPaymentDate = null,
-                            monthsLeft = null,
                         ),
                     )
                 },

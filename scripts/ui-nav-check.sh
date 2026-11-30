@@ -16,7 +16,7 @@ case "$which" in iphone|ipad|both) ;; *) echo "Verwendung: $0 [iphone|ipad|both]
 only=()
 for t in "$@"; do only+=("-only-testing:GiroCrabNavigationTests/$t"); done
 
-"$ROOT/build-xcframework.sh" --check || { echo "xcframework passt nicht zum Core: ./build-xcframework.sh" >&2; exit 2; }
+"$ROOT/build-xcframework.sh" --check --need-sim || { echo "xcframework passt nicht zum Core oder hat keinen iOS-Simulator-Slice: ./build-xcframework.sh (ohne --macos-only/--no-sim)" >&2; exit 2; }
 
 udid() { # Name-Muster -> erste verfügbare Simulator-UDID
   xcrun simctl list devices available | grep -E "$1" | grep -Eo '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}' | head -1

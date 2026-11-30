@@ -190,15 +190,30 @@ pub fn info(category: &str, message: &str) {
     emit(Level::Info, category, message);
 }
 
+/// Zeilen, die bei vollem Kanal weggefallen sind (#2070); die nächste geschriebene Zeile nennt die Zahl.
+static DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Hängt `dropped=N` an, wenn seit der letzten geschriebenen Zeile welche weggefallen sind.
+pub(crate) fn with_dropped(text: String, dropped: u64) -> String {
+    if dropped == 0 {
+        text
+    } else {
+        format!("{text} dropped={dropped}")
+    }
+}
+
 fn emit(level: Level, category: &str, message: &str) {
     if level > threshold() {
         return;
     }
     let text = format_line(level, category, message, &known_terms());
     match WRITER.get() {
-        // Voll oder Faden weg: die Zeile fällt weg, der Aufrufer läuft weiter.
+        // Voll oder Faden weg: die Zeile fällt weg, der Aufrufer läuft weiter; gezählt wird sie.
         Some(tx) => {
-            let _ = tx.try_send(text);
+            let dropped = DROPPED.swap(0, std::sync::atomic::Ordering::Relaxed);
+            if tx.try_send(with_dropped(text, dropped)).is_err() {
+                DROPPED.fetch_add(dropped + 1, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         // Vor `init` gibt es keine Datei; dann bleibt die Konsole.
         None => stderr_best_effort(&text),

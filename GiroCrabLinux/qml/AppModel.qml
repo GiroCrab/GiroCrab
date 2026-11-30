@@ -392,14 +392,15 @@ QtObject {
             vaultState = "locked"
             unlock()
         } else {
-            openDemo()
+            openDemo(true)   // first start (makeDemoVault): always a fresh demo
         }
     }
 
     /// `openDemoVault()`: throw-away demo vault; the personal vault stays open in the background.
-    function openDemo() {
+    /// `fresh` (makeDemoVault: first start, empty own vault): never GIROCRAB_DEMO_VAULT.
+    function openDemo(fresh) {
         try {
-            core("open_demo")
+            core("open_demo", { fresh: fresh === true })
             vaultSwitched()
             lockPreview = false
             demoActive = true
@@ -439,7 +440,7 @@ QtObject {
                 if (r.account_count === 0 && !r.has_connections) {
                     // Nothing synced yet: show demo bookings so the UI can be judged.
                     defaults.hasRealData = "false"
-                    openDemo()
+                    openDemo(true)
                     toast = qsTr("Ihr Tresor ist noch leer – Sie sehen Demo-Daten")
                 } else {
                     // The key is there: "Buchungen werden geladen …" until the accounts are
@@ -4268,6 +4269,14 @@ QtObject {
         const same = a => a.connection_id !== null && a.connection_id === source.connection_id
         return all.filter(same).concat(all.filter(a => !same(a)))
     }
+    /// AppModel+Transfer.swift › ownTransferTargets(from:): own accounts an Umbuchung may go to,
+    /// shared by the transfer and the standing order form (#547, #1475): any account with an IBAN
+    /// that is not archived and not the sender; a savings account books to its own checking
+    /// accounts only (#582).
+    function ownTransferTargets(source) {
+        if (source && source.kind === "Savings") return internalTransferTargets(source)
+        return allAccounts.filter(a => a.iban !== "" && a.archived_unix === null && (!source || a.id !== source.id))
+    }
     /// Checking accounts GiroCrab cannot send from (e.g. C24 via Enable Banking):
     /// the form ends with a GiroCode to scan in the bank's app instead of a TAN.
     readonly property var giroCodeAccounts: allAccounts.filter(a => a.kind === "Checking" && a.iban !== "" && a.archived_unix === null
@@ -4742,17 +4751,21 @@ QtObject {
 
     // Transfer templates (PlanningUI.swift)
     function transferTemplates() { try { return core("list_transfer_templates") } catch (e) { return [] } }
-    function saveTransferTemplate(name) {
-        const d = transferDraft
+    /// Saves the recipient of the open form as a template: the transfer's, or with `standing` the
+    /// standing order's (#1475).
+    function saveTransferTemplate(name, standing) {
+        const d = standing ? Payments.standingDraft : transferDraft
         const c = parseCents(d.amountText)
         const t = { id: 0, name: name, recipient_name: d.name, recipient_iban: d.iban, recipient_bic: d.bic,
                     default_amount_cents: c !== null && c > 0 ? c : null, default_purpose: d.purpose }
         try { core("save_transfer_template", { template: t }) } catch (e) { transferError = e.message }
     }
-    function applyTransferTemplate(t) {
-        fillTransferDraft({ name: t.recipient_name, iban: groupedIBAN(t.recipient_iban), bic: t.recipient_bic,
-                            amountText: t.default_amount_cents !== null ? Fmt.plain(t.default_amount_cents) : "",
-                            purpose: t.default_purpose.slice(0, 140) })
+    function applyTransferTemplate(t, standing) {
+        const p = { name: t.recipient_name, iban: groupedIBAN(t.recipient_iban), bic: t.recipient_bic,
+                    amountText: t.default_amount_cents !== null ? Fmt.plain(t.default_amount_cents) : "",
+                    purpose: t.default_purpose.slice(0, 140) }
+        if (standing) Payments.fillStandingDraft(p)
+        else fillTransferDraft(p)
     }
     function deleteTransferTemplate(id) { try { core("delete_transfer_template", { id: id }) } catch (e) {} }
 
@@ -4765,6 +4778,13 @@ QtObject {
     property string settingsTab: "general"
     /// `--demo-settings banks:edit|add|remove`: sheet the bank settings open on appear.
     property string demoSettingsSheet: ""
+    /// AppVersionDisplay.text: the core version, the app version only when it differs (Sicherheit and
+    /// the line under every settings pane).
+    readonly property string versionText: {
+        const core = coreOrNull("core_version") || ""
+        const app = Qt.application.version
+        return app === "" || app === core ? core : core + " (App " + app + ")"
+    }
     function openSettings(tab) { if (tab) settingsTab = tab; showSettings = true }
     property bool showSyncLog: false
     property bool showHelp: false
@@ -5293,6 +5313,7 @@ QtObject {
         // starts the B2C sign-in (302 to login.schwaebisch-hall.de), SchwaebischHallScripts.loginURL
         case "SchwaebischHall": return "https://www.schwaebisch-hall.de/bin/bshweb/authentication"
         case "EquatePlus": return "https://www.equateplus.com/EquatePlusParticipant2/?login"
+        case "UnionInvestment": return "https://anlegen.meindepot.union-investment.de/dashboard/super"
         case "Fnz": return "https://portal.fnz.de/"
         case "AmazonOrders": return "https://www.amazon.de/gp/css/order-history"
         case "TradeRepublic": return "https://app.traderepublic.com/login"
@@ -5313,6 +5334,8 @@ QtObject {
         case "Quirion": return ["banking.quirion.de"]
         case "SchwaebischHall": return ["www.schwaebisch-hall.de", "login.schwaebisch-hall.de"]
         case "EquatePlus": return ["www.equateplus.com", "www.emea.equateplus.com", "www.na.equateplus.com"]
+        // sign-in (Keycloak) and API run on service.*; the captcha on frcapi.com is a sub-resource
+        case "UnionInvestment": return ["anlegen.meindepot.union-investment.de", "service.meindepot.union-investment.de"]
         case "TradeRepublic": return ["traderepublic.com"]
         // sign-in host included: its cookies are this login's session (kept in the vault)
         case "Advanzia": return ["mein.advanzia.com", "id.advanzia.com"]
@@ -5344,7 +5367,7 @@ QtObject {
     /// under "Erweitert" *and* the credentials are set (PortalUI.swift › usesPortal).
     function usesPortalLogin(c) {
         if (isMagicDemoLogin(c.login_name)) return false
-        if (!isDemo && ["Advanzia", "AmazonOrders", "Fnz", "Quirion", "SchwaebischHall", "EquatePlus"].indexOf(c.connector) >= 0) return true
+        if (!isDemo && ["Advanzia", "AmazonOrders", "Fnz", "Quirion", "SchwaebischHall", "EquatePlus", "UnionInvestment"].indexOf(c.connector) >= 0) return true
         if (isDemo || (c.connector !== "AmericanExpress" && c.connector !== "AmazonVisa")) return false
         const optIn = settingEntry(enableBankingOptInKey(c.connector))
         // the card's own application (#824) or the default one

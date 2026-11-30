@@ -308,8 +308,11 @@ pub(crate) fn record_as(
     Ok(n)
 }
 
-/// Vault merge: adds the other vault's observations of mapped accounts (rows are never edited,
-/// so a clash is the same row). Returns the own accounts that gained rows.
+/// Vault merge: adds the other vault's observations of mapped accounts. Rows are never edited
+/// locally, but two devices can stamp the same key with different values (same `observed_ms`
+/// after a shared state, #2158): the clash keeps the greater row by a fixed order of the other
+/// columns, so both devices end up with the same one. Returns the own accounts that gained or
+/// changed rows.
 pub(crate) fn merge_attached(
     conn: &Connection,
     acc_map: &HashMap<i64, i64>,
@@ -328,11 +331,20 @@ pub(crate) fn merge_attached(
                 date_assumed, currency, value_cents, confirmed, quantity, price_cents, name
          FROM other.depot_observations",
     )?;
+    // NULL sorts as '' (above every number), so the order is total and the same on each device
     let mut ins = conn.prepare(
-        "INSERT OR IGNORE INTO depot_observations(account_id, kind, position, source, source_ref,
+        "INSERT INTO depot_observations(account_id, kind, position, source, source_ref,
                 observed_ms, value_date, date_assumed, currency, value_cents, confirmed, quantity,
                 price_cents, name)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+         ON CONFLICT(account_id, kind, position, currency, source, value_date, observed_ms, source_ref)
+         DO UPDATE SET date_assumed = excluded.date_assumed, value_cents = excluded.value_cents,
+                confirmed = excluded.confirmed, quantity = excluded.quantity,
+                price_cents = excluded.price_cents, name = excluded.name
+         WHERE (excluded.value_cents, excluded.confirmed, IFNULL(excluded.price_cents, ''),
+                IFNULL(excluded.quantity, ''), excluded.name, excluded.date_assumed)
+             > (value_cents, confirmed, IFNULL(price_cents, ''), IFNULL(quantity, ''), name,
+                date_assumed)",
     )?;
     let mut rows = q.query([])?;
     while let Some(r) = rows.next()? {

@@ -9,12 +9,7 @@ import QtQuick.Layouts
 // never shown. BankingPolicySection (BankingPolicyUI.swift) follows.
 Item {
     id: pane
-    readonly property string coreVersion: AppModel.core("core_version")
-    /// AppVersionDisplay.text: the core version, the app version only when it differs.
-    readonly property string versionText: {
-        const app = Qt.application.version
-        return app === "" || app === coreVersion ? coreVersion : coreVersion + " (App " + app + ")"
-    }
+    readonly property string versionText: AppModel.versionText
     onVisibleChanged: if (visible) AppModel.vaultInfo = AppModel.core("vault_info")
 
     KeyPasteSheet { id: keyPaste }
