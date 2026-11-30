@@ -2,135 +2,112 @@
 
 **Status** · Proposed\
 **Date** · 2026-11-30\
-**Discussion** · [#2171](https://github.com/GiroCrab/GiroCrab/issues/2171)
+**Discussion** · [#2171](https://github.com/GiroCrab/GiroCrab/issues/2171), [#2206](https://github.com/GiroCrab/GiroCrab/pull/2206)
 
 ## Context
 
-Errors outside bank fetches (merging vault snapshots, safety backups, unlocking and
-recovery, key sync) are shown to the user in a toast, a dialog or the settings, and
-then lost: the next poll or a restart clears them. At best they reach `stderr` or the
-platform logger, which no front end can read back and the in-app bug report does not
-include. Intermittent sync problems therefore arrive as reports without diagnostics.
+Errors from vault sync, safety backups, unlocking, recovery and key sync can
+disappear from the UI on the next poll or restart. Some Core warnings only reach
+a platform logger or `stderr`. Bug reports can therefore lack the diagnostics
+needed to explain an intermittent failure.
 
-The Abrufprotokoll ([`sync_log`](../../girocrab-core/src/sync_log.rs)) covers bank
-fetches and imports. It lives in the vault and is shaped for that purpose (connection,
-imported count, fetch filter). Its storage location makes it unsuitable for the errors
-above: it can be written only while a vault is unlocked, and every write counts as a
-change in `Vault::change_count()`, which triggers the next snapshot upload. A sync error
-logged there would cause the next sync.
+The Abrufprotokoll ([`sync_log`](../../girocrab-core/src/sync_log.rs#L344)) records
+bank fetches and imports inside the vault. Recording there requires access to the
+vault and increments [`Vault::change_count()`](../../girocrab-core/src/vault.rs#L579).
+The app uses that counter to detect local changes for sync, so recording a vault
+sync failure there could schedule another sync.
 
 ## Decision drivers
 
-1. No personal or financial data in a file that the vault key does not protect.
-2. Logging must not change the vault: no write counted by `change_count()`, nothing
-   in snapshots, backups or exports, no schema step.
-3. Errors are recorded even when no vault is open, the vault is locked or it fails to open.
-4. One implementation for every front end (macOS/iOS, Linux, Windows, Android).
-5. Bounded size and age on disk, also when one error repeats on every poll.
-6. Logging never becomes a new source of errors shown to the user.
+1. Keep personal and financial data out of plaintext storage.
+2. Record failures before unlock and when the vault cannot be opened.
+3. Keep logging independent of the vault schema, change counter and snapshots.
+4. Apply the same privacy policy on every platform.
+5. Bound the log's size and retention. Keep logging failures from affecting the
+   operation being logged.
 
 ## Decision
 
-### Principle: no displayed error without a log entry
+### Separate application diagnostics from bank fetches
 
-Every error a front end shows to the user (toast, alert, dialog, inline message,
-settings status) is also recorded in the application log, unless it is already recorded
-in the Abrufprotokoll. The same applies to warnings the core handles on its own and
-currently prints to `stderr` (failed safety backup, recovered connection). Successful or
-empty background runs are not logged.
+The Core owns a per-device application log called `app_log`. It records errors
+the app presents to the user and internal operational warnings such as failed
+safety backups and interrupted vault syncs. The Abrufprotokoll continues to
+record bank fetches and imports. Events already recorded there need no duplicate
+in `app_log`.
 
-### `sync_log` and `app_log` stay separate
+### The Core controls what reaches disk
 
-`sync_log` remains the log of bank fetches and imports, in the vault, unchanged.
-`app_log` holds everything else: vault sync and merge, backups, vault lifecycle, key
-sync, other operational errors. A bank fetch error is written to `sync_log` only.
+Callers identify a Core-defined diagnostic event and provide only the structured
+details that event accepts. The event preserves the operation, failed step,
+severity and available facts such as schema versions or error codes. Its message
+describes the observed failure when the cause is uncertain. The Core renders
+the message from those details and applies the full public-report sanitizer
+before writing. Raw error text, bank responses and user-entered text are outside
+this input contract. A pattern-based sanitizer cannot reliably identify arbitrary
+names or account labels without the vault's known terms.
 
-### Stored per device, outside the vault
+The log is an unencrypted file in the app's local data directory, outside synced
+folders. The Core limits access to the current user, refuses symbolic links and
+replaces the file atomically. The log stays outside GiroCrab's vault snapshots,
+backups and exports. Reading or writing it requires no vault key and does not
+change the vault. Log failures are silent and do not change the result of the
+operation being logged.
 
-`app_log` is a plain file in the app's own data directory, next to the vault file
-and never inside a synced folder. It is not encrypted. It is never synced, merged,
-written into snapshots or backups, or exported with the vault. Writing it does not
-touch the vault connection.
+### Delete the app log when the vault is reset, deleted or replaced
 
-The file is created owner-only (`0600` on Unix), never opened through a symbolic link,
-and rewritten through a temporary file and an atomic rename.
+Resetting, deleting or replacing the vault deletes the entire `app_log` on the
+device. Logging remains available during vault changes, including failures that
+leave the app without an open vault.
 
-### The core owns the log
+### Retention and disclosure
 
-`girocrab-core` provides the whole log behind a small API: front ends pass the
-directory once at start, then record entries with a source and a message and read
-entries back. Format, sanitizing, limits and deduplication are implemented once in the
-core. Front ends do not write the file themselves.
+The log keeps up to 500 entries, with up to 2,000 characters per message. Repeated
+events with the same stable diagnostic details update the repeat count and
+`last_seen`. The 30-day retention window runs from `last_seen`, which also
+determines which entries are evicted first at the count limit. The Core prunes
+expired entries on startup and on writes. Report reads also filter expired
+entries. Expired entries can remain on disk while the app is closed.
 
-### Sanitized before writing, again before reporting
-
-Each entry holds a timestamp, a fixed source identifier (e.g. `vault_sync`, `backup`),
-a short error kind where one exists, the message, a repeat count and the first and last
-time seen. There are no free-form context fields.
-
-The message passes the public-report sanitizer before it is written, without known
-terms: secrets, tokens, IBANs, e-mail addresses, amounts, URL paths, phone numbers and
-long digit runs are removed even when no vault is open. Before a bug report includes the
-log, it is sanitized again with the open vault's known terms, as `sync_log` is today.
-
-### Bounded and deduplicated
-
-The log keeps only recent entries, like a ring buffer: on each write, entries over a
-maximum count or a maximum age are dropped, oldest first, and each message is cut to a
-maximum length. An entry with the same source, kind and message as an existing one
-updates that entry's count and last-seen time instead of adding a new one.
-The limits are constants in the core (initially 500 entries, 30 days, 2,000 characters
-per message).
-
-### Logging fails silently
-
-A write or read failure of `app_log` is never shown to the user and never logged
-again. It does not change the outcome of the operation that produced the error.
-
-### Included in bug reports
-
-The in-app bug report includes `app_log` by default, next to `sync_log`: sanitized,
-visible in the preview, and removable by the user before sending like the existing
-log section.
-
-## Not covered
-
-A viewer for `app_log` in the app, log levels below warnings, and crash reporting.
-Collecting logs from other devices: each device reports its own log.
+With an unlocked vault, reports include `app_log` by default after a second
+sanitization pass with that vault's known terms. The report preview lets the
+user remove the log before sending. Without an unlocked vault, the log is
+unchecked by default and the preview explains that the second pass is
+unavailable. The user can explicitly include the log in that case.
 
 ## Alternatives considered
 
-- **A table in the vault** (option 1 in #2171): encrypted with the vault key, but
-  unavailable while locked or broken, counted by `change_count()` (sync loop) and copied
-  into snapshots even when excluded from merge. Fails drivers 2 and 3.
-- **Reusing `sync_log`** (option 3): same storage constraints as a vault table, and it
-  mixes application errors into the fetch log that users read per bank connection.
-- **Platform logging only** (`os.Logger`, `stderr`, logcat): no common format, not
-  readable back on every platform, not included in reports. Fails driver 4.
-- **A separately encrypted file:** needs its own key and key storage on every
-  platform, and a broken key store would hide the errors about it. Sanitizing before
-  writing already keeps personal data out of the file.
-- **A local SQLite database outside the vault:** queries and transactions bring no
-  benefit for a few hundred entries, while a schema needs its own migrations.
+- **An encrypted vault table or reuse of `sync_log`.** Vault encryption protects
+  the file, but access depends on unlock and writes affect the change counter
+  and snapshots.
+- **Platform logging only.** Platform loggers work before unlock, but provide
+  no common way to read diagnostics back and include them in bug reports.
+- **A separately encrypted local file.** This needs a separate key lifecycle
+  on every platform. Depending on an available key can hide errors from the
+  very failures the log is intended to diagnose.
+- **A local database outside the vault.** A database would provide query and
+  transaction facilities at the cost of a separate schema and migrations.
+  The bounded log does not require those facilities.
+- **Accept free-form errors and sanitize them centrally.** This would preserve
+  more context, but the write-time sanitizer cannot identify all personal
+  terms without vault context. Restricting the Core's inputs reduces what can
+  reach the plaintext file.
 
 ## Consequences
 
-Sync and vault errors become traceable after the fact and arrive in bug reports.
-The log works before unlock and when the vault cannot be opened.
+Vault and backup failures become available for later diagnosis even if they
+occur before unlock. The Core must define the safe diagnostic details for each
+new event. Some original error detail will be lost. Resetting, deleting or
+replacing the vault clears the app's diagnostic history on the device.
 
-The file is readable by anyone with access to the user account. Its safety rests on
-the sanitizer: a gap there would put data on disk unencrypted. Limits keep the exposure
-small, and every new source needs a sanitizer test for the data it may carry. Each front
-end has to route its displayed errors through the core API; errors that bypass it stay
-invisible, as today.
-
-Revisit this decision if the log must hold data that cannot be sanitized (e.g. bank
-payloads for debugging), or if it must be shared between devices.
+Revisit this decision if diagnostics need to include raw provider data or be
+shared between devices.
 
 ## Confirmation
 
-Core unit tests cover sanitizing before the write (secrets, IBANs, amounts, URLs),
-deduplication, trimming by count and age, owner-only creation and refusal of symbolic
-links, and that recording an entry leaves `Vault::change_count()` unchanged. Bug report
-tests cover the second sanitizing pass with known terms. Reviews check that a new
-user-visible error path records to `app_log`.
+Verify that supported events can be recorded while the vault is locked or
+unavailable without changing `Vault::change_count()`, and that rendered messages
+are sanitized and bounded before storage. Verify retention by last occurrence
+and exclusion of expired entries from reports. Check that reset, deletion and
+replacement clear `app_log`, and verify report inclusion defaults with and
+without an unlocked vault.
