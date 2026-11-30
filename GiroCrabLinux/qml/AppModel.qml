@@ -266,7 +266,10 @@ QtObject {
     property var selectedBookingIDs: ({})
     // a newer selection (also a Strg-click) supersedes a pending Strg+A (#1696)
     // the selected bookings beyond the loaded rows are read by id (`requestSelectionBookings`)
-    onSelectedBookingIDsChanged: { isSelectingAllBookings = false; selectAllAfterReload = false; Qt.callLater(requestSelectionBookings) }
+    onSelectedBookingIDsChanged: {
+        isSelectingAllBookings = false; selectAllAfterReload = false
+        selectionReadAttempts = 0; Qt.callLater(requestSelectionBookings)
+    }
     onSelectedBookingIDChanged: {
         isSelectingAllBookings = false; selectAllAfterReload = false
         if (stickyBooking !== null && stickyBooking.id !== selectedBookingID) stickyBooking = null
@@ -1804,7 +1807,10 @@ QtObject {
             selectedBookingID = id
         } else if (toggle) {
             const ids = Object.assign({}, selectedBookingIDs)
-            if (ids[id]) { delete ids[id]; selectedBookingIDs = ids; if (selectedBookingID === id) selectedBookingID = list.find(x => ids[x]) ?? null }
+            // the new focus: a remaining booking of the first page, else any remaining one (a range
+            // over unloaded rows keeps its other bookings selected)
+            if (ids[id]) { delete ids[id]; selectedBookingIDs = ids
+                           if (selectedBookingID === id) { const k = Object.keys(ids); selectedBookingID = list.find(x => ids[x]) ?? (k.length ? Number(k[0]) : null) } }
             else { ids[id] = true; selectedBookingIDs = ids; selectedBookingID = id }
         } else {
             const ids = {}; ids[id] = true
@@ -1849,6 +1855,8 @@ QtObject {
     /// so count, sum and every action on the selection cover all of them.
     function selectAllBookings() {
         if (sidebarSelection === "documents") return
+        // a range or row target still waiting must not replace the selection when it arrives
+        if (listSource) listSource.selectionStarted()
         // the previous list may still show while the new one loads: never select its rows,
         // select the new one's as soon as it is published
         if (isReloadingList()) { selectAllAfterReload = true; return }
@@ -2072,7 +2080,16 @@ QtObject {
         const missing = Object.keys(selectedBookingIDs).filter(k => !have[k]).map(Number)
         if (missing.length) listSource.requestBookings(missing)
     }
-    function addSelectionBookings(list) {
+    /// A read that failed is tried again a few times; the selection stays incomplete meanwhile
+    /// (`selectionComplete`), so nothing acts on a part of it.
+    property int selectionReadAttempts: 0
+    property Timer selectionReadTimer: Timer { interval: 600; onTriggered: model.requestSelectionBookings() }
+    function addSelectionBookings(r) {
+        if (r.failed) {
+            if (selectionReadAttempts < 3) { selectionReadAttempts++; selectionReadTimer.restart() }
+            else toast = qsTr("Die Auswahl konnte nicht vollständig gelesen werden.")
+        }
+        const list = r.bookings
         const x = Object.assign({}, selectionExtra)
         for (const b of list) if (selectedBookingIDs[b.id]) x[b.id] = b
         selectionExtra = x

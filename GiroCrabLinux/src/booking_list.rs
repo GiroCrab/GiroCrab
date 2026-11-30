@@ -120,7 +120,8 @@ pub mod qobject {
         #[cxx_name = "membersChecked"]
         fn members_checked(self: Pin<&mut BookingListModel>, result_json: QString);
 
-        /// The answer to `requestBookings`: the bookings found (JSON array of booking objects).
+        /// The answer to `requestBookings`: `{"failed": bool, "bookings": [booking objects]}`;
+        /// `failed`: a day could not be read (its bookings are missing, not gone).
         #[qsignal]
         #[cxx_name = "bookingsReady"]
         fn bookings_ready(self: Pin<&mut BookingListModel>, bookings_json: QString);
@@ -200,8 +201,8 @@ pub mod qobject {
 
         /// Reads the bookings `ids_json` (JSON array) off the GUI thread, also where no page is
         /// loaded: a multiple selection beyond the loaded rows (sums, category, tags). One read per
-        /// booking date; bookings of unknown date or no longer in the list are left out. The
-        /// answer comes as `bookingsReady`.
+        /// booking date; bookings of unknown date or no longer in the list are left out, a day
+        /// that cannot be read is reported. The answer comes as `bookingsReady`.
         #[qinvokable]
         #[cxx_name = "requestBookings"]
         fn request_bookings(self: &BookingListModel, ids_json: &QString);
@@ -838,11 +839,14 @@ impl qobject::BookingListModel {
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let mut found: Vec<String> = Vec::new();
+            let mut failed = false;
             for (day, ids) in by_day {
                 let Some(Ok(on_day)) = vault
                     .as_ref()
                     .map(|v| fetch(v, &narrowed(&filter, Some(&day), Some(&day)), 0, 0))
                 else {
+                    // not "no longer in the list": the selection must not count as read
+                    failed = true;
                     continue;
                 };
                 let wanted: HashSet<i64> = ids.into_iter().collect();
@@ -854,7 +858,7 @@ impl qobject::BookingListModel {
                         .map(|r| r.json),
                 );
             }
-            let json = format!("[{}]", found.join(","));
+            let json = format!(r#"{{"failed":{failed},"bookings":[{}]}}"#, found.join(","));
             let _ = thread.queue(move |mut model| {
                 let shown = vault_id(&crate::dispatch::shown_vault());
                 if model.rust().generation == generation
@@ -870,15 +874,7 @@ impl qobject::BookingListModel {
     fn check_members(&self, ids_json: &QString) {
         let ids: Vec<i64> = serde_json::from_str(&ids_json.to_string()).unwrap_or_default();
         // by day: one small query per booking date instead of the whole list
-        let mut by_day: HashMap<String, Vec<i64>> = HashMap::new();
-        {
-            let pages = self.rust().pages.borrow();
-            for id in ids {
-                if let Some(d) = pages.dates.get(&id) {
-                    by_day.entry(d.clone()).or_default().push(id);
-                }
-            }
-        }
+        let by_day = self.rust().pages.borrow().by_day(&ids);
         let (filter, generation) = (self.rust().filter.clone(), self.rust().generation);
         let vault = crate::dispatch::shown_vault();
         let from = vault_id(&vault);

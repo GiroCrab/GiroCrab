@@ -317,5 +317,6 @@
   "„Systemsprache“ folgt der Sprache Ihrer Arbeitsumgebung (z. B. Systemeinstellungen › Region & Sprache).": "“System Language” follows the language of your desktop (e.g. System Settings › Region & Language).",
   "📋 Der geschwärzte Screenshot liegt in deiner Zwischenablage – klicke hier ins Textfeld und drücke **Strg+V**, um ihn einzufügen.": "📋 The redacted screenshot is on your clipboard – click into the text field here and press **Ctrl+V** to paste it.",
   "Ganze Meldung anzeigen": "Show the whole message",
-  "Auswahl wird geladen …": "Loading selection …"
+  "Auswahl wird geladen …": "Loading selection …",
+  "Die Auswahl konnte nicht vollständig gelesen werden.": "The selection could not be read completely."
 }

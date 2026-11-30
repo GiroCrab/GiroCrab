@@ -91,7 +91,8 @@ Rectangle {
             if (id !== null) { const r = pagedRows.rowOf(id); if (r >= 0) stream.selectedRow = r }
             // a day jump before every booking: the oldest day is known once the last row is there
             if (stream.oldestDayPending) {
-                const d = pagedRows.dateAt(pagedRows.count - 1)
+                // the last row of the current list (a page from before a refresh may be off)
+                const d = pagedRows.freshAt(pagedRows.count - 1) ? pagedRows.dateAt(pagedRows.count - 1) : ""
                 if (d === "") return
                 stream.oldestDayPending = false
                 stream.jumpToRow(pagedRows.rowForDate(d))
@@ -163,9 +164,11 @@ Rectangle {
     /// `row` to the top, its booking selected (once its page is there)
     function jumpToRow(r) {
         if (r < 0) return
-        // a newer jump replaces one still waiting
+        // a newer jump replaces one still waiting, and an older ↑/↓ step or Umschalt-range
         stream.oldestDayPending = false
         stream.selectRowWhenLoaded = -1
+        stream.relativeMove = null
+        stream.pendingRange = null
         list.pinnedTop = false
         list.positionViewAtIndex(r, ListView.Beginning)
         const j = pagedRows.freshAt(r) ? pagedRows.bookingAt(r) : ""
@@ -690,8 +693,11 @@ Rectangle {
                         // before every booking: the oldest day, known once the last row is loaded
                         list.pinnedTop = false
                         list.positionViewAtIndex(pagedRows.count - 1, ListView.End)
-                        const d = pagedRows.dateAt(pagedRows.count - 1)
+                        const d = pagedRows.freshAt(pagedRows.count - 1) ? pagedRows.dateAt(pagedRows.count - 1) : ""
                         if (d !== "") { stream.jumpToRow(pagedRows.rowForDate(d)); return }
+                        // waiting for the oldest day: an older ↑/↓ step or range is dropped now
+                        stream.relativeMove = null
+                        stream.pendingRange = null
                         stream.oldestDayPending = true
                         list.wantVisible()
                         return
