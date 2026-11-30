@@ -2875,6 +2875,38 @@ async fn a_failed_fetch_names_the_approval_when_the_bank_wants_a_tan_nobody_can_
 }
 
 #[tokio::test]
+async fn a_skipped_automatic_statement_does_not_report_a_skipped_approval() {
+    // #2125: the bank wants a TAN for the PDF statement (HKEKP), the balance needs none:
+    // the optional statement is only logged, the scheduled sync must not get the back-off
+    let (url, seen) = mock_bank(vec![SAL_A]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKSAL": [7], "HKEKP": [2], "HKTAN": [6]}, "tan_required": {"HKEKP": true}, "sca_seen": ["HKEKP"]});
+    let mut c = two_step_connector(&url, state);
+    let mut savings = upd_acc("0532013000", "", IBAN_A, "Tagesgeld", &["HKSAL", "HKEKP"]);
+    savings.kind_code = 10;
+    c.upd = vec![savings];
+    let ctx = ConnectContext {
+        documents: crate::connectors::Documents::On {
+            statements: vec![IBAN_A.to_string()],
+            catchup_since: None,
+        },
+        ..test_ctx()
+    };
+    let r = c.fetch(&ctx).await.unwrap();
+    assert!(
+        !seen.lock().unwrap().iter().flatten().any(|i| i == "HKEKP"),
+        "{:?}",
+        seen.lock().unwrap()
+    );
+    assert_eq!(r.accounts[0].balance_cents, 123_456);
+    assert!(r.statements_fetched.is_empty());
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(
+        !r.approval_skipped,
+        "only the optional statement was left out"
+    );
+}
+
+#[tokio::test]
 async fn a_failed_fetch_hands_back_the_jobs_it_found_out_about() {
     // #1828: a bank that wants a TAN for every job: nothing is read, the sync fails, and the
     // state with `sca_seen` still has to reach the sync session, or the next sync asks again

@@ -251,6 +251,8 @@ public final class CloudSyncManager {
                 return (r, w)
             }.value
             record(result, written)
+            // Counted here, not in `record`: an automatic merge calls `record` too.
+            if result.keyMismatch || !result.errors.isEmpty { manualFailures += 1 }
             if let note = Self.skippedWriteNote(mergeOnly: mergeOnly, wrote: written.wrote, merged: !result.stats.isEmpty) {
                 lastStats = note
                 defaults.set(note, forKey: K.stats)
@@ -312,6 +314,13 @@ public final class CloudSyncManager {
     /// of claiming „aktualisiert“ (#1703).
     nonisolated static func pollStats(previous: String?, recorded: String?, merged: Bool, wrote: Bool) -> String? {
         merged || wrote ? recorded : previous
+    }
+
+    /// The error an automatic run leaves on screen (#2131): a manual sync that
+    /// failed while the run was going keeps its message (`shown`); otherwise the
+    /// run's own result (`run`, nil clears) counts.
+    nonisolated static func autoRunError(shown: String?, run: String?, manualFailedDuringRun: Bool) -> String? {
+        manualFailedDuringRun ? shown : run
     }
 
     /// This installation's id in the sync folder's file names.
@@ -499,6 +508,8 @@ public final class CloudSyncManager {
 
     private func perform(vault: Vault, write: Bool, poll: Bool) async {
         guard !autoBusy else { return }
+        // Taken before the first suspension: a manual sync failing from here on counts as "during this run".
+        let failures = manualFailures
         let dir: URL
         let release: () -> Void
         do {
@@ -518,7 +529,6 @@ public final class CloudSyncManager {
         defer { autoBusy = false; release() }
         let folder = SyncFolder(dir: dir, deviceID: deviceID)
         let tracked = pickedFolderError
-        let failures = manualFailures
         if let e = await Task.detached(operation: { folder.accessError() }).value {
             let message = Self.folderAccessError(dir, e).localizedDescription
             if lastError != message { lastError = message }
@@ -564,12 +574,21 @@ public final class CloudSyncManager {
             lastStats = Self.writtenText(location)
             defaults.set(lastStats, forKey: K.stats)
         }
-        if let error = outcome.error { lastError = error }
+        // A manual sync that failed while this run was going keeps its message (#2131).
+        let manualFailed = manualFailures != failures
+        if let error = outcome.error {
+            let shown = Self.autoRunError(shown: lastError, run: error, manualFailedDuringRun: manualFailed)
+            if lastError != shown { lastError = shown }
+        }
         if let merge = outcome.merge {
             autoState.merged(changes: merge.stats.reduce(UInt64(0)) { $0 + $1.changes })
-            lastError = nil
+            let cleared = Self.autoRunError(shown: lastError, run: nil, manualFailedDuringRun: manualFailed)
+            if lastError != cleared { lastError = cleared }
+            let previousError = lastError
             let previousStats = lastStats
             record(merge)
+            let shownError = Self.autoRunError(shown: previousError, run: lastError, manualFailedDuringRun: manualFailed)
+            if lastError != shownError { lastError = shownError }
             let kept = Self.pollStats(
                 previous: previousStats, recorded: lastStats,
                 merged: !merge.stats.isEmpty, wrote: outcome.written.wrote
