@@ -242,3 +242,85 @@ fn builtin_groups_do_not_capture_custom_names() {
         builtin
     );
 }
+
+#[test]
+fn category_role_inheritance_and_override() {
+    let dir = crate::test_support::TempDir::new("roles-inherit");
+    let v = vault(&dir);
+    let root = v
+        .create_category("Finanzen".into(), None, "tag".into(), "".into())
+        .unwrap();
+    let child = v
+        .create_category("ETF".into(), Some(root), "tag".into(), "".into())
+        .unwrap();
+    let grand = v
+        .create_category("Kaution".into(), Some(child), "tag".into(), "".into())
+        .unwrap();
+    let find = |id: i64| {
+        v.list_categories(None, None)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == id)
+            .unwrap()
+    };
+    // Default at root: Consumption, inherited down the tree.
+    assert_eq!(find(root).role, None);
+    assert_eq!(find(root).effective_role, CategoryRole::Consumption);
+    assert_eq!(find(grand).effective_role, CategoryRole::Consumption);
+
+    // Setting Investment on root propagates to child and grandchild.
+    v.set_category_role(root, Some(CategoryRole::Investment))
+        .unwrap();
+    assert_eq!(find(root).role, Some(CategoryRole::Investment));
+    assert_eq!(find(child).role, None);
+    assert_eq!(find(child).effective_role, CategoryRole::Investment);
+    assert_eq!(find(grand).effective_role, CategoryRole::Investment);
+
+    // Overriding grandchild to Neutral leaves child as Investment.
+    v.set_category_role(grand, Some(CategoryRole::Neutral))
+        .unwrap();
+    assert_eq!(find(child).effective_role, CategoryRole::Investment);
+    assert_eq!(find(grand).role, Some(CategoryRole::Neutral));
+    assert_eq!(find(grand).effective_role, CategoryRole::Neutral);
+
+    // Clearing grandchild returns it to inheriting Investment.
+    v.set_category_role(grand, None).unwrap();
+    assert_eq!(find(grand).role, None);
+    assert_eq!(find(grand).effective_role, CategoryRole::Investment);
+
+    // Non-existent category returns NotFound.
+    assert!(matches!(
+        v.set_category_role(999_999, Some(CategoryRole::Neutral)),
+        Err(CoreError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn set_category_role_monotonic_stamp_beats_ahead_peer() {
+    let dir = crate::test_support::TempDir::new("roles-monotonic-ms");
+    let v = vault(&dir);
+    let id = v
+        .create_category("Ausgelegt".into(), None, "tag".into(), "".into())
+        .unwrap();
+    let ahead = crate::dates::now_ms() + 60_000;
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE categories SET role = 'neutral', role_ms = ?2 WHERE id = ?1",
+            rusqlite::params![id, ahead],
+        )
+        .unwrap();
+
+    v.set_category_role(id, None).unwrap();
+    let (role, role_ms): (Option<String>, i64) = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT role, role_ms FROM categories WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(role, None);
+    assert!(role_ms > ahead, "expected role_ms ({role_ms}) > {ahead}");
+}

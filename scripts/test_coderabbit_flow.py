@@ -158,6 +158,21 @@ class FlowTests(unittest.TestCase):
             "**Keep `a < b`, `c > d` and `Option<T>` consistent when a < b, c > d, and a<b.length and c>d.length.**",
         )
 
+    def test_prompt_with_its_own_code_block_stays_inside_one_fence(self):
+        prompt = "Replace the call:\n```rust\nfoo();\n```\nThen run the tests."
+        item = {"path": "src/a.rs", "line": 3, "summary": "Fix it", "ai_prompt": prompt}
+        comment = coderabbit_flow.render_status_comment([item], 0)
+        self.assertIn("````markdown\n", comment)
+        block = comment.split("````markdown\n", 1)[1].split("\n````\n", 1)[0]
+        self.assertIn(prompt, block)
+        self.assertIn("</details>", comment.split("\n````\n", 1)[1])
+
+    def test_prompt_without_backticks_keeps_three_backtick_fence(self):
+        item = {"path": "src/a.rs", "line": 3, "summary": "Fix it", "ai_prompt": "Rename the field."}
+        comment = coderabbit_flow.render_status_comment([item], 0)
+        self.assertIn("\n```markdown\n", comment)
+        self.assertNotIn("````", comment)
+
 
 if __name__ == "__main__":
     unittest.main()
