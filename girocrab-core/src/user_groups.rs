@@ -599,11 +599,13 @@ fn read_kind_owner_initial(
     ))
 }
 
+/// Returns the changed rows and the folded twins with their bank account, found before any
+/// kind changed (twins without an IBAN are matched by kind), for the later forwarding steps.
 fn merge_kind_owner_initial(
     tx: &Connection,
     acc_map: &HashMap<i64, i64>,
     inserted: &HashSet<i64>,
-) -> CoreResult<u32> {
+) -> CoreResult<(u32, HashMap<i64, i64>)> {
     let rows: Vec<(i64, KindOwnerInitial)> = tx
         .prepare(
             // includes soft-deleted rows (vault merge)
@@ -614,12 +616,12 @@ fn merge_kind_owner_initial(
         .collect::<Result<_, _>>()?;
 
     // Find the bank before changing any kinds: twins without an IBAN are matched by kind.
-    let mut folded = Vec::new();
+    let mut folded = HashMap::new();
     for (oid, _) in &rows {
         if let Some(&id) = acc_map.get(oid)
             && let Some(bank) = crate::sync_merge::twins::folded_into(tx, id)?
         {
-            folded.push((id, bank));
+            folded.insert(id, bank);
         }
     }
 
@@ -631,16 +633,10 @@ fn merge_kind_owner_initial(
     }
     // Forward the twin's winning values only after the bank row has taken its own values,
     // including on a device receiving both rows for the first time.
-    for (id, bank) in folded {
-        let fields = tx.query_row(
-            "SELECT kind, kind_ms, owner, owner_ms, initial_balance_cents, initial_balance_ms
-               FROM accounts WHERE id = ?1",
-            [id],
-            |r| read_kind_owner_initial(r, 0),
-        )?;
-        changed += merge_account_fields(tx, bank, fields, false)?;
+    for (&id, &bank) in &folded {
+        changed += pass_kind_owner_initial_on(tx, id, bank)?;
     }
-    Ok(changed)
+    Ok((changed, folded))
 }
 
 /// Account type, owner and original loan amount (#2164): the newer hand edit wins, each with
@@ -682,6 +678,129 @@ fn merge_account_fields(
         params![id, initial, initial_ms, fresh],
     )? as u32;
     Ok(changed)
+}
+
+/// A MoneyMoney twin `twin` folded into `bank` passes its account type, owner and original
+/// loan amount on, by the merge's rules (`merge_account_fields`): the fold and a merge that
+/// brings an edit of the folded twin (#2164).
+pub(crate) fn pass_kind_owner_initial_on(tx: &Connection, twin: i64, bank: i64) -> CoreResult<u32> {
+    let fields = tx.query_row(
+        // includes soft-deleted rows (a folded twin)
+        "SELECT kind, kind_ms, owner, owner_ms, initial_balance_cents, initial_balance_ms
+           FROM accounts WHERE id = ?1",
+        [twin],
+        |r| read_kind_owner_initial(r, 0),
+    )?;
+    merge_account_fields(tx, bank, fields, false)
+}
+
+#[cfg(test)]
+mod pass_kind_owner_initial_tests {
+    use crate::models::AccountKind;
+    use crate::vault::Vault;
+
+    type Fields = (String, i64, String, i64, Option<i64>, i64, i64);
+
+    fn vault(tag: &str) -> (std::sync::Arc<Vault>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("gc-pass-koi-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        (v, dir)
+    }
+
+    fn account(db: &rusqlite::Connection, ext: &str) -> i64 {
+        let (g, s, o) = crate::connectors::group_for(AccountKind::Checking);
+        let gid = Vault::ensure_group(db, g, s, o).unwrap();
+        db.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, kind) VALUES (?1, ?2, 'Konto', ?3)",
+            rusqlite::params![gid, ext, AccountKind::Checking.as_str()],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    }
+
+    fn read(db: &rusqlite::Connection, id: i64) -> Fields {
+        db.query_row(
+            "SELECT kind, kind_ms, owner, owner_ms, initial_balance_cents, initial_balance_ms, group_id
+               FROM accounts WHERE id = ?1",
+            [id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn newer_twin_values_reach_the_bank_account_and_its_section() {
+        let (v, dir) = vault("newer");
+        {
+            let db = v.db().unwrap();
+            let bank = account(&db, "bank");
+            let twin = account(&db, "moneymoney-db:twin");
+            db.execute(
+                "UPDATE accounts SET kind = ?2, kind_ms = 200, owner = 'Erika Muster', owner_ms = 200,
+                        initial_balance_cents = 500000, initial_balance_ms = 200 WHERE id = ?1",
+                rusqlite::params![twin, AccountKind::CreditCard.as_str()],
+            )
+            .unwrap();
+            let before = read(&db, bank);
+            assert_eq!(
+                super::pass_kind_owner_initial_on(&db, twin, bank).unwrap(),
+                3
+            );
+            let after = read(&db, bank);
+            assert_eq!(after.0, AccountKind::CreditCard.as_str());
+            assert_eq!(after.1, 200);
+            assert_eq!(after.2, "Erika Muster");
+            assert_eq!(after.3, 200);
+            assert_eq!(after.4, Some(500000));
+            assert_eq!(after.5, 200);
+            let (g, s, o) = crate::connectors::group_for(AccountKind::CreditCard);
+            let card_group = Vault::ensure_group(&db, g, s, o).unwrap();
+            assert_ne!(before.6, after.6);
+            assert_eq!(after.6, card_group);
+        }
+        drop(v);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn newer_bank_edit_and_unedited_values_stay() {
+        let (v, dir) = vault("older");
+        {
+            let db = v.db().unwrap();
+            let bank = account(&db, "bank");
+            let twin = account(&db, "moneymoney-db:twin");
+            db.execute(
+                "UPDATE accounts SET owner = 'Bank', owner_ms = 300 WHERE id = ?1",
+                [bank],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE accounts SET kind = ?2, kind_ms = 0, owner = 'Zwilling', owner_ms = 200,
+                        initial_balance_cents = 100, initial_balance_ms = 0 WHERE id = ?1",
+                rusqlite::params![twin, AccountKind::CreditCard.as_str()],
+            )
+            .unwrap();
+            let before = read(&db, bank);
+            assert_eq!(
+                super::pass_kind_owner_initial_on(&db, twin, bank).unwrap(),
+                0
+            );
+            assert_eq!(read(&db, bank), before);
+        }
+        drop(v);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 /// Merges user groups, account placements and account fields (name, colour,
@@ -812,11 +931,17 @@ pub(crate) fn merge_attached(
         }
         changed += note_rows;
     }
-    changed += merge_kind_owner_initial(tx, acc_map, inserted)?;
+    let (kind_rows, folded) = merge_kind_owner_initial(tx, acc_map, inserted)?;
+    changed += kind_rows;
     // a twin folded here passes its archive state on (#1691): a fresh bank row
-    // later in the loop would otherwise overwrite it, depending on row order
+    // later in the loop would otherwise overwrite it, depending on row order.
+    // The bank found before the kinds were merged: a merged kind may no longer match.
     for id in archive_changed {
-        if let Some(bank) = crate::sync_merge::twins::folded_into(tx, id)? {
+        let bank = match folded.get(&id) {
+            Some(&bank) => Some(bank),
+            None => crate::sync_merge::twins::folded_into(tx, id)?,
+        };
+        if let Some(bank) = bank {
             pass_archive_on(tx, id, bank)?;
         }
     }

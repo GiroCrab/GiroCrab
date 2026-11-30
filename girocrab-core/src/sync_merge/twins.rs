@@ -452,6 +452,8 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
     crate::user_groups::pass_bank_label_on(conn, twin, bank)?;
     // and its archive state with the #998 mark, by the merge's rule (#1691)
     crate::user_groups::pass_archive_on(conn, twin, bank)?;
+    // and its account type, owner and original loan amount, the same way (#2164)
+    crate::user_groups::pass_kind_owner_initial_on(conn, twin, bank)?;
     super::soft_delete_account(conn, twin)?;
     Ok(())
 }

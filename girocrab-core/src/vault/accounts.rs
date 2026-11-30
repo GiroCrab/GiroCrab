@@ -836,6 +836,26 @@ impl Vault {
         // account into the section of its new kind (#575).
         let (group, sym, order) = crate::connectors::group_for(kind);
         let gid = Self::ensure_group(&tx, group, sym, order)?;
+        // MoneyMoney twins folded into this account without an IBAN are found again by their
+        // kind (`twins::folded_into`): asked before the kind changes, they follow it below, so
+        // a merge still forwards their edits to this account (#2164)
+        let twins: Vec<i64> = {
+            let mut st = tx.prepare(
+                // includes soft-deleted rows: only those (folded twins)
+                "SELECT id FROM accounts WHERE deleted_ms IS NOT NULL
+                   AND external_ref LIKE 'moneymoney-db:%' AND IFNULL(iban, '') = ''",
+            )?;
+            let ids = st
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<Vec<i64>, _>>()?;
+            let mut out = Vec::new();
+            for id in ids {
+                if crate::sync_merge::twins::folded_into(&tx, id)? == Some(account_id) {
+                    out.push(id);
+                }
+            }
+            out
+        };
         let n = tx.execute(
             "UPDATE accounts SET kind_ms = CASE WHEN kind <> ?1 THEN max(kind_ms + 1, ?4) ELSE kind_ms END,
                     kind = ?1, group_id = ?2 WHERE id = ?3",
@@ -845,6 +865,14 @@ impl Vault {
             return Err(CoreError::NotFound {
                 what: trf("Konto {0}", &[&account_id]),
             });
+        }
+        for twin in twins {
+            tx.execute(
+                "UPDATE accounts SET kind = ?1,
+                        kind_ms = max(kind_ms, (SELECT kind_ms FROM accounts WHERE id = ?3))
+                  WHERE id = ?2",
+                params![kind.as_str(), twin, account_id],
+            )?;
         }
         // a depot's value history counts only while it is one (#578)
         crate::depot_values::rebuild(&tx, account_id, None)?;
