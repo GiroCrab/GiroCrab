@@ -4181,6 +4181,12 @@ QtObject {
             errorMessage = failure || qsTr("Der Bericht konnte nicht gesetzt werden.")
             return
         }
+        // rendering took a moment: privacy mode or a lock since then sends nothing to the printer,
+        // and the rendered PDF goes (AppModel.exportAllowed)
+        if (!exportAllowed) {
+            try { core("save_export_file", { from_path: job.path, discard: true }) } catch (e) {}
+            return
+        }
         try {
             core("print_pdf", { path: job.path, job_name: job.job_name })
         } catch (e) {
