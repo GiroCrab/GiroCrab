@@ -623,6 +623,11 @@ fn is_live(conn: &Connection, booking: Option<i64>) -> CoreResult<bool> {
         .unwrap_or(false))
 }
 
+/// Whether `s` is a day of the calendar as stored, `YYYY-MM-DD`.
+fn is_day(s: &str) -> bool {
+    s.len() == 10 && crate::dates::parse_iso(s).is_some()
+}
+
 fn has_table(conn: &Connection, schema: &str) -> CoreResult<bool> {
     Ok(conn.query_row(
         &format!(
@@ -699,6 +704,12 @@ pub(crate) fn merge_attached(
                 continue;
             };
             o.url = url.into();
+            // The date is the booking's on the day the reference was made.
+            // One that is no real day is not taken over: the reference then
+            // shows the date of its booking, like one stored without a date.
+            if !o.doc_date.is_empty() && !is_day(&o.doc_date) {
+                o.doc_date.clear();
+            }
         }
         if let Some(other_booking) = o.booking {
             match booking_map.get(&other_booking) {

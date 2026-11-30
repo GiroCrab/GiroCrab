@@ -818,7 +818,9 @@ impl Vault {
 
 #[uniffi::export]
 impl Vault {
-    /// Stored files and references (#590) of a booking, newest first.
+    /// Stored files and references (#590) of a booking, newest first by the
+    /// date shown (a file without one has its booking's), so the files keep
+    /// their order when a reference joins them.
     pub fn list_documents_for_booking(
         &self,
         booking_id: i64,
@@ -826,7 +828,8 @@ impl Vault {
         let db = self.db()?;
         let merchants = self.merchant_rules(&db)?;
         let mut st = db.prepare(&format!(
-            "{SELECT_INFO} WHERE d.booking_id = ?1 AND t.id IS NOT NULL ORDER BY d.doc_date DESC, d.id DESC"
+            "{SELECT_INFO} WHERE d.booking_id = ?1 AND t.id IS NOT NULL
+              ORDER BY COALESCE(NULLIF(d.doc_date,''), t.booking_date) DESC, d.id DESC"
         ))?;
         let rows = st
             .query_map([booking_id], |r| row_to_info(r, &merchants))?

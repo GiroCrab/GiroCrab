@@ -1072,6 +1072,88 @@ fn a_merge_takes_no_address_that_could_not_be_attached() {
     assert_eq!(merge(&a, &b).documents_updated, 0);
 }
 
+/// The date of a reference from another vault is taken only when it is a
+/// real day: anything else is dropped, and the reference shows the date of
+/// its booking, like one stored without a date.
+#[test]
+fn a_merge_takes_no_date_that_is_no_real_day() {
+    let dir = TempDir::new("links-merge-date");
+    let a = open(&dir, "a.db");
+    let b = open(&dir, "b.db");
+    seed(&a, &["T1"]);
+    seed(&b, &["T1"]);
+    for (uuid, date) in [
+        ("d1", "2025-02-29"),
+        ("d2", "2024-02-29"),
+        ("d3", ""),
+        ("d4", "2025-13-01"),
+        ("d5", "2025-02-2"),
+        ("d6", "2025-02-28T12:00"),
+    ] {
+        exec(
+            &b,
+            &format!(
+                "INSERT INTO document_links(uuid, booking_id, account_id, url, doc_date, updated_ms, rev)
+                 SELECT '{uuid}', id, account_id, 'https://archiv.example/{uuid}', '{date}', 5, 'r'
+                   FROM transactions WHERE external_id = 'T1'"
+            ),
+        );
+    }
+    assert_eq!(merge(&a, &b).documents_updated, 6);
+    assert_eq!(
+        text(
+            &a,
+            "SELECT group_concat(uuid || '=' || doc_date, ' ')
+               FROM (SELECT uuid, doc_date FROM document_links ORDER BY uuid)"
+        ),
+        "d1= d2=2024-02-29 d3= d4= d5= d6="
+    );
+    // shown with the date of the booking
+    assert!(
+        a.list_documents_for_booking(id_of(&a, "T1"))
+            .unwrap()
+            .iter()
+            .all(|d| d.doc_date == "2026-01-01" || d.doc_date == "2024-02-29")
+    );
+    // and it stays that way
+    assert_eq!(merge(&a, &b).documents_updated, 0);
+}
+
+/// The stored files of a booking keep their order when a reference joins
+/// them: both lists go by the date shown, and a file without a date of its
+/// own shows its booking's.
+#[test]
+fn files_of_a_booking_keep_their_order_when_a_reference_joins() {
+    let dir = TempDir::new("links-booking-order");
+    let v = open(&dir, "v.db");
+    seed(&v, &["T1"]);
+    let t1 = id_of(&v, "T1");
+    let pdf = crate::documents::simple_pdf(&["Rechnung".into()]);
+    v.attach_document_to_booking(t1, "ohne.pdf".into(), pdf.clone())
+        .unwrap();
+    v.attach_document_to_booking(t1, "frueher.pdf".into(), pdf)
+        .unwrap();
+    exec(
+        &v,
+        "UPDATE booking_documents SET doc_date = '' WHERE title = 'ohne'",
+    );
+    exec(
+        &v,
+        "UPDATE booking_documents SET doc_date = '2025-12-20' WHERE title = 'frueher'",
+    );
+    let titles = |v: &Vault| -> Vec<String> {
+        v.list_documents_for_booking(t1)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.title)
+            .collect()
+    };
+    assert_eq!(titles(&v), ["ohne", "frueher"]);
+    v.attach_document_link(t1, URL.into(), "Verweis".into())
+        .unwrap();
+    assert_eq!(titles(&v), ["ohne", "Verweis", "frueher"]);
+}
+
 /// The same address linked on two devices to different bookings and taken
 /// off them again: two receipts without a booking, each with its own title.
 /// They are not one reference, in either merge order.

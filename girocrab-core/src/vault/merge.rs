@@ -109,8 +109,10 @@ pub struct MergeStats {
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub refund_links_updated: u32,
-    /// Linked receipts (#590) added or changed, by the merge or by a fold
-    /// after it: the document views reload.
+    /// Linked receipts (#590) whose row was added or changed, by the merge or
+    /// by a fold after it. A receipt that only lost its booking to a deletion
+    /// is not among them: views reload on [`MergeStats::changes`], which
+    /// counts the deleted booking.
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub documents_updated: u32,
