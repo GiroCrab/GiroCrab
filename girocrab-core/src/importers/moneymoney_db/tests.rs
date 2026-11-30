@@ -6122,13 +6122,43 @@ fn login_with_imported_depots(numbers: &[&str]) -> (Arc<Vault>, i64, Vec<i64>) {
     (v, login, ids)
 }
 
+/// #2112: a depot number matches without leading zeros and spaces, never when
+/// nothing but zeros is left.
 #[test]
 fn depot_numbers_compare_by_digits_without_leading_zeros() {
-    assert!(same_depot_number("0012345678", "12345678"));
-    assert!(same_depot_number("123 456 78", "12345678"));
-    assert!(!same_depot_number("1234", "12345678"));
-    assert!(!same_depot_number("", ""));
-    assert!(!same_depot_number("000", "0"));
+    let adopt = |db: &rusqlite::Connection,
+                 login: i64,
+                 external_ref: &str,
+                 number: &str,
+                 fetched: &[&str]| {
+        adopt_account(
+            db,
+            login,
+            external_ref,
+            "",
+            number,
+            "EUR",
+            AccountKind::Brokerage,
+            fetched,
+        )
+        .unwrap()
+    };
+    let (v, login, ids) = login_with_imported_depots(&["0012345678", "998 877 66"]);
+    let db = v.db().unwrap();
+    let fetched = ["99887766", "12345678"];
+    assert_eq!(
+        adopt(&db, login, "depot:1", "99887766", &fetched),
+        Some(ids[1])
+    );
+    assert_eq!(
+        adopt(&db, login, "depot:2", "12345678", &fetched),
+        Some(ids[0])
+    );
+    drop(db);
+    let (v, login, _) = login_with_imported_depots(&["000"]);
+    let db = v.db().unwrap();
+    let fetched = ["0", "11112222"];
+    assert_eq!(adopt(&db, login, "depot:1", "0", &fetched), None);
 }
 
 /// #2112: several depots on a login are matched by their number, never handed
@@ -6182,6 +6212,11 @@ fn depots_without_iban_are_adopted_by_their_number() {
         Some(ids[0])
     );
     drop(db);
+    // two imported, one fetched, no number fits: no guess either
+    let (v, login, _) = login_with_imported_depots(&["4711", "5822"]);
+    let db = v.db().unwrap();
+    assert_eq!(adopt(&db, login, "depot:1", "9988", &["9988"]), None);
+    drop(db);
     // one imported, one fetched: taken over as before, whatever its number
     let (v, login, ids) = login_with_imported_depots(&["4711"]);
     let db = v.db().unwrap();
@@ -6196,6 +6231,18 @@ fn depots_without_iban_are_adopted_by_their_number() {
 #[test]
 fn first_fetch_with_two_depots_does_not_guess_the_imported_one() {
     let (v, login, ids) = login_with_imported_depots(&["4711"]);
+    // an unlinked depot of the same bank: the name fallback must not guess either
+    let unlinked = {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, iban, currency, kind, balance_cents, balance_date, sf_symbol, sort_order, created_ms)
+             SELECT NULL, group_id, 'manual:altes-depot', 'Altes Depot', bank_name, '', 'EUR', kind, 0, '2026-11-20', sf_symbol, 2, 1000
+             FROM accounts WHERE id = ?1",
+            params![ids[0]],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
     let depot = |external_ref: &str, number: &str| crate::connectors::RemoteAccount {
         external_ref: external_ref.into(),
         name: external_ref.into(),
@@ -6226,6 +6273,14 @@ fn first_fetch_with_two_depots_does_not_guess_the_imported_one() {
         )
         .unwrap();
     assert_eq!(external_ref, "moneymoney-db:dep-0");
+    let linked: Option<i64> = db
+        .query_row(
+            "SELECT connection_id FROM accounts WHERE id = ?1",
+            params![unlinked],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(linked, None);
 }
 
 /// An imported PayPal account (payment service, EUR, no IBAN) on `connection`.

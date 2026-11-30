@@ -2770,9 +2770,11 @@ pub(crate) fn adopt_account(
             if contested || tie {
                 return Ok(None);
             }
-            // several depots in this fetch and none named by its number: no
-            // guess, a visible twin beats history on the wrong depot (#2112)
-            if depot && by_number.is_none() && fetched_cards.len() > 1 {
+            // several depots in this fetch or several imported ones, and none named
+            // by its number: no guess, a visible twin beats history on the wrong
+            // depot (#2112). One imported and one fetched still pass, whatever
+            // their numbers.
+            if depot && by_number.is_none() && (fetched_cards.len() > 1 || rows.len() > 1) {
                 return Ok(None);
             }
             // else the only one of its kind (also a replacement card with a new
