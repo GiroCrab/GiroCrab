@@ -30985,6 +30985,17 @@
         }
       }
     },
+    "Saldo nach dieser Buchung: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Balance after this booking: %@"
+          }
+        }
+      }
+    },
     "Saldo von der Bank" : {
       "extractionState" : "manual",
       "localizations" : {

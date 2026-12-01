@@ -55,4 +55,23 @@ final class ReadableColorTests: XCTestCase {
             XCTAssertEqual(ReadableColor.hexString(c.0, c.1, c.2), "#" + hex)
         }
     }
+
+    // MARK: - category tag fill (booking list)
+
+    func testTagFillCarriesWhiteText() {
+        // light pastels and mid tones of the category palette
+        for hex in ["A7D3A6", "9CCFD8", "D2B48C", "F59E0B", "34C759", "FFFFFF"] {
+            let out = ReadableColor.tagFill(hex: hex)
+            XCTAssertGreaterThanOrEqual(ReadableColor.contrast(out, "#FFFFFF"), 4.5, "\(hex) → \(out)")
+            if hex != "FFFFFF" {
+                XCTAssertEqual(hue(out), hue(hex), accuracy: 0.02, "hue of \(hex) → \(out)")
+            }
+        }
+    }
+
+    func testDarkTagFillStaysUnchanged() {
+        for hex in ["1E2C99", "8B0000", "0A2540"] {
+            XCTAssertEqual(ReadableColor.tagFill(hex: hex), "#" + hex)
+        }
+    }
 }

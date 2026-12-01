@@ -132,6 +132,13 @@ enum Theme {
     static let personFill = Color(light: "#E2E8F0", dark: "#334155")
     static let personText = Color(light: "#475569", dark: "#CBD5E1")
     static let neutralTile = Color(light: "#F1F3F5", dark: "#273449")
+    /// Background band of a day header in the booking list.
+    static let dayBand = Color(light: "#E3E6EA", dark: "#2B3950")
+    /// Alternating row tints of the booking list: almost white and a light grey.
+    static let row = Color(light: "#FCFCFD", dark: "#1A2436")
+    static let rowAlternate = Color(light: "#F2F3F5", dark: "#212C40")
+    /// Wide diagonal stripes behind a booking that is not booked yet.
+    static let pendingStripe = Color(light: "#E4E7EB", dark: "#2E3B52")
 }
 
 /// Card with a 1px hairline border.
@@ -430,6 +437,22 @@ enum ReadableColor {
         var out = hexString(r, g, b)
         while contrast(out, darkSurface) < minContrast && l < 1 {
             l = min(1, l + 0.01)
+            let c = rgbFromHSL(h, s, l)
+            out = hexString(c.0, c.1, c.2)
+        }
+        return out
+    }
+
+    /// Fill of a category tag that carries white text: `hex` with its HSL lightness
+    /// lowered (hue and saturation unchanged) until white on it reaches `minContrast`;
+    /// unchanged when it already does. The same fill serves light and dark mode.
+    static func tagFill(hex: String, minContrast: Double = 4.5) -> String {
+        let (r, g, b) = rgb(hex)
+        let (h, s, l0) = hsl(r, g, b)
+        var l = l0
+        var out = hexString(r, g, b)
+        while contrast(out, "#FFFFFF") < minContrast && l > 0 {
+            l = max(0, l - 0.01)
             let c = rgbFromHSL(h, s, l)
             out = hexString(c.0, c.1, c.2)
         }
