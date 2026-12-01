@@ -4,7 +4,7 @@ import QtQuick.Layouts
 
 // SubscriptionsView.swift: „Abos & Verträge“ (GitHub #1787, docs/ABOS_UI.md). Divided into expenses
 // and incomes, then by rhythm or by active / inactive; amounts in the own rhythm or converted to one
-// period. State: Subscriptions.qml.
+// period. State: Subscriptions.qml; the contract fields are in the inspector (SubscriptionInspector.qml).
 Rectangle {
     id: view
     color: Theme.canvas

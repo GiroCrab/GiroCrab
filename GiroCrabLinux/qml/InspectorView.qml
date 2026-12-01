@@ -55,6 +55,7 @@ Rectangle {
     property Component rawDataCard: Component { RawDataCard { booking: inspector.cardBooking } }
     property Component plannedInspector: Component { PlannedInspector {} }
     property Component mandateInspector: Component { MandateInspector {} }
+    property Component subscriptionInspector: Component { SubscriptionInspector {} }
     function cardComponent(section, placeholderWhenEmpty) {
         switch (section) {
         case "refunds": return refundCard
@@ -151,11 +152,11 @@ Rectangle {
             }
             // PlannedInspector / MandateInspector
             Loader {
-                // „Abos & Verträge“ shows no booking cards (its own inspector follows)
-                active: !inspector.bookingPage && AppModel.sidebarSelection !== "subscriptions"
+                active: !inspector.bookingPage
                 visible: active
                 Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
-                sourceComponent: AppModel.sidebarSelection === "planned" ? plannedInspector : mandateInspector
+                sourceComponent: AppModel.sidebarSelection === "planned" ? plannedInspector
+                               : AppModel.sidebarSelection === "subscriptions" ? subscriptionInspector : mandateInspector
             }
             Item { implicitHeight: 2 }
         }
