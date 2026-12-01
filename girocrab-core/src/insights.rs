@@ -192,7 +192,8 @@ impl Vault {
         }
 
         // Savings plans: investment outflows whose text names a plan execution, like the depot
-        // grid. Repeated one-off buys of a security are no plan (#1811).
+        // grid. Repeated one-off buys of a security are no plan (#1811). The grid is in euro and
+        // converts nothing: bookings in other currencies stay out of it (#569).
         let mut plans: HashMap<String, (crate::merchants::MerchantInfo, Vec<&Booking>)> =
             HashMap::new();
         let (mut sb_earned, mut sb_count, mut ru_inv, mut ru_count, mut perks_month) =
@@ -219,6 +220,7 @@ impl Vault {
             if b.flow == FlowKind::Investment
                 && b.amount_cents < 0
                 && b.booking_date.as_str() >= first_month.as_str()
+                && (b.currency.is_empty() || b.currency.eq_ignore_ascii_case("EUR"))
                 && is_savings_plan_text(&format!(
                     "{} {} {}",
                     b.counterparty, b.purpose, b.booking_text
@@ -1422,5 +1424,23 @@ mod dashboard_plan_tests {
         // the buys still count as investment in the monthly flows
         let invested: i64 = d.monthly.iter().map(|m| m.investment_cents).sum();
         assert_eq!(invested, 1_300_00);
+        // a plan in another currency stays out: the grid is in euro and converts nothing (#569)
+        book(
+            10,
+            "Apple Inc.",
+            "Sparplan · US0378331005 × 1",
+            "Sparplan ausgeführt",
+            -50_00,
+        );
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET currency = 'USD' WHERE counterparty = 'Apple Inc.'",
+                [],
+            )
+            .unwrap();
+        let d = v.investment_dashboard(6).unwrap();
+        assert_eq!(d.plans.len(), 1);
+        assert_eq!(d.total_monthly_cents, 100_00);
     }
 }
