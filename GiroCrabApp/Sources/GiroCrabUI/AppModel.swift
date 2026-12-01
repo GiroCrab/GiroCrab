@@ -90,6 +90,9 @@ public final class AppModel {
     @ObservationIgnored var categoriesRequest: CategorySumsRequest?
     /// A background refresh (sync, merge, filter change) is to bring new sums.
     @ObservationIgnored var categoriesAwaitRefresh = false
+    /// A sync or merge may have filled a category of the scope: the next published selection load
+    /// reloads the set, also when a search replaced the sync's load (`loadScopeCategories` clears it).
+    @ObservationIgnored var scopeCategoriesAwaitRefresh = false
     /// "Zusätzlich" next to the sidebar totals (#1049): per category (with subcategories) what it holds in
     /// currencies other than EUR, which its total leaves out. Empty when no booking has another currency.
     var categoryOtherTotals: [Int64: [CurrencyAmount]] = [:]
@@ -119,6 +122,10 @@ public final class AppModel {
     var listBalances = ListBalances()
     /// Watches Ansicht › Saldo anzeigen, which the settings window can change too.
     @ObservationIgnored private var runningBalanceObserver: NSKeyValueObservation?
+    /// Order evidence of the current selection, one entry per booking currency
+    /// (never added up), primary currency first (#337); the tiles and the
+    /// header read `orderAccountSummary` / `orderSelectionCurrency` from it.
+    var orderCurrencySummaries: [OrderCurrencySummary] = []
     /// Bumped whenever the effective total set changes (#337: account / group
     /// switch, group move). The overall money figures (cashflow card) follow
     /// it — the booking list count alone does not move, it is a proof view.
@@ -392,6 +399,12 @@ public final class AppModel {
     /// Accounts whose subscription bookings wait for the next reload (all of them when the flag is set).
     @ObservationIgnored var pendingSubscriptionReload: Set<Int64>?
     @ObservationIgnored var reloadsAllSubscriptionAccounts = false
+    var showDuplicatesSheet = false
+    /// Pairs offered in "Mögliche Doppel …" (bank booking vs. imported MoneyMoney row).
+    var possibleDuplicates: [PossibleDuplicate] = []
+    /// Vault the shown pairs were loaded from (actions refuse any other).
+    var duplicatesPin: VaultPin?
+    var duplicatesTask: Task<Void, Never>?
     var showAddBank = false
     /// Series hidden with "Nicht wiederkehrend" (can be shown again).
     var recurringHidden: [IgnoredRecurring] = []
@@ -1169,11 +1182,20 @@ public final class AppModel {
             case "vermoegen-sachwerte": sidebarSelection = .wealth; wealthScope = .tangibles
             default: break
             }
-            if let q = options.selectAccount, let a = allAccounts.first(where: { $0.name.lowercased().contains(q) }) {
-                sidebarSelection = .account(a.id)
-                if options.depotTab == "activities" { depotTab = .activities }
-                if options.depotTab == "plans" { depotTab = .plans }
-                selectedBookingID = bookings.first?.id
+            if let q = options.selectAccount {
+                // an exact group name selects the group (e.g. the order
+                // overview `--select Bestellungen`); otherwise the account whose
+                // name contains the text, else a group containing it
+                if let g = userGroups.first(where: { $0.name.lowercased() == q && !$0.isUngrouped }) {
+                    sidebarSelection = .userGroup(g.uuid)
+                } else if let a = allAccounts.first(where: { $0.name.lowercased().contains(q) }) {
+                    sidebarSelection = .account(a.id)
+                    if options.depotTab == "activities" { depotTab = .activities }
+                    if options.depotTab == "plans" { depotTab = .plans }
+                    selectedBookingID = bookings.first?.id
+                } else if let g = userGroups.first(where: { $0.name.lowercased().contains(q) && !$0.isUngrouped }) {
+                    sidebarSelection = .userGroup(g.uuid)
+                }
             }
             switch options.demoFilter {
             case "income": directionFilter = .income
@@ -1483,6 +1505,8 @@ public final class AppModel {
 
     private func adoptDemoVault(_ v: Vault) {
         cancelPsd2Enrollment()
+        // pairs of the previous vault must not stay on screen
+        closeDuplicates()
         vault = v
         accountsLoaded = false
         lockPreview = false
@@ -1514,6 +1538,8 @@ public final class AppModel {
             let v = try Vault.open(path: prepared ?? url.path, key: key)
             if prepared == nil { _ = try v.seedDemoData() }
             cancelPsd2Enrollment()
+            // pairs of the own vault must not stay on screen over the demo
+            closeDuplicates()
             vault = v
             accountsLoaded = false
             lockPreview = false
@@ -1889,7 +1915,11 @@ public final class AppModel {
     }
 
     func useVault(_ v: Vault, demo: Bool) {
-        if vault !== v { cancelPsd2Enrollment() }
+        if vault !== v {
+            cancelPsd2Enrollment()
+            // pairs of the previous vault (demo ↔ own) must not stay on screen
+            closeDuplicates()
+        }
         resetSubscriptionState()
         vault = v
         demoActive = demo
@@ -1991,6 +2021,7 @@ public final class AppModel {
         enableBankingUploadGate.close()
         enableBankingUploadGate = EnableBankingUploadGate()
         enableBankingLoginConflicts = []
+        closeDuplicates()
         scopeLoadTask?.cancel()
         categoryRefreshTask?.cancel()
         dashboardTask?.cancel()

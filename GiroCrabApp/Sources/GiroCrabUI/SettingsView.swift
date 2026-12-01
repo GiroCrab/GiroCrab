@@ -146,7 +146,7 @@ struct GeneralSettings: View {
                 Text("Zeigt den Kontostand nach jeder Buchung und am Ende jedes Tages, zum Abgleich mit dem Kontoauszug. Bei mehreren Konten die Summe der Euro-Konten ohne Depots und Darlehen. Innerhalb eines Tages kann die Reihenfolge von der Bank abweichen, der Tagessaldo stimmt immer. Auch im Menü Ansicht umschaltbar.")
                     .appFont(.caption).foregroundStyle(.secondary)
                 Toggle("Letzten Abruf anzeigen", isOn: $showLastFetch)
-                Text("Zeigt unter dem Kontostand, wann die Bankverbindung des Kontos zuletzt abgerufen wurde. Der Zeitpunkt gilt je Bankverbindung, Konten derselben Bank zeigen also denselben Wert. Nur in der Ansicht eines einzelnen Kontos und bei ausgeklapptem Kopfbereich. Auch im Menü Ansicht umschaltbar.")
+                Text("Zeigt unter dem Kontostand, wann das Konto zuletzt abgerufen wurde, mit der ganzen Bankverbindung oder einzeln. Nur in der Ansicht eines einzelnen Kontos und bei ausgeklapptem Kopfbereich. Auch im Menü Ansicht umschaltbar.")
                     .appFont(.caption).foregroundStyle(.secondary)
                 Picker("Negative Beträge", selection: $negativeAmountStyle) {
                     ForEach(NegativeAmountStyle.allCases) { Text($0.title).tag($0) }

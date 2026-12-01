@@ -262,14 +262,18 @@ struct StandingDraft {
 
     /// What the rhythm picker offers. Without limits from the bank: weekly, monthly, every 2 months, quarterly,
     /// half-yearly, yearly. With limits: what the bank reports for weeks and for months (up to a year of months),
-    /// so a rhythm outside the usual ones that the bank supports can be picked. The rhythm the bank holds for
+    /// so a rhythm outside the usual ones that the bank supports can be picked; a reported list without a value
+    /// in that range offers none of the usual ones (the bank would refuse them) but what it reports (e.g. only
+    /// "alle 24 Monate"), so the unit stays selectable after switching to the other one. The rhythm the bank holds for
     /// the order and the current rhythm are always in the list (the held one for the whole session, so it can be
     /// picked again after another one); any other rhythm the bank does not list is moved to one it lists by
     /// `conform(to:)`, as the bank refuses it when sending.
     func rhythmChoices(_ l: StandingOrderLimits?) -> [StandingRhythm] {
         func values(_ reported: [UInt32]?, usual: [Int], top: Int) -> [Int] {
-            let list = (reported ?? []).map(Int.init).filter { (1...top).contains($0) }
-            return list.isEmpty ? usual : Array(Set(list)).sorted()
+            guard let reported, !reported.isEmpty else { return usual }
+            let valid = Array(Set(reported.map(Int.init).filter { (1...99).contains($0) })).sorted()
+            let inRange = valid.filter { $0 <= top }
+            return inRange.isEmpty ? valid : inRange
         }
         var list = values(l?.weeks, usual: [1], top: 52).map { StandingRhythm(unit: "W", interval: $0) }
             + values(l?.months, usual: [1, 2, 3, 6, 12], top: 12).map { StandingRhythm(unit: "M", interval: $0) }

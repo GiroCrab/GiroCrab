@@ -51,7 +51,7 @@ const DAYS_WITHOUT_TAN: i64 = 90;
 
 /// Whether `e` is a TAN demand (0030) for statements that reach back further
 /// than banks serve without one (#1627). The start is the login-wide
-/// `ctx.since`, the date the statements requests are sent with. Any other TAN
+/// `ctx.since`, the earliest date any account's statements are requested from. Any other TAN
 /// demand does not qualify: a shorter period would not help there.
 pub(super) fn tan_beyond_free_period(ctx: &ConnectContext, e: &CoreError) -> bool {
     matches!(e, CoreError::Bank { code, .. } if code == "0030")
@@ -533,6 +533,7 @@ impl FinTsConnector {
             self.st.tan_method_name.clone()
         };
         if reply.has("3955") || reply.has("3956") {
+            let (_, poll_interval, _) = self.decoupled_polling();
             let c = Challenge {
                 kind: ChallengeKind::DecoupledPush,
                 title: tr("Bitte in der Banking-App freigeben").into(),
@@ -549,7 +550,7 @@ impl FinTsConnector {
                 redirect_url: None,
                 image: None,
                 expires_in_seconds: Some(300),
-                poll_interval_seconds: 3,
+                poll_interval_seconds: poll_interval,
             };
             self.challenge = Some(c.clone());
             return Ok(Some(if reply.has("3956") {
@@ -779,9 +780,11 @@ impl FinTsConnector {
             let task = self.task_reference.clone().ok_or_else(|| {
                 CoreError::protocol(trf("{0}: Freigabe ohne Auftragsreferenz", &[&seg_id]))
             })?;
+            let (first, next, polls) = self.decoupled_polling();
             let mut approved = false;
-            for _ in 0..60 {
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            for n in 0..polls {
+                let wait = if n == 0 { first } else { next };
+                tokio::time::sleep(std::time::Duration::from_secs(wait.into())).await;
                 if ctx.cancelled.is_set() {
                     return Err(CoreError::SessionClosed);
                 }

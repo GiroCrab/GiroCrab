@@ -80,7 +80,7 @@ Prozess.
 `package-macos-app.sh` baut das Hilfsprogramm und legt es nach `GiroCrab.app/Contents/Helpers/girocrab-mcp`:
 
 1. `scripts/rust-toolchain.sh` wählt dieselbe Toolchain wie für den Core: rustups `cargo`/`rustc` statt eines
-   Homebrew-Rust, die Architektur des Macs als Ziel (`MAC_TARGET`) und `MACOSX_DEPLOYMENT_TARGET=14.0`.
+   Homebrew-Rust, die Architektur des Macs als Ziel (`MAC_TARGET`) und `MACOSX_DEPLOYMENT_TARGET=15.0`.
    `build-xcframework.sh` bindet dasselbe Skript ein.
 2. `cargo build --release -p girocrab-mcp --target "$MAC_TARGET" --target-dir target/apple`
 3. Kopie nach `Contents/Helpers/`.

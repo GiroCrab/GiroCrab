@@ -251,13 +251,17 @@ QtObject {
         filter.with_balances = !!withBalances
         // the tag note of exactly this query, taken when it starts (`exportReport`)
         const tagNote = TagFilter.noteFor(filter)
+        // a reply from a vault that is no longer shown makes no file; `failed("")` ends the
+        // caller's busy state without a message (the switch was the user's)
+        const generation = AppModel.vaultGeneration
         AppModel.coreAsync("list_transactions", { filter: filter }, page => {
+            if (generation !== AppModel.vaultGeneration) { failed(""); return }
             let rows = page.transactions
             if (bookingIDs) rows = rows.filter(b => bookingIDs.indexOf(b.id) >= 0)
             const balances = {}
             for (const b of page.running_balances || []) balances[b.booking_id] = b.balance_cents
             done(rows, balances, tagNote)
-        }, failed)
+        }, e => failed(generation !== AppModel.vaultGeneration ? "" : e))
     }
 
     function exportPeriodLabel(preset, bookingIDs, o) {
@@ -351,22 +355,39 @@ QtObject {
         const assets = AppModel.core("print_web_assets")
         const tmp = AppModel.localPath(StandardPaths.writableLocation(StandardPaths.TempLocation))
         AppModel.printJob = {
+            // the rows the PDF holds: the income / expense choice leaves the others out
+            pages: PrintReport.pageEstimate(report.rows.filter(r => PrintReport.includes(o.direction, r.amount_cents)).length),
             html: PrintReport.html(report, asPrintOptions(o), "", assets),
             path: tmp + "/girocrab-export-" + Date.now() + ".pdf",
             job_name: "",
-            done: (ok, failure, path) => ok ? done(path) : failed(failure || qsTr("PDF konnte nicht erzeugt werden."))
+            generation: AppModel.vaultGeneration,
+            // failure null: dropped for a vault switch (AppModel.finishPrintJob), ended without a message
+            done: (ok, failure, path) => ok ? done(path) : failed(failure === null ? "" : (failure || qsTr("PDF konnte nicht erzeugt werden.")))
         }
     }
 
     // MARK: - AppModel+Printing › presentExportFile / presentExportFiles
 
     /// Writes export bytes through the save dialog (Main.qml, which asks about replacing).
-    function presentExportFile(file) { AppModel.exportSaveRequest = file }
+    /// The file was built asynchronously: privacy mode or a lock since then drops it (AppModel.exportAllowed).
+    function presentExportFile(file) {
+        if (!AppModel.exportAllowed) { discard([file]); return }
+        AppModel.exportSaveRequest = file
+    }
+    /// Removes built files that are not saved (their temp file, if any).
+    function discard(files) {
+        for (const file of files) {
+            if (!file || !file.from_path) continue
+            try { AppModel.core("save_export_file", { from_path: file.from_path, discard: true }) } catch (e) {}
+        }
+    }
     /// The save dialog's answer: `path` chosen, or `null` = cancelled.
     function saveExportRequest(path) {
         const file = AppModel.exportSaveRequest
         AppModel.exportSaveRequest = null
         if (!file) return
+        // switched on while the save dialog was open: nothing is written
+        if (!AppModel.exportAllowed) { discard([file]); return }
         try {
             if (path === null) {
                 if (file.from_path) AppModel.core("save_export_file", { from_path: file.from_path, discard: true })
@@ -380,18 +401,16 @@ QtObject {
         }
     }
     /// Saves one file per account into a folder the user picks (Main.qml), never replacing existing files.
-    function presentExportFiles(files) { if (files.length) AppModel.exportFolderRequest = files }
+    function presentExportFiles(files) {
+        if (!files.length) return
+        if (!AppModel.exportAllowed) { discard(files); return }
+        AppModel.exportFolderRequest = files
+    }
     /// The folder dialog's answer: `dir` chosen, or `null` = cancelled.
     function saveExportFiles(dir) {
         const files = AppModel.exportFolderRequest || []
         AppModel.exportFolderRequest = null
-        if (dir === null) {
-            for (const file of files) {
-                if (!file.from_path) continue
-                try { AppModel.core("save_export_file", { from_path: file.from_path, discard: true }) } catch (e) {}
-            }
-            return
-        }
+        if (dir === null || !AppModel.exportAllowed) { discard(files); return }
         if (!files.length) return
         let saved = 0, firstName = files[0].filename
         for (const file of files) {

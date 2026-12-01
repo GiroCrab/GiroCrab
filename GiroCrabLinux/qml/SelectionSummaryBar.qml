@@ -11,7 +11,7 @@ Rectangle {
     readonly property bool shown: AppModel.isMultiSelection || selectingAll
     /// [{ currency, cents }] of the selected bookings.
     readonly property var totals: {
-        if (!shown || selectingAll) return []
+        if (!shown || selectingAll || !AppModel.selectionComplete) return []
         const sums = {}
         for (const b of AppModel.selectedBookings) {
             const c = b.currency || "EUR"
@@ -32,10 +32,12 @@ Rectangle {
         Spinner { visible: bar.selectingAll; size: 14; Layout.alignment: Qt.AlignVCenter }
         Text {
             Layout.alignment: bar.selectingAll ? Qt.AlignVCenter : Qt.AlignTop
-            // while it waits for a new list, the count on screen is still the previous list's
+            // while it waits for a new list, the count on screen is still the previous list's;
+            // a range over unloaded rows is still being read (`AppModel.selectionComplete`)
             text: AppModel.selectAllAfterReload ? qsTr("Alle Buchungen werden ausgewählt …")
                 : bar.selectingAll ? qsTr("Alle %1 Buchungen werden ausgewählt …").arg(AppModel.bookingCountLabel)
-                : qsTr("%1 Buchungen ausgewählt").arg(AppModel.selectedBookings.length)
+                : AppModel.selectionComplete ? qsTr("%1 Buchungen ausgewählt").arg(AppModel.selectedCount)
+                : qsTr("%1 Buchungen ausgewählt").arg(AppModel.selectedCount) + " · " + qsTr("Auswahl wird geladen …")
             font.pixelSize: Theme.callout; font.weight: Font.Medium; font.features: { "tnum": 1 }; color: Theme.text
         }
         Item { Layout.fillWidth: true; Layout.minimumWidth: 12 }

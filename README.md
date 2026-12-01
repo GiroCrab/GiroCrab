@@ -160,7 +160,7 @@ nur um Kategorie und Notiz ergänzt.
 *Alle Screenshots zeigen ausschließlich erfundene Demo-Daten (`GIROCRAB_DEMO_SEED=1`).*
 
 - 🔒 **Local-First:** Alle Bankdaten bleiben auf Ihrem Gerät – in einem verschlüsselten Tresor (SQLCipher, AES-256), geschützt durch Schlüsselbund / Touch ID bzw. Face ID. Es gibt keinen Entwickler-Server.
-- 📱 **macOS + iOS (iPhone / iPad):** Eine gemeinsame SwiftUI-Codebasis auf dem Rust-Kern. Voraussetzungen: **macOS 14+ (Apple Silicon, `arm64`)** bzw. **iOS 17+**. Für iPhone und iPad steht die App direkt über **[Apple TestFlight](https://testflight.apple.com/join/KBmvKVpT)** bereit (oder kann optional mit Xcode selbst aus dem Quellcode gebaut werden).
+- 📱 **macOS + iOS (iPhone / iPad):** Eine gemeinsame SwiftUI-Codebasis auf dem Rust-Kern. Voraussetzungen: **macOS 15+ (Apple Silicon, `arm64`)** bzw. **iOS 18+**. Für iPhone und iPad steht die App direkt über **[Apple TestFlight](https://testflight.apple.com/join/KBmvKVpT)** bereit (oder kann optional mit Xcode selbst aus dem Quellcode gebaut werden).
 - ☁️ **Optionale iCloud-Drive-Synchronisation:** Wer möchte, gleicht Tresor-Daten zwischen Macs und iOS-Geräten über den eigenen iCloud-Drive-Ordner (`iCloud Drive/GiroCrab/`) ab. In die Cloud wandert der Tresor nur als **verschlüsselter SQLCipher-Snapshot** (`wal_checkpoint(TRUNCATE)`); der Abgleich erfolgt deterministisch per `ATTACH DATABASE`-Merge. Eine **laufende SQLite-Datenbank mit WAL-Dateien wird nie direkt im Cloud-Speicher geöffnet.** Die Synchronisation ist **standardmäßig ausgeschaltet** und wird erst in den Einstellungen aktiviert; danach läuft der Abgleich beim Entsperren des Tresors. Der Ordner `iCloud Drive/GiroCrab/` wird erst angelegt, wenn Sie die Synchronisation aktivieren. 🔑 **Schlüssel:** Der Tresor-Schlüssel liegt **nicht** im iCloud-Ordner (die frühere Datei `tresor.key` aus v0.4.0 wird beim nächsten Abgleich automatisch gelöscht). Auf Wunsch teilt GiroCrab ihn über den **iCloud-Schlüsselbund** (`kSecAttrSynchronizable`); das ist standardmäßig ausgeschaltet und wird in den Einstellungen aktiviert. Alternativ kopieren Sie den Schlüssel auf dem ersten Gerät („Tresor-Schlüssel kopieren“, Zwischenablage wird nach 60 s geleert) und fügen ihn einmalig auf dem zweiten Gerät ein („Schlüssel einfügen …“). ⚠️ Wer bereits v0.4.0 mit aktivem Sync genutzt hat: Die alte `tresor.key` kann noch in iCloud-Versionen/Papierkorb liegen; eine Schlüsselrotation ist für ein späteres Update geplant.
 - 🗄️ **Datenbank-Import:** lesender Import einer verschlüsselten `.sqlite`-Datei inkl. Konten, Kategorien, Hierarchie und Buchungshistorie (siehe „Vorhandene Daten übernehmen“).
 - 🏦 **FinTS 3.0 / HBCI-Client & PSD2 für macOS und iOS:** FinTS 3.0 / HBCI (CAMT.052 & MT940 mit intelligenter Latin-1/UTF-8-Erkennung), **bunq** (persönlicher API-Schlüssel), PayPal, Trade-Republic-WebSocket, comdirect-REST sowie eingebettete Web-Session-/CSV-Importe für Amex & Amazon Visa.
@@ -197,14 +197,14 @@ nur um Kategorie und Notiz ergänzt.
   <img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue">
   <img alt="Rust" src="https://img.shields.io/badge/core-Rust-orange">
   <img alt="Swift" src="https://img.shields.io/badge/app-SwiftUI-F05138">
-  <img alt="Platforms: macOS 14+, iOS 17+, Apple Silicon" src="https://img.shields.io/badge/macOS%2014%2B%20%C2%B7%20iOS%2017%2B%20%C2%B7%20Apple%20Silicon-lightgrey">
+  <img alt="Platforms: macOS 15+, iOS 18+, Apple Silicon" src="https://img.shields.io/badge/macOS%2015%2B%20%C2%B7%20iOS%2018%2B%20%C2%B7%20Apple%20Silicon-lightgrey">
   <img alt="PRs welcome" src="https://img.shields.io/badge/PRs-welcome-brightgreen">
 </p>
 
 ```
 ┌──────────────────────────┐   UniFFI    ┌────────────────────────────────────┐
 │ GiroCrabApp (SwiftUI)    │ ◄─────────► │ girocrab-core (Rust)               │
-│ macOS 14+ (arm64) · iOS  │  Swift-API  │  vault.rs      SQLCipher-Tresor    │
+│ macOS 15+ (arm64) · iOS  │  Swift-API  │  vault.rs      SQLCipher-Tresor    │
 │ 17+ · Face/Touch ID      │             │  rules.rs      Kategorien-Regeln   │
 └──────────────────────────┘             │  merchants.rs  Händler-Erkennung   │
    ▲ optional: iCloud Drive              │  connectors/   FinTS · REST · PSD2 │
@@ -294,7 +294,7 @@ Eine neue Bank anzubinden dauert meist unter 100 Zeilen: siehe
 
 ### Schnellstart
 
-Voraussetzungen: **macOS 14+ auf Apple Silicon (`arm64`)**, Xcode 15+, [rustup](https://rustup.rs). iOS-Geräte benötigen **iOS 17+**.
+Voraussetzungen: **macOS 15+ auf Apple Silicon (`arm64`)**, Xcode 16+, [rustup](https://rustup.rs). iOS-Geräte benötigen **iOS 18+**.
 
 ```bash
 ./build-xcframework.sh          # Rust-Kern + Swift-Bindings (macOS / XCFramework)
@@ -312,7 +312,7 @@ Die Demo enthält fiktive Konten und erfundene Buchungen – keine echten Daten.
 
 ### 📦 Download (macOS)
 
-Das fertige Disk-Image [`GiroCrab-macOS-arm64.dmg`](https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg) (Apple Silicon, macOS 14+) gibt es unter [GitHub Releases](../../releases) – ohne Rust oder Xcode.
+Das fertige Disk-Image [`GiroCrab-macOS-arm64.dmg`](https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg) (Apple Silicon, macOS 15+) gibt es unter [GitHub Releases](../../releases) – ohne Rust oder Xcode.
 Aktuelle Version: **v0.9.0**. DMG öffnen und `GiroCrab.app` nach `/Programme` ziehen – die App ist **von Apple notarisiert** und aktualisiert sich per Sparkle selbst.
 **iPhone / iPad:** [TestFlight-Beta beitreten](https://testflight.apple.com/join/KBmvKVpT).
 
@@ -455,7 +455,7 @@ fetched later via FinTS are recognised as duplicates and not created twice – e
 *All screenshots show purely fictional demo data (`GIROCRAB_DEMO_SEED=1`).*
 
 - 🔒 **Local-first:** all banking data lives on your device in an encrypted vault (SQLCipher, AES-256) protected by the Keychain / Touch ID or Face ID. There is no developer server.
-- 📱 **macOS + iOS (iPhone / iPad):** one SwiftUI codebase on the shared Rust core. Requires **macOS 14+ (Apple Silicon, `arm64`)** or **iOS 17+**. On iPhone and iPad the app is available via **[Apple TestFlight](https://testflight.apple.com/join/KBmvKVpT)** (or optionally built from source with Xcode).
+- 📱 **macOS + iOS (iPhone / iPad):** one SwiftUI codebase on the shared Rust core. Requires **macOS 15+ (Apple Silicon, `arm64`)** or **iOS 18+**. On iPhone and iPad the app is available via **[Apple TestFlight](https://testflight.apple.com/join/KBmvKVpT)** (or optionally built from source with Xcode).
 - ☁️ **Optional iCloud Drive sync:** if you want, sync vault data between Macs and iOS devices through your own iCloud Drive folder (`iCloud Drive/GiroCrab/`). The vault goes to the cloud only as an **encrypted SQLCipher snapshot** (`wal_checkpoint(TRUNCATE)`), and devices are reconciled with a deterministic `ATTACH DATABASE` merge. **A live SQLite database with WAL files is never opened directly in cloud storage.** Sync is **off by default** and has to be enabled in Settings; once on, it runs when the vault is unlocked. The folder `iCloud Drive/GiroCrab/` is only created once you enable sync. 🔑 **Key handling:** the vault key is **not** stored in the iCloud folder (the `tresor.key` file from v0.4.0 is deleted automatically on the next sync). If you want, GiroCrab shares it through **iCloud Keychain** (`kSecAttrSynchronizable`); this is off by default and is turned on in Settings. Alternatively, copy the key on the first device (“Copy vault key”, clipboard is cleared after 60 s) and paste it once on the second device (“Paste key …”). ⚠️ If you used v0.4.0 with sync enabled, the old `tresor.key` may still exist in iCloud versions/trash; key rotation is planned for a later release.
 - 🗄️ **Database import:** read-only import of an encrypted `.sqlite` file incl. accounts, categories, hierarchy and booking history (see “Importing existing data”).
 - 🏦 **FinTS 3.0 / HBCI client & PSD2 for macOS and iOS:** FinTS 3.0 / HBCI (CAMT.052 & MT940 with smart Latin-1/UTF-8 decoding), **bunq** (personal API key), PayPal, Trade Republic WebSocket, comdirect REST, and embedded web-session/CSV import for Amex & Amazon Visa.
@@ -492,7 +492,7 @@ fetched later via FinTS are recognised as duplicates and not created twice – e
   <img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue">
   <img alt="Rust" src="https://img.shields.io/badge/core-Rust-orange">
   <img alt="Swift" src="https://img.shields.io/badge/app-SwiftUI-F05138">
-  <img alt="Platforms: macOS 14+, iOS 17+, Apple Silicon" src="https://img.shields.io/badge/macOS%2014%2B%20%C2%B7%20iOS%2017%2B%20%C2%B7%20Apple%20Silicon-lightgrey">
+  <img alt="Platforms: macOS 15+, iOS 18+, Apple Silicon" src="https://img.shields.io/badge/macOS%2015%2B%20%C2%B7%20iOS%2018%2B%20%C2%B7%20Apple%20Silicon-lightgrey">
   <img alt="PRs welcome" src="https://img.shields.io/badge/PRs-welcome-brightgreen">
 </p>
 
@@ -574,7 +574,7 @@ Adding a bank usually takes under 100 lines – start from
 
 ### Download (macOS)
 
-The pre-built disk image [`GiroCrab-macOS-arm64.dmg`](https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg) (Apple Silicon, macOS 14+) is available under
+The pre-built disk image [`GiroCrab-macOS-arm64.dmg`](https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg) (Apple Silicon, macOS 15+) is available under
 [GitHub Releases](../../releases) – no Rust or Xcode required. Current version: **v0.9.0**.
 
 > 🧪 **Windows & Android (Early Alpha):** Experimental preview installers for [Windows (`x86_64-setup.exe`)](https://github.com/GiroCrab/GiroCrab/releases/latest/download/girocrab-windows-x86_64-setup.exe) and [Android (`.apk`)](https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-Android-alpha.apk) are available for early testing (best tried in demo mode). Open the DMG and drag `GiroCrab.app` to `/Applications` – the app is **notarized by Apple** and updates itself via Sparkle.
@@ -584,7 +584,7 @@ The pre-built disk image [`GiroCrab-macOS-arm64.dmg`](https://github.com/GiroCra
 
 ### Quickstart
 
-Requirements: **macOS 14+ on Apple Silicon (`arm64`)**, Xcode 15+, [rustup](https://rustup.rs). iOS devices need **iOS 17+**.
+Requirements: **macOS 15+ on Apple Silicon (`arm64`)**, Xcode 16+, [rustup](https://rustup.rs). iOS devices need **iOS 18+**.
 
 ```bash
 ./build-xcframework.sh          # Rust core + Swift bindings (macOS / XCFramework)

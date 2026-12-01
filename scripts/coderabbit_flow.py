@@ -243,14 +243,17 @@ def render_status_comment(open_items: list[dict], auto_resolved_count: int) -> s
         "Verify each finding against current code, fix only still-valid issues minimally, and run tests/lints.\n\n"
         + "\n\n".join(prompts)
     )
+    # a fence longer than any backtick run in the prompt keeps its own code blocks inside
+    longest_run = max((len(run) for run in re.findall(r"`+", combined_prompt)), default=0)
+    fence = "`" * max(3, longest_run + 1)
     rows.extend([
         "",
         "<details>",
         "<summary>🤖 Combined Prompt for AI Agents (copy & paste into Claude Code / Cursor / Codex / Gemini)</summary>",
         "",
-        "```markdown",
+        f"{fence}markdown",
         combined_prompt,
-        "```",
+        fence,
         "",
         "</details>",
         "",

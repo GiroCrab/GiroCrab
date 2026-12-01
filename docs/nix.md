@@ -11,7 +11,7 @@ the macOS/iOS SDKs keep coming from a regular Xcode install.
 
 ## Requirements
 
-1. **macOS 14+ with Xcode 15+** (App Store or developer.apple.com). The Command Line Tools alone are
+1. **macOS 15+ with Xcode 16+** (App Store or developer.apple.com). The Command Line Tools alone are
    not enough; the full Xcode app must be installed and selected with `xcode-select -s`.
 2. **[Nix](https://nixos.org/download) with flakes enabled** (`experimental-features = nix-command
    flakes` in `~/.config/nix/nix.conf` or `/etc/nix/nix.conf`).

@@ -58,6 +58,21 @@ final class StandingRhythmTests: XCTestCase {
         XCTAssertTrue(choices.contains(StandingRhythm(unit: "M", interval: 4)))
     }
 
+    /// A bank that reports only rhythms above the range (only every 24 months) still offers them, so the unit
+    /// does not drop out of the list after switching to the other one (#2205).
+    func testRhythmChoicesOfferWhatTheBankReportsAboveTheRange() {
+        var d = StandingDraft()
+        d.unit = "W"
+        let limits = StandingOrderLimits(
+            minDaysAhead: 0, maxDaysAhead: 0, months: [24], weeks: [1], daysOfMonth: [], weekdays: [])
+        let months = d.rhythmChoices(limits).filter { $0.unit == "M" }
+        XCTAssertEqual(months, [StandingRhythm(unit: "M", interval: 24)])
+        // values in the range are still preferred over those above it
+        let mixed = StandingOrderLimits(
+            minDaysAhead: 0, maxDaysAhead: 0, months: [3, 24], weeks: [1], daysOfMonth: [], weekdays: [])
+        XCTAssertEqual(d.rhythmChoices(mixed).filter { $0.unit == "M" }, [StandingRhythm(unit: "M", interval: 3)])
+    }
+
     /// A day the bank holds outside the range stays when the field is left unchanged and is not moved by going
     /// further out; typed values are still moved into the range.
     func testValueOutsideTheRangeIsKeptUntilEdited() {

@@ -192,6 +192,7 @@ public struct BankingGate: Equatable, Sendable {
         case "monefit": base = "Monefit SmartSaver"
         case "bitcoin": base = "Bitcoin-Wallet"
         case "goandgrow": base = "Go & Grow"
+        case "ayvens": base = "Ayvens Bank"
         default: base = parts.first ?? id
         }
         guard parts.count == 2 else { return base }
@@ -437,6 +438,8 @@ public final class BankingPolicy {
     public private(set) var lastFailure: String?
     /// The block for this build (nil = banking allowed).
     public private(set) var gate: BankingGate?
+    /// A download of the policy is under way (`refresh()` has not returned yet).
+    public private(set) var isChecking = false
 
     public init(
         publicKeys: [String],
@@ -607,8 +610,10 @@ public final class BankingPolicy {
             }
         }
         inFlight = task
+        isChecking = true
         await task.value
         inFlight = nil
+        isChecking = false
     }
 
     /// Takes a downloaded file if signature, schema and `sequence` are valid.

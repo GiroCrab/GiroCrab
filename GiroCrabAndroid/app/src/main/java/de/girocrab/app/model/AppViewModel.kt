@@ -2,6 +2,7 @@ package de.girocrab.app.model
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import de.girocrab.app.security.OwnVault
 import de.girocrab.app.ui.screens.SepaTransferDraft
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,8 +70,17 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
 
     // Own vault snapshot is kept while demo is shown so switching back loses nothing.
     private var ownSnapshot: VaultSnapshot? = null
+    /**
+     * The open handle behind [ownSnapshot], kept for the unlocked session (#1880). The Apple
+     * client does the same (`AppModel.swift`, `ownVault`), and it is what makes the core's own
+     * rule application and paged reads reachable after the snapshot was taken. Dropped only by
+     * [lock] — a background lock keeps it, because the vault stays unlocked there (#1428, 2.5).
+     */
+    private var ownVault: OwnVault? = null
     /** A background lock that arrived before the vault did (import still running). */
     private var pendingBackgroundLock = false
+    /** Set in [onCleared]; a late import result must never resurrect a dead owner. */
+    private var cleared = false
 
     init { bootstrap() }
 
@@ -86,7 +96,17 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         }
     }
 
-    private fun adoptOwn(snapshot: VaultSnapshot) {
+    private fun adoptOwn(snapshot: VaultSnapshot, vault: OwnVault?) {
+        if (cleared) {
+            // The import finished after the activity was gone (review on #2213): the result belongs
+            // to nobody, and storing the handle would keep the master key reachable until GC. Close
+            // it here — `onCleared` already closed the previous one, so this is the only owner left.
+            if (vault != null) closeQuietly(vault)
+            return
+        }
+        // A second adoption (import after an unlock) must not leak the handle it replaces.
+        if (ownVault !== vault) closeOwnVault()
+        ownVault = vault
         ownSnapshot = snapshot
         // Two ways a lock arrives here: it was waiting for the vault (import in the background) or
         // it is already set (`showOwnVault` hands back the cached snapshot). Both have to survive —
@@ -123,15 +143,16 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     }
 
     /**
-     * Adopts a snapshot read from the own vault (#1429, 3.1). The native handle stays with the
-     * caller and is closed there — the ViewModel keeps data, never a handle.
+     * Adopts the snapshot read from the own vault (#1429, 3.1) together with the handle it came
+     * from (#1880). The ViewModel owns the handle from here on and closes it on [lock]; [vault] is
+     * null only for callers that have no native handle (tests, demo-only paths).
      */
-    fun adoptOwnVault(snapshot: VaultSnapshot) = adoptOwn(snapshot)
+    fun adoptOwnVault(snapshot: VaultSnapshot, vault: OwnVault? = null) = adoptOwn(snapshot, vault)
 
     fun showOwnVault() {
         val own = ownSnapshot
         if (own != null) {
-            adoptOwn(own)
+            adoptOwn(own, ownVault)
         } else {
             // Nothing read yet: back to the unlock screen. Falling into the demo here looked like
             // the own vault had been opened, only to reload demo data (#1429).
@@ -159,9 +180,54 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     }
 
     fun lock() {
+        // Order matters: the handle has to go before the state, because closing fails when the
+        // core no longer answers and the lock must not depend on it. The vault file is replaced by
+        // "Wiederherstellen" right after this call — an open handle would still hold it.
+        closeOwnVault()
         ownSnapshot = null
         pendingBackgroundLock = false
         _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData) }
+    }
+
+    /**
+     * Flushes the core's WAL into the vault file. Required before the file is copied as a backup:
+     * with the handle open ([ownVault]) committed frames can still sit in `-wal`, and a plain file
+     * copy would silently miss them. Returns null on success, else the message to show.
+     */
+    fun checkpointVault(): String? {
+        val vault = ownVault ?: return "Kein Tresor geöffnet — Sicherung nicht erstellt."
+        return try {
+            vault.checkpoint()
+            null
+        } catch (e: Exception) {
+            "Sicherung nicht erstellt: der Tresor konnte nicht auf die Platte geschrieben werden " +
+                "(${e.javaClass.simpleName}: ${e.message})."
+        }
+    }
+
+    /**
+     * Closes the handle without touching the state: a close that fails cannot be shown anywhere
+     * (the screen it belonged to is already gone) and must not keep the lock from happening.
+     */
+    private fun closeOwnVault() {
+        val vault = ownVault
+        ownVault = null
+        if (vault != null) closeQuietly(vault)
+    }
+
+    private fun closeQuietly(vault: OwnVault) {
+        try {
+            vault.close()
+        } catch (_: Exception) {
+            // Deliberately dropped: see above.
+        }
+    }
+
+    /** The activity is gone for good; the session handle must not outlive it. */
+    override fun onCleared() {
+        cleared = true
+        closeOwnVault()
+        super.onCleared()
     }
 
     fun clearError() = _state.update { it.copy(error = null) }

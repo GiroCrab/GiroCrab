@@ -35,7 +35,9 @@ struct SubscriptionsView: View {
             statusFilter.matches(i) && kindFilter.matches(i)
                 && !(hideEnded && i.isEnded && statusFilter != .inactive)
                 && (rhythmFilter == nil || i.group == rhythmFilter)
-                && (q.isEmpty || i.name.localizedCaseInsensitiveContains(q) || i.details.note.localizedCaseInsensitiveContains(q))
+                && (q.isEmpty || i.name.localizedCaseInsensitiveContains(q) || i.details.note.localizedCaseInsensitiveContains(q)
+                    // a renamed series is still found by the name the detection gave it
+                    || (i.series?.name.localizedCaseInsensitiveContains(q) ?? false))
         }
     }
 
@@ -53,6 +55,7 @@ struct SubscriptionsView: View {
                             rows(items)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 12) {
@@ -146,6 +149,8 @@ struct SubscriptionsView: View {
                 filterMenu
                 addButton
             }
+            // Last tier: labels may wrap onto several lines instead of being clipped.
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -177,7 +182,6 @@ struct SubscriptionsView: View {
         } label: {
             Label(sort.title, systemImage: "arrow.up.arrow.down")
         }
-        .fixedSize()
         .help("Sortieren und gruppieren")
     }
 
@@ -190,7 +194,6 @@ struct SubscriptionsView: View {
         } label: {
             Label(basis.shortTitle, systemImage: "eurosign.circle")
         }
-        .fixedSize()
         .help("Beträge im eigenen Turnus oder umgerechnet anzeigen")
     }
 
@@ -218,13 +221,11 @@ struct SubscriptionsView: View {
             Label(activeFilters == 0 ? String(localized: "Filter") : String(localized: "Filter (\(activeFilters))"),
                   systemImage: activeFilters == 0 ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
         }
-        .fixedSize()
         .help("Nach Art, Turnus und Status filtern")
     }
 
     private var addButton: some View {
         Button { showAdd = true } label: { Label("Abo hinzufügen …", systemImage: "plus") }
-            .fixedSize()
     }
 
     // MARK: totals

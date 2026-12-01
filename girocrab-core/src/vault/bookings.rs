@@ -126,7 +126,12 @@ fn security_issuer_logo(name: &str) -> Option<(&'static str, &'static str)> {
 /// Adds merchant, flow kind, payment method and clean purpose to a booking.
 /// `rules`: the vault's merchant recognition (#1373); `paypal`: its account is a
 /// PayPal account (see `BookingFinisher`).
-pub(crate) fn enrich(t: &mut Booking, rules: &MerchantRules, paypal: bool, top_role: &str) {
+pub(crate) fn enrich(
+    t: &mut Booking,
+    rules: &MerchantRules,
+    paypal: bool,
+    category_role: Option<CategoryRole>,
+) {
     // flow and recurring series read the bundled merchant: the user's changes only rename
     let (merchant, bundled) = rules.resolve_with_bundled(&t.counterparty, &t.purpose);
     t.merchant = merchant;
@@ -134,16 +139,15 @@ pub(crate) fn enrich(t: &mut Booking, rules: &MerchantRules, paypal: bool, top_r
     t.merchant_domain = Some(t.merchant.domain.clone()).filter(|d| !d.is_empty());
     t.merchant_svg_path = Some(t.merchant.svg_path.clone()).filter(|d| !d.is_empty());
     t.merchant_hex_color = t.merchant.color_hex.clone();
-    // Only the category role classifies: a custom category named like a built-in has no role
-    // and must not be treated as an investment by its name.
-    let role = top_role;
+    // Only the category role classifies (#931): a custom category named like a built-in
+    // defaults to Consumption unless the user assigns it a role.
     t.flow = classify_by_kind(
         t.amount_cents,
         &t.counterparty,
         &t.purpose,
         &t.booking_text,
         bundled.kind,
-        role,
+        category_role,
         t.account_kind,
     );
     t.payment_method = payment_method(
@@ -164,11 +168,13 @@ const BOOKING_FROM_SQL: &str = "FROM transactions t JOIN accounts a ON a.id = t.
      LEFT JOIN rules r ON r.id = t.rule_id AND r.deleted_ms IS NULL";
 
 /// SELECT list read by `booking_from_row`; `share_sql` is the KPI share (column 21).
+/// The document count (column 16) is stored files plus references (#590).
 fn booking_columns(share_sql: &str) -> String {
+    let links = crate::document_links::COUNT_FOR_BOOKING_SQL;
     format!(
         "t.id, t.account_id, a.name, t.booking_date, t.value_date, t.amount_cents, t.currency, t.counterparty,
          t.counterparty_iban, t.purpose, t.booking_text, cat.id, t.category_source, r.id, t.checked, a.kind,
-         (SELECT count(*) FROM booking_documents d WHERE d.booking_id = t.id), t.note,
+         (SELECT count(*) FROM booking_documents d WHERE d.booking_id = t.id) + {links}, t.note,
          t.purpose_code, t.gvc, t.salary_flag, {share_sql},
          ((t.external_id LIKE 'pending-%' OR t.external_id LIKE 'advanzia-hold-%')), t.item_refs, t.end_to_end_id, t.mandate_id, t.creditor_id, t.external_id"
     )
@@ -315,7 +321,8 @@ pub(super) struct BookingFinisher {
     /// Refund link markers (#714); documentation only, no effect on sums.
     refunds: Arc<crate::refunds::Resolved>,
     language: crate::i18n::Lang,
-    category_flows: HashMap<i64, super::categories::CategoryFlow>,
+    /// Effective role per category and whether it was chosen in GiroCrab (`Vault::category_roles`).
+    category_roles: HashMap<i64, (CategoryRole, bool)>,
     paths: HashMap<i64, (String, String, String, String)>,
     salary_ibans: HashSet<String>,
     overrides: HashMap<String, String>,
@@ -335,7 +342,7 @@ impl BookingFinisher {
         refunds: Arc<crate::refunds::Resolved>,
     ) -> Result<Self, CoreError> {
         let paths = Vault::category_paths(db)?;
-        let category_flows = Vault::category_flows(db)?;
+        let category_roles = Vault::category_roles(db)?;
         let loan_links = crate::loans::link_map(db)?;
         let salary_ibans = crate::salary::marked_salary_ibans(db)?;
         let overrides = crate::insights::load_overrides(db)?;
@@ -361,7 +368,7 @@ impl BookingFinisher {
         Ok(Self {
             refunds,
             language: crate::i18n::current(),
-            category_flows,
+            category_roles,
             paths,
             salary_ibans,
             overrides,
@@ -394,19 +401,18 @@ impl BookingFinisher {
             t.category_color_hex = color.clone();
             t.category_symbol = sym.clone();
         }
-        let category_flow = t.category_id.and_then(|c| self.category_flows.get(&c));
-        let top_role = category_flow.map(|c| c.top_role.as_str()).unwrap_or("");
-        let transfer_category = category_flow.is_some_and(|c| c.is_transfer);
+        let (category_role, role_chosen) =
+            match t.category_id.and_then(|c| self.category_roles.get(&c)) {
+                Some(&(role, chosen)) => (Some(role), chosen),
+                None => (None, false),
+            };
+        let transfer_category = category_role == Some(CategoryRole::Neutral);
         enrich(
             t,
             &self.merchants,
             self.paypal_accounts.contains(&t.account_id),
-            top_role,
+            category_role,
         );
-        // MoneyMoney imports can retain their category names without a built-in
-        // GiroCrab category role. Recognise the specific security-purchase category
-        // rather than treating every custom savings category as an investment.
-        // This runs on reads, so previously imported bookings are covered too.
         t.is_salary = crate::salary::is_salary(t, &self.salary_ibans);
         // A salary stays income although its booking text names a transfer
         // (comdirect: "Übertrag / Überweisung"); a transfer category still wins.
@@ -425,7 +431,13 @@ impl BookingFinisher {
                 FlowKind::Consumption
             };
         }
+        // MoneyMoney imports can retain their category names without a built-in
+        // GiroCrab category role. Recognise the specific security-purchase category
+        // rather than treating every custom savings category as an investment.
+        // This runs on reads, so previously imported bookings are covered too.
+        // A role chosen in GiroCrab (#931) wins over the name.
         if !transfer_category
+            && !role_chosen
             && ((t.amount_cents < 0
                 && t.flow == FlowKind::Consumption
                 && is_imported_security_purchase_category(&t.category_path))
@@ -2376,6 +2388,50 @@ mod own_transfer_tests {
         assert_eq!(page.consumption_cents, -115_00);
     }
 
+    /// Review of #2218: a role chosen in GiroCrab (#931) beats the name of an imported
+    /// securities category, also when it is inherited from a parent; without a choice the
+    /// name still makes the purchase an investment.
+    #[test]
+    fn chosen_role_beats_the_securities_category_name() {
+        let (_dir, v, ids) = vault_with(&[
+            (
+                "Unbekanntes Wertpapier",
+                -250_00,
+                "Kauf",
+                Some("Ausgaben/Sparen & Anlegen/Wertpapieranlage"),
+            ),
+            (
+                "Unbekanntes Wertpapier",
+                300_00,
+                "Verkauf",
+                Some("Einnahmen/Wertpapierverkäufe"),
+            ),
+        ]);
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Investment);
+        let cats = v.list_categories(None, None).unwrap();
+        let id_of = |name: &str| cats.iter().find(|c| c.name == name).unwrap().id;
+        // a seeded role (stamp 0) is no choice: the name still decides
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE categories SET role = 'income', role_ms = 0 WHERE id = ?1",
+                [id_of("Einnahmen")],
+            )
+            .unwrap();
+        assert_eq!(flow_of(&v, ids[1]), FlowKind::Investment);
+        v.set_category_role(id_of("Einnahmen"), Some(CategoryRole::Income))
+            .unwrap();
+        assert_eq!(flow_of(&v, ids[1]), FlowKind::Income);
+        v.set_category_role(id_of("Wertpapieranlage"), Some(CategoryRole::Consumption))
+            .unwrap();
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Consumption);
+        v.set_category_role(id_of("Wertpapieranlage"), None)
+            .unwrap();
+        v.set_category_role(id_of("Sparen & Anlegen"), Some(CategoryRole::Consumption))
+            .unwrap();
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Consumption);
+    }
+
     #[test]
     fn security_custom_merchant_and_fallback_logo_are_preserved() {
         use crate::merchants::{CustomSpec, MerchantSettings};
@@ -2401,10 +2457,13 @@ mod own_transfer_tests {
             .1
         };
         let mut booking = raw();
-        let refunds = v.refund_markers(&db).unwrap();
-        let mut finisher =
-            BookingFinisher::load(&db, MerchantRules::builtin().clone(), refunds.clone()).unwrap();
-        enrich(&mut booking, &finisher.merchants, false, "");
+        let mut finisher = BookingFinisher::load(
+            &db,
+            MerchantRules::builtin().clone(),
+            v.refund_markers(&db).unwrap(),
+        )
+        .unwrap();
+        enrich(&mut booking, &finisher.merchants, false, None);
         assert_eq!(booking.merchant.domain_source, "company");
         finisher.finish(&mut booking, None);
         assert_eq!(booking.flow, FlowKind::Investment);
@@ -2416,7 +2475,7 @@ mod own_transfer_tests {
         assert!(booking.merchant_domain.is_none());
 
         let mut booking = raw();
-        enrich(&mut booking, &finisher.merchants, false, "");
+        enrich(&mut booking, &finisher.merchants, false, None);
         finisher
             .overrides
             .insert(booking.merchant.key.clone(), "example.org".into());
@@ -2433,7 +2492,7 @@ mod own_transfer_tests {
             }],
             ..MerchantSettings::default()
         });
-        let finisher = BookingFinisher::load(&db, rules, refunds).unwrap();
+        let finisher = BookingFinisher::load(&db, rules, v.refund_markers(&db).unwrap()).unwrap();
         let mut booking = raw();
         finisher.finish(&mut booking, None);
         assert_eq!(booking.flow, FlowKind::Investment);
@@ -2654,16 +2713,17 @@ mod own_transfer_tests {
         let (_d, v, ids) = vault_with(&[
             ("Papa", 500_00, "x", Some("Umbuchung")),
             ("Papa", 500_00, "x", Some("Privat/Geldtransit")),
-            // no own IBAN involved: the category alone decides
+            // no own IBAN involved: the category role alone decides (#931)
         ]);
-        v.db()
+        for cat in v
+            .list_categories(None, None)
             .unwrap()
-            .execute(
-                "UPDATE categories SET builtin_role='import:transfers'
-            WHERE name IN ('Umbuchung','Geldtransit')",
-                [],
-            )
-            .unwrap();
+            .into_iter()
+            .filter(|c| matches!(c.name.as_str(), "Umbuchung" | "Geldtransit"))
+        {
+            v.set_category_role(cat.id, Some(CategoryRole::Neutral))
+                .unwrap();
+        }
         assert_eq!(flow_of(&v, ids[0]), FlowKind::Transfer);
         assert_eq!(flow_of(&v, ids[1]), FlowKind::Transfer);
         assert_eq!(

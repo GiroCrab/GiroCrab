@@ -175,8 +175,9 @@ struct ReceiptCard: View {
                 }
                 let reason: LocalizedStringKey = if ownIban {
                     "Umbuchung erkannt: Die Gegenkonto-IBAN gehört zu einem eigenen Konto."
-                } else if booking.categoryName == "Umbuchungen" || booking.categoryPath.hasPrefix("Umbuchungen") {
-                    "Umbuchung erkannt: Die Buchung hat die Kategorie „Umbuchungen“."
+                } else if let cid = booking.categoryId,
+                          model.categories.first(where: { $0.id == cid })?.effectiveRole == .neutral {
+                    "Umbuchung erkannt: Die Kategorie der Buchung zählt nicht als Einnahme oder Ausgabe."
                 } else {
                     "Umbuchung erkannt: Der Buchungstext deutet auf eine Übertragung zwischen eigenen Konten oder eine Abrechnung hin."
                 }
@@ -392,9 +393,23 @@ struct NoteCard: View {
     }
 }
 
+private struct MerchantDomainErrorKey: EnvironmentKey {
+    static var defaultValue: Binding<String?>? { nil }
+}
+
+extension EnvironmentValues {
+    /// Where a `MerchantDomainRow` reports a failed write: Settings › Händler sets its pane
+    /// error here, because the main window's alert lies behind the Settings window (#2127).
+    var merchantDomainError: Binding<String?>? {
+        get { self[MerchantDomainErrorKey.self] }
+        set { self[MerchantDomainErrorKey.self] = newValue }
+    }
+}
+
 /// Resolved logo domain with source and an edit button (manual override).
 struct MerchantDomainRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.merchantDomainError) private var paneError
     let merchant: MerchantInfo
     @State private var editing = false
     @State private var text = ""
@@ -421,7 +436,7 @@ struct MerchantDomainRow: View {
                     .onSubmit(save)
                 Button("Logo laden", action: save).controlSize(.small)
                 if merchant.domainSource == "override" {
-                    Button { model.setMerchantDomain(merchant, nil); editing = false } label: { Label("Automatische Erkennung wiederherstellen", systemImage: "arrow.uturn.backward") }
+                    Button { apply(nil) } label: { Label("Automatische Erkennung wiederherstellen", systemImage: "arrow.uturn.backward") }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderless).help("Automatische Erkennung wiederherstellen")
                 }
@@ -451,8 +466,23 @@ struct MerchantDomainRow: View {
     }
 
     private func save() {
-        model.setMerchantDomain(merchant, text)
-        editing = false
+        apply(text)
+    }
+
+    /// With a pane error (Settings › Händler) a failed write shows there and keeps the row open.
+    private func apply(_ domain: String?) {
+        guard let paneError else {
+            model.setMerchantDomain(merchant, domain)
+            editing = false
+            return
+        }
+        do {
+            try model.storeMerchantDomain(merchant, domain)
+            paneError.wrappedValue = nil
+            editing = false
+        } catch {
+            paneError.wrappedValue = describe(error)
+        }
     }
 }
 

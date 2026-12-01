@@ -73,7 +73,7 @@ fn temp(name: &str) -> PathBuf {
     crate::test_support::thread_temp_path(&format!("mmdb-{name}"))
 }
 
-fn fake_db_with(compat3: bool, extra: &str) -> String {
+pub(crate) fn fake_db_with(compat3: bool, extra: &str) -> String {
     let path = temp("src.sqlite");
     let c = Connection::open(&path).unwrap();
     c.execute_batch(&format!("PRAGMA key = '{}';", PW.replace('\'', "''")))
@@ -1701,15 +1701,33 @@ fn kind_override_on_reimport() {
         account_by_name(&v, "Visa-Karte").kind,
         AccountKind::Checking
     );
-    // changing the kind on a later run re-files the importer's own account
+    let kind_ms = || -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT kind_ms FROM accounts WHERE name = 'Visa-Karte'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    // changing the kind on a later run re-files the importer's own account;
+    // the import is no edit and stamps nothing (#2164)
     o.accounts
         .iter_mut()
         .for_each(|c| c.kind = AccountKind::CreditCard);
+    v.import_moneymoney_database(path.clone(), PW.into(), o.clone())
+        .unwrap();
+    let visa = account_by_name(&v, "Visa-Karte");
+    assert_eq!(visa.kind, AccountKind::CreditCard);
+    assert_eq!(kind_ms(), 0);
+    // a kind picked in the app stays on a later run (#2164)
+    v.set_account_kind(visa.id, AccountKind::Cash).unwrap();
+    o.accounts
+        .iter_mut()
+        .for_each(|c| c.kind = AccountKind::Checking);
     v.import_moneymoney_database(path, PW.into(), o).unwrap();
-    assert_eq!(
-        account_by_name(&v, "Visa-Karte").kind,
-        AccountKind::CreditCard
-    );
+    assert_eq!(account_by_name(&v, "Visa-Karte").kind, AccountKind::Cash);
     assert_eq!(v.list_accounts().unwrap().len(), 1);
 }
 
@@ -4689,6 +4707,54 @@ fn an_earlier_import_now_in_another_currency_gets_an_account_of_its_own() {
 }
 
 #[test]
+fn an_account_of_its_own_stays_when_the_old_one_is_back_in_its_currency() {
+    // #2134: the old account is set back to euro (or has no currency): the account of its
+    // own stays the target, the old one is not suggested and gets nothing a second time
+    for back in ["EUR", ""] {
+        let v = vault();
+        let import = |v: &Vault| {
+            let path = wallets_db(false);
+            let p = v
+                .preview_moneymoney_database(path.clone(), String::new(), None)
+                .unwrap();
+            let eur = p.accounts.iter().find(|a| a.name == "Wallet EUR").unwrap();
+            let suggested = (eur.existing_account_id, eur.target_needs_choice);
+            let r = v
+                .import_moneymoney_database(path, String::new(), options_from(&p, false))
+                .unwrap();
+            (suggested, r.accounts_created, r.bookings_new)
+        };
+        let set_currency = |v: &Vault, id: i64, cur: &str| {
+            v.db()
+                .unwrap()
+                .execute(
+                    "UPDATE accounts SET currency = ?1 WHERE id = ?2",
+                    params![cur, id],
+                )
+                .unwrap();
+        };
+        import(&v);
+        let old = account_by_name(&v, "Wallet EUR").id;
+        set_currency(&v, old, "GBP");
+        import(&v);
+        let new = v
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == "Wallet EUR" && a.id != old)
+            .unwrap();
+        set_currency(&v, old, back);
+        assert_eq!(
+            import(&v),
+            ((Some(new.id), false), 0, 0),
+            "back to {back:?}"
+        );
+        assert_eq!(booking_currencies(&v, new.id).len(), 4, "back to {back:?}");
+        assert_eq!(booking_currencies(&v, old).len(), 4, "back to {back:?}");
+    }
+}
+
+#[test]
 fn a_deleted_account_is_not_found_by_its_iban_alone() {
     let v = vault();
     let eur = wallet(&v, "Euro", "EUR", false);
@@ -5217,6 +5283,52 @@ INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, curre
         .unwrap();
     assert_eq!(v.list_accounts().unwrap().len(), before);
     assert_eq!(bookings(&v, active.id).len(), 1);
+}
+
+#[test]
+fn order_import_defaults_off_and_keeps_explicit_opt_in_on_reimport() {
+    for initial in [AccountKind::Checking, AccountKind::Order] {
+        let v = vault();
+        let path = fake_db();
+        let preview = v
+            .preview_moneymoney_database(path.clone(), PW.into(), None)
+            .unwrap();
+        let mut options = options_from(&preview, false);
+        for c in &mut options.accounts {
+            c.import = c.mm_id == 2;
+            c.kind = initial;
+        }
+        v.import_moneymoney_database(path.clone(), PW.into(), options.clone())
+            .unwrap();
+        for c in &mut options.accounts {
+            c.kind = AccountKind::Order;
+        }
+        v.import_moneymoney_database(path.clone(), PW.into(), options.clone())
+            .unwrap();
+        let account = account_by_name(&v, "Visa-Karte");
+        assert_eq!(account.kind, AccountKind::Order);
+        assert!(!account.include_in_total);
+        v.set_account_include_in_total(account.id, true).unwrap();
+        v.import_moneymoney_database(path.clone(), PW.into(), options.clone())
+            .unwrap();
+        assert!(account_by_name(&v, "Visa-Karte").include_in_total);
+        // round trip through another kind: the explicit opt-in survives the
+        // way back into the order kind (only never-touched accounts default
+        // excluded, review point on #1471)
+        let mut switched = options.clone();
+        for c in &mut switched.accounts {
+            c.kind = AccountKind::Checking;
+        }
+        v.import_moneymoney_database(path.clone(), PW.into(), switched)
+            .unwrap();
+        assert!(account_by_name(&v, "Visa-Karte").include_in_total);
+        v.import_moneymoney_database(path, PW.into(), options)
+            .unwrap();
+        assert!(
+            account_by_name(&v, "Visa-Karte").include_in_total,
+            "the explicit opt-in survives the way back into the order kind"
+        );
+    }
 }
 
 #[test]
@@ -6086,6 +6198,203 @@ fn adopt_account_reuses_imported_trade_republic_checking_account_without_iban() 
     }
 }
 
+/// Imported depots (no IBAN) with these numbers on a fresh quirion login.
+fn login_with_imported_depots(numbers: &[&str]) -> (Arc<Vault>, i64, Vec<i64>) {
+    let v = vault();
+    let login = v
+        .add_bank_connection(
+            ConnectorKind::Quirion,
+            String::new(),
+            "nutzer@example.org".into(),
+        )
+        .unwrap();
+    let ids = {
+        let db = v.db().unwrap();
+        let gid = Vault::ensure_group(&db, "Depots", "chart.line.uptrend.xyaxis", 1).unwrap();
+        numbers
+            .iter()
+            .enumerate()
+            .map(|(i, number)| {
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, account_number, currency, kind)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'EUR', 'brokerage')",
+                    params![
+                        login,
+                        gid,
+                        format!("moneymoney-db:dep-{i}"),
+                        format!("Depot {i}"),
+                        *number
+                    ],
+                )
+                .unwrap();
+                db.last_insert_rowid()
+            })
+            .collect()
+    };
+    (v, login, ids)
+}
+
+/// #2112: a depot number matches without leading zeros and spaces, never when
+/// nothing but zeros is left.
+#[test]
+fn depot_numbers_compare_by_digits_without_leading_zeros() {
+    let adopt = |db: &rusqlite::Connection,
+                 login: i64,
+                 external_ref: &str,
+                 number: &str,
+                 fetched: &[&str]| {
+        adopt_account(
+            db,
+            login,
+            external_ref,
+            "",
+            number,
+            "EUR",
+            AccountKind::Brokerage,
+            fetched,
+        )
+        .unwrap()
+    };
+    let (v, login, ids) = login_with_imported_depots(&["0012345678", "998 877 66"]);
+    let db = v.db().unwrap();
+    let fetched = ["99887766", "12345678"];
+    assert_eq!(
+        adopt(&db, login, "depot:1", "99887766", &fetched),
+        Some(ids[1])
+    );
+    assert_eq!(
+        adopt(&db, login, "depot:2", "12345678", &fetched),
+        Some(ids[0])
+    );
+    drop(db);
+    let (v, login, _) = login_with_imported_depots(&["000"]);
+    let db = v.db().unwrap();
+    let fetched = ["0", "11112222"];
+    assert_eq!(adopt(&db, login, "depot:1", "0", &fetched), None);
+}
+
+/// #2112: several depots on a login are matched by their number, never handed
+/// to whichever is fetched first; one to one stays as it was.
+#[test]
+fn depots_without_iban_are_adopted_by_their_number() {
+    let adopt = |db: &rusqlite::Connection,
+                 login: i64,
+                 external_ref: &str,
+                 number: &str,
+                 fetched: &[&str]| {
+        adopt_account(
+            db,
+            login,
+            external_ref,
+            "",
+            number,
+            "EUR",
+            AccountKind::Brokerage,
+            fetched,
+        )
+        .unwrap()
+    };
+    // one imported, two fetched: only the one with its number takes it over
+    let (v, login, ids) = login_with_imported_depots(&["0012345678"]);
+    let db = v.db().unwrap();
+    let fetched = ["87654321", "12345678"];
+    assert_eq!(adopt(&db, login, "depot:1", "87654321", &fetched), None);
+    assert_eq!(
+        adopt(&db, login, "depot:2", "12345678", &fetched),
+        Some(ids[0])
+    );
+    drop(db);
+    // one imported, two fetched, no number fits: nothing is taken over
+    let (v, login, _) = login_with_imported_depots(&["4711"]);
+    let db = v.db().unwrap();
+    let fetched = ["11112222", "33334444"];
+    assert_eq!(adopt(&db, login, "depot:1", "11112222", &fetched), None);
+    assert_eq!(adopt(&db, login, "depot:2", "33334444", &fetched), None);
+    drop(db);
+    // two imported, two fetched: each its own, whatever the order
+    let (v, login, ids) = login_with_imported_depots(&["11112222", "33334444"]);
+    let db = v.db().unwrap();
+    let fetched = ["33334444", "11112222"];
+    assert_eq!(
+        adopt(&db, login, "depot:1", "33334444", &fetched),
+        Some(ids[1])
+    );
+    assert_eq!(
+        adopt(&db, login, "depot:2", "11112222", &fetched),
+        Some(ids[0])
+    );
+    drop(db);
+    // two imported, one fetched, no number fits: no guess either
+    let (v, login, _) = login_with_imported_depots(&["4711", "5822"]);
+    let db = v.db().unwrap();
+    assert_eq!(adopt(&db, login, "depot:1", "9988", &["9988"]), None);
+    drop(db);
+    // one imported, one fetched: taken over as before, whatever its number
+    let (v, login, ids) = login_with_imported_depots(&["4711"]);
+    let db = v.db().unwrap();
+    assert_eq!(
+        adopt(&db, login, "depot:1", "99887766", &["99887766"]),
+        Some(ids[0])
+    );
+}
+
+/// #2112 through the first fetch: two depots, the imported one fits neither
+/// number, so it keeps its history to itself.
+#[test]
+fn first_fetch_with_two_depots_does_not_guess_the_imported_one() {
+    let (v, login, ids) = login_with_imported_depots(&["4711"]);
+    // an unlinked depot of the same bank: the name fallback must not guess either
+    let unlinked = {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, iban, currency, kind, balance_cents, balance_date, sf_symbol, sort_order, created_ms)
+             SELECT NULL, group_id, 'manual:altes-depot', 'Altes Depot', bank_name, '', 'EUR', kind, 0, '2026-11-20', sf_symbol, 2, 1000
+             FROM accounts WHERE id = ?1",
+            params![ids[0]],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    let depot = |external_ref: &str, number: &str| crate::connectors::RemoteAccount {
+        external_ref: external_ref.into(),
+        name: external_ref.into(),
+        owner: "Max Mustermann".into(),
+        iban: String::new(),
+        account_number: number.into(),
+        currency: "EUR".into(),
+        kind: AccountKind::Brokerage,
+        balance_cents: 100,
+        balance_date: "2026-11-20".into(),
+    };
+    crate::connectors::store_fetch(
+        &v,
+        ConnectorKind::Quirion,
+        login,
+        crate::connectors::FetchResult {
+            accounts: vec![depot("depot:1", "11112222"), depot("depot:2", "33334444")],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let db = v.db().unwrap();
+    let external_ref: String = db
+        .query_row(
+            "SELECT external_ref FROM accounts WHERE id = ?1",
+            params![ids[0]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(external_ref, "moneymoney-db:dep-0");
+    let linked: Option<i64> = db
+        .query_row(
+            "SELECT connection_id FROM accounts WHERE id = ?1",
+            params![unlinked],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(linked, None);
+}
+
 /// An imported PayPal account (payment service, EUR, no IBAN) on `connection`.
 fn imported_paypal(db: &rusqlite::Connection, connection: i64, mm_id: &str) -> i64 {
     let gid = Vault::ensure_group(db, "Zahlungsdienste", "creditcard", 1).unwrap();
@@ -6443,6 +6752,95 @@ fn ambiguous_database_categories_stop_the_import() {
     assert!(r.bookings_new > 0);
 }
 
+/// #2229: a category and a group sharing a path are ambiguous, even if the
+/// category is hidden from diagrams, case differs, or the group is empty.
+#[test]
+fn categories_named_like_groups_stop_the_import() {
+    for (name, parent, expected) in [
+        ("Haushalt", 0, "Haushalt"),
+        ("haushalt", 0, "haushalt"),
+        ("LEER", 2, "Wohnen › LEER"),
+    ] {
+        let path = fake_db_with(
+            false,
+            &format!(
+                "ALTER TABLE categories ADD COLUMN showInDiagrams INTEGER DEFAULT 1;
+                 INSERT INTO category_groups (rowid, name, group_key, sort)
+                   VALUES (9, 'Leer', 2, 2);
+                 INSERT INTO categories (rowid, name, type, group_key, sort, showInDiagrams) VALUES
+                   (8, '{name}', 1, {parent}, 99, 0),
+                   (9, 'Haushalt', 1, 2, 99, 1);
+                 UPDATE transactions SET category_key = 8 WHERE rowid = 2;"
+            ),
+        );
+        let v = vault();
+        v.seed_starter_categories().unwrap();
+        let p = v
+            .preview_moneymoney_database(path.clone(), PW.into(), None)
+            .unwrap();
+        assert!(p.replaces_starter_categories);
+        assert_eq!(p.ambiguous_category_paths, [expected]);
+
+        let mut options = options_from(&p, false);
+        let err = v
+            .import_moneymoney_database(path.clone(), PW.into(), options.clone())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(&format!("Kategorien: {expected}.")), "{err}");
+        assert!(v.list_accounts().unwrap().is_empty());
+        assert!(
+            v.list_transactions(BookingFilter::default())
+                .unwrap()
+                .transactions
+                .is_empty()
+        );
+        {
+            let db = v.db().unwrap();
+            assert!(crate::demo::is_untouched_starter(&db).unwrap());
+        }
+
+        options.import_categories = false;
+        let result = v
+            .import_moneymoney_database(path, PW.into(), options)
+            .unwrap();
+        assert!(result.accounts_created > 0);
+        assert!(result.bookings_new > 0);
+        assert_eq!(result.categories_created, 0);
+    }
+}
+
+/// When the reader keeps only the last 32 ancestors, the import can create
+/// a root group whose source path is nested.
+#[test]
+fn truncated_category_group_prefix_is_ambiguous() {
+    let path = fake_db_with(
+        false,
+        "WITH RECURSIVE nested(id) AS (
+             VALUES (100)
+             UNION ALL SELECT id + 1 FROM nested WHERE id < 132
+         )
+         INSERT INTO category_groups (rowid, name, group_key, sort)
+         SELECT id, 'Gruppe ' || (id - 99), CASE WHEN id = 100 THEN 0 ELSE id - 1 END, 1
+         FROM nested;
+         ALTER TABLE categories ADD COLUMN showInDiagrams INTEGER DEFAULT 1;
+         INSERT INTO categories (rowid, name, type, group_key, sort, showInDiagrams) VALUES
+           (8, 'Gruppe 2', 1, 0, 99, 0),
+           (9, 'Ausgabe', 1, 132, 1, 1);",
+    );
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    assert_eq!(p.ambiguous_category_paths, ["Gruppe 2"]);
+
+    let err = v
+        .import_moneymoney_database(path, PW.into(), options_from(&p, false))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Kategorien: Gruppe 2."), "{err}");
+    assert!(v.list_categories(None, None).unwrap().is_empty());
+}
+
 /// Vault categories whose names differ only in case: the import cannot tell
 /// which one a path means while the vault keeps its tree (#1992).
 #[test]
@@ -6495,11 +6893,9 @@ fn case_only_twins_in_the_vault_are_ambiguous() {
     assert_eq!(supermarkt.parent_id, Some(own));
 }
 
-/// Twins that differ in a non-ASCII letter's case, and twins of the transfer
-/// category that uncategorised own-account bookings go to, are ambiguous too;
-/// the transfer category only when some booking goes there (#1992).
+/// Twins that differ in a non-ASCII letter's case are ambiguous too (#1992).
 #[test]
-fn unicode_and_transfer_twins_are_ambiguous() {
+fn unicode_twins_are_ambiguous() {
     let v = vault();
     let p = v
         .preview_moneymoney_database(fake_db(), PW.into(), None)
@@ -6508,40 +6904,377 @@ fn unicode_and_transfer_twins_are_ambiguous() {
     o.import_categories = false;
     v.import_moneymoney_database(fake_db(), PW.into(), o)
         .unwrap();
-    for name in ["Ärzte", "ärzte", "Umbuchungen", "UMBUCHUNGEN"] {
+    for name in ["Ärzte", "ärzte"] {
         v.create_category(name.into(), None, "tag".into(), "#123456".into())
             .unwrap();
     }
-    let doctors = "INSERT INTO categories (rowid, name, type, group_key, sort)
-                   VALUES (6, 'Ärzte', 1, 0, 4);";
-    let p = v
-        .preview_moneymoney_database(fake_db_with(false, doctors), PW.into(), None)
-        .unwrap();
-    assert_eq!(p.ambiguous_category_paths, ["Ärzte"]);
-
-    // a transfer from the card to the own current account, without a category
-    let transfer = |booked: u8| {
-        format!(
-            "{doctors}
-         INSERT INTO transactions (rowid, local_account_key, account, amount, currency, timestamp,
-           booked, unformatted_purpose, name, splitted, split_key, category_key)
-         VALUES (10, 2, 'DE89370400440532013000', -50.0, 'EUR', 1772712000,
-           {booked}, 'Ausgleich', 'Max Mustermann', 0, 10, 1);"
-        )
-    };
-    // still pending: the import skips it, so nothing goes to the transfer category
-    let p = v
-        .preview_moneymoney_database(fake_db_with(false, &transfer(0)), PW.into(), None)
-        .unwrap();
-    assert_eq!(p.ambiguous_category_paths, ["Ärzte"]);
-    let path = fake_db_with(false, &transfer(1));
+    let path = fake_db_with(false, DOCTORS);
     let p = v
         .preview_moneymoney_database(path.clone(), PW.into(), None)
         .unwrap();
-    assert_eq!(p.ambiguous_category_paths, ["Ärzte", "Umbuchungen"]);
+    assert_eq!(p.ambiguous_category_paths, ["Ärzte"]);
     assert!(
         v.import_moneymoney_database(path, PW.into(), options_from(&p, false))
             .is_err()
     );
-    assert_eq!(v.list_categories(None, None).unwrap().len(), 4);
+    assert_eq!(v.list_categories(None, None).unwrap().len(), 2);
+}
+
+/// A category "Ärzte" in the database.
+const DOCTORS: &str = "INSERT INTO categories (rowid, name, type, group_key, sort)
+                       VALUES (6, 'Ärzte', 1, 0, 4);";
+
+/// A transfer from the card (2) to the own current account (1) without a
+/// category: the import puts it into the transfer category. `booked` 0 =
+/// still pending, which the import skips.
+pub(crate) fn card_transfer(booked: u8) -> String {
+    format!(
+        "INSERT INTO transactions (rowid, local_account_key, account, amount, currency, timestamp,
+           booked, unformatted_purpose, name, splitted, split_key, category_key)
+         VALUES (10, 2, 'DE89370400440532013000', -50.0, 'EUR', 1772712000,
+           {booked}, 'Ausgleich', 'Max Mustermann', 0, 10, 1);"
+    )
+}
+
+/// A vault that keeps its tree, with twins of the transfer category.
+pub(crate) fn vault_with_transfer_twins() -> Arc<Vault> {
+    let v = vault();
+    for name in ["Umbuchungen", "UMBUCHUNGEN"] {
+        v.create_category(name.into(), None, "tag".into(), "#123456".into())
+            .unwrap();
+    }
+    v
+}
+
+/// Twins of the transfer category stop only an import whose chosen accounts
+/// have a booking for it (#2133): the current account alone goes through with
+/// its categories, and the twins stay apart.
+#[test]
+fn transfer_twins_count_only_for_chosen_accounts() {
+    let v = vault_with_transfer_twins();
+    let path = fake_db_with(false, &card_transfer(1));
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    // only the card's bookings go to the transfer category
+    assert!(
+        p.ambiguous_category_paths.is_empty(),
+        "{:?}",
+        p.ambiguous_category_paths
+    );
+
+    let err = v
+        .import_moneymoney_database(path.clone(), PW.into(), options_from(&p, false))
+        .unwrap_err();
+    assert!(err.to_string().contains("Umbuchungen"), "{err}");
+    assert_eq!(v.list_categories(None, None).unwrap().len(), 2);
+
+    let mut o = options_from(&p, false);
+    for c in &mut o.accounts {
+        c.import = c.mm_id == 1;
+    }
+    let res = v.import_moneymoney_database(path, PW.into(), o).unwrap();
+    assert!(res.categories_created > 0);
+    let twins = v
+        .list_categories(None, None)
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.edit_name.to_lowercase() == "umbuchungen")
+        .count();
+    assert_eq!(twins, 2);
+}
+
+/// #931: categories hidden from diagrams (`showInDiagrams = 0`) import with
+/// `CategoryRole::Neutral`; visible ones stay `None` (`Consumption`), and a
+/// re-import does not overwrite an explicit role set in GiroCrab.
+#[test]
+fn show_in_diagrams_zero_maps_to_neutral_role() {
+    let v = vault();
+    let mm = fake_db_with(
+        false,
+        "ALTER TABLE categories ADD COLUMN showInDiagrams INTEGER DEFAULT 1;
+         INSERT INTO categories (rowid, name, type, group_key, sort, showInDiagrams) VALUES
+           (10, 'Ausgelegt', 1, 0, 10, 0),
+           (11, 'Kino', 1, 0, 11, 1);",
+    );
+    import_with(&v, &mm, |_| {});
+    let find = |name: &str| {
+        v.list_categories(None, None)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.name == name)
+            .unwrap()
+    };
+    let outlay = find("Ausgelegt");
+    assert_eq!(outlay.role, Some(crate::models::CategoryRole::Neutral));
+    assert_eq!(outlay.effective_role, crate::models::CategoryRole::Neutral);
+    // No user choice: stamp 0 like a seeded role, so a choice made on another
+    // device wins on sync even when it is older than this import.
+    let role_ms: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT role_ms FROM categories WHERE id = ?1",
+            [outlay.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(role_ms, 0);
+    let cinema = find("Kino");
+    assert_eq!(cinema.role, None);
+    assert_eq!(
+        cinema.effective_role,
+        crate::models::CategoryRole::Consumption
+    );
+
+    // Explicit user edit in GiroCrab (both a different role and resetting to
+    // inherit with `None`, which stamps `role_ms > 0`) survives a re-import.
+    v.set_category_role(outlay.id, Some(crate::models::CategoryRole::Consumption))
+        .unwrap();
+    import_with(&v, &mm, |_| {});
+    assert_eq!(
+        find("Ausgelegt").role,
+        Some(crate::models::CategoryRole::Consumption)
+    );
+
+    v.set_category_role(outlay.id, None).unwrap();
+    import_with(&v, &mm, |_| {});
+    assert_eq!(find("Ausgelegt").role, None);
+    assert_eq!(
+        find("Ausgelegt").effective_role,
+        crate::models::CategoryRole::Consumption
+    );
+
+    // Sync precedence: an explicit reset to inherit on another device beats
+    // the role this import set, although the reset is older than the import.
+    let remote_dir = crate::test_support::TempDir::new("mm-role-sync-remote");
+    let local_dir = crate::test_support::TempDir::new("mm-role-sync-local");
+    let remote = Vault::open(
+        remote_dir.join("v.db").to_string_lossy().into(),
+        vec![7; 32],
+    )
+    .unwrap();
+    let local = Vault::open(local_dir.join("v.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+    let r_id = remote
+        .create_category("Ausgelegt".into(), None, "tag".into(), "".into())
+        .unwrap();
+    let l_id = local
+        .create_category("Ausgelegt".into(), None, "tag".into(), "".into())
+        .unwrap();
+    remote
+        .db()
+        .unwrap()
+        .execute(
+            "UPDATE categories SET uuid = 'uuid-ausgelegt', role = NULL, role_ms = 1700000000000 WHERE id = ?1",
+            [r_id],
+        )
+        .unwrap();
+    local
+        .db()
+        .unwrap()
+        .execute(
+            "UPDATE categories SET uuid = 'uuid-ausgelegt', role = NULL, role_ms = 0 WHERE id = ?1",
+            [l_id],
+        )
+        .unwrap();
+    // Seed a dummy booking on `local` so the importer updates the existing category
+    // tree instead of replacing an empty vault's tree.
+    let grp: i64 = local
+        .db()
+        .unwrap()
+        .query_row(
+            "INSERT INTO account_groups(name, sf_symbol, sort_order) VALUES ('G', 'bank', 1) RETURNING id",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let acc: i64 = local
+        .db()
+        .unwrap()
+        .query_row(
+            "INSERT INTO accounts(group_id, external_ref, name) VALUES (?1, 'a1', 'Giro') RETURNING id",
+            [grp],
+            |r| r.get(0),
+        )
+        .unwrap();
+    local
+        .db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents) VALUES (?1, 't1', '2026-01-01', -100)",
+            [acc],
+        )
+        .unwrap();
+    import_with(&local, &mm, |_| {});
+    // The import marks the existing category, as a role nobody chose.
+    let (role, role_ms): (Option<String>, i64) = local
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT role, role_ms FROM categories WHERE uuid = 'uuid-ausgelegt'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((role.as_deref(), role_ms), (Some("neutral"), 0));
+    local
+        .merge_other_vault(
+            remote_dir.join("v.db").to_string_lossy().into(),
+            vec![7; 32],
+        )
+        .unwrap();
+    let merged = local
+        .list_categories(None, None)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == "Ausgelegt")
+        .unwrap();
+    assert_eq!(merged.role, None);
+    assert_eq!(
+        merged.effective_role,
+        crate::models::CategoryRole::Consumption
+    );
+}
+
+#[test]
+fn category_only_reimport_keeps_explicit_roles_and_resets() {
+    use crate::models::CategoryRole;
+
+    let local_dir = crate::test_support::TempDir::new("mm-roles-local");
+    let peer_dir = crate::test_support::TempDir::new("mm-roles-peer");
+    let local = Vault::open(local_dir.join("v.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+    let peer = Vault::open(peer_dir.join("v.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+    let mm = fake_db_with(
+        false,
+        "ALTER TABLE categories ADD COLUMN showInDiagrams INTEGER DEFAULT 1;
+         INSERT INTO categories (rowid, name, type, group_key, sort, showInDiagrams) VALUES
+           (10, 'Ausgelegt', 1, 0, 10, 0),
+           (11, 'Vorschuss', 1, 0, 11, 0);",
+    );
+    let import = |replaces| {
+        let preview = local
+            .preview_moneymoney_database(mm.clone(), PW.into(), None)
+            .unwrap();
+        assert_eq!(preview.replaces_starter_categories, replaces);
+        let mut options = options_from(&preview, false);
+        options.accounts.clear();
+        local
+            .import_moneymoney_database(mm.clone(), PW.into(), options)
+            .unwrap();
+        assert_eq!(
+            local
+                .list_transactions(BookingFilter::default())
+                .unwrap()
+                .total_count,
+            0
+        );
+    };
+    let state = |vault: &Vault| {
+        let entries = vault.list_categories(None, None).unwrap();
+        let db = vault.db().unwrap();
+        ["Ausgelegt", "Vorschuss"].map(|name| {
+            let cat = entries.iter().find(|c| c.name == name).unwrap();
+            let stamp: i64 = db
+                .query_row(
+                    "SELECT role_ms FROM categories WHERE id = ?1",
+                    [cat.id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            (cat.id, cat.role, cat.effective_role, stamp)
+        })
+    };
+
+    local.seed_starter_categories().unwrap();
+    import(true);
+    let [outlay, advance] = state(&local);
+    assert_eq!(outlay.1, Some(CategoryRole::Neutral));
+    assert_eq!(advance.1, Some(CategoryRole::Neutral));
+
+    local.set_category_role(outlay.0, None).unwrap();
+    let cleared = state(&local);
+    assert_eq!(cleared[0].1, None);
+    assert_eq!(cleared[0].2, CategoryRole::Consumption);
+    assert!(cleared[0].3 > 0);
+    import(false);
+    assert_eq!(state(&local), cleared);
+
+    local
+        .set_category_role(advance.0, Some(CategoryRole::Loan))
+        .unwrap();
+    let expected = state(&local);
+    assert_eq!(expected[0].1, None);
+    assert_eq!(expected[0].2, CategoryRole::Consumption);
+    assert_eq!(expected[1].1, Some(CategoryRole::Loan));
+    assert_eq!(expected[1].2, CategoryRole::Loan);
+    assert!(expected.iter().all(|row| row.3 > 0));
+
+    import(false);
+    assert_eq!(state(&local), expected);
+    peer.merge_other_vault(local_dir.join("v.db").to_string_lossy().into(), vec![7; 32])
+        .unwrap();
+    let roles = |rows: [(i64, Option<CategoryRole>, CategoryRole, i64); 2]| {
+        rows.map(|(_, role, effective, stamp)| (role, effective, stamp))
+    };
+    assert_eq!(roles(state(&peer)), roles(expected));
+    local
+        .merge_other_vault(peer_dir.join("v.db").to_string_lossy().into(), vec![7; 32])
+        .unwrap();
+    assert_eq!(state(&local), expected);
+}
+
+/// A role choice on the untouched starter tree, even a reset to inherit,
+/// keeps the tree on the first import: without it the import would replace it.
+#[test]
+fn role_reset_on_the_starter_tree_keeps_it_on_first_import() {
+    let dir = crate::test_support::TempDir::new("mm-roles-starter-reset");
+    let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+    let mm = fake_db_with(
+        false,
+        "INSERT INTO categories (rowid, name, type, group_key, sort) VALUES
+           (10, 'Ausgelegt', 1, 0, 10);",
+    );
+    v.seed_starter_categories().unwrap();
+    let preview = v
+        .preview_moneymoney_database(mm.clone(), PW.into(), None)
+        .unwrap();
+    assert!(preview.replaces_starter_categories);
+
+    let cat = v
+        .list_categories(None, None)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.parent_id.is_some())
+        .unwrap();
+    v.set_category_role(cat.id, None).unwrap();
+    let stamp = |v: &Vault| -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT role_ms FROM categories WHERE id = ?1 AND deleted_ms IS NULL",
+                [cat.id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let chosen = stamp(&v);
+    assert!(chosen > 0);
+
+    let preview = v
+        .preview_moneymoney_database(mm.clone(), PW.into(), None)
+        .unwrap();
+    assert!(!preview.replaces_starter_categories);
+    let mut options = options_from(&preview, false);
+    options.accounts.clear();
+    v.import_moneymoney_database(mm, PW.into(), options)
+        .unwrap();
+
+    let after = v
+        .list_categories(None, None)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == cat.id)
+        .unwrap();
+    assert_eq!((after.name, after.role), (cat.name, None));
+    assert_eq!(stamp(&v), chosen);
 }

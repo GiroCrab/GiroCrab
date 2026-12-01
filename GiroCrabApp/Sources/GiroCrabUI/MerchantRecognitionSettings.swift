@@ -63,6 +63,8 @@ struct MerchantRecognitionSettings: View {
             .disabled(!enabled)
         }
         .formStyle(.grouped)
+        // domain rows report failed writes at the top of the pane, like the switches (#2127)
+        .environment(\.merchantDomainError, $writeError)
         // opened, or a vault swap (demo ↔ own): forget the old vault's switches, read and sort
         .task(id: model.vaultRevision) {
             pending = [:]

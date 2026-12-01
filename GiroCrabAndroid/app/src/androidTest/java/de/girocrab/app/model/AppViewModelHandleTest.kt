@@ -1,0 +1,152 @@
+package de.girocrab.app.model
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import de.girocrab.app.security.OwnVault
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * The vault handle now lives for the unlocked session (#1880), the way the Apple client keeps it.
+ * What has to hold: exactly one handle is open at a time, the lock closes it, the background lock
+ * does not (the vault stays unlocked there), and a copy of the vault file is only taken after the
+ * WAL was flushed — otherwise the copy misses committed frames.
+ */
+@RunWith(AndroidJUnit4::class)
+class AppViewModelHandleTest {
+
+    /** Stands in for a native handle; records what the ViewModel did to it. */
+    private class FakeVault(private val failOn: Set<String> = emptySet()) : OwnVault {
+        var closed = false
+        var checkpoints = 0
+
+        override val accountCount: Int get() = 0
+        override val accountNames: List<String> get() = emptyList()
+        override fun writeBackup(destPath: String, password: String) = Unit
+        override fun restoreBackup(backupPath: String, password: String) = Unit
+        override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long = 0L
+        override fun snapshot(): VaultSnapshot = VaultSnapshot()
+
+        override fun checkpoint() {
+            checkpoints++
+            if ("checkpoint" in failOn) throw IllegalStateException("wal_checkpoint: database busy")
+        }
+
+        override fun close() {
+            closed = true
+            if ("close" in failOn) throw IllegalStateException("handle already gone")
+        }
+    }
+
+    @Test
+    fun lockClosesTheSessionHandle() {
+        val vm = AppViewModel()
+        val vault = FakeVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.lock()
+
+        assertTrue("the locked screen must not leave a native handle behind", vault.closed)
+        assertEquals(VaultState.Locked, vm.state.value.vaultState)
+    }
+
+    /** #1428 (2.5): the background lock locks the window, not the vault — so the handle stays. */
+    @Test
+    fun backgroundLockKeepsTheHandle() {
+        val vm = AppViewModel()
+        val vault = FakeVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.lockForBackground()
+
+        assertFalse("a background lock must not close the vault", vault.closed)
+        assertTrue(vm.state.value.backgroundLocked)
+    }
+
+    /** Import after an unlock adopts a second handle; the first one must not leak. */
+    @Test
+    fun secondAdoptionClosesThePreviousHandle() {
+        val vm = AppViewModel()
+        val first = FakeVault()
+        val second = FakeVault()
+        vm.adoptOwnVault(VaultSnapshot(), first)
+
+        vm.adoptOwnVault(VaultSnapshot(), second)
+
+        assertTrue("the replaced handle has to be closed", first.closed)
+        assertFalse("the adopted one stays open", second.closed)
+    }
+
+    @Test
+    fun checkpointRunsOnTheOpenHandle() {
+        val vm = AppViewModel()
+        val vault = FakeVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        assertNull("a clean checkpoint reports nothing", vm.checkpointVault())
+        assertEquals(1, vault.checkpoints)
+    }
+
+    /** A busy checkpoint means the copy would be incomplete: the caller must get a message. */
+    @Test
+    fun busyCheckpointIsReported() {
+        val vm = AppViewModel()
+        vm.adoptOwnVault(VaultSnapshot(), FakeVault(failOn = setOf("checkpoint")))
+
+        val problem = vm.checkpointVault()
+
+        assertNotNull("a failed checkpoint has to reach the caller", problem)
+        assertTrue("unexpected message: $problem", problem!!.contains("Sicherung nicht erstellt"))
+    }
+
+    /** Without a handle there is nothing to flush, and no copy may be presented as a backup. */
+    @Test
+    fun checkpointWithoutHandleIsReported() {
+        val vm = AppViewModel()
+
+        assertNotNull("no vault open means no backup", vm.checkpointVault())
+    }
+
+    /** A close that fails must not keep the data on screen. */
+    @Test
+    fun failingCloseStillLocks() {
+        val vm = AppViewModel()
+        vm.adoptOwnVault(VaultSnapshot(), FakeVault(failOn = setOf("close")))
+
+        vm.lock()
+
+        assertEquals("the state has to be locked even if closing the handle fails", VaultState.Locked, vm.state.value.vaultState)
+        assertTrue("and no snapshot may stay behind", vm.state.value.data.bookings.isEmpty())
+    }
+
+    /**
+     * The import runs on an executor and posts its result later, with no lifecycle check. If the
+     * activity is gone by then, `onCleared` already closed the previous handle — the incoming one
+     * must not be stored, or it would hold the master key with nobody left to close it (review on
+     * #2213).
+     */
+    @Test
+    fun anImportThatArrivesAfterTeardownIsClosedInsteadOfStored() {
+        val store = androidx.lifecycle.ViewModelStore()
+        val vm = androidx.lifecycle.ViewModelProvider(
+            store,
+            androidx.lifecycle.ViewModelProvider.NewInstanceFactory(),
+        )[AppViewModel::class.java]
+        store.clear() // what the activity does on finish: onCleared()
+
+        val late = FakeVault()
+        vm.adoptOwnVault(VaultSnapshot(), late)
+
+        assertTrue("the handle of a dead owner has to be closed", late.closed)
+        assertTrue("nothing may be adopted anymore", vm.state.value.data.bookings.isEmpty())
+        assertEquals(
+            "and the state must not claim an open vault",
+            VaultState.Locked,
+            vm.state.value.vaultState,
+        )
+    }
+}

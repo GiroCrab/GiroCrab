@@ -110,15 +110,19 @@ extension AppModel {
 
     /// Manual domain from the inspector; nil/empty removes the override.
     func setMerchantDomain(_ merchant: MerchantInfo, _ domain: String?) {
+        runCore { try storeMerchantDomain(merchant, domain) }
+    }
+
+    /// Like `setMerchantDomain`, but throws instead of showing the main window's alert:
+    /// Settings › Händler reports the error in its own pane (#2127).
+    func storeMerchantDomain(_ merchant: MerchantInfo, _ domain: String?) throws {
         guard let vault else { return }
-        runCore {
-            let stored = try vault.setMerchantDomain(merchantKey: merchant.key, domain: domain)
-            toast = stored.map {
-                // with online logos off, no logo will appear (#422)
-                onlineLogos ? String(localized: "Domain für \(merchant.name): \($0) – Logo wird geladen")
-                    : String(localized: "Domain für \(merchant.name): \($0)")
-            } ?? String(localized: "Domain-Zuordnung entfernt")
-        }
+        let stored = try vault.setMerchantDomain(merchantKey: merchant.key, domain: domain)
+        toast = stored.map {
+            // with online logos off, no logo will appear (#422)
+            onlineLogos ? String(localized: "Domain für \(merchant.name): \($0) – Logo wird geladen")
+                : String(localized: "Domain für \(merchant.name): \($0)")
+        } ?? String(localized: "Domain-Zuordnung entfernt")
         logoCache = [:]
         logoVersion += 1
         reloadBookings()

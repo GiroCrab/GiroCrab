@@ -10,7 +10,7 @@ import UIKit
 /// more: listed, found by name, and no symbol twice in the catalogue.
 final class SymbolCatalogTests: XCTestCase {
     func testNewSymbolsAreListed() {
-        // All of these exist from macOS 14 / iOS 17 (the deployment target).
+        // All of these exist from macOS 15 / iOS 18 (the deployment target).
         for symbol in ["heart.circle", "pianokeys", "guitars", "play.tv", "dog", "cat", "fish",
                        "chevron.left.forwardslash.chevron.right", "checkmark.seal", "shippingbox",
                        "suitcase.rolling", "list.clipboard", "chair.lounge", "divide.circle"] {

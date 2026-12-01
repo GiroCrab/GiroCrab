@@ -24,8 +24,10 @@ enum BookingDensity: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Spacious always shows the inline details; compact and standard expand the
+    /// selected row in place (#1748).
     func showsDetails(isActive: Bool) -> Bool {
-        self == .spacious || (self == .compact && isActive)
+        self == .spacious || isActive
     }
 
     /// Prefer the already cleaned text, avoiding a duplicate of the row title.

@@ -105,6 +105,10 @@ struct FinTsState {
     /// version (Sparkasse: chipTAN only in v6, v7 only pushTAN; v7 with 913 is 9110, #1641).
     #[serde(default)]
     tan_function_versions: HashMap<String, u32>,
+    /// Two-step function -> DK method and app-approval polling limits from HITANS (#2188);
+    /// replaced by a new BPD version like `tan_function_versions`.
+    #[serde(default)]
+    tan_methods: HashMap<String, bpd::TanMethod>,
     /// Supported versions per business transaction (from BPD "...S" segments).
     versions: HashMap<String, Vec<u32>>,
     /// HKxxx -> TAN required (HIPINS).
@@ -923,6 +927,7 @@ impl BankConnector for FinTsConnector {
                 let upd_ok = tx.is_some_and(allowed);
                 self.log_statement_support(Some(upd_ok));
                 if upd_ok {
+                    let approval_before = self.approval_skipped;
                     match self.statements_pdf(ctx, acc, label).await {
                         Ok(docs) => {
                             crate::depot_debug::log(&format!(
@@ -937,6 +942,8 @@ impl BankConnector for FinTsConnector {
                             e.to_string().chars().take(160).collect::<String>()
                         )),
                     }
+                    // #1997: a skipped automatic statement is only logged, it does not back the scheduled sync off
+                    self.approval_skipped = approval_before;
                 }
             }
             if depot_value_unknown {
