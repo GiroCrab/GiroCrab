@@ -1747,6 +1747,8 @@ public final class AppModel {
                 }
                 vaultState = .locked
                 if let request = requestOwnVaultUnlock { request() } else { unlock() }
+            } else if isMissingKeyRecoveryAllowed {
+                adoptSyncKeyWhileLocked(pasted)
             } else {
                 keyAdoption = .failed(String(localized: "Bitte zuerst Ihren eigenen Tresor öffnen, dann den Schlüssel einfügen."))
             }
@@ -1785,6 +1787,74 @@ public final class AppModel {
                 self.finishKeyAdoption(vault: v)
                 self.keyAdoption = .done
                 self.toast = String(localized: "Tresor-Schlüssel übernommen – iCloud Sync aktiv")
+            } catch {
+                self.keyAdoption = .failed(describe(error)); self.toast = describe(error)
+            }
+        }
+    }
+
+
+    /// Test hooks so recovery tests never touch the user's real vault or Keychain.
+    @ObservationIgnored var recoveryVaultURLOverride: URL?
+    @ObservationIgnored var storeRecoveredKeyHandler: (Data) throws -> Void = { try VaultKeyManager.shared.storeRecoveredKey($0) }
+
+    /// True when the last unlock failed because the keychain entry for an existing vault is missing.
+    public var isMissingKeyRecoveryAllowed: Bool {
+        guard ownVault == nil, !demoActive, case .failed(let msg) = vaultState else { return false }
+        return msg == VaultKeyManager.KeyError.keyMissing.errorDescription
+    }
+
+    /// Recovery when `tresor.girocrab` exists on disk (or in iCloud) while the keychain lost its entry (`KeyError.keyMissing`).
+    private func adoptSyncKeyWhileLocked(_ pasted: Data) {
+        keyAdoption = .working
+        let path = (recoveryVaultURLOverride ?? Self.vaultURL).path
+        let storeKey = storeRecoveredKeyHandler
+        Task {
+            do {
+                let exists = ((try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0) > 0
+                if exists {
+                    let (opened, isEmpty) = try await Self.offMain { () throws -> (Vault, Bool) in
+                        let v = try Vault.open(path: path, key: pasted)
+                        _ = try v.seedStarterCategories()
+                        let connections = (try? v.listBankConnections()) ?? []
+                        return (v, try v.accountCount() == 0 && connections.isEmpty)
+                    }
+                    try storeKey(pasted)
+                    await self.adoptOpenedOwnVault(opened, isEmpty: isEmpty)
+                    if CloudSyncManager.shared.isEnabled {
+                        await CloudSyncManager.shared.waitUntilIdle()
+                        await CloudSyncManager.shared.sync(vault: opened)
+                    }
+                    self.finishKeyAdoption(vault: opened)
+                    self.keyAdoption = .done
+                    self.toast = String(localized: "Tresor-Schlüssel übernommen – iCloud Sync aktiv")
+                } else {
+                    let tempKey = pasted
+                    let opened = try await Self.offMain { () throws -> Vault in
+                        let v = try Vault.open(path: path, key: tempKey)
+                        _ = try v.seedStarterCategories()
+                        return v
+                    }
+                    let cloud = CloudSyncManager.shared
+                    await cloud.waitUntilIdle()
+                    await cloud.sync(vault: opened, remoteKey: pasted, mergeOnly: true)
+                    if let e = cloud.lastError {
+                        try? FileManager.default.removeItem(atPath: path)
+                        self.keyAdoption = .failed(e); self.toast = e; return
+                    }
+                    let hasData = ((try? opened.accountCount()) ?? 0) > 0 || self.connectionsExist(opened)
+                    if !cloud.lastMergeFoundSnapshot && !hasData {
+                        try? FileManager.default.removeItem(atPath: path)
+                        self.keyAdoption = .notFound(KeyAdoptionState.notFoundMessage(location: cloud.location), searched: cloud.folderName)
+                        return
+                    }
+                    try storeKey(pasted)
+                    await self.adoptOpenedOwnVault(opened, isEmpty: !hasData)
+                    await cloud.sync(vault: opened)
+                    self.finishKeyAdoption(vault: opened)
+                    self.keyAdoption = .done
+                    self.toast = String(localized: "Tresor-Schlüssel übernommen – iCloud Sync aktiv")
+                }
             } catch {
                 self.keyAdoption = .failed(describe(error)); self.toast = describe(error)
             }

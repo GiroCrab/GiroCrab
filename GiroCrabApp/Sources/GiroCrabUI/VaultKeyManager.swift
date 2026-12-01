@@ -285,6 +285,13 @@ public final class VaultKeyManager: @unchecked Sendable {
         try replaceStoredKey(with: key, previous: previous, syncing: syncViaICloudKeychain)
     }
 
+    /// Stores a verified vault key when the keychain currently holds none (`KeyError.keyMissing` recovery).
+    public func storeRecoveredKey(_ key: Data) throws {
+        if Self.keychainBypassed { return }
+        destroyKey()
+        try store(key)
+    }
+
     /// Writes `key` in the requested storage mode. A keychain item cannot change
     /// its access control or synchronizable flag in place (`SecItemUpdate`), and
     /// both modes share service/account, so the old item has to go first – but

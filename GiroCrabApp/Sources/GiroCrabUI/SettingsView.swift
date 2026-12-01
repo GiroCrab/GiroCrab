@@ -36,7 +36,6 @@ struct SettingsView: View {
             #endif
             SecuritySettings(showKeySheet: $showKeySheet)
                 .settingsPane(height: 760)   // incl. "Sicherheitssperre für Bankverbindungen"
-                .disabled(!model.isUnlocked)
                 .tabItem { Label("Sicherheit", systemImage: "lock.shield") }
                 .tag(SettingsTab.security)
             #if os(macOS)
@@ -503,7 +502,7 @@ struct SecuritySettings: View {
                 // `--demo-settings security:touchid` shows these rows in the demo (screenshots)
                 if !model.isDemo || model.demoSettingsSheet == "touchid" {
                     Toggle("Beim Entsperren \(VaultKeyManager.shared.biometryName) verlangen", isOn: $requireBiometrics)
-                        .disabled(model.isDemo)
+                        .disabled(model.isDemo || !model.isUnlocked)
                         .onChange(of: requireBiometrics) { _, on in
                             // the demo (screenshot rows) never changes the real key protection
                             guard !model.isDemo, on != VaultKeyManager.shared.requireBiometrics else { return }
@@ -516,7 +515,7 @@ struct SecuritySettings: View {
                             }
                         }
                     // read-only in the demo: these are the real device settings
-                    if requireBiometrics { MacAutoLockRows().disabled(model.isDemo) }
+                    if requireBiometrics { MacAutoLockRows().disabled(model.isDemo || !model.isUnlocked) }
                 }
                 #endif
                 LabeledContent("Datei") { Text(vaultPath).sensitive() } // the path names the user
@@ -780,7 +779,7 @@ struct ICloudSyncSection: View {
                 Button(sync.isSyncing ? LocalizedStringKey("Synchronisiere …") : LocalizedStringKey("Jetzt synchronisieren"), systemImage: "arrow.triangle.2.circlepath") {
                     model.syncNow()
                 }
-                .disabled(sync.isSyncing)
+                .disabled(sync.isSyncing || !model.hasOwnVault)
                 if sync.isSyncing { ProgressView().controlSize(.small) }
                 if let d = sync.lastSync {
                     LabeledContent("Letzter Sync", value: d.formatted(date: .abbreviated, time: .shortened))
@@ -818,6 +817,7 @@ struct ICloudSyncSection: View {
                                 .monospacedDigit()
                         }
                     }
+                    .disabled(!model.isUnlocked)
                     .confirmationDialog("Tresor-Schlüssel kopieren?", isPresented: $confirmKeyCopy, titleVisibility: .visible) {
                         Button("Schlüssel kopieren") {
                             Task {
@@ -837,6 +837,7 @@ struct ICloudSyncSection: View {
                         Text("Der Schlüssel entschlüsselt Ihren gesamten Tresor. Er liegt 60 Sekunden in der Zwischenablage, nicht als Text. Über die geteilte Zwischenablage (Handoff, gleicher Apple Account) übernehmen Sie ihn auf dem anderen Gerät mit „Schlüssel einfügen …“ › „Aus Zwischenablage einfügen“; danach wird er dort aus der Zwischenablage gelöscht.")
                     }
                     Button("Schlüssel einfügen …", systemImage: "square.and.pencil") { showKeySheet = true }
+                        .disabled(!model.isUnlocked && !model.isMissingKeyRecoveryAllowed)
                 }
                 #if os(iOS)
                 // Two plain buttons in one Form row: iOS fires both on every tap, so
@@ -1014,8 +1015,14 @@ private struct SettingsPaneFrame: ViewModifier {
     @Environment(\.textScale) private var scale
     let height: CGFloat
 
+    private var clampedHeight: CGFloat {
+        let visible = NSScreen.main?.visibleFrame.height ?? 900
+        // Leave room for the macOS window title bar and tab toolbar so the footer is never clipped.
+        return max(360, min(height, visible - 110))
+    }
+
     func body(content: Content) -> some View {
-        content.frame(width: 680 * scale, height: height)
+        content.frame(width: 680 * scale, height: clampedHeight)
     }
 }
 #endif
