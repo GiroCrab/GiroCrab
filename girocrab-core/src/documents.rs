@@ -5,6 +5,10 @@
 //! connectors (Trade Republic timelineDetailV2, comdirect PostBox, FinTS
 //! HKEKA) or by drag & drop; dropped files are matched to a booking by
 //! amount, date and merchant name.
+//!
+//! A receipt can also be a reference to a document kept elsewhere (#590,
+//! `document_links.rs`): the lists here return both kinds as [`DocumentInfo`],
+//! a reference with `link_url` set and a negative `id`.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -56,6 +60,13 @@ pub struct DocumentInfo {
     pub file_name: String,
     pub size_bytes: u64,
     pub source_url: String,
+    /// Set for a receipt that is only a reference (#590): the `http(s)` URL
+    /// the app opens in the browser. Such a document has no file
+    /// (`size_bytes` 0, empty `mime_type`) and a negative `id`. Empty for a
+    /// file stored in the vault.
+    #[uniffi(default = "")]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub link_url: String,
     pub doc_date: String,
     pub created_at: i64,
     /// "METRO · −56,13 EUR · 2026-11-07" (empty if not linked)
@@ -610,24 +621,43 @@ fn label(b: &Booking) -> String {
     )
 }
 
-/// `merchants`: the vault's merchant recognition, so the booking reads as in the list (#1373).
-fn row_to_info(
-    r: &rusqlite::Row,
+/// "METRO · −56,13 EUR · 2026-11-07" from the columns of the linked booking
+/// (empty without one). `merchants`: the vault's merchant recognition, so the
+/// booking reads as in the list (#1373).
+pub(crate) fn booking_label_of(
     merchants: &crate::merchants::MerchantRules,
-) -> rusqlite::Result<DocumentInfo> {
-    let cp: Option<String> = r.get(12)?;
-    let amount: Option<i64> = r.get(13)?;
-    let date: Option<String> = r.get(14)?;
-    let purpose: Option<String> = r.get(16)?;
-    let booking_label = match (cp, amount, date) {
+    counterparty: Option<String>,
+    purpose: Option<String>,
+    amount_cents: Option<i64>,
+    currency: Option<String>,
+    booking_date: Option<String>,
+) -> String {
+    match (counterparty, amount_cents, booking_date) {
         (Some(cp), Some(a), Some(d)) => {
             // as the booking list names it: the purpose decides behind payment services,
             // and without a counterparty
             let m = merchants.resolve(&cp, purpose.as_deref().unwrap_or(""));
-            format!("{} · {} · {}", m.name, format_cents(a, "EUR".into()), d)
+            let currency = currency
+                .filter(|c| !c.is_empty())
+                .unwrap_or_else(|| "EUR".into());
+            format!("{} · {} · {}", m.name, format_cents(a, currency), d)
         }
         _ => String::new(),
-    };
+    }
+}
+
+fn row_to_info(
+    r: &rusqlite::Row,
+    merchants: &crate::merchants::MerchantRules,
+) -> rusqlite::Result<DocumentInfo> {
+    let booking_label = booking_label_of(
+        merchants,
+        r.get(12)?,
+        r.get(16)?,
+        r.get(13)?,
+        r.get(17)?,
+        r.get(14)?,
+    );
     Ok(DocumentInfo {
         id: r.get(0)?,
         booking_id: r.get(1)?,
@@ -638,6 +668,7 @@ fn row_to_info(
         file_name: r.get(6)?,
         size_bytes: r.get::<_, i64>(7)? as u64,
         source_url: r.get(8)?,
+        link_url: String::new(),
         doc_date: r.get(9)?,
         created_at: r.get(10)?,
         account_name: r.get::<_, Option<String>>(11)?.unwrap_or_default(),
@@ -650,7 +681,7 @@ fn row_to_info(
 /// `ON DELETE SET NULL` did): `t` and `da` only join live rows.
 const SELECT_INFO: &str = "SELECT d.id, t.id, COALESCE(da.id, t.account_id), d.title, d.doc_type, d.mime_type, d.file_name,
         length(d.pdf_bytes), d.source_url, COALESCE(NULLIF(d.doc_date,''), t.booking_date, ''), d.created_at, a.name,
-        t.counterparty, t.amount_cents, t.booking_date, d.seen_at IS NOT NULL, t.purpose
+        t.counterparty, t.amount_cents, t.booking_date, d.seen_at IS NOT NULL, t.purpose, t.currency
    FROM booking_documents d
    LEFT JOIN transactions t ON t.id = d.booking_id AND t.deleted_ms IS NULL
    LEFT JOIN accounts da ON da.id = d.account_id AND da.deleted_ms IS NULL
@@ -738,34 +769,30 @@ fn list_all_documents_sql() -> String {
     )
 }
 
-#[uniffi::export]
-impl Vault {
-    pub fn list_documents_for_booking(
-        &self,
-        booking_id: i64,
-    ) -> Result<Vec<DocumentInfo>, CoreError> {
-        let db = self.db()?;
-        let merchants = self.merchant_rules(&db)?;
-        let mut st = db.prepare(&format!(
-            "{SELECT_INFO} WHERE d.booking_id = ?1 AND t.id IS NOT NULL ORDER BY d.doc_date DESC, d.id DESC"
-        ))?;
-        let rows = st
-            .query_map([booking_id], |r| row_to_info(r, &merchants))?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+/// Adds the references (#590) to the stored files of a list, newest first
+/// like the files alone; on one day the files come first.
+fn with_links(mut docs: Vec<DocumentInfo>, links: Vec<DocumentInfo>) -> Vec<DocumentInfo> {
+    if links.is_empty() {
+        return docs;
     }
+    docs.extend(links);
+    // stable: files keep the order of their query
+    docs.sort_by(|a, b| b.doc_date.cmp(&a.doc_date));
+    docs
+}
 
-    pub fn list_all_documents(
+impl Vault {
+    /// The stored files of the document list, newest first, without the
+    /// references (#590): what the exporters write, and half of
+    /// `list_all_documents`. `search` is the `LIKE` pattern of the filter.
+    fn list_stored_documents(
         &self,
-        filter: DocumentFilter,
+        db: &Connection,
+        merchants: &crate::merchants::MerchantRules,
+        filter: &DocumentFilter,
+        search: Option<&str>,
     ) -> Result<Vec<DocumentInfo>, CoreError> {
-        let db = self.db()?;
-        let merchants = self.merchant_rules(&db)?;
         let mut st = db.prepare(&list_all_documents_sql())?;
-        let search = filter
-            .search
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| format!("%{}%", s.trim()));
         let rows = st
             .query_map(
                 params![
@@ -775,13 +802,62 @@ impl Vault {
                     filter.unlinked_only as i64,
                     filter.connection_id
                 ],
-                |r| row_to_info(r, &merchants),
+                |r| row_to_info(r, merchants),
             )?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
+    /// Every stored file, for the exporters: a reference has no file.
+    fn list_all_stored_documents(&self) -> Result<Vec<DocumentInfo>, CoreError> {
+        let db = self.db()?;
+        let merchants = self.merchant_rules(&db)?;
+        self.list_stored_documents(&db, &merchants, &DocumentFilter::default(), None)
+    }
+}
+
+#[uniffi::export]
+impl Vault {
+    /// Stored files and references (#590) of a booking, newest first by the
+    /// date shown (a file without one has its booking's), so the files keep
+    /// their order when a reference joins them.
+    pub fn list_documents_for_booking(
+        &self,
+        booking_id: i64,
+    ) -> Result<Vec<DocumentInfo>, CoreError> {
+        let db = self.db()?;
+        let merchants = self.merchant_rules(&db)?;
+        let mut st = db.prepare(&format!(
+            "{SELECT_INFO} WHERE d.booking_id = ?1 AND t.id IS NOT NULL
+              ORDER BY COALESCE(NULLIF(d.doc_date,''), t.booking_date) DESC, d.id DESC"
+        ))?;
+        let rows = st
+            .query_map([booking_id], |r| row_to_info(r, &merchants))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let links = crate::document_links::list_for_booking(&db, &merchants, booking_id)?;
+        Ok(with_links(rows, links))
+    }
+
+    pub fn list_all_documents(
+        &self,
+        filter: DocumentFilter,
+    ) -> Result<Vec<DocumentInfo>, CoreError> {
+        let db = self.db()?;
+        let merchants = self.merchant_rules(&db)?;
+        let search = filter
+            .search
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| format!("%{}%", s.trim()));
+        let rows = self.list_stored_documents(&db, &merchants, &filter, search.as_deref())?;
+        let links = crate::document_links::list_all(&db, &merchants, &filter, search.as_deref())?;
+        Ok(with_links(rows, links))
+    }
+
     /// Marks documents read (`seen` true) or unread. Returns how many changed.
+    /// Only stored files have a read status: a linked receipt (#590,
+    /// `link_url` set) is always read and never counts here, so front ends
+    /// offer "unread" for files only.
     pub fn mark_documents_seen(&self, doc_ids: Vec<i64>, seen: bool) -> Result<u32, CoreError> {
         let db = self.db()?;
         mark_seen(&db, &doc_ids, seen)
@@ -810,7 +886,11 @@ impl Vault {
         )? as u32)
     }
 
+    /// The file of a stored document. A reference (#590) has none.
     pub fn get_document_bytes(&self, doc_id: i64) -> Result<Vec<u8>, CoreError> {
+        if crate::document_links::row_id_of(doc_id).is_some() {
+            return Err(crate::document_links::no_file());
+        }
         let db = self.db()?;
         db.query_row(
             "SELECT pdf_bytes FROM booking_documents WHERE id = ?1",
@@ -893,9 +973,12 @@ impl Vault {
         Ok(id)
     }
 
-    /// Re-links (or unlinks) a document.
+    /// Re-links (or unlinks) a document, stored file or reference (#590).
     pub fn link_document(&self, doc_id: i64, booking_id: Option<i64>) -> Result<(), CoreError> {
         let mut db = self.db()?;
+        if let Some(row) = crate::document_links::row_id_of(doc_id) {
+            return crate::document_links::relink(&db, row, booking_id);
+        }
         let tx = db.transaction()?;
         let changed = tx.execute(
             "UPDATE booking_documents SET booking_id = ?1,
@@ -939,6 +1022,9 @@ impl Vault {
                 });
             }
         }
+        if let Some(row) = crate::document_links::row_id_of(doc_id) {
+            return crate::document_links::set_account(&db, row, account_id);
+        }
         let previous: Option<Option<i64>> = db
             .query_row(
                 "SELECT account_id FROM booking_documents WHERE id = ?1",
@@ -970,8 +1056,13 @@ impl Vault {
         Ok(())
     }
 
+    /// Deletes a stored file, or a reference (#590): then only the
+    /// reference goes, the document it points at is not touched.
     pub fn delete_document(&self, doc_id: i64) -> Result<(), CoreError> {
         let mut db = self.db()?;
+        if let Some(row) = crate::document_links::row_id_of(doc_id) {
+            return crate::document_links::delete(&db, row);
+        }
         let tx = db.transaction()?;
         tx.execute("DELETE FROM booking_documents WHERE id = ?1", [doc_id])?;
         tx.execute(
@@ -1078,7 +1169,11 @@ impl Vault {
     }
 
     /// Writes one document. `dest_path` may be a folder or a full file path.
+    /// A reference (#590) has no file to write.
     pub fn export_document(&self, doc_id: i64, dest_path: String) -> Result<String, CoreError> {
+        if crate::document_links::row_id_of(doc_id).is_some() {
+            return Err(crate::document_links::no_file());
+        }
         let db = self.db()?;
         let (name, bytes): (String, Vec<u8>) = db
             .query_row(
@@ -1107,7 +1202,8 @@ impl Vault {
     }
 
     /// Exports every document into `dest_dir/<Jahr>/<Datum>_<Händler>_<Titel>.pdf`
-    /// (für die Steuererklärung). Returns the number of files written.
+    /// (für die Steuererklärung). References (#590) are skipped: their
+    /// documents are not in the vault. Returns the number of files written.
     pub fn export_all_documents(&self, dest_dir: String) -> Result<u32, CoreError> {
         self.export_documents(dest_dir, Vec::new(), tr("GiroCrab-Belege").to_string())
     }
@@ -1121,8 +1217,9 @@ impl Vault {
         subfolder: String,
     ) -> Result<u32, CoreError> {
         let wanted: HashSet<i64> = doc_ids.into_iter().collect();
+        // stored files only: a reference (#590) has no file to write
         let docs: Vec<DocumentInfo> = self
-            .list_all_documents(DocumentFilter::default())?
+            .list_all_stored_documents()?
             .into_iter()
             .filter(|d| wanted.is_empty() || wanted.contains(&d.id))
             .collect();
@@ -1219,7 +1316,8 @@ impl Vault {
     /// Copies every document not mirrored yet into
     /// `dest_dir/<Konto>/<Jahr>/<Datum>_<Händler>_<Titel>.pdf` (GitHub #57,
     /// e.g. a folder in iCloud Drive). Existing files are never overwritten.
-    /// Returns the number of files written.
+    /// References (#590) have no file and are skipped. Returns the number of
+    /// files written.
     pub fn mirror_new_documents(&self, dest_dir: String) -> Result<u32, CoreError> {
         let base = std::path::Path::new(&dest_dir);
         if dest_dir.trim().is_empty() || !base.is_dir() {
@@ -1242,7 +1340,7 @@ impl Vault {
         };
         let mut written = 0u32;
         for d in self
-            .list_all_documents(DocumentFilter::default())?
+            .list_all_stored_documents()?
             .into_iter()
             .filter(|d| pending.contains(&d.id))
         {

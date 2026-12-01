@@ -66,7 +66,7 @@ struct BookingStreamView: View {
                         if !emptyVault && model.scope != .investments {
                             MerchantLogoTipView()
                         }
-                        StreamAnalysisCards(isOverview: isOverview, isNewBookings: isNewBookings, hasAccounts: !model.allAccounts.isEmpty)
+                        StreamAnalysisCards(isOverview: isOverview, isNewBookings: isNewBookings, hasAccounts: !model.allAccounts.isEmpty && !model.isOrderSelection)
                         if model.isLoadingSelection {
                             ProgressView().controlSize(.small)
                                 .frame(maxWidth: .infinity)
@@ -320,7 +320,7 @@ private struct StreamAnalysisCards: View {
 
     var body: some View {
         let cards = ViewLayout.cards(statistics: showStatistics, budgets: showBudgets)
-        if model.scope == .investments {
+        if model.showsInvestmentDashboard {
             InvestmentDashboardView()
         } else if cards.any, !isNewBookings, hasAccounts, isOverview || showAnalytics {
             // Overview: always; single account: only when toggled on.
@@ -1483,11 +1483,7 @@ struct WindowTitle: ViewModifier {
     func body(content: Content) -> some View {
         #if os(macOS)
         let title = redaction.isDisjoint(with: [.personal, .labels]) ? model.title : "GiroCrab"
-        if #available(macOS 15.0, *) {
-            content.navigationTitle(title).toolbar(removing: .title)
-        } else {
-            content.navigationTitle(title)
-        }
+        content.navigationTitle(title).toolbar(removing: .title)
         #else
         content.navigationTitle("")
         #endif

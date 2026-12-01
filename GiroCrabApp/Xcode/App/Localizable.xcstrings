@@ -5519,17 +5519,6 @@
         }
       }
     },
-    "Anlagegold (Münzen und Barren) mit 999,9 ‰ Feingehalt." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Investment gold (coins and bars) with 999.9 ‰ fineness."
-          }
-        }
-      }
-    },
     "Anlageklasse" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5559,6 +5548,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Asset classes · Gross assets"
+          }
+        }
+      }
+    },
+    "Anlagemünzen und -barren mit %@ ‰ Feingehalt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Investment coins and bars with %@ ‰ fineness."
           }
         }
       }
@@ -7819,6 +7819,17 @@
         }
       }
     },
+    "Bei „Bitte wählen“ passen mehrere Konten zur IBAN. Wählen Sie das Ziel, „Neues Konto“ oder nehmen Sie das Konto aus dem Import." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For “Please choose”, several accounts match the IBAN. Choose the target, “New account”, or leave the account out of the import."
+          }
+        }
+      }
+    },
     "Bei „Nur Symbol“ steht der Betrag nur im Popover." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8446,6 +8457,17 @@
         }
       }
     },
+    "Bestellkonto" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Order account"
+          }
+        }
+      }
+    },
     "Bestellliste %@ …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8540,6 +8562,17 @@
         }
       }
     },
+    "Bestellungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Orders"
+          }
+        }
+      }
+    },
     "Bestellungen abrufen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8558,6 +8591,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fetching orders"
+          }
+        }
+      }
+    },
+    "Bestellwert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Order value"
           }
         }
       }
@@ -11765,13 +11809,13 @@
         }
       }
     },
-    "Der Wert folgt dem täglichen Goldpreis (EUR je Feinunze, Frankfurter API). Abgefragt werden nur Metall und Zeitraum." : {
+    "Der Wert folgt dem täglichen Metallkurs (EUR je Feinunze, Frankfurter API). Abgefragt werden nur Metall und Zeitraum." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The value follows the daily gold price (EUR per troy ounce, Frankfurter API). Only the metal and the date range are requested."
+            "value" : "The value follows the daily metal price (EUR per troy ounce, Frankfurter API). Only the metal and the date range are requested."
           }
         }
       }
@@ -16239,13 +16283,13 @@
         }
       }
     },
-    "Feingold je Stück" : {
+    "Feingewicht je Stück" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fine gold per piece"
+            "value" : "Fine weight per piece"
           }
         }
       }
@@ -17010,13 +17054,13 @@
         }
       }
     },
-    "Für diesen Tag hat die Kurs-API keinen Goldpreis (die Daten reichen etwa bis 2000 zurück). Ihr Wert gilt bis zum ersten verfügbaren Kurs und wird nie überschrieben." : {
+    "Für diesen Tag hat die Kurs-API keinen Kurs (die Daten reichen etwa bis 2000 zurück). Ihr Wert gilt bis zum ersten verfügbaren Kurs und wird nie überschrieben." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The price API has no gold price for this day (its data goes back to about 2000). Your value applies until the first available price and is never overwritten."
+            "value" : "The price API has no price for this day (its data goes back to about 2000). Your value applies until the first available price and is never overwritten."
           }
         }
       }
@@ -18334,72 +18378,6 @@
         }
       }
     },
-    "Goldpreis aktualisieren" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Update gold price"
-          }
-        }
-      }
-    },
-    "Goldpreis aktualisiert" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gold price updated"
-          }
-        }
-      }
-    },
-    "Goldpreis je Feinunze" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gold price per troy ounce"
-          }
-        }
-      }
-    },
-    "Goldpreis jetzt abrufen" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fetch the gold price now"
-          }
-        }
-      }
-    },
-    "Goldpreis konnte nicht geladen werden: %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gold price could not be loaded: %@"
-          }
-        }
-      }
-    },
-    "Goldpreis vom %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gold price of %@"
-          }
-        }
-      }
-    },
     "Google" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18859,6 +18837,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Credit (refund)"
+          }
+        }
+      }
+    },
+    "Gutschriften" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credits"
           }
         }
       }
@@ -23476,6 +23465,17 @@
         }
       }
     },
+    "Kurs je Feinunze" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Price per troy ounce"
+          }
+        }
+      }
+    },
     "Kurs vom %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24785,6 +24785,61 @@
         }
       }
     },
+    "Metallkurs vom %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Metal price of %@"
+          }
+        }
+      }
+    },
+    "Metallkurse aktualisieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update metal prices"
+          }
+        }
+      }
+    },
+    "Metallkurse aktualisiert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Metal prices updated"
+          }
+        }
+      }
+    },
+    "Metallkurse jetzt abrufen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch metal prices now"
+          }
+        }
+      }
+    },
+    "Metallkurse konnten nicht geladen werden: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Metal prices could not be loaded: %@"
+          }
+        }
+      }
+    },
     "Metzgerei" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25379,6 +25434,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "By Group"
+          }
+        }
+      }
+    },
+    "Nach Gutschriften" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After credits"
           }
         }
       }
@@ -27671,6 +27737,28 @@
         }
       }
     },
+    "Nur dieses Konto abgerufen. Ganze Verbindung noch nie." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetched this account only. Whole connection: never."
+          }
+        }
+      }
+    },
+    "Nur dieses Konto abgerufen. Ganze Verbindung: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetched this account only. Whole connection: %@"
+          }
+        }
+      }
+    },
     "Nur eine Bewertung: %@ · %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28051,13 +28139,13 @@
         }
       }
     },
-    "Ohne Kaufpreis gilt der Goldwert am Kaufdatum." : {
+    "Ohne Kaufpreis gilt der Metallwert am Kaufdatum." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Without a purchase price, the gold value on the purchase date is used."
+            "value" : "Without a purchase price, the metal value on the purchase date is used."
           }
         }
       }
@@ -28640,6 +28728,17 @@
         }
       }
     },
+    "Palladium" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Palladium"
+          }
+        }
+      }
+    },
     "Papier" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28966,6 +29065,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Plan"
+          }
+        }
+      }
+    },
+    "Platin" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Platinum"
           }
         }
       }
@@ -31608,6 +31718,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "You’re looking at fictional demo data. Your own vault stays unchanged."
+          }
+        }
+      }
+    },
+    "Silber" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Silver"
           }
         }
       }
@@ -34395,6 +34516,17 @@
         }
       }
     },
+    "Umbuchung erkannt: Die Kategorie der Buchung zählt nicht als Einnahme oder Ausgabe." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer detected: the booking's category does not count as income or expense."
+          }
+        }
+      }
+    },
     "Umfang" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35903,6 +36035,17 @@
         }
       }
     },
+    "Vor Gutschriften" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Before credits"
+          }
+        }
+      }
+    },
     "Voraussichtlich noch" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35925,13 +36068,13 @@
         }
       }
     },
-    "Vorbelegt mit dem Goldwert am Kaufdatum. Ohne eigene Angabe gilt dieser Wert." : {
+    "Vorbelegt mit dem Metallwert am Kaufdatum. Ohne eigene Angabe gilt dieser Wert." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Prefilled with the gold value on the purchase date. Unless you enter your own price, this value applies."
+            "value" : "Prefilled with the metal value on the purchase date. Unless you enter your own price, this value applies."
           }
         }
       }
@@ -37671,6 +37814,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shows the balance after each booking and at the end of each day, to check it against the bank statement. For several accounts, the sum of the euro accounts without depots and loans. Within a day the order may differ from the bank's; the end-of-day balance is always exact. Can also be switched in the View menu."
+          }
+        }
+      }
+    },
+    "Zeigt unter dem Kontostand, wann das Konto zuletzt abgerufen wurde, mit der ganzen Bankverbindung oder einzeln. Nur in der Ansicht eines einzelnen Kontos und bei ausgeklapptem Kopfbereich. Auch im Menü Ansicht umschaltbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows below the balance when the account was last fetched, with the whole bank connection or on its own. Only in the view of a single account with the header expanded. Can also be toggled in the View menu."
           }
         }
       }

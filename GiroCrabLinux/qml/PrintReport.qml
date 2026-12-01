@@ -45,6 +45,11 @@ QtObject {
         })
     }
 
+    /// Linux addition: about how many A4 pages `n` rows fill (measured: 44,474 demo bookings
+    /// with the default options gave 1,729 pages, about 26 rows a page). For the hint in the
+    /// print dialog and while the report is laid out, which takes about a minute at that size.
+    function pageEstimate(n) { return Math.max(1, Math.ceil(n / 26)) }
+
     function totals(list) {
         let income = 0, expense = 0
         for (const r of list) { if (r.amount_cents > 0) income += r.amount_cents; else expense += r.amount_cents }

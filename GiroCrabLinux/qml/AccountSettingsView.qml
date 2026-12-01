@@ -42,7 +42,8 @@ Sheet {
         original = a
         nameField.text = a.name
         ownerField.text = a.owner || ""
-        kindBox.currentIndex = Math.max(0, AppModel.accountKindChoices.findIndex(k => k.id === a.kind))
+        // -1 = a kind the picker does not list: nothing selected, and `save` keeps the stored kind
+        kindBox.currentIndex = AppModel.accountKindChoices.findIndex(k => k.id === a.kind)
         showsOpeningBalance = AppModel.canSetOpeningBalance(a)
         openingField.text = a.opening_balance_cents !== null && a.opening_balance_cents !== undefined ? Fmt.plain(a.opening_balance_cents) : ""
         noteField.text = a.note || ""
@@ -61,7 +62,7 @@ Sheet {
         const a = Object.assign({}, original)
         const newName = nameField.text.trim()
         const owner = ownerField.text.trim()
-        const kind = AppModel.accountKindChoices[kindBox.currentIndex].id
+        const kind = (AppModel.accountKindChoices[kindBox.currentIndex] || { id: a.kind }).id
         const note = noteField.text.trim()
         const bankLabel = bankLabelValue()
         if (newName !== a.name) { if (!AppModel.renameAccount(a.id, newName)) return; a.name = newName; original = Object.assign({}, a) }

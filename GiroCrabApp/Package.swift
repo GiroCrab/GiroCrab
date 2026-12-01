@@ -1,5 +1,5 @@
 // swift-tools-version:5.10
-// GiroCrab – SwiftUI multiplatform front end (macOS 14+, iOS 17+).
+// GiroCrab – SwiftUI multiplatform front end (macOS 15+, iOS 18+).
 //
 // Run ./build-xcframework.sh first: it produces ../generated/GiroCrabCorePackage
 // (the Rust core + UniFFI Swift bindings).
@@ -15,7 +15,7 @@ import PackageDescription
 
 let package = Package(
     name: "GiroCrabApp",
-    platforms: [.macOS(.v14), .iOS(.v17)],
+    platforms: [.macOS("15.0"), .iOS("18.0")],
     products: [
         .library(name: "GiroCrabUI", targets: ["GiroCrabUI"]),
         .executable(name: "GiroCrabMac", targets: ["GiroCrabMac"]),

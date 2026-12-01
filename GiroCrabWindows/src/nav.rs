@@ -216,11 +216,12 @@ pub fn kind_label(k: AccountKind) -> &'static str {
         AccountKind::Brokerage => "Depots",
         AccountKind::Cash => "Bargeld",
         AccountKind::Loan => "Darlehen",
+        AccountKind::Order => "Bestellkonten",
     }
 }
 
 /// Order of the account kinds in "Kontoart" mode.
-const KIND_ORDER: [AccountKind; 9] = [
+const KIND_ORDER: [AccountKind; 10] = [
     AccountKind::Checking,
     AccountKind::Savings,
     AccountKind::TimeDeposit,
@@ -230,6 +231,7 @@ const KIND_ORDER: [AccountKind; 9] = [
     AccountKind::Brokerage,
     AccountKind::Cash,
     AccountKind::Loan,
+    AccountKind::Order,
 ];
 
 /// Accounts that count as "new" in the badge: archived accounts are skipped by syncs.
@@ -341,6 +343,7 @@ fn account_icon(kind: AccountKind) -> &'static str {
         AccountKind::CreditCard | AccountKind::PaymentService => "card",
         AccountKind::Brokerage => "chart",
         AccountKind::Loan => "house",
+        AccountKind::Order => "package",
     }
 }
 
@@ -787,6 +790,7 @@ mod tests {
             budget_cents: None,
             role: None,
             effective_role: girocrab_core::CategoryRole::Consumption,
+            inherited_role: girocrab_core::CategoryRole::Consumption,
         }
     }
 

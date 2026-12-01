@@ -235,7 +235,55 @@ fn hand_typed_prices_win_and_missing_prices_are_reported() {
     api_prices(&v, &[("1995-03-01", 999_00)]);
     let it = &v.list_asset_items(acc).unwrap()[0];
     assert_eq!(it.holding.purchase_price_cents, 300_00);
-    assert!(v.set_asset_price("XAG".into(), days_ago(1), 1).is_err());
+    assert!(v.set_asset_price("XRH".into(), days_ago(1), 1).is_err());
+}
+
+#[test]
+fn every_metal_is_valued_by_its_own_price() {
+    let (v, _p) = temp_vault();
+    let acc = v.create_tangible_account("Tresor".into()).unwrap();
+    // silver: 1 oz at 999 ‰, platinum: 1 oz at 999.5 ‰
+    let mut silver = gold("Silbermünze", &days_ago(10), 10.0, None);
+    silver.price_source = "XAG".into();
+    silver.purity_permille = 999.0;
+    let mut platinum = gold("Platinbarren", &days_ago(10), 1.0, None);
+    platinum.price_source = "XPT".into();
+    platinum.purity_permille = 999.5;
+    v.save_asset_item(acc, None, silver).unwrap();
+    v.save_asset_item(acc, None, platinum).unwrap();
+    {
+        let db = v.db().unwrap();
+        // each metal is asked for once; nothing for metals no item uses
+        let plan: Vec<String> = fetch_plan(&db, false)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.0)
+            .collect();
+        assert_eq!(plan.len(), 2);
+        assert!(plan.contains(&"XAG".to_string()) && plan.contains(&"XPT".to_string()));
+        store_api_prices(&db, "XAU", &[(days_ago(5), 3_000_00)]).unwrap();
+        store_api_prices(&db, "XAG", &[(days_ago(5), 40_00)]).unwrap();
+        store_api_prices(&db, "XPT", &[(days_ago(5), 1_200_00)]).unwrap();
+        refresh_balances(&db).unwrap();
+    }
+    let items = v.list_asset_items(acc).unwrap();
+    let value = |name: &str| {
+        items
+            .iter()
+            .find(|i| i.setup.name == name)
+            .unwrap()
+            .holding
+            .value_cents
+    };
+    // the gold price values neither of them
+    assert_eq!(
+        value("Silbermünze"),
+        (40_00f64 * 0.999 * 10.0).round() as i64
+    );
+    assert_eq!(value("Platinbarren"), (1_200_00f64 * 0.9995).round() as i64);
+    // a missing price is typed in for the item's own metal
+    v.set_asset_price("XPD".into(), days_ago(1), 900_00)
+        .unwrap();
 }
 
 #[test]

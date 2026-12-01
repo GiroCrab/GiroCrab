@@ -2609,13 +2609,57 @@ fn only_a_tan_demand_for_a_period_beyond_90_days_calls_for_the_period_hint() {
     assert!(dialog::tan_beyond_free_period(&ctx(91), &bank("0030")));
     // what banks serve without a TAN: a shorter period would not help
     assert!(!dialog::tan_beyond_free_period(&ctx(90), &bank("0030")));
-    // the request is sent with the login's start, not with one account's
+    // the hint looks at the login's start (its earliest account's), not at one account's
     let mut mixed = ctx(30);
     mixed.since_by_account.insert(IBAN_A.into(), days_ago(730));
     assert!(!dialog::tan_beyond_free_period(&mixed, &bank("0030")));
     // other answers are no TAN demand for a period
     assert!(!dialog::tan_beyond_free_period(&ctx(730), &bank("9050")));
     assert!(!dialog::tan_beyond_free_period(&ctx(730), &bank("3956")));
+}
+
+/// HKCAZ with its start date ("HKCAZ from=20250101"), any other segment by its id.
+fn hkcaz_with_start(s: &syntax::Segment) -> String {
+    if s.id() == "HKCAZ" {
+        format!("HKCAZ from={}", s.get(4, 0))
+    } else {
+        s.id().to_string()
+    }
+}
+
+#[tokio::test]
+async fn each_account_asks_for_its_bookings_from_its_own_start() {
+    // VR-Bank: a savings account without bookings for months must not pull the current
+    // account's request back with it. Beyond 90 days the bank wants an app approval for a
+    // payment account (3955) on every sync of the whole login, never for one account alone.
+    let (url, seen) = mock_bank_with(vec![ACCEPT], hkcaz_with_start);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![
+        upd_acc("0532013000", "", IBAN_A, "Sparkonto", &["HKCAZ"]),
+        upd_acc("0000202051", "", IBAN_B, "Girokonto", &["HKCAZ"]),
+    ];
+    let (dormant, current) = (days_ago(400), days_ago(5));
+    let ctx = ConnectContext {
+        since: dormant.clone(),
+        since_by_account: [
+            (IBAN_A.to_string(), dormant.clone()),
+            (IBAN_B.to_string(), current.clone()),
+        ]
+        .into(),
+        ..test_ctx()
+    };
+    c.fetch(&ctx).await.unwrap();
+    let requests: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .flatten()
+        .filter(|i| i.starts_with("HKCAZ"))
+        .cloned()
+        .collect();
+    let from = |d: &str| format!("HKCAZ from={}", d.replace('-', ""));
+    assert_eq!(requests, [from(&dormant), from(&current)]);
 }
 
 #[test]

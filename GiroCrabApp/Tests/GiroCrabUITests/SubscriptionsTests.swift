@@ -491,6 +491,36 @@ final class SubscriptionsTests: XCTestCase {
         XCTAssertFalse(model.isSubscription(first))
     }
 
+    /// #2026: a detected series takes an own name; an empty name falls back to the detected one.
+    @MainActor
+    func testDetectedSeriesCanBeRenamed() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.refreshRecurring()
+        let first = try XCTUnwrap(model.recurring.first { $0.amountCents < 0 }, "the demo vault has recurring expenses")
+        model.setSubscription(first, marked: true)
+        var item = try XCTUnwrap(model.subscriptionItems.first { $0.id == first.seriesKey })
+        XCTAssertEqual(item.name, first.name)
+
+        var details = item.details
+        details.name = "  Handyvertrag  "
+        model.setSubscriptionDetails(item, details)
+        model.subscriptionData = SubscriptionData()
+        model.loadSubscriptionData()
+        item = try XCTUnwrap(model.subscriptionItems.first { $0.id == first.seriesKey })
+        XCTAssertEqual(item.name, "Handyvertrag")
+
+        details.name = "   "
+        model.setSubscriptionDetails(item, details)
+        XCTAssertEqual(model.subscriptionItems.first { $0.id == first.seriesKey }?.name, first.name)
+        model.setSubscription(first, marked: false)
+    }
+
+    func testDetailsWithoutNameStillDecode() throws {
+        let d = try JSONDecoder().decode(SubscriptionDetails.self, from: Data(#"{"note":"x"}"#.utf8))
+        XCTAssertNil(d.name)
+        XCTAssertEqual(d.displayName(detected: "Anbieter"), "Anbieter")
+    }
+
     @MainActor
     func testManualSubscriptionCanBeAddedChangedAndRemoved() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))

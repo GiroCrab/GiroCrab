@@ -24,7 +24,7 @@ enum WealthBucket: CaseIterable {
     static func bucket(for account: Account, tangible: Bool = false) -> WealthBucket {
         switch account.kind {
         // a Bausparvertrag is a credit, tied up but no debt (#1630)
-        case .checking, .savings, .timeDeposit, .buildingSavings, .cash, .paymentService: .cash
+        case .checking, .savings, .timeDeposit, .buildingSavings, .cash, .paymentService, .order: .cash
         case .brokerage: tangible ? .tangibles : .securities
         case .creditCard, .loan: .liabilities
         }

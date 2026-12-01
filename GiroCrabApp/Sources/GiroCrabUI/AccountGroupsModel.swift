@@ -14,7 +14,17 @@ extension Account {
     /// Whether the sidebar row marks the account as outside the overall money
     /// totals (eye.slash + dimming, #337) — its own switch is off, an above
     /// group is excluded or it is archived; `inTotal` is the effective flag.
-    var showsTotalExclusionIndicator: Bool { !inTotal }
+    /// Not for order accounts: being outside is their normal state — the
+    /// context-menu switch shows it.
+    var showsTotalExclusionIndicator: Bool { !inTotal && kind != .order }
+
+    /// What the sidebar row shows as the account's figure. An order account
+    /// outside the money totals shows its evidence value (order sum after
+    /// credits) as a positive number — a minus would read like debt (#337).
+    /// Counted into the totals (or any money account), the signed balance stays.
+    var displayBalanceCents: Int64 {
+        (kind == .order && !inTotal) ? abs(balanceCents) : balanceCents
+    }
 
     /// IBAN and account number without spaces, for sidebar / list search.
     var compactAccountIds: [String] {
@@ -139,10 +149,11 @@ extension AppModel {
             return a.localizedCaseInsensitiveCompare(b) == .orderedAscending
         }.map { key in
             let accounts = buckets[key] ?? []
-            // like the other group sums: only effectively included accounts
-            // count (#337; `inTotal` also covers archiving and the own switch)
+            // like the other group sums: effectively included accounts count, and
+            // order accounts with their evidence value even outside the totals —
+            // unless archived (#337, like the core's sums)
             let balance = accounts
-                .filter { $0.currency == "EUR" && $0.inTotal }
+                .filter { $0.currency == "EUR" && ($0.inTotal || ($0.kind == .order && !$0.isArchived)) }
                 .reduce(Int64(0)) { $0 + $1.balanceCents }
             let symbol: String = {
                 if let cid = accounts.first?.connectionId,

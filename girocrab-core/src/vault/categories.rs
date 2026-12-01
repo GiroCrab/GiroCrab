@@ -9,13 +9,6 @@ use crate::error::{CoreError, CoreResult};
 use crate::i18n::{role_name, tr, trf};
 use crate::models::*;
 
-/// Classification metadata never passes through a booking's display fields.
-#[derive(Default)]
-pub(super) struct CategoryFlow {
-    pub(super) top_role: String,
-    pub(super) is_transfer: bool,
-}
-
 pub(crate) type CategoryRow = (
     i64,
     Option<i64>,
@@ -105,47 +98,83 @@ impl Vault {
         Ok(disambiguate_category_rows(rows))
     }
 
-    /// Explicit financial role and edit stamp of every live category (#931).
-    /// `None` inherits from the parent.
+    /// The explicit role of every live category (#931) with the stamp that decides it:
+    /// its own, or a newer one from a category with an existing merge redirect
+    /// ([`crate::sync_merge::role_winners`]). `None` = inherit.
     pub(crate) fn explicit_roles(
         conn: &Connection,
     ) -> CoreResult<HashMap<i64, (Option<CategoryRole>, i64)>> {
-        let mut stmt =
-            conn.prepare("SELECT id, role, role_ms FROM categories WHERE deleted_ms IS NULL")?;
-        let rows = stmt
+        let mut stmt = conn.prepare(
+            "SELECT id, uuid, deleted_ms IS NULL, merged_into, role, role_ms FROM categories",
+        )?;
+        type Row = (i64, String, bool, Option<String>, Option<String>, i64);
+        let rows: Vec<Row> = stmt
             .query_map([], |r| {
-                let role = r
+                let id: i64 = r.get(0)?;
+                // rows that never synced have no uuid yet; nothing can be merged into them
+                let uuid = r
                     .get::<_, Option<String>>(1)?
-                    .as_deref()
-                    .and_then(CategoryRole::from_str);
-                Ok((r.get::<_, i64>(0)?, (role, r.get::<_, i64>(2)?)))
+                    .unwrap_or_else(|| format!("#{id}"));
+                Ok((id, uuid, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
             })?
-            .collect::<Result<HashMap<_, _>, _>>()?;
-        Ok(rows)
+            .collect::<Result<_, _>>()?;
+        let entries: Vec<crate::sync_merge::RoleEntry> = rows
+            .iter()
+            .map(
+                |(_, uuid, live, merged_into, role, role_ms)| crate::sync_merge::RoleEntry {
+                    uuid,
+                    live: *live,
+                    merged_into: merged_into.as_deref(),
+                    role: role.as_deref(),
+                    role_ms: *role_ms,
+                },
+            )
+            .collect();
+        let won = crate::sync_merge::role_winners(&entries);
+        Ok(rows
+            .iter()
+            .filter_map(|(id, uuid, ..)| {
+                let (role, ms) = won.get(uuid.as_str())?;
+                Some((*id, (role.and_then(CategoryRole::from_str), *ms)))
+            })
+            .collect())
     }
 
-    pub(super) fn category_flows(conn: &Connection) -> CoreResult<HashMap<i64, CategoryFlow>> {
-        let mut stmt = conn.prepare(
-            "SELECT id, parent_id, builtin_role FROM categories WHERE deleted_ms IS NULL",
-        )?;
-        let rows: HashMap<i64, (Option<i64>, Option<String>)> = stmt
-            .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+    /// Effective financial role of every live category (#931): walks up `parent_id`
+    /// until the first explicit role ([`Self::explicit_roles`]) is found, defaulting to
+    /// `CategoryRole::Consumption`. The flag says whether that role is a choice made in
+    /// GiroCrab (`role_ms > 0`), not a default seeded by schema step 48 or an import.
+    pub(crate) fn category_roles(
+        conn: &Connection,
+    ) -> CoreResult<HashMap<i64, (CategoryRole, bool)>> {
+        let explicit = Self::explicit_roles(conn)?;
+        let mut stmt =
+            conn.prepare("SELECT id, parent_id FROM categories WHERE deleted_ms IS NULL")?;
+        let rows: HashMap<i64, (Option<i64>, Option<(CategoryRole, i64)>)> = stmt
+            .query_map([], |r| {
+                let id: i64 = r.get(0)?;
+                let role = explicit.get(&id).and_then(|&(role, ms)| Some((role?, ms)));
+                Ok((id, (r.get(1)?, role)))
+            })?
             .collect::<Result<_, _>>()?;
-        let mut out = HashMap::new();
-        for id in rows.keys() {
-            let mut flow = CategoryFlow::default();
-            let mut cur = Some(*id);
-            // Match the display tree's depth bound; malformed cycles cannot hang a load.
-            for _ in 0..32 {
+        let mut out = HashMap::with_capacity(rows.len());
+        for &id in rows.keys() {
+            let mut resolved = (CategoryRole::Consumption, false);
+            let mut cur = Some(id);
+            // Match the display tree's depth bound (`0..=32` = 33 nodes from root to depth 32);
+            // malformed cycles cannot hang a load. One more than the walk before #931
+            // (`0..32`); schema step 48 (`category_roles`) seeds the roles that keep the old classification.
+            for _ in 0..=32 {
                 let Some((parent, role)) = cur.and_then(|c| rows.get(&c)) else {
                     break;
                 };
-                flow.top_role = role.clone().unwrap_or_default();
-                flow.is_transfer |=
-                    matches!(role.as_deref(), Some("Umbuchungen" | "import:transfers"));
+                if let Some((explicit, ms)) = role {
+                    resolved = (*explicit, *ms > 0);
+                    break;
+                }
                 cur = *parent;
             }
-            out.insert(*id, flow);
+            out.insert(id, resolved);
         }
         Ok(out)
     }
@@ -628,20 +657,28 @@ impl Vault {
     }
 
     /// Sets (or clears with `None`, to inherit from parent) the financial role
-    /// of a category (#931). Stamps `role_ms` monotonically for iCloud sync.
+    /// of a category (#931). Stamps `role_ms` for iCloud sync, above the stamp of any
+    /// role that counts for it so far.
     pub fn set_category_role(
         &self,
         category_id: i64,
         role: Option<CategoryRole>,
     ) -> Result<(), CoreError> {
         let mut db = self.db()?;
+        // One write transaction: no merge on another connection can raise a duplicate's
+        // stamp between reading it and writing the role.
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Above the stamp that decides the role now, also one of a duplicate combined
+        // into this category (`explicit_roles`), so the change wins locally and on sync.
+        let decided_ms = Self::explicit_roles(&tx)?
+            .get(&category_id)
+            .map_or(0, |e| e.1);
         let n = tx.execute(
             "UPDATE categories SET role = ?1, role_ms = MAX(?3, role_ms + 1) WHERE id = ?2 AND deleted_ms IS NULL",
             params![
                 role.map(CategoryRole::as_str),
                 category_id,
-                crate::dates::now_ms()
+                crate::dates::now_ms().max(decided_ms + 1)
             ],
         )?;
         if n == 0 {
@@ -857,6 +894,7 @@ impl Vault {
                         budget_cents: k.6,
                         role: k.7,
                         effective_role,
+                        inherited_role,
                     });
                     walk(
                         Some(k.0),

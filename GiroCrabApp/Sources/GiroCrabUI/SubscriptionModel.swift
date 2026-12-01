@@ -100,8 +100,17 @@ struct SubscriptionDetails: Codable, Equatable {
     /// Keys of the series of the same payee that already existed next to this one. A series that appears
     /// later is a successor (price rise), one of these is another contract and never takes this entry over.
     var siblingKeys: [String]?
+    /// Own name of a detected series (#2026); nil: the name the detection gives it. Manual entries keep
+    /// their name in `ManualSubscription`.
+    var name: String?
 
     init() {}
+
+    /// The own name when one is set, else `detected`.
+    func displayName(detected: String) -> String {
+        let own = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return own.isEmpty ? detected : own
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -117,10 +126,11 @@ struct SubscriptionDetails: Codable, Equatable {
         lastAmountCents = try c.decodeIfPresent(Int64.self, forKey: .lastAmountCents)
         accountId = try c.decodeIfPresent(Int64.self, forKey: .accountId)
         siblingKeys = try c.decodeIfPresent([String].self, forKey: .siblingKeys)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
     }
 
     private enum Keys: String, CodingKey {
-        case note, noticeValue, noticeUnit, contractEnd, renewalMonths, cancelled, cancelledOn, trialEnd, baseKey, lastAmountCents, accountId, siblingKeys
+        case note, noticeValue, noticeUnit, contractEnd, renewalMonths, cancelled, cancelledOn, trialEnd, baseKey, lastAmountCents, accountId, siblingKeys, name
     }
 }
 

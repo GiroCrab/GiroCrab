@@ -57,6 +57,14 @@ interface OwnVault : AutoCloseable {
      * would make "this vault has no accounts" indistinguishable from "the mapper never ran".
      */
     fun snapshot(): VaultSnapshot
+
+    /**
+     * Flushes committed WAL frames into the vault file (`Vault::checkpoint`). Needed because the
+     * handle now stays open for the session: a caller that copies the vault file as a backup would
+     * otherwise miss frames that only live in `-wal`. Throws when the checkpoint could not run or
+     * the database was busy — the caller must not copy the file after a silent failure.
+     */
+    fun checkpoint()
 }
 
 /**
@@ -236,6 +244,11 @@ class NativeVaultOpener {
         override fun close() {
             val close = runCatching { vault.javaClass.getMethod("close") }.getOrNull()
             invoke(close ?: vault.javaClass.getMethod("destroy"), vault)
+        }
+
+        /** `Vault::checkpoint` — a busy checkpoint comes back as a `CoreError` and is rethrown. */
+        override fun checkpoint() {
+            callNoArgs("checkpoint")
         }
 
         private fun callNoArgs(name: String): Any? = callWith(name)

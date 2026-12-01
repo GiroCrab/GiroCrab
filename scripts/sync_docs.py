@@ -109,6 +109,7 @@ CONNECTOR_DOCS = {
     "alte-leipziger": ("Alte Leipziger (Bausparen)", "Alte Leipziger"),
     "amazon-visa": ("Amazon Visa", "Amazon Visa"),
     "axashareplan": ("AXA Mitarbeiter Shareplan", "AXA"),
+    "ayvens-bank": ("Ayvens Bank", "Ayvens Bank"),
     "berghauscie": ("Berghaus & Cie (Weindepot)", "Berghaus & Cie"),
     "bitcoin-core": ("Bitcoin Core", "Bitcoin Core"),
     "consorsbank": ("Consorsbank", "Consorsbank"),

@@ -375,6 +375,9 @@ object VaultSnapshotMapper {
         CoreAccountKind.LOAN -> AccountKind.Loan
         CoreAccountKind.CASH -> AccountKind.Cash
         CoreAccountKind.PAYMENT_SERVICE -> AccountKind.Wallet
+        // Ein Bestellkonto (#337) ist ein Zahlungsdienst in Nachweisform; einen eigenen App-Kind
+        // gibt es dafür nicht. Ob es in den Summen zählt, entscheidet weiterhin `includeInTotal`.
+        CoreAccountKind.ORDER -> AccountKind.Wallet
     }
 
     private fun connector(kind: CoreConnector): ConnectorKind = when (kind) {

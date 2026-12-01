@@ -203,6 +203,14 @@ struct StreamHeaderCard: View {
                                 .foregroundStyle(Theme.secondary)
                                 .lineLimit(1)
                                 .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
+                        } else if model.isOrderSelection, !model.orderSelectionExtraCurrencies.isEmpty {
+                            // order evidence in further currencies: a note, never summed (#337)
+                            Text("Zusätzlich: \(model.orderSelectionExtraCurrencies.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
+                                .sensitive()
+                                .appFont(.caption, monospacedDigit: true)
+                                .foregroundStyle(Theme.secondary)
+                                .lineLimit(1)
+                                .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
                         }
                     }
                     .contextMenu {
@@ -215,7 +223,14 @@ struct StreamHeaderCard: View {
                 LoanProgressCard(account: a, compact: true)
             }
 
-            if analysis.controls && model.scope != .investments {
+            if model.isOrderSelection {
+                // pure order selection (single account, group of order accounts):
+                // evidence tiles instead of chart and money KPIs (#337); like the
+                // money KPIs they follow „Auswertungen anzeigen“ (#1760)
+                if analysis.kpis {
+                    OrderAccountKPIView(summary: model.orderAccountSummary, currency: model.orderSelectionCurrency ?? account?.currency ?? "EUR", period: model.periodSubtitle)
+                }
+            } else if analysis.controls && model.scope != .investments {
                 VStack(alignment: .leading, spacing: 4) {
                     if analysis.chart {
                         // iOS: 44 pt = HIG minimum hit region (the chart is tappable);
@@ -231,7 +246,7 @@ struct StreamHeaderCard: View {
                 }
             }
 
-            if analysis.kpis {
+            if analysis.kpis, !model.isOrderSelection {
             #if os(iOS)
             HStack(spacing: 10) {
                 Text("Konsum \(kpiValue(-model.consumptionThisMonth))").foregroundStyle(Theme.outflow).sensitive(.amounts)
@@ -569,7 +584,7 @@ struct StreamHeaderCard: View {
                     .buttonStyle(.borderless)
                     .capturableSheet(isPresented: $showDocuments) { AccountDocumentsSheet(account: a) }
                 }
-                if showStatistics, !model.showsOverview, model.scope != .investments, !model.allAccounts.isEmpty {
+                if showStatistics, !model.showsOverview, !model.isOrderSelection, model.scope != .investments, !model.allAccounts.isEmpty {
                     Button {
                         withAnimation(Motion.animation(.easeInOut(duration: 0.25))) { showAnalytics.toggle() }
                     } label: {
@@ -650,6 +665,7 @@ struct KPI: View {
     let tint: Color
     /// Tile opens a detail view: shows a chevron next to the title.
     var disclosure = false
+    var subtitleIsSensitive = false
     /// Amounts in currencies other than EUR, which `value` leaves out (#1049).
     var extra: String?
 
@@ -680,6 +696,7 @@ struct KPI: View {
             Spacer(minLength: 2)
             Text(subtitle).appFont(.caption2).foregroundStyle(Theme.tertiary)
                 .lineLimit(2)
+                .sensitive(subtitleIsSensitive ? [.personal, .amounts] : [])
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.horizontal, 8)
@@ -1047,36 +1064,23 @@ struct BalanceChart: View {
     private static let lineColor = Theme.accent.opacity(0.8)
     private static let lineStroke = StrokeStyle(lineWidth: 1.5)
 
-    /// Area and line of the balance. On macOS 15 / iOS 18 one plot each instead of two marks per
-    /// point: Charts builds every mark again at each new width.
+    /// Area and line of the balance: one plot each instead of two marks per point, because Charts
+    /// builds every mark again at each new width.
     ///
-    /// Deliberately not a `@ChartContentBuilder` with `if #available` inside: `ChartContentBuilder`'s
-    /// `buildPartialBlock` is obsoleted from macOS 15 / iOS 18 on, and the Xcode on the CI runner
-    /// (macos-26 image) still picks it for a block inside such a check, then rejects it
-    /// ("'buildPartialBlock(first:)' is unavailable"). Newer compilers accept that code, so a local
-    /// build passing proves nothing. Here the plots are joined with an explicit call to the
-    /// macOS 15 `buildBlock`, and the type erasure matches what `buildLimitedAvailability` does.
+    /// Deliberately not a `@ChartContentBuilder`: `buildPartialBlock` is obsoleted from macOS 15 /
+    /// iOS 18 on, and the Xcode on the CI runner (macos-26 image) still picks it for such a block
+    /// and rejects it ("'buildPartialBlock(first:)' is unavailable"). Newer compilers accept that
+    /// code, so a local build passing proves nothing. Here the plots are joined with an explicit
+    /// call to the `buildBlock` of macOS 15.
     private static func balanceSeries(_ cur: Prepared) -> AnyChartContent {
-        if #available(macOS 15, iOS 18, *) {
-            let area = AreaPlot(cur.plotted, x: .value("Tag", \.date), yStart: .value("Min", \.floor), yEnd: .value("Saldo", \.euros))
-                .foregroundStyle(Theme.chartAreaFill)
-                .interpolationMethod(.monotone)
-            let line = LinePlot(cur.plotted, x: .value("Tag", \.date), y: .value("Saldo", \.euros))
-                .foregroundStyle(lineColor)
-                .lineStyle(lineStroke)
-                .interpolationMethod(.monotone)
-            return AnyChartContent(erasing: ChartContentBuilder.buildBlock(area, line))
-        }
-        let floor = cur.yDomain.lowerBound
-        return AnyChartContent(erasing: ForEach(cur.drawn) { p in
-            AreaMark(x: .value("Tag", p.date, unit: .day), yStart: .value("Min", floor), yEnd: .value("Saldo", p.euros))
-                .foregroundStyle(Theme.chartAreaFill)
-                .interpolationMethod(.monotone)
-            LineMark(x: .value("Tag", p.date, unit: .day), y: .value("Saldo", p.euros))
-                .foregroundStyle(lineColor)
-                .lineStyle(lineStroke)
-                .interpolationMethod(.monotone)
-        })
+        let area = AreaPlot(cur.plotted, x: .value("Tag", \.date), yStart: .value("Min", \.floor), yEnd: .value("Saldo", \.euros))
+            .foregroundStyle(Theme.chartAreaFill)
+            .interpolationMethod(.monotone)
+        let line = LinePlot(cur.plotted, x: .value("Tag", \.date), y: .value("Saldo", \.euros))
+            .foregroundStyle(lineColor)
+            .lineStyle(lineStroke)
+            .interpolationMethod(.monotone)
+        return AnyChartContent(erasing: ChartContentBuilder.buildBlock(area, line))
     }
 
     @ViewBuilder private var lineChart: some View {

@@ -316,7 +316,8 @@ Sheet {
             Item { Layout.fillWidth: true }
             Button {
                 text: sheet.busy ? qsTr("Wird erstellt …") : qsTr("Exportieren …"); highlighted: true
-                enabled: sheet.canExport
+                // privacy mode switched on while the dialog is open: nothing leaves the app
+                enabled: sheet.canExport && AppModel.exportAllowed
                 onClicked: sheet.exportFiles()
                 Shortcut { sequences: ["Return", "Enter"]; enabled: sheet.visible && parent.enabled; onActivated: sheet.exportFiles() }
             }

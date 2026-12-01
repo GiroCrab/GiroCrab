@@ -286,7 +286,9 @@ fn load_setup(conn: &Connection, account_id: i64) -> CoreResult<Option<LoanSetup
             |r| {
                 Ok(LoanSetup {
                     name: r.get(0)?,
-                    original_cents: r.get::<_, Option<i64>>(1)?.map(i64::abs),
+                    // a repaid loan saved without an amount stores its anchor 0 in
+                    // its place: no amount for the editor (`validate` wants > 0)
+                    original_cents: r.get::<_, Option<i64>>(1)?.map(i64::abs).filter(|c| *c > 0),
                     anchor_date: r.get(2)?,
                     anchor_balance_cents: r.get(3)?,
                     interest_rate_ppm: r.get(4)?,
@@ -482,14 +484,28 @@ pub(crate) fn refresh_all(conn: &Connection) -> CoreResult<()> {
 }
 
 impl Vault {
-    fn store_setup(conn: &Connection, id: i64, s: &LoanSetup) -> CoreResult<()> {
+    /// `editor`: an editor save of an existing loan. There a missing original
+    /// amount means the user emptied the field (the editor shows the stored one),
+    /// so the anchor balance in its place is a user edit and syncs.
+    fn store_setup(conn: &Connection, id: i64, s: &LoanSetup, editor: bool) -> CoreResult<()> {
+        let now = crate::dates::now_ms();
         conn.execute(
-            "UPDATE accounts SET name = ?1, name_ms = ?2, initial_balance_cents = ?3 WHERE id = ?4",
+            "UPDATE accounts SET name = ?1, name_ms = ?2 WHERE id = ?3",
+            params![s.name, now, id],
+        )?;
+        // an original amount the user entered or cleared in the editor syncs like
+        // the name (#2164); the same amount is no edit. Otherwise the anchor
+        // balance in its place is derived: not stamped, and it never replaces an
+        // entered amount (stamp > 0).
+        conn.execute(
+            "UPDATE accounts SET initial_balance_cents = ?2,
+                    initial_balance_ms = CASE WHEN ?4 THEN max(initial_balance_ms + 1, ?3) ELSE 0 END
+              WHERE id = ?1 AND initial_balance_cents IS NOT ?2 AND (?4 OR initial_balance_ms = 0)",
             params![
-                s.name,
-                crate::dates::now_ms(),
+                id,
                 s.original_cents.unwrap_or(s.anchor_balance_cents),
-                id
+                now,
+                s.original_cents.is_some() || editor
             ],
         )?;
         conn.execute(
@@ -527,7 +543,7 @@ pub(crate) fn create_in(conn: &Connection, setup: &LoanSetup) -> CoreResult<i64>
     )?;
     let id = conn.last_insert_rowid();
     crate::user_groups::place_new_account(conn, id)?;
-    Vault::store_setup(conn, id, &s)?;
+    Vault::store_setup(conn, id, &s, false)?;
     Ok(id)
 }
 
@@ -564,12 +580,15 @@ impl Vault {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         require_setup(&tx, account_id)?;
-        Self::store_setup(&tx, account_id, &s)?;
+        Self::store_setup(&tx, account_id, &s, true)?;
         tx.commit()?;
         Ok(())
     }
 
-    /// Sets a new Stand (e.g. from the lender's annual statement).
+    /// Sets a new Stand (e.g. from the lender's annual statement). Reads the
+    /// setup and stores the new one in one transaction under the same guard, so
+    /// an edit in between cannot be written back with a stale original amount
+    /// (which would get a new sync stamp and win on the other devices, #2164).
     pub fn set_loan_anchor(
         &self,
         account_id: i64,
@@ -577,16 +596,16 @@ impl Vault {
         anchor_balance_cents: i64,
     ) -> Result<(), CoreError> {
         let db = self.db()?;
-        let current = require_setup(&db, account_id)?;
-        drop(db);
-        self.update_manual_loan(
-            account_id,
-            LoanSetup {
-                anchor_date,
-                anchor_balance_cents,
-                ..current
-            },
-        )
+        let tx = db.unchecked_transaction()?;
+        let current = require_setup(&tx, account_id)?;
+        let s = validate(&LoanSetup {
+            anchor_date,
+            anchor_balance_cents,
+            ..current
+        })?;
+        Self::store_setup(&tx, account_id, &s, false)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// What `setup` would show, for the editor's live preview. With

@@ -316,6 +316,7 @@ struct SidebarView: View {
                 name: group.name, sfSymbol: group.sfSymbol, balanceCents: group.balanceCents,
                 item: .group(group.id),
                 isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
+                isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
                 open: open, toggle: toggle
             )
                 .padding(.vertical, groupVerticalPadding())
@@ -352,6 +353,7 @@ struct SidebarView: View {
                     name: group.name, sfSymbol: group.sfSymbol, balanceCents: group.balanceCents,
                     item: .bank(group.id),
                     isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
+                    isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
                     logoDomain: group.logoDomain,
                     nameRedaction: [],
                     open: open, toggle: toggle
@@ -762,6 +764,9 @@ struct SectionHeader: View {
     /// `SidebarView.body` (the whole outline).
     let item: SidebarItem
     var isLoanGroup: Bool = false
+    /// Section of only order accounts: the sum is evidence (order values), a
+    /// negative number is not a warning (#337).
+    var isOrderSection: Bool = false
     /// Website domain of the provider of the connection ("Nach Bank"); its logo replaces the symbol once loaded.
     var logoDomain: String?
     /// Bug report screenshot (#301): category-like group names hide on request, bank names stay visible.
@@ -772,6 +777,16 @@ struct SectionHeader: View {
     /// Selected header: hierarchical styles so macOS can draw them light on the
     /// accent-coloured selection (fixed theme colours stay dark there).
     private var selected: Bool { model.sidebarRowSelection(for: item).isSelected }
+
+    private var sumColor: AnyShapeStyle {
+        if balanceCents >= 0 || isOrderSection { return AnyShapeStyle(Theme.secondary) }
+        if isLoanGroup { return AnyShapeStyle(Theme.loan) }
+        return AnyShapeStyle(Theme.negative)
+    }
+
+    /// An order section's sum is evidence (order sum after credits): shown
+    /// positive, without a minus that would read like debt (#337).
+    private var displayCents: Int64 { isOrderSection ? abs(balanceCents) : balanceCents }
 
     var body: some View {
         HStack(spacing: 5) {
@@ -805,12 +820,12 @@ struct SectionHeader: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(.primary)
             Spacer()
-            Text(Money.format(balanceCents))
+            Text(Money.format(displayCents))
                 .sensitive(.amounts)
                 .appFont(.footnote, weight: .semibold) // same size as the account balances
                 .monospacedDigit()
                 .fixedSize() // the name truncates, never the balance (#343)
-                .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(balanceCents < 0 && isLoanGroup ? Theme.loan : (balanceCents < 0 ? Theme.negative : Theme.secondary)))
+                .foregroundStyle(selected ? AnyShapeStyle(.primary) : sumColor)
         }
         .appFont(.body, weight: .semibold) // as big as the account names
         .foregroundStyle(.secondary)
@@ -1088,12 +1103,21 @@ struct AccountRow: View {
             .fixedSize(horizontal: false, vertical: usesLargeText)
     }
 
+    /// A negative balance is a warning only where money can run short: loans carry
+    /// their own calm tone, an order account's negative balance is the evidence value
+    /// (sum of the orders) — plain text colour, no alarm (#337).
+    private var balanceColor: Color {
+        if account.kind == .loan { return Theme.loan }
+        if account.kind == .order || account.balanceCents >= 0 { return Theme.text }
+        return Theme.negative
+    }
+
     private func balance(_ style: Font.TextStyle) -> some View {
-        Text(Money.format(account.balanceCents, currency: account.currency))
+        Text(Money.format(account.displayBalanceCents, currency: account.currency))
             .sensitive(.amounts)
             .appFont(style, monospacedDigit: true)
             .fixedSize() // the name / subtitle truncates, never the balance (#343)
-            .foregroundStyle(onSelection ? AnyShapeStyle(.primary) : AnyShapeStyle(account.kind == .loan ? Theme.loan : (account.balanceCents < 0 ? Theme.negative : Theme.text)))
+            .foregroundStyle(onSelection ? AnyShapeStyle(.primary) : AnyShapeStyle(balanceColor))
     }
 
     /// The initials chip, unless the subtitle the row shows already names the owner

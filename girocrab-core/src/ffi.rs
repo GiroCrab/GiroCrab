@@ -12,7 +12,9 @@ use crate::connectors::fints_directory::FinTsBankInfo;
 use crate::connectors::fints_presets::FinTsPreset;
 use crate::export::{ExportCsvBalanceLine, ExportCsvColumns, ExportCsvRow};
 use crate::mandates::MandateCsvImport;
-use crate::models::{AccountKind, AccountKindSection, ConnectorKind, Holding};
+use crate::models::{
+    AccountKind, AccountKindSection, CategoryRole, CategoryRoleChoice, ConnectorKind, Holding,
+};
 use crate::payment_input::{GiroCodeMatrix, PaymentDetails};
 use crate::planning::SplitDraft;
 use crate::{BankDescriptor, CoreError};
@@ -24,6 +26,14 @@ async fn check_bitcoin_core(
     wallet: String,
 ) -> Result<String, CoreError> {
     crate::connectors::bitcoin_core::check_bitcoin_core(datadir, rpc_url, wallet).await
+}
+
+#[uniffi::export]
+fn category_role_choices(
+    role: Option<CategoryRole>,
+    inherited_role: CategoryRole,
+) -> Vec<CategoryRoleChoice> {
+    crate::models::category_role_choices(role, inherited_role)
 }
 
 #[uniffi::export]
