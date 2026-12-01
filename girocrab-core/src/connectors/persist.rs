@@ -3941,10 +3941,13 @@ fn adopt_unlinked(
     };
     let mut st = tx.prepare(
         // includes soft-deleted rows
-        "SELECT id, IFNULL(iban,''), IFNULL(account_number,''), name, IFNULL(bank_name,'') FROM accounts WHERE connection_id IS NULL",
+        // never one in another currency, as in `adopt_account` (#2283)
+        "SELECT id, IFNULL(iban,''), IFNULL(account_number,''), name, IFNULL(bank_name,'') FROM accounts
+          WHERE connection_id IS NULL
+            AND (?1 = '' OR upper(IFNULL(currency, '')) IN ('', ?1))",
     )?;
     let rows: Vec<(i64, String, String, String, String)> = st
-        .query_map([], |r| {
+        .query_map([acc.currency.trim().to_uppercase()], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })?
         .collect::<Result<_, _>>()?;
