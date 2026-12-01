@@ -28,7 +28,7 @@ lesend — und zeigt acht Compose-Oberflächen (sieben Screens plus Buchungsdeta
   signierten Policy-Datei, 3.3 Cursor-Paging, 3.4 Analysesummen und das Lesen des Snapshots außerhalb des
   Main-Threads.
 - **Alpha.** Debug-APK als CI-Artefakt; die Release-APK baut derselbe Job nur als
-  R8-Smoke-Test und lädt sie nicht hoch. 58 instrumentierte Tests im Job `android-instrumented`. Das Alpha-Label fällt nach Stufe 2.
+  R8-Smoke-Test und lädt sie nicht hoch. 126 instrumentierte Tests im Job `android-instrumented`. Das Alpha-Label fällt nach Stufe 2.
 
 ## Ist-Stand im Einzelnen
 
@@ -64,8 +64,12 @@ der Hintergrundwechsel nicht; eine zweite Übernahme (Import nach dem Entsperren
 vorherigen Handle. Damit sind `applyRules`, `saveRule`, `previewRule` und seitenweises
 `listTransactions` am Kern erreichbar — und seit Teil 2 auch `save_rule`, `apply_rules`,
 `apply_rule`, `preview_rule` und `delete_rule` in den Typen des Kerns (`CoreRule`, kein
-Kotlin-Nachbau). Die Oberfläche ruft sie noch nicht: der Regel-Editor arbeitet weiter mit dem
-Kotlin-`Rule` und dessen Matcher (#1867), bis er auf den Kerntyp umgestellt ist. Weil der Handle
+Kotlin-Nachbau). Seit Teil 3 benutzt der Regel-Editor sie: eine Regel ist der Kerndatensatz
+(`CoreRule`) ohne App-Abbild, Speichern, Löschen, Anwenden und die Vorschau laufen am Kern
+(`save_rule`, `delete_rule`, `apply_rule`, `preview_rule`), und nach jedem Schreibzugriff wird der
+Snapshot neu gelesen, weil ein Regel-Schreibzugriff auch Buchungen ändert. Der Demo-Modus hat keinen
+Handle und bleibt deshalb der einzige Ort, an dem die App eine Regel selbst auswertet
+(`RuleMatching.kt`); Matching und Anwenden für einen echten Tresor bleiben im Kern. Weil der Handle
 offen bleibt, läuft vor dem
 Datei-Export ein `Vault::checkpoint()`: ohne ihn fehlten der Kopie die Frames, die noch im WAL
 stehen. Der Schlüssel bleibt damit so lange im Speicher wie die Sitzung — `Zeroizing` wischt beim

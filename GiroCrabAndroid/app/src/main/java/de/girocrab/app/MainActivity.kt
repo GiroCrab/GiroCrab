@@ -74,6 +74,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.AppViewModel
 import de.girocrab.app.model.VaultState
 import de.girocrab.app.security.AndroidCipherPrompt
@@ -505,18 +506,22 @@ fun GiroCrabRoot(
 
 enum class ManagementDialog { AddBank, Rules, Tags, Categories }
 
-/** Rule list with edit/delete/add; opens [RuleEditorDialog]. */
+/** Rule list with edit/delete/add; opens [RuleEditorDialog]. Rules are the core's records. */
 @Composable
-private fun RulesListDialog(state: de.girocrab.app.model.AppUiState, vm: AppViewModel, onDismiss: () -> Unit) {
-    var editing by remember { mutableStateOf<de.girocrab.app.model.Rule?>(null) }
+private fun RulesListDialog(state: AppUiState, vm: AppViewModel, onDismiss: () -> Unit) {
+    var editing by remember { mutableStateOf<uniffi.girocrab_core.Rule?>(null) }
     var creating by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     if (creating || editing != null) {
         RuleEditorDialog(
             state = state,
             initial = editing,
+            // Only an open vault has a core that can save, apply and count.
+            isDemo = state.vaultState != VaultState.Own,
             onDismiss = { creating = false; editing = null },
-            onSave = vm::upsertRule,
-            onApplyUncategorized = vm::applyRuleToUncategorized,
+            onSave = { vm.saveRule(it) },
+            onApplyUncategorized = { vm.applyRuleToUncategorized(it) },
+            onPreview = { vm.previewRule(it) },
         )
         return
     }
@@ -528,10 +533,19 @@ private fun RulesListDialog(state: de.girocrab.app.model.AppUiState, vm: AppView
                 items(state.data.rules, key = { it.id }) { r ->
                     androidx.compose.material3.ListItem(
                         modifier = Modifier.clickable { editing = r },
-                        headlineContent = { Text("${r.field.name} ${r.matchKind.name} „${r.pattern}“") },
-                        supportingContent = { Text(vm.category(r.categoryId)?.name ?: "–") },
+                        headlineContent = { Text(r.name.ifBlank { r.pattern }) },
+                        supportingContent = {
+                            Text(
+                                listOfNotNull(
+                                    r.pattern.takeIf { r.name.isNotBlank() },
+                                    vm.category(r.categoryId.takeIf { it != 0L }?.toString())?.name ?: "–",
+                                    "${r.matchCount} Treffer",
+                                    if (r.enabled) null else "inaktiv",
+                                ).joinToString(" · "),
+                            )
+                        },
                         trailingContent = {
-                            androidx.compose.material3.IconButton(onClick = { vm.deleteRule(r.id) }) {
+                            androidx.compose.material3.IconButton(onClick = { scope.launch { vm.deleteRule(r.id) } }) {
                                 Icon(Icons.Default.Delete, "Löschen")
                             }
                         },

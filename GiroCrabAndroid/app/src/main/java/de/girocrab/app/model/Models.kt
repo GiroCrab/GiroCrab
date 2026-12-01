@@ -1,6 +1,7 @@
 package de.girocrab.app.model
 
 import java.time.LocalDate
+import uniffi.girocrab_core.Rule as CoreRule
 
 /** Domain models mirroring `girocrab-core` (models.rs). All money values are cents (Long). */
 
@@ -74,104 +75,18 @@ data class Category(
 
 data class Tag(val id: String, val name: String, val colorHex: Long = 0xFF1976D2)
 
-enum class RuleField { Counterparty, Purpose, BookingText, Iban, Amount, Any }
-
 /**
- * Match kinds of a rule. [Keyword] is the core's keyword list ("REWE|EDEKA|ALDI", also comma or one
- * per line), [Expression] its own search language — the app evaluates every kind except
- * [Expression], which only the core can evaluate.
+ * What a rule would change right now (#1880, Teil 3). With an open vault the core counts the
+ * matches itself (`preview_rule`), capped at the limit the caller asked for; the demo counts
+ * locally and says so, because its answer is the app's stand-in, not the core's.
  */
-enum class MatchKind { Contains, Equals, StartsWith, Regex, Keyword, Expression }
+data class RulePreview(val count: Int, val capped: Boolean = false, val local: Boolean = false)
 
-data class Rule(
-    val id: String,
-    val field: RuleField,
-    val matchKind: MatchKind,
-    val pattern: String,
-    val categoryId: String?,
-    val tagIds: Set<String> = emptySet(),
-    val enabled: Boolean = true,
-    /** Range on the signed amount in cents, like the core: expenses are negative. */
-    val minCents: Long? = null,
-    val maxCents: Long? = null,
-    /** The core's `case_sensitive`; its default is case-insensitive. */
-    val caseSensitive: Boolean = false,
-    /** Empty means every account, as in the core. */
-    val accountIds: Set<String> = emptySet(),
-) {
-    private fun haystacks(b: Booking): List<String> = when (field) {
-        RuleField.Counterparty -> listOf(b.counterparty)
-        RuleField.Purpose -> listOf(b.purpose)
-        RuleField.BookingText -> listOf(b.bookingText)
-        RuleField.Amount -> listOf((b.amountCents / 100.0).toString())
-        // The core matches counterparty, purpose and booking text separately.
-        RuleField.Any -> listOf(b.counterparty, b.purpose, b.bookingText)
-        RuleField.Iban -> listOf(b.counterpartyIban.filterNot { it.isWhitespace() })
-    }
-
-    /**
-     * No pattern at all. A regex keeps its whitespace like the core (`" "` matches a literal
-     * space); only the string match kinds treat a blank pattern as missing.
-     */
-    private val hasNoPattern: Boolean
-        get() = if (matchKind == MatchKind.Regex) pattern.isEmpty() else pattern.isBlank()
-
-    /**
-     * The pattern compiled once per rule. The core uses Rust's regex syntax; its named groups
-     * `(?P<name>…)` are written `(?<name>…)` in Java. Null when Java still rejects the pattern.
-     */
-    private val compiledRegex: kotlin.text.Regex? by lazy {
-        if (matchKind != MatchKind.Regex || pattern.isEmpty()) return@lazy null
-        runCatching {
-            Regex(
-                pattern.replace("(?P<", "(?<"),
-                if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE),
-            )
-        }.getOrNull()
-    }
-
-    /**
-     * False when the app cannot evaluate this rule (an [MatchKind.Expression] or a regex Java does
-     * not accept). Its non-matches here say nothing about the core, so the UI has to say so.
-     */
-    val evaluableHere: Boolean
-        get() = when (matchKind) {
-            MatchKind.Expression -> false
-            MatchKind.Regex -> pattern.isEmpty() || compiledRegex != null
-            else -> true
-        }
-
-    fun matches(b: Booking): Boolean {
-        val hasRange = minCents != null || maxCents != null
-        if (!enabled || (hasNoPattern && !hasRange)) return false
-        if (accountIds.isNotEmpty() && b.accountId !in accountIds) return false
-        // Signed, not |amount|: a core rule with a negative range has to match here too.
-        if (minCents != null && b.amountCents < minCents) return false
-        if (maxCents != null && b.amountCents > maxCents) return false
-        // An empty keyword list never matches in the core ("$^"), not even with an amount range.
-        if (hasNoPattern) return matchKind != MatchKind.Keyword && matchKind != MatchKind.Expression
-        val fields = haystacks(b)
-        return when (matchKind) {
-            MatchKind.Contains -> fields.any { it.contains(pattern, ignoreCase = !caseSensitive) }
-            MatchKind.Equals -> fields.any { it.equals(pattern, ignoreCase = !caseSensitive) }
-            MatchKind.StartsWith -> fields.any { it.startsWith(pattern, ignoreCase = !caseSensitive) }
-            // Unsupported patterns are reported through [evaluableHere], not hidden here.
-            MatchKind.Regex -> compiledRegex?.let { r -> fields.any { r.containsMatchIn(it) } } ?: false
-            // One keyword per line or separated by | or ,; empty terms are dropped, as in the core.
-            MatchKind.Keyword -> {
-                val words = pattern.split('|', ',', '\n', '\r')
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                words.isNotEmpty() &&
-                    fields.any { f -> words.any { w -> f.contains(w, ignoreCase = !caseSensitive) } }
-            }
-            // The core's search language (AND/OR/NOT, field prefixes, amount comparisons). The app
-            // cannot evaluate it; the editor does not offer it either, so this only guards rules
-            // that came from a vault.
-            MatchKind.Expression -> false
-        }
-    }
-}
+/*
+ * Rules are the core's type (#1880): [VaultSnapshot.rules] holds `uniffi.girocrab_core.Rule`
+ * directly, the same record the Apple client uses. There is no app-side rule type anymore, so a
+ * rule the editor writes cannot differ from a rule the core reads back.
+ */
 
 /**
  * A standing order as the core stores it. There is no "next date" field in the core: the dates are
@@ -402,7 +317,7 @@ data class VaultSnapshot(
     val bookings: List<Booking> = emptyList(),
     val categories: List<Category> = emptyList(),
     val tags: List<Tag> = emptyList(),
-    val rules: List<Rule> = emptyList(),
+    val rules: List<CoreRule> = emptyList(),
     val standingOrders: List<StandingOrder> = emptyList(),
     val standingOrderRuns: List<StandingOrderRun> = emptyList(),
     val mandates: List<DirectDebitMandate> = emptyList(),

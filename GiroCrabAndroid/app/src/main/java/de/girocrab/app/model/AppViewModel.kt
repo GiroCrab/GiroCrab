@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.girocrab_core.Rule as CoreRule
 
 enum class VaultState { Locked, Demo, Own }
 
@@ -293,7 +294,10 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         d.copy(
             tags = d.tags.filterNot { it.id == tagId },
             bookings = d.bookings.map { it.copy(tagIds = it.tagIds - tagId) },
-            rules = d.rules.map { it.copy(tagIds = it.tagIds - tagId) },
+            rules = d.rules.map { r ->
+                val id = tagId.toLongOrNull() ?: return@map r
+                r.copy(tagIds = r.tagIds - id)
+            },
         )
     }
 
@@ -306,14 +310,15 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         d.copy(
             categories = d.categories.filterNot { it.id == categoryId }.map { if (it.parentId == categoryId) it.copy(parentId = null) else it },
             bookings = d.bookings.map { if (it.categoryId == categoryId) it.copy(categoryId = null) else it },
-            rules = d.rules.filterNot { it.categoryId == categoryId },
+            rules = d.rules.filterNot { it.categoryId != 0L && it.categoryId.toString() == categoryId },
         )
     }
 
-    fun upsertRule(rule: Rule) = editData { d ->
-        val exists = d.rules.any { it.id == rule.id }
-        d.copy(rules = if (exists) d.rules.map { if (it.id == rule.id) rule else it } else d.rules + rule)
-    }
+    // ---- Rules (#1880, Teil 3) ----
+    //
+    // A rule is the core's record and the core evaluates it: `save_rule`/`delete_rule` write it,
+    // `apply_rules`/`apply_rule` write through the bookings, `preview_rule` counts. Only the demo
+    // has no handle — there the snapshot stays the truth and [applyRulesTo] stands in.
 
     /** Demo only: a real loan is written through the core (Stufe 2, #1430). */
     fun upsertLoan(loan: ManualLoan) = editData { d ->
@@ -329,34 +334,126 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
 
     fun deleteAsset(id: String) = editData { d -> d.copy(assets = d.assets.filterNot { it.id == id }) }
 
-    fun deleteRule(ruleId: String) = editData { d -> d.copy(rules = d.rules.filterNot { it.id == ruleId }) }
+    /**
+     * Saves a rule and returns its id. With an open handle the core writes it; afterwards the
+     * snapshot is read again, because a rule's write can change bookings as well (and the core
+     * hands back ids the app cannot invent).
+     */
+    suspend fun saveRule(rule: CoreRule): Long {
+        val vault = openVault()
+        if (vault == null) {
+            editData { d ->
+                val exists = d.rules.any { it.id == rule.id }
+                d.copy(rules = if (exists) d.rules.map { if (it.id == rule.id) rule else it } else d.rules + rule)
+            }
+            return rule.id
+        }
+        val id = ruleWrite("Regel speichern") { vault.saveRule(rule) } ?: return rule.id
+        reloadOwn(vault)
+        return id
+    }
+
+    /** Deletes a rule. The core clears the categories it had set, so the bookings are read again. */
+    suspend fun deleteRule(ruleId: Long) {
+        val vault = openVault()
+        if (vault == null) {
+            editData { d -> d.copy(rules = d.rules.filterNot { it.id == ruleId }) }
+            return
+        }
+        if (ruleWrite("Regel löschen") { vault.deleteRule(ruleId) } == null) return
+        reloadOwn(vault)
+    }
 
     /**
-     * Applies enabled rules: a category only to uncategorized bookings (never overrides manual
-     * categories), tags from every matching rule. Returns count changed.
+     * Applies every enabled rule: a category only to uncategorized bookings (never overrides a
+     * manual category), tags from every matching rule. Returns how many bookings changed.
      */
-    fun applyRules(): Int {
-        var changed = 0
-        editData { d ->
-            val active = d.rules.filter { it.enabled }
-            d.copy(bookings = d.bookings.map { b ->
-                applyRulesTo(active, b).also { if (it !== b) changed++ }
-            })
+    suspend fun applyRules(): Int {
+        val vault = openVault()
+        if (vault == null) {
+            var changed = 0
+            val rules = _state.value.data.rules
+            editData { d ->
+                d.copy(bookings = d.bookings.map { b -> applyRulesTo(rules, b).also { if (it !== b) changed++ } })
+            }
+            return changed
         }
+        val changed = ruleWrite("Regeln anwenden") { vault.applyRules(onlyUncategorized = false) } ?: return 0
+        reloadOwn(vault)
         return changed
     }
 
-    /** Scoped apply (#759): only this rule, only uncategorized bookings in the current scope. Returns count. */
-    fun applyRuleToUncategorized(rule: Rule): Int {
-        var changed = 0
-        val scoped = _state.value.scopedAccountIds
-        editData { d ->
-            d.copy(bookings = d.bookings.map { b ->
-                if (b.categoryId != null || b.accountId !in scoped) return@map b
-                applyRulesTo(listOf(rule), b).also { if (it !== b) changed++ }
-            })
+    /**
+     * Scoped apply (#759): only this rule, only uncategorized bookings in the current scope. The
+     * core's `apply_rule` works on the whole vault, so the scope lives in the rule's account list
+     * there; `only_uncategorized` is the same in both.
+     */
+    suspend fun applyRuleToUncategorized(rule: CoreRule): Int {
+        val vault = openVault()
+        if (vault == null) {
+            var changed = 0
+            val scoped = _state.value.scopedAccountIds
+            editData { d ->
+                d.copy(bookings = d.bookings.map { b ->
+                    if (b.categoryId != null || b.accountId !in scoped) return@map b
+                    applyRulesTo(listOf(rule), b).also { if (it !== b) changed++ }
+                })
+            }
+            return changed
         }
+        // A rule that is not saved yet has no id the core could apply.
+        if (rule.id == 0L) return 0
+        val changed = ruleWrite("Regel anwenden") { vault.applyRule(rule.id, onlyUncategorized = true) } ?: return 0
+        reloadOwn(vault)
         return changed
+    }
+
+    /**
+     * What the rule would do right now. The core answers with the matches of `preview_rule`
+     * (capped at [RULE_PREVIEW_LIMIT]); the demo counts locally.
+     */
+    suspend fun previewRule(rule: CoreRule, limit: Int = RULE_PREVIEW_LIMIT): RulePreview {
+        val vault = openVault()
+        if (vault == null) {
+            val scoped = _state.value.scopedAccountIds
+            return RulePreview(
+                count = _state.value.data.bookings.count { it.accountId in scoped && rule.matches(it) },
+                local = true,
+            )
+        }
+        val hits = ruleWrite("Vorschau") { vault.previewRule(rule, limit) } ?: return RulePreview(0)
+        return RulePreview(count = hits.size, capped = hits.size >= limit)
+    }
+
+    /** The open handle, or null in demo mode and in a build without the native library. */
+    private fun openVault(): OwnVault? = ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
+
+    /**
+     * Runs a rule write on the core off the main thread. A refusal (a broken pattern, a category
+     * that does not exist) lands in [AppUiState.error] instead of leaving the UI looking saved.
+     */
+    private suspend fun <T> ruleWrite(action: String, block: suspend () -> T): T? = try {
+        withContext(Dispatchers.IO) { block() }
+    } catch (e: Exception) {
+        if (!cleared) {
+            val reason = e.message?.takeIf { it.isNotBlank() } ?: e::class.simpleName ?: "unbekannter Fehler"
+            _state.update { it.copy(error = "$action fehlgeschlagen: $reason") }
+        }
+        null
+    }
+
+    /**
+     * Reads the vault again after a write that reached the core. Rule writes change bookings too —
+     * a deleted rule clears the categories it set, an applied one writes to them — so refreshing
+     * only the rule list would leave the list showing what the vault no longer has. Scope, filter
+     * and search stay as the user left them; the snapshot itself is replaced, including the app's
+     * unsaved edits of other things (categories, tags, notes) — writing those is #1430.
+     */
+    private suspend fun reloadOwn(vault: OwnVault) {
+        val snapshot = withContext(Dispatchers.IO) { vault.snapshot() }
+        if (cleared) return
+        ownSnapshot = snapshot
+        _state.update { it.copy(data = snapshot) }
     }
 
     // ---- Settings ----
@@ -402,21 +499,8 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     }
 
     companion object {
-        /**
-         * The core's split (`RuleSet::categorise` / `tags_for`): the category comes from the first
-         * matching rule that sets one, and only for an uncategorized booking; tag-only rules never
-         * categorise. Tags are the union of every matching rule. Returns [b] itself when nothing changes.
-         */
-        fun applyRulesTo(rules: List<Rule>, b: Booking): Booking {
-            val matching = rules.filter { it.matches(b) }
-            val tags = b.tagIds + matching.flatMap { it.tagIds }
-            val category = if (b.categoryId == null) matching.firstOrNull { it.categoryId != null }?.categoryId else null
-            return when {
-                category != null -> b.copy(categoryId = category, categoryByRule = true, tagIds = tags)
-                tags != b.tagIds -> b.copy(tagIds = tags)
-                else -> b
-            }
-        }
+        /** Upper bound for `preview_rule`: the editor shows a count, not a booking list. */
+        const val RULE_PREVIEW_LIMIT = 200
 
         fun filterBookings(s: AppUiState): List<Booking> {
             val ids = s.scopedAccountIds

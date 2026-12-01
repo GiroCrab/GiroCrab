@@ -9,6 +9,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlinx.coroutines.runBlocking
+import uniffi.girocrab_core.MatchKind as CoreMatchKind
+import uniffi.girocrab_core.Rule as CoreRule
+import uniffi.girocrab_core.RuleField as CoreRuleField
 
 /**
  * The vault handle now lives for the unlocked session (#1880), the way the Apple client keeps it.
@@ -20,7 +24,10 @@ import org.junit.runner.RunWith
 class AppViewModelHandleTest {
 
     /** Stands in for a native handle; records what the ViewModel did to it. */
-    private class FakeVault(private val failOn: Set<String> = emptySet()) : OwnVault {
+    private class FakeVault(
+        private val failOn: Set<String> = emptySet(),
+        private val rules: List<CoreRule> = emptyList(),
+    ) : OwnVault {
         var closed = false
         var checkpoints = 0
 
@@ -29,7 +36,10 @@ class AppViewModelHandleTest {
         override fun writeBackup(destPath: String, password: String) = Unit
         override fun restoreBackup(backupPath: String, password: String) = Unit
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long = 0L
-        override fun snapshot(): VaultSnapshot = VaultSnapshot()
+        override fun snapshot(): VaultSnapshot {
+            snapshotReads += 1
+            return VaultSnapshot(rules = rulesNow.toList())
+        }
 
         override fun checkpoint() {
             checkpoints++
@@ -41,16 +51,59 @@ class AppViewModelHandleTest {
             if ("close" in failOn) throw IllegalStateException("handle already gone")
         }
 
-        // Rules are not part of these tests; a fake that silently "saved" one would make a broken
-        // wiring look fine, so every rule call fails loudly here.
-        override fun saveRule(rule: uniffi.girocrab_core.Rule): Long = notWired("saveRule")
-        override fun deleteRule(ruleId: Long) = notWired("deleteRule")
-        override fun applyRules(onlyUncategorized: Boolean): Int = notWired("applyRules")
-        override fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int = notWired("applyRule")
-        override fun previewRule(rule: uniffi.girocrab_core.Rule, limit: Int): List<uniffi.girocrab_core.Booking> =
-            notWired("previewRule")
+        // ---- Rules (#1880, Teil 3) ----
+        //
+        // The fake keeps them like a vault does: a save gets an id back and shows up in the next
+        // snapshot, a delete removes it. Tests that check the handle wiring need exactly that;
+        // a fake that "saves" without changing anything would make broken wiring look fine.
 
-        private fun notWired(member: String): Nothing = throw UnsupportedOperationException(member)
+        val savedRules = mutableListOf<CoreRule>()
+        val deletedRuleIds = mutableListOf<Long>()
+        var appliedAll = 0
+        val appliedRuleIds = mutableListOf<Long>()
+        var snapshotReads = 0
+
+        private val rulesNow = rules.toMutableList()
+        private var nextRuleId = 100L
+
+        override fun saveRule(rule: CoreRule): Long {
+            if ("saveRule" in failOn) throw IllegalStateException("Suchmuster ist leer")
+            val id = if (rule.id != 0L) rule.id else nextRuleId++
+            rulesNow.removeAll { it.id == id }
+            rulesNow += rule.copy(id = id)
+            savedRules += rule
+            return id
+        }
+
+        override fun deleteRule(ruleId: Long) {
+            if ("deleteRule" in failOn) throw IllegalStateException("Regel nicht gefunden")
+            deletedRuleIds += ruleId
+            rulesNow.removeAll { it.id == ruleId }
+        }
+
+        override fun applyRules(onlyUncategorized: Boolean): Int {
+            if ("applyRules" in failOn) throw IllegalStateException("Tresor gesperrt")
+            appliedAll++
+            return 3
+        }
+
+        override fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int {
+            appliedRuleIds += ruleId
+            return 2
+        }
+
+        /**
+         * The ViewModel only reads the size of what `preview_rule` returns, so this fake answers
+         * with an empty list and counts the call: building a core booking by hand is not this
+         * test's subject (the demo side of the preview is covered by RuleMatchingTest).
+         */
+        var previewCalls = 0
+
+        override fun previewRule(rule: CoreRule, limit: Int): List<uniffi.girocrab_core.Booking> {
+            if ("previewRule" in failOn) throw IllegalStateException("Suchmuster ist kein gültiger Ausdruck")
+            previewCalls += 1
+            return emptyList()
+        }
     }
 
     @Test
@@ -159,5 +212,103 @@ class AppViewModelHandleTest {
             VaultState.Locked,
             vm.state.value.vaultState,
         )
+    }
+
+    // ---- Rules (#1880, Teil 3): the app writes and applies them through the core ----
+
+    private fun rule(pattern: String = "REWE", id: Long = 0L) = CoreRule(
+        id = id, name = "REWE", categoryId = 3L, field = CoreRuleField.COUNTERPARTY,
+        matchKind = CoreMatchKind.KEYWORD, pattern = pattern, caseSensitive = false,
+        minAmountCents = null, maxAmountCents = null, accountIds = emptyList(),
+        priority = 10, enabled = true, matchCount = 0u, tagIds = emptyList(),
+    )
+
+    /** A saved rule must be the vault's, not a copy the app keeps next to it. */
+    @Test
+    fun savingARuleGoesThroughTheHandleAndReadsTheSnapshotAgain() = runBlocking {
+        val vm = AppViewModel()
+        val vault = FakeVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        val id = vm.saveRule(rule())
+
+        assertEquals("the id has to come from the vault, the app cannot invent one", 100L, id)
+        assertEquals(1, vault.savedRules.size)
+        assertEquals("REWE", vault.savedRules.single().pattern)
+        assertEquals("the list has to show what the vault kept", listOf(100L), vm.state.value.data.rules.map { it.id })
+        assertTrue("the snapshot must be read again after the write", vault.snapshotReads >= 1)
+        assertNull("a successful save reports no error", vm.state.value.error)
+    }
+
+    /** `delete_rule` clears the categories it had set, so the whole snapshot has to be read again. */
+    @Test
+    fun deletingARuleGoesThroughTheHandle() = runBlocking {
+        val vm = AppViewModel()
+        val vault = FakeVault(rules = listOf(rule(id = 7L)))
+        vm.adoptOwnVault(VaultSnapshot(rules = listOf(rule(id = 7L))), vault)
+
+        vm.deleteRule(7L)
+
+        assertEquals(listOf(7L), vault.deletedRuleIds)
+        assertTrue("the vault changed bookings too, so the snapshot has to be read again", vault.snapshotReads >= 1)
+        assertTrue("the deleted rule must be gone from the list", vm.state.value.data.rules.isEmpty())
+    }
+
+    @Test
+    fun applyingAllRulesGoesThroughTheHandle() = runBlocking {
+        val vm = AppViewModel()
+        val vault = FakeVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        assertEquals("the count has to be the vault's", 3, vm.applyRules())
+        assertEquals(1, vault.appliedAll)
+    }
+
+    @Test
+    fun applyingASingleRuleUsesItsId() = runBlocking {
+        val vm = AppViewModel()
+        val vault = FakeVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        assertEquals(2, vm.applyRuleToUncategorized(rule(id = 7L)))
+        assertEquals(listOf(7L), vault.appliedRuleIds)
+    }
+
+    /** The core applies by id; an unsaved rule has none, so nothing may be sent. */
+    @Test
+    fun anUnsavedRuleCannotBeApplied() = runBlocking {
+        val vm = AppViewModel()
+        val vault = FakeVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        assertEquals(0, vm.applyRuleToUncategorized(rule()))
+
+        assertTrue("a rule with id 0 must not reach the handle", vault.appliedRuleIds.isEmpty())
+    }
+
+    @Test
+    fun thePreviewIsTheCoresCount() = runBlocking {
+        val vm = AppViewModel()
+        val vault = FakeVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        val preview = vm.previewRule(rule(id = 7L))
+
+        assertEquals(1, vault.previewCalls)
+        assertFalse("the answer has to come from the core, not from the app's matcher", preview.local)
+    }
+
+    /** A broken pattern must reach the user instead of leaving the rule looking saved. */
+    @Test
+    fun aRefusalByTheCoreLandsInTheError() = runBlocking {
+        val vm = AppViewModel()
+        vm.adoptOwnVault(VaultSnapshot(), FakeVault(failOn = setOf("saveRule")))
+
+        val id = vm.saveRule(rule(pattern = "("))
+
+        assertEquals("nothing was saved, so the id stays as it was", 0L, id)
+        val error = vm.state.value.error
+        assertNotNull("a refused rule must not look saved", error)
+        assertTrue("unexpected message: $error", error!!.contains("Suchmuster"))
     }
 }

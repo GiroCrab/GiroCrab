@@ -3,6 +3,9 @@ package de.girocrab.app.model
 import de.girocrab.app.security.NativeVaultOpener
 import de.girocrab.app.security.OwnVault
 import java.time.LocalDate
+import uniffi.girocrab_core.MatchKind as CoreMatchKind
+import uniffi.girocrab_core.Rule as CoreRule
+import uniffi.girocrab_core.RuleField as CoreRuleField
 import org.json.JSONObject
 import kotlin.random.Random
 
@@ -99,38 +102,50 @@ object DemoData {
         Category(id, name, parent, color, icon, budget)
 
     val categories = listOf(
-        cat("c_income", "Einkommen", 0xFF2E7D32, "payments"),
-        cat("c_rent", "Wohnen & Miete", 0xFF6D4C41, "home", 95_000),
-        cat("c_groc", "Lebensmittel", 0xFF43A047, "shopping_cart", 40_000),
-        cat("c_dining", "Restaurants & Café", 0xFFEF6C00, "restaurant", 15_000),
-        cat("c_mobil", "Mobilität", 0xFF1E88E5, "directions_car", 20_000),
-        cat("c_ins", "Versicherungen", 0xFF5E35B1, "shield"),
-        cat("c_sub", "Abos & Medien", 0xFFD81B60, "subscriptions", 5_000),
-        cat("c_shop", "Shopping", 0xFF8E24AA, "shopping_bag", 15_000),
-        cat("c_energy", "Strom & Internet", 0xFFFDD835, "bolt"),
-        cat("c_travel", "Reisen", 0xFF00ACC1, "flight"),
-        cat("c_save", "Sparen & Anlage", 0xFF00897B, "savings"),
-        cat("c_health", "Gesundheit", 0xFFE53935, "favorite"),
+        cat("1", "Einkommen", 0xFF2E7D32, "payments"),
+        cat("2", "Wohnen & Miete", 0xFF6D4C41, "home", 95_000),
+        cat("3", "Lebensmittel", 0xFF43A047, "shopping_cart", 40_000),
+        cat("4", "Restaurants & Café", 0xFFEF6C00, "restaurant", 15_000),
+        cat("5", "Mobilität", 0xFF1E88E5, "directions_car", 20_000),
+        cat("6", "Versicherungen", 0xFF5E35B1, "shield"),
+        cat("7", "Abos & Medien", 0xFFD81B60, "subscriptions", 5_000),
+        cat("8", "Shopping", 0xFF8E24AA, "shopping_bag", 15_000),
+        cat("9", "Strom & Internet", 0xFFFDD835, "bolt"),
+        cat("10", "Reisen", 0xFF00ACC1, "flight"),
+        cat("11", "Sparen & Anlage", 0xFF00897B, "savings"),
+        cat("12", "Gesundheit", 0xFFE53935, "favorite"),
     )
 
     val tags = listOf(
-        Tag("t_tax", "Steuerlich relevant", 0xFF455A64),
-        Tag("t_vac", "Urlaub 2026", 0xFF00ACC1),
-        Tag("t_fix", "Fixkosten", 0xFF6D4C41),
-        Tag("t_refund", "Erstattung offen", 0xFFEF6C00),
+        Tag("1", "Steuerlich relevant", 0xFF455A64),
+        Tag("2", "Urlaub 2026", 0xFF00ACC1),
+        Tag("3", "Fixkosten", 0xFF6D4C41),
+        Tag("4", "Erstattung offen", 0xFFEF6C00),
+    )
+
+    // The seed uses the same numeric ids a real vault has (the core's ids are i64), so a rule —
+    // which is a core record — can point at a category or a tag (#1880, Teil 3).
+    private fun rule(
+        id: Long, name: String, pattern: String, categoryId: Long,
+        field: CoreRuleField = CoreRuleField.COUNTERPARTY, tagIds: List<Long> = emptyList(),
+    ) = CoreRule(
+        id = id, name = name, categoryId = categoryId, field = field,
+        matchKind = CoreMatchKind.KEYWORD, pattern = pattern, caseSensitive = false,
+        minAmountCents = null, maxAmountCents = null, accountIds = emptyList(),
+        priority = (id * 10).toInt(), enabled = true, matchCount = 0u, tagIds = tagIds,
     )
 
     val rules = listOf(
-        Rule("r1", RuleField.Counterparty, MatchKind.Contains, "REWE", "c_groc"),
-        Rule("r2", RuleField.Counterparty, MatchKind.Contains, "EDEKA", "c_groc"),
-        Rule("r3", RuleField.Counterparty, MatchKind.Contains, "LIDL", "c_groc"),
-        Rule("r4", RuleField.Counterparty, MatchKind.Contains, "Deutsche Bahn", "c_mobil", setOf("t_vac")),
-        Rule("r5", RuleField.Counterparty, MatchKind.Contains, "Netflix", "c_sub", setOf("t_fix")),
-        Rule("r6", RuleField.Counterparty, MatchKind.Contains, "Spotify", "c_sub", setOf("t_fix")),
-        Rule("r7", RuleField.Purpose, MatchKind.Contains, "Gehalt", "c_income"),
-        Rule("r8", RuleField.Counterparty, MatchKind.Contains, "Vattenfall", "c_energy", setOf("t_fix")),
-        Rule("r9", RuleField.Counterparty, MatchKind.Contains, "Amazon", "c_shop"),
-        Rule("r10", RuleField.Counterparty, MatchKind.Contains, "Allianz", "c_ins", setOf("t_fix")),
+        rule(1, "REWE", "REWE", 3),
+        rule(2, "EDEKA", "EDEKA", 3),
+        rule(3, "LIDL", "LIDL", 3),
+        rule(4, "Deutsche Bahn", "Deutsche Bahn", 5, tagIds = listOf(2)),
+        rule(5, "Netflix", "Netflix", 7, tagIds = listOf(3)),
+        rule(6, "Spotify", "Spotify", 7, tagIds = listOf(3)),
+        rule(7, "Gehalt", "Gehalt", 1, field = CoreRuleField.PURPOSE),
+        rule(8, "Vattenfall", "Vattenfall", 9, tagIds = listOf(3)),
+        rule(9, "Amazon", "Amazon", 8),
+        rule(10, "Allianz", "Allianz", 6, tagIds = listOf(3)),
     )
 
     fun build(today: LocalDate = LocalDate.now()): VaultSnapshot {
@@ -162,38 +177,38 @@ object DemoData {
             bookings += Booking(
                 "b$i", acc, date, amountCents = cents, counterparty = who, purpose = purpose, categoryId = cat, tagIds = tags,
                 checked = !(date.isAfter(today.minusDays(20)) && i % 3 == 0),
-                documentCount = if (cat == "c_ins" || cat == "c_shop" || cat == "c_travel") 1 else 0,
+                documentCount = if (cat == "6" || cat == "8" || cat == "10") 1 else 0,
             )
         }
 
         for (m in 0 until 12) {
             val first = today.minusMonths(m.toLong()).withDayOfMonth(1)
             fun d(day: Int) = first.plusDays((day - 1).toLong().coerceAtMost(first.lengthOfMonth() - 1L)).let { if (it.isAfter(today)) today else it }
-            add("a_spk", d(1), 385_000, "Muster GmbH", "Gehalt ${first.month.value}/${first.year}", "c_income")
-            add("a_spk", d(2), -98_000, "Hausverwaltung Berlin", "Miete ${first.month.value}/${first.year}", "c_rent", setOf("t_fix"))
-            add("a_spk", d(5), -7_890, "Vattenfall Strom", "Abschlag Kundennr. 40012345", "c_energy", setOf("t_fix"))
-            add("a_cbk", d(6), -3_999, "Telekom Deutschland", "Internet & Mobilfunk", "c_energy", setOf("t_fix"))
-            add("a_dkb", d(7), -1_299, "Netflix", "Abo", "c_sub", setOf("t_fix"))
-            add("a_dkb", d(8), -999, "Spotify", "Premium", "c_sub", setOf("t_fix"))
-            add("a_cbk", d(10), -12_450, "Allianz Versicherung", "Haftpflicht/Hausrat", "c_ins", setOf("t_fix"))
-            add("a_cdi", d(15), -50_000, "Trade Republic", "Sparplan Überweisung", "c_save")
-            add("a_ing", d(16), 30_000, "Eigenübertrag", "Sparrate", "c_save")
+            add("a_spk", d(1), 385_000, "Muster GmbH", "Gehalt ${first.month.value}/${first.year}", "1")
+            add("a_spk", d(2), -98_000, "Hausverwaltung Berlin", "Miete ${first.month.value}/${first.year}", "2", setOf("3"))
+            add("a_spk", d(5), -7_890, "Vattenfall Strom", "Abschlag Kundennr. 40012345", "9", setOf("3"))
+            add("a_cbk", d(6), -3_999, "Telekom Deutschland", "Internet & Mobilfunk", "9", setOf("3"))
+            add("a_dkb", d(7), -1_299, "Netflix", "Abo", "7", setOf("3"))
+            add("a_dkb", d(8), -999, "Spotify", "Premium", "7", setOf("3"))
+            add("a_cbk", d(10), -12_450, "Allianz Versicherung", "Haftpflicht/Hausrat", "6", setOf("3"))
+            add("a_cdi", d(15), -50_000, "Trade Republic", "Sparplan Überweisung", "11")
+            add("a_ing", d(16), 30_000, "Eigenübertrag", "Sparrate", "11")
             repeat(7 + rnd.nextInt(4)) {
                 val store = listOf("REWE Markt", "EDEKA Center", "LIDL Dienstleistung", "dm-drogerie markt", "Bäckerei Schmidt").random(rnd)
-                add(listOf("a_spk", "a_dkb").random(rnd), d(1 + rnd.nextInt(27)), -(1_200L + rnd.nextInt(7_500)), store, "Kartenzahlung $store", "c_groc")
+                add(listOf("a_spk", "a_dkb").random(rnd), d(1 + rnd.nextInt(27)), -(1_200L + rnd.nextInt(7_500)), store, "Kartenzahlung $store", "3")
             }
             repeat(3 + rnd.nextInt(3)) {
                 val p = listOf("Restaurant Zur Linde", "Café Einstein", "Burgerei", "Vapiano").random(rnd)
-                add("a_dkb", d(1 + rnd.nextInt(27)), -(1_800L + rnd.nextInt(5_500)), p, "Kartenzahlung $p", "c_dining")
+                add("a_dkb", d(1 + rnd.nextInt(27)), -(1_800L + rnd.nextInt(5_500)), p, "Kartenzahlung $p", "4")
             }
             repeat(1 + rnd.nextInt(3)) {
-                add("a_pp", d(1 + rnd.nextInt(27)), -(1_990L + rnd.nextInt(12_000)), "Amazon EU S.a.r.l.", "Bestellung 302-${rnd.nextInt(1_000_000)}", "c_shop")
+                add("a_pp", d(1 + rnd.nextInt(27)), -(1_990L + rnd.nextInt(12_000)), "Amazon EU S.a.r.l.", "Bestellung 302-${rnd.nextInt(1_000_000)}", "8")
             }
-            add("a_cbk", d(12), -(3_200L + rnd.nextInt(6_000)), "Deutsche Bahn", "Fahrkarte", "c_mobil")
-            add("a_spk", d(20), -(5_000L + rnd.nextInt(5_500)), "Shell Tankstelle", "Kartenzahlung Kraftstoff", "c_mobil")
-            if (m % 4 == 2) add("a_dkb", d(18), -(18_000L + rnd.nextInt(30_000)), "Booking.com", "Hotel Reservierung", "c_travel", setOf("t_vac"))
-            if (m % 5 == 1) add("a_pp", d(22), 4_500, "Kleinanzeigen Käufer", "Verkauf Fahrrad", null, setOf("t_refund"))
-            if (m % 3 == 0) add("a_cbk", d(25), -2_850, "Apotheke am Markt", "Rezeptzuzahlung", "c_health", setOf("t_tax"))
+            add("a_cbk", d(12), -(3_200L + rnd.nextInt(6_000)), "Deutsche Bahn", "Fahrkarte", "5")
+            add("a_spk", d(20), -(5_000L + rnd.nextInt(5_500)), "Shell Tankstelle", "Kartenzahlung Kraftstoff", "5")
+            if (m % 4 == 2) add("a_dkb", d(18), -(18_000L + rnd.nextInt(30_000)), "Booking.com", "Hotel Reservierung", "10", setOf("2"))
+            if (m % 5 == 1) add("a_pp", d(22), 4_500, "Kleinanzeigen Käufer", "Verkauf Fahrrad", null, setOf("4"))
+            if (m % 3 == 0) add("a_cbk", d(25), -2_850, "Apotheke am Markt", "Rezeptzuzahlung", "12", setOf("1"))
         }
         val sorted = bookings.sortedByDescending { it.bookingDate }
 

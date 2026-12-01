@@ -43,11 +43,14 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
@@ -56,11 +59,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.Announcement
 import de.girocrab.app.model.AppUiState
-import de.girocrab.app.model.Booking
-import de.girocrab.app.model.MatchKind
-import de.girocrab.app.model.Rule
-import de.girocrab.app.model.RuleField
+import de.girocrab.app.model.AppViewModel
+import de.girocrab.app.model.RulePreview
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import uniffi.girocrab_core.MatchKind as CoreMatchKind
+import uniffi.girocrab_core.Rule as CoreRule
+import uniffi.girocrab_core.RuleField as CoreRuleField
 
 // ---------------------------------------------------------------------------------------------
 // Add Bank assistant (#789)
@@ -215,67 +221,112 @@ fun AddBankDialog(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Rule editor (#759)
+// Rule editor (#1880, Teil 3)
 // ---------------------------------------------------------------------------------------------
 
 private fun parseRuleCents(s: String): Long? =
     s.trim().replace(',', '.').toDoubleOrNull()?.let { Math.round(it * 100) }
 
+/** The core's field names in German. The enum itself stays the core's, so a value cannot drift. */
+private fun CoreRuleField.label(): String = when (this) {
+    CoreRuleField.ANY -> "Gegenpartei, Zweck, Buchungstext"
+    CoreRuleField.COUNTERPARTY -> "Gegenpartei"
+    CoreRuleField.PURPOSE -> "Verwendungszweck"
+    CoreRuleField.BOOKING_TEXT -> "Buchungstext"
+    CoreRuleField.COUNTERPARTY_IBAN -> "IBAN"
+}
+
+private fun CoreMatchKind.label(): String = when (this) {
+    CoreMatchKind.KEYWORD -> "Stichwörter"
+    CoreMatchKind.REGEX -> "Regulärer Ausdruck"
+    CoreMatchKind.EXPRESSION -> "Suchausdruck"
+}
+
+/**
+ * The rule editor edits the core's record, like the Apple client: no draft type, no mapping on
+ * save. Saving, deleting, applying and the preview all run on the core as soon as a vault is open
+ * (`save_rule`, `delete_rule`, `apply_rule`, `preview_rule`); in demo mode the snapshot stands in
+ * and the dialog says so.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RuleEditorDialog(
     state: AppUiState,
-    initial: Rule?,
+    initial: CoreRule?,
+    /** Demo has no handle: the counts below come from the app, not from the core. */
+    isDemo: Boolean,
     onDismiss: () -> Unit,
-    onSave: (Rule) -> Unit,
-    /** Applies just this rule to uncategorized matches in the current scope; returns the count. */
-    onApplyUncategorized: (Rule) -> Int,
+    onSave: suspend (CoreRule) -> Unit,
+    /** Applies just this rule to uncategorized matches; returns the count. */
+    onApplyUncategorized: suspend (CoreRule) -> Int,
+    onPreview: suspend (CoreRule) -> RulePreview,
 ) {
-    val id = remember { initial?.id ?: "r_${System.nanoTime()}" }
-    var field by remember { mutableStateOf(initial?.field ?: RuleField.Counterparty) }
-    var kind by remember { mutableStateOf(initial?.matchKind ?: MatchKind.Contains) }
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf(initial?.name.orEmpty()) }
+    var field by remember { mutableStateOf(initial?.field ?: CoreRuleField.COUNTERPARTY) }
+    var kind by remember { mutableStateOf(initial?.matchKind ?: CoreMatchKind.KEYWORD) }
     var pattern by remember { mutableStateOf(initial?.pattern.orEmpty()) }
-    var categoryId by remember { mutableStateOf(initial?.categoryId) }
-    var tagIds by remember { mutableStateOf(initial?.tagIds ?: emptySet()) }
-    var minText by remember { mutableStateOf(initial?.minCents?.let { "%.2f".format(it / 100.0) }.orEmpty()) }
-    var maxText by remember { mutableStateOf(initial?.maxCents?.let { "%.2f".format(it / 100.0) }.orEmpty()) }
+    var caseSensitive by remember { mutableStateOf(initial?.caseSensitive ?: false) }
+    var categoryId by remember { mutableStateOf(initial?.categoryId ?: 0L) }
+    var tagIds by remember { mutableStateOf(initial?.tagIds ?: emptyList()) }
+    var priority by remember { mutableStateOf(initial?.priority?.toString() ?: "") }
+    var enabled by remember { mutableStateOf(initial?.enabled ?: true) }
+    var minText by remember { mutableStateOf(initial?.minAmountCents?.let { "%.2f".format(it / 100.0) }.orEmpty()) }
+    var maxText by remember { mutableStateOf(initial?.maxAmountCents?.let { "%.2f".format(it / 100.0) }.orEmpty()) }
     var applied by remember { mutableStateOf<Int?>(null) }
+    var preview by remember { mutableStateOf<RulePreview?>(null) }
 
-    val rule = Rule(
+    val rule = CoreRule(
+        // 0 = new: the core assigns the id on save.
+        id = initial?.id ?: 0L,
+        name = name.trim(),
+        categoryId = categoryId,
+        field = field,
+        matchKind = kind,
         // A regex keeps its whitespace like in the core; only the string match kinds are trimmed.
-        id, field, kind, if (kind == MatchKind.Regex) pattern else pattern.trim(), categoryId, tagIds, initial?.enabled ?: true,
-        parseRuleCents(minText), parseRuleCents(maxText),
-        // Keep what the dialog does not edit, or saving would widen the rule to all accounts.
-        caseSensitive = initial?.caseSensitive ?: false,
-        accountIds = initial?.accountIds ?: emptySet(),
+        pattern = if (kind == CoreMatchKind.REGEX) pattern else pattern.trim(),
+        caseSensitive = caseSensitive,
+        minAmountCents = parseRuleCents(minText),
+        maxAmountCents = parseRuleCents(maxText),
+        // Not edited here: saving must not widen the rule to all accounts.
+        accountIds = initial?.accountIds ?: emptyList(),
+        priority = priority.trim().toIntOrNull() ?: (initial?.priority ?: 0),
+        enabled = enabled,
+        matchCount = initial?.matchCount ?: 0u,
+        tagIds = tagIds,
     )
-    val scoped = state.scopedAccountIds
-    val preview: List<Booking> = remember(rule, state.data.bookings, scoped) {
-        state.data.bookings.filter { it.accountId in scoped && rule.matches(it) }
-    }
-    val uncategorized = preview.count { it.categoryId == null }
     // An action is a category or at least one tag (core tag-only rules have no category).
-    val hasAction = categoryId != null || tagIds.isNotEmpty()
+    val hasAction = categoryId != 0L || tagIds.isNotEmpty()
     // An empty keyword list never matches in the core, not even with an amount range.
     val hasCondition = rule.pattern.isNotEmpty() ||
-        (kind != MatchKind.Keyword && (rule.minCents != null || rule.maxCents != null))
+        (kind != CoreMatchKind.KEYWORD && (rule.minAmountCents != null || rule.maxAmountCents != null))
     val valid = hasAction && hasCondition
+    // The core applies a rule by id; an unsaved rule has none yet.
+    val applyable = valid && (isDemo || rule.id != 0L)
+
+    // The preview is a core query, so it runs off the composition and debounced while typing.
+    LaunchedEffect(rule, valid) {
+        preview = null
+        if (!valid) return@LaunchedEffect
+        delay(300)
+        preview = onPreview(rule)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Neue Regel" else "Regel bearbeiten") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                EnumDropdown("Feld", field, RuleField.entries) { field = it }
-                // Expression is the core's own search language; the app cannot evaluate it.
-                EnumDropdown("Vergleich", kind, MatchKind.entries.filter { it != MatchKind.Expression }) { kind = it }
+                OutlinedTextField(
+                    name, { name = it }, label = { Text("Name") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                EnumDropdown("Feld", field, CoreRuleField.entries.toList(), { it.label() }) { field = it }
+                EnumDropdown("Vergleich", kind, CoreMatchKind.entries.toList(), { it.label() }) { kind = it }
                 OutlinedTextField(pattern, { pattern = it }, label = { Text("Muster") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                if (!rule.evaluableHere) {
-                    Text(
-                        "Dieses Muster kann die App nicht auswerten. Vorschau und Anwenden zeigen dafür keine Treffer.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = caseSensitive, onCheckedChange = { caseSensitive = it })
+                    Text("Groß- und Kleinschreibung beachten", style = MaterialTheme.typography.bodySmall)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -293,42 +344,73 @@ fun RuleEditorDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                OutlinedTextField(
+                    priority, { priority = it }, label = { Text("Priorität (kleiner zuerst)") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+                    Text("Regel aktiv", style = MaterialTheme.typography.bodySmall)
+                }
                 Text("Kategorie", style = MaterialTheme.typography.labelMedium)
                 Row(Modifier.horizontalScrollCompat(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     state.data.categories.forEach { c ->
-                        FilterChip(selected = categoryId == c.id, onClick = { categoryId = c.id }, label = { Text(c.name) })
+                        val id = c.id.toLongOrNull() ?: return@forEach
+                        FilterChip(selected = categoryId == id, onClick = { categoryId = if (categoryId == id) 0L else id }, label = { Text(c.name) })
                     }
                 }
                 if (state.data.tags.isNotEmpty()) {
                     Text("Tags", style = MaterialTheme.typography.labelMedium)
                     Row(Modifier.horizontalScrollCompat(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         state.data.tags.forEach { t ->
+                            val id = t.id.toLongOrNull() ?: return@forEach
                             FilterChip(
-                                selected = t.id in tagIds,
-                                onClick = { tagIds = if (t.id in tagIds) tagIds - t.id else tagIds + t.id },
+                                selected = id in tagIds,
+                                onClick = { tagIds = if (id in tagIds) tagIds - id else tagIds + id },
                                 label = { Text(t.name) },
                             )
                         }
                     }
                 }
                 HorizontalDivider()
-                Text("Vorschau: ${preview.size} Treffer, davon $uncategorized ohne Kategorie", style = MaterialTheme.typography.titleSmall)
-                preview.take(5).forEach {
+                val p = preview
+                Text(
+                    when {
+                        !valid -> "Vorschau: noch keine Bedingung oder keine Aktion gewählt"
+                        p == null -> if (isDemo) "Vorschau: zählt …" else "Vorschau: fragt den Tresor …"
+                        else -> buildString {
+                            append("Vorschau: ${p.count} Treffer")
+                            if (p.capped) append(" (gekappt bei ${AppViewModel.RULE_PREVIEW_LIMIT})")
+                            if (p.local) append(" — im Demo-Modus zählt die App selbst")
+                        }
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                if (kind == CoreMatchKind.EXPRESSION && isDemo) {
                     Text(
-                        "${it.counterparty} – ${"%.2f".format(it.amountCents / 100.0)} €",
+                        "Suchausdrücke wertet nur der Kern aus; im Demo-Modus bleibt die Vorschau deshalb leer.",
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.alpha(if (state.privacyMode) 0f else 1f),
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
                 OutlinedButton(
-                    enabled = valid && uncategorized > 0,
-                    onClick = { applied = onApplyUncategorized(rule) },
+                    enabled = applyable,
+                    onClick = { scope.launch { applied = onApplyUncategorized(rule) } },
                 ) { Text("Auf unkategorisierte Treffer anwenden") }
+                if (!isDemo && rule.id == 0L) {
+                    Text(
+                        "Anwenden geht erst nach dem Speichern: der Kern wendet eine Regel über ihre Id an.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 // A tag-only rule changes tags but sets no category, so "updated" covers both.
-                applied?.let { Text("$it Buchungen aktualisiert.",style = MaterialTheme.typography.bodySmall) }
+                applied?.let { Text("$it Buchungen aktualisiert.", style = MaterialTheme.typography.bodySmall) }
             }
         },
-        confirmButton = { Button(enabled = valid, onClick = { onSave(rule); onDismiss() }) { Text("Speichern") } },
+        confirmButton = {
+            Button(enabled = valid, onClick = { scope.launch { onSave(rule); onDismiss() } }) { Text("Speichern") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
     )
 }
@@ -339,16 +421,22 @@ private fun Modifier.horizontalScrollCompat(): Modifier =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun <T : Enum<T>> EnumDropdown(label: String, value: T, options: List<T>, onSelect: (T) -> Unit) {
+private fun <T : Enum<T>> EnumDropdown(
+    label: String,
+    value: T,
+    options: List<T>,
+    labelOf: (T) -> String = { it.name },
+    onSelect: (T) -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(expanded = open, onExpandedChange = { open = it }) {
         OutlinedTextField(
-            value = value.name, onValueChange = {}, readOnly = true, label = { Text(label) },
+            value = labelOf(value), onValueChange = {}, readOnly = true, label = { Text(label) },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(open) },
             modifier = Modifier.menuAnchor().fillMaxWidth(),
         )
         ExposedDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            options.forEach { o -> DropdownMenuItem(text = { Text(o.name) }, onClick = { onSelect(o); open = false }) }
+            options.forEach { o -> DropdownMenuItem(text = { Text(labelOf(o)) }, onClick = { onSelect(o); open = false }) }
         }
     }
 }
@@ -371,7 +459,7 @@ fun TagManagerDialog(
     var renaming by remember { mutableStateOf<de.girocrab.app.model.Tag?>(null) }
     var merging by remember { mutableStateOf<de.girocrab.app.model.Tag?>(null) }
     var renameText by remember { mutableStateOf("") }
-    val shown = state.data.tags.filter { t -> !onlyNoRule || state.data.rules.none { t.id in it.tagIds } }
+    val shown = state.data.tags.filter { t -> !onlyNoRule || state.data.rules.none { r -> t.id.toLongOrNull() in r.tagIds } }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Tags verwalten (#716)") },
@@ -385,7 +473,7 @@ fun TagManagerDialog(
                 LazyColumn(Modifier.weight(1f, fill = false)) {
                     items(shown, key = { it.id }) { t ->
                         val uses = state.data.bookings.count { t.id in it.tagIds }
-                        val ruleCount = state.data.rules.count { t.id in it.tagIds }
+                        val ruleCount = state.data.rules.count { r -> t.id.toLongOrNull() in r.tagIds }
                         val ruleText = if (ruleCount == 0) "Ohne Regel" else if (ruleCount == 1) "1 Regel" else "$ruleCount Regeln"
                         ListItem(
                             leadingContent = { Box(Modifier.size(14.dp).background(Color(t.colorHex), CircleShape)) },
