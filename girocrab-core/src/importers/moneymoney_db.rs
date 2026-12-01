@@ -2692,6 +2692,12 @@ pub(crate) fn adopt_account(
     fetched_cards: &[&str],
 ) -> CoreResult<Option<i64>> {
     let iban = normalize_iban(iban);
+    // Scalable supplies no stable account number or IBAN. Never guess when
+    // multiple accounts of the same kind are returned.
+    let scalable = external_ref.starts_with("sc:");
+    if scalable && iban.is_empty() && fetched_cards.len() != 1 {
+        return Ok(None);
+    }
     // „Abrufweg umstellen“ marked it: the same way back finds it by its old
     // reference, also without an IBAN (a depot next to a deleted twin, #537)
     let switched: Option<i64> = conn
@@ -2734,12 +2740,27 @@ pub(crate) fn adopt_account(
             }
             rows.extend(found);
         }
+        if scalable {
+            let mut unlinked = conn.prepare(
+                "SELECT id, IFNULL(account_number, ''), replace(IFNULL(iban, ''), ' ', '') <> '',
+                        upper(IFNULL(currency, ''))
+                 FROM accounts WHERE connection_id IS NULL
+                   AND external_ref LIKE 'moneymoney-db:%'
+                   AND lower(trim(bank_name)) = 'scalable capital'
+                   AND kind = ?1 AND archived_unix IS NULL AND deleted_ms IS NULL",
+            )?;
+            rows.extend(unlinked.query_map([kind.as_str()], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?.collect::<Result<Vec<_>, _>>()?);
+        }
         // Connectors that omit the IBAN (e.g. Amazon Visa web login, Trade
         // Republic clearing account) may still adopt a single imported account
         // of the same kind and currency on this login (#1114); an account with
         // an IBAN of its own is otherwise never taken over without matching it
-        let widen = kind == AccountKind::CreditCard
-            || (kind == AccountKind::Checking && external_ref == "tr:cash");
+        let widen = scalable || kind == AccountKind::CreditCard
+            || (kind == AccountKind::Checking
+                && (external_ref == "tr:cash"
+                    || (external_ref.starts_with("sc:cash:") && fetched_cards.len() == 1)));
         // only accounts in the fetched currency ("" = any) are candidates, by card
         // number or not: a card in another currency is never taken over
         let currency = currency.trim().to_uppercase();
@@ -2749,6 +2770,9 @@ pub(crate) fn adopt_account(
                 (widen || !has_iban) && (currency.is_empty() || cur.is_empty() || *cur == currency)
             })
             .collect();
+        if scalable && rows.len() != 1 {
+            return Ok(None);
+        }
         if rows.iter().any(|r| own_ids.contains(&r.0)) {
             rows.retain(|r| own_ids.contains(&r.0));
         }
@@ -2912,6 +2936,62 @@ pub(crate) fn adopt_account(
     Ok(id)
 }
 
+/// Replace a deleted Scalable duplicate only when the imported account is
+/// unambiguous across the current login and unused logins of the same bank.
+pub(crate) fn adopt_deleted_scalable(
+    conn: &Connection,
+    connection_id: i64,
+    deleted: i64,
+    external_ref: &str,
+    currency: &str,
+    kind: AccountKind,
+    fetched_count: usize,
+) -> CoreResult<Option<i64>> {
+    if fetched_count != 1
+        || !matches!(kind, AccountKind::Checking | AccountKind::Brokerage | AccountKind::Savings)
+        || !(external_ref.starts_with("sc:cash:")
+            || external_ref.starts_with("sc:depot:")
+            || external_ref.starts_with("sc:overnight:"))
+    {
+        return Ok(None);
+    }
+    let own: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ?1 AND connection_id = ?2
+          AND external_ref = ?3 AND deleted_ms IS NOT NULL)",
+        params![deleted, connection_id, external_ref],
+        |r| r.get(0),
+    )?;
+    if !own {
+        return Ok(None);
+    }
+    let mut ids = Vec::new();
+    let mut st = conn.prepare(
+        "SELECT id FROM accounts WHERE connection_id = ?1 AND kind = ?2
+          AND external_ref LIKE 'moneymoney-db:%' AND deleted_ms IS NULL
+          AND archived_unix IS NULL AND upper(IFNULL(currency, '')) = ?3",
+    )?;
+    let currency = currency.trim().to_uppercase();
+    for login in std::iter::once(connection_id).chain(unsynced_twin_logins(conn, connection_id)?) {
+        ids.extend(st.query_map(params![login, kind.as_str(), currency], |r| r.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?);
+    }
+    let [id] = ids.as_slice() else {
+        return Ok(None);
+    };
+    if archive_unknown(conn)?.contains(id) {
+        return Ok(None);
+    }
+    conn.execute(
+        "UPDATE accounts SET external_ref = ?1 WHERE id = ?2",
+        params![format!("{external_ref}#deleted-{deleted}"), deleted],
+    )?;
+    conn.execute(
+        "UPDATE accounts SET connection_id = ?1, external_ref = ?2, created_ms = ?3 WHERE id = ?4",
+        params![connection_id, external_ref, crate::dates::now_ms(), id],
+    )?;
+    Ok(Some(*id))
+}
+
 /// Other logins of the same institution that never synced, e.g. the direct
 /// PayPal login the import created next to a PayPal login through Enable
 /// Banking (#834). Their imported accounts are not in use yet, so the first
@@ -2947,6 +3027,9 @@ fn unsynced_twin_logins(conn: &Connection, connection_id: i64) -> CoreResult<Vec
 fn institution(key: &str) -> Option<String> {
     if let Some((_, name)) = ConnectorKind::enable_banking_target(key) {
         return Some(name.trim().to_lowercase());
+    }
+    if key == ConnectorKind::ScalableCapital.as_str() {
+        return Some("scalable capital".to_string());
     }
     (key == ConnectorKind::PayPal.as_str()).then(|| "paypal".to_string())
 }
