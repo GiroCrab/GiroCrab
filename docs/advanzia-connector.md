@@ -66,24 +66,24 @@ früheren experimentellen Versionen werden bei eindeutig bestätigter Zuordnung
 erhalten. Gelöschte Buchungen und widersprüchliche Kennungen werden berücksichtigt.
 Die Duplikaterkennung beruht nicht allein auf Betrag, Datum und Händler.
 
-Vormerkungen beeinflussen einen gemeldeten Bankkontostand und dessen laufende
-Salden nicht. Ein fehlender Eintrag in einem unvollständigen Umsatzfenster löscht
-keine Vormerkung. Die automatische Ablösung setzt eine eindeutige Zuordnung in
-beiden Richtungen voraus; Datum, Betrag und normalisierter Händler dienen hierbei
-nur der konservativen Ablösung einer Vormerkung, nicht als Buchungsidentität.
+Vormerkungen beeinflussen den gemeldeten Bankkontostand und dessen laufende
+Salden nicht. Der frisch geladene aktuelle Abruf liefert den vollständigen
+Bestand offener Vormerkungen je Karte. Ältere Umsatzseiten liefern ausschließlich
+gebuchte Umsätze. Nach einem erfolgreichen Abruf blendet GiroCrab Vormerkungen
+aus, die in der aktuellen Antwort fehlen. Eine gültige leere Liste blendet alle
+bisherigen Vormerkungen der Karte aus. Bei einem Fehler bleiben sie erhalten.
 
-Bei einem gemeinsamen Erstabruf werden taggleiche Vormerkungen vor den
-endgültigen Buchungen gespeichert. Bei bereits in umgekehrter Reihenfolge
-gespeicherten Zeilen wird eine taggleiche Buchung für den Abgleich
-berücksichtigt, wenn der gespeicherte Importzeitpunkt übereinstimmt und ein
-weiterer Abruf die endgültige Buchung meldet.
+Wenn Advanzia eine ausgeblendete Vormerkung unter derselben Kennung erneut als
+offen meldet, wird sie mitsamt ihren bisherigen Angaben wieder sichtbar. Die
+Tresorsynchronisierung übernimmt den neueren gemeldeten Stand. Eine dauerhaft
+gelöschte Vormerkung bleibt gelöscht. Bereits vorhandene Löschmarkierungen ohne
+Herkunftsangabe bleiben ebenfalls erhalten. Der gemeldete Kartensaldo bleibt in
+allen diesen Fällen maßgeblich.
 
-Bei der Ablösung bleiben Kategorie, Notiz und Prüfmarkierung erhalten, soweit
-die gebuchte Zeile noch keinen entsprechenden Wert besitzt. Tags werden
-zusammengeführt. Eine bestehende Kategorie der gebuchten Zeile wird nicht
-überschrieben. Splits oder Dokumente verhindern die automatische Ablösung.
-Mehrdeutige Fälle bleiben zur Prüfung sichtbar. Alle Änderungen erfolgen in
-derselben Importtransaktion.
+Endgültige Buchungen werden unabhängig davon anhand ihrer Bankreferenz
+importiert. Kategorie, Notiz, Prüfmarkierung und Tags einer Vormerkung werden
+dabei nicht auf eine Buchung übertragen. Die normalen Regeln gelten für neu
+gebuchte Umsätze.
 
 ## PDF-Monatsabrechnungen (#1975)
 
@@ -132,8 +132,8 @@ Vor Swift-Tests müssen die generierten UniFFI-Bindings zum Rust-Stand passen
 lokale Testseiten. Abgedeckt sind unter anderem Ursprungskontrolle,
 Anmeldezustände, manuelle SMS-Übergabe, App-Auswahl, automatische Übernahme,
 Schlüsselbundfehler, Profiltrennung, explizite Kontozuordnung, Nullsaldo,
-Kennungskompatibilität, Tombstones, gemeinsam importierte Vormerkungen und
-Buchungen sowie Metadaten bei der Ablösung von Vormerkungen.
+Kennungskompatibilität, Tombstones, vollständigen Vormerkungsbestand, freigegebene Reservierungen und
+gebuchte Umsätze mit abweichendem Betrag.
 
 Die Offline-Tests beweisen keine dauerhafte Kompatibilität mit dem Bankportal.
 Änderungen am Portal können Anpassungen an Erkennung und Skripten erfordern.

@@ -6,8 +6,70 @@
 # Columns: isin, domain (host only: no www, path or country page), name (only for readers of
 # the diff; the core does not read it).
 # Rows are sorted by ISIN, one per ISIN. Only the domain ever leaves the device, never the ISIN.
-DE0007164600	sap.com	SAP SE
-DE0007236101	siemens.com	Siemens AG
+#
+# Where the rows come from (2026-12-01): two lists out of the ESMA Registers (FIRDS reference data and FITRS equity results, full
+# files of 2026-11-28; https://registers.esma.europa.eu): the 30 shares with the most trades per day (ESMA's average daily number of
+# transactions at the most relevant market of the ISIN; shares traded at a German venue only), and the 30 shares with an ISIN
+# starting with DE ranked the same way. The official website of each is from
+# Wikidata (CC0). The selection is the work of GiroCrab (selected and transformed), not published or endorsed by ESMA. Each row
+# was looked at by hand; where the sources disagreed or were out of date, the website of the listed issuer was chosen (not a
+# country site, a subsidiary or a brand). Two shares of these lists are missing because the Wikidata query gave no usable website for their ISIN.
+# To add or correct a row: one line per ISIN, the issuer's main domain, keep the order; the test checks the rest.
+DE0005140008	db.com	Deutsche Bank
+DE0005190003	bmwgroup.com	BMW
+DE0005552004	dhl.com	DHL Group
+DE0005557508	telekom.com	Deutsche Telekom
+DE0005810055	deutsche-boerse.com	Deutsche Börse
+DE0006047004	heidelbergmaterials.com	Heidelberg Materials
+DE0006231004	infineon.com	Infineon Technologies
+DE0006969603	puma.com	Puma
+DE0007030009	rheinmetall.com	Rheinmetall AG
+DE0007037129	rwe.com	RWE
+DE0007100000	mercedes-benz.com	Mercedes-Benz Group
+DE0007164600	sap.com	SAP
+DE0007236101	siemens.com	Siemens
+DE0007500001	thyssenkrupp.com	thyssenkrupp AG
+DE0007664039	volkswagen-group.com	Volkswagen Group
+DE0008232125	lufthansagroup.com	Lufthansa Group
 DE0008404005	allianz.com	Allianz SE
+DE0008430026	munichre.com	Munich Re
+DE000A1EWWW0	adidas.com	Adidas AG
+DE000A1ML7J1	vonovia.de	Vonovia
+DE000BASF111	basf.com	BASF
+DE000BAY0017	bayer.com	Bayer
+DE000CBK1001	commerzbank.com	Commerzbank AG
+DE000DTR0CK8	daimlertruck.com	Daimler Truck
+DE000ENER6Y0	siemens-energy.com	Siemens Energy AG
+DE000HAG0005	hensoldt.net	Hensoldt AG
+DE000PAG9113	porsche.com	Porsche
+DE000TUAG505	tuigroup.com	TUI Group
+DE000VNC0014	vincorion.com	Vincorion
+KYG596691041	meituan.com	Meituan
+KYG9830T1067	mi.com	Xiaomi
+US0079031078	amd.com	AMD
+US02079K1079	abc.xyz	Alphabet Inc.
+US02079K3059	abc.xyz	Alphabet Inc.
+US0231351067	amazon.com	Amazon
 US0378331005	apple.com	Apple Inc.
-US5949181045	microsoft.com	Microsoft Corp.
+US0846707026	berkshirehathaway.com	Berkshire Hathaway
+US09175A2069	bitminetech.io	BitMine Immersion
+US0970231058	boeing.com	Boeing
+US11135F1012	broadcom.com	Broadcom
+US19260Q1076	coinbase.com	Coinbase
+US21873S1087	coreweave.com	CoreWeave
+US2193501051	corning.com	Corning Inc.
+US30303M1027	meta.com	Meta Platforms
+US4581401001	intel.com	Intel
+US46625H1005	jpmorganchase.com	JPMorgan Chase
+US5324571083	lilly.com	Eli Lilly and Company
+US5949181045	microsoft.com	Microsoft
+US5949724083	strategy.com	Strategy
+US5951121038	micron.com	Micron Technology
+US60770K1079	modernatx.com	Moderna
+US64110L1061	netflix.com	Netflix
+US68389X1054	oracle.com	Oracle Corporation
+US69608A1088	palantir.com	Palantir Technologies
+US7170811035	pfizer.com	Pfizer
+US7475251036	qualcomm.com	Qualcomm
+US76655K1034	rigetti.com	Rigetti Computing
+US88160R1014	tesla.com	Tesla

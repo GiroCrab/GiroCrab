@@ -64,7 +64,7 @@ dasselbe Verzeichnis wie die Händler (`merchants.tsv`). Reihenfolge:
 1. **ISIN oder WKN** einer Zeile des Händlerverzeichnisses (ETF, Emittent, Aktie).
 2. **ISIN** in `securities.tsv`: eine Zeile je Wertpapier mit der Website des Unternehmens (`girocrab-core/data/`, nach ISIN
    sortiert, nur Hostnamen). Ein exakter Treffer ohne Suchwörter, sie erfasst also nie einen Buchungstext. Die Datei steckt in der App,
-   es wird nichts nachgeladen. Heute enthält sie wenige Einträge; sie soll aus einer offenen Quelle (Wikidata) erzeugt werden.
+   es wird nichts nachgeladen. Sie wird von Hand gepflegt (siehe unten).
 3. **Name der Position**, wie ein Buchungstext verglichen: „iShares Core MSCI World UCITS ETF (Acc)“ trifft die ETF-Zeile,
    „Xtrackers MSCI World Swap UCITS ETF 1C“ den Emittenten. Eine genauere ETF-Zeile steht vor ihrem Emittenten. Suchwörter
    gelten ab dem Wortanfang; Emittentenzeilen tragen deshalb nur lange, eindeutige Namen, keine kurzen Kürzel.
@@ -79,6 +79,24 @@ Zeilen im Raster bleiben, auch während ein Logo nachlädt. Wie der Name wird si
 Schalter: Einstellungen › Allgemein › Logos › „Logos in der Depotansicht“ (Tresor-Einstellung `logos.positions`, Standard an).
 Aus, oder ohne Logo-Anbieter, hat die Tabelle gar keine Kachel (reine Tabelle) und fragt nach nichts (`AppModel.positionLogos`).
 Der Schalter gilt nur für Positionen; Händler und Banken folgen weiter allein dem Anbieter. Der Text unter „Logos“ nennt die Positionen, weil mit der Domain eines Emittenten oder Unternehmens erkennbar wird, welches Wertpapier jemand hält.
+
+### `securities.tsv` pflegen
+
+Die Datei ist eine von Hand geprüfte Startliste (Stand 2026-12-01, 58 Zeilen), kein Erzeugnis eines Skripts im Repo. Entstanden ist sie so:
+- **Auswahl:** zwei Listen aus den Registern der ESMA (FIRDS und FITRS, Vollständige Dateien vom 2026-11-28): die 30 Aktien (Stamm-, Vorzugs-,
+  Wandelaktien, Hinterlegungsscheine) mit der höchsten durchschnittlichen Geschäftszahl pro Tag (Kennzahl der ESMA für den wichtigsten Markt der ISIN; nur Aktien, die an einem
+  deutschen Handelsplatz gehandelt werden), und die 30 Aktien mit ISIN-Präfix DE, gleich gerankt. Das misst Handelsaktivität, nicht die Bestände deutscher Depots; die zweite
+  Liste gleicht aus, dass oben sonst fast nur US-Werte stehen. Die Kopfzeile der Datei nennt Quelle und Umgestaltung, wie es die
+  Weiterverwendungsbedingungen der ESMA verlangen. Es wurde kein Index nachgebaut und keine Indexzusammensetzung übernommen.
+- **Website:** die offizielle Website zur ISIN aus Wikidata (CC0), gekürzt auf die Hauptdomain. Alle Zeilen wurden angesehen. Wo die Quellen
+  mehrere Adressen nannten, veraltet waren oder auf eine Landesseite, Tochter oder Marke zeigten, gilt **die Seite des börsennotierten
+  Emittenten**. Übernommene, privatisierte und aufgelöste Firmen, alte Kennungen und Anleihen stehen nicht darin. Zwei Titel der Listen fehlen,
+  weil die Wikidata-Abfrage keine verwendbare Website zur ISIN lieferte; eine Domain wird nicht geraten.
+
+**Eine Zeile ergänzen oder ändern:** eine Zeile je ISIN (`ISIN<Tab>Domain<Tab>Name`), nur der Host der Hauptdomain, in der Reihenfolge der
+ISINs. Der Test `securities` prüft Format, Sortierung und Eindeutigkeit. Vorher die Domain gegen die Seite des Emittenten prüfen und das
+Logo im Anbieter ansehen: ein falsches Logo ist schlimmer als keins. Fonds und ETFs gehören nicht hierher (sie laufen über das Verzeichnis
+der Emittenten in `merchants.tsv`). Ohne Treffer im Verzeichnis (ISIN/WKN in `merchants.tsv`, ISIN hier, Name des Emittenten) zeigt die Position das Klassensymbol, nie ein geratenes Logo.
 
 ## Darstellung
 

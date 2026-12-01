@@ -49,9 +49,9 @@ They are decided there, not here.
 
 | Role | Meaning | Effect on `FlowKind` |
 | --- | --- | --- |
-| `Consumption` (default) | everyday spending | none of its own |
-| `Income` | income | none yet (#931) |
-| `Salary` | salary, pension | none yet (#931) |
+| `Consumption` (default) | everyday spending | none of its own; money in is a refund (see below) |
+| `Income` | income | `Income`, also for money out (see below) |
+| `Salary` | salary, pension | as `Income`; money in is salary (see below) |
 | `Investment` | saving and investing | `Investment` |
 | `Loan` | loans and debt | `Loan` |
 | `Neutral` | neither income nor expense | `Transfer` |
@@ -83,6 +83,34 @@ categories (`import:transfers`) and imported categories hidden from charts
 between own accounts stays a property of the bookings, because only a booking has a
 counterpart booking.
 
+### Income, salary and refunds
+
+Every total of income and spending reads the classification, so these rules need none of
+their own. Views that pick bookings by the direction of the money (the list filter for money in
+or out, the print filter on macOS, `direction` in the local API) stay as they are.
+
+1. Money into a `Consumption` category is a refund: spending with a positive amount, which
+   lowers spending. Money without a category stays income.
+2. Money out of an `Income` or `Salary` category counts as income with a negative amount,
+   which lowers income.
+3. Money into a `Salary` category is salary (`is_salary`), in addition to the signals on the
+   booking. A booking marked as not salary (`salary_flag = false`) stays not salary.
+4. Like every category except a `Neutral` one, `Income` and `Salary` beat transfer wording
+   in the booking text, an own counterparty IBAN and a transfer pair.
+
+Rule 1 makes the advice of the [refund guide](../ERSTATTUNGEN_UI.md), to give a refund the
+category of its purchase, hold for the income and spending figures too; so far only category
+totals and budgets followed it. Refund links and their netting
+([ADR 0004](0004-refund-links.md)) stay as they are. In a split booking the rules apply to
+each part, once #1662 classifies the parts.
+
+On the update, every `Consumption` category that has so far taken in more money than it
+paid out, in each currency it has bookings in, gets the role `Income`, unless the user chose
+its role. A category that took in more in one currency and paid out more in another, or that
+came out even, keeps its role. Both imports, of a database and of exported files, do the same
+for the categories they create. Otherwise their income would count as refunds, so the rules
+and the update come in the same release.
+
 ### Who set a role, and which one wins
 
 - `categories.role_ms` stamps the last change of the role, like the other `*_ms` columns.
@@ -106,8 +134,9 @@ counterpart booking.
 Before, only the `builtin_role` of a booking's top-level category counted, plus whether any
 category on its way to the root was a transfer category. The update gives a category
 `Investment`, `Loan` or `Neutral` only where its `builtin_role` decided the classification this
-way. `Income` and `Salary` change no classification yet; the update sets them as defaults for
-the later steps of #931:
+way, and `Income` or `Salary` where its `builtin_role` stood for them. These two count only
+through the rules on income, salary and refunds above, whose own update adds more `Income`
+roles. The starting roles:
 
 - Built-in categories at the top level, or below a deleted category, start with the role
   their `builtin_role` stood for.
@@ -133,8 +162,7 @@ was not chosen in GiroCrab (`role_ms = 0`); a chosen role wins over it.
 
 ## Not covered
 
-- How a role ranks against merchant, account-kind and text signals, and the effects of
-  `Income` and `Salary` (later steps of #931).
+- How a role ranks against merchant, account-kind and text signals (a later step of #931).
 - Transfer pairing between own accounts (`transfer_flag`, `transfer_group`; #931).
 - Split bookings: one category per part and its role per part (#1662).
 - The role editor in the front ends.
@@ -157,6 +185,14 @@ was not chosen in GiroCrab (`role_ms = 0`); a chosen role wins over it.
   their meaning back (driver 1), but changes the numbers of rearranged vaults on the update:
   a moved `Sparen & Investieren` would turn spending into investments, `Gehalt` under
   `Umbuchungen` transfers into income (driver 2).
+- **Money in is always income.** Refunds raise income and spending alike, and `Income`
+  says nothing (driver 1).
+- **Refunds only through refund links ([ADR 0004](0004-refund-links.md)).** Most refunds are
+  never linked, and a link nets only as an opt-in; the category already says what they are
+  (driver 1).
+- **`Salary` replaces salary detection.** Salaries outside a `Salary` category would stop
+  counting for the pay cycle (driver 2); overriding `salary_flag` would drop a choice made on
+  the booking (driver 3).
 - **A per-booking transfer flag instead of `Neutral`.** Cannot exclude whole categories
   (deposits, outlays, imported hidden categories) and keeps `"Umbuchungen"` as a special name
   (#931).
@@ -174,9 +210,13 @@ was not chosen in GiroCrab (`role_ms = 0`); a chosen role wins over it.
     over the category's name also removed its classification.
   - Moving `ETF-Sparpläne` or `Aktien` to the top level after the update gives `Consumption`
     until the user sets a role; before, the keyword check made them investments.
-- `Income` and `Salary` are stored, inherited and synced but change nothing yet. The role
-  editor offers them anyway, so users can set up their categories before the effect lands; its
-  labels mark them as without effect (`category_role_choices`).
+- Refunds and money out of income categories move between income and spending in the KPI
+  tiles and selection sums, the cash flow, the dashboard's monthly flows and the local API
+  `summary`; `Salary` categories can start a pay cycle. Category totals, budgets, balances,
+  tag totals and refund netting (`stats.net_refunds`) stay as they are.
+- Further exceptions to driver 2: a refund in a category that inherits `Consumption` moves from
+  income to spending, and a mostly-income category that pays out more in one period shows
+  negative income there.
 - Re-evaluate this ADR when roles are to beat the other heuristics, when split parts are
   classified per part (#1662), or when a second axis beyond direction and role is needed.
 
@@ -195,6 +235,10 @@ was not chosen in GiroCrab (`role_ms = 0`); a chosen role wins over it.
 - `chosen_role_beats_the_securities_category_name` in
   [`vault/bookings.rs`](../../girocrab-core/src/vault/bookings.rs): the name check for
   securities categories applies only without a chosen role.
+- Planned with the code for the rules on income, salary and refunds: classification tests;
+  a test of the schema step that gives `Income` to mostly-income categories, per currency, and
+  keeps chosen roles; the iCloud merge of two devices that set these roles from different
+  bookings, in both orders; repeated imports.
 - Importer tests: `showInDiagrams = 0` becomes `Neutral`; an explicit "inherit" survives a
   re-import and keeps the starter tree (`role_reset_on_the_starter_tree_keeps_it_on_first_import`).
 - [`scripts/lint-serde-feature.sh`](../../scripts/lint-serde-feature.sh) (CI) for the new fields.

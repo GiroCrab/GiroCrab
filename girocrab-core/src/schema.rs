@@ -99,6 +99,8 @@
 //!   total switch choices.
 //! - 53: field stamp for corrected imported order/refund amounts (#337):
 //!   `transactions.amount_ms`.
+//! - 54: `transactions.advanzia_hold_ms` (#2284): signed revision of the latest
+//!   open (positive) or withdrawn (negative) Advanzia reservation state.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -168,6 +170,7 @@ const STEPS: &[Step] = &[
     Step::Sql(crate::document_links::SCHEMA), // 51: linked receipts (#590)
     Step::Hook(order_accounts), // 52 (#337)
     Step::Hook(booking_amount_stamp), // 53 (#337)
+    Step::Hook(advanzia_hold_stamp), // 54 (#2284)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1088,6 +1091,16 @@ fn booking_amount_stamp(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
+/// Step 54: distinguish reversible snapshot withdrawals from durable deletions.
+fn advanzia_hold_stamp(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "transactions", "advanzia_hold_ms")? {
+        conn.execute_batch(
+            "ALTER TABLE transactions ADD COLUMN advanzia_hold_ms INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    Ok(())
+}
+
 /// Step 52: classify existing Amazon evidence accounts without touching user total choices.
 fn order_accounts(conn: &Connection) -> CoreResult<()> {
     let has_orders: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM accounts a JOIN bank_connections c ON c.id=a.connection_id WHERE c.connector='amazon-orders')", [], |r| r.get(0))?;
@@ -1384,7 +1397,7 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 53);
+        assert_eq!(SCHEMA_VERSION, 54);
     }
 
     /// #2164: step 49 adds the three account stamps at 0 and leaves the category roles of

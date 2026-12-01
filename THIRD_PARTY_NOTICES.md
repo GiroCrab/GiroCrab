@@ -113,6 +113,8 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `z
 | **OpenSSL** (crate `openssl-src`) | Apache-2.0 | Crypto backend for SQLCipher |
 | **Simple Icons** (via `simpleicons-rs`) | CC0-1.0 (icon data); brand logos remain trademarks of their owners | Merchant/bank icons |
 | **GraphQL query texts in `girocrab-core/src/connectors/scalable.rs`** (4 of 10 identical up to whitespace, the others adapted) | Apache-2.0 | Taken from `ScalableCapital/scalable-cli` v1.3.0 ([https://github.com/ScalableCapital/scalable-cli](https://github.com/ScalableCapital/scalable-cli); LICENSE there: "Copyright 2025 OpenAI"). Used for the Scalable Capital connector; changed and extended by GiroCrab. |
+| **Wikidata** (`girocrab-core/data/securities.tsv`) | CC0-1.0 | Website domain per ISIN for depot position logos; copied into the table once, the app never contacts Wikidata |
+| **ESMA Registers** (FIRDS reference data, FITRS transparency results; `girocrab-core/data/securities.tsv`) | Reproduction authorised with the source acknowledged ([legal notice](https://registers.esma.europa.eu/publication/legalNoticePage)) | Only the selection of ISINs is taken (shares with a German venue, by trading activity), stated in the file header as selected and transformed; copied into the table once, the app never contacts ESMA |
 | **Bundesbank Bankleitzahlendatei** (`tools/gen-bic-directory`) | Public data of Deutsche Bundesbank | BLZ → BIC and bank name table |
 | **IANA Time Zone Database** (crate `jiff-tzdb`, Android builds only) | Public domain | Zone rules for the local date; Android's own copy lives where `jiff` does not look |
 

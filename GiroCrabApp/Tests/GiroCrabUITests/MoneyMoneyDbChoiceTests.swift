@@ -53,5 +53,18 @@ final class MoneyMoneyDbChoiceTests: XCTestCase {
         XCTAssertTrue(MoneyMoneyDatabaseImportView.currencyFits("", source: "USD"))
         XCTAssertFalse(MoneyMoneyDatabaseImportView.currencyFits("USD", source: "EUR"))
     }
+
+    func testAGermanBankCodeIsMatchedOnlyAgainstGermanBanks() {
+        func bank(_ country: String) -> Psd2Bank {
+            Psd2Bank(name: "BAWAG", country: country, aspsp: "BAWAG", connector: nil, live: true, tested: "")
+        }
+        let live = [bank("AT"), bank("DE")]
+        let countries = { (code: String) in
+            MoneyMoneyDatabaseImportView.psd2Candidates(live, bankCode: code).map(\.country)
+        }
+        XCTAssertEqual(countries("201 306 00"), ["DE"])
+        XCTAssertEqual(countries("14000"), ["AT", "DE"])
+        XCTAssertEqual(countries(""), ["AT", "DE"])
+    }
 }
 #endif

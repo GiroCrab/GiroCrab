@@ -10,8 +10,15 @@ Funktionsumfang der Oberfläche.
 
 ## Funktionsstand 0.8.6 (in Arbeit)
 
-### Seitenleiste wie in der Mac-App 0.8.6
+### Kategorie-Rollen wie in der Mac-App (#931)
 
+- **Rolle in Auswertungen:** Das Kontextmenü einer Kategorie hat das Untermenü **„Rolle in
+  Auswertungen“** mit „Wie übergeordnete Kategorie (aktuell: …)“, bei Hauptkategorien „Standard (…)“,
+  und den Rollen Konsum, Einkommen, Gehalt, Investment, Darlehen und Neutral. Die Liste kommt aus dem
+  Kern; Einkommen und Gehalt tragen dort den Zusatz „(noch ohne Wirkung)“. „Duplizieren“ übernimmt
+  eine gesetzte Rolle in die Kopie.
+
+### Seitenleiste wie in der Mac-App 0.8.6
 - **Kontoeinstellungen (#981):** Das Kontextmenü eines Kontos hat statt „Konto bearbeiten …“,
   „Umbenennen …“, „Symbol & Farbe …“, „Kontoart ändern …“, „Kontoinhaber …“ und „Startsaldo …“
   nur noch **„Einstellungen …“**. Der Dialog „Kontoeinstellungen“ enthält Kontoname mit Knopf für
