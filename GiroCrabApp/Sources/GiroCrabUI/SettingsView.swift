@@ -550,6 +550,7 @@ struct SecuritySettings: View {
         .capturableSheet(isPresented: $showKeySheet) {
             KeyPasteSheet().environment(model)
         }
+        .vaultBackupPresenter()
         .task(id: model.isDemo) { vaultPath = model.vaultFilePath ?? "–" }
         .confirmationDialog("GiroCrab zurücksetzen?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Alles löschen", role: .destructive) { Task { await model.resetApp() } }
