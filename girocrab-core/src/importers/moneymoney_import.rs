@@ -1568,7 +1568,11 @@ fn scalable_trade_twin(bank: &str, imported: &str, bank_name: &str) -> bool {
     let Some(isin) = prefix.split_whitespace().last() else {
         return false;
     };
-    if isin.len() != 12 || !isin.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+    if isin.len() != 12
+        || !isin
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    {
         return false;
     }
     let imported = imported.trim();
@@ -1578,7 +1582,8 @@ fn scalable_trade_twin(bank: &str, imported: &str, bank_name: &str) -> bool {
     if !unit.eq_ignore_ascii_case("Stk") && !unit.eq_ignore_ascii_case("Stk.") {
         return false;
     }
-    let Some((security, imported_quantity)) = prefix.trim_end().rsplit_once(char::is_whitespace) else {
+    let Some((security, imported_quantity)) = prefix.trim_end().rsplit_once(char::is_whitespace)
+    else {
         return false;
     };
     let parse = |s: &str| s.replace(',', ".").parse::<f64>().ok();
@@ -1590,17 +1595,28 @@ fn scalable_trade_twin(bank: &str, imported: &str, bank_name: &str) -> bool {
     }
     let security = fold(security);
     let bank_name = fold(bank_name);
-    security.contains(&fold(isin))
-        || (bank_name.len() >= 12 && security == bank_name)
+    security.contains(&fold(isin)) || (bank_name.len() >= 12 && security == bank_name)
 }
 
 #[test]
 fn scalable_trade_description_matching() {
     let bank = "Sparplan · IE00B8GKDB10 × 0.931214";
     let name = "Vanguard FTSE All-World High Dividend Yield (Dist)";
-    assert!(scalable_trade_twin(bank, "Vanguard FTSE All-World High Dividend Yield (Dist) 0.931214 Stk", name));
-    assert!(!scalable_trade_twin(bank, "Vanguard FTSE All-World High Dividend Yield (Dist) 0.931215 Stk", name));
-    assert!(!scalable_trade_twin(bank, "Vanguard Other Fund 0.931214 Stk", "Vanguard"));
+    assert!(scalable_trade_twin(
+        bank,
+        "Vanguard FTSE All-World High Dividend Yield (Dist) 0.931214 Stk",
+        name
+    ));
+    assert!(!scalable_trade_twin(
+        bank,
+        "Vanguard FTSE All-World High Dividend Yield (Dist) 0.931215 Stk",
+        name
+    ));
+    assert!(!scalable_trade_twin(
+        bank,
+        "Vanguard Other Fund 0.931214 Stk",
+        "Vanguard"
+    ));
 }
 
 fn find_twin(
@@ -2903,17 +2919,34 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
                     merge_synced_scalable_trades(&db, acc).unwrap();
                     merge_synced_scalable_trades(&db, acc).unwrap();
                 } else {
-                    assert!(merge_synced_twin(
-                        &db, db.last_insert_rowid(), "2026-11-23", -7500, "", name, purpose,
-                    )
-                    .unwrap());
+                    assert!(
+                        merge_synced_twin(
+                            &db,
+                            db.last_insert_rowid(),
+                            "2026-11-23",
+                            -7500,
+                            "",
+                            name,
+                            purpose,
+                        )
+                        .unwrap()
+                    );
                 }
             } else {
-                assert!(adopt_import(
-                    &db, acc, "sc:trade", "2026-11-23", -7500, "", name, purpose,
-                    "Sparplan ausgeführt",
-                )
-                .unwrap());
+                assert!(
+                    adopt_import(
+                        &db,
+                        acc,
+                        "sc:trade",
+                        "2026-11-23",
+                        -7500,
+                        "",
+                        name,
+                        purpose,
+                        "Sparplan ausgeführt",
+                    )
+                    .unwrap()
+                );
             }
             let live: (i64, i64, String, String) = db
                 .query_row(
@@ -2923,7 +2956,10 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .unwrap();
-            assert_eq!(live, (original.0, original.1, original.2, "sc:trade".into()));
+            assert_eq!(
+                live,
+                (original.0, original.1, original.2, "sc:trade".into())
+            );
             let count: i64 = db
                 .query_row(
                     "SELECT count(*) FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL",
@@ -2932,10 +2968,20 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
                 )
                 .unwrap();
             assert_eq!(count, 1);
-            assert!(!adopt_import(
-                &db, acc, "sc:trade", "2026-11-23", -7500, "", name, purpose, "",
-            )
-            .unwrap());
+            assert!(
+                !adopt_import(
+                    &db,
+                    acc,
+                    "sc:trade",
+                    "2026-11-23",
+                    -7500,
+                    "",
+                    name,
+                    purpose,
+                    "",
+                )
+                .unwrap()
+            );
         }
     }
 
