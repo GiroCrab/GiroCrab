@@ -129,7 +129,8 @@ struct StreamHeaderCard: View {
                     .sensitive(.amounts)
                     .appFont(.caption, monospacedDigit: true)
                     .foregroundStyle(Theme.secondary)
-                    .lineLimit(1)
+                    .lineLimit(stacked ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: stacked)
                     .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
             }
             if account == nil, let split = model.headerTotalSplit {
@@ -137,7 +138,8 @@ struct StreamHeaderCard: View {
                     .sensitive(.amounts)
                     .appFont(.caption, monospacedDigit: true)
                     .foregroundStyle(Theme.secondary)
-                    .lineLimit(1)
+                    .lineLimit(stacked ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: stacked)
                     .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
             }
         }
@@ -345,29 +347,29 @@ struct StreamHeaderCard: View {
     private var kpis: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 0) {
-                consumptionKPI
+                consumptionKPI()
                 kpiDivider
-                investmentKPI
+                investmentKPI()
                 kpiDivider
-                incomeKPI
+                incomeKPI()
                 kpiDivider
-                fixedCostsKPI
+                fixedCostsKPI()
             }
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 4) {
                 GridRow {
-                    consumptionKPI
-                    investmentKPI
+                    consumptionKPI()
+                    investmentKPI()
                 }
                 GridRow {
-                    incomeKPI
-                    fixedCostsKPI
+                    incomeKPI()
+                    fixedCostsKPI()
                 }
             }
             VStack(spacing: 4) {
-                consumptionKPI
-                investmentKPI
-                incomeKPI
-                fixedCostsKPI
+                consumptionKPI(keepsAmountsVisible: false)
+                investmentKPI(keepsAmountsVisible: false)
+                incomeKPI(keepsAmountsVisible: false)
+                fixedCostsKPI(keepsAmountsVisible: false)
             }
         }
         .frame(maxWidth: .infinity)
@@ -379,19 +381,19 @@ struct StreamHeaderCard: View {
         model.selectionFiguresMissing ? nil : model.otherCurrencyText(pick)
     }
 
-    private var consumptionKPI: some View {
+    private func consumptionKPI(keepsAmountsVisible: Bool = true) -> some View {
         KPI(title: "Konsumausgaben", subtitle: LocalizedStringKey(model.periodSubtitle), value: kpiValue(-model.consumptionThisMonth), tint: Theme.outflow,
-            extra: kpiExtra { -$0.consumptionCents }, keepsAmountsVisible: true)
+            extra: kpiExtra { -$0.consumptionCents }, keepsAmountsVisible: keepsAmountsVisible)
     }
 
-    private var investmentKPI: some View {
+    private func investmentKPI(keepsAmountsVisible: Bool = true) -> some View {
         KPI(title: "Investiert", subtitle: "Sparpläne & Perks", value: kpiValue(model.investedThisMonth), tint: Theme.invest,
-            extra: kpiExtra { $0.investedCents }, keepsAmountsVisible: true)
+            extra: kpiExtra { $0.investedCents }, keepsAmountsVisible: keepsAmountsVisible)
     }
 
-    private var incomeKPI: some View {
+    private func incomeKPI(keepsAmountsVisible: Bool = true) -> some View {
         KPI(title: "Einnahmen", subtitle: LocalizedStringKey(model.periodSubtitle), value: kpiValue(model.incomeThisMonth), tint: Theme.inflow,
-            extra: kpiExtra { $0.incomeCents }, keepsAmountsVisible: true)
+            extra: kpiExtra { $0.incomeCents }, keepsAmountsVisible: keepsAmountsVisible)
     }
 
     /// Hairline between the flat KPI columns (instead of a bordered tile each).
@@ -403,14 +405,14 @@ struct StreamHeaderCard: View {
 
     /// Recurring expenses still due this month (GitHub #35); opens the overview.
     @ViewBuilder
-    private var fixedCostsKPI: some View {
+    private func fixedCostsKPI(keepsAmountsVisible: Bool = true) -> some View {
         let open = model.recurringMonth?.items.filter { !$0.booked && $0.amountCents < 0 }.count ?? 0
         // like the other tiles: none of the previous selection's figures while loading or after a failed load
         let missing = model.selectionFiguresMissing
         Button { model.showRecurringSheet = true } label: {
             KPI(title: "Fixkosten offen", subtitle: missing ? "Diesen Monat" : "Diesen Monat · \(open) offen",
                 value: missing ? "–" : Money.format(-(model.recurringMonth?.openExpenseCents ?? 0), currency: model.balanceCurrency), tint: Theme.outflow,
-                disclosure: true, keepsAmountsVisible: true)
+                disclosure: true, keepsAmountsVisible: keepsAmountsVisible)
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1433,7 +1435,7 @@ struct BalanceChart: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
         // Measure wrapped text at the same width at which it is drawn.
-        .frame(width: usesLargerAxisLabels ? plotWidth : nil)
+        .frame(maxWidth: usesLargerAxisLabels ? plotWidth : nil)
         .fixedSize(horizontal: false, vertical: usesLargerAxisLabels)
         .background(Theme.systemSurface)
         .clipped()
