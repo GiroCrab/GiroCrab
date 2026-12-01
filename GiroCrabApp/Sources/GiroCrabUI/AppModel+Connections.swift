@@ -256,8 +256,53 @@ extension AppModel {
     func missingSettings(for connection: BankConnection) -> [String] {
         if Self.isMagicDemoLogin(connection.loginName) { return [] }
         guard let d = bankCatalog().first(where: { $0.kind == connection.connector }) else { return [] }
-        if connection.connector == .payPal, payPalUsesSignature { return missingPayPalSignatureKeys }
+        if connection.connector == .payPal {
+            // this login's own credentials, else the default ones (#1846), as the core reads them
+            let creds = payPalCredentials(connection.id)
+            let has = { (key: String) in !(creds[key] ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
+            if Self.payPalSignatureKeys.contains(where: has) { return Self.payPalSignatureKeys.filter { !has($0) } }
+            return userRequiredKeys(for: d).filter { key in
+                Self.payPalCredentialKeys.contains(key) ? !has(key) : !(settingEntry(key)?.hasValue ?? false)
+            }
+        }
         return userRequiredKeys(for: d).filter { key in !(settingEntry(key)?.hasValue ?? false) }
+    }
+
+    /// REST app and API signature of PayPal: stored per login (`<key>.conn.<id>`, #1846), the
+    /// global keys are the default for logins without their own.
+    nonisolated static let payPalCredentialKeys = ["paypal.client_id", "paypal.client_secret"] + payPalSignatureKeys
+
+    nonisolated static func payPalOwnKey(_ key: String, _ connectionID: Int64) -> String { "\(key).conn.\(connectionID)" }
+
+    /// The PayPal credentials a login fetches with: its own set if it has one, else the default
+    /// set (same rule as the core's `paypal_logins::overlay`).
+    func payPalCredentials(_ connectionID: Int64) -> [String: String] {
+        let own = Dictionary(uniqueKeysWithValues: Self.payPalCredentialKeys.map {
+            ($0, revealSetting(Self.payPalOwnKey($0, connectionID)))
+        })
+        if own.values.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) { return own }
+        return Dictionary(uniqueKeysWithValues: Self.payPalCredentialKeys.map {
+            ($0, settingEntry($0)?.hasValue == true ? revealSetting($0) : "")
+        })
+    }
+
+    /// Before the default credentials change for a new PayPal login: every PayPal login still
+    /// fetching with the default keeps it as its own set, so the new one does not move it.
+    func keepPayPalCredentialsOfExistingLogins() {
+        for c in connections where c.connector == .payPal {
+            let ownSet = Self.payPalCredentialKeys.contains {
+                !revealSetting(Self.payPalOwnKey($0, c.id)).trimmingCharacters(in: .whitespaces).isEmpty
+            }
+            if !ownSet { savePayPalCredentials(payPalCredentials(c.id), for: c.id) }
+        }
+    }
+
+    /// Stores the login's own PayPal credentials (all of them, so the set is complete); the
+    /// default and the other logins stay as they are.
+    func savePayPalCredentials(_ values: [String: String], for connectionID: Int64) {
+        for key in Self.payPalCredentialKeys {
+            saveSetting(Self.payPalOwnKey(key, connectionID), (values[key] ?? "").trimmingCharacters(in: .whitespaces))
+        }
     }
 
     /// PayPal via API signature (classic NVP API, #752): all three are required.

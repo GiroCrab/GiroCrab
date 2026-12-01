@@ -274,7 +274,10 @@ impl Vault {
         if value.trim().is_empty() {
             conn.execute("DELETE FROM settings WHERE key = ?1", [key])?;
         } else {
-            let secret = KNOWN_SETTINGS.iter().any(|s| s.0 == key && s.4)
+            // a login's own copy (`<key>.conn.<id>`, #1846) is as secret as the key itself
+            let secret = KNOWN_SETTINGS
+                .iter()
+                .any(|s| s.4 && (s.0 == key || key.starts_with(&format!("{}.conn.", s.0))))
                 || key.contains("secret")
                 || key.contains("private")
                 || key.starts_with("pin.");

@@ -2844,6 +2844,10 @@ impl Vault {
             }
             // this login's own Enable Banking application, if it has one (#824)
             crate::vault::enable_banking_apps::overlay(&db, connection_id, &mut settings)?;
+            // this PayPal login's own credentials, if it has them (#1846)
+            if kind == ConnectorKind::PayPal {
+                crate::vault::paypal_logins::overlay(&db, connection_id, &mut settings)?;
+            }
             // PayPal via API signature needs no REST app.
             let nvp = kind == ConnectorKind::PayPal && super::paypal::nvp_configured(&settings);
             if !demo && !nvp {
