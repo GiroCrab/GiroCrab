@@ -2749,15 +2749,20 @@ pub(crate) fn adopt_account(
                    AND lower(trim(bank_name)) = 'scalable capital'
                    AND kind = ?1 AND archived_unix IS NULL AND deleted_ms IS NULL",
             )?;
-            rows.extend(unlinked.query_map([kind.as_str()], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?.collect::<Result<Vec<_>, _>>()?);
+            rows.extend(
+                unlinked
+                    .query_map([kind.as_str()], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
         }
         // Connectors that omit the IBAN (e.g. Amazon Visa web login, Trade
         // Republic clearing account) may still adopt a single imported account
         // of the same kind and currency on this login (#1114); an account with
         // an IBAN of its own is otherwise never taken over without matching it
-        let widen = scalable || kind == AccountKind::CreditCard
+        let widen = scalable
+            || kind == AccountKind::CreditCard
             || (kind == AccountKind::Checking
                 && (external_ref == "tr:cash"
                     || (external_ref.starts_with("sc:cash:") && fetched_cards.len() == 1)));
@@ -2948,7 +2953,10 @@ pub(crate) fn adopt_deleted_scalable(
     fetched_count: usize,
 ) -> CoreResult<Option<i64>> {
     if fetched_count != 1
-        || !matches!(kind, AccountKind::Checking | AccountKind::Brokerage | AccountKind::Savings)
+        || !matches!(
+            kind,
+            AccountKind::Checking | AccountKind::Brokerage | AccountKind::Savings
+        )
         || !(external_ref.starts_with("sc:cash:")
             || external_ref.starts_with("sc:depot:")
             || external_ref.starts_with("sc:overnight:"))
@@ -2972,8 +2980,12 @@ pub(crate) fn adopt_deleted_scalable(
     )?;
     let currency = currency.trim().to_uppercase();
     for login in std::iter::once(connection_id).chain(unsynced_twin_logins(conn, connection_id)?) {
-        ids.extend(st.query_map(params![login, kind.as_str(), currency], |r| r.get::<_, i64>(0))?
-            .collect::<Result<Vec<_>, _>>()?);
+        ids.extend(
+            st.query_map(params![login, kind.as_str(), currency], |r| {
+                r.get::<_, i64>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?,
+        );
     }
     let [id] = ids.as_slice() else {
         return Ok(None);
