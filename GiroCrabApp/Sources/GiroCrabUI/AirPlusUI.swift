@@ -180,8 +180,9 @@ struct AirPlusWebSheet: View {
     @State private var tabClicks = AirPlusScripts.TabClicks()
 
     /// The stored login is only typed into the form on AirPlus' sign-in host.
+    nonisolated static let signInHost = "sso.service.airplus.com"
     static func isSignInPage(_ url: URL?) -> Bool {
-        url?.scheme?.lowercased() == "https" && url?.host?.lowercased() == "sso.service.airplus.com"
+        url?.scheme?.lowercased() == "https" && url?.host?.lowercased() == signInHost
     }
 
     var body: some View {

@@ -550,8 +550,9 @@ final class PortalBrowser {
     /// An empty password only fills the user name — two-step logins (e-mail first,
     /// password on the next page) have no visible password field there. Otherwise a
     /// visible password field is required. Runs in an isolated script world, so the
-    /// page's scripts never get the values as arguments; does not submit.
-    func fillLogin(user: String, password: String) async -> Bool {
+    /// page's scripts never get the values as arguments; does not submit. `onlyHost` is
+    /// checked in the document that gets written to, so a page change cannot slip in between.
+    func fillLogin(user: String, password: String, onlyHost: String? = nil) async -> Bool {
         guard onPortal else { return false }
         let js = """
         var host = location.hostname.toLowerCase().replace(/\\.$/, '');
@@ -560,6 +561,7 @@ final class PortalBrowser {
           return host === d || host.endsWith('.' + d);
         });
         if (location.protocol !== 'https:' || !allowed) return false;
+        if (onlyHost && host !== onlyHost) return false;
         var vis = function(e) { var r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
         var editable = function(i) { return !i.disabled && !i.readOnly; };
         var pw = Array.prototype.filter.call(document.querySelectorAll('input[type=password]'),
@@ -601,7 +603,8 @@ final class PortalBrowser {
         return pw ? true : !!u;
         """
         return (try? await webView.callAsyncJavaScript(js, arguments: ["user": user, "password": password,
-                                                                               "domains": domains.domains],
+                                                                               "domains": domains.domains,
+                                                                               "onlyHost": onlyHost ?? ""],
                                                         contentWorld: .defaultClient) as? Bool) ?? false
     }
 
@@ -1477,7 +1480,9 @@ struct PortalWebSheet: View {
             AppModel.debugLog("portal: stored login not readable yet – read again (\(missingTries.wrappedValue).)")
             return false
         case let .fill(user, password):
-            let filled = await browser.fillLogin(user: user, password: password)
+            let filled = await browser.fillLogin(
+                user: user, password: password,
+                onlyHost: connection.connector == .airPlus ? AirPlusWebSheet.signInHost : nil)
             if filled { AppModel.debugLog("portal: stored login autofill finished (password \(password.isEmpty ? "no" : "yes"))") }
             return filled
         }
