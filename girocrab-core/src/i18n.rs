@@ -2090,6 +2090,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Kein gültiger Anteil: „{0}“" => "Not a valid share: “{0}”",
         // ------------------------------------------------------------ vault.rs
         "Ungültiger Monat." => "Invalid month.",
+        "Ungültiger Cashflow-Zeitraum." => "Invalid cash flow period.",
         "Das Budget muss größer als 0 sein." => "The budget must be greater than 0.",
         "Kategorie {0}" => "Category {0}",
         "Eine Splitbuchung braucht mindestens zwei Teilbeträge ungleich 0." => {
