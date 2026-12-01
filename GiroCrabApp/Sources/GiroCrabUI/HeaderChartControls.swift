@@ -151,6 +151,7 @@ struct HeaderPieChart: View {
     let emptyText: LocalizedStringKey
     /// Click on a legend entry (category slices only).
     var onSelect: ((String) -> Void)? = nil
+    var currency: String = "EUR"
     @Environment(\.textScale) private var textScale
     /// Legend shows the share or the amount; the hover card shows both (#889).
     @AppStorage(PieValueMode.headerPieKey) private var mode: PieValueMode = .share
@@ -187,7 +188,7 @@ struct HeaderPieChart: View {
             }
             .hoverCardHost(spot) { id in
                 if let s = slices.first(where: { $0.id == id }) {
-                    PieDetailCard(label: s.label, cents: s.cents, total: total, personal: s.personal)
+                    PieDetailCard(label: s.label, cents: s.cents, total: total, currency: currency, personal: s.personal)
                 }
             }
             .accessibilityElement(children: .contain)
@@ -218,7 +219,7 @@ struct HeaderPieChart: View {
             Group {
                 switch mode {
                 case .share: Text(Double(s.cents) / Double(total), format: .percent.precision(.fractionLength(0)))
-                case .amount: Text(Money.format(s.cents))
+                case .amount: Text(Money.format(s.cents, currency: currency))
                 }
             }
             .sensitive(.amounts)
@@ -238,44 +239,27 @@ struct HeaderPieChart: View {
     }
 }
 
-/// Pie of an account (group, all accounts): expenses by category in the selected period.
-/// One SQL aggregate, loaded off the main thread.
+/// Financial overview using the same scoped figures as the header KPIs.
 struct AccountExpensePie: View {
     @Environment(AppModel.self) private var model
-    /// The slices and the key they were loaded for.
-    @State private var loaded: (key: Key, parts: [HeaderPieSlices.Part])?
-
-    private struct Key: Hashable {
-        let ids: [Int64]
-        let from: String?
-        let to: String?
-        /// Changes whenever the category sums are reloaded (edits, sync, import).
-        let version: [Int64]
-
-        /// Same accounts and period: slices of an older `version` may stand in until the new ones
-        /// arrive, those of another period or selection never (#1413).
-        func covers(_ other: Key) -> Bool { ids == other.ids && from == other.from && to == other.to }
-    }
 
     var body: some View {
-        // the period the header names (#1413), not one still loading
-        let (from, to) = model.shownPeriod.range(salaryCycle: model.shownSalaryCycle)
-        let key = Key(ids: model.headerChartAccountIDs, from: from, to: to, version: model.categories.map(\.totalCents))
-        Group {
-            if let loaded, loaded.key.covers(key) {
-                HeaderPieChart(slices: HeaderPieSlices.fold(loaded.parts, limit: HeaderPieSlices.limit),
-                               emptyText: "Keine kategorisierten Ausgaben im Zeitraum")
-            } else {
-                Color.clear
-            }
+        if model.selectionFiguresMissing {
+            Color.clear
+        } else {
+            HeaderPieChart(slices: Self.slices(
+                income: model.incomeThisMonth,
+                consumption: model.consumptionThisMonth,
+                invested: model.investedThisMonth
+            ), emptyText: "Keine Buchungen", currency: model.balanceCurrency)
         }
-        .task(id: key) {
-            let parts = try? await model.vaultOffMain { vault in
-                HeaderPieSlices.expenses(try vault.listCategoriesFiltered(
-                    dateFrom: key.from, dateTo: key.to, accountIds: key.ids, checked: nil, direction: .expense))
-            }
-            guard !Task.isCancelled, let parts else { return }
-            loaded = (key, parts)
-        }
+    }
+
+    static func slices(income: Int64, consumption: Int64, invested: Int64) -> [WealthSlice] {
+        [
+            WealthSlice(id: "income", label: String(localized: "Einnahmen"), cents: income, color: Theme.inflow),
+            WealthSlice(id: "consumption", label: String(localized: "Konsumausgaben"), cents: consumption, color: Theme.outflow),
+            WealthSlice(id: "invested", label: String(localized: "Investiert"), cents: invested, color: Theme.invest)
+        ].filter { $0.cents > 0 }
     }
 }
