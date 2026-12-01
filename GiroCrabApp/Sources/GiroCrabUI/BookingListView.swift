@@ -66,7 +66,7 @@ struct BookingStreamView: View {
                         if !emptyVault && model.scope != .investments {
                             MerchantLogoTipView()
                         }
-                        StreamAnalysisCards(isOverview: isOverview, isNewBookings: isNewBookings, hasAccounts: !model.allAccounts.isEmpty)
+                        StreamAnalysisCards(isOverview: isOverview, isNewBookings: isNewBookings, hasAccounts: !model.allAccounts.isEmpty && !model.isOrderSelection)
                         if model.isLoadingSelection {
                             ProgressView().controlSize(.small)
                                 .frame(maxWidth: .infinity)
@@ -320,7 +320,7 @@ private struct StreamAnalysisCards: View {
 
     var body: some View {
         let cards = ViewLayout.cards(statistics: showStatistics, budgets: showBudgets)
-        if model.scope == .investments {
+        if model.showsInvestmentDashboard {
             InvestmentDashboardView()
         } else if cards.any, !isNewBookings, hasAccounts, isOverview || showAnalytics {
             // Overview: always; single account: only when toggled on.

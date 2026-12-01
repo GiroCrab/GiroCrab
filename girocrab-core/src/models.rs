@@ -239,6 +239,8 @@ pub enum AccountKind {
     Cash,
     /// Planned loan / mortgage (Darlehen) – shown neutral, not alarming.
     Loan,
+    /// Order evidence account; not a bank balance.
+    Order,
 }
 
 impl AccountKind {
@@ -253,6 +255,7 @@ impl AccountKind {
             AccountKind::Brokerage => "brokerage",
             AccountKind::Cash => "cash",
             AccountKind::Loan => "loan",
+            AccountKind::Order => "order",
         }
     }
     pub fn from_str(s: &str) -> Self {
@@ -265,6 +268,7 @@ impl AccountKind {
             "brokerage" => AccountKind::Brokerage,
             "cash" => AccountKind::Cash,
             "loan" => AccountKind::Loan,
+            "order" => AccountKind::Order,
             _ => AccountKind::Checking,
         }
     }
@@ -280,6 +284,7 @@ impl AccountKind {
             AccountKind::Brokerage => "chart.line.uptrend.xyaxis",
             AccountKind::Cash => "eurosign.circle",
             AccountKind::Loan => "house",
+            AccountKind::Order => "shippingbox",
         }
     }
 }
@@ -588,6 +593,63 @@ impl CategoryRole {
             _ => None,
         }
     }
+
+    /// Display name of the role, in the core's UI language.
+    pub fn label(self) -> &'static str {
+        crate::i18n::tr(match self {
+            Self::Consumption => "Konsum",
+            Self::Income => "Einkommen",
+            Self::Salary => "Gehalt",
+            Self::Investment => "Investment",
+            Self::Loan => "Darlehen",
+            Self::Neutral => "Neutral",
+        })
+    }
+
+    /// Whether choosing the role changes how bookings count. `Income` and `Salary`
+    /// are stored and inherited but have no effect yet (ADR 0003, #931).
+    pub fn has_effect(self) -> bool {
+        !matches!(self, Self::Income | Self::Salary)
+    }
+}
+
+/// One entry of the role picker of a category (#931).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CategoryRoleChoice {
+    /// What to pass to `Vault::set_category_role`; `None` = inherit from the parent.
+    pub role: Option<CategoryRole>,
+    pub label: String,
+    /// The category's current setting.
+    pub selected: bool,
+}
+
+/// The entries of the role picker for a category with `role` (`Category.role`) and
+/// `inherited_role` (`Category.inherited_role`): "inherit" first, then every role. A role
+/// without effect yet (`Income`, `Salary`) says so in its label (ADR 0003). Every front end
+/// shows this list as it is.
+pub fn category_role_choices(
+    role: Option<CategoryRole>,
+    inherited_role: CategoryRole,
+) -> Vec<CategoryRoleChoice> {
+    use CategoryRole::*;
+    let inherit = CategoryRoleChoice {
+        role: None,
+        label: crate::i18n::trf("Erben (aktuell: {0})", &[&inherited_role.label()]),
+        selected: role.is_none(),
+    };
+    let roles = [Consumption, Income, Salary, Investment, Loan, Neutral]
+        .into_iter()
+        .map(|r| CategoryRoleChoice {
+            role: Some(r),
+            label: if r.has_effect() {
+                r.label().to_string()
+            } else {
+                crate::i18n::trf("{0} (noch ohne Wirkung)", &[&r.label()])
+            },
+            selected: role == Some(r),
+        });
+    std::iter::once(inherit).chain(roles).collect()
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -618,6 +680,10 @@ pub struct Category {
     /// Resolved financial role after inheriting down the category tree (root default: `Consumption`).
     #[cfg_attr(feature = "serde", serde(default))]
     pub effective_role: CategoryRole,
+    /// The role this category gets when set to inherit: its parent's `effective_role`
+    /// (`Consumption` at the top level). The role picker shows it (#931).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub inherited_role: CategoryRole,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -1379,4 +1445,29 @@ pub struct TransferTemplate {
     pub recipient_bic: String,
     pub default_amount_cents: Option<i64>,
     pub default_purpose: String,
+}
+
+/// Order evidence for an account and inclusive date range; independent of paging and total switches.
+#[derive(Debug, Clone, Default, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct OrderAccountSummary {
+    pub order_count: u64,
+    pub credit_count: u64,
+    pub order_value_cents: i64,
+    pub credit_value_cents: i64,
+}
+
+/// Order evidence of a selection (one or several order accounts) in ONE
+/// booking currency, for an inclusive date range. `order_selection_summary`
+/// returns one entry per currency: different currencies are never added up.
+/// Primary display currency: EUR when present, else the entry with the
+/// largest order value (the app shows the rest as a separate note).
+#[derive(Debug, Clone, Default, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct OrderCurrencySummary {
+    pub currency: String,
+    pub order_count: u64,
+    pub credit_count: u64,
+    pub order_value_cents: i64,
+    pub credit_value_cents: i64,
 }

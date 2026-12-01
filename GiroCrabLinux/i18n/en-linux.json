@@ -85,6 +85,7 @@
   "Beenden": "Quit",
   "Bei vielen Buchungen kann das einen Moment dauern.": "With many transactions this can take a moment.",
   "Bestehende HBCI-Datei mit Profil 10 importieren": "Import an existing HBCI file with profile 10",
+  "Bestellkonto": "Order account",
   "Bestellliste %1 …": "Order list %1…",
   "Bestellnummer": "Order number",
   "Bestelltyp": "Order type",
@@ -316,5 +317,10 @@
   "„%1“ gibt es schon. Um beide zu vereinen: „Zusammenführen …“.": "“%1” already exists. To combine both: “Merge …”.",
   "„Systemsprache“ folgt der Sprache Ihrer Arbeitsumgebung (z. B. Systemeinstellungen › Region & Sprache).": "“System Language” follows the language of your desktop (e.g. System Settings › Region & Language).",
   "📋 Der geschwärzte Screenshot liegt in deiner Zwischenablage – klicke hier ins Textfeld und drücke **Strg+V**, um ihn einzufügen.": "📋 The redacted screenshot is on your clipboard – click into the text field here and press **Ctrl+V** to paste it.",
-  "Ganze Meldung anzeigen": "Show the whole message"
+  "Ganze Meldung anzeigen": "Show the whole message",
+  "Auswahl wird geladen …": "Loading selection …",
+  "Die Auswahl konnte nicht vollständig gelesen werden.": "The selection could not be read completely.",
+  "etwa %1 Seiten": "about %1 pages",
+  "Druck wird vorbereitet …": "Preparing the printout …",
+  "PDF wird erstellt …": "Creating the PDF …"
 }

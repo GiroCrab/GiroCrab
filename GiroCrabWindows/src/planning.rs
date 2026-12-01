@@ -408,6 +408,7 @@ mod tests {
             budget_cents: None,
             role: None,
             effective_role: girocrab_core::CategoryRole::Consumption,
+            inherited_role: girocrab_core::CategoryRole::Consumption,
         }
     }
 

@@ -33,7 +33,7 @@ QtObject {
             { symbol: "diamond.fill", name: qsTr("Wertgegenstand") }, { symbol: "shippingbox.fill", name: qsTr("Sonstiges") }] }
     ]
 
-    /// Without a chosen icon: gold shows a coin, everything else a box.
+    /// Without a chosen icon: a metal shows a coin, everything else a box.
     function defaultSymbol(source) { return source === "manual" ? "shippingbox.fill" : "seal.fill" }
     function symbolOf(item) { return item.setup.symbol === "" ? defaultSymbol(item.setup.price_source) : item.setup.symbol }
     function nameOf(symbol) {

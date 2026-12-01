@@ -184,6 +184,8 @@ fn default_name_en(de: &str) -> Option<&'static str> {
         "Depots & ETFs" => "Portfolios & ETFs",
         "Darlehen & Kredite" => "Loans",
         "Bausparen" => "Building savings",
+        "Bestellkonten" => "Order accounts",
+        "Bestellungen" => "Orders",
         "Importierte Konten" => "Imported accounts",
         // Starter categories.
         "Einnahmen" => "Income",
@@ -2064,6 +2066,22 @@ fn english(de: &str) -> Option<&'static str> {
         "Export fehlgeschlagen: {0}" => "Export failed: {0}",
         "GiroCrab-Belege" => "GiroCrab Receipts",
         "ohne-Datum" => "no-date",
+        // ------------------------------------------------------------ document_links.rs
+        "Der Link fehlt." => "The link is missing.",
+        "Der Link ist zu lang (höchstens 2048 Bytes)." => {
+            "The link is too long (2048 bytes at most)."
+        }
+        "Der Link ist ungültig." => "The link is not valid.",
+        "Nur Links, die mit http:// oder https:// beginnen, lassen sich verknüpfen." => {
+            "Only links that start with http:// or https:// can be attached."
+        }
+        "Links mit eingebetteten Zugangsdaten werden nicht gespeichert." => {
+            "Links with embedded credentials are not stored."
+        }
+        "Dieser Link hängt schon an der Buchung." => {
+            "This link is already attached to the transaction."
+        }
+        "Ein verlinkter Beleg hat keine Datei." => "A linked receipt has no file.",
         // ------------------------------------------------------------ money.rs
         "Kein Betrag angegeben" => "No amount entered",
         "Kein gültiger Betrag: „{0}“" => "Not a valid amount: “{0}”",
@@ -2443,6 +2461,13 @@ fn english(de: &str) -> Option<&'static str> {
         "Am Socket-Pfad liegt bereits eine andere Datei." => {
             "Another file already exists at the socket path."
         }
+        "Konsum" => "Spending",
+        "Einkommen" => "Income",
+        "Investment" => "Investment",
+        "Darlehen" => "Loan",
+        "Neutral" => "Neutral",
+        "Erben (aktuell: {0})" => "Inherit (currently: {0})",
+        "{0} (noch ohne Wirkung)" => "{0} (no effect yet)",
         _ => return None,
     })
 }

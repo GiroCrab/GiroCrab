@@ -286,6 +286,8 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
         "UPDATE transactions SET external_id = ?2 WHERE id = ?1",
         params![bank_id, mm.ext],
     )?;
+    // linked receipts (#590) of the removed copy go to the one that stays
+    crate::document_links::hand_over(&tx, bank_id, imported_id)?;
     crate::sync_merge::soft_delete_booking(&tx, bank_id)?;
     // still without a category: the rules may know the kept text
     Vault::apply_rules_to(&tx, &std::collections::HashSet::from([imported_id]))?;

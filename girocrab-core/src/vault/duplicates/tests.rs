@@ -304,6 +304,53 @@ fn a_category_by_hand_beats_a_rule_and_notes_are_joined() {
     assert_eq!(note, "Anzahlung · Kunde Müller");
 }
 
+/// A linked receipt (#590) on the bank row is no reason to leave the pair
+/// out: it goes along to the row that stays.
+#[test]
+fn a_linked_receipt_of_the_bank_row_moves_to_the_kept_row() {
+    let (_d, v) = vault();
+    let acc = account(&v);
+    let bank = row(
+        &v,
+        acc,
+        "fints-1",
+        "2026-01-12",
+        -200,
+        "UBER *TRIP",
+        "UBER *TRIP 00:30:00",
+    );
+    let mm = row(
+        &v,
+        acc,
+        "mm-1",
+        "2026-01-11",
+        -200,
+        "UBER TRIP",
+        "UBER TRIP 00:30:00 EREF: X",
+    );
+    v.attach_document_link(bank, "https://archiv.example/1".into(), "Quittung".into())
+        .unwrap();
+    assert_eq!(v.possible_duplicates().unwrap().len(), 1);
+    v.merge_possible_duplicate(bank, mm, false).unwrap();
+    let urls: Vec<String> = v
+        .list_documents_for_booking(mm)
+        .unwrap()
+        .into_iter()
+        .map(|d| d.link_url)
+        .collect();
+    assert_eq!(urls, vec!["https://archiv.example/1".to_string()]);
+    let left: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM document_links WHERE booking_id = ?1",
+            [bank],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
 #[test]
 fn merging_one_pair_resolves_the_competing_ones() {
     // two Uber rides of 2 € on neighbouring days: four candidate pairs

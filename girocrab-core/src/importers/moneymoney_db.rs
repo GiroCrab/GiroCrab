@@ -258,10 +258,11 @@ pub struct MoneyMoneyDbPreview {
     /// The vault has no bookings yet, so MoneyMoney's categories replace
     /// GiroCrab's starter categories (and their rules) instead of being added.
     pub replaces_starter_categories: bool,
-    /// Category paths that name no single category (several categories share
-    /// the name, also with other case): the import refuses them while
-    /// categories are imported (#1992). Paths that only some accounts' bookings
-    /// use are in `MoneyMoneyDbAccount::ambiguous_category_paths`.
+    /// Category paths shared by multiple source categories, a source category and
+    /// a source group, or multiple vault categories when keeping the vault's tree.
+    /// The import compares names ignoring case and refuses these paths while
+    /// categories are imported (#1992, #2229). Paths that only some accounts'
+    /// bookings use are in `MoneyMoneyDbAccount::ambiguous_category_paths`.
     pub ambiguous_category_paths: Vec<String>,
     /// The database file that was read (inside the folder, if one was given).
     pub database_path: String,
@@ -617,11 +618,15 @@ struct SrcCategories {
     by_id: HashMap<i64, Vec<String>>,
     /// all category paths in MoneyMoney order
     order: Vec<Vec<String>>,
+    /// paths of source category groups, including empty groups
+    group_paths: Vec<Vec<String>>,
     /// (category or category-group path, `#RRGGBB`) – groups first
     colors: Vec<(Vec<String>, String)>,
     /// (category path, rule expression, restricted to certain accounts), in
     /// MoneyMoney order; only categories with a non-blank rule
     rules: Vec<(Vec<String>, String, bool)>,
+    /// Category paths with `showInDiagrams = 0` → `CategoryRole::Neutral` (#931).
+    neutral_paths: Vec<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -734,6 +739,45 @@ fn apply_category_colors(
                 "UPDATE categories SET color_hex = ?1, color_ms = ?4
                  WHERE id = ?2 AND upper(color_hex) = ?3 AND deleted_ms IS NULL",
                 params![color, id, DEFAULT_CATEGORY_COLOR, now],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Marks categories hidden from MoneyMoney's diagrams (`showInDiagrams = 0`)
+/// as `CategoryRole::Neutral` (#931) – only where no role choice (including an
+/// explicit reset to inherit, which stamps `role_ms > 0`) was made in GiroCrab yet.
+/// The role keeps stamp 0 like the seeded ones: it is no user choice, so any
+/// choice on another device wins over it on sync.
+fn apply_category_roles(
+    conn: &Connection,
+    src: &Source,
+    cache: &HashMap<String, i64>,
+) -> CoreResult<()> {
+    let key = |path: &[String]| -> String {
+        path.iter()
+            .map(|p| format!("\u{1}{}", p.to_lowercase()))
+            .collect()
+    };
+    // Keep using the creation cache's keys here: a name containing its path
+    // separator can resolve to the same entry as a group of a different path.
+    let groups: HashSet<String> = src
+        .categories
+        .order
+        .iter()
+        .flat_map(|path| (1..path.len()).map(|n| key(&path[..n])))
+        .collect();
+    for path in &src.categories.neutral_paths {
+        let key = key(path);
+        if groups.contains(&key) {
+            continue;
+        }
+        if let Some(id) = cache.get(&key) {
+            conn.execute(
+                "UPDATE categories SET role = 'neutral'
+                 WHERE id = ?1 AND role IS NULL AND role_ms = 0 AND deleted_ms IS NULL",
+                [id],
             )?;
         }
     }
@@ -1535,11 +1579,14 @@ fn read_categories(conn: &Connection, have: &HashSet<String>) -> CoreResult<SrcC
     let mut group_ids: Vec<&i64> = groups.keys().collect();
     group_ids.sort();
     for g in group_ids {
-        if let (Some(color), path) = (&groups[g].2, group_path(*g))
-            && !path.is_empty()
-        {
-            cats.colors.push((path, color.clone()));
+        let path = group_path(*g);
+        if path.is_empty() {
+            continue;
         }
+        if let Some(color) = &groups[g].2 {
+            cats.colors.push((path.clone(), color.clone()));
+        }
+        cats.group_paths.push(path);
     }
     let sql = select(
         conn,
@@ -1552,6 +1599,8 @@ fn read_categories(conn: &Connection, have: &HashSet<String>) -> CoreResult<SrcC
             "rules",
             "apply_to_account",
             "color",
+            "showindiagrams",
+            "show_in_diagrams",
         ],
         "ORDER BY group_key, sort, rowid",
     )?;
@@ -1565,10 +1614,11 @@ fn read_categories(conn: &Connection, have: &HashSet<String>) -> CoreResult<SrcC
             vtext(get(r, 4)?),
             vtext(get(r, 5)?),
             mm_color(&vtext(get(r, 6)?)),
+            vint(get(r, 7)?).or(vint(get(r, 8)?)),
         ))
     })?;
     for row in rows {
-        let (id, name, typ, group, rules, apply_to_account, color) = row?;
+        let (id, name, typ, group, rules, apply_to_account, color, show_in_diagrams) = row?;
         // rowid 1 / type 0 / empty name = "Ohne Kategorie"
         if name.is_empty() || typ == Some(0) {
             continue;
@@ -1583,6 +1633,9 @@ fn read_categories(conn: &Connection, have: &HashSet<String>) -> CoreResult<SrcC
         }
         if let Some(color) = color {
             cats.colors.push((path.clone(), color));
+        }
+        if show_in_diagrams == Some(0) {
+            cats.neutral_paths.push(path.clone());
         }
         cats.order.push(path.clone());
         cats.by_id.insert(id, path);
@@ -2979,6 +3032,8 @@ fn unique<T>(mut it: impl Iterator<Item = T>) -> Option<T> {
 /// bookings whose categories and rules are still the untouched starter seed
 /// (#1992): nothing can be assigned to them yet and nothing of the user's is
 /// lost. Any own or edited category or rule keeps the tree.
+/// An explicit GiroCrab role choice on a live category (including a reset to
+/// inherit) keeps the tree too.
 fn replaces_starter_categories(conn: &Connection, src: &Source) -> CoreResult<bool> {
     if src.categories.order.is_empty() {
         return Ok(false);
@@ -2991,29 +3046,45 @@ fn replaces_starter_categories(conn: &Connection, src: &Source) -> CoreResult<bo
         [],
         |r| r.get(0),
     )?;
-    Ok(bookings == 0 && crate::demo::is_untouched_starter(conn)?)
+    if bookings != 0 || !crate::demo::is_untouched_starter(conn)? {
+        return Ok(false);
+    }
+    Ok(!Vault::explicit_roles(conn)?
+        .values()
+        .any(|&(_, stamp)| stamp > 0))
 }
 
-/// Category paths that name no single category (#1992): several categories of
-/// the database share the path (names compared ignoring case, as the import
-/// does), or, when the vault keeps its tree, the path matches several live
-/// categories there (names that differ only in case). The import would put
-/// them together without asking, so it refuses them. The transfer category of
-/// uncategorised own-account bookings is `ambiguous_transfer_path`.
+/// Category paths that name no single category (#1992, #2229): a source
+/// category shares its path with another category or a category group, or,
+/// when the vault keeps its tree, the path matches several live categories
+/// there. Names are compared ignoring case, as in the import. The transfer
+/// category of uncategorised own-account bookings is `ambiguous_transfer_path`.
 fn ambiguous_category_paths(
     conn: &Connection,
     src: &Source,
     keeps_tree: bool,
 ) -> CoreResult<Vec<String>> {
     let key = |path: &[String]| path.iter().map(|p| p.to_lowercase()).collect::<Vec<_>>();
+    let categories = &src.categories;
     let mut count: HashMap<Vec<String>, u32> = HashMap::new();
-    for path in &src.categories.order {
+    for path in categories.order.iter().chain(&categories.group_paths) {
         *count.entry(key(path)).or_default() += 1;
     }
+    // The ancestry limit can leave an imported group prefix that has no
+    // full path of its own in group_paths.
+    for path in &categories.order {
+        let path_key = key(path);
+        for depth in 1..path_key.len() {
+            if let Some(matches) = count.get_mut(&path_key[..depth]) {
+                *matches = (*matches).max(2);
+            }
+        }
+    }
     let (mut out, mut reported) = (Vec::new(), HashSet::new());
-    for path in &src.categories.order {
-        if count.get(&key(path)).is_some_and(|&n| n > 1) {
-            if reported.insert(key(path)) {
+    for path in &categories.order {
+        let path_key = key(path);
+        if count.get(&path_key).is_some_and(|&n| n > 1) {
+            if reported.insert(path_key) {
                 out.push(path.join(" › "));
             }
             continue;
@@ -3639,6 +3710,7 @@ impl ImportCtx<'_> {
             )?;
         }
         apply_category_colors(conn, self.src, &self.cat_cache)?;
+        apply_category_roles(conn, self.src, &self.cat_cache)?;
         import_category_rules(conn, self.src, &mut self.cat_cache, &mut self.res)
     }
 
@@ -3852,9 +3924,9 @@ impl ImportCtx<'_> {
             .unwrap_or_else(|| "Datenimport".into());
         conn.execute(
             "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, owner, iban, account_number,
-                                  currency, kind, balance_cents, balance_date, sf_symbol, sort_order, created_ms)
+                                  currency, kind, balance_cents, balance_date, sf_symbol, sort_order, created_ms, include_in_total)
              VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, '', ?10,
-                     (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?11)",
+                     (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?11, ?12)",
             params![
                 gid,
                 ext,
@@ -3866,7 +3938,9 @@ impl ImportCtx<'_> {
                 a.currency,
                 kind.as_str(),
                 kind.sf_symbol(),
-                now_ms()
+                now_ms(),
+                // order accounts (Bestellkonten) start outside the totals (#337)
+                kind != AccountKind::Order
             ],
         )?;
         self.res.accounts_created += 1;
@@ -3906,6 +3980,8 @@ impl ImportCtx<'_> {
             "UPDATE accounts SET kind = CASE WHEN kind_ms > 0 THEN kind ELSE ?1 END,
                     sf_symbol = CASE WHEN symbol_ms > 0 OR kind_ms > 0 THEN sf_symbol ELSE ?2 END,
                     group_id = IFNULL(?3, group_id),
+                    include_in_total = CASE WHEN kind_ms = 0 AND ?1 = 'order' AND kind <> 'order' AND total_ms = 0 THEN 0 ELSE include_in_total END,
+                    total_ms = CASE WHEN kind_ms = 0 AND ?1 = 'order' AND kind <> 'order' AND total_ms = 0 AND include_in_total <> 0 THEN MAX(?7, total_ms + 1) ELSE total_ms END,
                     balance_cents = ?4, balance_date = ?5 WHERE id = ?6",
             params![
                 kind.as_str(),
@@ -3913,7 +3989,8 @@ impl ImportCtx<'_> {
                 gid,
                 r.balance_cents,
                 r.balance_date,
-                account_id
+                account_id,
+                now_ms(),
             ],
         )?;
         // the follow-up steps go by the kind the account now has

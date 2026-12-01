@@ -63,6 +63,8 @@ impl Vault {
         crate::refunds::merge_attached(&tx, &booking_map)?;
         st.refund_links_updated = u32::try_from(tx.total_changes() - before).unwrap_or(u32::MAX);
         crate::offline::loan_payments::merge_attached(&tx, &booking_map)?;
+        // linked receipts (by uuid, newest edit wins), after the bookings they hang on
+        st.documents_updated = crate::document_links::merge_attached(&tx, &acc_map, &booking_map)?;
         crate::loans::merge_attached(&tx, &acc_map)?;
         crate::opening_balance::merge_attached(&tx, &acc_map)?;
         crate::assets::merge_attached(&tx, &acc_map)?;
@@ -107,6 +109,13 @@ pub struct MergeStats {
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub refund_links_updated: u32,
+    /// Linked receipts (#590) whose row was added or changed, by the merge or
+    /// by a fold after it. A receipt that only lost its booking to a deletion
+    /// is not among them: views reload on [`MergeStats::changes`], which
+    /// counts the deleted booking.
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub documents_updated: u32,
     /// Rows this merge changed in the vault (part of [`Vault::change_count`]),
     /// so the app can tell its own changes from merged ones.
     pub changes: u64,
@@ -129,6 +138,8 @@ impl Vault {
     /// and bookings are added; existing bookings (matched by account +
     /// external id, else import fingerprint) take the newest edit per field
     /// (category, note, checked, text, splits, tags) and stay deleted once deleted.
+    /// Linked receipts (#590) come over with their bookings; files stored in
+    /// the vault do not.
     pub fn merge_other_vault(
         &self,
         other_path: String,
@@ -158,6 +169,7 @@ impl Vault {
         };
         let conn = self.db()?;
         let before = conn.total_changes();
+        let links_before = crate::document_links::snapshot(&conn)?;
         let raw_key = Zeroizing::new(format!("x'{}'", hex::encode(&*key)));
         conn.execute(
             "ATTACH DATABASE ?1 AS other KEY ?2",
@@ -167,11 +179,16 @@ impl Vault {
         let detach_res = conn.execute_batch("DETACH DATABASE other");
         // MoneyMoney twins the merge brought in from a device that did not
         // fetch (best effort, like on open: the merge itself is committed)
-        let res = res.and_then(|st| {
+        let res = res.and_then(|mut st| {
             detach_res?;
             let _ = crate::sync_merge::twins::fold_twins(&conn);
             // … and card holds an older build turned into bookings on a switch (#1134)
             let _ = super::connections::drop_switched_holds(&conn);
+            // linked receipts the merge took over and those a fold moved
+            // after it, each once (best effort, like the folds)
+            if let Ok(n) = crate::document_links::changed_since(&conn, &links_before) {
+                st.documents_updated = n;
+            }
             Ok(st)
         });
         // Fold WAL frames into the main file so a plain file copy is complete.

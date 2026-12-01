@@ -21,7 +21,7 @@
 //! other unlinked accounts without IBAN stay apart).
 
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::error::CoreResult;
 
@@ -338,6 +338,135 @@ pub(crate) fn folded_into(conn: &Connection, id: i64) -> CoreResult<Option<i64>>
     }
 }
 
+/// [`folded_into`] with the answers kept in `seen`: a merge asks once per account.
+pub(crate) fn folded_account(
+    conn: &Connection,
+    account: i64,
+    seen: &mut HashMap<i64, Option<i64>>,
+) -> CoreResult<Option<i64>> {
+    if let Some(bank) = seen.get(&account) {
+        return Ok(*bank);
+    }
+    let bank = folded_into(conn, account)?;
+    seen.insert(account, bank);
+    Ok(bank)
+}
+
+/// The columns a fingerprint is computed from.
+const TEXT: &str =
+    "import_fp, booking_date, amount_cents, counterparty_iban, counterparty, purpose";
+
+/// The bookings of account ?1 that could be the partner of one with the
+/// fingerprint ?3, date ?4 and amount ?5, without a key match in account ?2.
+/// A union rather than an OR, so each half is answered by an index of its own.
+pub(crate) fn unpaired_sql() -> String {
+    format!(
+        // includes soft-deleted rows
+        "SELECT t.id, t.external_id, {TEXT} FROM transactions t
+          WHERE t.id IN (SELECT id FROM transactions
+                          WHERE account_id = ?1 AND import_fp = ?3 AND import_fp != ''
+                         UNION ALL
+                         SELECT id FROM transactions
+                          WHERE amount_cents = ?5 AND booking_date = ?4 AND account_id = ?1)
+            AND NOT EXISTS (SELECT 1 FROM transactions x
+                             WHERE x.account_id = ?2 AND x.external_id = t.external_id)"
+    )
+}
+
+/// The booking that stands for `booking` once its account is a folded twin
+/// (deleted, its bank account live): the copy the fold on this device paired
+/// it with (`folded_bookings`), else the bank account's copy with the same
+/// external id, else its partner by fingerprint, but only if that is
+/// unambiguous: the one booking of its kind (hold or posted, #1134) without
+/// a key match on either side. Which of several identical bookings the fold
+/// chose cannot be worked out afterwards, so it is never guessed.
+/// `None`: `booking` stands for itself (no folded twin, or no copy known). A
+/// linked receipt (#590) then stays with the bank account without a booking,
+/// where it can be linked again.
+pub(crate) fn folded_booking(
+    conn: &Connection,
+    booking: i64,
+    seen: &mut HashMap<i64, Option<i64>>,
+) -> CoreResult<Option<i64>> {
+    type Text = (String, String, i64, String, String, String);
+    let text = |r: &rusqlite::Row, at: usize| -> rusqlite::Result<Text> {
+        Ok((
+            r.get(at)?,
+            r.get(at + 1)?,
+            r.get(at + 2)?,
+            r.get(at + 3)?,
+            r.get(at + 4)?,
+            r.get(at + 5)?,
+        ))
+    };
+    let fingerprint = |(fp, date, cents, iban, name, purpose): &Text| {
+        super::bookings::match_fingerprint(fp.clone(), date, *cents, iban, name, purpose)
+    };
+    let row: Option<(i64, String, Text)> = conn
+        .query_row(
+            // includes soft-deleted rows: the twin's bookings went with it
+            &format!("SELECT account_id, external_id, {TEXT} FROM transactions WHERE id = ?1"),
+            [booking],
+            |r| Ok((r.get(0)?, r.get(1)?, text(r, 2)?)),
+        )
+        .optional()?;
+    let Some((account, ext, own)) = row else {
+        return Ok(None);
+    };
+    // What the fold recorded comes first, whether or not the twin still
+    // looks like one: bookings that reached it later count in `twin_score`.
+    // It holds while the twin is deleted and the copy's account lives.
+    let paired: Option<i64> = conn
+        .query_row(
+            // includes soft-deleted rows: a deleted copy keeps the reference
+            "SELECT t.id FROM folded_bookings f
+               JOIN transactions t ON t.id = f.copy_id
+               JOIN accounts copy ON copy.id = t.account_id AND copy.deleted_ms IS NULL
+               JOIN accounts twin ON twin.id = ?2 AND twin.deleted_ms IS NOT NULL
+              WHERE f.booking_id = ?1",
+            [booking, account],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if paired.is_some() {
+        return Ok(paired);
+    }
+    let Some(bank) = folded_account(conn, account, seen)? else {
+        return Ok(None);
+    };
+    let by_key: Option<i64> = conn
+        .query_row(
+            // includes soft-deleted rows: a deleted copy keeps the reference
+            "SELECT id FROM transactions WHERE account_id = ?1 AND external_id = ?2",
+            params![bank, ext],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if by_key.is_some() {
+        return Ok(by_key);
+    }
+    let wanted = fingerprint(&own);
+    let hold = super::bookings::is_hold_id(&ext);
+    // bookings of `of` with this fingerprint (and of the same kind, hold or
+    // posted) that `other` does not hold under the same external id
+    let unpaired = |of: i64, other: i64| -> CoreResult<Vec<i64>> {
+        Ok(conn
+            .prepare_cached(&unpaired_sql())?
+            .query_map(params![of, other, wanted, own.1, own.2], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, text(r, 2)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|(_, e, t)| fingerprint(t) == wanted && super::bookings::is_hold_id(e) == hold)
+            .map(|(id, _, _)| id)
+            .collect())
+    };
+    match (&unpaired(account, bank)?[..], &unpaired(bank, account)?[..]) {
+        ([only], [copy]) if *only == booking => Ok(Some(*copy)),
+        _ => Ok(None),
+    }
+}
+
 /// Folds every live MoneyMoney twin into its bank account: its bookings
 /// merge into the bank account the way a device merge does (matched by
 /// external id, else import fingerprint; newest edit per field wins), rules,
@@ -408,6 +537,47 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
         "DELETE FROM main.transaction_splits WHERE transaction_id IN (SELECT id FROM other.transactions)",
         [],
     )?;
+    // A twin that came back is folded again: what an earlier fold into this
+    // bank account paired stays paired (#590). For this merge such a booking
+    // takes the key of its recorded copy, in the scratch copy only: it
+    // matches that copy by key, its edits like its receipts, and only the
+    // others pair by fingerprint, with the copies that are left. Never
+    // across hold and posted booking (#1134) or for a mirrored loan
+    // payment, and each copy once.
+    {
+        let recorded: Vec<(i64, String, String)> = conn
+            .prepare(
+                "SELECT o.id, o.external_id, c.external_id
+                   FROM other.transactions o
+                   JOIN main.folded_bookings f ON f.booking_id = o.id
+                   JOIN main.transactions c ON c.id = f.copy_id AND c.account_id = ?1
+                  WHERE c.external_id != o.external_id
+                  ORDER BY o.id",
+            )?
+            .query_map([bank], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut taken: HashSet<String> = if recorded.is_empty() {
+            HashSet::new()
+        } else {
+            conn.prepare("SELECT external_id FROM other.transactions")?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        let is_payment = crate::offline::loan_payments::is_payment_key;
+        for (id, own, copy) in recorded {
+            if super::bookings::is_hold_id(&own) != super::bookings::is_hold_id(&copy)
+                || is_payment(&own)
+                || is_payment(&copy)
+                || !taken.insert(copy.clone())
+            {
+                continue;
+            }
+            conn.execute(
+                "UPDATE other.transactions SET external_id = ?2 WHERE id = ?1",
+                params![id, copy],
+            )?;
+        }
+    }
     // same vault: categories and rules map onto themselves
     let identity = |table: &str| -> CoreResult<HashMap<i64, i64>> {
         Ok(conn
@@ -426,6 +596,22 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
     let mut booking_map:HashMap<i64,i64>=conn.prepare("SELECT id,id FROM main.transactions WHERE id NOT IN (SELECT id FROM other.transactions)")?
         .query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<Result<_,_>>()?;
     crate::offline::loan_payments::remap_folded(conn, &moved)?;
+    // which copy each booking became: a linked receipt that arrives later
+    // follows it (`folded_booking`), however the bookings look by then. A
+    // twin that came back and is folded again pairs as recorded (above);
+    // where that was not possible, what the earlier fold recorded still
+    // stays, or receipts of one booking would end up on two copies.
+    {
+        let mut remember = conn.prepare(
+            "INSERT INTO main.folded_bookings(booking_id, copy_id) VALUES (?1, ?2)
+             ON CONFLICT(booking_id) DO UPDATE SET copy_id = excluded.copy_id
+              WHERE NOT EXISTS (SELECT 1 FROM main.transactions c
+                                 WHERE c.id = folded_bookings.copy_id AND c.account_id = ?3)",
+        )?;
+        for (old, copy) in &moved {
+            remember.execute([*old, *copy, bank])?;
+        }
+    }
     booking_map.extend(moved);
     conn.execute("DELETE FROM main.refund_links WHERE refund_id IN (SELECT id FROM other.transactions) OR original_id IN (SELECT id FROM other.transactions)
         OR moved_from_refund_id IN (SELECT id FROM other.transactions) OR moved_from_original_id IN (SELECT id FROM other.transactions)",[])?;
@@ -459,6 +645,42 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
     conn.execute(
         "UPDATE booking_documents SET account_id = ?2 WHERE account_id = ?1",
         params![twin, bank],
+    )?;
+    // linked receipts (#590) follow the pairing recorded above (that of the
+    // merge, or of an earlier fold). Stamped: a device still holding the
+    // reference on the twin's booking loses and takes over this booking
+    // through its own booking map, instead of pairing identical bookings
+    // anew. Nobody made this move, so an edit of the user that has not
+    // arrived yet still wins (`document_links`, module docs).
+    let mark = crate::document_links::new_move_mark();
+    let linked: Vec<i64> = conn
+        .prepare(
+            "SELECT DISTINCT booking_id FROM document_links
+              WHERE booking_id IN (SELECT id FROM transactions WHERE account_id = ?1)",
+        )?
+        .query_map([twin], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for old in linked {
+        let recorded: Option<i64> = conn
+            .query_row(
+                "SELECT copy_id FROM main.folded_bookings WHERE booking_id = ?1",
+                [old],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let copy = recorded.or_else(|| booking_map.get(&old).copied());
+        // with its account in the same move: one mark per receipt
+        if let Some(copy) = copy.filter(|copy| *copy != old) {
+            conn.execute(
+                crate::document_links::MOVE_TO_COPY_SQL,
+                params![old, copy, mark],
+            )?;
+        }
+    }
+    // those without a booking, or whose booking found no copy
+    conn.execute(
+        crate::document_links::MOVE_ACCOUNT_SQL,
+        params![twin, bank, mark],
     )?;
     conn.execute(
         &format!(

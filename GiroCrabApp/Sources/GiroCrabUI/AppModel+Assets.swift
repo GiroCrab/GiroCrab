@@ -106,7 +106,7 @@ extension AppModel {
         (try? vault?.assetUnitValueOn(itemId: itemId, date: date)) ?? nil
     }
 
-    /// Fetches missing gold prices (no request without automatic items).
+    /// Fetches missing metal prices (no request without automatic items).
     /// `userInitiated` shows the outcome; the automatic runs stay quiet.
     func refreshAssetPrices(userInitiated: Bool = false) {
         // the demo asks the API too (its gold items get real prices) – but not
@@ -120,9 +120,9 @@ extension AppModel {
                 if r.requested { self.reloadAccounts(); self.reloadHistory() }
                 guard userInitiated else { return }
                 if let e = r.error {
-                    self.toast = String(localized: "Goldpreis konnte nicht geladen werden: \(e)")
+                    self.toast = String(localized: "Metallkurse konnten nicht geladen werden: \(e)")
                 } else if r.requested {
-                    self.toast = String(localized: "Goldpreis aktualisiert")
+                    self.toast = String(localized: "Metallkurse aktualisiert")
                 }
             } catch {
                 if userInitiated { self.toast = describe(error) }

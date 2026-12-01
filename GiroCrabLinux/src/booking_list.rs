@@ -119,6 +119,12 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "membersChecked"]
         fn members_checked(self: Pin<&mut BookingListModel>, result_json: QString);
+
+        /// The answer to `requestBookings`: `{"failed": bool, "bookings": [booking objects]}`;
+        /// `failed`: a day could not be read (its bookings are missing, not gone).
+        #[qsignal]
+        #[cxx_name = "bookingsReady"]
+        fn bookings_ready(self: Pin<&mut BookingListModel>, bookings_json: QString);
     }
 
     unsafe extern "RustQt" {
@@ -192,6 +198,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "checkMembers"]
         fn check_members(self: &BookingListModel, ids_json: &QString);
+
+        /// Reads the bookings `ids_json` (JSON array) off the GUI thread, also where no page is
+        /// loaded: a multiple selection beyond the loaded rows (sums, category, tags). One read per
+        /// booking date; bookings of unknown date or no longer in the list are left out, a day
+        /// that cannot be read is reported. The answer comes as `bookingsReady`.
+        #[qinvokable]
+        #[cxx_name = "requestBookings"]
+        fn request_bookings(self: &BookingListModel, ids_json: &QString);
 
         /// The booking `booking_json` (just edited, it leaves the filter) stays at `row` until
         /// `clearLinger`: the rows around it are fetched past it (the „Neu“ status filter keeps a
@@ -561,6 +575,17 @@ impl Pages {
         self.dates.contains_key(&id)
     }
 
+    /// The bookings of known date, by day (one read per day instead of the whole list).
+    fn by_day(&self, ids: &[i64]) -> HashMap<String, Vec<i64>> {
+        let mut out: HashMap<String, Vec<i64>> = HashMap::new();
+        for id in ids {
+            if let Some(d) = self.dates.get(id) {
+                out.entry(d.clone()).or_default().push(*id);
+            }
+        }
+        out
+    }
+
     /// The row of booking `id` among the cached pages: a current page first; a page from
     /// before a refresh (the booking may stand in two of them for a moment) only after that.
     fn row_of(&self, id: i64) -> Option<i32> {
@@ -805,18 +830,51 @@ impl qobject::BookingListModel {
         });
     }
 
+    fn request_bookings(&self, ids_json: &QString) {
+        let ids: Vec<i64> = serde_json::from_str(&ids_json.to_string()).unwrap_or_default();
+        let by_day = self.rust().pages.borrow().by_day(&ids);
+        let (filter, generation) = (self.rust().filter.clone(), self.rust().generation);
+        let vault = crate::dispatch::shown_vault();
+        let from = vault_id(&vault);
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let mut found: Vec<String> = Vec::new();
+            let mut failed = false;
+            for (day, ids) in by_day {
+                let Some(Ok(on_day)) = vault
+                    .as_ref()
+                    .map(|v| fetch(v, &narrowed(&filter, Some(&day), Some(&day)), 0, 0))
+                else {
+                    // not "no longer in the list": the selection must not count as read
+                    failed = true;
+                    continue;
+                };
+                let wanted: HashSet<i64> = ids.into_iter().collect();
+                found.extend(
+                    on_day
+                        .rows
+                        .into_iter()
+                        .filter(|r| wanted.contains(&r.id))
+                        .map(|r| r.json),
+                );
+            }
+            let json = format!(r#"{{"failed":{failed},"bookings":[{}]}}"#, found.join(","));
+            let _ = thread.queue(move |mut model| {
+                let shown = vault_id(&crate::dispatch::shown_vault());
+                if model.rust().generation == generation
+                    && from == shown
+                    && from == model.rust().vault
+                {
+                    model.as_mut().bookings_ready(QString::from(&json));
+                }
+            });
+        });
+    }
+
     fn check_members(&self, ids_json: &QString) {
         let ids: Vec<i64> = serde_json::from_str(&ids_json.to_string()).unwrap_or_default();
         // by day: one small query per booking date instead of the whole list
-        let mut by_day: HashMap<String, Vec<i64>> = HashMap::new();
-        {
-            let pages = self.rust().pages.borrow();
-            for id in ids {
-                if let Some(d) = pages.dates.get(&id) {
-                    by_day.entry(d.clone()).or_default().push(id);
-                }
-            }
-        }
+        let by_day = self.rust().pages.borrow().by_day(&ids);
         let (filter, generation) = (self.rust().filter.clone(), self.rust().generation);
         let vault = crate::dispatch::shown_vault();
         let from = vault_id(&vault);

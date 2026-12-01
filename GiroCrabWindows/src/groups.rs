@@ -11,7 +11,7 @@ use crate::planning::euro;
 pub const DEFAULT_GROUP_SYMBOL: &str = "folder";
 
 /// Account kinds in the order of the picker.
-pub const KINDS: [(AccountKind, &str); 9] = [
+pub const KINDS: [(AccountKind, &str); 10] = [
     (AccountKind::Checking, "Girokonto"),
     (AccountKind::Savings, "Sparkonto"),
     (AccountKind::TimeDeposit, "Festgeld"),
@@ -21,14 +21,20 @@ pub const KINDS: [(AccountKind, &str); 9] = [
     (AccountKind::Brokerage, "Depot"),
     (AccountKind::Cash, "Bargeld"),
     (AccountKind::Loan, "Darlehen"),
+    (AccountKind::Order, "Bestellkonto"),
 ];
 
 pub fn kind_labels() -> Vec<&'static str> {
     KINDS.iter().map(|k| k.1).collect()
 }
 
+/// Position in the picker; `-1` for a kind the picker does not list, so that
+/// saving the form never turns such an account into the first entry.
 pub fn kind_index(kind: &AccountKind) -> i32 {
-    KINDS.iter().position(|k| k.0 == *kind).unwrap_or(0) as i32
+    KINDS
+        .iter()
+        .position(|k| k.0 == *kind)
+        .map_or(-1, |i| i as i32)
 }
 
 pub fn kind_at(index: i32) -> Option<AccountKind> {
@@ -238,6 +244,22 @@ mod tests {
         for (i, (k, _)) in KINDS.iter().enumerate() {
             assert_eq!(kind_index(k), i as i32);
             assert_eq!(kind_at(i as i32), Some(*k));
+        }
+        // every kind of the core has an entry: an account opened in the form
+        // must never fall back to the first one and be saved as that
+        for k in [
+            AccountKind::Checking,
+            AccountKind::Savings,
+            AccountKind::TimeDeposit,
+            AccountKind::BuildingSavings,
+            AccountKind::CreditCard,
+            AccountKind::PaymentService,
+            AccountKind::Brokerage,
+            AccountKind::Cash,
+            AccountKind::Loan,
+            AccountKind::Order,
+        ] {
+            assert!(kind_index(&k) >= 0, "{k:?} is missing in the picker");
         }
         assert_eq!(kind_at(-1), None);
         assert_eq!(kind_at(KINDS.len() as i32), None);

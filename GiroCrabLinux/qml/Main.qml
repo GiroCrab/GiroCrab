@@ -474,6 +474,26 @@ ApplicationWindow {
         Connections { target: AppModel; function onToastChanged() { if (AppModel.toast !== "") toastTimer.restart() } }
     }
 
+    // Linux addition: while QtWebEngine lays out a report (a minute for some thousand pages, no
+    // progress to show), a notice in the toast's place says it is on its way.
+    Rectangle {
+        visible: AppModel.printJob !== null
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 22
+        width: printRow.implicitWidth + 32; height: printRow.implicitHeight + 20
+        radius: height / 2
+        color: Theme.card; border.color: Theme.border
+        z: 100
+        RowLayout { id: printRow; anchors.centerIn: parent; spacing: 8
+            BusyIndicator { running: parent.visible; implicitWidth: 16; implicitHeight: 16; padding: 0 }
+            Text { text: AppModel.printJob && AppModel.printJob.done ? qsTr("PDF wird erstellt …") : qsTr("Druck wird vorbereitet …")
+                   color: Theme.text; font.pixelSize: Theme.body }
+            Text { readonly property int pages: AppModel.printJob && AppModel.printJob.pages ? AppModel.printJob.pages : 0
+                   visible: pages >= 10
+                   text: qsTr("etwa %1 Seiten").arg(pages.toLocaleString(Fmt.locale, "f", 0))
+                   color: Theme.secondary; font.pixelSize: Theme.body; font.features: { "tnum": 1 } } }
+    }
+
     // Sheets of MainSplitView
     PinSheet {}
     // Settings & recurring: sheets of the main window, separate windows.
@@ -555,12 +575,12 @@ ApplicationWindow {
 
     // Printing: QtWebEngine lays the report out (optional at runtime, loaded per job).
     Loader {
-        active: AppModel.printJob !== null
+        active: AppModel.printJob !== null && AppModel.printJob.html !== undefined
         source: "WebPrinter.qml"
         onStatusChanged: if (status === Loader.Error)
             Qt.callLater(AppModel.finishPrintJob, false, qsTr("Zum Drucken fehlt QtWebEngine (Paket „qml6-module-qtwebengine“)."))
         onLoaded: {
-            item.finished.connect(ok => Qt.callLater(AppModel.finishPrintJob, ok, ""))
+            item.finished.connect(ok => Qt.callLater(AppModel.finishPrintJob, ok, item.failure))
             item.render(AppModel.printJob.html, AppModel.printJob.path)
         }
     }

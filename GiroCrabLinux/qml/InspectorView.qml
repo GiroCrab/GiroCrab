@@ -118,8 +118,11 @@ Rectangle {
                     id: multiColumn
                     width: parent.width; spacing: 12
                     RowLayout { SFIcon { symbol: "checkmark.circle"; size: 16; color: Theme.text }
-                        Text { text: qsTr("%1 Buchungen ausgewählt").arg(AppModel.selectedBookings.length); font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: Theme.text } }
+                        Text { text: qsTr("%1 Buchungen ausgewählt").arg(AppModel.selectedCount); font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: Theme.text } }
+                    // a range over unloaded rows: its bookings are still being read
+                    Text { visible: !AppModel.selectionComplete; text: qsTr("Auswahl wird geladen …"); font.pixelSize: Theme.callout; color: Theme.secondary }
                     GridLayout {
+                        visible: AppModel.selectionComplete
                         columns: 2; Layout.fillWidth: true; rowSpacing: 4
                         Text { text: qsTr("Summe"); color: Theme.text; font.pixelSize: Theme.callout + 1; Layout.fillWidth: true }
                         Text { text: Fmt.money(multi.income + multi.expense); color: Theme.secondary; font.pixelSize: Theme.callout + 1; Sensitive { amounts: true } }
@@ -129,8 +132,9 @@ Rectangle {
                         Text { visible: multi.expense !== 0; text: Fmt.money(multi.expense); color: Theme.secondary; font.pixelSize: Theme.callout + 1; Sensitive { amounts: true } }
                     }
                     // MultiSelectionTags (#228)
-                    TagsSection { Layout.fillWidth: true; bookings: multi.visible ? AppModel.selectedBookings : [] }
-                    Button { text: qsTr("Kategorisieren …"); icon.name: SF.icon("tag"); highlighted: true; Layout.fillWidth: true; onClicked: AppModel.showCategorizer = true }
+                    TagsSection { Layout.fillWidth: true; enabled: AppModel.selectionComplete; bookings: multi.visible ? AppModel.selectedBookings : [] }
+                    Button { text: qsTr("Kategorisieren …"); icon.name: SF.icon("tag"); highlighted: true; Layout.fillWidth: true
+                             enabled: AppModel.selectionComplete; onClicked: AppModel.showCategorizer = true }
                     Button { text: qsTr("Auswahl aufheben"); onClicked: AppModel.selectBooking(AppModel.selectedBookingID) }
                     Text { text: qsTr("Strg-Klick fügt eine Buchung hinzu oder entfernt sie, ⇧-Klick wählt einen Bereich, Strg+A alle.")
                            font.pixelSize: Theme.caption; color: Theme.tertiary; wrapMode: Text.WordWrap; Layout.fillWidth: true }

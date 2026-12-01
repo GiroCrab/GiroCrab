@@ -157,6 +157,8 @@ enum LiquidityGrade: Int, CaseIterable {
     static func of(_ kind: AccountKind) -> Self? {
         switch kind {
         case .checking, .savings, .paymentService, .creditCard, .cash: .immediate
+        // a Bestellkonto switched into the totals counts like a payment service (#337)
+        case .order: .immediate
         // without a maturity (#810) every Festgeld counts as short-term
         case .timeDeposit: .shortTerm
         case .buildingSavings: .longTerm

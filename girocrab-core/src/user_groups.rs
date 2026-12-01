@@ -60,6 +60,7 @@ use crate::dates::now_ms;
 use crate::error::{CoreError, CoreResult};
 use crate::fnv::Fnv1a64;
 use crate::i18n::{tr, trf};
+use crate::models::AccountKind;
 use crate::models::{Account, CurrencyAmount, UserGroup};
 use crate::schema::has_column;
 use crate::vault::Vault;
@@ -1074,6 +1075,10 @@ impl Vault {
         // (own switch, group, archiving). Review point on #1100: an excluded
         // group's header keeps showing its own balance — the exclusion only
         // pulls it out of the overview figures, never zeroes its own sum.
+        // Order accounts (Bestellkonten) are evidence accounts: their balance
+        // is the evidence value, so a group of order accounts sums it even
+        // while the overall money totals keep them out — no double counting:
+        // Verfügbar / wealth / dashboard filter exactly as before (#337).
         // an account without a currency counts as EUR, codes upper case,
         // like „Alle Konten“ (#2154)
         let code = |a: &Account| -> String {
@@ -1085,24 +1090,34 @@ impl Vault {
         };
         let sum = |v: &[Account]| {
             v.iter()
-                .filter(|a| code(a) == "EUR" && a.in_total)
+                .filter(|a| {
+                    code(a) == "EUR"
+                        && (a.in_total
+                            || (a.kind == AccountKind::Order && a.archived_unix.is_none()))
+                })
                 .map(|a| a.balance_cents)
                 .sum()
         };
         let sum_own = |v: &[Account]| {
             v.iter()
-                .filter(|a| code(a) == "EUR" && a.include_in_total && a.archived_unix.is_none())
+                .filter(|a| {
+                    code(a) == "EUR"
+                        && (a.include_in_total || a.kind == AccountKind::Order)
+                        && a.archived_unix.is_none()
+                })
                 .map(|a| a.balance_cents)
                 .sum()
         };
-        // the same rules per currency (#1844); `own` = like `sum_own`
+        // the same rules per currency (#1844) as `sum` / `sum_own`: order accounts
+        // add their evidence value unless archived; `own` = like `sum_own`
         let per_currency = |v: &[Account], own: bool| -> BTreeMap<String, i64> {
             let mut m = BTreeMap::new();
             for a in v {
                 let counts = if own {
-                    a.include_in_total && a.archived_unix.is_none()
+                    (a.include_in_total || a.kind == AccountKind::Order)
+                        && a.archived_unix.is_none()
                 } else {
-                    a.in_total
+                    a.in_total || (a.kind == AccountKind::Order && a.archived_unix.is_none())
                 };
                 if counts {
                     *m.entry(code(a)).or_insert(0) += a.balance_cents;

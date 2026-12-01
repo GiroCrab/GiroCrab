@@ -251,13 +251,17 @@ QtObject {
         filter.with_balances = !!withBalances
         // the tag note of exactly this query, taken when it starts (`exportReport`)
         const tagNote = TagFilter.noteFor(filter)
+        // a reply from a vault that is no longer shown makes no file; `failed("")` ends the
+        // caller's busy state without a message (the switch was the user's)
+        const generation = AppModel.vaultGeneration
         AppModel.coreAsync("list_transactions", { filter: filter }, page => {
+            if (generation !== AppModel.vaultGeneration) { failed(""); return }
             let rows = page.transactions
             if (bookingIDs) rows = rows.filter(b => bookingIDs.indexOf(b.id) >= 0)
             const balances = {}
             for (const b of page.running_balances || []) balances[b.booking_id] = b.balance_cents
             done(rows, balances, tagNote)
-        }, failed)
+        }, e => failed(generation !== AppModel.vaultGeneration ? "" : e))
     }
 
     function exportPeriodLabel(preset, bookingIDs, o) {
@@ -351,10 +355,14 @@ QtObject {
         const assets = AppModel.core("print_web_assets")
         const tmp = AppModel.localPath(StandardPaths.writableLocation(StandardPaths.TempLocation))
         AppModel.printJob = {
+            // the rows the PDF holds: the income / expense choice leaves the others out
+            pages: PrintReport.pageEstimate(report.rows.filter(r => PrintReport.includes(o.direction, r.amount_cents)).length),
             html: PrintReport.html(report, asPrintOptions(o), "", assets),
             path: tmp + "/girocrab-export-" + Date.now() + ".pdf",
             job_name: "",
-            done: (ok, failure, path) => ok ? done(path) : failed(failure || qsTr("PDF konnte nicht erzeugt werden."))
+            generation: AppModel.vaultGeneration,
+            // failure null: dropped for a vault switch (AppModel.finishPrintJob), ended without a message
+            done: (ok, failure, path) => ok ? done(path) : failed(failure === null ? "" : (failure || qsTr("PDF konnte nicht erzeugt werden.")))
         }
     }
 

@@ -86,6 +86,19 @@
 //! - 49: sync stamps for the account kind, owner and original loan amount (#2164):
 //!   `accounts.kind_ms`, `owner_ms` and `initial_balance_ms`; 0 = no user edit yet, so any
 //!   edit from another device wins.
+//! - 50: repair (#1715, #2114): a booking a FinTS account stored twice, under its MT940 and
+//!   its camt id, becomes one row (`connectors::merge_switched_duplicates`). Both stay when
+//!   the MT940 row carries data the repair cannot move (split parts or a newer removal of
+//!   them, documents, refund links, offline-loan payments); loan and securities links move
+//!   to the camt row.
+//! - 51: linked receipts (#590): table `document_links`, references to documents kept outside
+//!   the vault (URL, title, date); synced by `uuid`, unlike the files in `booking_documents`.
+//!   Plus `folded_bookings`, the device-local record of which copy took over a folded booking.
+//! - 52: eigene Kontoart „Bestellkonto" (#337): existing amazon-orders accounts
+//!   become `kind = 'order'` (their own sidebar section), keeping symbol and
+//!   total switch choices.
+//! - 53: field stamp for corrected imported order/refund amounts (#337):
+//!   `transactions.amount_ms`.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -151,6 +164,10 @@ const STEPS: &[Step] = &[
     Step::Sql(CATEGORY_SIBLING_LOOKUP), // 47
     Step::Hook(category_roles), // 48 (#931)
     Step::Hook(account_kind_owner_stamps), // 49 (#2164)
+    Step::Hook(crate::connectors::merge_switched_duplicates), // 50: repair (#1715, #2114)
+    Step::Sql(crate::document_links::SCHEMA), // 51: linked receipts (#590)
+    Step::Hook(order_accounts), // 52 (#337)
+    Step::Hook(booking_amount_stamp), // 53 (#337)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1061,6 +1078,29 @@ CREATE TABLE loan_links (
 CREATE INDEX loan_links_loan ON loan_links(loan_account_id);
 "#;
 
+/// Step 53: field stamp for corrected imported order/refund amounts.
+fn booking_amount_stamp(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "transactions", "amount_ms")? {
+        conn.execute_batch(
+            "ALTER TABLE transactions ADD COLUMN amount_ms INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    Ok(())
+}
+
+/// Step 52: classify existing Amazon evidence accounts without touching user total choices.
+fn order_accounts(conn: &Connection) -> CoreResult<()> {
+    let has_orders: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM accounts a JOIN bank_connections c ON c.id=a.connection_id WHERE c.connector='amazon-orders')", [], |r| r.get(0))?;
+    if !has_orders {
+        return Ok(());
+    }
+    let (name, symbol, order) = crate::connectors::group_for(crate::models::AccountKind::Order);
+    let group = crate::vault::Vault::ensure_group(conn, name, symbol, order)?;
+    conn.execute("UPDATE accounts SET kind='order', group_id=?1, sf_symbol=CASE WHEN sf_symbol='envelope.circle' AND symbol_ms=0 THEN 'shippingbox' ELSE sf_symbol END
+        WHERE connection_id IN (SELECT id FROM bank_connections WHERE connector='amazon-orders')", [group])?;
+    Ok(())
+}
+
 /// Step 34 (#337): per-account switch for the overall money totals, with its
 /// sync stamp. The one-time refill puts the order connector's existing
 /// accounts out of the totals (a Bestellkonto is a proof account, not a money
@@ -1344,7 +1384,7 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 49);
+        assert_eq!(SCHEMA_VERSION, 53);
     }
 
     /// #2164: step 49 adds the three account stamps at 0 and leaves the category roles of
