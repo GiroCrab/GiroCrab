@@ -3917,7 +3917,7 @@ fn adopt_past_deleted_twin(
     Ok(Some(twin))
 }
 
-/// Links an unconnected stored account to `connection_id` when it matches the
+/// Links an unconnected stored account to `connection_id` when it alone matches the
 /// remote one by account number / IBAN (ignoring spaces and leading zeros) or is
 /// the single unlinked depot of the same bank while the fetch has at most one depot
 /// (`fetched_depots`; several depots are matched by number only, #2112).
@@ -3954,16 +3954,23 @@ fn adopt_unlinked(
         norm(&acc.account_number),
         norm(&acc.external_ref),
     ];
-    let mut found = rows
+    let matches: Vec<i64> = rows
         .iter()
-        .find(|(_, iban, num, _, _)| {
+        .filter(|(_, iban, num, _, _)| {
             [norm(iban), norm(num)]
                 .iter()
                 .any(|f| !f.is_empty() && ours.contains(f))
         })
-        .map(|r| r.0);
+        .map(|r| r.0)
+        .collect();
+    // several stored accounts fit (one IBAN twice, or one number without leading zeros
+    // for a depot and its cash account): no guess, as in `adopt_account` (#2283)
+    let mut found = match matches.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    };
     // several depots in this fetch: the name says nothing about which one it is (#2112)
-    if found.is_none()
+    if matches.is_empty()
         && fetched_depots <= 1
         && (acc.kind == AccountKind::Brokerage || acc.name.to_lowercase().contains("depot"))
     {

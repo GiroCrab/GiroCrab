@@ -2919,7 +2919,7 @@ pub(crate) fn adopt_account(
                     upper(IFNULL(currency, '')) <> ?3
              FROM accounts WHERE (connection_id IS NULL OR connection_id = ?1
                     OR connection_id IN (SELECT id FROM bank_connections
-                         WHERE id <> ?1 AND last_sync_unix IS NULL))
+                         WHERE id <> ?1 AND last_sync_unix IS NULL AND deleted_ms IS NULL))
                AND external_ref LIKE 'moneymoney-db:%' AND upper(replace(iban, ' ', '')) = ?2
                AND (?3 = '' OR upper(IFNULL(currency, '')) IN ('', ?3))
              ORDER BY 2, 3, id",

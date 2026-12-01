@@ -356,3 +356,27 @@ fn a_deleted_duplicate_stays_deleted_outside_the_psd2_case() {
     drop(v);
     std::fs::remove_file(path).ok();
 }
+
+/// Two imported accounts without a connection share the fetched IBAN: the first
+/// sync takes over neither, also not through the fallback for unlinked accounts
+/// (#2283), and adds the fetched account on its own.
+#[test]
+fn the_first_sync_does_not_guess_between_two_imported_accounts_with_one_iban() {
+    let (v, path) = vault("girocrab-takeover-tie");
+    let a = imported(&v, None, "moneymoney-db:1", CARD_IBAN, "checking");
+    let b = imported(&v, None, "moneymoney-db:2", CARD_IBAN, "checking");
+    let conn = v
+        .add_bank_connection(ConnectorKind::FordMoney, String::new(), "login".into())
+        .unwrap();
+    let fetch = FetchResult {
+        accounts: vec![remote("fordmoney:1", CARD_IBAN, AccountKind::Checking)],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FordMoney, conn, fetch).unwrap();
+    let accounts = live(&v);
+    assert!(accounts.iter().any(|(id, c, _)| *id == a && *c == -1));
+    assert!(accounts.iter().any(|(id, c, _)| *id == b && *c == -1));
+    assert_eq!(accounts.len(), 3, "{accounts:?}");
+    drop(v);
+    std::fs::remove_file(path).ok();
+}
