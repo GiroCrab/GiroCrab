@@ -406,8 +406,25 @@ public final class VaultKeyManager: @unchecked Sendable {
         ]
     }
 
+    #if os(macOS)
+    /// Copies a key stranded in an Xcode build's data-protection keychain into the login
+    /// keychain so Developer-ID (notarized) and Apple-Development builds share one vault key.
+    private func mirrorToLoginKeychainIfNeeded(_ key: Data) {
+        var q = baseQuery()
+        q[kSecValueData as String] = key
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        q[kSecUseDataProtectionKeychain as String] = false
+        _ = SecItemAdd(q as CFDictionary, nil)
+    }
+    #endif
+
     private func read(context: LAContext) throws -> Data? {
-        for dataProtection in [true, false] {
+        #if os(macOS)
+        let order = syncViaICloudKeychain ? [true, false] : [false, true]
+        #else
+        let order = [true, false]
+        #endif
+        for dataProtection in order {
             var q = baseQuery()
             q[kSecReturnData as String] = true
             q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -418,7 +435,13 @@ public final class VaultKeyManager: @unchecked Sendable {
             let status = SecItemCopyMatching(q as CFDictionary, &out)
             switch status {
             case errSecSuccess:
-                return out as? Data
+                let data = out as? Data
+                #if os(macOS)
+                if dataProtection, !syncViaICloudKeychain, let data {
+                    mirrorToLoginKeychainIfNeeded(data)
+                }
+                #endif
+                return data
             case errSecItemNotFound, errSecMissingEntitlement:
                 continue
             case errSecUserCanceled, errSecAuthFailed:
@@ -444,6 +467,7 @@ public final class VaultKeyManager: @unchecked Sendable {
             if status != errSecMissingEntitlement { throw KeyError.keychain(status) }
             if strictSync { throw KeyError.iCloudSyncUnavailable }
         }
+        #if !os(macOS)
         var acError: Unmanaged<CFError>?
         let flags: SecAccessControlCreateFlags = requireBiometrics ? .userPresence : []
         if let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, flags, &acError) {
@@ -458,6 +482,7 @@ public final class VaultKeyManager: @unchecked Sendable {
                 throw KeyError.keychain(status)
             }
         }
+        #endif
         // Fallback for unsigned macOS builds: login keychain, gated by LAContext above.
         var q = baseQuery()
         q[kSecValueData as String] = key
