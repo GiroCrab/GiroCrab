@@ -2889,16 +2889,33 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
                     params![acc, name, purpose],
                 )
                 .unwrap();
-                assert!(merge_synced_twin(
-                    &db, db.last_insert_rowid(), "2026-11-23", -7500, "", name, purpose,
-                )
-                .unwrap());
+                assert!(
+                    merge_synced_twin(
+                        &db,
+                        db.last_insert_rowid(),
+                        "2026-11-23",
+                        -7500,
+                        "",
+                        name,
+                        purpose,
+                    )
+                    .unwrap()
+                );
             } else {
-                assert!(adopt_import(
-                    &db, acc, "sc:trade", "2026-11-23", -7500, "", name, purpose,
-                    "Sparplan ausgeführt",
-                )
-                .unwrap());
+                assert!(
+                    adopt_import(
+                        &db,
+                        acc,
+                        "sc:trade",
+                        "2026-11-23",
+                        -7500,
+                        "",
+                        name,
+                        purpose,
+                        "Sparplan ausgeführt",
+                    )
+                    .unwrap()
+                );
             }
             let live: (i64, i64, String, String) = db
                 .query_row(
@@ -2908,7 +2925,10 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .unwrap();
-            assert_eq!(live, (original.0, original.1, original.2, "sc:trade".into()));
+            assert_eq!(
+                live,
+                (original.0, original.1, original.2, "sc:trade".into())
+            );
             let count: i64 = db
                 .query_row(
                     "SELECT count(*) FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL",
@@ -2917,10 +2937,20 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
                 )
                 .unwrap();
             assert_eq!(count, 1);
-            assert!(!adopt_import(
-                &db, acc, "sc:trade", "2026-11-23", -7500, "", name, purpose, "",
-            )
-            .unwrap());
+            assert!(
+                !adopt_import(
+                    &db,
+                    acc,
+                    "sc:trade",
+                    "2026-11-23",
+                    -7500,
+                    "",
+                    name,
+                    purpose,
+                    "",
+                )
+                .unwrap()
+            );
         }
     }
 
