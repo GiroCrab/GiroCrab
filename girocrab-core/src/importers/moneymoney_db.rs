@@ -2708,6 +2708,7 @@ fn find_connection(
 /// Without an IBAN the imported accounts of a never-synced login of the same
 /// institution count too (#834: PayPal imported as a direct login, then set up
 /// through Enable Banking), and a different currency never matches.
+#[cfg(test)]
 pub(crate) fn adopt_account(
     conn: &Connection,
     connection_id: i64,
@@ -2718,13 +2719,35 @@ pub(crate) fn adopt_account(
     kind: AccountKind,
     fetched_cards: &[&str],
 ) -> CoreResult<Option<i64>> {
+    let mut ambiguous = false;
+    adopt_account_checked(
+        conn,
+        connection_id,
+        external_ref,
+        iban,
+        account_number,
+        currency,
+        kind,
+        fetched_cards,
+        &mut ambiguous,
+    )
+}
+
+pub(crate) fn adopt_account_checked(
+    conn: &Connection,
+    connection_id: i64,
+    external_ref: &str,
+    iban: &str,
+    account_number: &str,
+    currency: &str,
+    kind: AccountKind,
+    fetched_cards: &[&str],
+    ambiguous: &mut bool,
+) -> CoreResult<Option<i64>> {
     let iban = normalize_iban(iban);
     // Scalable supplies no stable account number or IBAN. Never guess when
     // multiple accounts of the same kind are returned.
     let scalable = external_ref.starts_with("sc:");
-    if scalable && iban.is_empty() && fetched_cards.len() != 1 {
-        return Ok(None);
-    }
     // „Abrufweg umstellen“ marked it: the same way back finds it by its old
     // reference, also without an IBAN (a depot next to a deleted twin, #537)
     let switched: Option<i64> = conn
@@ -2736,6 +2759,9 @@ pub(crate) fn adopt_account(
         .optional()?;
     let id: Option<i64> = if switched.is_some() {
         switched
+    } else if scalable && iban.is_empty() && fetched_cards.len() != 1 {
+        *ambiguous = true;
+        return Ok(None);
     } else if iban.is_empty() {
         // Prefer imported accounts without an IBAN; a connector that reports
         // none (Amazon Visa web login) may still find the card with the IBAN
@@ -2803,6 +2829,7 @@ pub(crate) fn adopt_account(
             })
             .collect();
         if scalable && rows.len() != 1 {
+            *ambiguous = rows.len() > 1;
             return Ok(None);
         }
         if rows.iter().any(|r| own_ids.contains(&r.0)) {
@@ -2986,7 +3013,8 @@ pub(crate) fn adopt_deleted_scalable(
         )
         || !(external_ref.starts_with("sc:cash:")
             || external_ref.starts_with("sc:depot:")
-            || external_ref.starts_with("sc:overnight:"))
+            || external_ref.starts_with("sc:overnight:")
+            || external_ref.starts_with("sc:fixedterm:"))
     {
         return Ok(None);
     }
@@ -3014,6 +3042,19 @@ pub(crate) fn adopt_deleted_scalable(
             .collect::<Result<Vec<_>, _>>()?,
         );
     }
+    let mut unlinked = conn.prepare(
+        "SELECT id FROM accounts WHERE connection_id IS NULL
+          AND external_ref LIKE 'moneymoney-db:%'
+          AND lower(trim(bank_name)) = 'scalable capital'
+          AND kind = ?1 AND archived_unix IS NULL
+          AND deleted_ms IS NULL
+          AND upper(IFNULL(currency, '')) = ?2",
+    )?;
+    ids.extend(
+        unlinked
+            .query_map(params![kind.as_str(), currency], |r| r.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?,
+    );
     let [id] = ids.as_slice() else {
         return Ok(None);
     };

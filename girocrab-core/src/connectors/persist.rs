@@ -1265,9 +1265,10 @@ pub(crate) fn store_fetch(
             // First sync after a MoneyMoney database import: take over the
             // unconnected imported account with the same IBAN (its bookings are
             // then adopted via the import fingerprint) instead of a second account.
+            let mut ambiguous = false;
             let existing = match existing {
                 Some(id) => Some(id),
-                None => crate::importers::moneymoney_db::adopt_account(
+                None => crate::importers::moneymoney_db::adopt_account_checked(
                     &tx,
                     connection_id,
                     &acc.external_ref,
@@ -1282,12 +1283,14 @@ pub(crate) fn store_fetch(
                     } else {
                         &fetched_cards
                     },
+                    &mut ambiguous,
                 )?,
             };
             // Sub-accounts known from an earlier import/sync without a connection
             // (e.g. comdirect Depot / Tagesgeld): link them to this connection.
             let existing = match existing {
                 Some(id) => Some(id),
+                None if ambiguous => None,
                 None => adopt_unlinked(&tx, connection_id, &bank_name, acc, fetched_depots.len())?,
             };
             // A deleted duplicate of an imported account (created before the

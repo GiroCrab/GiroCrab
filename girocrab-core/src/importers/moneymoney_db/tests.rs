@@ -7335,6 +7335,7 @@ fn adopt_account_replaces_deleted_scalable_duplicates() {
         (AccountKind::Checking, "sc:cash:portfolio"),
         (AccountKind::Brokerage, "sc:depot:portfolio"),
         (AccountKind::Savings, "sc:overnight:account"),
+        (AccountKind::Savings, "sc:fixedterm:account"),
     ] {
         let v = vault();
         let login = v
@@ -7645,4 +7646,248 @@ fn german_easybank_card_is_recognised_by_its_iban() {
         .unwrap();
         assert_eq!(adopted, Some(card));
     }
+}
+
+#[test]
+fn adopt_account_scalable_exact_switch_before_count_guard() {
+    let v = vault();
+    let login = v
+        .add_bank_connection(
+            ConnectorKind::ScalableCapital,
+            String::new(),
+            "user@example.org".into(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    let gid = Vault::ensure_group(&db, "Konten", "banknote", 1).unwrap();
+    let reference = "sc:depot:portfolio";
+    let marked = format!("{}{reference}", crate::vault::connections::SWITCH_MARK);
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind)
+         VALUES (?1, ?2, ?3, 'Depot', 'EUR', 'brokerage')",
+        params![login, gid, marked],
+    )
+    .unwrap();
+    let original = db.last_insert_rowid();
+    assert_eq!(
+        super::adopt_account(
+            &db,
+            login,
+            reference,
+            "",
+            "",
+            "EUR",
+            AccountKind::Brokerage,
+            &[reference, "sc:depot:other"],
+        )
+        .unwrap(),
+        Some(original)
+    );
+}
+
+#[test]
+fn adopt_account_scalable_mixed_candidates_are_ambiguous() {
+    let v = vault();
+    let login = v
+        .add_bank_connection(
+            ConnectorKind::ScalableCapital,
+            String::new(),
+            "user@example.org".into(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    let gid = Vault::ensure_group(&db, "Konten", "banknote", 1).unwrap();
+    for (connection, reference) in [
+        (Some(login), "moneymoney-db:linked"),
+        (None, "moneymoney-db:unlinked"),
+    ] {
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, bank_name)
+             VALUES (?1, ?2, ?3, 'Depot', 'EUR', 'brokerage', 'Scalable Capital')",
+            params![connection, gid, reference],
+        ).unwrap();
+    }
+    let reference = "sc:depot:portfolio";
+    let mut ambiguous = false;
+    assert_eq!(
+        super::adopt_account_checked(
+            &db,
+            login,
+            reference,
+            "",
+            "",
+            "EUR",
+            AccountKind::Brokerage,
+            &[reference],
+            &mut ambiguous,
+        )
+        .unwrap(),
+        None
+    );
+    assert!(ambiguous);
+}
+
+#[test]
+fn adopt_account_scalable_deleted_unlinked_replacement() {
+    let v = vault();
+    let login = v
+        .add_bank_connection(
+            ConnectorKind::ScalableCapital,
+            String::new(),
+            "user@example.org".into(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    let gid = Vault::ensure_group(&db, "Konten", "banknote", 1).unwrap();
+    db.execute(
+        "INSERT INTO accounts(group_id, external_ref, name, currency, kind, bank_name)
+         VALUES (?1, 'moneymoney-db:original', 'Original', 'EUR', 'savings', 'Scalable Capital')",
+        [gid],
+    )
+    .unwrap();
+    let original = db.last_insert_rowid();
+    let reference = "sc:fixedterm:account";
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, deleted_ms)
+         VALUES (?1, ?2, ?3, 'Duplicate', 'EUR', 'savings', 1000)",
+        params![login, gid, reference],
+    ).unwrap();
+    let deleted = db.last_insert_rowid();
+    assert_eq!(
+        super::adopt_deleted_scalable(
+            &db,
+            login,
+            deleted,
+            reference,
+            "EUR",
+            AccountKind::Savings,
+            1,
+        )
+        .unwrap(),
+        Some(original)
+    );
+}
+
+#[test]
+fn adopt_account_scalable_deleted_mixed_candidates_rejected() {
+    let v = vault();
+    let login = v
+        .add_bank_connection(
+            ConnectorKind::ScalableCapital,
+            String::new(),
+            "user@example.org".into(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    let gid = Vault::ensure_group(&db, "Konten", "banknote", 1).unwrap();
+    for (connection, reference) in [
+        (Some(login), "moneymoney-db:linked"),
+        (None, "moneymoney-db:unlinked"),
+    ] {
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, bank_name)
+             VALUES (?1, ?2, ?3, 'Depot', 'EUR', 'brokerage', 'Scalable Capital')",
+            params![connection, gid, reference],
+        ).unwrap();
+    }
+    let reference = "sc:depot:portfolio";
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, deleted_ms)
+         VALUES (?1, ?2, ?3, 'Duplicate', 'EUR', 'brokerage', 1000)",
+        params![login, gid, reference],
+    ).unwrap();
+    let deleted = db.last_insert_rowid();
+    assert_eq!(
+        super::adopt_deleted_scalable(
+            &db,
+            login,
+            deleted,
+            reference,
+            "EUR",
+            AccountKind::Brokerage,
+            1,
+        )
+        .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn adopt_account_scalable_fetch_blocks_ambiguous_fallback() {
+    let v = vault();
+    let login = v
+        .add_bank_connection(
+            ConnectorKind::ScalableCapital,
+            String::new(),
+            "user@example.org".into(),
+        )
+        .unwrap();
+
+    let ids = {
+        let db = v.db().unwrap();
+        let gid = Vault::ensure_group(&db, "Depots", "chart.line.uptrend.xyaxis", 1).unwrap();
+        let mut ids = Vec::new();
+        for (connection, reference) in [
+            (Some(login), "moneymoney-db:linked"),
+            (None, "moneymoney-db:unlinked"),
+        ] {
+            db.execute(
+                "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, bank_name)
+                 VALUES (?1, ?2, ?3, 'Depot', 'EUR', 'brokerage', 'Scalable Capital')",
+                params![connection, gid, reference],
+            ).unwrap();
+            ids.push(db.last_insert_rowid());
+        }
+        ids
+    };
+
+    let reference = "sc:depot:portfolio";
+
+    crate::connectors::store_fetch(
+        &v,
+        ConnectorKind::ScalableCapital,
+        login,
+        crate::connectors::FetchResult {
+            accounts: vec![crate::connectors::RemoteAccount {
+                external_ref: reference.into(),
+                name: "Depot".into(),
+                owner: "Max Mustermann".into(),
+                iban: String::new(),
+                account_number: String::new(),
+                currency: "EUR".into(),
+                kind: AccountKind::Brokerage,
+                balance_cents: 100,
+                balance_date: "2026-11-20".into(),
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let db = v.db().unwrap();
+
+    for (id, expected_connection, expected_ref) in [
+        (ids[0], Some(login), "moneymoney-db:linked"),
+        (ids[1], None, "moneymoney-db:unlinked"),
+    ] {
+        let actual: (Option<i64>, String) = db
+            .query_row(
+                "SELECT connection_id, external_ref FROM accounts WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+
+        assert_eq!(actual, (expected_connection, expected_ref.to_string()));
+    }
+
+    let fetched_id: i64 = db
+        .query_row(
+            "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
+            params![login, reference],
+            |r| r.get(0),
+        )
+        .unwrap();
+
+    assert!(!ids.contains(&fetched_id));
 }
