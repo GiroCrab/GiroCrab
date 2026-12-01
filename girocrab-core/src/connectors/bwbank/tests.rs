@@ -32,11 +32,10 @@ fn days_come_as_iso_german_or_epoch_milliseconds() {
         Some("2026-11-19")
     );
     assert_eq!(day(&json!("19.11.2026")).as_deref(), Some("2026-11-19"));
-    // noon UTC: the same calendar day in every time zone the tests run in
-    assert_eq!(
-        day(&json!(1_795_089_600_000_i64)).as_deref(),
-        Some("2026-11-19")
-    );
+    // epoch milliseconds count in the system time zone, like the web app shows them
+    let ms = 1_795_089_600_000_i64;
+    let local = crate::dates::local_date(jiff::Timestamp::from_millisecond(ms).unwrap());
+    assert_eq!(day(&json!(ms)), Some(crate::dates::iso(local)));
     assert_eq!(day(&json!("")), None);
     assert_eq!(day(&Value::Null), None);
 }
@@ -210,7 +209,13 @@ struct Portal {
     partner_query_empty: bool,
     /// `datumVon` before this day is refused with 400.
     refuse_before: Option<&'static str>,
+    /// The second part of the main card's list breaks off in the middle.
+    truncate_second_part: bool,
+    /// A second main card whose bookings fail with 500.
+    second_main_fails: bool,
 }
+
+const OTHER_MAIN: &str = "4999 XXXX XXXX 0003";
 
 /// A mock of the card portal: card 4999123456780001 / PIN 12345, a main card
 /// with one partner card, the main card's list in two parts. Every request
@@ -260,11 +265,14 @@ fn serve(portal: Portal) -> (String, Arc<Mutex<Vec<String>>>) {
             } else if !logged_in {
                 ("403 Forbidden", json!({}))
             } else if first.starts_with("GET /ksoweb-server/kreditkarten/umsaetze/kartenliste") {
-                (
-                    "200 OK",
-                    json!({ "kreditkartenliste": [{ "id": 1, "kreditkartennummer": MAIN,
-                    "unterkarten": [{ "id": 2, "kreditkartennummer": PARTNER }] }] }),
-                )
+                ("200 OK", {
+                    let mut cards = vec![json!({ "id": 1, "kreditkartennummer": MAIN,
+                            "unterkarten": [{ "id": 2, "kreditkartennummer": PARTNER }] })];
+                    if portal.second_main_fails {
+                        cards.push(json!({ "id": 3, "kreditkartennummer": OTHER_MAIN }));
+                    }
+                    json!({ "kreditkartenliste": cards })
+                })
             } else if first.starts_with("GET /ksoweb-server/kreditkarten/salden/anzeigen") {
                 (
                     "200 OK",
@@ -279,6 +287,8 @@ fn serve(portal: Portal) -> (String, Arc<Mutex<Vec<String>>>) {
                         "400 Bad Request",
                         json!({ "messages": { "errors": [{ "text": "Zeitraum zu groß." }] } }),
                     )
+                } else if body["id"] == json!(3) {
+                    ("500 Internal Server Error", json!({}))
                 } else if body["id"] == json!(2) {
                     let rows = if portal.partner_query_empty {
                         vec![]
@@ -311,7 +321,11 @@ fn serve(portal: Portal) -> (String, Arc<Mutex<Vec<String>>>) {
             } else {
                 ("404 Not Found", json!({}))
             };
-            let answer = answer.to_string();
+            let answer = if portal.truncate_second_part && first.contains("/blaettern") {
+                r#"{"kreditkartenUmsatzliste": [{"kaufdatum"#.to_string()
+            } else {
+                answer.to_string()
+            };
             let _ = write!(
                 s,
                 "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
@@ -437,13 +451,61 @@ async fn a_refused_start_date_is_tried_again_with_90_days_in_the_full_fetch() {
     assert_eq!(texts(&out), ["A", "B", "B", "P"]);
     assert_eq!(out.warnings.len(), 1);
 
-    // an ordinary sync does not shorten its period silently
+    // an ordinary sync does not shorten its period silently: the card's bookings
+    // wait, with a warning naming it, and the account stays
     let (base, _log) = serve(portal);
     let mut c = BwBankCardConnector::with_base(base);
     let ctx_sync = ctx("12345", "2020-01-01", false);
     c.begin(&ctx_sync).await.unwrap();
-    assert!(matches!(
-        c.fetch(&ctx_sync).await,
-        Err(CoreError::Bank { .. })
-    ));
+    let out = c.fetch(&ctx_sync).await.unwrap();
+    assert!(out.transactions.is_empty());
+    assert_eq!(out.accounts.len(), 1);
+    assert_eq!(out.warnings.len(), 1);
+    assert!(out.warnings[0].contains(MAIN), "{}", out.warnings[0]);
+}
+
+#[tokio::test]
+async fn a_truncated_part_is_no_empty_last_part() {
+    let (base, _log) = serve(Portal {
+        truncate_second_part: true,
+        ..Portal::default()
+    });
+    let mut c = BwBankCardConnector::with_base(base);
+    let ctx = ctx("12345", "2026-01-01", false);
+    c.begin(&ctx).await.unwrap();
+    let out = c.fetch(&ctx).await.unwrap();
+    // the account keeps its balance, its bookings (all or none) wait for the next sync
+    assert_eq!(out.accounts.len(), 1);
+    assert_eq!(out.accounts[0].balance_cents, -12_345);
+    assert!(out.transactions.is_empty(), "{:?}", texts(&out));
+    assert_eq!(out.warnings.len(), 1);
+    assert!(out.warnings[0].contains(MAIN), "{}", out.warnings[0]);
+}
+
+#[tokio::test]
+async fn one_failing_main_card_does_not_cost_the_other_its_bookings() {
+    let (base, _log) = serve(Portal {
+        second_main_fails: true,
+        ..Portal::default()
+    });
+    let mut c = BwBankCardConnector::with_base(base);
+    let ctx = ctx("12345", "2026-01-01", false);
+    c.begin(&ctx).await.unwrap();
+    let out = c.fetch(&ctx).await.unwrap();
+    // both accounts are listed (none counts as closed), only the first one with bookings
+    let refs: Vec<&str> = out
+        .accounts
+        .iter()
+        .map(|a| a.external_ref.as_str())
+        .collect();
+    assert_eq!(
+        refs,
+        [
+            format!("bwbank-kso:{MAIN}"),
+            format!("bwbank-kso:{OTHER_MAIN}")
+        ]
+    );
+    assert_eq!(texts(&out), ["A", "B", "B", "P"]);
+    assert_eq!(out.warnings.len(), 1);
+    assert!(out.warnings[0].contains(OTHER_MAIN), "{}", out.warnings[0]);
 }

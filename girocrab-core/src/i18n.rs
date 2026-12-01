@@ -1486,6 +1486,9 @@ fn english(de: &str) -> Option<&'static str> {
         "BW-Bank Kartenservice: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen." => {
             "BW-Bank card service: Incomplete booking in the response. No data was taken over."
         }
+        "BW-Bank Kartenservice: Die Umsätze der Karte {0} konnten nicht geladen werden ({1}). Sie lassen sich in den Einstellungen des Zugangs unter „Umsätze“ › „Beim nächsten Abruf“ erneut abrufen." => {
+            "BW-Bank card service: The bookings of card {0} could not be loaded ({1}). They can be fetched again in the login's settings under “Transactions” › “On the next fetch”."
+        }
         "Kartenservice online (Direkt-Login)" => "Card service online (direct login)",
         "Kreditkartennummer" => "Credit card number",
         "PIN (Passwort)" => "PIN (password)",

@@ -274,6 +274,10 @@ impl BwBankCardConnector {
                 },
             });
         }
+        // a truncated or unreadable body must not pass as an empty answer
+        if v.is_null() {
+            return Err(unexpected(status.as_u16()));
+        }
         Ok(v)
     }
 
@@ -307,6 +311,40 @@ impl BwBankCardConnector {
         Err(CoreError::protocol(tr(
             "BW-Bank Kartenservice: Die Umsatzliste wurde nicht vollständig geliefert. Bitte den Abruf erneut starten.",
         )))
+    }
+
+    /// The bookings of one account (main card and partner cards together, all or
+    /// none), with the warning of a start date the portal refused.
+    async fn account_bookings(
+        &self,
+        ctx: &ConnectContext,
+        card: &Card,
+        account_ref: &str,
+        known: &[String],
+    ) -> CoreResult<(Vec<RemoteTransaction>, Option<String>)> {
+        let since = ctx.since_for(account_ref).to_string();
+        let (since, answers, warning) = match self.account_answers(card, &since).await {
+            Ok(answers) => (since, answers, None),
+            // the portal refused the start date (#1043): once more with 90 days
+            Err(e) => {
+                let since = super::history::retry_since(&since, ctx.full_fetch, e)?;
+                let answers = self.account_answers(card, &since).await?;
+                let warning = super::history::refused_warning(account_ref, &since);
+                (since, answers, Some(warning))
+            }
+        };
+        let mut bookings = Vec::new();
+        for t in account_rows(&answers, known) {
+            let Some(b) = parse_booking(account_ref, t) else {
+                return Err(CoreError::invalid(tr(
+                    "BW-Bank Kartenservice: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen.",
+                )));
+            };
+            if b.booking_date >= since {
+                bookings.push(b);
+            }
+        }
+        Ok((bookings, warning))
     }
 
     /// The answers of a main card's query and its partner cards' queries.
@@ -401,27 +439,21 @@ impl BankConnector for BwBankCardConnector {
         let mut out = FetchResult::default();
         for card in &cards {
             let account_ref = format!("{REF_PREFIX}{}", card.number);
-            let since = ctx.since_for(&account_ref).to_string();
-            let (since, answers) = match self.account_answers(card, &since).await {
-                Ok(answers) => (since, answers),
-                // the portal refused the start date (#1043): once more with 90 days
-                Err(e) => {
-                    let since = super::history::retry_since(&since, ctx.full_fetch, e)?;
-                    let answers = self.account_answers(card, &since).await?;
-                    out.warnings
-                        .push(super::history::refused_warning(&account_ref, &since));
-                    (since, answers)
+            // one card's failed bookings must not cost the others theirs; its balance stays.
+            // A login or session problem stops the whole fetch
+            match self
+                .account_bookings(ctx, card, &account_ref, &known)
+                .await
+            {
+                Ok((bookings, warning)) => {
+                    out.transactions.extend(bookings);
+                    out.warnings.extend(warning);
                 }
-            };
-            for t in account_rows(&answers, &known) {
-                let Some(b) = parse_booking(&account_ref, t) else {
-                    return Err(CoreError::invalid(tr(
-                        "BW-Bank Kartenservice: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen.",
-                    )));
-                };
-                if b.booking_date >= since {
-                    out.transactions.push(b);
-                }
+                Err(e @ CoreError::Authentication { .. }) => return Err(e),
+                Err(e) => out.warnings.push(trf(
+                    "BW-Bank Kartenservice: Die Umsätze der Karte {0} konnten nicht geladen werden ({1}). Sie lassen sich in den Einstellungen des Zugangs unter „Umsätze“ › „Beim nächsten Abruf“ erneut abrufen.",
+                    &[&card.number, &e],
+                )),
             }
 
             let saldo = balances.iter().find(|b| {

@@ -59,7 +59,11 @@ Anmeldefehler. HTTP 403 heißt „nicht angemeldet“.
   eines Zugangs es noch einmal mit 90 Tagen und meldet das (`history::retry_since`).
 * Ist die Saldenseite nicht lesbar, gilt der Saldo als unbekannt; die Umsätze werden trotzdem übernommen.
 * PIN und Token gehen nur an `https://kso.bw-bank.de`; Weiterleitungen werden nicht verfolgt.
-* Eine Buchung ohne lesbares Buchungsdatum oder ohne lesbaren Betrag verwirft den ganzen Abruf.
+* Fehler bleiben auf eine Hauptkarte beschränkt: Schlägt ihre Abfrage fehl (auch eine abgebrochene oder
+  unlesbare Antwort) oder ist eine Buchung ohne lesbares Buchungsdatum oder ohne lesbaren Betrag dabei,
+  werden die Umsätze dieser Karte samt Partnerkarten nicht übernommen und eine Warnung nennt sie. Ihr Konto
+  und ihr Saldo bleiben, die anderen Karten werden normal abgerufen. Anmelde- und Sitzungsfehler beenden den
+  ganzen Abruf.
 
 ## Offene Punkte
 
