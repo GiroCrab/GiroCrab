@@ -14,6 +14,7 @@ extension AppModel {
         reloadsAllSubscriptionAccounts = false
         subscriptionDataLoaded = false
         subscriptionData = SubscriptionData()
+        movedSubscriptionKeys = [:]
         subscriptionBookings = [:]
         selectedSubscriptionID = nil
     }
@@ -105,7 +106,8 @@ extension AppModel {
     /// The series key follows the typical amount, so a price rise or a second contract of the same payee
     /// gives a marked series a new key: the entry would drop out of the list with its contract fields.
     /// Entries whose key is no longer there move to the series with the same base key, when that is
-    /// unambiguous (one unmarked candidate within half of the last known amount, claimed by no other entry).
+    /// unambiguous (one unmarked candidate within half of the last known amount, no marked series in that window,
+    /// claimed by no other entry).
     /// Also keeps the identity fields of the live entries current. Only touches what is visible now:
     /// `recurring` covers the selected accounts, so an entry of another account is left alone.
     func reconcileSubscriptionKeys() {
@@ -121,16 +123,20 @@ extension AppModel {
             // contract of the same payee. The amount has to stay within half of the last known one
             // (12.99 → 14.99 € is a price rise, 12.99 → 2.99 € is another contract).
             guard let last = d.lastAmountCents else { continue }
-            claims[key] = recurring.filter {
-                $0.baseKey == base && subscriptionData.entries[$0.seriesKey] == nil && !excluded.contains($0.seriesKey)
+            let near = recurring.filter {
+                $0.baseKey == base && !excluded.contains($0.seriesKey)
                     && (d.accountId == nil || d.accountId == $0.accountId)
                     && abs($0.amountCents - last) * 2 <= abs(last)
             }
+            claims[key] = near
         }
         let claimed = Dictionary(claims.values.flatMap { $0 }.map { ($0.seriesKey, 1) }, uniquingKeysWith: +)
+        var moves: [String: String] = [:]
         for (key, near) in claims {
-            // one candidate, and no other orphaned entry claims it
+            // one candidate, and no other orphaned entry claims it; a marked series in the window makes it unclear
+            // too (it may be the real successor, marked again), but the entry still counts as a claimant
             guard near.count == 1, let target = near.first, claimed[target.seriesKey] == 1,
+                  data.entries[target.seriesKey] == nil,
                   var moved = data.entries[key] else { continue }
             // earlier siblings stay excluded, also those not visible right now; the current ones are added
             let history = moved.siblingKeys ?? []
@@ -139,7 +145,7 @@ extension AppModel {
             moved.siblingKeys = history + (moved.siblingKeys ?? []).filter { !history.contains($0) }
             data.entries[key] = nil
             data.entries[target.seriesKey] = moved
-            if selectedSubscriptionID == key { selectedSubscriptionID = target.seriesKey }
+            moves[key] = target.seriesKey
         }
         for s in recurring {
             guard var d = data.entries[s.seriesKey] else { continue }
@@ -151,7 +157,19 @@ extension AppModel {
         }
         guard data != subscriptionData else { return }
         let accounts = Set(recurring.compactMap { data.entries[$0.seriesKey] != nil ? $0.accountId : nil })
-        if storeSubscriptionData(data) { scheduleSubscriptionBookingsReload(accounts: accounts) }
+        guard storeSubscriptionData(data) else { return }
+        // only once stored: a failed write keeps the old keys, so the selection stays on them too
+        movedSubscriptionKeys.merge(moves) { $1 }
+        if let key = selectedSubscriptionID, let target = moves[key] { selectedSubscriptionID = target }
+        scheduleSubscriptionBookingsReload(accounts: accounts)
+    }
+
+    /// Where an entry is stored now: a reconcile may have moved it while the inspector still shows the old key
+    /// (a text edit is saved after a pause, and saved again when the inspector leaves that entry).
+    private func currentSubscriptionKey(_ key: String, in data: SubscriptionData) -> String {
+        var key = key, seen: Set<String> = []
+        while data.entries[key] == nil, let next = movedSubscriptionKeys[key], seen.insert(key).inserted { key = next }
+        return key
     }
 
     func isSubscription(_ s: RecurringSeries) -> Bool { subscriptionData.entries[s.seriesKey] != nil }
@@ -177,8 +195,18 @@ extension AppModel {
         guard ensureSubscriptionDataLoaded() else { return }
         var data = subscriptionData
         if let s = item.series {
-            guard data.entries[s.seriesKey] != nil, data.entries[s.seriesKey] != details else { return }
-            data.entries[s.seriesKey] = details
+            let key = currentSubscriptionKey(s.seriesKey, in: data)
+            guard let current = data.entries[key] else { return }
+            var details = details
+            if key != s.seriesKey {
+                // the draft carries the identity of the old key: keep what the move set
+                details.baseKey = current.baseKey
+                details.lastAmountCents = current.lastAmountCents
+                details.accountId = current.accountId
+                details.siblingKeys = current.siblingKeys
+            }
+            guard current != details else { return }
+            data.entries[key] = details
         } else if let m = item.manual, let i = data.manual.firstIndex(where: { $0.id == m.id }) {
             guard data.manual[i].details != details else { return }
             data.manual[i].details = details

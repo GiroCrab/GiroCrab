@@ -65,12 +65,14 @@ jobs:
 
   windows-package:
     needs: draft-release
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !cancelled())
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # workflow_dispatch with a tag: build exactly that tag's source, not the dispatching branch.
+          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -79,27 +81,34 @@ jobs:
       - name: Stamp tag version into GiroCrabWindows (Cargo.toml + Cargo.lock)
         shell: bash
         env:
-          TAG_NAME: ${{ github.ref_name }}
-        run: scripts/set-windows-version.sh "$TAG_NAME"
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: scripts/set-windows-version.sh "${INPUT_TAG:-$REF_NAME}"
       - name: Build
         run: cargo build --release --locked --manifest-path GiroCrabWindows/Cargo.toml
       - name: Package portable zip + installer
         shell: pwsh
         env:
-          TAG_NAME: ${{ github.ref_name }}
-        run: ./scripts/package-windows.ps1 -Version "$env:TAG_NAME"
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } else { $env:REF_NAME }
+          ./scripts/package-windows.ps1 -Version "$tag"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: girocrab-windows-x86_64
           path: dist/*
           if-no-files-found: error
-      - name: Attach to the draft release
+      - name: Attach to the release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
-        run: gh release upload "$TAG_NAME" dist/girocrab-windows-x86_64.zip dist/girocrab-windows-x86_64-setup.exe dist/SHA256SUMS.txt --clobber --repo "$REPO"
+        run: |
+          TARGET_TAG="${INPUT_TAG:-$REF_NAME}"
+          gh release upload "$TARGET_TAG" dist/girocrab-windows-x86_64.zip dist/girocrab-windows-x86_64-setup.exe dist/SHA256SUMS.txt --clobber --repo "$REPO"
 
   android-package:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
@@ -171,7 +180,7 @@ jobs:
   linux-debian-package:
     name: Linux .deb (Debian 13 ${{ matrix.arch }})
     needs: draft-release
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !cancelled())
     strategy:
       fail-fast: false
       matrix:
@@ -194,6 +203,7 @@ jobs:
             qml6-module-qtcore qml6-module-org-kde-kirigami
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
       - name: Rust toolchain
         run: |
@@ -206,8 +216,11 @@ jobs:
       - name: Build .deb
         working-directory: GiroCrabLinux
         env:
-          TAG_NAME: ${{ github.ref_name }}
-        run: DEB_VERSION="${TAG_NAME#v}" ./packaging/build-deb.sh
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TARGET_TAG="${INPUT_TAG:-$REF_NAME}"
+          DEB_VERSION="${TARGET_TAG#v}" ./packaging/build-deb.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: girocrab-linux-deb-${{ matrix.arch }}
@@ -217,7 +230,7 @@ jobs:
   linux-flatpak-package:
     name: Linux Flatpak (${{ matrix.arch }})
     needs: draft-release
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !cancelled())
     strategy:
       fail-fast: false
       matrix:
@@ -234,6 +247,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
       - name: Flatpak-Installation in die beschreibbare Schicht kopieren
         run: |
@@ -256,7 +270,11 @@ jobs:
 
   linux-release-attach:
     needs: [draft-release, linux-debian-package, linux-flatpak-package]
-    if: github.event_name == 'push'
+    if: |
+      !cancelled() &&
+      needs.linux-debian-package.result == 'success' &&
+      needs.linux-flatpak-package.result == 'success' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -265,15 +283,17 @@ jobs:
           pattern: girocrab-linux-*
           path: dist-linux
           merge-multiple: true
-      - name: Checksums & attach Linux packages to draft release
+      - name: Checksums & attach Linux packages to release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
+          TARGET_TAG="${INPUT_TAG:-$REF_NAME}"
           cd dist-linux
           sha256sum *.deb *.flatpak > SHA256SUMS-linux.txt
-          gh release upload "$TAG_NAME" *.deb *.flatpak SHA256SUMS-linux.txt --clobber --repo "$REPO"
+          gh release upload "$TARGET_TAG" *.deb *.flatpak SHA256SUMS-linux.txt --clobber --repo "$REPO"
 
   sbom:
     # CycloneDX SBOM of every Rust workspace that ships a release asset (#1805): root (core + MCP),
