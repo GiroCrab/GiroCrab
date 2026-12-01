@@ -108,10 +108,12 @@ fn max_days(kind: ConnectorKind) -> i64 {
         // Opel and Ford Money: dates in a web form, where a refused start date
         // need not show as an error; the longest period that could be chosen before.
         // FFB sends the start date (`datumVon`) and has no retry yet.
+        // BW-Bank's card portal takes `datumVon` too; how far back it reaches is not known yet.
         ConnectorKind::Easybank
         | ConnectorKind::OpelDirektbank
         | ConnectorKind::FordMoney
-        | ConnectorKind::Ffb => 730,
+        | ConnectorKind::Ffb
+        | ConnectorKind::BwBankCard => 730,
         // the start date is not used: the whole history or what the portal shows
         ConnectorKind::AlteLeipziger
         | ConnectorKind::Advanzia
