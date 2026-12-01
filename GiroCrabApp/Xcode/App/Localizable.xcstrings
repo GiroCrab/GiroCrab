@@ -13910,6 +13910,17 @@
         }
       }
     },
+    "E-Mail" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Email"
+          }
+        }
+      }
+    },
     "EM = Einmalmandat (eine einzelne Lastschrift), AM = Dauermandat (wiederkehrende Lastschriften)." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24576,13 +24587,13 @@
         }
       }
     },
-    "Melden Sie sich bei AirPlus an, bestätigen Sie die TAN und öffnen Sie die Umsatzübersicht Ihrer Karte." : {
+    "Melden Sie sich bei AirPlus an, bestätigen Sie die TAN und öffnen Sie die Umsatzübersicht Ihrer Karte. Der Abruf startet dann von selbst." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sign in to AirPlus, confirm the TAN and open the transaction overview of your card."
+            "value" : "Sign in to AirPlus, confirm the TAN and open the transaction overview of your card. The download then starts by itself."
           }
         }
       }

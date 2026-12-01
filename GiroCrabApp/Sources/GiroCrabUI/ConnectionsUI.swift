@@ -306,7 +306,7 @@ struct ConnectionEditSheet: View {
     /// Logins whose stored secret is a password, not a PIN.
     private var usesPassword: Bool { [.easybank, .alteLeipziger, .uberspace, .fordMoney, .opelDirektbank, .hanseaticBank, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank].contains(connection.connector) }
     private var isTR: Bool { connection.connector == .tradeRepublic }
-    /// Amex, Amazon Visa and Schwäbisch Hall: portal credentials are kept as vault
+    /// Amex, Amazon Visa, Schwäbisch Hall and AirPlus: portal credentials are kept as vault
     /// secrets and filled into the login form of the portal window.
     private var savesPortalLogin: Bool { AppModel.supportsStoredPortalLogin(connection.connector) }
     @State private var storePortalLogin = false
@@ -460,7 +460,7 @@ struct ConnectionEditSheet: View {
                 // Browser-only portals keep their session cookies in the app's web
                 // store: offer to remove them like for the card portals above. For
                 // Edenred this revokes the remembered sign-in (SSO on edenred.io too).
-                if [.schwaebischHall, .edenred].contains(connection.connector) {
+                if [.schwaebischHall, .edenred, .airPlus].contains(connection.connector) {
                     Section {
                         Button {
                             guard save() else { return }
@@ -468,10 +468,10 @@ struct ConnectionEditSheet: View {
                             model.webLoginConnection = model.connections.first { $0.id == connection.id } ?? connection
                         } label: { Label("Anmelden & Abrufen", systemImage: "safari") }
                             .buttonStyle(.borderedProminent)
-                        if connection.connector == .schwaebischHall && savesPortalLogin {
+                        if savesPortalLogin {
                             Toggle("Anmeldedaten im Tresor speichern", isOn: $storePortalLogin)
                             if storePortalLogin {
-                                TextField("Benutzername", text: $portalUser)
+                                TextField(connection.connector == .airPlus ? "E-Mail" : "Benutzername", text: $portalUser)
                                     .autocorrectionDisabled()
                                     .textContentType(.username)
                                 SecureField(status?.hasPin == true ? "Gespeichertes Passwort (leer = unverändert)" : "Passwort", text: $pin)
@@ -481,7 +481,9 @@ struct ConnectionEditSheet: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        Button("Web-Sitzung (Cookies) löschen …", role: .destructive) { confirmClear = .portal }
+                        if connection.connector != .airPlus {
+                            Button("Web-Sitzung (Cookies) löschen …", role: .destructive) { confirmClear = .portal }
+                        }
                     } header: { Text("Direkt-Login (Web-Session)").appSectionHeader() }
                 }
                 if isComdirect {

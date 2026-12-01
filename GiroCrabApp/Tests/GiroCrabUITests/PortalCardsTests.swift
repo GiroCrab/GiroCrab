@@ -73,6 +73,7 @@ final class PortalCardsTests: XCTestCase {
         XCTAssertTrue(AppModel.supportsStoredPortalLogin(.amazonVisa))
         // Schwäbisch Hall fills in the vault-stored login like the card portals (#1946).
         XCTAssertTrue(AppModel.supportsStoredPortalLogin(.schwaebischHall))
+        XCTAssertTrue(AppModel.supportsStoredPortalLogin(.airPlus))
         XCTAssertFalse(AppModel.supportsStoredPortalLogin(.tradeRepublic))
         XCTAssertFalse(AppModel.supportsStoredPortalLogin(.edenred))
     }
