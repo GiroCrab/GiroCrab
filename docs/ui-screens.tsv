@@ -1,0 +1,26 @@
+kind	view	source	launch	platforms	test	rank
+main	bookings	BookingListView.swift	--view alle	macos,ios,ipados	NavigationTests/testBookingListOpens	1
+main	new-bookings	BookingListView.swift	--view neu	macos,ios,ipados	-	1
+main	everyday	BookingListView.swift	--view alltag	macos,ios,ipados	-	1
+main	search-filter	BookingListView.swift	--demo-filter expense	macos,ios,ipados	-	1
+main	booking-inspector	BookingDetailView.swift	--pick rewe	macos,ios,ipados	-	1
+main	account-overview	BalanceHeaderView.swift	--select girokonto	macos,ios,ipados	-	1
+main	sidebar	SidebarView.swift	-	ios,ipados	NavigationTests/testSidebarOpens	1
+main	documents	DocumentsUI.swift	--view belege	macos,ios,ipados	NavigationTests/testDocumentsOpen	1
+main	planned	PlannedPaymentsView.swift	--view geplant	macos,ios,ipados	NavigationTests/testPlannedOpens	1
+main	directDebits	DirectDebitsView.swift	--view lastschriften	macos,ios,ipados	NavigationTests/testDirectDebitsOpen	1
+main	subscriptions	SubscriptionsView.swift	--view abos	macos,ios,ipados	NavigationTests/testSubscriptionsOpen	1
+main	wealth	WealthView.swift	--view vermoegen	macos,ios,ipados	NavigationTests/testWealthOpens	1
+main	wealth-cash	WealthView.swift	--view vermoegen-cash	macos,ios,ipados	-	1
+main	wealth-securities	WealthView.swift	--view vermoegen-wertpapiere	macos,ios,ipados	-	1
+main	wealth-tangibles	WealthView.swift	--view vermoegen-sachwerte	macos,ios,ipados	-	1
+main	savings-plans	InvestmentDashboardView.swift	--view sparplaene	macos,ios,ipados	-	1
+main	depot-detail	DepotDetailView.swift	--select welt-depot	macos,ios,ipados	-	1
+main	tangible-account	TangibleAccountDetailView.swift	--select sachwerte	macos,ios,ipados	-	1
+settings	general	SettingsView.swift	--demo-settings general	macos	-	1
+settings	banks	SettingsView.swift	--demo-settings banks	macos	-	1
+settings	merchants	SettingsView.swift	--demo-settings merchants	macos	-	1
+settings	documents	SettingsView.swift	--demo-settings documents	macos	-	1
+settings	security	SettingsView.swift	--demo-settings security	macos	-	1
+settings	external	SettingsView.swift	--demo-settings external	macos	-	1
+settings	mobile-sheet	SettingsView.swift	-	ios,ipados	SettingsReachabilityTests/testBookingList	1

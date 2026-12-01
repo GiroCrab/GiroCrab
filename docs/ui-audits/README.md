@@ -35,7 +35,7 @@ beschreibt den Ablauf.
 
 ## Weitere Audit-Kandidaten
 
-Dialoge und Einstellungen für spätere Durchgänge.
+Dialoge und Hilfsmittel für spätere Durchgänge, nach den Hauptscreens (Rang 1 in [`ui-screens.tsv`](../ui-screens.tsv)). Die Einstellungs-Tabs gehören dort ebenfalls zu Rang 1 und werden mit den Hauptscreens geprüft.
 
 | Ansicht | Einstieg in `GiroCrabUI/` | Umfang |
 |---|---|---|
@@ -56,9 +56,7 @@ Dialoge und Einstellungen für spätere Durchgänge.
 | Datenimport | `RootView.swift`, `BackupImportView.swift` | Datei wählen, Vorschau verstehen und auf Fehlermeldungen reagieren. |
 | Export und Drucken | `ExportSheet.swift`, `PrintSheet.swift` | Auswahl und Filter nachvollziehen, Dateiformat oder Druckumfang wählen. |
 | Tresor und Sicherung | `RootView.swift`, `VaultBackupUI.swift` | Einstieg, Sperrbildschirm, Sicherung und Wiederherstellung. |
-| Allgemeine Einstellungen | `SettingsView.swift`, `ListSettings.swift` | Darstellung, Schriftgröße, Listenoptionen und App-Verhalten. |
-| Bankzugänge bearbeiten | `SettingsView.swift`, `ConnectionsUI.swift` | Status der Zugänge, Bearbeiten und Entfernen. |
-| Weitere Einstellungsreiter | `SettingsView.swift`, `MerchantRecognitionSettings.swift`, `ExternalAccessSettings.swift` | Händler, Dokumente, Sicherheit und Sync, Analyse und Updates. Je Reiter einen eigenen Bericht anlegen. |
+| Updates-Reiter | `SettingsView.swift` | Nur im Developer-ID-Build mit Sparkle. Die übrigen Reiter (Allgemein, Banken, Händler, Dokumente, Sicherheit, Analyse) sind Hauptscreens in `ui-screens.tsv`, je Reiter ein eigener Bericht. |
 | Problem melden | `BugReportUI.swift`, `ReportDialogs.swift` | Vorschau, Schwärzung und Freigabe mit Hauptfenster, Sheet und Einstellungen. |
 | Hilfe und Mitteilungen | `HelpView.swift`, `AnnouncementsUI.swift` | Hilfe finden, Mitteilungen erkennen und schließen. |
 | Menüleiste (macOS) | `MenuBarView.swift` | Kontostand, Sperrzustand und Wechsel ins Hauptfenster. |
