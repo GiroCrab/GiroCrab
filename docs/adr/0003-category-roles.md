@@ -85,7 +85,9 @@ counterpart booking.
 
 ### Income, salary and refunds
 
-Every total reads the classification, so these rules need none of their own:
+Every total of income and spending reads the classification, so these rules need none of
+their own. Views that pick bookings by the direction of the money (the list filter for money in
+or out, the print filter on macOS, `direction` in the local API) stay as they are.
 
 1. Money into a `Consumption` category is a refund: spending with a positive amount, which
    lowers spending. Money without a category stays income.
@@ -99,11 +101,15 @@ Every total reads the classification, so these rules need none of their own:
 Rule 1 makes the advice of the [refund guide](../ERSTATTUNGEN_UI.md), to give a refund the
 category of its purchase, hold for the income and spending figures too; so far only category
 totals and budgets followed it. Refund links and their netting
-([ADR 0004](0004-refund-links.md)) stay as they are.
+([ADR 0004](0004-refund-links.md)) stay as they are. In a split booking the rules apply to
+each part, once #1662 classifies the parts.
 
 On the update, every `Consumption` category that has so far taken in more money than it
-paid out gets the role `Income`, unless the user chose its role. The database import does
-the same for the categories it creates. Otherwise their income would count as refunds.
+paid out, in each currency it has bookings in, gets the role `Income`, unless the user chose
+its role. A category that took in more in one currency and paid out more in another, or that
+came out even, keeps its role. Both imports, of a database and of exported files, do the same
+for the categories they create. Otherwise their income would count as refunds, so the rules
+and the update come in the same release.
 
 ### Who set a role, and which one wins
 
@@ -128,8 +134,9 @@ the same for the categories it creates. Otherwise their income would count as re
 Before, only the `builtin_role` of a booking's top-level category counted, plus whether any
 category on its way to the root was a transfer category. The update gives a category
 `Investment`, `Loan` or `Neutral` only where its `builtin_role` decided the classification this
-way. `Income` and `Salary` change no classification; the update sets them as defaults for
-the later steps of #931:
+way, and `Income` or `Salary` where its `builtin_role` stood for them. These two count only
+through the rules on income, salary and refunds above, whose own update adds more `Income`
+roles. The starting roles:
 
 - Built-in categories at the top level, or below a deleted category, start with the role
   their `builtin_role` stood for.
@@ -228,8 +235,10 @@ was not chosen in GiroCrab (`role_ms = 0`); a chosen role wins over it.
 - `chosen_role_beats_the_securities_category_name` in
   [`vault/bookings.rs`](../../girocrab-core/src/vault/bookings.rs): the name check for
   securities categories applies only without a chosen role.
-- Classification tests for the rules on income, salary and refunds, and a test of the schema
-  step that gives `Income` to mostly-income categories and keeps chosen roles.
+- Planned with the code for the rules on income, salary and refunds: classification tests;
+  a test of the schema step that gives `Income` to mostly-income categories, per currency, and
+  keeps chosen roles; the iCloud merge of two devices that set these roles from different
+  bookings, in both orders; repeated imports.
 - Importer tests: `showInDiagrams = 0` becomes `Neutral`; an explicit "inherit" survives a
   re-import and keeps the starter tree (`role_reset_on_the_starter_tree_keeps_it_on_first_import`).
 - [`scripts/lint-serde-feature.sh`](../../scripts/lint-serde-feature.sh) (CI) for the new fields.
