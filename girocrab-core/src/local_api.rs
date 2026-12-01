@@ -36,7 +36,9 @@ use serde_json::{Value, json};
 
 use crate::error::CoreError;
 use crate::merchants::FlowKind;
-use crate::models::{Booking, BookingDirection, BookingFilter, CategorySource, KpiSide, kpi_side};
+use crate::models::{
+    Booking, BookingDirection, BookingFilter, CategoryRole, CategorySource, KpiSide, kpi_side,
+};
 use crate::vault::Vault;
 
 /// Version of the request/response format; a breaking change bumps it.
@@ -132,6 +134,11 @@ pub struct ApiCategory {
     /// Full path, segments joined with ` › `.
     pub path: String,
     pub depth: u32,
+    /// The role set on the category (`consumption`, `income`, `salary`, `investment`,
+    /// `loan`, `neutral`); `null` = it takes the role of the category above (ADR 0003).
+    pub role: Option<&'static str>,
+    /// The role that applies: `role`, else the nearest one above, else `consumption`.
+    pub effective_role: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -533,10 +540,13 @@ impl Vault {
         })
     }
 
-    /// The category tree. Category names are no account data and are shared whole.
+    /// The category tree with each category's role (#931). Category names are no account
+    /// data and are shared whole.
     fn api_categories(&self) -> ApiResult<Vec<ApiCategory>> {
         let db = self.db()?;
         let paths = Vault::category_paths(&db)?;
+        let explicit = Vault::explicit_roles(&db)?;
+        let effective = Vault::category_roles(&db)?;
         let mut stmt = db
             .prepare("SELECT id, parent_id FROM categories WHERE deleted_ms IS NULL")
             .map_err(CoreError::from)?;
@@ -572,6 +582,14 @@ impl Vault {
                     name: name.clone(),
                     depth: depth(id),
                     path: path.clone(),
+                    role: explicit
+                        .get(&id)
+                        .and_then(|&(r, _)| r)
+                        .map(CategoryRole::as_str),
+                    effective_role: effective
+                        .get(&id)
+                        .map_or(CategoryRole::Consumption, |&(r, _)| r)
+                        .as_str(),
                 })
             })
             .collect();

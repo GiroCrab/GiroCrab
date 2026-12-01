@@ -360,6 +360,53 @@ fn categories_are_the_tree() {
 }
 
 #[test]
+fn categories_carry_their_role() {
+    let (_d, v) = demo();
+    share(&v, &[account_id(&v, "Musterbank Girokonto")], |_| {});
+    let roles = |id: i64| {
+        let cats = ok(&v, "categories", Value::Null);
+        let c = cats
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id)
+            .unwrap()
+            .clone();
+        (c["role"].clone(), c["effective_role"].clone())
+    };
+    let cats = ok(&v, "categories", Value::Null);
+    let child = cats
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["parent_id"].is_i64())
+        .unwrap();
+    let (child, parent) = (
+        child["id"].as_i64().unwrap(),
+        child["parent_id"].as_i64().unwrap(),
+    );
+
+    v.set_category_role(parent, Some(CategoryRole::Neutral))
+        .unwrap();
+    assert_eq!(roles(parent), (json!("neutral"), json!("neutral")));
+    assert_eq!(
+        roles(child),
+        (Value::Null, json!("neutral")),
+        "inherited from above"
+    );
+
+    v.set_category_role(child, Some(CategoryRole::Loan))
+        .unwrap();
+    assert_eq!(roles(child), (json!("loan"), json!("loan")));
+
+    // inherit again, then without any role above: the default
+    v.set_category_role(child, None).unwrap();
+    v.set_category_role(parent, Some(CategoryRole::Consumption))
+        .unwrap();
+    assert_eq!(roles(child), (Value::Null, json!("consumption")));
+}
+
+#[test]
 fn long_numbers_and_payment_method_follow_the_scope() {
     let (_d, v) = demo();
     let giro = account_id(&v, "Musterbank Girokonto");
