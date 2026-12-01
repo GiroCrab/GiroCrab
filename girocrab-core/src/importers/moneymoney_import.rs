@@ -1981,6 +1981,32 @@ pub(crate) fn merge_synced_tax_twins(conn: &Connection, account_id: i64) -> Core
     Ok(())
 }
 
+/// Repair historical Scalable trades even outside the current fetch window.
+pub(crate) fn merge_synced_scalable_trades(conn: &Connection, account_id: i64) -> CoreResult<()> {
+    let rows = conn
+        .prepare_cached(
+            "SELECT id, booking_date, amount_cents, counterparty_iban, counterparty, purpose
+               FROM transactions
+              WHERE account_id = ?1 AND deleted_ms IS NULL AND external_id LIKE 'sc:%'
+                AND import_fp = '' AND amount_cents != 0 AND purpose LIKE '% × %'",
+        )?
+        .query_map([account_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, date, cents, iban, name, purpose) in rows {
+        merge_synced_twin(conn, id, &date, cents, &iban, &name, &purpose)?;
+    }
+    Ok(())
+}
+
 fn sample(r: &MmRow, i: i64, account_id: i64, merchants: &MerchantRules) -> Booking {
     let mut b = Booking {
         id: -(i + 1),
@@ -2839,7 +2865,7 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
 
     #[test]
     fn scalable_trade_adoption_and_duplicate_repair_preserve_category() {
-        for repair in [false, true] {
+        for repair in [0, 1, 2] {
             let (_dir, v) = vault();
             let acc = mm_acct(
                 &v,
@@ -2866,17 +2892,22 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
                 [original.0],
             )
             .unwrap();
-            if repair {
+            if repair != 0 {
                 db.execute(
                     "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
                      VALUES (?1, 'sc:trade', '2026-11-23', -7500, ?2, ?3)",
                     params![acc, name, purpose],
                 )
                 .unwrap();
-                assert!(merge_synced_twin(
-                    &db, db.last_insert_rowid(), "2026-11-23", -7500, "", name, purpose,
-                )
-                .unwrap());
+                if repair == 2 {
+                    merge_synced_scalable_trades(&db, acc).unwrap();
+                    merge_synced_scalable_trades(&db, acc).unwrap();
+                } else {
+                    assert!(merge_synced_twin(
+                        &db, db.last_insert_rowid(), "2026-11-23", -7500, "", name, purpose,
+                    )
+                    .unwrap());
+                }
             } else {
                 assert!(adopt_import(
                     &db, acc, "sc:trade", "2026-11-23", -7500, "", name, purpose,
