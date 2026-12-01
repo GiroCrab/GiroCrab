@@ -580,6 +580,7 @@ fn call(method: &str, a: &Value) -> R {
         "category_role_choices" => ok(girocrab_core::category_role_choices(
             arg(a, "role")?,
             arg(a, "inherited_role")?,
+            arg(a, "has_parent")?,
         )),
         // --- account groups / AccountCopyMenu ---
         "bic_for_iban" => ok(girocrab_core::connectors::fints_directory::bic_for_iban(
@@ -3274,10 +3275,18 @@ mod tests {
         assert_eq!(role_of("role"), Value::Null);
         // „Rolle in Auswertungen“: "inherit" first, then every role; the current setting is selected.
         let choices = |a: Value| super::call("category_role_choices", &a).unwrap();
-        let inherit = choices(json!({ "role": null, "inherited_role": "Consumption" }));
-        assert_eq!(inherit[0]["selected"], json!(true));
-        let choices =
-            choices(json!({ "role": "Neutral", "inherited_role": role_of("inherited_role") }));
+        let inherit = |has_parent| {
+            choices(
+                json!({ "role": null, "inherited_role": "Consumption", "has_parent": has_parent }),
+            )
+        };
+        assert_eq!(inherit(true)[0]["selected"], json!(true));
+        // a sub-category takes its parent's role, a main category the default: two different labels
+        assert_ne!(inherit(true)[0]["label"], inherit(false)[0]["label"]);
+        let choices = choices(
+            json!({ "role": "Neutral", "inherited_role": role_of("inherited_role"),
+            "has_parent": false }),
+        );
         let choices = choices.as_array().unwrap();
         assert_eq!(choices.len(), 7);
         assert_eq!(choices[0]["role"], Value::Null);

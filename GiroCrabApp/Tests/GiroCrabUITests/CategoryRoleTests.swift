@@ -38,7 +38,8 @@ final class CategoryRoleTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
         XCTAssertEqual(try category(parent.id).role, .investment)
         XCTAssertEqual(try category(parent.id).effectiveRole, .investment)
-        let chosen = categoryRoleChoices(role: try category(parent.id).role, inheritedRole: try category(parent.id).inheritedRole)
+        let main = try category(parent.id)
+        let chosen = categoryRoleChoices(role: main.role, inheritedRole: main.inheritedRole, hasParent: main.parentId != nil)
         XCTAssertEqual(chosen.filter(\.selected).map(\.role), [.investment])
 
         model.setCategoryRole(parent.id, nil)
@@ -53,7 +54,7 @@ final class CategoryRoleTests: XCTestCase {
         XCTAssertNil(sub.role)
         XCTAssertEqual(sub.inheritedRole, .loan)
         XCTAssertEqual(sub.effectiveRole, .loan)
-        let choices = categoryRoleChoices(role: sub.role, inheritedRole: sub.inheritedRole)
+        let choices = categoryRoleChoices(role: sub.role, inheritedRole: sub.inheritedRole, hasParent: sub.parentId != nil)
         XCTAssertEqual(choices.first?.role, nil, "inherit comes first")
         XCTAssertEqual(choices.filter(\.selected).count, 1)
         XCTAssertEqual(choices.first?.selected, true)

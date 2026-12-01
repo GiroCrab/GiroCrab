@@ -3937,7 +3937,10 @@ QtObject {
     }
     function categoryRoleChoices(c) {
         const cur = categoryByID(c.id) || c
-        return coreOrNull("category_role_choices", { role: cur.role ?? null, inherited_role: cur.inherited_role }) || []
+        return coreOrNull("category_role_choices", {
+            role: cur.role ?? null, inherited_role: cur.inherited_role,
+            has_parent: cur.parent_id !== null && cur.parent_id !== undefined
+        }) || []
     }
     function setCategorySymbol(id, symbol) { editCategory(id, c => { c.sf_symbol = symbol }) }
     function setCategoryColor(id, hex) { editCategory(id, c => { c.color_hex = hex }) }

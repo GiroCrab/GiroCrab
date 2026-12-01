@@ -668,7 +668,9 @@ struct SidebarView: View {
         }
         // the core builds and localizes the entries (#931): shown as they are
         Menu("Rolle in Auswertungen", systemImage: "chart.pie") {
-            ForEach(categoryRoleChoices(role: category.role, inheritedRole: category.inheritedRole), id: \.label) { choice in
+            ForEach(categoryRoleChoices(
+                role: category.role, inheritedRole: category.inheritedRole, hasParent: category.parentId != nil
+            ), id: \.label) { choice in
                 Toggle(isOn: Binding(
                     get: { choice.selected },
                     set: { _ in model.setCategoryRole(category.id, choice.role) }
