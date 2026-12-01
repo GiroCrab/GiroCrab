@@ -176,31 +176,62 @@ fn parse_booking(account_ref: &str, t: &Value) -> Option<RemoteTransaction> {
     })
 }
 
-/// Bookings of one answer that belong to the queried card: a booking that names
-/// another card of the login is left to that card's own query, so a portal that
-/// lists partner-card bookings under the main card too does not double them.
-fn own_bookings<'a>(
-    items: &'a [Value],
-    queried: &'a str,
-    known: &'a [String],
-) -> impl Iterator<Item = &'a Value> {
-    items.iter().filter(move |t| {
-        let n = shown_number(&t["kreditkartennummer"]);
-        n.is_empty() || n == queried || !known.contains(&n)
-    })
+/// The bookings of one account from the answers of its cards' queries
+/// (`(queried card number, rows)`), each booking once. A row that names another
+/// card of the login is taken from that card's own query, so a portal that lists
+/// partner-card bookings under the main card too does not double them; only when
+/// that query brought none of them, the main card's rows stand in for it.
+fn account_rows<'a>(answers: &'a [(String, Vec<Value>)], known: &[String]) -> Vec<&'a Value> {
+    let names = |t: &Value| shown_number(&t["kreditkartennummer"]);
+    let answered_itself = |card: &str| {
+        answers
+            .iter()
+            .any(|(q, rows)| q == card && rows.iter().any(|t| names(t) == card))
+    };
+    let queried_here = |card: &str| answers.iter().any(|(q, _)| q == card);
+    answers
+        .iter()
+        .flat_map(|(q, rows)| rows.iter().map(move |t| (q, t)))
+        .filter(|(q, t)| {
+            let n = names(t);
+            n.is_empty()
+                || n == **q
+                || !known.contains(&n)
+                || (queried_here(&n) && !answered_itself(&n))
+        })
+        .map(|(_, t)| t)
+        .collect()
 }
 
 // ------------------------------------------------------------------ connector
 
-#[derive(Default)]
 pub struct BwBankCardConnector {
+    base: String,
     client: Option<reqwest::Client>,
     token: SecretString,
+}
+
+impl Default for BwBankCardConnector {
+    fn default() -> Self {
+        Self {
+            base: BASE.into(),
+            client: None,
+            token: SecretString::default(),
+        }
+    }
 }
 
 impl BwBankCardConnector {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg(test)]
+    fn with_base(base: String) -> Self {
+        Self {
+            base,
+            ..Self::default()
+        }
     }
 
     /// Sends a request with the portal's headers; `Ok` only for 2xx with a JSON body.
@@ -230,9 +261,17 @@ impl BwBankCardConnector {
             });
         }
         if !status.is_success() {
-            return Err(match error_text(&v) {
-                Some(text) => CoreError::protocol(trf("BW-Bank Kartenservice: {0}", &[&text])),
-                None => unexpected(status.as_u16()),
+            // the bank's refusal (wrong PIN, a start date too far back): the status is the
+            // code, so `history::retry_since` can tell it from a failure
+            return Err(CoreError::Bank {
+                code: status.as_u16().to_string(),
+                message: match error_text(&v) {
+                    Some(text) => trf("BW-Bank Kartenservice: {0}", &[&text]),
+                    None => trf(
+                        "BW-Bank Kartenservice: Unerwartete Antwort (HTTP {0}).",
+                        &[&status.as_u16()],
+                    ),
+                },
             });
         }
         Ok(v)
@@ -240,12 +279,12 @@ impl BwBankCardConnector {
 
     async fn get(&self, path: &str) -> CoreResult<Value> {
         let client = self.client.as_ref().ok_or(CoreError::SessionClosed)?;
-        self.send(client.get(format!("{BASE}{path}"))).await
+        self.send(client.get(format!("{}{path}", self.base))).await
     }
 
     async fn post(&self, path: &str, body: &Value) -> CoreResult<Value> {
         let client = self.client.as_ref().ok_or(CoreError::SessionClosed)?;
-        self.send(client.post(format!("{BASE}{path}")).json(body))
+        self.send(client.post(format!("{}{path}", self.base)).json(body))
             .await
     }
 
@@ -268,6 +307,22 @@ impl BwBankCardConnector {
         Err(CoreError::protocol(tr(
             "BW-Bank Kartenservice: Die Umsatzliste wurde nicht vollständig geliefert. Bitte den Abruf erneut starten.",
         )))
+    }
+
+    /// The answers of a main card's query and its partner cards' queries.
+    async fn account_answers(
+        &self,
+        card: &Card,
+        since: &str,
+    ) -> CoreResult<Vec<(String, Vec<Value>)>> {
+        let mut answers = vec![(
+            card.number.clone(),
+            self.card_bookings(&card.id, since).await?,
+        )];
+        for (id, number) in &card.partners {
+            answers.push((number.clone(), self.card_bookings(id, since).await?));
+        }
+        Ok(answers)
     }
 }
 
@@ -308,7 +363,7 @@ impl BankConnector for BwBankCardConnector {
             )
             .await
             .map_err(|e| match e {
-                CoreError::Protocol { message } => CoreError::Authentication { message },
+                CoreError::Bank { message, .. } => CoreError::Authentication { message },
                 other => other,
             })?;
         if matches!(
@@ -347,19 +402,25 @@ impl BankConnector for BwBankCardConnector {
         for card in &cards {
             let account_ref = format!("{REF_PREFIX}{}", card.number);
             let since = ctx.since_for(&account_ref).to_string();
-            let queries = std::iter::once((&card.id, &card.number))
-                .chain(card.partners.iter().map(|(id, n)| (id, n)));
-            for (id, number) in queries {
-                let items = self.card_bookings(id, &since).await?;
-                for t in own_bookings(&items, number, &known) {
-                    let Some(b) = parse_booking(&account_ref, t) else {
-                        return Err(CoreError::invalid(tr(
-                            "BW-Bank Kartenservice: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen.",
-                        )));
-                    };
-                    if b.booking_date >= since {
-                        out.transactions.push(b);
-                    }
+            let (since, answers) = match self.account_answers(card, &since).await {
+                Ok(answers) => (since, answers),
+                // the portal refused the start date (#1043): once more with 90 days
+                Err(e) => {
+                    let since = super::history::retry_since(&since, ctx.full_fetch, e)?;
+                    let answers = self.account_answers(card, &since).await?;
+                    out.warnings
+                        .push(super::history::refused_warning(&account_ref, &since));
+                    (since, answers)
+                }
+            };
+            for t in account_rows(&answers, &known) {
+                let Some(b) = parse_booking(&account_ref, t) else {
+                    return Err(CoreError::invalid(tr(
+                        "BW-Bank Kartenservice: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen.",
+                    )));
+                };
+                if b.booking_date >= since {
+                    out.transactions.push(b);
                 }
             }
 

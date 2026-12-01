@@ -99,21 +99,20 @@ fn max_days(kind: ConnectorKind) -> i64 {
         | ConnectorKind::ScalableCapital => LONGEST_DAYS,
         // The start date goes to the bank; a refusal in the full fetch is tried
         // again with 90 days ([`retry_since`]).
-        ConnectorKind::Comdirect | ConnectorKind::Kontist | ConnectorKind::VolkswagenBank => {
-            LONGEST_DAYS
-        }
+        ConnectorKind::Comdirect
+        | ConnectorKind::Kontist
+        | ConnectorKind::VolkswagenBank
+        | ConnectorKind::BwBankCard => LONGEST_DAYS,
         // the transaction search reaches three years back
         ConnectorKind::PayPal => 1090,
         // The portal keeps two years and the connector stops there itself.
         // Opel and Ford Money: dates in a web form, where a refused start date
         // need not show as an error; the longest period that could be chosen before.
         // FFB sends the start date (`datumVon`) and has no retry yet.
-        // BW-Bank's card portal takes `datumVon` too; how far back it reaches is not known yet.
         ConnectorKind::Easybank
         | ConnectorKind::OpelDirektbank
         | ConnectorKind::FordMoney
-        | ConnectorKind::Ffb
-        | ConnectorKind::BwBankCard => 730,
+        | ConnectorKind::Ffb => 730,
         // the start date is not used: the whole history or what the portal shows
         ConnectorKind::AlteLeipziger
         | ConnectorKind::Advanzia

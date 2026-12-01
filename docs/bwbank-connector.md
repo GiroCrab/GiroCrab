@@ -38,8 +38,8 @@ ab der zweiten zusätzlich mit `KSO-Token`.
 | 7 | `POST /kreditkarten/umsaetze/blaettern` mit derselben Anfrage, solange `weitereUmsaetzeVorhanden` | wie 6 |
 | 8 | `POST /auth/logout` mit `{"abmeldeGrund": "USER_LOGOUT"}` | – |
 
-Fehler kommen als `{"messages": {"errors": [{"text"}]}}`; der Text wird angezeigt. HTTP 403 heißt
-„nicht angemeldet“.
+Fehler kommen als `{"messages": {"errors": [{"text"}]}}`; der Text wird angezeigt, bei der Anmeldung als
+Anmeldefehler. HTTP 403 heißt „nicht angemeldet“.
 
 ## Regeln
 
@@ -48,9 +48,15 @@ Fehler kommen als `{"messages": {"errors": [{"text"}]}}`; der Text wird angezeig
 * Gegenpartei und Verwendungszweck sind `verwendungszweck` (der Buchungstext des Portals).
 * Die Buchungen haben keine ID; der Tresor bildet sie aus dem Inhalt und zählt gleiche Buchungen
   (zwei gleiche Käufe am selben Tag bleiben zwei Buchungen).
-* Jede Karte wird einzeln abgefragt. Nennt eine Buchung eine andere Karte desselben Zugangs, bleibt sie
-  deren Abfrage überlassen; so verdoppeln sich Partnerkarten-Umsätze nicht, falls das Portal sie auch
-  unter der Hauptkarte listet.
+* Jede Karte wird einzeln abgefragt, auch Partnerkarten mit ihrer eigenen `id` (wie die Web-App, deren
+  Kartenauswahl Haupt- und Partnerkarten listet). Nennt eine Buchung eine andere Karte desselben Zugangs,
+  kommt sie aus deren Abfrage; so verdoppeln sich Partnerkarten-Umsätze nicht, falls das Portal sie auch
+  unter der Hauptkarte listet. Bringt die Abfrage der Partnerkarte keine ihrer Buchungen, gelten die unter
+  der Hauptkarte gelisteten.
+* Weitere Teile der Liste holt `blaettern` mit derselben Anfrage, wie die Web-App; nach 100 Teilen bricht
+  der Abruf mit einem Fehler ab statt mit einer unvollständigen Liste.
+* Lehnt das Portal das Startdatum ab (HTTP 4xx außer 401/403/429), versucht der erste vollständige Abruf
+  eines Zugangs es noch einmal mit 90 Tagen und meldet das (`history::retry_since`).
 * Ist die Saldenseite nicht lesbar, gilt der Saldo als unbekannt; die Umsätze werden trotzdem übernommen.
 * PIN und Token gehen nur an `https://kso.bw-bank.de`; Weiterleitungen werden nicht verfolgt.
 * Eine Buchung ohne lesbares Buchungsdatum oder ohne lesbaren Betrag verwirft den ganzen Abruf.
@@ -60,6 +66,6 @@ Fehler kommen als `{"messages": {"errors": [{"text"}]}}`; der Text wird angezeig
 * Mit echtem Zugang prüfen: Login, Datumsformat der Antworten, Vorzeichen von `saldo`, ob
   `kartenliste` und Saldenliste dieselben `id`s tragen, ob Partnerkarten-Umsätze unter der Hauptkarte
   erscheinen.
-* Wie weit `datumVon` zurückreichen darf, ist unbekannt (eingestellt: 730 Tage).
+* Wie weit `datumVon` zurückreichen darf, ist unbekannt (der erste Abruf fragt zehn Jahre an, bei Ablehnung 90 Tage).
 * Vorgemerkte Umsätze (`kreditkartenVormerkungenliste`) werden noch nicht übernommen.
 * Die PAYBACK-Karte der BW-Bank läuft über denselben Dienst mit dem Mandanten `ksopb`; nicht angebunden.
