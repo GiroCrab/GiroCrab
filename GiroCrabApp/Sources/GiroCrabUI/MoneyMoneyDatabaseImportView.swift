@@ -71,6 +71,16 @@ struct MoneyMoneyDatabaseImportView: View {
     }
 
     /// One table row.
+    enum StatementSearch: Equatable {
+        case idle
+        case searching(MoneyMoneyStatementSearch.Progress)
+        /// The core checks the files found against their checksums.
+        case checking
+        /// `added` PDFs more than before the search.
+        case done(added: Int)
+        case cancelled
+    }
+
     struct AccountRow: Identifiable {
         let a: MoneyMoneyDbAccount
         var id: Int64 { a.mmId }
@@ -89,6 +99,14 @@ struct MoneyMoneyDatabaseImportView: View {
     /// Rows selected in the account table (Space toggles their import).
     @State private var tableSelection = Set<Int64>()
     @State private var importCategories = true
+    /// The search on this Mac for PDFs the statements folder lacks (#2260); it runs in the
+    /// background once the accounts step shows.
+    @State private var statementSearch = StatementSearch.idle
+    @State private var statementSearchTask: Task<Void, Never>?
+    /// Changes with every new or stopped search, so an older one never writes its result.
+    @State private var statementSearchID = UUID()
+    /// PDFs the search found; the import takes them along (`extraStatementFiles`).
+    @State private var statementFiles: [String] = []
     @State private var importNotes = true
     @State private var importGroups = true
     @State private var importTemplates = true
@@ -506,10 +524,53 @@ struct MoneyMoneyDatabaseImportView: View {
             }
         }
         .disabled(p.statementsFound == 0)
+        statementSearchRow(p)
         if p.statementsFound < p.statementCount {
             LabeledContent("Ordner mit Kontoauszügen") {
                 Button(statementsURL == nil ? "Auswählen …" : "Ändern …") { pickStatementsFolder() }
                     .disabled(loading)
+            }
+        }
+    }
+
+    /// Live state of the search for missing PDFs on this Mac (#2260); counts only, no names.
+    @ViewBuilder
+    private func statementSearchRow(_ p: MoneyMoneyDbPreview) -> some View {
+        switch statementSearch {
+        case .idle:
+            EmptyView()
+        case .searching(let progress):
+            LabeledContent {
+                Button("Suche abbrechen") { statementSearchTask?.cancel() }
+            } label: {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Suche fehlende Kontoauszüge auf diesem Mac …")
+                        Text("\(progress.scanned) PDFs geprüft, \(progress.found) von \(p.missingStatementFilenames.count) fehlenden gefunden")
+                            .appFont(.caption, monospacedDigit: true)
+                            .foregroundStyle(Theme.secondary)
+                    }
+                }
+            }
+        case .checking:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Gefundene Dateien werden geprüft …")
+            }
+        case .done(let added):
+            Text(added > 0
+                 ? String(localized: "Auf diesem Mac gesucht: \(added) weitere PDFs gefunden.")
+                 : String(localized: "Auf diesem Mac wurden keine weiteren der fehlenden PDFs gefunden."))
+                .appFont(.caption)
+                .foregroundStyle(Theme.secondary)
+        case .cancelled:
+            LabeledContent {
+                Button("Erneut suchen") { startStatementSearch(p) }
+            } label: {
+                Text("Suche auf diesem Mac abgebrochen.")
+                    .appFont(.caption)
+                    .foregroundStyle(Theme.secondary)
             }
         }
     }
@@ -1035,6 +1096,8 @@ struct MoneyMoneyDatabaseImportView: View {
         if panel.runModal() == .OK, let url = panel.url {
             fileURL = url
             statementsURL = nil
+            stopStatementSearch()
+            statementFiles = []
             preview = nil
             choices = [:]
             bankChoice = [:]
@@ -1050,35 +1113,85 @@ struct MoneyMoneyDatabaseImportView: View {
         panel.allowsMultipleSelection = false
         panel.message = String(localized: "Ordner mit den gesicherten Kontoauszügen (PDF) auswählen – Unterordner werden mit durchsucht")
         panel.prompt = String(localized: "Auswählen")
+        panel.directoryURL = MoneyMoneyLocations.statementsPickerDirectory(near: fileURL)
         if panel.runModal() == .OK, let url = panel.url {
             statementsURL = url
             loadPreview(stay: true)
         }
     }
 
-    /// Reads the database; `stay` = keep the current step (statements folder changed).
+    /// Reads the database quickly (PDFs only at their place) and goes on right away; the
+    /// search for the missing PDFs follows in the background (#2260).
+    /// `stay` = keep the current step (statements folder changed).
     private func loadPreview(stay: Bool = false) {
-        guard let url = fileURL else { return }
-        let statements = statementsURL
-        let pw = password
+        guard fileURL != nil else { return }
+        stopStatementSearch()
         loading = true; error = nil
         Task {
-            let result = await Result(catchingAsync: {
-                try await model.requireVaultOffMain { vault in
-                    try withSecurityScope(url, statements) {
-                        try vault.previewMoneymoneyDatabase(path: url.path, password: pw, statementsDir: statements?.path)
-                    }
-                }
-            })
+            let result = await readPreview(files: statementFiles, scanChecksums: false)
             loading = false
             switch result {
             case .success(let p):
                 apply(p)
                 if !stay { go(.accounts) }
+                startStatementSearch(p)
             case .failure(let e):
                 if case CoreError.Authentication(let m) = e { error = m } else { error = describe(e) }
             }
         }
+    }
+
+    private func readPreview(files: [String], scanChecksums: Bool) async -> Result<MoneyMoneyDbPreview, Error> {
+        guard let url = fileURL else { return .failure(CancellationError()) }
+        let statements = statementsURL
+        let pw = password
+        return await Result(catchingAsync: {
+            try await model.requireVaultOffMain { vault in
+                try withSecurityScope(url, statements) {
+                    try vault.previewMoneymoneyDatabaseWithFiles(
+                        path: url.path, password: pw,
+                        statementsDir: (statements ?? MoneyMoneyLocations.autoStatementsDirectory(near: url))?.path,
+                        extraStatementFiles: files, scanChecksums: scanChecksums)
+                }
+            }
+        })
+    }
+
+    /// Looks for the PDFs `p` misses on this Mac, then reads the database again with the
+    /// files found and the checksum search in the statements folder (#2260).
+    private func startStatementSearch(_ p: MoneyMoneyDbPreview) {
+        stopStatementSearch()
+        guard p.statementCount > 0, p.statementsFound < p.statementCount, model.demoDbPreview == nil else { return }
+        let id = UUID()
+        statementSearchID = id
+        let before = p.statementsFound
+        statementSearch = .searching(.init())
+        statementSearchTask = Task {
+            let found = await MoneyMoneyStatementSearch.run(missing: p.missingStatementFilenames) { progress in
+                if statementSearchID == id, case .searching = statementSearch { statementSearch = .searching(progress) }
+            }
+            guard statementSearchID == id else { return }
+            guard !Task.isCancelled else { statementSearch = .cancelled; return }
+            statementSearch = .checking
+            let files = Array(Set(statementFiles + found)).sorted()
+            let result = await readPreview(files: files, scanChecksums: true)
+            guard statementSearchID == id else { return }
+            guard !Task.isCancelled else { statementSearch = .cancelled; return }
+            if case .success(let checked) = result {
+                statementFiles = files
+                apply(checked)
+                statementSearch = .done(added: Int(checked.statementsFound) - Int(before))
+            } else {
+                statementSearch = .done(added: 0)
+            }
+        }
+    }
+
+    private func stopStatementSearch() {
+        statementSearchID = UUID()
+        statementSearchTask?.cancel()
+        statementSearchTask = nil
+        statementSearch = .idle
     }
 
     private func runImport() {
@@ -1086,6 +1199,12 @@ struct MoneyMoneyDatabaseImportView: View {
         error = nil
         // a reloaded preview (statements folder) can leave a target to choose (#1993)
         guard Choice.ready(choices.values) else { go(.accounts); return }
+        // the import looks for the PDFs itself (with the files found so far)
+        let searching: Bool = switch statementSearch {
+        case .searching, .checking: true
+        default: false
+        }
+        stopStatementSearch()
         if model.demoDbPreview != nil {
             // demo: nothing to read – show what the summary looks like
             result = Self.demoResult(preview, statements: importStatements, psd2: plannedPsd2Links)
@@ -1102,10 +1221,11 @@ struct MoneyMoneyDatabaseImportView: View {
             importNotes: importNotes,
             createConnections: createConnections,
             importGroups: importGroups,
-            importStatements: importStatements && preview.statementsFound > 0,
-            statementsDir: statementsURL?.path,
+            importStatements: importStatements && (preview.statementsFound > 0 || searching),
+            statementsDir: (statementsURL ?? MoneyMoneyLocations.autoStatementsDirectory(near: url))?.path,
             bankChoices: preview.banks.map { MoneyMoneyDbBankChoice(mmBankId: $0.mmId, connection: chosenOption($0)) },
-            importTransferTemplates: importTemplates && preview.transferTemplateCount > 0)
+            importTransferTemplates: importTemplates && preview.transferTemplateCount > 0,
+            extraStatementFiles: statementFiles)
         let statements = statementsURL
         let pw = password
         progress.value = MoneyMoneyDbImportProgress(fraction: 0, accountIndex: 0, accountCount: 0, accountName: "", bookingsDone: 0, bookingsTotal: 0, documentsDone: 0, documentsTotal: 0)
@@ -1278,7 +1398,7 @@ extension AppModel {
                                    dateRangeStart: "2009-04-01", dateRangeEnd: "2026-11-09", replacesStarterCategories: true,
                                    ambiguousCategoryPaths: [], databasePath: "Import.sqlite",
                                    statementCount: accounts.reduce(0) { $0 + $1.statementCount }, statementsDir: "Statements",
-                                   statementsFound: accounts.reduce(0) { $0 + $1.statementCount }, statementsBytes: 38_400_000,
+                                   statementsFound: accounts.reduce(0) { $0 + $1.statementCount }, statementsBytes: 38_400_000, missingStatementFilenames: [],
                                    transferTemplateCount: 4, ownedAccountIds: [], connectedAccountIds: [])
     }
 }

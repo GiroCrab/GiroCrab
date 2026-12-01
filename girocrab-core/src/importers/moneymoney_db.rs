@@ -275,6 +275,10 @@ pub struct MoneyMoneyDbPreview {
     pub statements_found: u32,
     /// … and their total size in bytes.
     pub statements_bytes: u64,
+    /// File names of the listed PDFs found nowhere (each once), for a search
+    /// on the computer whose hits go to `extra_statement_files` (#2260).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub missing_statement_filenames: Vec<String>,
     /// Transfer templates GiroCrab can take over (recipient and valid IBAN,
     /// euro).
     pub transfer_template_count: u32,
@@ -323,6 +327,12 @@ pub struct MoneyMoneyDbImportOptions {
     /// Take over MoneyMoney's transfer templates (recipient, IBAN, BIC,
     /// amount, purpose). A template that already exists is left alone.
     pub import_transfer_templates: bool,
+    /// Single PDFs found elsewhere on the computer (#2260), e.g. by a search
+    /// for `MoneyMoneyDbPreview::missing_statement_filenames`. A listed
+    /// document takes one with its file name (ignoring case and accents)
+    /// whose checksum matches; several of the same name are each checked.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub extra_statement_files: Vec<String>,
 }
 
 /// The connection chosen for one MoneyMoney bank login.
@@ -1849,26 +1859,101 @@ fn component(s: &str) -> Option<&str> {
     ok.then_some(s)
 }
 
-/// The folder the PDFs are taken from, and how to find a listed file in it.
+/// MoneyMoney's `directory` of a document below the statements folder: one
+/// or more harmless components (`Bank/2023`), never `..` or an absolute path.
+fn relative_dir(s: &str) -> Option<PathBuf> {
+    let parts: Vec<&str> = s.trim().trim_matches('/').split('/').collect();
+    parts
+        .iter()
+        .all(|p| component(p).is_some())
+        .then(|| parts.iter().map(|p| p.trim()).collect())
+}
+
+/// A file name for comparing (#2260): lowercase, with the common accented
+/// letters composed (NFC), so a name stored decomposed (`u` + `¨`, as some
+/// file systems and sync folders do) matches the database's `ü`.
+fn name_key(name: &str) -> String {
+    const COMPOSED: &[(char, char, char)] = &[
+        ('a', '\u{308}', 'ä'),
+        ('o', '\u{308}', 'ö'),
+        ('u', '\u{308}', 'ü'),
+        ('e', '\u{308}', 'ë'),
+        ('i', '\u{308}', 'ï'),
+        ('a', '\u{301}', 'á'),
+        ('e', '\u{301}', 'é'),
+        ('i', '\u{301}', 'í'),
+        ('o', '\u{301}', 'ó'),
+        ('u', '\u{301}', 'ú'),
+        ('a', '\u{300}', 'à'),
+        ('e', '\u{300}', 'è'),
+        ('o', '\u{300}', 'ò'),
+        ('a', '\u{302}', 'â'),
+        ('e', '\u{302}', 'ê'),
+        ('o', '\u{302}', 'ô'),
+        ('n', '\u{303}', 'ñ'),
+        ('a', '\u{30A}', 'å'),
+        ('c', '\u{327}', 'ç'),
+        ('s', '\u{30C}', 'š'),
+        ('z', '\u{30C}', 'ž'),
+    ];
+    let mut out = String::with_capacity(name.len());
+    for c in name.trim().to_lowercase().chars() {
+        let base = out.chars().next_back();
+        match COMPOSED
+            .iter()
+            .find(|&&(b, m, _)| Some(b) == base && m == c)
+        {
+            Some(&(_, _, x)) => {
+                out.pop();
+                out.push(x);
+            }
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// Where the PDFs are taken from, and how to find a listed file there: the
+/// statements folder and single files found elsewhere (#2260).
 struct StatementFiles {
-    root: PathBuf,
+    root: Option<PathBuf>,
     /// `root` with all symlinks resolved; every file handed out lies below it.
     canonical_root: Option<PathBuf>,
     /// All PDFs below `root` (built on first use).
     all: Option<Vec<PathBuf>>,
     /// SHA-256 → file, for files not at their original place (built on first use).
     by_digest: Option<HashMap<String, PathBuf>>,
+    /// Look for a file by checksum below `root` when it is not at its place
+    /// (reads every PDF there once; a quick preview leaves it out).
+    scan_checksums: bool,
+    /// Single PDFs from elsewhere, by `name_key` of their name.
+    extra: HashMap<String, Vec<PathBuf>>,
+    /// SHA-256 of the extra files read so far (`None` = unreadable / too large).
+    extra_digests: HashMap<PathBuf, Option<String>>,
     /// Files handed out by `find`.
     used: HashSet<PathBuf>,
 }
 
 impl StatementFiles {
-    fn new(root: PathBuf) -> Self {
+    fn new(root: Option<PathBuf>, extra_files: &[String], scan_checksums: bool) -> Self {
+        let mut extra: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        for f in extra_files.iter().map(PathBuf::from) {
+            let pdf = f.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf"));
+            if let (true, Some(name)) = (pdf, f.file_name()) {
+                let list = extra.entry(name_key(&name.to_string_lossy())).or_default();
+                if !list.contains(&f) {
+                    list.push(f);
+                }
+            }
+        }
         Self {
-            canonical_root: std::fs::canonicalize(&root).ok(),
+            canonical_root: root.as_ref().and_then(|r| std::fs::canonicalize(r).ok()),
             root,
             all: None,
             by_digest: None,
+            scan_checksums,
+            extra,
+            extra_digests: HashMap::new(),
             used: HashSet::new(),
         }
     }
@@ -1877,7 +1962,7 @@ impl StatementFiles {
     fn all(&mut self) -> &[PathBuf] {
         if self.all.is_none() {
             let mut out = Vec::new();
-            let mut stack = vec![(self.root.clone(), 0u32)];
+            let mut stack: Vec<(PathBuf, u32)> = self.root.iter().map(|r| (r.clone(), 0)).collect();
             while let Some((dir, depth)) = stack.pop() {
                 let Ok(entries) = std::fs::read_dir(&dir) else {
                     continue;
@@ -1915,15 +2000,21 @@ impl StatementFiles {
     }
 
     /// The file of a listed document: at its original place, else by name
-    /// directly in the folder, else by checksum anywhere below it.
+    /// directly in the folder, else among the extra files of its name (the
+    /// first with its checksum), else by checksum anywhere below the folder.
     fn find(&mut self, d: &SrcDoc) -> Option<PathBuf> {
         let name = component(&d.filename)?;
-        let mut candidates = vec![self.root.join(name)];
-        if let Some(dir) = component(&d.directory) {
-            candidates.insert(0, self.root.join(dir).join(name));
+        let mut hit = self.root.as_ref().and_then(|root| {
+            let at_place = relative_dir(&d.directory).map(|dir| root.join(dir).join(name));
+            at_place
+                .into_iter()
+                .chain([root.join(name)])
+                .find(|c| self.safe_file(c))
+        });
+        if hit.is_none() {
+            hit = self.extra_by_name(d, name);
         }
-        let mut hit = candidates.into_iter().find(|c| self.safe_file(c));
-        if hit.is_none() && !d.digest.is_empty() {
+        if hit.is_none() && self.scan_checksums && !d.digest.is_empty() {
             if self.by_digest.is_none() {
                 let mut map = HashMap::new();
                 for f in self.all().to_vec() {
@@ -1947,6 +2038,29 @@ impl StatementFiles {
             self.used.insert(h.clone());
         }
         hit
+    }
+
+    /// The extra file named like the document whose checksum it lists (any
+    /// of them when it lists none). Each file is read once.
+    fn extra_by_name(&mut self, d: &SrcDoc, name: &str) -> Option<PathBuf> {
+        let candidates = self.extra.get(&name_key(name))?.clone();
+        candidates.into_iter().find(|f| {
+            let plain = std::fs::symlink_metadata(f).is_ok_and(|m| m.file_type().is_file());
+            if !plain {
+                return false;
+            }
+            if d.digest.is_empty() {
+                return true;
+            }
+            let digest = self.extra_digests.entry(f.clone()).or_insert_with(|| {
+                let small = std::fs::metadata(f).is_ok_and(|m| m.len() <= MAX_PDF_BYTES);
+                small
+                    .then(|| std::fs::read(f).ok())
+                    .flatten()
+                    .map(|b| sha256_hex(&b))
+            });
+            digest.as_deref() == Some(d.digest.as_str())
+        })
     }
 
     /// PDFs in the folder that no listed document used.
@@ -3314,20 +3428,32 @@ fn preview(
         .filter(|d| known.contains(&d.account_key))
         .collect();
     let (mut found, mut bytes) = (0u32, 0u64);
-    if let Some(files) = files.as_mut() {
-        for d in &listed {
-            if let Some(f) = files.find(d) {
+    let mut missing: Vec<String> = Vec::new();
+    let mut missing_keys: HashSet<String> = HashSet::new();
+    for d in &listed {
+        match files.as_mut().and_then(|f| f.find(d)) {
+            Some(f) => {
                 found += 1;
                 bytes += std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
+            }
+            None => {
+                if let Some(name) = component(&d.filename)
+                    && missing_keys.insert(name_key(name))
+                {
+                    missing.push(name.to_string());
+                }
             }
         }
     }
     Ok(MoneyMoneyDbPreview {
         database_path,
         statement_count: listed.len() as u32,
-        statements_dir: files.map(|f| f.root.to_string_lossy().into_owned()),
+        statements_dir: files
+            .and_then(|f| f.root)
+            .map(|r| r.to_string_lossy().into_owned()),
         statements_found: found,
         statements_bytes: bytes,
+        missing_statement_filenames: missing,
         accounts,
         banks,
         category_paths: src.categories.order.iter().map(|p| p.join(" › ")).collect(),
@@ -4377,11 +4503,38 @@ impl Vault {
         password: String,
         statements_dir: Option<String>,
     ) -> Result<MoneyMoneyDbPreview, CoreError> {
+        self.preview_moneymoney_database_with_files(
+            path,
+            password,
+            statements_dir,
+            Vec::new(),
+            true,
+        )
+    }
+
+    /// `preview_moneymoney_database` that also takes the PDFs from
+    /// `extra_statement_files` (see `MoneyMoneyDbImportOptions`, #2260).
+    /// `scan_checksums` = false leaves out the search by checksum in the
+    /// statements folder (it reads every PDF there): a quick first look,
+    /// files not at their place count as missing then.
+    pub fn preview_moneymoney_database_with_files(
+        &self,
+        path: String,
+        password: String,
+        statements_dir: Option<String>,
+        extra_statement_files: Vec<String>,
+        scan_checksums: bool,
+    ) -> Result<MoneyMoneyDbPreview, CoreError> {
         let password = SecretString::new(password);
         let (db_path, found) = locate(&path)?;
         let src = read_source(&db_path, &password)?;
         drop(password);
-        let files = statement_files(statements_dir, found);
+        let files = statement_files(
+            statements_dir,
+            found,
+            &extra_statement_files,
+            scan_checksums,
+        );
         let db = self.db()?;
         preview(&db, &src, db_path, files)
     }
@@ -4459,7 +4612,12 @@ impl Vault {
         }
         let src = read_source(&db_path, &password)?;
         drop(password);
-        let files = statement_files(options.statements_dir.clone(), found);
+        let files = statement_files(
+            options.statements_dir.clone(),
+            found,
+            &options.extra_statement_files,
+            true,
+        );
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         // dropped without commit on error or cancel: nothing is stored
@@ -4473,18 +4631,29 @@ impl Vault {
     }
 }
 
-/// The folder to take PDFs from: the explicit one, else the one found.
-fn statement_files(explicit: Option<String>, found: Option<PathBuf>) -> Option<StatementFiles> {
-    explicit
+/// Where to take PDFs from: the explicit folder, else the one found, plus
+/// the `extra` files. `None` = neither a folder nor a file.
+fn statement_files(
+    explicit: Option<String>,
+    found: Option<PathBuf>,
+    extra: &[String],
+    scan_checksums: bool,
+) -> Option<StatementFiles> {
+    let root = explicit
         .filter(|d| !d.trim().is_empty())
         .map(PathBuf::from)
         .filter(|d| d.is_dir())
-        .or(found)
-        .map(StatementFiles::new)
+        .or(found);
+    let files = StatementFiles::new(root, extra, scan_checksums);
+    (files.root.is_some() || !files.extra.is_empty()).then_some(files)
 }
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+// Own file: it builds against the tests before #2260 too (`docs/fix-proof.md`).
+#[cfg(test)]
+mod statement_tests;
 
 // Outside `tests.rs`: this test needs the per-account field, the ones there run
 // against the code before it too (`docs/fix-proof.md`).

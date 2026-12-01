@@ -136,6 +136,7 @@ pub(crate) fn options_from(
         statements_dir: None,
         bank_choices: vec![],
         import_transfer_templates: true,
+        extra_statement_files: vec![],
     }
 }
 
@@ -4790,7 +4791,7 @@ fn statement_lookup_rejects_symlinks_leaving_the_import_folder() {
         created_ts: None,
         digest,
     };
-    let mut files = StatementFiles::new(folder.join("Statements"));
+    let mut files = StatementFiles::new(Some(folder.join("Statements")), &[], true);
     assert!(files.find(&doc("Bank", "ok.pdf", String::new())).is_some());
     assert!(
         files
@@ -7419,4 +7420,71 @@ fn german_easybank_card_is_recognised_by_its_iban() {
         .unwrap();
         assert_eq!(adopted, Some(card));
     }
+}
+
+/// Files found elsewhere on the computer (#2260): every file of a listed name
+/// is checked against the checksum, not only the first; names match ignoring
+/// case and Unicode form; what is still missing is listed once per name.
+#[test]
+fn extra_statement_files_are_matched_by_name_and_checksum() {
+    let digest = |t: &str| sha256(&pdf(t));
+    let db = fake_db_with(
+        false,
+        &format!(
+            "INSERT INTO statements (rowid, account_key, name, directory, filename, created_tsp, deleted, digest) VALUES
+               (1, 1, 'Girokonto', 'Musterbank', 'Kontoauszug_2026_001.pdf', 1767225600, 0, '{}'),
+               (2, 1, 'Girokonto', 'Musterbank', 'Steuerbescheinigung_2025.pdf', 1767312000, 0, '{}'),
+               (3, 1, 'Girokonto', 'Musterbank', 'Kreditkartenabrechnung_2026_01.pdf', 1767398400, 0, '{}'),
+               (5, 2, 'Visa-Karte', 'Musterbank', 'Vertragsinformationen.pdf', 1767484800, 0, '{}'),
+               (6, 1, 'Girokonto', 'Musterbank', 'Vertragsübersicht.pdf', 1767225600, 0, '{}');",
+            digest("A"),
+            digest("B"),
+            digest("C"),
+            digest("D"),
+            digest("V")
+        ),
+    );
+    let (wrong, right) = (temp("mm-extra-wrong"), temp("mm-extra-right"));
+    std::fs::create_dir_all(&wrong).unwrap();
+    std::fs::create_dir_all(&right).unwrap();
+    let files = [
+        // same name, other content: skipped for the next candidate
+        (wrong.join("Kontoauszug_2026_001.pdf"), pdf("X")),
+        (right.join("KONTOAUSZUG_2026_001.pdf"), pdf("A")),
+        (right.join("Steuerbescheinigung_2025.pdf"), pdf("B")),
+        // decomposed `ü` (as some sync folders store it) for a listed `ü`
+        (right.join("Vertragsu\u{308}bersicht.pdf"), pdf("V")),
+    ];
+    for (path, bytes) in &files {
+        std::fs::write(path, bytes).unwrap();
+    }
+    let paths: Vec<String> = files
+        .iter()
+        .map(|(p, _)| p.to_string_lossy().into_owned())
+        .collect();
+    let v = vault();
+
+    let before = v
+        .preview_moneymoney_database_with_files(db.clone(), PW.into(), None, vec![], false)
+        .unwrap();
+    assert_eq!((before.statement_count, before.statements_found), (5, 0));
+    assert_eq!(before.missing_statement_filenames.len(), 5);
+
+    let p = v
+        .preview_moneymoney_database_with_files(db.clone(), PW.into(), None, paths.clone(), true)
+        .unwrap();
+    assert_eq!(p.statements_found, 3);
+    assert_eq!(
+        p.missing_statement_filenames,
+        [
+            "Kreditkartenabrechnung_2026_01.pdf",
+            "Vertragsinformationen.pdf"
+        ]
+    );
+
+    let mut opts = options_from(&p, false);
+    opts.extra_statement_files = paths;
+    let r = v.import_moneymoney_database(db, PW.into(), opts).unwrap();
+    assert_eq!((r.documents_imported, r.documents_missing), (3, 2));
+    assert!(docs(&v).iter().any(|d| d.0 == "Kontoauszug_2026_001.pdf"));
 }
