@@ -179,6 +179,66 @@ fn failed_current_snapshot_leaves_existing_bookings_and_holds_untouched() {
 }
 
 #[test]
+fn a_hold_reported_again_revives_the_original_row_and_keeps_the_bank_balance() {
+    let (v, id, _d) = setup();
+    let hold = body("PENDING", "reserve", "-120", "TEST FUEL");
+    sync(&v, id, vec![hold.clone()], "-73.18").unwrap();
+    let row_id = v.advanzia_open_holds(id).unwrap()[0].id;
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET note='test note' WHERE id=?1",
+            [row_id],
+        )
+        .unwrap();
+    sync(&v, id, vec![current_snapshot(&[])], "0").unwrap();
+    assert!(v.advanzia_open_holds(id).unwrap().is_empty());
+    assert_eq!(v.list_accounts().unwrap()[0].balance_cents, 0);
+
+    sync(&v, id, vec![hold], "-73.18").unwrap();
+    assert_eq!(rows(&v).len(), 1);
+    assert_eq!(v.advanzia_open_holds(id).unwrap()[0].id, row_id);
+    assert_eq!(v.list_accounts().unwrap()[0].balance_cents, -7318);
+    let note: String = v
+        .db()
+        .unwrap()
+        .query_row("SELECT note FROM transactions WHERE id=?1", [row_id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(note, "test note");
+}
+
+#[test]
+fn synchronized_snapshot_reopening_respects_permanent_deletion() {
+    let (a, a_id, a_dir) = setup();
+    let (b, b_id, b_dir) = setup();
+    let a_path = a_dir.join("fake.girocrab").to_string_lossy().into_owned();
+    let b_path = b_dir.join("fake.girocrab").to_string_lossy().into_owned();
+    let hold = body("PENDING", "reserve", "-120", "TEST FUEL");
+    sync(&a, a_id, vec![hold.clone()], "0").unwrap();
+    sync(&a, a_id, vec![current_snapshot(&[])], "0").unwrap();
+    sync(&b, b_id, vec![current_snapshot(&[])], "0").unwrap();
+    b.merge_other_vault(a_path.clone(), vec![7; 32]).unwrap();
+    assert!(b.advanzia_open_holds(b_id).unwrap().is_empty());
+
+    sync(&b, b_id, vec![hold.clone()], "0").unwrap();
+    a.merge_other_vault(b_path.clone(), vec![7; 32]).unwrap();
+    assert_eq!(rows(&a).len(), 1);
+    let row_id = a.advanzia_open_holds(a_id).unwrap()[0].id;
+    a.discard_advanzia_hold(a_id, row_id).unwrap();
+    sync(&b, b_id, vec![hold.clone()], "0").unwrap();
+    b.merge_other_vault(a_path, vec![7; 32]).unwrap();
+    a.merge_other_vault(b_path, vec![7; 32]).unwrap();
+
+    for (vault, connection) in [(&a, a_id), (&b, b_id)] {
+        sync(vault, connection, vec![hold.clone()], "0").unwrap();
+        assert_eq!(rows(vault).len(), 1);
+        assert!(vault.advanzia_open_holds(connection).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn two_vaults_and_two_logins_have_distinct_persistent_namespaces() {
     let (a, id, _d) = setup();
     let (b, id_b, _e) = setup();
@@ -264,6 +324,9 @@ fn explicit_target_is_bound_atomically_and_existing_work_is_kept() {
     assert_eq!(a.len(), 1);
     assert_eq!(a[0].id, target);
     assert_eq!(a[0].name, "Invented imported card");
+    let (_, state) = connection(&v.db().unwrap(), id).unwrap();
+    assert!(state.target_account_id.is_none());
+    assert!(state.import_aliases.is_empty());
     assert!(
         v.clone()
             .import_advanzia_capture(

@@ -365,6 +365,11 @@ fn a_released_legacy_hold_is_hidden_even_with_a_split_or_tag() {
         )
         .unwrap();
     assert_eq!((stored_split, stored_tag, posted_tag), (true, true, false));
+    drop(db);
+
+    import(&v, id, None, vec![pending("hold")]).unwrap();
+    assert_eq!(v.advanzia_open_holds(id).unwrap()[0].id, hold);
+    assert_eq!(rows(&v).len(), 2);
 }
 
 #[test]

@@ -73,6 +73,13 @@ gebuchte Umsätze. Nach einem erfolgreichen Abruf blendet GiroCrab Vormerkungen
 aus, die in der aktuellen Antwort fehlen. Eine gültige leere Liste blendet alle
 bisherigen Vormerkungen der Karte aus. Bei einem Fehler bleiben sie erhalten.
 
+Wenn Advanzia eine ausgeblendete Vormerkung unter derselben Kennung erneut als
+offen meldet, wird sie mitsamt ihren bisherigen Angaben wieder sichtbar. Die
+Tresorsynchronisierung übernimmt den neueren gemeldeten Stand. Eine dauerhaft
+gelöschte Vormerkung bleibt gelöscht. Bereits vorhandene Löschmarkierungen ohne
+Herkunftsangabe bleiben ebenfalls erhalten. Der gemeldete Kartensaldo bleibt in
+allen diesen Fällen maßgeblich.
+
 Endgültige Buchungen werden unabhängig davon anhand ihrer Bankreferenz
 importiert. Kategorie, Notiz, Prüfmarkierung und Tags einer Vormerkung werden
 dabei nicht auf eine Buchung übertragen. Die normalen Regeln gelten für neu

@@ -1656,6 +1656,7 @@ pub(crate) fn store_fetch(
                     .filter_map(|(i, t)| Some((i, *account_ids.get(&t.account_ref)?, t))),
                 &fetched,
             )?;
+            let observed_ms = crate::dates::now_ms();
             for (i, t) in data.transactions.iter().enumerate() {
                 let Some(acc_id) = account_ids.get(&t.account_ref) else {
                     if let Some(id) = archived_ids.get(&t.account_ref)
@@ -1675,14 +1676,22 @@ pub(crate) fn store_fetch(
                 };
                 // A hold never takes over or merges with an imported row: it
                 // is dropped once posted and would take the row with it.
-                let hold = t.external_id.starts_with("pending-")
-                    || super::advanzia::is_advanzia_hold(&t.external_id);
+                let is_advanzia_hold = super::advanzia::is_advanzia_hold(&t.external_id);
+                let hold = t.external_id.starts_with("pending-") || is_advanzia_hold;
+                let advanzia_hold = kind == ConnectorKind::Advanzia
+                    && is_advanzia_hold
+                    && !data.holds_incomplete.contains(&t.account_ref);
                 match stored {
-                    // Deleted bookings stay deleted: neither inserted nor updated again.
-                    Some(stored) if stored.deleted => {}
                     // Known: an untouched duplicate of an imported row gives way to
                     // it, anything else is refreshed.
                     Some(stored) => {
+                        if advanzia_hold {
+                            if !super::advanzia::report_open_hold(&tx, stored.id, observed_ms)? {
+                                continue;
+                            }
+                        } else if stored.deleted {
+                            continue;
+                        }
                         if hold
                             || !crate::importers::moneymoney_import::merge_synced_twin_or_original(
                                 &tx,
@@ -1738,10 +1747,13 @@ pub(crate) fn store_fetch(
                                 t.creditor_id,
                                 t.item_refs
                             ])?;
-                            if match_rules.is_some() && !hold {
-                                new_booking_ids.insert(tx.last_insert_rowid());
+                            let new_id = tx.last_insert_rowid();
+                            if advanzia_hold {
+                                super::advanzia::report_open_hold(&tx, new_id, observed_ms)?;
+                            } else if match_rules.is_some() && !hold {
+                                new_booking_ids.insert(new_id);
                             }
-                            inserted_ids.insert(tx.last_insert_rowid());
+                            inserted_ids.insert(new_id);
                             imported += 1;
                             if t.checked {
                                 tx.prepare_cached(
@@ -1884,6 +1896,7 @@ pub(crate) fn store_fetch(
             let none = HashSet::new();
             let like = format!("{}%", prefix.replace('%', "").replace('_', "\\_"));
             let legacy_like = legacy_prefix.map(|p| format!("{p}%"));
+            let observed_ms = crate::dates::now_ms();
             for (account_ref, acc_id) in &account_ids {
                 // this account's list is not complete: its holds stay (#2155)
                 if data.holds_incomplete.contains(account_ref) {
@@ -1904,7 +1917,11 @@ pub(crate) fn store_fetch(
                 let mut removed = false;
                 for (row_id, ext) in stale {
                     if !current.contains(ext.as_str()) {
-                        crate::sync_merge::soft_delete_booking(&tx, row_id)?;
+                        if kind == ConnectorKind::Advanzia {
+                            super::advanzia::withdraw_hold(&tx, row_id, observed_ms)?;
+                        } else {
+                            crate::sync_merge::soft_delete_booking(&tx, row_id)?;
+                        }
                         removed = true;
                     }
                 }

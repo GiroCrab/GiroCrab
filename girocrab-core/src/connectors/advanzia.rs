@@ -34,6 +34,29 @@ mod tests;
 
 pub(crate) const HOLD_PREFIX: &str = "pending-hold-portal-advanzia-";
 
+/// A report can restore a snapshot withdrawal, but never a user tombstone.
+pub(super) fn report_open_hold(db: &Connection, id: i64, observed_ms: i64) -> CoreResult<bool> {
+    Ok(db.execute(
+        "UPDATE transactions
+            SET deleted_ms = NULL, advanzia_hold_ms = MAX(?2, ABS(advanzia_hold_ms) + 1)
+          WHERE id = ?1 AND (deleted_ms IS NULL
+             OR (advanzia_hold_ms < 0 AND deleted_ms = -advanzia_hold_ms))",
+        params![id, observed_ms],
+    )? != 0)
+}
+
+/// Stamp the withdrawal as reversible while keeping it hidden in booking queries.
+pub(super) fn withdraw_hold(db: &Connection, id: i64, observed_ms: i64) -> CoreResult<()> {
+    db.execute("DELETE FROM loan_links WHERE transaction_id = ?1", [id])?;
+    db.execute(
+        "UPDATE transactions SET advanzia_hold_ms = -MAX(?2, ABS(advanzia_hold_ms) + 1),
+                                 deleted_ms = MAX(?2, ABS(advanzia_hold_ms) + 1)
+          WHERE id = ?1 AND deleted_ms IS NULL",
+        params![id, observed_ms],
+    )?;
+    Ok(())
+}
+
 fn invalid(message: &'static str) -> CoreError {
     CoreError::invalid(format!("Advanzia: {}", tr(message)))
 }
