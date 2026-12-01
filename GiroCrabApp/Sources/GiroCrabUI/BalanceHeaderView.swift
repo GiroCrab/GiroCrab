@@ -129,7 +129,8 @@ struct StreamHeaderCard: View {
                     .sensitive(.amounts)
                     .appFont(.caption, monospacedDigit: true)
                     .foregroundStyle(Theme.secondary)
-                    .lineLimit(1)
+                    .lineLimit(stacked ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: stacked)
                     .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
             }
             if account == nil, let split = model.headerTotalSplit {
@@ -137,7 +138,8 @@ struct StreamHeaderCard: View {
                     .sensitive(.amounts)
                     .appFont(.caption, monospacedDigit: true)
                     .foregroundStyle(Theme.secondary)
-                    .lineLimit(1)
+                    .lineLimit(stacked ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: stacked)
                     .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
             } else if model.isOrderSelection, !model.orderSelectionExtraCurrencies.isEmpty {
                 // Order evidence in further currencies is listed without summing it (#337).
@@ -145,7 +147,8 @@ struct StreamHeaderCard: View {
                     .sensitive()
                     .appFont(.caption, monospacedDigit: true)
                     .foregroundStyle(Theme.secondary)
-                    .lineLimit(1)
+                    .lineLimit(stacked ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: stacked)
                     .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
             }
         }
@@ -252,7 +255,7 @@ struct StreamHeaderCard: View {
             } else if analysis.controls && model.scope != .investments {
                 VStack(alignment: .leading, spacing: 4) {
                     if analysis.chart {
-                        headerChart.frame(height: headerChartHeight)
+                        headerChart
                     }
                     // below the chart, also while it is hidden (#634)
                     HeaderChartControls(collapsed: $chartCollapsed) { chartUnitMenu }
@@ -322,10 +325,13 @@ struct StreamHeaderCard: View {
                 }
             }
             .contextMenu { ChartStyleInlinePicker() }
+            .frame(height: headerChartHeight)
         } else if case .category = model.shownSelection {
             CategorySumChart(sums: model.categoryHistory, style: chartStyle)
+                .frame(height: headerChartHeight)
         } else {
-            BalanceChart(points: model.history, usesLargerAxisLabels: usesLargerBalanceAxes) { model.jumpToDay($0) }
+            BalanceChart(points: model.history, usesLargerAxisLabels: usesLargerBalanceAxes,
+                         preferredChartHeight: headerChartHeight) { model.jumpToDay($0) }
         }
     }
 
@@ -360,29 +366,29 @@ struct StreamHeaderCard: View {
     private var kpis: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 0) {
-                consumptionKPI
+                consumptionKPI()
                 kpiDivider
-                investmentKPI
+                investmentKPI()
                 kpiDivider
-                incomeKPI
+                incomeKPI()
                 kpiDivider
-                fixedCostsKPI
+                fixedCostsKPI()
             }
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 4) {
                 GridRow {
-                    consumptionKPI
-                    investmentKPI
+                    consumptionKPI()
+                    investmentKPI()
                 }
                 GridRow {
-                    incomeKPI
-                    fixedCostsKPI
+                    incomeKPI()
+                    fixedCostsKPI()
                 }
             }
             VStack(spacing: 4) {
-                consumptionKPI
-                investmentKPI
-                incomeKPI
-                fixedCostsKPI
+                consumptionKPI(keepsAmountsVisible: false)
+                investmentKPI(keepsAmountsVisible: false)
+                incomeKPI(keepsAmountsVisible: false)
+                fixedCostsKPI(keepsAmountsVisible: false)
             }
         }
         .frame(maxWidth: .infinity)
@@ -394,19 +400,19 @@ struct StreamHeaderCard: View {
         model.selectionFiguresMissing ? nil : model.otherCurrencyText(pick)
     }
 
-    private var consumptionKPI: some View {
+    private func consumptionKPI(keepsAmountsVisible: Bool = true) -> some View {
         KPI(title: "Konsumausgaben", subtitle: LocalizedStringKey(model.periodSubtitle), value: kpiValue(-model.consumptionThisMonth), tint: Theme.outflow,
-            extra: kpiExtra { -$0.consumptionCents }, keepsAmountsVisible: true)
+            extra: kpiExtra { -$0.consumptionCents }, keepsAmountsVisible: keepsAmountsVisible)
     }
 
-    private var investmentKPI: some View {
+    private func investmentKPI(keepsAmountsVisible: Bool = true) -> some View {
         KPI(title: "Investiert", subtitle: "Sparpläne & Perks", value: kpiValue(model.investedThisMonth), tint: Theme.invest,
-            extra: kpiExtra { $0.investedCents }, keepsAmountsVisible: true)
+            extra: kpiExtra { $0.investedCents }, keepsAmountsVisible: keepsAmountsVisible)
     }
 
-    private var incomeKPI: some View {
+    private func incomeKPI(keepsAmountsVisible: Bool = true) -> some View {
         KPI(title: "Einnahmen", subtitle: LocalizedStringKey(model.periodSubtitle), value: kpiValue(model.incomeThisMonth), tint: Theme.inflow,
-            extra: kpiExtra { $0.incomeCents }, keepsAmountsVisible: true)
+            extra: kpiExtra { $0.incomeCents }, keepsAmountsVisible: keepsAmountsVisible)
     }
 
     /// Hairline between the flat KPI columns (instead of a bordered tile each).
@@ -418,14 +424,14 @@ struct StreamHeaderCard: View {
 
     /// Recurring expenses still due this month (GitHub #35); opens the overview.
     @ViewBuilder
-    private var fixedCostsKPI: some View {
+    private func fixedCostsKPI(keepsAmountsVisible: Bool = true) -> some View {
         let open = model.recurringMonth?.items.filter { !$0.booked && $0.amountCents < 0 }.count ?? 0
         // like the other tiles: none of the previous selection's figures while loading or after a failed load
         let missing = model.selectionFiguresMissing
         Button { model.showRecurringSheet = true } label: {
             KPI(title: "Fixkosten offen", subtitle: missing ? "Diesen Monat" : "Diesen Monat · \(open) offen",
                 value: missing ? "–" : Money.format(-(model.recurringMonth?.openExpenseCents ?? 0), currency: model.balanceCurrency), tint: Theme.outflow,
-                disclosure: true, keepsAmountsVisible: true)
+                disclosure: true, keepsAmountsVisible: keepsAmountsVisible)
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -787,8 +793,10 @@ struct KPI: View {
 
 struct BalanceChart: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let points: [DailyBalance]
     var usesLargerAxisLabels = false
+    var preferredChartHeight: CGFloat? = nil
     /// Click on a day (jump to its bookings).
     var onSelect: ((Date) -> Void)? = nil
     /// Day or bar under the mouse pointer. Only the overlay and the accessibility value read it,
@@ -842,7 +850,15 @@ struct BalanceChart: View {
 
     var body: some View {
         Group {
-            if mounted { chartBody } else { Color.clear }
+            if showsReadoutAbovePlot {
+                VStack(alignment: .leading, spacing: 4) {
+                    ObservationScope { readoutAbovePlot }
+                        .accessibilityHidden(true)
+                    plotContent
+                }
+            } else {
+                plotContent
+            }
         }
         .task {
             guard !mounted else { return }
@@ -850,6 +866,27 @@ struct BalanceChart: View {
             StartupClock.mark("BalanceChart mounting")
             mounted = true
             Self.shadersWarm = true
+        }
+    }
+
+    private var plotContent: some View {
+        Group {
+            if mounted { chartBody } else { Color.clear }
+        }
+        .frame(height: preferredChartHeight)
+    }
+
+    private var showsReadoutAbovePlot: Bool {
+        usesLargerAxisLabels && dynamicTypeSize >= .accessibility4
+    }
+
+    @ViewBuilder private var readoutAbovePlot: some View {
+        if drawStyle == .bars {
+            if let bar = hover.bar ?? followedBar(in: buckets, unit: resolvedBarUnit) {
+                readout(barTitle(bar), prefix: "Ø ", cents: bar.averageCents)
+            }
+        } else if let point = hover.point ?? followedPoint(in: pts) {
+            readout(point.date.formatted(Self.dayFormat), cents: point.cents)
         }
     }
 
@@ -1132,8 +1169,11 @@ struct BalanceChart: View {
                     .offset(x: frame.minX + x, y: frame.minY)
                 Circle().fill(Theme.accent).frame(width: 6, height: 6)
                     .offset(x: frame.minX + x - 3, y: frame.minY + y - 3)
-                PlotReadoutLayout(plot: frame, before: x, after: x, left: left) {
-                    readout(m.date.formatted(Self.dayFormat), cents: m.cents, plotWidth: frame.width)
+                    .zIndex(usesLargerAxisLabels ? 1 : 0)
+                if !showsReadoutAbovePlot {
+                    PlotReadoutLayout(plot: frame, before: x, after: x, left: left, constrainsWidth: usesLargerAxisLabels) {
+                        readout(m.date.formatted(Self.dayFormat), cents: m.cents, plotWidth: frame.width)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -1290,8 +1330,11 @@ struct BalanceChart: View {
                 }
                 .frame(width: frame.width, height: frame.height)
                 .offset(x: frame.minX, y: frame.minY)
-                PlotReadoutLayout(plot: frame, before: x0, after: x1, left: b.id * 2 > bars.count) {
-                    readout(barTitle(b), prefix: "Ø ", cents: b.averageCents, plotWidth: frame.width)
+                if !showsReadoutAbovePlot {
+                    PlotReadoutLayout(plot: frame, before: x0, after: x1, left: b.id * 2 > bars.count,
+                                      constrainsWidth: usesLargerAxisLabels) {
+                        readout(barTitle(b), prefix: "Ø ", cents: b.averageCents, plotWidth: frame.width)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -1435,7 +1478,7 @@ struct BalanceChart: View {
         Text(verbatim: value.as(Date.self)?.formatted(format) ?? "").appFont(.caption2).fixedSize()
     }
 
-    private func readout(_ title: String, prefix: String = "", cents: Int64, plotWidth: CGFloat) -> some View {
+    private func readout(_ title: String, prefix: String = "", cents: Int64, plotWidth: CGFloat? = nil) -> some View {
         VStack(spacing: 1) {
             Text(title)
                 .appFont(.caption2)
@@ -1449,8 +1492,7 @@ struct BalanceChart: View {
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
-        // Measure wrapped text at the same width at which it is drawn.
-        .frame(width: usesLargerAxisLabels ? plotWidth : nil)
+        .frame(maxWidth: usesLargerAxisLabels ? plotWidth : nil)
         .fixedSize(horizontal: false, vertical: usesLargerAxisLabels)
         .background(Theme.systemSurface)
         .clipped()
@@ -1464,6 +1506,7 @@ private struct PlotReadoutLayout: Layout {
     let before: CGFloat
     let after: CGFloat
     let left: Bool
+    let constrainsWidth: Bool
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
@@ -1471,9 +1514,18 @@ private struct PlotReadoutLayout: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let readout = subviews.first else { return }
-        let width = readout.sizeThatFits(.unspecified).width
+        let idealWidth = readout.sizeThatFits(.unspecified).width
+        let width = constrainsWidth ? min(idealWidth, plot.width) : idealWidth
         let x = min(max(left ? before - 4 - width : after + 4, 0), max(0, plot.width - width))
-        readout.place(at: CGPoint(x: bounds.minX + plot.minX + x, y: bounds.minY + plot.minY), proposal: .unspecified)
+        // Use the chosen width for both measurement and placement so wrapped
+        // lines get their full height, even when the ideal width is too large.
+        let position = CGPoint(x: bounds.minX + plot.minX + x, y: bounds.minY + plot.minY)
+        if constrainsWidth {
+            let height = readout.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+            readout.place(at: position, proposal: ProposedViewSize(width: width, height: height))
+        } else {
+            readout.place(at: position, proposal: .unspecified)
+        }
     }
 }
 
