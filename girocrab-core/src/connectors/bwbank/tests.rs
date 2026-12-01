@@ -213,6 +213,8 @@ struct Portal {
     truncate_second_part: bool,
     /// A second main card whose bookings fail with 500.
     second_main_fails: bool,
+    /// The card list holds an entry without a card number.
+    card_without_number: bool,
 }
 
 const OTHER_MAIN: &str = "4999 XXXX XXXX 0003";
@@ -270,6 +272,9 @@ fn serve(portal: Portal) -> (String, Arc<Mutex<Vec<String>>>) {
                             "unterkarten": [{ "id": 2, "kreditkartennummer": PARTNER }] })];
                     if portal.second_main_fails {
                         cards.push(json!({ "id": 3, "kreditkartennummer": OTHER_MAIN }));
+                    }
+                    if portal.card_without_number {
+                        cards.push(json!({ "id": 4, "kreditkartennummer": "" }));
                     }
                     json!({ "kreditkartenliste": cards })
                 })
@@ -372,6 +377,7 @@ async fn login_then_fetch_all_parts_partner_card_and_balance() {
         ("Visa Gold", "Erika Mustermann")
     );
     assert_eq!(out.balances_reported, vec![account.external_ref.clone()]);
+    assert!(out.accounts_complete);
     // both parts of the main card's list and the partner card, all in one account
     assert_eq!(texts(&out), ["A", "B", "B", "P"]);
     assert!(
@@ -508,4 +514,20 @@ async fn one_failing_main_card_does_not_cost_the_other_its_bookings() {
     assert_eq!(texts(&out), ["A", "B", "B", "P"]);
     assert_eq!(out.warnings.len(), 1);
     assert!(out.warnings[0].contains(OTHER_MAIN), "{}", out.warnings[0]);
+}
+
+#[tokio::test]
+async fn a_card_without_number_leaves_the_account_list_incomplete() {
+    let (base, _log) = serve(Portal {
+        card_without_number: true,
+        ..Portal::default()
+    });
+    let mut c = BwBankCardConnector::with_base(base);
+    let ctx = ctx("12345", "2026-01-01", false);
+    c.begin(&ctx).await.unwrap();
+    let out = c.fetch(&ctx).await.unwrap();
+    // the readable card comes as usual; no stored account counts as closed
+    assert_eq!(out.accounts.len(), 1);
+    assert_eq!(texts(&out), ["A", "B", "B", "P"]);
+    assert!(!out.accounts_complete);
 }

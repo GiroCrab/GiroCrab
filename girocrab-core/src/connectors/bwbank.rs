@@ -422,6 +422,11 @@ impl BankConnector for BwBankCardConnector {
     async fn fetch(&mut self, ctx: &ConnectContext) -> CoreResult<FetchResult> {
         let list = self.get("/kreditkarten/umsaetze/kartenliste").await?;
         let cards = cards(&list["kreditkartenliste"]).ok_or_else(|| unexpected(200))?;
+        // a card listed without a number has no account here: the list is then no
+        // complete inventory, so a stored account missing from it is not taken as closed
+        let every_card_read = list["kreditkartenliste"]
+            .as_array()
+            .is_some_and(|l| l.len() == cards.len());
         // the balances are a page of their own: if it fails, the bookings still come
         let balances = self
             .get("/kreditkarten/salden/anzeigen")
@@ -487,7 +492,7 @@ impl BankConnector for BwBankCardConnector {
                 balance_date: super::today(),
             });
         }
-        out.accounts_complete = true;
+        out.accounts_complete = every_card_read;
         Ok(out)
     }
 
