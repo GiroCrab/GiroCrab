@@ -53,9 +53,11 @@ struct MoneyMoneyCategoryTree: Equatable {
     }
 
     /// The same tree for a preview read again: edits of categories still there stay.
+    /// Only edited entries carry over: an untouched one takes the fresh path, so a
+    /// path changed in the database never turns into an edit.
     func refreshed(categories: [MoneyMoneyDbCategory], groupPaths: [[String]], ambiguousPaths: [String]) -> Self {
         var tree = Self(categories: categories, groupPaths: groupPaths, ambiguousPaths: ambiguousPaths)
-        for old in entries {
+        for old in entries where old.path != old.category.path {
             if let i = tree.entries.firstIndex(where: { $0.id == old.id }) {
                 tree.entries[i].group = old.group
                 tree.entries[i].name = old.name
@@ -109,12 +111,14 @@ struct MoneyMoneyCategoryTree: Equatable {
         return out
     }
 
-    /// Ambiguous paths of the preview no category of the database is on: the editor
-    /// cannot solve them (the import's old notice names them).
+    /// Ambiguous paths of the preview no category of the database was on before any
+    /// edit: the editor cannot solve them (the import's old notice names them). A path
+    /// a category of the database was on is a conflict of that category (`conflicts`)
+    /// and is solved once it moves away.
     var unsolvablePaths: [String] {
         externalPaths.filter { path in
             let key = Self.key(Self.split(path))
-            return !entries.contains { Self.key(Self.trimmed($0.path)).starts(with: key) }
+            return !entries.contains { Self.key(Self.trimmed($0.category.path)).starts(with: key) }
         }
     }
 
@@ -122,10 +126,11 @@ struct MoneyMoneyCategoryTree: Equatable {
     var isResolved: Bool { conflicts.isEmpty && unsolvablePaths.isEmpty }
 
     /// The tree by target group, the top level first, then in database order.
-    func sections(onlyConflicts: Bool = false) -> [Section] {
+    /// `keeping`: entries shown even without a conflict (the one being edited).
+    func sections(onlyConflicts: Bool = false, keeping: Set<Int64> = []) -> [Section] {
         let conflicts = onlyConflicts ? self.conflicts : []
         var order: [[String]] = [[]], byGroup: [[String]: [Entry]] = [:]
-        for e in entries where !onlyConflicts || conflicts.contains(e.id) {
+        for e in entries where !onlyConflicts || conflicts.contains(e.id) || keeping.contains(e.id) {
             let g = Self.trimmed(e.group)
             let k = Self.key(g)
             if byGroup[k] == nil, !order.contains(k) { order.append(k) }

@@ -13,6 +13,9 @@ struct MoneyMoneyCategoryTreeEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.textScale) private var textScale
     @State private var onlyConflicts = false
+    /// The category whose name field is being edited: it stays in the list while
+    /// "Nur Konflikte" is on, even once its new name has solved the conflict.
+    @FocusState private var editingName: Int64?
     /// Groups folded by the user (all are open at first).
     @State private var folded = Set<String>()
     /// The category the "Neue Gruppe …" prompt is for.
@@ -41,7 +44,8 @@ struct MoneyMoneyCategoryTreeEditor: View {
                 }
             }
             List {
-                ForEach(tree.sections(onlyConflicts: onlyConflicts)) { section in
+                ForEach(tree.sections(onlyConflicts: onlyConflicts,
+                                      keeping: editingName.map { [$0] } ?? [])) { section in
                     DisclosureGroup(isExpanded: expanded(section.id)) {
                         ForEach(section.entries) { row($0, conflict: conflicts.contains($0.id)) }
                     } label: {
@@ -51,7 +55,7 @@ struct MoneyMoneyCategoryTreeEditor: View {
             }
             .listStyle(.inset)
             .overlay {
-                if onlyConflicts && conflicts.isEmpty {
+                if onlyConflicts && conflicts.isEmpty && editingName == nil {
                     ContentUnavailableView("Keine Konflikte", systemImage: "checkmark.circle")
                 }
             }
@@ -106,6 +110,7 @@ struct MoneyMoneyCategoryTreeEditor: View {
                     .accessibilityLabel(conflict ? Text("Konflikt") : Text("Kategorie"))
                 TextField("Name", text: Binding(get: { tree.entry(e.id)?.name ?? "" },
                                                 set: { tree.setName($0, for: e.id) }))
+                    .focused($editingName, equals: e.id)
                     .textFieldStyle(.roundedBorder)
                     .foregroundStyle(conflict ? Theme.negative : Theme.text)
                     .sensitive(.labels)

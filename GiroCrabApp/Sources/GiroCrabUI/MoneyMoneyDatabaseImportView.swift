@@ -158,7 +158,7 @@ struct MoneyMoneyDatabaseImportView: View {
                 password = "demo-passwort"
                 apply(demo)
                 step = .accounts
-                if model.options.demoSheet == "moneymoney-db:categories" { // screenshots
+                if model.options.demoSheetName == "moneymoney-db:categories" { // screenshots
                     step = .banks
                     showCategoryTree = true
                 }
@@ -533,6 +533,7 @@ struct MoneyMoneyDatabaseImportView: View {
         let conflicts = tree.conflicts.count
         return HStack {
             Button("Kategorien prüfen und ordnen (\(tree.entries.count)) …") { showCategoryTree = true }
+                .sensitive(.amounts)
             Spacer()
             if conflicts > 0 {
                 Label("Konflikte: \(conflicts)", systemImage: "exclamationmark.triangle.fill")
