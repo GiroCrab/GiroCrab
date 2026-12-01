@@ -120,7 +120,6 @@ object VaultSnapshotMapper {
                 ?: throw IllegalStateException("unexpected planned-payment id '${p.id}'")
             StandingOrderRun(orderId, LocalDate.parse(p.date))
         }.sortedBy { it.date }
-        val nextByOrder = runs.groupBy { it.orderId }.mapValues { (_, list) -> list.first().date }
         return VaultSnapshot(
             groups = groups.map { group(it, accounts) },
             bookingsTotal = bookingsTotal,
@@ -129,7 +128,7 @@ object VaultSnapshotMapper {
             categories = categories.map(::category),
             tags = tags.map(::tag),
             mandates = mandates.map(::mandate),
-            standingOrders = standingOrders.map { standingOrder(it, nextByOrder[it.id.toString()]) },
+            standingOrders = standingOrders.map(::standingOrder),
             standingOrderRuns = runs,
             rules = rules.map(::rule),
             holdings = holdingsByAccount.flatMap { (accountId, rows) ->
@@ -236,8 +235,8 @@ object VaultSnapshotMapper {
         colorHex = color(row.colorHex, 0xFF1976D2),
     )
 
-    /** One standing order. The core has no next date; nextDate is the first execution it reported for this order inside the snapshot window. */
-    private fun standingOrder(row: CoreStandingOrder, nextDate: LocalDate?): StandingOrder = StandingOrder(
+    /** One standing order. The core carries no next date; executions are [StandingOrderRun] rows. */
+    private fun standingOrder(row: CoreStandingOrder): StandingOrder = StandingOrder(
         id = row.id.toString(),
         accountId = row.accountId.toString(),
         recipient = row.recipientName,
@@ -249,7 +248,6 @@ object VaultSnapshotMapper {
         execDay = row.execDay.toInt(),
         firstDate = LocalDate.parse(row.firstDate),
         lastDate = parseOderNull(row.lastDate),
-        nextDate = nextDate,
     )
 
     /**
