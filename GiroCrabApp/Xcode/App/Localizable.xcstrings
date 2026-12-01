@@ -30535,6 +30535,17 @@
         }
       }
     },
+    "Rolle in Auswertungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Role in analytics"
+          }
+        }
+      }
+    },
     "Roller" : {
       "extractionState" : "manual",
       "localizations" : {

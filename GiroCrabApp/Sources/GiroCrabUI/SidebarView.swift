@@ -666,6 +666,19 @@ struct SidebarView: View {
         if showBudgets {
             Button("Monatsbudget festlegen …", systemImage: "gauge.with.dots.needle.67percent") { budgetCategory = IDBox(id: category.id) }
         }
+        // the core builds and localizes the entries (#931): shown as they are
+        Menu("Rolle in Auswertungen", systemImage: "chart.pie") {
+            ForEach(categoryRoleChoices(
+                role: category.role, inheritedRole: category.inheritedRole, hasParent: category.parentId != nil
+            ), id: \.label) { choice in
+                Toggle(isOn: Binding(
+                    get: { choice.selected },
+                    set: { _ in model.setCategoryRole(category.id, choice.role) }
+                )) {
+                    Text(verbatim: choice.label)
+                }
+            }
+        }
         Divider()
         Button("Kategorie löschen …", systemImage: "trash", role: .destructive) { dialog = .deleteCategory(category) }
     }

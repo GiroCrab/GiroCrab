@@ -148,8 +148,9 @@ QtObject {
     }
 
     // MARK: AppModel+CategoryDuplicate.swift › duplicateCategory (#510)
-    /// Copies the category with all its sub-categories (name, symbol, colour; no bookings,
-    /// rules or budgets) next to the original; the copy of the top one is "<name> Kopie".
+    /// Copies the category with all its sub-categories (name, symbol, colour, the role set on
+    /// it; no bookings, rules or budgets) next to the original; the copy of the top one is
+    /// "<name> Kopie".
     function duplicateCategory(id) {
         const root = AppModel.categoryByID(id)
         if (!root) return null
@@ -161,6 +162,8 @@ QtObject {
         }
         function copy(c, parent, name, depth) {
             const created = AppModel.core("create_category", { name: name, parent_id: parent, sf_symbol: c.sf_symbol, color_hex: c.color_hex })
+            // a copy counts like the original (#931); one that inherits keeps inheriting
+            if (c.role !== null && c.role !== undefined) AppModel.core("set_category_role", { category_id: created, role: c.role })
             if (depth < 16) for (const child of (children[c.id] || [])) copy(child, created, child.edit_name, depth + 1)
             return created
         }

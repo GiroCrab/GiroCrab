@@ -2470,7 +2470,8 @@ fn english(de: &str) -> Option<&'static str> {
         "Investment" => "Investment",
         "Darlehen" => "Loan",
         "Neutral" => "Neutral",
-        "Erben (aktuell: {0})" => "Inherit (currently: {0})",
+        "Wie übergeordnete Kategorie (aktuell: {0})" => "Same as parent category (currently: {0})",
+        "Standard ({0})" => "Default ({0})",
         "{0} (noch ohne Wirkung)" => "{0} (no effect yet)",
         _ => return None,
     })
