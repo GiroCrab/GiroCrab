@@ -328,6 +328,48 @@ private struct CashflowBookingDetailSheet: View {
     @State private var isLoading = true
     @State private var failed = false
 
+    private enum CategoryFilter: Hashable {
+        case all, uncategorized, named(String)
+    }
+
+    private enum BookingSort: String, CaseIterable {
+        case newest, oldest, largest, smallest
+    }
+
+    @State private var categoryFilter: CategoryFilter = .all
+    @State private var bookingSort: BookingSort = .newest
+
+    private var categories: [String] {
+        Array(Set(rows.map { $0.booking.categoryName }.filter { !$0.isEmpty }))
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private var visibleRows: [CashflowBooking] {
+        rows.filter { row in
+            switch categoryFilter {
+            case .all: return true
+            case .uncategorized: return row.booking.categoryName.isEmpty
+            case .named(let name): return row.booking.categoryName == name
+            }
+        }.sorted { a, b in
+            switch bookingSort {
+            case .newest, .oldest:
+                if a.booking.bookingDate != b.booking.bookingDate {
+                    return bookingSort == .newest
+                        ? a.booking.bookingDate > b.booking.bookingDate
+                        : a.booking.bookingDate < b.booking.bookingDate
+                }
+            case .largest, .smallest:
+                if a.contributionCents != b.contributionCents {
+                    return bookingSort == .largest
+                        ? a.contributionCents > b.contributionCents
+                        : a.contributionCents < b.contributionCents
+                }
+            }
+            return a.booking.id < b.booking.id
+        }
+    }
+
     private var totalCents: Int64 {
         rows.reduce(0) { $0 + $1.contributionCents }
     }
@@ -359,12 +401,27 @@ private struct CashflowBookingDetailSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HStack {
-                    Text("\(rows.count) Buchungen")
+                    Picker("Kategorie", selection: $categoryFilter) {
+                        Text("Alle Kategorien").tag(CategoryFilter.all)
+                        Text("Ohne Kategorie").tag(CategoryFilter.uncategorized)
+                        ForEach(categories, id: \.self) { name in
+                            Text(verbatim: name).sensitive(.personal).tag(CategoryFilter.named(name))
+                        }
+                    }
+                    Picker("Sortierung", selection: $bookingSort) {
+                        Text("Neueste zuerst").tag(BookingSort.newest)
+                        Text("Älteste zuerst").tag(BookingSort.oldest)
+                        Text("Größter Betrag zuerst").tag(BookingSort.largest)
+                        Text("Kleinster Betrag zuerst").tag(BookingSort.smallest)
+                    }
+                }
+                HStack {
+                    Text("\(visibleRows.count) / \(rows.count) Buchungen")
                         .foregroundStyle(Theme.secondary)
                     Spacer()
-                    Text("Summe der Anteile")
+                    Text("Gefilterte Summe")
                         .foregroundStyle(Theme.secondary)
-                    Text(verbatim: Money.format(totalCents))
+                    Text(verbatim: Money.format(visibleRows.reduce(Int64(0)) { $0 + $1.contributionCents }))
                         .sensitive(.amounts)
                         .monospacedDigit()
                 }
@@ -374,11 +431,11 @@ private struct CashflowBookingDetailSheet: View {
                         .foregroundStyle(Theme.secondary)
                         .appFont(.caption)
                 }
-                if rows.isEmpty {
-                    ContentUnavailableView("Keine zugeordneten Buchungen", systemImage: "tray")
+                if visibleRows.isEmpty {
+                    ContentUnavailableView("Keine passenden Buchungen", systemImage: "tray")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    List(rows, id: \.booking.id) { row in
+                    List(visibleRows, id: \.booking.id) { row in
                         HStack(alignment: .top, spacing: 12) {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(row.booking.counterparty.isEmpty
