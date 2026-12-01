@@ -3510,6 +3510,35 @@ async fn a_depot_without_hkwpd_at_the_bank_is_a_hint_not_a_failed_sync() {
 }
 
 #[tokio::test]
+async fn a_statements_fetch_the_bank_does_not_offer_says_so() {
+    // #2280: no HKEKA/HKEKP in the BPD: not an error, but a clear hint instead of silence
+    let (url, seen) = mock_bank(vec![SAL_A]);
+    let mut c = two_step_connector(&url, synced());
+    c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Girokonto", &["HKSAL"])];
+    let ctx = ConnectContext {
+        documents: crate::connectors::Documents::StatementsOnly(IBAN_A.to_string()),
+        ..test_ctx()
+    };
+    let r = c
+        .fetch(&ctx)
+        .await
+        .expect("statements the bank does not offer are no failed fetch");
+    assert!(r.documents.is_empty());
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(
+        r.hints
+            .iter()
+            .any(|h| h.contains("keine elektronischen Kontoauszüge per FinTS")),
+        "{:?}",
+        r.hints
+    );
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "nothing is sent to the bank"
+    );
+}
+
+#[tokio::test]
 async fn a_depot_without_hkwpd_keeps_its_value_even_when_hksal_answers() {
     // the HKSAL figure of a depot is not its value: the stored one stays (#1743)
     let (url, _) = mock_bank(vec![SAL_A]);
