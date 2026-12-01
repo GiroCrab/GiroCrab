@@ -203,6 +203,18 @@ fn switching_to_camt_keeps_a_purpose_that_starts_with_another_code() {
 }
 
 #[test]
+fn switching_to_camt_matches_when_both_purposes_start_with_the_code() {
+    let (v, conn) = setup();
+    let mut mt940 = loan_payment("OTHR Rechnung 42", "", "");
+    mt940.external_id = ContentIds::default().next(&mt940);
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![mt940])).unwrap();
+    let camt = loan_payment("OTHR Rechnung 42", "OTHR", "camt:REF1");
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![camt])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v), ["camt:REF1"]);
+}
+
+#[test]
 fn deleted_legacy_booking_stays_deleted_when_adopted() {
     let (v, conn) = setup();
     let mut old = tx("2026-11-05", -350, "Café");

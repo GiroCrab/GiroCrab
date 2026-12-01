@@ -193,7 +193,9 @@ fn switched_source_candidates(
     for row in rows {
         let (id, external_id, counterparty, stored_purpose, stored_iban) = row?;
         if fetched.contains(&(account_id, external_id.as_str()))
-            || switch_purpose(without_purpose_code(&stored_purpose, &t.purpose_code)) != purpose
+            || (switch_purpose(&stored_purpose) != purpose
+                && switch_purpose(without_purpose_code(&stored_purpose, &t.purpose_code))
+                    != purpose)
             || iban_conflict(&stored_iban, &t.counterparty_iban)
         {
             continue;
