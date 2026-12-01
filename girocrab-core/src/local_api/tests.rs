@@ -385,6 +385,8 @@ fn categories_carry_their_role() {
         child["id"].as_i64().unwrap(),
         child["parent_id"].as_i64().unwrap(),
     );
+    // never set: inherits
+    assert_eq!(roles(child).0, Value::Null);
 
     v.set_category_role(parent, Some(CategoryRole::Neutral))
         .unwrap();
@@ -399,11 +401,11 @@ fn categories_carry_their_role() {
         .unwrap();
     assert_eq!(roles(child), (json!("loan"), json!("loan")));
 
-    // inherit again, then without any role above: the default
+    // inherit again (an explicit "inherit" also reads null); the role above counts
     v.set_category_role(child, None).unwrap();
-    v.set_category_role(parent, Some(CategoryRole::Consumption))
+    v.set_category_role(parent, Some(CategoryRole::Investment))
         .unwrap();
-    assert_eq!(roles(child), (Value::Null, json!("consumption")));
+    assert_eq!(roles(child), (Value::Null, json!("investment")));
 }
 
 #[test]
@@ -684,7 +686,12 @@ fn children_of_deleted_categories_read_as_top_level() {
     for c in cats {
         match c["parent_id"].as_i64() {
             Some(p) => assert!(ids.contains(&p), "dangling parent {p}"),
-            None => assert_eq!(c["depth"], 0),
+            None => {
+                assert_eq!(c["depth"], 0);
+                // the deleted parent's role does not count, as for the bookings' `flow`
+                let own = c["role"].as_str().unwrap_or("consumption");
+                assert_eq!(c["effective_role"], own, "{}", c["path"]);
+            }
         }
     }
 }
