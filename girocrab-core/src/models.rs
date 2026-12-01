@@ -42,6 +42,12 @@ pub enum ConnectorKind {
     Quirion,
     /// Sharinbox (Société Générale employee share plans), authenticated inside the embedded browser.
     Sharinbox,
+    /// AXA employee share plan portal, authenticated inside the embedded browser.
+    AxaShareplan,
+    /// Union Investment customer portal (UnionDepot), authenticated inside the embedded browser.
+    UnionInvestment,
+    /// Berghaus & Cie wine investment portal, authenticated inside the embedded browser.
+    BerghausCie,
     /// easybank (formerly Barclays Deutschland) credit cards and statements, see #209.
     Easybank,
     /// Alte Leipziger (Bauspar) via the fin4u customer portal API
@@ -54,6 +60,9 @@ pub enum ConnectorKind {
     BitcoinCore,
     /// Advanzia credit card via an authenticated WebKit session.
     Advanzia,
+    /// Edenred benefit cards (nutzer.edenred.de) via the embedded portal
+    /// browser: balance and card transactions.
+    Edenred,
     /// Bausparkasse Schwäbisch Hall (Bausparverträge, postbox PDFs) via the
     /// "Mein Konto" portal, authenticated inside the embedded browser (#290).
     SchwaebischHall,
@@ -77,6 +86,20 @@ pub enum ConnectorKind {
     /// Hanseatic Bank credit cards, savings products and Postbox PDFs via the online banking's
     /// JSON API (approval in the bank's app).
     HanseaticBank,
+    /// Monefit SmartSaver savings account via the web app's JSON API (unofficial).
+    Monefit,
+    /// Bitcoin wallet, watch-only from an extended public key (xpub / ypub /
+    /// zpub) via an Esplora server (mempool.space or the user's own).
+    Bitcoin,
+    /// Go & Grow (formerly Bondora Go & Grow) via the investor web app's JSON API
+    /// behind its Keycloak login (unofficial).
+    GoAndGrow,
+    /// Ayvens Bank (formerly LeasePlan Bank) savings accounts via the web app's JSON API
+    /// (unofficial, SMS code).
+    AyvensBank,
+    /// AirPlus Corporate Card (#1143): booked card bookings via the business travel portal,
+    /// authenticated inside the embedded browser (SMS TAN).
+    AirPlus,
 }
 
 impl ConnectorKind {
@@ -98,12 +121,16 @@ impl ConnectorKind {
             ConnectorKind::Ibkr => "ibkr",
             ConnectorKind::Quirion => "quirion",
             ConnectorKind::Sharinbox => "sharinbox",
+            ConnectorKind::AxaShareplan => "axashareplan",
+            ConnectorKind::UnionInvestment => "unioninvestment",
+            ConnectorKind::BerghausCie => "berghauscie",
             ConnectorKind::Easybank => "easybank",
             ConnectorKind::AlteLeipziger => "fin4u",
             ConnectorKind::VolkswagenBank => "volkswagenbank",
             ConnectorKind::Uberspace => "uberspace",
             ConnectorKind::BitcoinCore => "bitcoincore",
             ConnectorKind::Advanzia => "advanzia",
+            ConnectorKind::Edenred => "edenred",
             ConnectorKind::SchwaebischHall => "schwaebischhall",
             ConnectorKind::EquatePlus => "equateplus",
             ConnectorKind::Ffb => "ffb",
@@ -112,7 +139,12 @@ impl ConnectorKind {
             ConnectorKind::Bhw => "bhw",
             ConnectorKind::Finpension => "finpension",
             ConnectorKind::Kontist => "kontist",
+            ConnectorKind::Bitcoin => "bitcoin",
             ConnectorKind::HanseaticBank => "hanseatic",
+            ConnectorKind::Monefit => "monefit",
+            ConnectorKind::GoAndGrow => "goandgrow",
+            ConnectorKind::AirPlus => "airplus",
+            ConnectorKind::AyvensBank => "ayvens",
         }
     }
     pub fn from_str(s: &str) -> Option<Self> {
@@ -163,12 +195,16 @@ impl ConnectorKind {
             ConnectorKind::Ibkr,
             ConnectorKind::Quirion,
             ConnectorKind::Sharinbox,
+            ConnectorKind::AxaShareplan,
+            ConnectorKind::UnionInvestment,
+            ConnectorKind::BerghausCie,
             ConnectorKind::Easybank,
             ConnectorKind::AlteLeipziger,
             ConnectorKind::VolkswagenBank,
             ConnectorKind::Uberspace,
             ConnectorKind::BitcoinCore,
             ConnectorKind::Advanzia,
+            ConnectorKind::Edenred,
             ConnectorKind::SchwaebischHall,
             ConnectorKind::EquatePlus,
             ConnectorKind::Ffb,
@@ -178,6 +214,11 @@ impl ConnectorKind {
             ConnectorKind::Bhw,
             ConnectorKind::Finpension,
             ConnectorKind::Kontist,
+            ConnectorKind::Monefit,
+            ConnectorKind::Bitcoin,
+            ConnectorKind::GoAndGrow,
+            ConnectorKind::AirPlus,
+            ConnectorKind::AyvensBank,
         ]
     }
 }
@@ -198,6 +239,8 @@ pub enum AccountKind {
     Cash,
     /// Planned loan / mortgage (Darlehen) – shown neutral, not alarming.
     Loan,
+    /// Order evidence account; not a bank balance.
+    Order,
 }
 
 impl AccountKind {
@@ -212,6 +255,7 @@ impl AccountKind {
             AccountKind::Brokerage => "brokerage",
             AccountKind::Cash => "cash",
             AccountKind::Loan => "loan",
+            AccountKind::Order => "order",
         }
     }
     pub fn from_str(s: &str) -> Self {
@@ -224,6 +268,7 @@ impl AccountKind {
             "brokerage" => AccountKind::Brokerage,
             "cash" => AccountKind::Cash,
             "loan" => AccountKind::Loan,
+            "order" => AccountKind::Order,
             _ => AccountKind::Checking,
         }
     }
@@ -239,6 +284,7 @@ impl AccountKind {
             AccountKind::Brokerage => "chart.line.uptrend.xyaxis",
             AccountKind::Cash => "eurosign.circle",
             AccountKind::Loan => "house",
+            AccountKind::Order => "shippingbox",
         }
     }
 }
@@ -437,6 +483,12 @@ pub struct Account {
     #[uniffi(default = None)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub bank_label: Option<String>,
+    /// When this account was last fetched on its own (#1716), Unix seconds;
+    /// `None` = never. The login's last sync counts for it as well: the later
+    /// of the two is the account's last fetch. Merged by the later value.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub last_fetch_unix: Option<i64>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -475,8 +527,129 @@ pub struct UserGroup {
     pub depth: u32,
     /// Sum of all EUR account balances in this group and its subgroups.
     pub balance_cents: i64,
+    /// The same sum per currency (#1844): other currencies alphabetically,
+    /// EUR last; only currencies of counted accounts (empty when none).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub balances: Vec<CurrencyAmount>,
     /// The group's own accounts (without those of its subgroups).
     pub accounts: Vec<Account>,
+}
+
+/// Financial role of a category (#931): determines how bookings in this
+/// category (and its sub-categories, via tree inheritance) count in KPIs and
+/// cashflow, independent of the category's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Enum)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum CategoryRole {
+    /// Everyday spending (default at top level).
+    #[default]
+    Consumption,
+    /// Regular income (seeded now for #931; flow classification changes land in step 3).
+    Income,
+    /// Salary / pension (seeded now for #931; pay-cycle integration lands in step 3).
+    Salary,
+    /// Saving & investing.
+    Investment,
+    /// Loans & debt.
+    Loan,
+    /// Neutral movement (e.g. transfers, outlays, deposits): the category makes its bookings
+    /// transfers, which count as neither income nor expense. Only a loan link overrides it
+    /// (the booking is then a loan payment).
+    Neutral,
+}
+
+impl CategoryRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Consumption => "consumption",
+            Self::Income => "income",
+            Self::Salary => "salary",
+            Self::Investment => "investment",
+            Self::Loan => "loan",
+            Self::Neutral => "neutral",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "consumption" => Some(Self::Consumption),
+            "income" => Some(Self::Income),
+            "salary" => Some(Self::Salary),
+            "investment" => Some(Self::Investment),
+            "loan" => Some(Self::Loan),
+            "neutral" => Some(Self::Neutral),
+            _ => None,
+        }
+    }
+
+    /// Initial financial role derived from a built-in category identity (#678 → #931).
+    pub(crate) fn from_builtin_role(builtin: &str) -> Option<Self> {
+        match builtin {
+            "Sparen & Investieren" => Some(Self::Investment),
+            "Kredite & Darlehen" => Some(Self::Loan),
+            "Umbuchungen" | "import:transfers" => Some(Self::Neutral),
+            "Einnahmen" => Some(Self::Income),
+            "Gehalt" => Some(Self::Salary),
+            _ => None,
+        }
+    }
+
+    /// Display name of the role, in the core's UI language.
+    pub fn label(self) -> &'static str {
+        crate::i18n::tr(match self {
+            Self::Consumption => "Konsum",
+            Self::Income => "Einkommen",
+            Self::Salary => "Gehalt",
+            Self::Investment => "Investment",
+            Self::Loan => "Darlehen",
+            Self::Neutral => "Neutral",
+        })
+    }
+
+    /// Whether choosing the role changes how bookings count. `Income` and `Salary`
+    /// are stored and inherited but have no effect yet (ADR 0003, #931).
+    pub fn has_effect(self) -> bool {
+        !matches!(self, Self::Income | Self::Salary)
+    }
+}
+
+/// One entry of the role picker of a category (#931).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CategoryRoleChoice {
+    /// What to pass to `Vault::set_category_role`; `None` = inherit from the parent.
+    pub role: Option<CategoryRole>,
+    pub label: String,
+    /// The category's current setting.
+    pub selected: bool,
+}
+
+/// The entries of the role picker for a category with `role` (`Category.role`) and
+/// `inherited_role` (`Category.inherited_role`): "inherit" first, then every role. A role
+/// without effect yet (`Income`, `Salary`) says so in its label (ADR 0003). Every front end
+/// shows this list as it is.
+pub fn category_role_choices(
+    role: Option<CategoryRole>,
+    inherited_role: CategoryRole,
+) -> Vec<CategoryRoleChoice> {
+    use CategoryRole::*;
+    let inherit = CategoryRoleChoice {
+        role: None,
+        label: crate::i18n::trf("Erben (aktuell: {0})", &[&inherited_role.label()]),
+        selected: role.is_none(),
+    };
+    let roles = [Consumption, Income, Salary, Investment, Loan, Neutral]
+        .into_iter()
+        .map(|r| CategoryRoleChoice {
+            role: Some(r),
+            label: if r.has_effect() {
+                r.label().to_string()
+            } else {
+                crate::i18n::trf("{0} (noch ohne Wirkung)", &[&r.label()])
+            },
+            selected: role == Some(r),
+        });
+    std::iter::once(inherit).chain(roles).collect()
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -484,7 +657,10 @@ pub struct UserGroup {
 pub struct Category {
     pub id: i64,
     pub parent_id: Option<i64>,
+    /// Localized display label, with a suffix for same-named siblings.
     pub name: String,
+    /// Localized name before any display suffix, for editing.
+    pub edit_name: String,
     pub sf_symbol: String,
     pub color_hex: String,
     pub sort_order: i32,
@@ -498,6 +674,16 @@ pub struct Category {
     pub total_cents: i64,
     pub transaction_count: u32,
     pub budget_cents: Option<i64>,
+    /// Explicit financial role of this category (#931). `None` inherits from the parent.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub role: Option<CategoryRole>,
+    /// Resolved financial role after inheriting down the category tree (root default: `Consumption`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub effective_role: CategoryRole,
+    /// The role this category gets when set to inherit: its parent's `effective_role`
+    /// (`Consumption` at the top level). The role picker shows it (#931).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub inherited_role: CategoryRole,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -577,6 +763,25 @@ pub struct Booking {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub tags: Vec<crate::tags::BookingTag>,
+    /// `none`, `refund`, `original`, or `both`, based on allocated endpoint roles.
+    #[uniffi(default = "none")]
+    #[cfg_attr(feature = "serde", serde(default = "no_refund_marker"))]
+    pub refund_marker: String,
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub refund_cents: i64,
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub refunded_cents: i64,
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub split_count: u32,
+}
+
+/// Serde default of `Booking::refund_marker` (JSON front ends): no refund link.
+#[cfg(feature = "serde")]
+fn no_refund_marker() -> String {
+    "none".into()
 }
 
 /// Dry-run result of a MoneyMoney import (nothing stored).
@@ -1189,6 +1394,7 @@ pub struct CategoryBudgetStatus {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TransactionSplit {
     pub id: i64,
+    pub uuid: String,
     pub transaction_id: i64,
     pub category_id: Option<i64>,
     pub amount_cents: i64,
@@ -1198,8 +1404,14 @@ pub struct TransactionSplit {
 #[derive(Debug, Clone, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TransactionSplitInput {
+    /// Existing part to retain; `None` creates a new UUID. Exception: when the edit removes
+    /// exactly one part of this signed amount, that part is referenced by a refund link and
+    /// exactly one new part has the amount, the new part inherits the removed UUID (and so the
+    /// link); `None` cannot force a new identity then. Without that inheritance (e.g. one part
+    /// split into two) the removed part's identity, and a link to it, are gone.
+    pub uuid: Option<String>,
     pub category_id: Option<i64>,
-    /// Same sign as the parent booking; all parts must add up to it.
+    /// All parts must add up to the parent booking.
     pub amount_cents: i64,
     pub note: String,
 }
@@ -1233,4 +1445,29 @@ pub struct TransferTemplate {
     pub recipient_bic: String,
     pub default_amount_cents: Option<i64>,
     pub default_purpose: String,
+}
+
+/// Order evidence for an account and inclusive date range; independent of paging and total switches.
+#[derive(Debug, Clone, Default, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct OrderAccountSummary {
+    pub order_count: u64,
+    pub credit_count: u64,
+    pub order_value_cents: i64,
+    pub credit_value_cents: i64,
+}
+
+/// Order evidence of a selection (one or several order accounts) in ONE
+/// booking currency, for an inclusive date range. `order_selection_summary`
+/// returns one entry per currency: different currencies are never added up.
+/// Primary display currency: EUR when present, else the entry with the
+/// largest order value (the app shows the rest as a separate note).
+#[derive(Debug, Clone, Default, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct OrderCurrencySummary {
+    pub currency: String,
+    pub order_count: u64,
+    pub credit_count: u64,
+    pub order_value_cents: i64,
+    pub credit_value_cents: i64,
 }

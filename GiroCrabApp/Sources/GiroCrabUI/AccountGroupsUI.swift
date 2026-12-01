@@ -120,7 +120,7 @@ struct AccountsSectionHeader: View {
                     .help("Neue Gruppe …")
                     .accessibilityLabel("Neue Gruppe")
                     Button { model.openGroupManager() } label: {
-                        Image(systemName: "gearshape").frame(width: 24, height: 18).contentShape(Rectangle())
+                        Image(systemName: "folder.badge.gearshape").frame(width: 24, height: 18).contentShape(Rectangle())
                     }
                     .help("Gruppen bearbeiten …")
                     .accessibilityLabel("Gruppen bearbeiten")
@@ -182,6 +182,23 @@ struct UserGroupHeader: View {
     var open: Bool = true
     var toggle: () -> Void = {}
 
+    /// A group of only order accounts shows an evidence sum — a positive
+    /// number (order sum after credits), no warning colour, no minus (#337);
+    /// mixed groups warn as before.
+    private var subtreeIsOrderOnly: Bool {
+        let subtree = model.userGroupSubtree(group.uuid).flatMap(\.accounts)
+        return !subtree.isEmpty && subtree.allSatisfy { $0.kind == .order }
+    }
+
+    private func groupSumColor(_ cents: Int64) -> AnyShapeStyle {
+        if subtreeIsOrderOnly { return AnyShapeStyle(Theme.secondary) }
+        return AnyShapeStyle(cents < 0 ? Theme.negative : Theme.secondary)
+    }
+
+    private func groupSumCents(_ cents: Int64) -> Int64 {
+        subtreeIsOrderOnly ? abs(cents) : cents
+    }
+
     var body: some View {
         HStack(spacing: 5) {
             Button(action: toggle) {
@@ -195,8 +212,9 @@ struct UserGroupHeader: View {
                 // the group's colour, like an account's icon (white when selected)
                 .foregroundStyle(selected || group.colorHex.isEmpty
                                  ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.readable(hex: group.colorHex)))
-                .frame(width: 20)
+                .modifier(SidebarIconColumn())
             Text(group.name).lineLimit(2).fixedSize(horizontal: false, vertical: true).sensitive(.labels)
+                .foregroundStyle(.primary)
             if !group.inTotal {
                 Image(systemName: "eye.slash")
                     .appFont(.caption)
@@ -205,13 +223,21 @@ struct UserGroupHeader: View {
                     .accessibilityLabel("Nicht in der Gesamtsumme")
             }
             Spacer()
-            Text(Money.format(group.balanceCents))
-                .sensitive(.amounts)
-                .appFont(.footnote, weight: .semibold) // same size as in SectionHeader (#602)
-                .monospacedDigit()
-                .fixedSize() // the name truncates, never the balance (#343)
-                .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(group.balanceCents < 0 ? Theme.negative : Theme.secondary))
-                .opacity(group.inTotal ? 1 : 0.6)
+            // one amount per currency, EUR last, like „Alle Konten“ (#1844);
+            // stacked, so several currencies never widen the row past the sidebar
+            let totals = group.balances.isEmpty
+                ? [CurrencyAmount(currency: "EUR", cents: group.balanceCents)] : group.balances
+            VStack(alignment: .trailing, spacing: 1) {
+                ForEach(totals, id: \.currency) { total in
+                    Text(Money.format(groupSumCents(total.cents), currency: total.currency))
+                        .sensitive(.amounts)
+                        .appFont(.footnote, weight: .semibold) // same size as in SectionHeader (#602)
+                        .monospacedDigit()
+                        .fixedSize() // the name truncates, never the balance (#343)
+                        .foregroundStyle(selected ? AnyShapeStyle(.primary) : groupSumColor(total.cents))
+                        .opacity(group.inTotal ? 1 : 0.6)
+                }
+            }
         }
         .appFont(.body, weight: .semibold) // as big as the account names
         .foregroundStyle(.secondary)

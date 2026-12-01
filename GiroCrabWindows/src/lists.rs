@@ -503,6 +503,7 @@ mod tests {
             file_name: format!("{id}.pdf"),
             size_bytes: size,
             source_url: String::new(),
+            link_url: String::new(),
             doc_date: date.into(),
             created_at: 0,
             seen: true,
@@ -622,6 +623,7 @@ mod tests {
                 id: 10 + i as i64,
                 parent_id: None,
                 name: (*n).into(),
+                edit_name: (*n).into(),
                 sf_symbol: String::new(),
                 color_hex: String::new(),
                 sort_order: 0,
@@ -631,6 +633,9 @@ mod tests {
                 total_cents: 0,
                 transaction_count: 0,
                 budget_cents: None,
+                role: None,
+                effective_role: girocrab_core::CategoryRole::Consumption,
+                inherited_role: girocrab_core::CategoryRole::Consumption,
             })
             .collect()
     }

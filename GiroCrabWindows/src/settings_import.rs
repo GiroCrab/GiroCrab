@@ -11,7 +11,8 @@ use girocrab_core::importers::amazon_orders::{
     Capture, bookings, is_asin, parse_date, price_cents,
 };
 use girocrab_core::importers::moneymoney_db::{
-    MoneyMoneyDbImportProgress, MoneyMoneyDbImportResult,
+    MoneyMoneyDbAccount, MoneyMoneyDbAccountChoice, MoneyMoneyDbImportProgress,
+    MoneyMoneyDbImportResult,
 };
 use girocrab_core::importers::moneymoney_import::{
     MmRow, fingerprint, parse_camt_statement, parse_csv_export, parse_export,
@@ -172,6 +173,35 @@ pub fn import_result_text(r: &MoneyMoneyImportResult) -> String {
             ""
         }
     )
+}
+
+/// The accounts a database import sends from here, without a target picker: each with its
+/// suggested kind and target. One whose IBAN fits several accounts (#1993) stays out, as
+/// neither a guess nor a new account is the user's choice; their number comes back for the result.
+pub fn db_account_choices(
+    accounts: &[MoneyMoneyDbAccount],
+) -> (Vec<MoneyMoneyDbAccountChoice>, usize) {
+    let choices = accounts
+        .iter()
+        .map(|a| MoneyMoneyDbAccountChoice {
+            mm_id: a.mm_id,
+            import: !a.target_needs_choice,
+            kind: a.suggested_kind,
+            target_account_id: a.existing_account_id,
+        })
+        .collect();
+    let left_out = accounts.iter().filter(|a| a.target_needs_choice).count();
+    (choices, left_out)
+}
+
+/// What the result adds for the accounts [`db_account_choices`] left out. A count, no names:
+/// the line stays on screen when privacy mode is switched on (like the export status).
+pub fn db_left_out_text(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => " 1 Konto nicht importiert, weil mehrere Konten zur IBAN passen.".into(),
+        n => format!(" {n} Konten nicht importiert, weil mehrere Konten zur IBAN passen."),
+    }
 }
 
 pub fn db_result_text(r: &MoneyMoneyDbImportResult) -> String {
@@ -375,11 +405,75 @@ pub fn parse_day(text: &str) -> Result<Option<String>, String> {
             _ => c.is_ascii_digit(),
         })
         && matches!(t[5..7].parse::<u32>(), Ok(1..=12))
-        && matches!(t[8..10].parse::<u32>(), Ok(1..=31));
+        && t[8..10].parse::<u32>().is_ok_and(|d| {
+            let (y, m) = (
+                t[..4].parse::<u32>().unwrap_or(0),
+                t[5..7].parse::<u32>().unwrap_or(0),
+            );
+            let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+            let days = match m {
+                2 if leap => 29,
+                2 => 28,
+                4 | 6 | 9 | 11 => 30,
+                _ => 31,
+            };
+            (1..=days).contains(&d)
+        });
     if ok {
         Ok(Some(t.to_string()))
     } else {
         Err(format!("„{t}“ ist kein Datum (JJJJ-MM-TT)."))
+    }
+}
+
+/// Period menu of the export tab (`settings_import_dialog.slint`): 0 this month, 1 this year,
+/// 2 all, 3 own Von/Bis, 4 the range of the main list.
+pub const PERIOD_CUSTOM: i32 = 3;
+pub const PERIOD_SELECTION: i32 = 4;
+
+/// Maps the period menu onto the core's `date_from` / `date_to` (like the Mac export sheet).
+/// `today` is `YYYY-MM-DD`; `list_from` is the start of the main list's range ("" = all).
+/// An own range with Von after Bis (or a malformed day) is an error.
+pub fn export_period(
+    preset: i32,
+    today: &str,
+    from: &str,
+    to: &str,
+    list_from: &str,
+) -> Result<(Option<String>, Option<String>), String> {
+    match preset {
+        0 => Ok((today.get(..7).map(|m| format!("{m}-01")), None)),
+        1 => Ok((today.get(..4).map(|y| format!("{y}-01-01")), None)),
+        PERIOD_CUSTOM => {
+            let (from, to) = (parse_day(from)?, parse_day(to)?);
+            match (&from, &to) {
+                (Some(f), Some(t)) if f > t => Err(format!(
+                    "„Von“ ({f}) liegt nach „Bis“ ({t}). Bitte den Zeitraum korrigieren."
+                )),
+                _ => Ok((from, to)),
+            }
+        }
+        PERIOD_SELECTION => parse_day(list_from).map(|from| (from, Some(today.to_string()))),
+        _ => Ok((None, None)),
+    }
+}
+
+/// Hint below the period row; empty = the export buttons are enabled.
+pub fn export_period_hint(preset: i32, from: &str, to: &str) -> String {
+    if preset != PERIOD_CUSTOM {
+        return String::new();
+    }
+    export_period(preset, "", from, to, "")
+        .err()
+        .unwrap_or_default()
+}
+
+/// CAMT version menu: 0 = `camt.053.001.02` (older programs), otherwise `camt.053.001.08`.
+pub fn camt_version(index: i32) -> girocrab_core::export::CamtVersion {
+    if index == 0 {
+        girocrab_core::export::CamtVersion::V02
+    } else {
+        girocrab_core::export::CamtVersion::V08
     }
 }
 
@@ -652,6 +746,70 @@ mod tests {
         assert_eq!(parse_day("2025-03-01"), Ok(Some("2025-03-01".into())));
         assert!(parse_day("01.03.2025").is_err());
         assert!(parse_day("2025-13-01").is_err());
+        assert!(parse_day("2026-02-30").is_err());
+        assert!(parse_day("2026-02-29").is_err());
+        assert!(parse_day("2026-04-31").is_err());
+        assert_eq!(parse_day("2024-02-29"), Ok(Some("2024-02-29".into())));
+        assert!(parse_day("1900-02-29").is_err());
+        assert_eq!(parse_day("2000-02-29"), Ok(Some("2000-02-29".into())));
+        assert!(export_period_hint(PERIOD_CUSTOM, "2026-02-30", "").contains("kein Datum"));
+    }
+
+    #[test]
+    fn export_period_presets() {
+        let t = "2026-11-23";
+        assert_eq!(
+            export_period(0, t, "", "", ""),
+            Ok((Some("2026-11-01".into()), None))
+        );
+        assert_eq!(
+            export_period(1, t, "", "", ""),
+            Ok((Some("2026-01-01".into()), None))
+        );
+        // Von/Bis only count for the own range, even when they are reversed.
+        assert_eq!(
+            export_period(2, t, "2026-04-01", "2026-03-31", ""),
+            Ok((None, None))
+        );
+    }
+
+    #[test]
+    fn custom_period_validation() {
+        let t = "2026-11-23";
+        assert_eq!(
+            export_period(PERIOD_CUSTOM, t, " 2026-02-01 ", "2026-03-31", ""),
+            Ok((Some("2026-02-01".into()), Some("2026-03-31".into())))
+        );
+        assert_eq!(
+            export_period(PERIOD_CUSTOM, t, "", "2026-03-31", ""),
+            Ok((None, Some("2026-03-31".into())))
+        );
+        assert!(export_period(PERIOD_CUSTOM, t, "2026-03-31", "2026-03-31", "").is_ok());
+        assert!(export_period(PERIOD_CUSTOM, t, "2026-04-01", "2026-03-31", "").is_err());
+        assert!(export_period(PERIOD_CUSTOM, t, "31.03.2026", "", "").is_err());
+        assert_eq!(
+            export_period_hint(PERIOD_CUSTOM, "2026-02-01", "2026-03-31"),
+            ""
+        );
+        assert!(
+            export_period_hint(PERIOD_CUSTOM, "2026-04-01", "2026-03-31").contains("liegt nach")
+        );
+        assert_eq!(export_period_hint(2, "2026-04-01", "2026-03-31"), "");
+    }
+
+    #[test]
+    fn selection_period_and_camt_version() {
+        let t = "2026-11-23";
+        assert_eq!(
+            export_period(PERIOD_SELECTION, t, "x", "y", "2026-08-25"),
+            Ok((Some("2026-08-25".into()), Some(t.into())))
+        );
+        assert_eq!(
+            export_period(PERIOD_SELECTION, t, "", "", ""),
+            Ok((None, Some(t.into())))
+        );
+        assert_eq!(camt_version(0), girocrab_core::export::CamtVersion::V02);
+        assert_eq!(camt_version(1), girocrab_core::export::CamtVersion::V08);
     }
 
     #[test]
@@ -758,5 +916,67 @@ mod tests {
         p.account_count = 3;
         p.account_name = "Giro".into();
         assert!(progress_text(&p).contains("Konto 2 von 3"));
+    }
+
+    fn db_account(
+        mm_id: i64,
+        name: &str,
+        existing: Option<i64>,
+        needs_choice: bool,
+    ) -> MoneyMoneyDbAccount {
+        MoneyMoneyDbAccount {
+            mm_id,
+            name: name.into(),
+            iban: "DE89370400440532013000".into(),
+            account_number: String::new(),
+            currency: "EUR".into(),
+            bank_code: String::new(),
+            bank_name: String::new(),
+            owner: String::new(),
+            group_name: String::new(),
+            mm_bank_id: None,
+            is_portfolio: false,
+            suggested_kind: girocrab_core::AccountKind::Checking,
+            existing_account_id: existing,
+            existing_account_name: None,
+            target_needs_choice: needs_choice,
+            booking_count: 0,
+            pending_count: 0,
+            holding_count: 0,
+            value_history_count: 0,
+            notes_count: 0,
+            first_date: None,
+            last_date: None,
+            statement_count: 0,
+            computed_balance_cents: 0,
+            balance_source: String::new(),
+            closed: false,
+            reused_account_id: None,
+            ambiguous_category_paths: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_account_needing_a_target_choice_is_left_out_and_counted() {
+        // #1993: no picker here, so neither the guess nor a new account
+        let (choices, left_out) = db_account_choices(&[
+            db_account(1, "Wallet EUR", Some(7), false),
+            db_account(2, "Wallet USD", None, true),
+        ]);
+        let sent: Vec<(i64, bool, Option<i64>)> = choices
+            .iter()
+            .map(|c| (c.mm_id, c.import, c.target_account_id))
+            .collect();
+        assert_eq!(sent, vec![(1, true, Some(7)), (2, false, None)]);
+        assert_eq!(left_out, 1);
+        // a count only: no account names in the status line (privacy mode)
+        let text = db_left_out_text(left_out);
+        assert_eq!(
+            text,
+            " 1 Konto nicht importiert, weil mehrere Konten zur IBAN passen."
+        );
+        assert!(!text.contains("Wallet"));
+        assert!(db_left_out_text(2).starts_with(" 2 Konten"));
+        assert_eq!(db_left_out_text(0), "");
     }
 }

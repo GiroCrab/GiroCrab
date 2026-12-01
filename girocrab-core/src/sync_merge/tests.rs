@@ -3,6 +3,7 @@ use std::sync::Arc;
 use rusqlite::{Connection, params};
 
 use super::*;
+use crate::offline::ManualBookingSetup;
 use crate::vault::Vault;
 
 fn temp_dir(tag: &str) -> std::path::PathBuf {
@@ -264,10 +265,6 @@ fn deleted_category_name_can_be_reused() {
     let db = v.db().unwrap();
     db.execute("INSERT INTO categories(name) VALUES ('Food')", [])
         .unwrap();
-    assert!(
-        db.execute("INSERT INTO categories(name) VALUES ('Food')", [])
-            .is_err()
-    );
     db.execute(
         "UPDATE categories SET deleted_ms = 1 WHERE name = 'Food'",
         [],
@@ -284,9 +281,82 @@ fn deleted_category_name_can_be_reused() {
         .map(|r| r.unwrap())
         .collect();
     assert_eq!(u.len(), 2);
-    // the deleted row keeps the path uuid, the new one gets a random one
-    assert_eq!(u[0], category_uuid_for_path(&["Food"]));
     assert_ne!(u[0], u[1]);
+}
+
+/// Backfill on a current vault: only starter provenance converges on the
+/// deterministic path key. Custom rows and importer rows (`import:` provenance)
+/// keep an identity of their own, so the same import on two devices stays two
+/// categories and never steals a starter row's key.
+#[test]
+fn uuid_backfill_matches_only_starter_provenance() {
+    let dir = temp_dir("fill-provenance");
+    let v = open(&dir, "a.db");
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO categories(name, builtin_role) VALUES ('Freizeit', 'Freizeit')",
+        [],
+    )
+    .unwrap();
+    db.execute("INSERT INTO categories(name) VALUES ('Hobby')", [])
+        .unwrap();
+    db.execute(
+        "INSERT INTO categories(name, builtin_role) VALUES ('Umbuchungen', 'import:transfers')",
+        [],
+    )
+    .unwrap();
+    fill_missing_uuids(&db).unwrap();
+    let uuid = |name: &str| -> String {
+        db.query_row("SELECT uuid FROM categories WHERE name = ?1", [name], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(uuid("Freizeit"), category_uuid_for_path(&["Freizeit"]));
+    assert_ne!(uuid("Hobby"), category_uuid_for_path(&["Hobby"]));
+    assert_ne!(
+        uuid("Umbuchungen"),
+        category_uuid_for_path(&["Umbuchungen"])
+    );
+}
+
+/// The other two branches of the backfill: rows from a v7 build (the v8 step) all take
+/// their path key, also custom and nested ones, so v7 devices keep matching; and a path
+/// key goes to one row only. The lowest id gets it, any later row with the same path
+/// (or a path whose key some row already holds) gets a random UUID.
+#[test]
+fn uuid_backfill_v7_takes_path_keys_and_never_reuses_one() {
+    let dir = temp_dir("fill-v7");
+    let v = open(&dir, "a.db");
+    let db = v.db().unwrap();
+    db.execute_batch(
+        "INSERT INTO categories(id, parent_id, name) VALUES (1, NULL, 'Hobby'), (2, 1, 'Modellbau');",
+    )
+    .unwrap();
+    fill_missing_sync_keys(&db, true).unwrap();
+    let uuid = |id: i64| -> String {
+        db.query_row("SELECT uuid FROM categories WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(uuid(1), category_uuid_for_path(&["Hobby"]));
+    assert_eq!(uuid(2), category_uuid_for_path(&["Hobby", "Modellbau"]));
+
+    // same-named starter siblings (allowed since v47) and a custom row already
+    // holding the key of a later starter row's path
+    db.execute_batch(&format!(
+        "INSERT INTO categories(id, parent_id, name, builtin_role) VALUES
+           (10, NULL, 'Freizeit', 'Freizeit'), (11, NULL, 'Freizeit', 'Freizeit');
+         INSERT INTO categories(id, parent_id, name, uuid) VALUES (12, NULL, 'Eigene', '{}');
+         INSERT INTO categories(id, parent_id, name, builtin_role) VALUES (13, NULL, 'Gesundheit', 'Gesundheit');",
+        category_uuid_for_path(&["Gesundheit"])
+    ))
+    .unwrap();
+    fill_missing_uuids(&db).unwrap();
+    assert_eq!(uuid(10), category_uuid_for_path(&["Freizeit"]));
+    assert_ne!(uuid(11), uuid(10));
+    assert_ne!(uuid(13), category_uuid_for_path(&["Gesundheit"]));
 }
 
 /// Two vaults built the same way, with a category, a booking and its stamps.
@@ -299,7 +369,7 @@ fn identical_pair(dir: &std::path::Path) -> (Arc<Vault>, Arc<Vault>) {
              INSERT INTO accounts(id, group_id, external_ref, name) VALUES (1, 1, 'DE1', 'A');
              INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, note_ms)
                  VALUES (1, 'e1', '2026-01-01', 5, 10);
-             INSERT INTO categories(name) VALUES ('Food');",
+             INSERT INTO categories(name, uuid) VALUES ('Food', 'shared-food');",
         )
         .unwrap();
         fill_missing_uuids(&db).unwrap();
@@ -406,11 +476,13 @@ fn editing_a_booking_stamps_only_that_field() {
                     1,
                     vec![
                         crate::models::TransactionSplitInput {
+                            uuid: None,
                             category_id: Some(cat),
                             amount_cents: 3,
                             note: String::new(),
                         },
                         crate::models::TransactionSplitInput {
+                            uuid: None,
                             category_id: None,
                             amount_cents: 2,
                             note: String::new(),
@@ -623,12 +695,12 @@ fn deleting_a_category_soft_deletes_it_its_children_and_rules() {
             .unwrap();
         }
         db.execute(
-            "INSERT INTO transaction_splits(id, transaction_id, category_id, amount_cents) VALUES (1, 2, ?1, -3)",
+            "INSERT INTO transaction_splits(id, transaction_id, category_id, amount_cents, uuid, position) VALUES (1, 2, ?1, -3, 'part-1', 0)",
             [child],
         )
         .unwrap();
         db.execute(
-            "INSERT INTO transaction_splits(id, transaction_id, category_id, amount_cents) VALUES (2, 2, ?1, -2)",
+            "INSERT INTO transaction_splits(id, transaction_id, category_id, amount_cents, uuid, position) VALUES (2, 2, ?1, -2, 'part-2', 1)",
             [other],
         )
         .unwrap();
@@ -1333,6 +1405,7 @@ fn soft_delete_world(v: &Vault) {
     v.set_category_budget(supermarkt, Some(250_00)).unwrap();
     v.set_category_budget(wohnen, Some(1500_00)).unwrap();
     let split = |cat: Option<i64>, cents: i64| crate::models::TransactionSplitInput {
+        uuid: None,
         category_id: cat,
         amount_cents: cents,
         note: "Teil".into(),
@@ -2019,7 +2092,7 @@ fn deleted_category_stays_deleted_against_older_edit() {
 }
 
 #[test]
-fn same_import_on_two_vaults_has_no_duplicate_categories() {
+fn starter_categories_converge_and_custom_categories_keep_separate_uuids() {
     let dir = temp_dir("cat-import");
     let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
     for v in [&a, &b] {
@@ -2032,7 +2105,7 @@ fn same_import_on_two_vaults_has_no_duplicate_categories() {
     assert!(cats > 1 && rules > 0);
     both_ways(&a, &b);
     for v in [&a, &b] {
-        assert_eq!(n(v, "SELECT count(*) FROM categories"), cats);
+        assert_eq!(n(v, "SELECT count(*) FROM categories"), cats + 1);
         assert_eq!(n(v, "SELECT count(*) FROM rules"), rules);
         assert_eq!(
             n(
@@ -2045,8 +2118,8 @@ fn same_import_on_two_vaults_has_no_duplicate_categories() {
 }
 
 #[test]
-fn independently_created_same_name_categories_are_combined() {
-    let dir = temp_dir("cat-combine");
+fn independently_created_same_name_category_trees_survive_sync() {
+    let dir = temp_dir("cat-separate");
     let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
     for (v, name, food, bio, rule) in [
         (&a, "Food", "aaaa", "cccc", "r-1"),
@@ -2078,19 +2151,17 @@ fn independently_created_same_name_categories_are_combined() {
         .unwrap();
         db.execute(
             "INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents,
-                 category_id, category_source, category_ms)
-             VALUES (1, 1, 'e1', '2026-01-01', -5, ?1, 'manual', 7)",
-            [f],
+                 category_id, category_source, category_ms, purpose)
+             VALUES (1, 1, ?2, '2026-01-01', -5, ?1, 'manual', 7, ?2)",
+            params![f, food],
         )
         .unwrap();
         db.execute(
-            "INSERT INTO transaction_splits(transaction_id, category_id, amount_cents) VALUES (1, ?1, -5)",
-            [c],
+            "INSERT INTO transaction_splits(transaction_id, category_id, amount_cents, uuid, position) VALUES (1, ?1, -5, ?2, 0)",
+            params![c, bio],
         )
         .unwrap();
     }
-    let stamp = n(&b, "SELECT name_ms FROM categories WHERE uuid = 'bbbb'")
-        .max(n(&a, "SELECT name_ms FROM categories WHERE uuid = 'aaaa'"));
     both_ways(&a, &b);
     for v in [&a, &b] {
         assert_eq!(
@@ -2098,50 +2169,226 @@ fn independently_created_same_name_categories_are_combined() {
                 v,
                 "SELECT uuid FROM categories WHERE deleted_ms IS NULL ORDER BY uuid"
             ),
-            vec!["aaaa", "cccc"]
+            ["aaaa", "bbbb", "cccc", "dddd"]
         );
         assert_eq!(
-            text(v, "SELECT merged_into FROM categories WHERE uuid = 'bbbb'"),
-            "aaaa"
-        );
-        assert_eq!(
-            n(v, "SELECT deleted_ms FROM categories WHERE uuid = 'bbbb'"),
-            stamp
-        );
-        assert_eq!(
-            text(v, "SELECT merged_into FROM categories WHERE uuid = 'dddd'"),
-            "cccc"
-        );
-        // bookings, splits, rules and children follow the survivor
-        assert_eq!(
-            text(
+            uuids(
                 v,
-                "SELECT c.uuid FROM transactions t JOIN categories c ON c.id = t.category_id"
+                "SELECT c.uuid FROM transactions t JOIN categories c ON c.id = t.category_id ORDER BY t.external_id"
             ),
-            "aaaa"
+            ["aaaa", "bbbb"]
         );
         assert_eq!(
-            text(
+            uuids(
                 v,
-                "SELECT c.uuid FROM transaction_splits s JOIN categories c ON c.id = s.category_id"
+                "SELECT c.uuid FROM transaction_splits s JOIN categories c ON c.id = s.category_id ORDER BY s.uuid"
             ),
-            "cccc"
+            ["cccc", "dddd"]
         );
         assert_eq!(
-            uuids(v, "SELECT uuid FROM rules WHERE deleted_ms IS NULL"),
-            vec!["r-1"]
-        );
-        assert_eq!(
-            text(v, "SELECT merged_into FROM rules WHERE uuid = 'r-2'"),
-            "r-1"
-        );
-        assert_eq!(
-            text(
+            uuids(
                 v,
-                "SELECT c.uuid FROM rules r JOIN categories c ON c.id = r.category_id WHERE r.uuid = 'r-2'"
+                "SELECT c.uuid FROM rules r JOIN categories c ON c.id = r.category_id WHERE r.deleted_ms IS NULL ORDER BY r.uuid"
             ),
-            "aaaa"
+            ["aaaa", "bbbb"]
         );
+        let cats = v.list_categories(None, None).unwrap();
+        assert!(
+            cats.iter()
+                .any(|c| c.name == "food (2)" && c.edit_name == "food")
+        );
+        assert!(cats.iter().any(|c| c.path == "food (2) › Bio"));
+        assert_eq!(
+            uuids(
+                v,
+                "SELECT p.uuid FROM categories c JOIN categories p ON p.id = c.parent_id WHERE c.uuid IN ('cccc', 'dddd') ORDER BY c.uuid"
+            ),
+            ["aaaa", "bbbb"]
+        );
+    }
+}
+
+/// #1869: three devices with same-named sibling categories where a third device
+/// renames and moves one of them must converge to the exact same category tree
+/// and booking placement in every pairwise merge order.
+#[test]
+fn three_vault_same_name_categories_with_rename_and_move_converge_in_every_order() {
+    let orders = [
+        [(0, 1), (0, 2), (1, 2)],
+        [(0, 1), (1, 2), (0, 2)],
+        [(0, 2), (0, 1), (1, 2)],
+        [(0, 2), (1, 2), (0, 1)],
+        [(1, 2), (0, 1), (0, 2)],
+        [(1, 2), (0, 2), (0, 1)],
+    ];
+    let tree = |v: &Vault| -> Vec<(String, String, String)> {
+        let db = v.db().unwrap();
+        let mut st = db
+            .prepare(
+                "SELECT c.uuid, c.name, IFNULL(p.uuid, '')
+                 FROM categories c
+                 LEFT JOIN categories p ON p.id = c.parent_id
+                 WHERE c.deleted_ms IS NULL
+                 ORDER BY c.uuid",
+            )
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let placements = |v: &Vault| -> Vec<(String, String)> {
+        let db = v.db().unwrap();
+        let mut st = db
+            .prepare(
+                "SELECT t.external_id, c.uuid
+                 FROM transactions t
+                 JOIN categories c ON c.id = t.category_id
+                 WHERE t.deleted_ms IS NULL
+                 ORDER BY t.external_id",
+            )
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let expected_tree = vec![
+        ("cat-p".to_string(), "Privat".to_string(), String::new()),
+        ("cat-x".to_string(), "Food".to_string(), String::new()),
+        (
+            "cat-y".to_string(),
+            "Groceries".to_string(),
+            "cat-p".to_string(),
+        ),
+    ];
+    let expected_placements = vec![
+        ("tx-x".to_string(), "cat-x".to_string()),
+        ("tx-y".to_string(), "cat-y".to_string()),
+        ("tx-z".to_string(), "cat-y".to_string()),
+    ];
+
+    for dir_mask in 0u8..8 {
+        for order in orders {
+            let tmp = crate::test_support::TempDir::new("cat-3way");
+            let vaults = [
+                open(tmp.path(), "a.db"),
+                open(tmp.path(), "b.db"),
+                open(tmp.path(), "c.db"),
+            ];
+            for v in &vaults {
+                shared_account(v);
+            }
+
+            // Device A: category X ("Food") + parent P ("Privat") + booking tx-x in X.
+            let p_a = vaults[0]
+                .create_category("Privat".into(), None, "tag".into(), "#111111".into())
+                .unwrap();
+            let x_a = vaults[0]
+                .create_category("Food".into(), None, "tag".into(), "#111111".into())
+                .unwrap();
+            {
+                let db = vaults[0].db().unwrap();
+                db.execute(
+                    "UPDATE categories SET uuid = 'cat-p', name_ms = 10, parent_ms = 10 WHERE id = ?1",
+                    [p_a],
+                )
+                .unwrap();
+                db.execute(
+                    "UPDATE categories SET uuid = 'cat-x', name_ms = 10, parent_ms = 10 WHERE id = ?1",
+                    [x_a],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents,
+                         category_id, category_source, category_ms, purpose)
+                     VALUES (1, 1, 'tx-x', '2026-01-01', -100, ?1, 'manual', 10, 'tx-x')",
+                    [x_a],
+                )
+                .unwrap();
+            }
+
+            // Device B: same-named sibling Y ("Food", larger UUID) + booking tx-y in Y.
+            let y_b = vaults[1]
+                .create_category("Food".into(), None, "tag".into(), "#111111".into())
+                .unwrap();
+            {
+                let db = vaults[1].db().unwrap();
+                db.execute(
+                    "UPDATE categories SET uuid = 'cat-y', name_ms = 10, parent_ms = 10 WHERE id = ?1",
+                    [y_b],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents,
+                         category_id, category_source, category_ms, purpose)
+                     VALUES (1, 1, 'tx-y', '2026-01-02', -200, ?1, 'manual', 10, 'tx-y')",
+                    [y_b],
+                )
+                .unwrap();
+            }
+
+            // Device C: same Y, later renamed to "Groceries" and moved under P + booking tx-z in Y.
+            let p_c = vaults[2]
+                .create_category("Privat".into(), None, "tag".into(), "#111111".into())
+                .unwrap();
+            let y_c = vaults[2]
+                .create_category(
+                    "Groceries".into(),
+                    Some(p_c),
+                    "tag".into(),
+                    "#111111".into(),
+                )
+                .unwrap();
+            {
+                let db = vaults[2].db().unwrap();
+                db.execute(
+                    "UPDATE categories SET uuid = 'cat-p', name_ms = 10, parent_ms = 10 WHERE id = ?1",
+                    [p_c],
+                )
+                .unwrap();
+                db.execute(
+                    "UPDATE categories SET uuid = 'cat-y', name_ms = 20, parent_ms = 20 WHERE id = ?1",
+                    [y_c],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents,
+                         category_id, category_source, category_ms, purpose)
+                     VALUES (1, 1, 'tx-z', '2026-01-03', -300, ?1, 'manual', 20, 'tx-z')",
+                    [y_c],
+                )
+                .unwrap();
+            }
+
+            // Run the pairwise schedule, then one more pass so every device has seen every update.
+            for _ in 0..2 {
+                for (step, &(i, j)) in order.iter().enumerate() {
+                    if (dir_mask >> step) & 1 != 0 {
+                        both_ways(&vaults[j], &vaults[i]);
+                    } else {
+                        both_ways(&vaults[i], &vaults[j]);
+                    }
+                }
+            }
+
+            for (idx, v) in vaults.iter().enumerate() {
+                assert_eq!(
+                    tree(v),
+                    expected_tree,
+                    "vault {idx}, dir_mask={dir_mask:#05b}, order={order:?}"
+                );
+                assert_eq!(
+                    placements(v),
+                    expected_placements,
+                    "vault {idx}, dir_mask={dir_mask:#05b}, order={order:?}"
+                );
+            }
+            for &(i, j) in &order {
+                assert_zero(&merge(&vaults[i], &vaults[j]));
+                assert_zero(&merge(&vaults[j], &vaults[i]));
+            }
+        }
     }
 }
 
@@ -2206,15 +2453,65 @@ fn rule_edit_newest_wins_and_deleted_rule_stays_deleted() {
     }
 }
 
+/// A v7 snapshot receives a migration UUID. An unrelated local category with the same
+/// name retains its own identity and provenance.
+#[test]
+fn v7_snapshot_keeps_same_named_category_with_a_distinct_uuid() {
+    let dir = temp_dir("v7-role");
+    let a = open(&dir, "a.db");
+    let own = a
+        .create_category("Umbuchungen".into(), None, "tag".into(), "#123456".into())
+        .unwrap();
+    a.db()
+        .unwrap()
+        .execute("UPDATE categories SET uuid = 'u-own' WHERE id = ?1", [own])
+        .unwrap();
+    let (_, symbol, color, _) = crate::demo::STARTER_TREE
+        .iter()
+        .find(|(name, ..)| *name == "Umbuchungen")
+        .unwrap();
+    let path = dir.join("old.db").to_string_lossy().to_string();
+    {
+        let conn = Connection::open(&path).unwrap();
+        Vault::apply_key(&conn, &[7u8; 32]).unwrap();
+        conn.execute_batch(crate::vault::SCHEMA).unwrap();
+        crate::user_groups::migrate(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO categories(id, name, sf_symbol, color_hex) VALUES (1, 'Umbuchungen', ?1, ?2)",
+            params![symbol, color],
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA user_version = 7;").unwrap();
+    }
+    a.merge_other_vault(path, vec![7u8; 32]).unwrap();
+    let cats = a.list_categories(None, None).unwrap();
+    assert_eq!(cats.len(), 2);
+    let builtin: Option<String> = a
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT builtin_role FROM categories WHERE id = ?1",
+            [own],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(builtin, None);
+}
+
 #[test]
 fn v7_snapshot_cannot_revive_deleted_category() {
     let dir = temp_dir("v7-revive");
     let a = open(&dir, "a.db");
-    // A created "Essen", renamed it "Food" (uuid stays the "Essen" path uuid)
+    // A and the v7 snapshot share the historical sync identity for "Food".
     let food = a
-        .create_category("Essen".into(), None, "tag".into(), "#111111".into())
+        .create_category("Food".into(), None, "tag".into(), "#111111".into())
         .unwrap();
-    a.update_category(food, "Food".into(), None, "tag".into(), "#111111".into())
+    a.db()
+        .unwrap()
+        .execute(
+            "UPDATE categories SET uuid = ?1 WHERE id = ?2",
+            params![category_uuid_for_path(&["Food"]), food],
+        )
         .unwrap();
     a.save_rule(plain_rule(food, "lidl")).unwrap();
     // an old (v7) device got "Food" and its rule before A deleted them
@@ -2430,6 +2727,7 @@ fn each_order(tag: &str, setup: impl Fn(&Vault, &Vault), check: impl Fn(&Vault))
 
 fn split(category_id: Option<i64>, amount_cents: i64) -> crate::models::TransactionSplitInput {
     crate::models::TransactionSplitInput {
+        uuid: None,
         category_id,
         amount_cents,
         note: String::new(),
@@ -2715,6 +3013,122 @@ fn edited_text_syncs() {
 }
 
 #[test]
+fn incoming_splits_must_match_the_kept_bank_booking_amount() {
+    let dir = temp_dir("split-amount-sync");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let account = a
+        .create_offline_account(
+            "Wallet".into(),
+            crate::models::AccountKind::Cash,
+            "EUR".into(),
+            0,
+        )
+        .unwrap();
+    let mut setup = ManualBookingSetup {
+        booking_date: "2026-01-01".into(),
+        amount_cents: -500,
+        counterparty: "Shop".into(),
+        purpose: String::new(),
+        category_id: None,
+        note: String::new(),
+    };
+    let id = a.save_manual_booking(account, None, setup.clone()).unwrap();
+    exec(
+        &a,
+        &format!("UPDATE transactions SET external_id='bank-booking' WHERE id={id}"),
+    );
+    a.set_transaction_splits(id, vec![split(None, -200), split(None, -300)])
+        .unwrap();
+    merge(&b, &a);
+    let other_id = n(&b, "SELECT id FROM transactions LIMIT 1");
+    let before: Vec<_> = b
+        .list_transaction_splits(other_id)
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.uuid, p.amount_cents))
+        .collect();
+    // the first merge carried both parts over unchanged
+    assert_eq!(
+        before,
+        a.list_transaction_splits(id)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.uuid, p.amount_cents))
+            .collect::<Vec<_>>()
+    );
+    let stamp = n(&b, "SELECT splits_ms FROM transactions LIMIT 1");
+    setup.amount_cents = -1000;
+    a.save_manual_booking_with_splits(
+        account,
+        Some(id),
+        setup,
+        Some(vec![split(None, -400), split(None, -600)]),
+    )
+    .unwrap();
+    merge(&b, &a);
+    assert_eq!(n(&b, "SELECT amount_cents FROM transactions LIMIT 1"), -500);
+    assert_eq!(n(&b, "SELECT splits_ms FROM transactions LIMIT 1"), stamp);
+    assert_eq!(
+        b.list_transaction_splits(other_id)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.uuid, p.amount_cents))
+            .collect::<Vec<_>>(),
+        before
+    );
+    a.set_transaction_splits(id, vec![]).unwrap();
+    merge(&b, &a);
+    assert!(b.list_transaction_splits(other_id).unwrap().is_empty());
+}
+
+#[test]
+fn split_merge_preserves_uuids_and_winners_order() {
+    for a_first in [true, false] {
+        let (a, b) = booking_pair("split-identities");
+        a.set_transaction_splits(
+            1,
+            vec![split(None, -200), split(Some(cat(&a, "Food")), -300)],
+        )
+        .unwrap();
+        let parts = a.list_transaction_splits(1).unwrap();
+        merge(&b, &a);
+        assert_eq!(
+            a.list_transaction_splits(1)
+                .unwrap()
+                .iter()
+                .map(|p| &p.uuid)
+                .collect::<Vec<_>>(),
+            b.list_transaction_splits(1)
+                .unwrap()
+                .iter()
+                .map(|p| &p.uuid)
+                .collect::<Vec<_>>()
+        );
+        let mut retained = split(None, -250);
+        retained.uuid = Some(parts[0].uuid.clone());
+        let mut moved = split(Some(cat(&b, "Fun")), -250);
+        moved.uuid = Some(parts[1].uuid.clone());
+        b.set_transaction_splits(1, vec![moved, retained]).unwrap();
+        exec(&a, "UPDATE transactions SET splits_ms=100 WHERE id=1");
+        exec(&b, "UPDATE transactions SET splits_ms=200 WHERE id=1");
+        if a_first {
+            both_ways(&a, &b);
+        } else {
+            both_ways(&b, &a);
+        }
+        for v in [&a, &b] {
+            let result = v.list_transaction_splits(1).unwrap();
+            assert_eq!(
+                result.iter().map(|p| p.uuid.as_str()).collect::<Vec<_>>(),
+                vec![parts[1].uuid.as_str(), parts[0].uuid.as_str()]
+            );
+            assert!(result.iter().all(|p| p.amount_cents == -250));
+        }
+        assert_eq!(merge(&b, &a).bookings_updated, 0);
+    }
+}
+
+#[test]
 fn newer_split_set_replaces_older() {
     each_order(
         "bk-splits",
@@ -2756,6 +3170,289 @@ fn newer_split_set_replaces_older() {
         },
         |v| assert!(splits_of(v, 1).is_empty()),
     );
+}
+
+#[test]
+fn unstamped_amount_conflict_keeps_each_fitting_allocation() {
+    // Unstamped amounts may differ on both sides (each import keeps its own
+    // contract), so no allocation can sum to both rows: like a bank booking's
+    // parts (#714), the incoming allocation is no candidate unless it sums to
+    // the amount the row keeps. Each side keeps its own amount with the
+    // allocation and stamp that fit it — in both merge orders (#1471). The
+    // amounts differ, so the vaults do not converge (no `each_order`).
+    for a_first in [true, false] {
+        let (a, b) = booking_pair("bk-splits-amt");
+        exec(
+            &b,
+            "UPDATE transactions SET amount_cents = -400 WHERE id = 1",
+        );
+        b.set_transaction_splits(1, vec![split(None, -300), split(None, -100)])
+            .unwrap();
+        exec(&b, "UPDATE transactions SET splits_ms = 100 WHERE id = 1");
+        a.set_transaction_splits(1, vec![split(None, -350), split(None, -150)])
+            .unwrap();
+        exec(&a, "UPDATE transactions SET splits_ms = 200 WHERE id = 1");
+        if a_first {
+            merge(&a, &b);
+            merge(&b, &a);
+        } else {
+            merge(&b, &a);
+            merge(&a, &b);
+        }
+        let check = |v: &Vault, amount: i64, stamp: i64, parts: &[&str]| {
+            let (stored, stored_stamp, sum): (i64, i64, i64) = v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT amount_cents, splits_ms,
+                            (SELECT IFNULL(SUM(amount_cents), 0) FROM transaction_splits
+                              WHERE transaction_id = 1)
+                     FROM transactions WHERE id = 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                splits_of(v, 1),
+                parts.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
+                "the allocation that fits the row's own amount stays"
+            );
+            assert_eq!(
+                (stored, stored_stamp),
+                (amount, stamp),
+                "the fitting allocation stays, stamp included"
+            );
+            assert_eq!(
+                sum, amount,
+                "the stored allocation sums to the row's own amount"
+            );
+        };
+        check(&a, -500, 200, &["-:-150", "-:-350"]);
+        check(&b, -400, 100, &["-:-100", "-:-300"]);
+    }
+}
+
+#[test]
+fn corrected_amount_to_zero_leaves_no_parts_of_the_previous_amount() {
+    // A corrected its booking to 0 (stamped) and dropped the parts, as
+    // `heal_amazon_amounts` does; B still holds the allocation of the previous
+    // amount. The clearing allocation of the correcting side is the consistent
+    // state: it is not the empty vector of a 0-€ booking that exists only
+    // through its parts, so the row ends up at 0 without parts (#1471).
+    let dir = temp_dir("bk-splits-zero");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    shared_account(&a);
+    exec(
+        &a,
+        "INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents, counterparty)
+         VALUES (1, 1, 'e1', '2026-01-01', -1000, 'Shop')",
+    );
+    merge(&b, &a);
+    let id = n(&b, "SELECT id FROM transactions LIMIT 1");
+    b.set_transaction_splits(id, vec![split(None, -600), split(None, -400)])
+        .unwrap();
+    // A: stamped correction to 0, parts dropped the way the heal does it (by SQL:
+    // `set_transaction_splits` refuses to clear a 0-€ booking)
+    exec(
+        &a,
+        "DELETE FROM transaction_splits WHERE transaction_id = 1;
+         UPDATE transactions SET amount_cents = 0, amount_ms = 500, splits_ms = 500 WHERE id = 1",
+    );
+    merge(&b, &a);
+    assert_eq!(
+        (
+            n(&b, "SELECT amount_cents FROM transactions LIMIT 1"),
+            n(
+                &b,
+                "SELECT IFNULL(SUM(amount_cents), 0) FROM transaction_splits"
+            ),
+        ),
+        (0, 0),
+        "0 without parts: the old allocation summed to the previous amount"
+    );
+}
+
+#[test]
+fn returning_amount_follows_the_split_stamps() {
+    // B keeps the allocation of -1000 (stamp 300) while it is offline. A
+    // corrects the amount to -2000 and back to -1000 (stamped 350) with its
+    // parts cleared at `clear` before B merges once. The parts follow their own
+    // stamps for the amount the row keeps: a fitting allocation that is the
+    // newer edit stays, a newer clear wins — in either merge order. A clear
+    // never returns over the allocation it replaced: the heal stamps its clear
+    // above the parts it drops (review #1471).
+    for (clear, keeps) in [(200, true), (400, false)] {
+        let dir = temp_dir(&format!("bk-splits-return-{clear}"));
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        shared_account(&a);
+        exec(
+            &a,
+            "INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents, counterparty)
+             VALUES (1, 1, 'e1', '2026-01-01', -1000, 'Shop')",
+        );
+        merge(&b, &a);
+        let id = n(&b, "SELECT id FROM transactions LIMIT 1");
+        b.set_transaction_splits(id, vec![split(None, -600), split(None, -400)])
+            .unwrap();
+        exec(
+            &b,
+            &format!("UPDATE transactions SET splits_ms = 300 WHERE id = {id}"),
+        );
+        // A: the correction away and back, both stamped, parts cleared at `clear`
+        exec(
+            &a,
+            &format!(
+                "UPDATE transactions SET amount_cents = -2000, amount_ms = 250, splits_ms = {clear}
+                 WHERE id = 1"
+            ),
+        );
+        exec(
+            &a,
+            "UPDATE transactions SET amount_cents = -1000, amount_ms = 350 WHERE id = 1",
+        );
+        merge(&b, &a);
+        merge(&a, &b);
+        let expected: Vec<String> = if keeps {
+            ["-:-400", "-:-600"].iter().map(|p| p.to_string()).collect()
+        } else {
+            Vec::new()
+        };
+        assert_eq!(splits_of(&a, 1), expected, "clear at {clear}");
+        assert_eq!(splits_of(&b, id), expected, "clear at {clear}");
+        for v in [&a, &b] {
+            assert_eq!(
+                n(v, "SELECT amount_ms FROM transactions LIMIT 1"),
+                350,
+                "the correction's stamp travels"
+            );
+        }
+    }
+}
+
+#[test]
+fn rejected_allocation_does_not_become_a_higher_clear() {
+    // Three peers (#1471): A corrected the amount to -2000 (stamp 200)
+    // and holds the explicit clear at 200, B still has the unstamped old
+    // -1000 amount with its fitting allocation at 300, C re-allocated to
+    // the corrected amount at 250. Whatever the delivery order, C's
+    // fitting allocation must survive — B's rejected allocation must not
+    // turn into a synthetic clear above it.
+    for order in [0, 1] {
+        let dir = temp_dir("bk-splits-3p");
+        let (a, b, c) = (open(&dir, "a.db"), open(&dir, "b.db"), open(&dir, "c.db"));
+        for v in [&a, &b, &c] {
+            shared_account(v);
+            exec(
+                v,
+                "INSERT INTO transactions(id, account_id, external_id, booking_date,
+                     amount_cents, counterparty)
+                 VALUES (1, 1, 'e1', '2026-01-01', -2000, 'Shop')",
+            );
+        }
+        // A: corrected amount + explicit clear
+        exec(&a, "UPDATE transactions SET amount_ms = 200 WHERE id = 1");
+        a.set_transaction_splits(1, vec![]).unwrap();
+        exec(&a, "UPDATE transactions SET splits_ms = 200 WHERE id = 1");
+        // B: unstamped old amount with its fitting allocation
+        exec(
+            &b,
+            "UPDATE transactions SET amount_cents = -1000 WHERE id = 1",
+        );
+        b.set_transaction_splits(1, vec![split(None, -600), split(None, -400)])
+            .unwrap();
+        exec(&b, "UPDATE transactions SET splits_ms = 300 WHERE id = 1");
+        // C: re-allocated to the corrected amount
+        c.set_transaction_splits(1, vec![split(None, -1200), split(None, -800)])
+            .unwrap();
+        exec(
+            &c,
+            "UPDATE transactions SET amount_ms = 200, splits_ms = 250 WHERE id = 1",
+        );
+
+        if order == 0 {
+            merge(&a, &b);
+        } else {
+            merge(&b, &a);
+        }
+        both_ways(&a, &c);
+        both_ways(&a, &b);
+        for v in [&a, &b, &c] {
+            assert_eq!(
+                splits_of(v, 1),
+                ["-:-1200", "-:-800"],
+                "C's fitting allocation survives (order {order})"
+            );
+        }
+        // an ordinary newer explicit clear still wins
+        b.set_transaction_splits(1, vec![]).unwrap();
+        exec(&b, "UPDATE transactions SET splits_ms = 400 WHERE id = 1");
+        both_ways(&a, &b);
+        both_ways(&a, &c);
+        for v in [&a, &b, &c] {
+            assert!(
+                splits_of(v, 1).is_empty(),
+                "the newer clear wins (order {order})"
+            );
+        }
+    }
+}
+
+#[test]
+fn double_rejection_keeps_a_fitting_allocation() {
+    // Two peers hold allocations of a superseded amount while a third
+    // re-allocated to the final one with a stamp older than the
+    // correction (#1471): a rejection carries no clock, so its clear
+    // must not outrank that fitting allocation — whatever the delivery
+    // order.
+    for order in [0, 1] {
+        let dir = temp_dir("bk-splits-2rej");
+        let (a, b, c) = (open(&dir, "a.db"), open(&dir, "b.db"), open(&dir, "c.db"));
+        for v in [&a, &b, &c] {
+            shared_account(v);
+            exec(
+                v,
+                "INSERT INTO transactions(id, account_id, external_id, booking_date,
+                     amount_cents, counterparty)
+                 VALUES (1, 1, 'e1', '2026-01-01', -1000, 'Shop')",
+            );
+        }
+        // A and B allocate the original -1000 amount…
+        a.set_transaction_splits(1, vec![split(None, -600), split(None, -400)])
+            .unwrap();
+        b.set_transaction_splits(1, vec![split(None, -550), split(None, -450)])
+            .unwrap();
+        // …then a correction to -2000 supersedes it on every peer
+        for v in [&a, &b, &c] {
+            exec(
+                v,
+                "UPDATE transactions SET amount_cents = -2000, amount_ms = 500 WHERE id = 1",
+            );
+        }
+        exec(&a, "UPDATE transactions SET splits_ms = 400 WHERE id = 1");
+        exec(&b, "UPDATE transactions SET splits_ms = 300 WHERE id = 1");
+        // C re-allocates the corrected amount, stamped before the
+        // correction's own stamp
+        c.set_transaction_splits(1, vec![split(None, -1200), split(None, -800)])
+            .unwrap();
+        exec(&c, "UPDATE transactions SET splits_ms = 450 WHERE id = 1");
+
+        if order == 0 {
+            // the rejected pair meets first: their clear must stay below
+            // C's older fitting allocation
+            merge(&a, &b);
+            both_ways(&a, &c);
+        } else {
+            both_ways(&a, &c);
+        }
+        both_ways(&a, &b);
+        for v in [&a, &b, &c] {
+            assert_eq!(
+                splits_of(v, 1),
+                ["-:-1200", "-:-800"],
+                "the fitting allocation survives (order {order})"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2908,6 +3605,50 @@ fn booking_on_deleted_category_ends_uncategorised() {
                 0
             );
         },
+    );
+}
+
+/// Review of #1833, finding 1, decided: a redirect from an older build's snapshot is followed
+/// like any other, so every device converges; this vault's own bookings move to the survivor.
+/// Builds before v47 still combine same-named categories by themselves. An older build refuses
+/// v47 snapshots (`SchemaTooNew`), so it only gets a same-named pair to combine from another
+/// device that is also still on the old version: with three or more devices on mixed
+/// versions, an automatic combination can still reach updated devices until all are updated.
+#[test]
+fn older_snapshot_redirect_is_followed() {
+    let dir = temp_dir("old-redirect");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    for v in [&a, &b] {
+        shared_account(v);
+    }
+    exec(
+        &a,
+        "INSERT INTO categories(id, name, uuid, name_ms) VALUES (101, 'Sparen', 'u-x', 1), (102, 'Sparen', 'u-y', 1);
+         INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents, category_id, category_ms)
+             VALUES (1, 1, 'e1', '2026-01-01', -500, 101, 100);",
+    );
+    // b, written by a v45 build that combined `u-x` into `u-y`
+    exec(
+        &b,
+        "INSERT INTO categories(id, name, uuid, name_ms) VALUES (102, 'Sparen', 'u-y', 1);
+         INSERT INTO categories(id, name, uuid, name_ms, deleted_ms, merged_into)
+             VALUES (101, 'Sparen', 'u-x', 1, 5, 'u-y');
+         PRAGMA user_version = 45;",
+    );
+    merge(&a, &b);
+    assert_eq!(
+        text(
+            &a,
+            "SELECT c.uuid FROM transactions t JOIN categories c ON c.id = t.category_id WHERE t.id = 1"
+        ),
+        "u-y"
+    );
+    assert_eq!(
+        n(
+            &a,
+            "SELECT count(*) FROM categories WHERE uuid = 'u-x' AND deleted_ms IS NOT NULL"
+        ),
+        1
     );
 }
 
@@ -3733,6 +4474,109 @@ fn loan_links_skip_deleted_bookings_and_match_by_key() {
     }
 }
 
+/// #1591: the #998 mark "state unknown" goes with the archive state. A device that gets a
+/// repaired account by merge gets the mark too (its next import gives the account MoneyMoney's
+/// state); a choice made there later ends the mark on every device.
+#[test]
+fn the_repair_mark_travels_with_the_archive_state() {
+    use crate::importers::moneymoney_db::archive_unknown;
+    let tmp = crate::test_support::TempDir::new("archive-note");
+    let dir = tmp.path();
+    let (a, b) = (open(dir, "a.db"), open(dir, "b.db"));
+    // what step 38 leaves on A: active, stamped just after the import's archive, marked;
+    // B has never seen the account
+    exec(
+        &a,
+        "INSERT INTO account_groups(id, name) VALUES (1, 'G');
+         INSERT INTO accounts(id, group_id, external_ref, name, archived_ms, archive_unknown)
+             VALUES (1, 1, 'moneymoney-db:1:abcd', 'Karte', 1790001000124, 1);",
+    );
+    fill_missing_uuids(&a.db().unwrap()).unwrap();
+    both_ways(&a, &b);
+    let karte = n(&b, "SELECT id FROM accounts WHERE name = 'Karte'");
+    assert_eq!(archive_unknown(&b.db().unwrap()).unwrap(), vec![karte]);
+    // archived and reactivated on B: stays active, A's mark ends too
+    b.set_account_archived(karte, true).unwrap();
+    b.set_account_archived(karte, false).unwrap();
+    both_ways(&a, &b);
+    for v in [&a, &b] {
+        assert!(archive_unknown(&v.db().unwrap()).unwrap().is_empty());
+    }
+    assert_eq!(
+        n(
+            &a,
+            "SELECT archived_unix IS NULL FROM accounts WHERE id = 1"
+        ),
+        1
+    );
+}
+
+/// #998: step 38 stamps its reactivation one millisecond after the wrong archive, so two devices
+/// that repaired the same account carry the same stamp and keep their marks, while a choice made
+/// later on another device still wins over the repair.
+#[test]
+fn repairs_of_one_account_agree_and_a_later_choice_wins() {
+    use crate::importers::moneymoney_db::archive_unknown;
+    let tmp = crate::test_support::TempDir::new("archive-repair");
+    let dir = tmp.path();
+    let (a, b) = (open(dir, "a.db"), open(dir, "b.db"));
+    for v in [&a, &b] {
+        // what step 38 leaves: active, stamped just after the import's archive, marked
+        exec(
+            v,
+            "INSERT INTO account_groups(id, name) VALUES (1, 'G');
+             INSERT INTO accounts(id, group_id, external_ref, name, archived_ms, archive_unknown)
+                 VALUES (1, 1, 'moneymoney-db:1:abcd', 'Karte', 1790001000124, 1);",
+        );
+        fill_missing_uuids(&v.db().unwrap()).unwrap();
+    }
+    both_ways(&a, &b);
+    for v in [&a, &b] {
+        assert_eq!(archive_unknown(&v.db().unwrap()).unwrap(), vec![1]);
+    }
+    // archived on B later: A takes it over, mark included
+    b.set_account_archived(1, true).unwrap();
+    both_ways(&a, &b);
+    assert!(archive_unknown(&a.db().unwrap()).unwrap().is_empty());
+    assert_eq!(
+        n(
+            &a,
+            "SELECT archived_unix IS NOT NULL FROM accounts WHERE id = 1"
+        ),
+        1
+    );
+}
+
+/// #998 review: two known archive states with one stamp (an explicit choice that happens to
+/// carry the stamp of an import's resolution) end alike in both directions: archived wins.
+#[test]
+fn equal_archive_stamps_end_alike_on_both_devices() {
+    let tmp = crate::test_support::TempDir::new("archive-tie");
+    let dir = tmp.path();
+    let (a, b) = (open(dir, "a.db"), open(dir, "b.db"));
+    for (v, unix) in [(&a, "NULL"), (&b, "1790001000")] {
+        exec(
+            v,
+            &format!(
+                "INSERT INTO account_groups(id, name) VALUES (1, 'G');
+                 INSERT INTO accounts(id, group_id, external_ref, name, archived_unix, archived_ms)
+                     VALUES (1, 1, 'moneymoney-db:1:abcd', 'Karte', {unix}, 1790001000125);"
+            ),
+        );
+        fill_missing_uuids(&v.db().unwrap()).unwrap();
+    }
+    both_ways(&a, &b);
+    for v in [&a, &b] {
+        assert_eq!(
+            n(
+                v,
+                "SELECT IFNULL(archived_unix, 0) FROM accounts WHERE id = 1"
+            ),
+            1790001000
+        );
+    }
+}
+
 /// A archived and deleted account A1; B took that over and then got A1 again
 /// from the bank (revive). Both end with A1 live, unarchived and in totals.
 #[test]
@@ -4325,6 +5169,590 @@ fn bank_label_of_a_twin_goes_with_the_fold() {
     );
 }
 
+/// Kind, owner and whether both carry a stamp, of account `id`.
+fn kind_owner(v: &Vault, id: i64) -> String {
+    text(
+        v,
+        &format!(
+            "SELECT kind || ':' || owner || ':' || (kind_ms > 0 AND owner_ms > 0)
+               FROM accounts WHERE id = {id}"
+        ),
+    )
+}
+
+/// #2164 review: a kind and owner picked on a twin that is still live go with
+/// it when it is folded, like its note.
+#[test]
+fn kind_and_owner_of_a_twin_go_with_the_fold() {
+    let dir = temp_dir("twin-kind-fold");
+    let a = open(&dir, "a.db");
+    let ca = comdirect(&a);
+    let twin = giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+    a.set_account_kind(twin, crate::models::AccountKind::Savings)
+        .unwrap();
+    a.set_account_owner(twin, "Anna".into()).unwrap();
+    let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+    drop(a);
+    let a = open(&dir, "a.db");
+    assert_eq!(
+        n(
+            &a,
+            &format!("SELECT deleted_ms IS NOT NULL FROM accounts WHERE id = {twin}")
+        ),
+        1,
+        "the twin is folded"
+    );
+    assert_eq!(kind_owner(&a, bank), "savings:Anna:1");
+}
+
+/// #2164 review: a kind and owner set on the twin by a device that hadn't
+/// folded it yet reach the bank account the twin was folded into here; a newer
+/// edit on the bank account stays.
+#[test]
+fn kind_and_owner_on_an_already_folded_twin_reach_the_bank_account() {
+    let dir = temp_dir("twin-kind");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let ca = comdirect(&a);
+    let cb = comdirect(&b);
+    giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+    let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+    let twin = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    for v in [&a, &b] {
+        exec(v, "UPDATE bank_connections SET created_ms = 1");
+        exec(v, "UPDATE accounts SET created_ms = 1");
+    }
+    drop(a);
+    let a = open(&dir, "a.db");
+    b.set_account_kind(twin, crate::models::AccountKind::Savings)
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    b.set_account_owner(twin, "Anna".into()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    a.set_account_owner(bank, "Ben".into()).unwrap();
+    merge(&a, &b);
+    assert_eq!(
+        text(
+            &a,
+            &format!("SELECT kind || ':' || owner FROM accounts WHERE id = {bank}")
+        ),
+        "savings:Ben"
+    );
+}
+
+/// #2164 review: without an IBAN a twin matches its bank account by kind and
+/// number. After the bank account's kind changed, a later edit of the folded
+/// twin from a device that hadn't folded it yet still reaches it.
+#[test]
+fn an_edit_on_a_folded_twin_reaches_the_bank_account_after_a_kind_change() {
+    let dir = temp_dir("twin-kind-twice");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let ca = comdirect(&a);
+    let cb = comdirect(&b);
+    giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+    let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+    let twin = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    for v in [&a, &b] {
+        exec(v, "UPDATE bank_connections SET created_ms = 1");
+        exec(v, "UPDATE accounts SET created_ms = 1, iban = ''");
+    }
+    drop(a);
+    let a = open(&dir, "a.db");
+    assert_eq!(
+        text(&a, &format!("SELECT iban FROM accounts WHERE id = {bank}")),
+        "",
+        "matched without an IBAN"
+    );
+    // first merge: B's kind reaches the bank account
+    b.set_account_kind(twin, crate::models::AccountKind::Savings)
+        .unwrap();
+    merge(&a, &b);
+    assert_eq!(
+        text(&a, &format!("SELECT kind FROM accounts WHERE id = {bank}")),
+        "savings"
+    );
+    // second merge: a newer owner from B still finds it
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    b.set_account_owner(twin, "Anna".into()).unwrap();
+    merge(&a, &b);
+    assert_eq!(
+        text(&a, &format!("SELECT owner FROM accounts WHERE id = {bank}")),
+        "Anna"
+    );
+}
+
+/// #2164 review: a depot „Abrufweg umstellen“ marked matches its bank depot by
+/// the mark and the number with or without the sub-account `00`. After the
+/// kind changed away from a depot, a later edit of the folded depot from a
+/// device that hadn't folded it yet still reaches the bank account.
+#[test]
+fn an_edit_on_a_folded_switched_depot_reaches_the_bank_account_after_a_kind_change() {
+    let dir = temp_dir("twin-switched-kind");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    switched_depot_pair(&a, "102211000");
+    let cb = comdirect(&b);
+    exec(&b, "INSERT INTO account_groups(id, name) VALUES (1, 'G')");
+    b.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, account_number, currency, kind)
+             VALUES (?1, 1, 'moneymoney-db:switch:E5AA', 'Depot', '1022110', 'EUR', 'brokerage')",
+            params![cb],
+        )
+        .unwrap();
+    let twin = b.db().unwrap().last_insert_rowid();
+    for v in [&a, &b] {
+        exec(v, "UPDATE bank_connections SET created_ms = 1");
+        exec(v, "UPDATE accounts SET created_ms = 1");
+    }
+    drop(a);
+    let a = open(&dir, "a.db");
+    let bank = n(
+        &a,
+        "SELECT id FROM accounts WHERE external_ref = '102211000-Depot' AND deleted_ms IS NULL",
+    );
+    // first merge: B's kind reaches the bank depot
+    b.set_account_kind(twin, crate::models::AccountKind::Savings)
+        .unwrap();
+    merge(&a, &b);
+    assert_eq!(
+        text(&a, &format!("SELECT kind FROM accounts WHERE id = {bank}")),
+        "savings"
+    );
+    // second merge: a newer owner from B still finds it
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    b.set_account_owner(twin, "Anna".into()).unwrap();
+    merge(&a, &b);
+    assert_eq!(
+        text(&a, &format!("SELECT owner FROM accounts WHERE id = {bank}")),
+        "Anna"
+    );
+}
+
+/// #2164 review: a depot twin without an IBAN folded unlinked or from another
+/// login of the same bank matches its bank depot only as a depot. After the
+/// kind changed away from a depot, a later edit of the folded twin from a
+/// device that hadn't folded it yet still reaches the bank depot.
+#[test]
+fn an_edit_on_an_unlinked_or_other_login_depot_twin_reaches_the_bank_after_a_kind_change() {
+    for unlinked in [true, false] {
+        let dir = temp_dir(if unlinked {
+            "twin-kind-unlinked"
+        } else {
+            "twin-kind-login"
+        });
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let mut twin = 0;
+        for (v, is_a) in [(&a, true), (&b, false)] {
+            exec(v, "INSERT INTO account_groups(id, name) VALUES (1, 'G')");
+            let bank = ffb_login(v, "login-a");
+            let other = ffb_login(v, "login-b");
+            if is_a {
+                depot(v, bank, "ffb:depot:1000000001", "FFB Fondsdepot");
+                exec(
+                    v,
+                    "UPDATE accounts SET bank_name = 'FFB (FIL Fondsbank)' WHERE external_ref LIKE 'ffb:%'",
+                );
+            }
+            v.db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, account_number, currency, kind)
+                     VALUES (?1, 1, 'moneymoney-db:22:4de55d4e', 'FFB-Fondsdepot', 'FIL Fondsbank GmbH', '1000000001', 'EUR', 'brokerage')",
+                    [if unlinked { None } else { Some(other) }],
+                )
+                .unwrap();
+            if !is_a {
+                twin = v.db().unwrap().last_insert_rowid();
+            }
+            exec(v, "UPDATE bank_connections SET created_ms = 1");
+            exec(v, "UPDATE accounts SET created_ms = 1");
+        }
+        drop(a);
+        let a = open(&dir, "a.db");
+        assert_eq!(
+            live_refs(&a),
+            "ffb:depot:1000000001",
+            "folded, unlinked {unlinked}"
+        );
+        let bank = n(
+            &a,
+            "SELECT id FROM accounts WHERE external_ref = 'ffb:depot:1000000001'",
+        );
+        // first merge: B's kind reaches the bank depot
+        b.set_account_kind(twin, crate::models::AccountKind::Savings)
+            .unwrap();
+        merge(&a, &b);
+        assert_eq!(
+            text(&a, &format!("SELECT kind FROM accounts WHERE id = {bank}")),
+            "savings",
+            "unlinked {unlinked}"
+        );
+        // second merge: a newer owner from B still finds it
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        b.set_account_owner(twin, "Anna".into()).unwrap();
+        merge(&a, &b);
+        assert_eq!(
+            text(&a, &format!("SELECT owner FROM accounts WHERE id = {bank}")),
+            "Anna",
+            "unlinked {unlinked}"
+        );
+    }
+}
+
+/// Archive time, stamp and #998 mark of account `id` as `unix:ms:unknown`
+/// (`-` = active).
+fn archive_state(v: &Vault, id: i64) -> String {
+    text(
+        v,
+        &format!(
+            "SELECT IFNULL(archived_unix, '-') || ':' || archived_ms || ':' || archive_unknown
+               FROM accounts WHERE id = {id}"
+        ),
+    )
+}
+
+/// #1691: folding a twin carries its archive state to the bank account by the
+/// merge's rule (newer stamp; equal stamps: known over marked, then archived
+/// over active), in both directions and with the #998 mark.
+#[test]
+fn twin_fold_passes_the_archive_state_on_like_a_merge() {
+    // (case, twin, bank, bank afterwards); a state is (archived_unix, archived_ms, archive_unknown)
+    for (case, twin_state, bank_state, expected) in [
+        (
+            "twin archived later",
+            "100, 20, 0",
+            "NULL, 10, 0",
+            "100:20:0",
+        ),
+        (
+            "bank archived later",
+            "NULL, 10, 0",
+            "100, 20, 0",
+            "100:20:0",
+        ),
+        (
+            "twin reactivated later",
+            "NULL, 20, 0",
+            "100, 10, 0",
+            "-:20:0",
+        ),
+        (
+            "equal stamps, known wins",
+            "100, 10, 1",
+            "NULL, 10, 0",
+            "-:10:0",
+        ),
+        ("twin marked later", "NULL, 20, 1", "100, 10, 0", "-:20:1"),
+    ] {
+        let dir = temp_dir("twin-archive");
+        let v = open(&dir, "a.db");
+        let c = comdirect(&v);
+        let twin = giro(&v, c, MM_GIRO, &["mm-1", "mm-2"]);
+        let bank = giro(&v, c, "API1", &["mm-1", "mm-2", "b1"]);
+        for (id, state) in [(twin, twin_state), (bank, bank_state)] {
+            exec(
+                &v,
+                &format!(
+                    "UPDATE accounts SET (archived_unix, archived_ms, archive_unknown) = ({state})
+                      WHERE id = {id}"
+                ),
+            );
+        }
+        assert_eq!(
+            super::twins::fold_twins(&v.db().unwrap()).unwrap(),
+            1,
+            "{case}"
+        );
+        assert_eq!(archive_state(&v, bank), expected, "{case}");
+    }
+}
+
+/// #1691: an archive choice made on the twin by a device that hadn't folded it
+/// yet reaches the bank account the twin was folded into, like the note, and
+/// both devices end with the same archive state, whichever merges first.
+#[test]
+fn archive_on_an_already_folded_twin_reaches_the_bank_account() {
+    for a_first in [true, false] {
+        let dir = temp_dir("twin-archive-merge");
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let ca = comdirect(&a);
+        let cb = comdirect(&b);
+        giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+        let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+        let twin = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+        for v in [&a, &b] {
+            exec(v, "UPDATE bank_connections SET created_ms = 1");
+            exec(v, "UPDATE accounts SET created_ms = 1");
+        }
+        drop(a);
+        let a = open(&dir, "a.db");
+        assert_eq!(archive_state(&a, bank), "-:0:0", "folded, still active");
+        b.set_account_archived(twin, true).unwrap();
+        let chosen = archive_state(&b, twin);
+        if a_first {
+            merge(&a, &b);
+            assert_eq!(archive_state(&a, bank), chosen);
+            merge(&b, &a);
+        } else {
+            merge(&b, &a);
+            merge(&a, &b);
+        }
+        for v in [&a, &b] {
+            let live = n(v, "SELECT id FROM accounts WHERE deleted_ms IS NULL");
+            assert_eq!(archive_state(v, live), chosen, "a_first: {a_first}");
+        }
+    }
+}
+
+/// #1691 review: a device that gets a folded pair by merge (both accounts new
+/// there) passes the twin's archive state on after the bank's own is written,
+/// whichever of the two rows comes first; a newer bank state stays.
+#[test]
+fn folded_pair_new_on_a_device_gets_the_twin_archive_state() {
+    for twin_first in [true, false] {
+        for (bank_state, expected) in [("NULL, 10, 0", "100:20:0"), ("NULL, 30, 0", "-:30:0")] {
+            let dir = temp_dir("twin-archive-new");
+            let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+            let cb = comdirect(&b);
+            let (twin, bank) = if twin_first {
+                let twin = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+                (twin, giro(&b, cb, "API1", &["mm-1", "mm-2", "b1"]))
+            } else {
+                let bank = giro(&b, cb, "API1", &["mm-1", "mm-2", "b1"]);
+                (giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]), bank)
+            };
+            assert_eq!(super::twins::fold_twins(&b.db().unwrap()).unwrap(), 1);
+            // what a fold before #1691 left: the twin's archive state stayed behind
+            exec(
+                &b,
+                &format!(
+                    "UPDATE accounts SET (archived_unix, archived_ms, archive_unknown) = (100, 20, 0)
+                      WHERE id = {twin};
+                     UPDATE accounts SET (archived_unix, archived_ms, archive_unknown) = ({bank_state})
+                      WHERE id = {bank};"
+                ),
+            );
+            merge(&a, &b);
+            merge(&b, &a);
+            for v in [&a, &b] {
+                let live = n(v, "SELECT id FROM accounts WHERE deleted_ms IS NULL");
+                assert_eq!(
+                    archive_state(v, live),
+                    expected,
+                    "twin_first: {twin_first}, bank: {bank_state}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn twin_refund_links_use_the_exact_booking_map_and_full_row_collision_rank() {
+    for tombstone_wins in [false, true] {
+        let dir = temp_dir("twin-refund");
+        let v = open(&dir, "a.db");
+        let c = comdirect(&v);
+        let twin = giro(&v, c, MM_GIRO, &["mm-1", "mm-2"]);
+        let bank = giro(&v, c, "API1", &["mm-1", "mm-2", "bank-only"]);
+        let refund = n(
+            &v,
+            &format!(
+                "SELECT id FROM transactions WHERE account_id={bank} AND external_id='bank-only'"
+            ),
+        );
+        let source = n(
+            &v,
+            &format!("SELECT id FROM transactions WHERE account_id={twin} AND external_id='mm-1'"),
+        );
+        let destination = n(
+            &v,
+            &format!("SELECT id FROM transactions WHERE account_id={bank} AND external_id='mm-1'"),
+        );
+        exec(
+            &v,
+            &format!("UPDATE transactions SET external_id='bank-stable-id' WHERE id={destination}"),
+        );
+        exec(
+            &v,
+            &format!("UPDATE transactions SET amount_cents=100 WHERE id={refund}"),
+        );
+        v.link_refund(refund, String::new(), source, String::new())
+            .unwrap();
+        exec(
+            &v,
+            &format!(
+                "UPDATE refund_links SET created_ms=20,changed_ms=50 WHERE original_id={source}"
+            ),
+        );
+        // The destination key loses by rank, not by being the row already on the bank.
+        exec(&v,&format!("INSERT INTO refund_links(refund_id,refund_part,original_id,original_part,refund_cents,original_cents,created_ms,changed_ms,deleted_ms)
+            VALUES ({refund},'',{destination},'',100,-100,10,50,{})",if tombstone_wins{"50"}else{"NULL"}));
+        let cached = {
+            let db = v.db().unwrap();
+            v.refund_projection(&db).unwrap()
+        };
+        {
+            let db = v.db().unwrap();
+            assert_eq!(super::twins::fold_twins(&db).unwrap(), 1);
+        }
+        let db = v.db().unwrap();
+        assert!(!Arc::ptr_eq(&cached, &v.refund_projection(&db).unwrap()));
+        drop(db);
+        assert_eq!(
+            n(
+                &v,
+                &format!("SELECT COUNT(*) FROM refund_links WHERE original_id={source}")
+            ),
+            0
+        );
+        assert_eq!(n(&v, "SELECT COUNT(*) FROM refund_links"), 1);
+        assert_eq!(n(&v, "SELECT original_id FROM refund_links"), destination);
+        assert_eq!(
+            n(&v, "SELECT created_ms FROM refund_links"),
+            if tombstone_wins { 10 } else { 20 }
+        );
+        assert_eq!(
+            v.refund_links(refund).unwrap().len(),
+            usize::from(!tombstone_wins)
+        );
+    }
+}
+
+#[test]
+fn twin_fold_remaps_provenance_even_when_current_link_endpoints_are_on_the_bank() {
+    let dir = temp_dir("twin-refund-provenance");
+    let v = open(&dir, "a.db");
+    let c = comdirect(&v);
+    let twin = giro(&v, c, MM_GIRO, &["mm-1", "mm-2"]);
+    let bank = giro(&v, c, "API1", &["mm-1", "mm-2", "bank-only"]);
+    let id = |account, ext: &str| {
+        n(
+            &v,
+            &format!(
+                "SELECT id FROM transactions WHERE account_id={account} AND external_id='{ext}'"
+            ),
+        )
+    };
+    let source = id(twin, "mm-1");
+    let canonical = id(bank, "mm-1");
+    let target = id(bank, "mm-2");
+    let refund = id(bank, "bank-only");
+    exec(
+        &v,
+        &format!("UPDATE transactions SET amount_cents=100 WHERE id={refund}"),
+    );
+    // a whole-booking link moves only to a booking of the same amount
+    exec(
+        &v,
+        &format!("UPDATE transactions SET amount_cents=-100 WHERE id={target}"),
+    );
+    v.link_refund(refund, String::new(), source, String::new())
+        .unwrap();
+    crate::importers::portal_import::hand_over(&v.db().unwrap(), source, target).unwrap();
+    let token = n(&v, "SELECT MAX(changed_ms)+1000 FROM refund_links");
+    exec(
+        &v,
+        &format!(
+            "UPDATE refund_links SET moved=0,changed_ms={token},deleted_ms={token},unlink_id='peer-unlink' WHERE original_id={source}"
+        ),
+    );
+    assert!(v.refund_links(refund).unwrap()[0].inactive);
+    assert_eq!(super::twins::fold_twins(&v.db().unwrap()).unwrap(), 1);
+    assert_eq!(
+        n(
+            &v,
+            &format!(
+                "SELECT moved_from_original_id FROM refund_links WHERE original_id={target} AND deleted_ms IS NULL"
+            )
+        ),
+        canonical
+    );
+    assert!(v.refund_links(refund).unwrap()[0].inactive);
+    v.restore_refund(
+        refund,
+        String::new(),
+        canonical,
+        String::new(),
+        "peer-unlink".into(),
+    )
+    .unwrap();
+    assert_eq!(
+        v.refund_links(refund)
+            .unwrap()
+            .iter()
+            .filter(|l| !l.inactive)
+            .map(|l| l.allocated_cents)
+            .sum::<i64>(),
+        100
+    );
+}
+
+#[test]
+fn twin_refund_parts_match_unique_amounts_not_winning_vector_positions() {
+    let dir = temp_dir("twin-refund-parts");
+    let v = open(&dir, "a.db");
+    let c = comdirect(&v);
+    let twin = giro(&v, c, MM_GIRO, &["mm-1", "mm-2"]);
+    let bank = giro(&v, c, "API1", &["mm-1", "mm-2", "refund"]);
+    let source = n(
+        &v,
+        &format!("SELECT id FROM transactions WHERE account_id={twin} AND external_id='mm-1'"),
+    );
+    let destination = n(
+        &v,
+        &format!("SELECT id FROM transactions WHERE account_id={bank} AND external_id='mm-1'"),
+    );
+    let refund = n(
+        &v,
+        &format!("SELECT id FROM transactions WHERE account_id={bank} AND external_id='refund'"),
+    );
+    exec(
+        &v,
+        &format!("UPDATE transactions SET amount_cents=100 WHERE id={refund}"),
+    );
+    v.set_transaction_splits(source, vec![split(None, -70), split(None, -30)])
+        .unwrap();
+    v.set_transaction_splits(destination, vec![split(None, -30), split(None, -70)])
+        .unwrap();
+    let source_uuid = v.list_transaction_splits(source).unwrap()[0].uuid.clone();
+    let winners = v
+        .list_transaction_splits(destination)
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.uuid, p.amount_cents))
+        .collect::<Vec<_>>();
+    exec(
+        &v,
+        &format!(
+            "UPDATE transactions SET splits_ms=1 WHERE id={source};UPDATE transactions SET splits_ms=2 WHERE id={destination}"
+        ),
+    );
+    v.link_refund(refund, String::new(), source, source_uuid.clone())
+        .unwrap();
+    {
+        let db = v.db().unwrap();
+        assert_eq!(super::twins::fold_twins(&db).unwrap(), 1);
+    }
+    assert_eq!(
+        v.list_transaction_splits(destination)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.uuid, p.amount_cents))
+            .collect::<Vec<_>>(),
+        winners
+    );
+    let l = v.refund_links(refund).unwrap();
+    assert_eq!(l[0].original_id, destination);
+    assert_ne!(l[0].original_part, source_uuid);
+    assert_eq!(l[0].original_part, winners[1].0);
+    assert_eq!(
+        l[0].resolved_original_part.as_deref(),
+        Some(winners[1].0.as_str())
+    );
+    assert!(!l[0].inactive);
+    assert_eq!(l[0].allocated_cents, 70);
+}
+
 /// Issue #94: a closed MoneyMoney account and its successor share the
 /// bookings MoneyMoney fetched again for the new one (`mm-` ids are content
 /// hashes). A few shared bookings do not make them the same account.
@@ -4412,6 +5840,46 @@ fn rule_account_set_merges_across_vaults() {
 }
 
 #[test]
+fn folded_twin_preserves_split_uuids() {
+    let dir = temp_dir("twin-split-identities");
+    let v = open(&dir, "a.db");
+    let c = comdirect(&v);
+    let bank = giro(&v, c, "API1", &["mm-1", "mm-2"]);
+    let twin = giro(&v, c, MM_GIRO, &["mm-1", "mm-2"]);
+    let id = n(
+        &v,
+        &format!("SELECT id FROM transactions WHERE account_id={twin} AND external_id='mm-1'"),
+    );
+    let amount = n(
+        &v,
+        &format!("SELECT amount_cents FROM transactions WHERE id={id}"),
+    );
+    v.set_transaction_splits(id, vec![split(None, amount - 1), split(None, 1)])
+        .unwrap();
+    let expected: Vec<_> = v
+        .list_transaction_splits(id)
+        .unwrap()
+        .into_iter()
+        .map(|p| p.uuid)
+        .collect();
+    drop(v);
+    let v = open(&dir, "a.db");
+    let id = n(
+        &v,
+        &format!("SELECT id FROM transactions WHERE account_id={bank} AND external_id='mm-1'"),
+    );
+    assert_eq!(
+        v.list_transaction_splits(id)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.uuid)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(n(&v, "SELECT COUNT(*) FROM transaction_splits"), 2);
+}
+
+#[test]
 fn folded_twin_hands_over_rules_documents_and_loan_links() {
     let dir = temp_dir("twin-extras");
     let v = open(&dir, "a.db");
@@ -4429,7 +5897,10 @@ fn folded_twin_hands_over_rules_documents_and_loan_links() {
                  SELECT id, {twin}, x'00' FROM transactions WHERE account_id = {twin} AND external_id = 'mm-1';
              INSERT INTO loan_links(transaction_id, loan_account_id)
                  SELECT t.id, a.id FROM transactions t, accounts a
-                  WHERE t.account_id = {twin} AND t.external_id = 'mm-2' AND a.external_ref = 'L1';"
+                  WHERE t.account_id = {twin} AND t.external_id = 'mm-2' AND a.external_ref = 'L1';
+             INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms)
+                 SELECT 'u1', id, {twin}, 'https://archiv.example/1', 5 FROM transactions
+                  WHERE account_id = {twin} AND external_id = 'mm-2';"
         ),
     );
     drop(v);
@@ -4460,6 +5931,683 @@ fn folded_twin_hands_over_rules_documents_and_loan_links() {
         n(&v, "SELECT transaction_id FROM loan_links"),
         bank_booking("mm-2")
     );
+    // the linked receipt (#590) follows its booking, stamped as a move
+    // nobody made (`document_links`, module docs): the time of its edit,
+    // and one mark for booking and account together
+    assert_eq!(
+        text(
+            &v,
+            "SELECT booking_id || ':' || account_id || ':' || (updated_ms = 5) || ':' ||
+                    (rev LIKE '!%' AND length(rev) = 37)
+               FROM document_links"
+        ),
+        format!("{}:{bank}:1:1", bank_booking("mm-2"))
+    );
+}
+
+/// A device that still has the twin links a receipt to one of its bookings
+/// (#590). On the device that folded the twin long ago the reference reaches
+/// the bank account's copy, and the two converge on it.
+#[test]
+fn a_reference_on_a_folded_twin_reaches_the_bank_copy() {
+    let dir = temp_dir("twin-link");
+    let a = open(&dir, "a.db");
+    let c = comdirect(&a);
+    let bank = giro(&a, c, "API1", &["mm-1", "mm-2"]);
+    giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+    drop(a);
+    let a = open(&dir, "a.db"); // folds the twin
+    assert_eq!(
+        n(&a, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
+        1
+    );
+
+    let b = open(&dir, "b.db"); // did not fetch: only the imported account
+    let cb = comdirect(&b);
+    let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    let booking_b = n(
+        &b,
+        &format!(
+            "SELECT id FROM transactions WHERE account_id = {twin_b} AND external_id = 'mm-1'"
+        ),
+    );
+    b.attach_document_link(booking_b, "https://archiv.example/1".into(), "Bon".into())
+        .unwrap();
+
+    merge(&a, &b);
+    let on_bank = |v: &Vault| {
+        text(
+            v,
+            "SELECT a.external_ref || ':' || t.external_id || ':' || (t.deleted_ms IS NULL)
+               FROM document_links l JOIN transactions t ON t.id = l.booking_id
+               JOIN accounts a ON a.id = t.account_id",
+        )
+    };
+    assert_eq!(on_bank(&a), "API1:mm-1:1");
+    assert_eq!(
+        n(&a, "SELECT account_id FROM document_links"),
+        bank,
+        "the account follows too"
+    );
+    assert_eq!(
+        a.list_documents_for_booking(n(
+            &a,
+            &format!(
+                "SELECT id FROM transactions WHERE account_id = {bank} AND external_id = 'mm-1'"
+            ),
+        ))
+        .unwrap()
+        .len(),
+        1
+    );
+    both_ways(&a, &b);
+    assert_eq!(on_bank(&b), "API1:mm-1:1");
+    assert_eq!(merge(&a, &b).changes, 0);
+}
+
+/// A device folded the twin before it ever saw the reference (#590). On
+/// another one, which still has the twin, the user linked a receipt to a
+/// twin booking and later moved it to another booking. These two states can
+/// reach the first device in either order (an older snapshot, then the
+/// newer one). The move the fold makes there must never outrank the user's
+/// later move: both orders end on the booking the user chose, and a state
+/// the user did not touch again still follows its booking to the copy.
+#[test]
+fn a_move_of_the_user_wins_against_the_folds_move_in_either_arrival_order() {
+    for old_first in [true, false] {
+        let dir = temp_dir("twin-link-order");
+        let a = open(&dir, "a.db");
+        let c = comdirect(&a);
+        giro(&a, c, "API1", &["mm-1", "mm-2"]);
+        giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+        drop(a);
+        let a = open(&dir, "a.db"); // folds the twin
+
+        // the other device at two points in time: the receipt on mm-1
+        // (stamp 1000), then moved by the user to mm-2 (stamp 2000)
+        let snapshot = |file: &str, ext: &str, ms: i64, rev: &str| {
+            let b = open(&dir, file);
+            let cb = comdirect(&b);
+            let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+            exec(
+                &b,
+                &format!(
+                    "INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms, rev)
+                         SELECT 'u1', id, account_id, 'https://archiv.example/1', {ms}, '{rev}'
+                           FROM transactions WHERE account_id = {twin_b} AND external_id = '{ext}'"
+                ),
+            );
+            b
+        };
+        let old = snapshot("b-old.db", "mm-1", 1000, "0a");
+        let new = snapshot("b-new.db", "mm-2", 2000, "0b");
+        if old_first {
+            merge(&a, &old);
+            assert_eq!(
+                link_target(&a),
+                "API1:mm-1:1",
+                "untouched: follows the fold"
+            );
+            merge(&a, &new);
+        } else {
+            merge(&a, &new);
+            merge(&a, &old);
+        }
+        assert_eq!(link_target(&a), "API1:mm-2:1", "old first: {old_first}");
+        both_ways(&a, &new);
+        assert_eq!(link_target(&new), "API1:mm-2:1", "old first: {old_first}");
+        assert_eq!(merge(&a, &new).changes, 0);
+    }
+}
+
+/// A fold moves a receipt to the copy and to the bank account (#590): one
+/// move, and it keeps the time of the edit it moves. A device whose clock
+/// runs behind stamps its own move of the same receipt only one millisecond
+/// above that edit; it still wins, whichever device merges first.
+#[test]
+fn a_fold_never_outranks_a_move_made_with_a_slow_clock() {
+    for a_first in [true, false] {
+        let dir = temp_dir("twin-link-slow-clock");
+        // both devices: the twin with the receipt on mm-1, edit (1000, 0a)
+        let device = |file: &str, with_bank: bool| {
+            let v = open(&dir, file);
+            let c = comdirect(&v);
+            if with_bank {
+                giro(&v, c, "API1", &["mm-1", "mm-2"]);
+            }
+            let twin = giro(&v, c, MM_GIRO, &["mm-1", "mm-2"]);
+            exec(
+                &v,
+                &format!(
+                    "INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms, rev)
+                         SELECT 'u1', id, account_id, 'https://archiv.example/1', 1000, '0a'
+                           FROM transactions WHERE account_id = {twin} AND external_id = 'mm-1'"
+                ),
+            );
+            (v, twin)
+        };
+        let (a, _) = device("a.db", true);
+        drop(a);
+        let a = open(&dir, "a.db"); // folds the twin and moves the receipt
+        assert_eq!(link_target(&a), "API1:mm-1:1");
+        assert_eq!(
+            text(
+                &a,
+                "SELECT updated_ms || ':' || (rev LIKE '0a!%') FROM document_links"
+            ),
+            "1000:1",
+            "one move, at the time of the edit it moves"
+        );
+        // the other device moved it to mm-2, its clock a millisecond on
+        let (b, twin_b) = device("b.db", false);
+        exec(
+            &b,
+            &format!(
+                "UPDATE document_links SET updated_ms = 1001, rev = '0b', booking_id =
+                     (SELECT id FROM transactions WHERE account_id = {twin_b} AND external_id = 'mm-2')"
+            ),
+        );
+        if a_first {
+            merge(&a, &b);
+            merge(&b, &a);
+        } else {
+            merge(&b, &a);
+            merge(&a, &b);
+        }
+        both_ways(&a, &b);
+        assert_eq!(link_target(&a), "API1:mm-2:1", "a first: {a_first}");
+        assert_eq!(link_target(&b), "API1:mm-2:1", "a first: {a_first}");
+        assert_eq!(merge(&a, &b).changes, 0);
+    }
+}
+
+/// The other device brings the bookings that make an account here a twin:
+/// the merge itself changes no receipt, the fold after it moves one. The
+/// merge reports it, once (#590).
+#[test]
+fn a_merge_counts_the_receipts_its_fold_moved() {
+    let dir = temp_dir("twin-link-count");
+    let a = open(&dir, "a.db");
+    let c = comdirect(&a);
+    giro(&a, c, "API1", &[]);
+    let twin = giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(
+        &a,
+        &format!(
+            "INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms, rev)
+                 SELECT 'u1', id, account_id, 'https://archiv.example/1', 1000, '0a'
+                   FROM transactions WHERE account_id = {twin} AND external_id = 'mm-1'"
+        ),
+    );
+    drop(a);
+    let a = open(&dir, "a.db");
+    assert_eq!(
+        n(&a, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
+        2,
+        "no twin yet: the bank account has none of its bookings"
+    );
+    let b = open(&dir, "b.db");
+    let cb = comdirect(&b);
+    giro(&b, cb, "API1", &["mm-1", "mm-2"]);
+
+    let stats = merge(&a, &b);
+    assert_eq!(link_target(&a), "API1:mm-1:1", "folded after the merge");
+    assert_eq!(stats.documents_updated, 1);
+    assert_eq!(merge(&a, &b).documents_updated, 0);
+}
+
+/// A twin that came back (another device still had it) is folded a second
+/// time, with one more identical booking: by rank its bookings now pair
+/// with other copies than the first time. What the first fold recorded
+/// stays (#590), for the booking as a whole: its receipt and its newer note
+/// both reach the copy that already holds its earlier receipts, and the new
+/// booking pairs with a copy that was still free.
+#[test]
+fn a_second_fold_keeps_the_pairing_the_first_one_recorded() {
+    let identical = "UPDATE transactions SET amount_cents = -100, import_fp = 'F'";
+    let dir = temp_dir("twin-link-refold");
+    let a = open(&dir, "a.db");
+    let c = comdirect(&a);
+    giro(&a, c, "API1", &["bank-1", "bank-2", "bank-3"]);
+    let twin = giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(&a, identical);
+    drop(a);
+    let a = open(&dir, "a.db"); // folds the twin: mm-1 -> bank-1, mm-2 -> bank-2
+    let recorded = |v: &Vault| {
+        text(
+            v,
+            "SELECT group_concat(pair, ' ') FROM
+               (SELECT o.external_id || '>' || c.external_id AS pair
+                  FROM folded_bookings f JOIN transactions o ON o.id = f.booking_id
+                  JOIN transactions c ON c.id = f.copy_id ORDER BY o.external_id)",
+        )
+    };
+    assert_eq!(recorded(&a), "mm-1>bank-1 mm-2>bank-2");
+
+    // the twin is live again, with a third identical booking that sorts
+    // between the two, and a receipt on the second
+    exec(
+        &a,
+        &format!(
+            "UPDATE accounts SET deleted_ms = NULL, created_ms = 9000000000000 WHERE id = {twin};
+             UPDATE transactions SET deleted_ms = NULL WHERE account_id = {twin};
+             INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, import_fp)
+                 VALUES ({twin}, 'mm-10', '2026-01-01', -100, 'F');
+             UPDATE transactions SET note = 'Garantie', note_ms = 9000000000000
+              WHERE account_id = {twin} AND external_id = 'mm-2';
+             INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms, rev)
+                 SELECT 'u1', id, account_id, 'https://archiv.example/9', 1000, '0a'
+                   FROM transactions WHERE account_id = {twin} AND external_id = 'mm-2';"
+        ),
+    );
+    drop(a);
+    let a = open(&dir, "a.db"); // folds it again
+    assert_eq!(
+        n(&a, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
+        1,
+        "folded again"
+    );
+    // the new booking takes the copy that was left, no two share one
+    assert_eq!(recorded(&a), "mm-1>bank-1 mm-10>bank-3 mm-2>bank-2");
+    assert_eq!(link_target(&a), "API1:bank-2:1");
+    assert_eq!(
+        text(
+            &a,
+            "SELECT group_concat(external_id, ' ') FROM transactions
+              WHERE note = 'Garantie' AND deleted_ms IS NULL"
+        ),
+        "bank-2",
+        "the note of the booking goes where its receipt goes"
+    );
+}
+
+/// Booking and account of the one linked receipt: `external_ref:external_id:live`.
+fn link_target(v: &Vault) -> String {
+    text(
+        v,
+        "SELECT a.external_ref || ':' || t.external_id || ':' || (t.deleted_ms IS NULL)
+           FROM document_links l JOIN transactions t ON t.id = l.booking_id
+           JOIN accounts a ON a.id = t.account_id AND a.id = l.account_id",
+    )
+}
+
+/// The same reference was moved on both devices in the same millisecond, on
+/// one that folded the twin and on one that still has it (#590). The edit
+/// mark decides, and its booking is read after the fold: both merge orders
+/// end on the same booking of the bank account.
+#[test]
+fn a_tie_across_a_folded_twin_ends_the_same_in_both_merge_orders() {
+    for (rev_a, rev_b, winner) in [("r1", "r2", "mm-1"), ("r2", "r1", "mm-2")] {
+        for a_first in [true, false] {
+            let dir = temp_dir("twin-link-tie");
+            let a = open(&dir, "a.db");
+            let c = comdirect(&a);
+            let bank = giro(&a, c, "API1", &["mm-1", "mm-2"]);
+            giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+            drop(a);
+            let a = open(&dir, "a.db"); // folds the twin
+            let b = open(&dir, "b.db");
+            let cb = comdirect(&b);
+            let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+            let link = |account: i64, ext: &str, rev: &str| {
+                format!(
+                    "INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms, rev)
+                         SELECT 'u1', id, account_id, 'https://archiv.example/1', 7, '{rev}'
+                           FROM transactions WHERE account_id = {account} AND external_id = '{ext}'"
+                )
+            };
+            exec(&a, &link(bank, "mm-2", rev_a));
+            exec(&b, &link(twin_b, "mm-1", rev_b));
+            if a_first {
+                merge(&a, &b);
+                merge(&b, &a);
+            } else {
+                merge(&b, &a);
+                merge(&a, &b);
+            }
+            assert_converged(&a, &b);
+            let want = format!("API1:{winner}:1");
+            assert_eq!(link_target(&a), want, "{rev_a}/{rev_b}, a first: {a_first}");
+            assert_eq!(link_target(&b), want, "{rev_a}/{rev_b}, a first: {a_first}");
+        }
+    }
+}
+
+/// Two identical bookings share a fingerprint, and the fold paired them with
+/// the bank's copies in external-id order. A reference another device makes
+/// afterwards on the second one reaches the second copy, not none (#590).
+#[test]
+fn a_late_reference_on_one_of_two_identical_twin_bookings_finds_its_copy() {
+    let identical = "UPDATE transactions SET amount_cents = -100, import_fp = 'F'";
+    let dir = temp_dir("twin-link-same");
+    let a = open(&dir, "a.db");
+    let c = comdirect(&a);
+    giro(&a, c, "API1", &["bank-1", "bank-2"]);
+    giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(&a, identical);
+    drop(a);
+    let a = open(&dir, "a.db"); // folds the twin: mm-1 -> bank-1, mm-2 -> bank-2
+    assert_eq!(
+        n(&a, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
+        1
+    );
+    assert_eq!(
+        n(
+            &a,
+            "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL"
+        ),
+        2
+    );
+
+    let b = open(&dir, "b.db");
+    let cb = comdirect(&b);
+    let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(&b, identical);
+    let second = n(
+        &b,
+        &format!(
+            "SELECT id FROM transactions WHERE account_id = {twin_b} AND external_id = 'mm-2'"
+        ),
+    );
+    b.attach_document_link(second, "https://archiv.example/2".into(), "Bon 2".into())
+        .unwrap();
+
+    merge(&a, &b);
+    assert_eq!(link_target(&a), "API1:bank-2:1");
+    both_ways(&a, &b);
+    assert_eq!(link_target(&b), "API1:bank-2:1");
+}
+
+/// A hold and the posted booking of one payment can share a fingerprint. The
+/// fold pairs the twin's booking with the posted one (a hold pairs only with
+/// a hold, #1134), and a reference another device makes afterwards on the
+/// twin's booking reaches that posted booking, not the hold (#590).
+#[test]
+fn a_late_reference_on_a_twin_booking_never_lands_on_a_hold() {
+    let identical = "UPDATE transactions SET amount_cents = -100, import_fp = 'F'";
+    let dir = temp_dir("twin-link-hold");
+    let a = open(&dir, "a.db");
+    let c = comdirect(&a);
+    giro(&a, c, "API1", &["pending-hold-0", "z-final"]);
+    giro(&a, c, MM_GIRO, &["mm-1"]);
+    exec(&a, identical);
+    drop(a);
+    let a = open(&dir, "a.db"); // folds the twin: mm-1 -> z-final
+    assert_eq!(
+        n(
+            &a,
+            "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL"
+        ),
+        2
+    );
+
+    let b = open(&dir, "b.db");
+    let cb = comdirect(&b);
+    let twin_b = giro(&b, cb, MM_GIRO, &["mm-1"]);
+    exec(&b, identical);
+    let booking = n(
+        &b,
+        &format!(
+            "SELECT id FROM transactions WHERE account_id = {twin_b} AND external_id = 'mm-1'"
+        ),
+    );
+    b.attach_document_link(booking, "https://archiv.example/2".into(), "Bon".into())
+        .unwrap();
+
+    merge(&a, &b);
+    assert_eq!(link_target(&a), "API1:z-final:1");
+    both_ways(&a, &b);
+    assert_eq!(link_target(&b), "API1:z-final:1");
+}
+
+/// The fold may take over the twin's newer text. The bank's booking then no
+/// longer has the fingerprint they were paired by; a reference made later
+/// on the twin's booking still reaches it.
+#[test]
+fn a_late_reference_finds_the_copy_whose_text_the_fold_changed() {
+    let fp = crate::importers::moneymoney_import::fingerprint("2026-01-01", -102, "", "", "");
+    let twin_text = format!(
+        "UPDATE transactions SET import_fp = '{fp}', purpose = 'Neuer Zweck', text_ms = 99
+          WHERE external_id = 'mm-1'"
+    );
+    let dir = temp_dir("twin-link-text");
+    let a = open(&dir, "a.db");
+    let c = comdirect(&a);
+    giro(&a, c, "API1", &["mm-0", "mm-8", "bank-1"]);
+    giro(&a, c, MM_GIRO, &["mm-0", "mm-8", "mm-1"]);
+    exec(&a, &twin_text);
+    drop(a);
+    let a = open(&dir, "a.db"); // folds the twin: mm-1 -> bank-1, with its text
+
+    assert_eq!(
+        text(
+            &a,
+            "SELECT purpose FROM transactions WHERE external_id = 'bank-1'"
+        ),
+        "Neuer Zweck",
+        "folded"
+    );
+
+    let b = open(&dir, "b.db");
+    let cb = comdirect(&b);
+    let twin_b = giro(&b, cb, MM_GIRO, &["mm-0", "mm-8", "mm-1"]);
+    exec(&b, &twin_text);
+    let booking = n(
+        &b,
+        &format!(
+            "SELECT id FROM transactions WHERE account_id = {twin_b} AND external_id = 'mm-1'"
+        ),
+    );
+    b.attach_document_link(booking, "https://archiv.example/7".into(), "Bon".into())
+        .unwrap();
+
+    merge(&a, &b);
+    assert_eq!(link_target(&a), "API1:bank-1:1");
+}
+
+/// The fold paired two identical bookings in id order. A third one that
+/// sorts in between arrives later, with a new reference on the second: that
+/// reference still reaches the copy the fold chose.
+#[test]
+fn a_late_reference_follows_the_folds_pairing_not_todays_rank() {
+    let identical = "UPDATE transactions SET amount_cents = -100, import_fp = 'F'";
+    for bank in [
+        &["bank-1", "bank-2", "bank-3"][..],
+        &["bank-1", "bank-2"][..],
+    ] {
+        let dir = temp_dir("twin-link-rank");
+        let a = open(&dir, "a.db");
+        let c = comdirect(&a);
+        giro(&a, c, "API1", bank);
+        giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+        exec(&a, identical);
+        drop(a);
+        let a = open(&dir, "a.db"); // folds the twin: mm-1 -> bank-1, mm-2 -> bank-2
+
+        let b = open(&dir, "b.db");
+        let cb = comdirect(&b);
+        let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-10", "mm-2"]);
+        exec(&b, identical);
+        let second = n(
+            &b,
+            &format!(
+                "SELECT id FROM transactions WHERE account_id = {twin_b} AND external_id = 'mm-2'"
+            ),
+        );
+        b.attach_document_link(second, "https://archiv.example/8".into(), "Bon".into())
+            .unwrap();
+
+        merge(&a, &b);
+        assert_eq!(link_target(&a), "API1:bank-2:1", "{bank:?}");
+    }
+}
+
+/// Bookings that reach the twin after the fold can make it stop looking like
+/// one (`twin_score` counts them). What the fold recorded still holds: a
+/// late reference reaches the copy, and takes its account. An account that
+/// is live again keeps its references.
+#[test]
+fn a_late_reference_follows_the_pairing_when_the_twin_no_longer_looks_like_one() {
+    for live_again in [false, true] {
+        let dir = temp_dir("twin-link-outgrown");
+        let a = open(&dir, "a.db");
+        let c = comdirect(&a);
+        giro(&a, c, "API1", &["mm-1", "mm-2"]);
+        let twin_a = giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+        drop(a);
+        let a = open(&dir, "a.db"); // folds the twin: 2 of 2 found
+
+        let b = open(&dir, "b.db");
+        let cb = comdirect(&b);
+        // two more the bank never had: 2 of 4 is not "most"
+        let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2", "mm-7", "mm-8"]);
+        let booking = n(
+            &b,
+            &format!(
+                "SELECT id FROM transactions WHERE account_id = {twin_b} AND external_id = 'mm-1'"
+            ),
+        );
+        b.attach_document_link(booking, "https://archiv.example/3".into(), "Bon".into())
+            .unwrap();
+        if live_again {
+            exec(
+                &a,
+                // as a merge revives it: its bookings come back with it
+                &format!(
+                    "UPDATE accounts SET deleted_ms = NULL, created_ms = 9000000000000 WHERE id = {twin_a};
+                     UPDATE transactions SET deleted_ms = NULL WHERE account_id = {twin_a}"
+                ),
+            );
+        }
+
+        merge(&a, &b);
+        if live_again {
+            assert_eq!(
+                link_target(&a),
+                format!("{MM_GIRO}:mm-1:1"),
+                "a live account keeps its references, on its live booking"
+            );
+            let docs = a
+                .list_all_documents(crate::documents::DocumentFilter::default())
+                .unwrap();
+            assert_eq!(docs.len(), 1);
+            assert!(docs[0].booking_id.is_some(), "shown with its booking");
+            continue;
+        }
+        assert_eq!(link_target(&a), "API1:mm-1:1", "with the copy's account");
+        both_ways(&a, &b);
+        assert_eq!(link_target(&a), "API1:mm-1:1");
+    }
+}
+
+/// A device without the fold's record of the pairing does not guess between
+/// identical bookings: the reference stays with the bank account, without a
+/// booking, to be linked again.
+#[test]
+fn a_late_reference_is_never_guessed_between_identical_bookings() {
+    let identical = "UPDATE transactions SET amount_cents = -100, import_fp = 'F'";
+    let dir = temp_dir("twin-link-no-guess");
+    let a = open(&dir, "a.db");
+    let c = comdirect(&a);
+    let bank = giro(&a, c, "API1", &["bank-1", "bank-2"]);
+    giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(&a, identical);
+    drop(a);
+    let a = open(&dir, "a.db"); // folds the twin
+    exec(&a, "DELETE FROM folded_bookings"); // as if another device had folded
+
+    let b = open(&dir, "b.db");
+    let cb = comdirect(&b);
+    let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(&b, identical);
+    let second = n(
+        &b,
+        &format!(
+            "SELECT id FROM transactions WHERE account_id = {twin_b} AND external_id = 'mm-2'"
+        ),
+    );
+    b.attach_document_link(second, "https://archiv.example/9".into(), "Bon".into())
+        .unwrap();
+
+    merge(&a, &b);
+    let docs = a
+        .list_all_documents(crate::documents::DocumentFilter::default())
+        .unwrap();
+    assert_eq!(docs.len(), 1);
+    assert_eq!((docs[0].booking_id, docs[0].account_id), (None, Some(bank)));
+}
+
+/// The twin's booking and the bank's copy carry the same link when the twin
+/// is folded: both references end up on the bank's copy, like two files.
+#[test]
+fn a_fold_keeps_both_references_where_both_copies_had_the_same_link() {
+    let dir = temp_dir("twin-link-double");
+    let a = open(&dir, "a.db");
+    let c = comdirect(&a);
+    giro(&a, c, "API1", &["mm-1"]);
+    giro(&a, c, MM_GIRO, &["mm-1"]);
+    exec(
+        &a,
+        "INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms, rev)
+         SELECT 'u' || id, id, account_id, 'https://archiv.example/1', 7, 'r' || id
+           FROM transactions WHERE external_id = 'mm-1'",
+    );
+    assert_eq!(n(&a, "SELECT count(*) FROM document_links"), 2);
+    drop(a);
+    let a = open(&dir, "a.db"); // folds the twin
+    let bank = n(
+        &a,
+        "SELECT t.id FROM transactions t JOIN accounts a ON a.id = t.account_id
+          WHERE a.external_ref = 'API1'",
+    );
+    assert_eq!(a.list_documents_for_booking(bank).unwrap().len(), 2);
+}
+
+/// Both devices hold a reference on the second of two identical twin
+/// bookings. One folds the twin (the reference moves to the second bank
+/// copy); the other imports a third identical booking whose id sorts in
+/// between, so pairing by rank would now land on another copy there. The
+/// fold's move is stamped, so both end on the copy the fold chose (#590).
+#[test]
+fn a_fold_decides_the_copy_even_when_the_other_device_gains_an_identical_booking() {
+    let identical = "UPDATE transactions SET amount_cents = -100, import_fp = 'F'";
+    let shared = |account: i64| {
+        format!(
+            "INSERT INTO document_links(uuid, booking_id, account_id, url, updated_ms, rev)
+                 SELECT 'u1', id, account_id, 'https://archiv.example/2', 5, 'r'
+                   FROM transactions WHERE account_id = {account} AND external_id = 'mm-2'"
+        )
+    };
+    for a_first in [true, false] {
+        let dir = temp_dir("twin-link-shift");
+        let a = open(&dir, "a.db");
+        let c = comdirect(&a);
+        giro(&a, c, "API1", &["bank-1", "bank-2"]);
+        let twin_a = giro(&a, c, MM_GIRO, &["mm-1", "mm-2"]);
+        exec(&a, identical);
+        exec(&a, &shared(twin_a));
+        drop(a);
+        let a = open(&dir, "a.db"); // folds: the reference moves to bank-2
+        assert_eq!(link_target(&a), "API1:bank-2:1");
+
+        let b = open(&dir, "b.db");
+        let cb = comdirect(&b);
+        let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2", "mm-10"]);
+        exec(&b, identical);
+        exec(&b, &shared(twin_b));
+
+        if a_first {
+            merge(&a, &b);
+            merge(&b, &a);
+        } else {
+            merge(&b, &a);
+            merge(&a, &b);
+        }
+        merge(&a, &b);
+        merge(&b, &a);
+        assert_eq!(link_target(&a), "API1:bank-2:1", "a first: {a_first}");
+        assert_eq!(link_target(&b), "API1:bank-2:1", "a first: {a_first}");
+    }
 }
 
 // ------------------------------------- MoneyMoney twins without a bank login
@@ -4490,6 +6638,273 @@ fn booking(v: &Vault, account: i64, ext: &str, fp: &str) {
             params![account, ext, fp],
         )
         .unwrap();
+}
+
+#[test]
+fn offline_loan_source_links_follow_a_folded_moneymoney_account() {
+    let dir = temp_dir("loan-payment-folded-twin");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let twin = wallet(&a, None, "moneymoney-db:25:ba5a6b58", FINOM_IBAN, "EUR");
+    booking(&a, twin, "mm-rate-1", "rate-1");
+    let loan = a
+        .create_offline_loan("Loan".into(), "EUR".into(), 1000, 500)
+        .unwrap();
+    let source = n(
+        &a,
+        "SELECT id FROM transactions WHERE external_id = 'mm-rate-1'",
+    );
+    a.mirror_offline_loan_payment(source, loan, 80).unwrap();
+    merge(&b, &a);
+
+    let c = comdirect(&a);
+    let bank = wallet(&a, Some(c), FINOM_IBAN, FINOM_IBAN, "EUR");
+    booking(&a, bank, "bank-rate-1", "rate-1");
+    let new_source = n(
+        &a,
+        "SELECT id FROM transactions WHERE external_id = 'bank-rate-1'",
+    );
+    a.mirror_offline_loan_payment(new_source, loan, 80).unwrap();
+    assert_eq!(super::twins::fold_twins(&a.db().unwrap()).unwrap(), 1);
+    assert!(a.mirror_offline_loan_payment(new_source, loan, 80).is_err());
+
+    both_ways(&a, &b);
+    for v in [&a, &b] {
+        let loan = n(v, "SELECT id FROM accounts WHERE kind = 'loan'");
+        assert_eq!(
+            n(
+                v,
+                &format!("SELECT balance_cents FROM accounts WHERE id = {loan}")
+            ),
+            -420
+        );
+        assert_eq!(
+            n(
+                v,
+                &format!(
+                    "SELECT count(*) FROM transactions WHERE account_id = {loan} AND deleted_ms IS NULL"
+                )
+            ),
+            1
+        );
+        let source = n(
+            v,
+            "SELECT id FROM transactions WHERE external_id = 'bank-rate-1' AND deleted_ms IS NULL",
+        );
+        assert!(v.mirror_offline_loan_payment(source, loan, 80).is_err());
+    }
+}
+
+#[test]
+fn offline_loan_converges_when_two_devices_fold_the_same_rate_into_different_bank_accounts() {
+    for reverse in [false, true] {
+        let dir = temp_dir("loan-payment-competing-folds");
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let imported = wallet(&a, None, "moneymoney-db:25:ba5a6b58", FINOM_IBAN, "EUR");
+        booking(&a, imported, "mm-rate-1", "rate-1");
+        a.create_offline_loan("Loan".into(), "EUR".into(), 1000, 500)
+            .unwrap();
+        merge(&b, &a);
+
+        // Two real login identities keep the bank bookings distinct on merge.
+        // The same imported booking is the explicit match on each device.
+        for (vault, suffix) in [(&a, "a"), (&b, "b")] {
+            let connection = vault
+                .add_bank_connection(
+                    ConnectorKind::Comdirect,
+                    String::new(),
+                    format!("login-{suffix}"),
+                )
+                .unwrap();
+            let bank = wallet(
+                vault,
+                Some(connection),
+                &format!("bank-{suffix}"),
+                FINOM_IBAN,
+                "EUR",
+            );
+            booking(vault, bank, &format!("rate-{suffix}"), "rate-1");
+            assert_eq!(super::twins::fold_twins(&vault.db().unwrap()).unwrap(), 1);
+            let source = n(
+                vault,
+                &format!("SELECT id FROM transactions WHERE external_id='rate-{suffix}'"),
+            );
+            let loan = n(vault, "SELECT id FROM accounts WHERE kind='loan'");
+            vault.mirror_offline_loan_payment(source, loan, 80).unwrap();
+        }
+
+        if reverse {
+            both_ways(&b, &a);
+        } else {
+            both_ways(&a, &b);
+        }
+        for vault in [&a, &b] {
+            assert_eq!(
+                n(
+                    vault,
+                    "SELECT balance_cents FROM accounts WHERE kind='loan'"
+                ),
+                -420
+            );
+            assert_eq!(
+                n(
+                    vault,
+                    "SELECT COUNT(DISTINCT source_id) FROM offline_loan_payments"
+                ),
+                1
+            );
+            assert_eq!(
+                text(
+                    vault,
+                    "SELECT DISTINCT t.external_id FROM offline_loan_payments p JOIN transactions t ON t.id=p.source_id"
+                ),
+                "rate-a"
+            );
+            let loan = n(vault, "SELECT id FROM accounts WHERE kind='loan'");
+            for external_id in ["rate-a", "rate-b"] {
+                let source = n(
+                    vault,
+                    &format!("SELECT id FROM transactions WHERE external_id='{external_id}'"),
+                );
+                assert!(vault.mirror_offline_loan_payment(source, loan, 80).is_err());
+            }
+        }
+
+        // The active copy of the source changes if the first bank booking is removed.
+        // Keep a second loan with no mirrored copy under the fallback source's key.
+        let single_copy = a
+            .create_offline_loan("Single copy".into(), "EUR".into(), 1000, 500)
+            .unwrap();
+        let preferred = n(&a, "SELECT id FROM transactions WHERE external_id='rate-a'");
+        a.mirror_offline_loan_payment(preferred, single_copy, 80)
+            .unwrap();
+        exec(
+            &a,
+            "UPDATE transactions SET deleted_ms=1 WHERE external_id='rate-a'",
+        );
+        let fallback = n(&a, "SELECT id FROM transactions WHERE external_id='rate-b'");
+        assert!(
+            a.mirror_offline_loan_payment(fallback, single_copy, 80)
+                .is_err()
+        );
+        both_ways(&a, &b);
+        for vault in [&a, &b] {
+            assert_eq!(
+                text(
+                    vault,
+                    "SELECT DISTINCT t.external_id FROM offline_loan_payments p JOIN transactions t ON t.id=p.source_id"
+                ),
+                "rate-b"
+            );
+            assert_eq!(
+                n(
+                    vault,
+                    "SELECT COUNT(*) FROM accounts WHERE kind='loan' AND balance_cents=-420"
+                ),
+                2
+            );
+        }
+    }
+}
+
+#[test]
+fn physical_account_dedup_preserves_loan_sources_and_incoming_aliases() {
+    for (retained_deleted, retained_was_alias) in [(false, false), (true, false), (true, true)] {
+        let dir = temp_dir("physical-dedup-loan-sources");
+        let (local, stale) = (open(&dir, "local.db"), open(&dir, "stale.db"));
+        let imported = wallet(&local, None, "imported", "", "EUR");
+        booking(&local, imported, "mm-rate", "rate");
+        let loan = local
+            .create_offline_loan("Loan".into(), "EUR".into(), 1000, 500)
+            .unwrap();
+        let original_sql = "SELECT id FROM transactions WHERE external_id='mm-rate'";
+        let original = n(&local, original_sql);
+        merge(&stale, &local);
+        let stale_loan = n(&stale, "SELECT id FROM accounts WHERE kind='loan'");
+        stale
+            .mirror_offline_loan_payment(n(&stale, original_sql), stale_loan, 80)
+            .unwrap();
+
+        let keep_login = comdirect(&local);
+        exec(
+            &local,
+            &format!(
+            "INSERT INTO bank_connections(connector, display_name, login_name)
+             SELECT connector, display_name, login_name FROM bank_connections WHERE id={keep_login}"
+        ),
+        );
+        let duplicate_login = n(&local, "SELECT MAX(id) FROM bank_connections");
+        let add_source = |connection| {
+            let account = wallet(&local, Some(connection), "bank-account", "", "EUR");
+            booking(&local, account, "bank-rate", "rate");
+            n(
+                &local,
+                &format!("SELECT id FROM transactions WHERE account_id={account}"),
+            )
+        };
+        let retained = add_source(keep_login);
+        let duplicate = add_source(duplicate_login);
+        if retained_deleted {
+            exec(
+                &local,
+                &format!("UPDATE transactions SET deleted_ms=3 WHERE id={retained}"),
+            );
+        }
+        {
+            let db = local.db().unwrap();
+            crate::offline::loan_payments::move_source(&db, original, duplicate).unwrap();
+            if retained_was_alias {
+                crate::offline::loan_payments::move_source(&db, retained, duplicate).unwrap();
+            }
+        }
+        exec(
+            &local,
+            &format!("UPDATE transactions SET deleted_ms=2 WHERE id={original}"),
+        );
+        let payment = local
+            .mirror_offline_loan_payment(duplicate, loan, 80)
+            .unwrap();
+
+        assert_eq!(local.deduplicate_bank_connections().unwrap(), 1);
+        assert_eq!(
+            n(
+                &local,
+                &format!("SELECT COUNT(*) FROM transactions WHERE id={duplicate}")
+            ),
+            0
+        );
+        assert_eq!(
+            n(
+                &local,
+                &format!("SELECT source_id FROM offline_loan_payments WHERE payment_id={payment}")
+            ),
+            retained
+        );
+        assert_eq!(
+            n(
+                &local,
+                &format!("SELECT new_id FROM offline_loan_source_moves WHERE old_id={original}")
+            ),
+            retained
+        );
+
+        // The stale peer supplies a separate mirrored copy using the old ID.
+        merge(&local, &stale);
+        assert_eq!(
+            n(
+                &local,
+                &format!("SELECT balance_cents FROM accounts WHERE id={loan}")
+            ),
+            -420
+        );
+        assert_eq!(n(&local, "SELECT COUNT(*) FROM offline_loan_payments"), 2);
+        assert_eq!(
+            n(
+                &local,
+                "SELECT COUNT(DISTINCT source_id) FROM offline_loan_payments"
+            ),
+            1
+        );
+    }
 }
 
 /// A login set up after the MoneyMoney import (Enable Banking) took over an
@@ -4864,4 +7279,37 @@ fn bank_depot_with_positions_keeps_its_own() {
     let v = open(&dir, "a.db");
     assert_eq!(positions_of(&v, bank), 1);
     assert_eq!(positions_of(&v, twin), 0);
+}
+
+/// CodeRabbit (#1852): dates merge by revision only between two manual bookings; a manual
+/// booking paired with an incoming statement booking keeps its dates and their stamp.
+#[test]
+fn incoming_statement_booking_does_not_take_the_manual_date_stamp() {
+    let setup = |tag: &str, ext: &str, date: &str, stamp: i64| {
+        let v = open(&temp_dir(tag), "d.db");
+        v.db()
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO account_groups(id, name) VALUES (1, 'G');
+                 INSERT INTO accounts(id, group_id, external_ref, name) VALUES (1, 1, 'DE1', 'A');
+                 INSERT INTO transactions(id, account_id, external_id, import_fp, booking_date, amount_cents, counterparty, date_ms)
+                     VALUES (1, 1, '{ext}', 'fp-1', '{date}', -500, 'Shop', {stamp});"
+            ))
+            .unwrap();
+        v
+    };
+    let manual = setup("dates-manual", "manual-1", "2026-01-01", 100);
+    let statement = setup("dates-statement", "csv-1", "2026-01-05", 200);
+    manual
+        .merge_other_vault(statement.file_path(), vec![7u8; 32])
+        .unwrap();
+    let db = manual.db().unwrap();
+    let rows: Vec<(String, i64)> = db
+        .prepare("SELECT booking_date, date_ms FROM transactions WHERE deleted_ms IS NULL")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(rows, [("2026-01-01".to_string(), 100)]);
 }

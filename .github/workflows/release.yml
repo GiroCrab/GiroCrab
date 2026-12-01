@@ -12,6 +12,11 @@ name: Release
 #
 # Windows is the exception: its build is unsigned by design (docs/windows.md) and is attached to
 # the DRAFT release (portable zip, installer, SHA256SUMS), so the maintainer sees it before publishing.
+# The Windows build is stamped with the tag's version first (#1778): GiroCrabWindows/src/updates.rs reads
+# CARGO_PKG_VERSION, so a stale Cargo.toml would pick the wrong channel and offer itself as an update forever.
+# Tags are versioned (vX.Y.Z, -beta.N, -nightly.YYYYMMDD); tags with a suffix become pre-releases.
+# The installer is a release asset (updates.rs looks for .msi/.exe); SHA256SUMS.txt is checked by
+# scripts/verify-release-integrity.sh (docs/release-integrity.md).
 
 on:
   push:
@@ -29,13 +34,24 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Pre-release flag from the tag
+        id: kind
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+|-nightly\.[0-9]{8})?$ ]]; then
+            echo "error: tag must look like vX.Y.Z, vX.Y.Z-beta.N or vX.Y.Z-nightly.YYYYMMDD" >&2
+            exit 1
+          fi
+          if [[ "$TAG_NAME" == *-* ]]; then echo "prerelease=true" >> "$GITHUB_OUTPUT"; else echo "prerelease=false" >> "$GITHUB_OUTPUT"; fi
       - name: Create draft release (no binary)
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           draft: true
+          prerelease: ${{ steps.kind.outputs.prerelease == 'true' }}
           generate_release_notes: true
           body: |
             > **Hinweis zu Windows & Android (Frühes Alpha-Stadium):**
@@ -47,13 +63,18 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: GiroCrabWindows
+      - name: Stamp tag version into GiroCrabWindows (Cargo.toml + Cargo.lock)
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: scripts/set-windows-version.sh "$TAG_NAME"
       - name: Build
         run: cargo build --release --locked --manifest-path GiroCrabWindows/Cargo.toml
       - name: Package portable zip + installer
@@ -61,7 +82,7 @@ jobs:
         env:
           TAG_NAME: ${{ github.ref_name }}
         run: ./scripts/package-windows.ps1 -Version "$env:TAG_NAME"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: girocrab-windows-x86_64
           path: dist/*
@@ -80,27 +101,82 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
           java-version: '17'
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: |
+            . -> target/android
+            . -> target/host
+      - name: Install Android NDK
+        env:
+          NDK_VERSION: "27.2.12479018"
+        run: |
+          if [ ! -d "$ANDROID_HOME/ndk/$NDK_VERSION" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" >/dev/null
+          fi
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - name: Build native library and Kotlin bindings
+        run: ./GiroCrabAndroid/scripts/build-rust-android.sh
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: |
+            . -> target/android
+            . -> target/host
+      - name: Ensure Android NDK
+        run: |
+          NDK_DIR=$(ls -1 "$ANDROID_HOME/ndk" 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$NDK_DIR" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" >/dev/null
+            NDK_DIR=$(ls -1 "$ANDROID_HOME/ndk" | sort -V | tail -n 1)
+          fi
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_DIR" >> "$GITHUB_ENV"
+      - name: Build native library and Kotlin bindings
+        run: ./GiroCrabAndroid/scripts/build-rust-android.sh
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           gradle-version: '8.10.2'
       - name: Build Android Alpha APK
         working-directory: GiroCrabAndroid
         run: gradle assembleDebug --console=plain --stacktrace
+      - name: Verify native libraries in APK
+        run: |
+          apk=$(ls GiroCrabAndroid/app/build/outputs/apk/debug/*.apk | head -1)
+          count=$(unzip -l "$apk" | grep -c 'lib/.*/libgirocrab_core.so' || true)
+          echo "native libraries in APK: $count"
+          test "$count" -eq 3
+      - name: Verify native libraries in APK
+        run: |
+          apk=$(ls GiroCrabAndroid/app/build/outputs/apk/debug/*.apk | head -1)
+          count=$(unzip -l "$apk" | grep -c 'lib/.*/libgirocrab_core.so' || true)
+          echo "native libraries in APK: $count"
+          test "$count" -eq 3
       - name: Prepare Alpha Asset
         run: |
           mkdir -p dist
           APK_SRC=$(ls GiroCrabAndroid/app/build/outputs/apk/debug/*.apk | head -1)
           cp "$APK_SRC" dist/GiroCrab-Android-alpha.apk
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: girocrab-android-alpha
           path: dist/GiroCrab-Android-alpha.apk
@@ -136,7 +212,7 @@ jobs:
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-shapes qml6-module-qtquick-dialogs qml6-module-qt-labs-qmlmodels \
             qml6-module-qtcore qml6-module-org-kde-kirigami
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Rust toolchain
@@ -152,7 +228,7 @@ jobs:
         env:
           TAG_NAME: ${{ github.ref_name }}
         run: DEB_VERSION="${TAG_NAME#v}" ./packaging/build-deb.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: girocrab-linux-deb-${{ matrix.arch }}
           path: GiroCrabLinux/target/debian/*.deb
@@ -176,7 +252,7 @@ jobs:
       options: --privileged
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Flatpak-Installation in die beschreibbare Schicht kopieren
@@ -192,7 +268,7 @@ jobs:
           cache: true
           cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
           upload-artifact: false
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: girocrab-linux-flatpak-${{ matrix.arch }}
           path: girocrab-linux-${{ matrix.arch }}.flatpak
@@ -204,7 +280,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: girocrab-linux-*
           path: dist-linux
@@ -219,6 +295,61 @@ jobs:
           sha256sum *.deb *.flatpak > SHA256SUMS-linux.txt
           gh release upload "$TAG_NAME" *.deb *.flatpak SHA256SUMS-linux.txt --clobber --repo "$REPO"
 
+  sbom:
+    # CycloneDX SBOM of every Rust workspace that ships a release asset (#1805): root (core + MCP),
+    # Linux and Windows have their own lockfiles. `cargo cyclonedx` only reads `cargo metadata`, no build.
+    # The Swift packages of the macOS/iOS app are not covered (built locally by scripts/notarize.sh).
+    needs: draft-release
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Prebuilt binary instead of `cargo install`, like cargo-audit in ci.yml.
+      - name: Install cargo-cyclonedx
+        uses: taiki-e/install-action@18101caa61cb89118e2ee749786f33c6d1f8a8cb # v2
+        with:
+          tool: cargo-cyclonedx
+      - name: Generate SBOMs
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          scripts/set-windows-version.sh "$TAG_NAME"
+          # Inventory all targets for the shared workspace and the multi-architecture Linux packages.
+          cargo cyclonedx --manifest-path Cargo.toml --target all --format json
+          cargo cyclonedx --manifest-path GiroCrabLinux/Cargo.toml --target all --format json
+          cargo cyclonedx --manifest-path GiroCrabWindows/Cargo.toml --target x86_64-pc-windows-msvc --format json
+          # cargo-cyclonedx writes one file per package next to its Cargo.toml; the file name differs
+          # between tool versions, so collect every new untracked JSON file instead of guessing it.
+          git ls-files --others --exclude-standard -- '*.json' > sbom-files.txt
+          if [[ ! -s sbom-files.txt ]]; then
+            echo "error: cargo cyclonedx wrote no SBOM" >&2
+            exit 1
+          fi
+          mkdir dist-sbom
+          while IFS= read -r f; do
+            dir=$(dirname "$f")
+            [[ "$dir" == . ]] && dir=root
+            out="dist-sbom/girocrab-sbom-${dir//\//-}.cdx.json"
+            if [[ -e "$out" ]]; then
+              echo "error: two SBOMs for $dir" >&2
+              exit 1
+            fi
+            cp "$f" "$out"
+          done < sbom-files.txt
+          ls -l dist-sbom
+      - name: Checksums & attach SBOMs to draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          cd dist-sbom
+          sha256sum *.cdx.json > SHA256SUMS-sbom.txt
+          gh release upload "$TAG_NAME" *.cdx.json SHA256SUMS-sbom.txt --clobber --repo "$REPO"
+
   sync-docs-website:
     # Stable releases only. README goes through a PR (main is protected); the website is pushed to
     # GiroCrab/girocrab.de with WEBSITE_DEPLOY_TOKEN (docs/docs-website-sync.md). No token => website skipped.
@@ -228,7 +359,7 @@ jobs:
       GH_TOKEN: ${{ secrets.WEBSITE_DEPLOY_TOKEN || github.token }}
       WEBSITE_DEPLOY_TOKEN: ${{ secrets.WEBSITE_DEPLOY_TOKEN }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false

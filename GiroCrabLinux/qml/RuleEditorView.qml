@@ -14,6 +14,8 @@ Sheet {
     property var draft: null       // Rule being edited
     /// Rule waiting for the delete confirmation.
     property var ruleToDelete: null
+    /// The rule of „Speichern & anwenden“ while its scope question is open.
+    property var ruleToSave: null
     /// The list filter (#435): tokens with * and ?.
     property string searchText: ""
     readonly property bool isFiltering: searchText.trim() !== ""
@@ -56,8 +58,8 @@ Sheet {
     }, () => {})
     function select(rule) { selection = rule.id; draft = Object.assign({}, rule) }
     function newRule() { selection = null; draft = AppModel.newRuleDraft(null) }
-    function save(rule) {
-        const id = AppModel.saveRule(rule)
+    function save(rule, onlyUncategorized) {
+        const id = AppModel.saveRule(rule, onlyUncategorized)
         if (id !== null) {
             selection = id
             const r = AppModel.rules.find(r => r.id === id)
@@ -254,6 +256,20 @@ Sheet {
                             }
                         }
                     }
+                    // exchangeBar: rules (with their tags) to and from a file (#1057), the same
+                    // menu button as in the tag manager
+                    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 10; Layout.rightMargin: 10; Layout.topMargin: 4; Layout.bottomMargin: 4
+                        Item { Layout.fillWidth: true }
+                        IconButton {
+                            id: exchangeButton
+                            symbol: "square.and.arrow.up.on.square"
+                            ToolTip.text: qsTr("Regeln importieren oder exportieren")
+                            onClicked: exchangeMenu.popup(exchangeButton, 0, exchangeButton.height)
+                        }
+                    }
                 }
                 Rectangle { Layout.fillHeight: true; width: 1; color: Theme.border }
                 // detail
@@ -265,7 +281,7 @@ Sheet {
                         visible: editor.draft !== null
                         rule: editor.draft
                         onEdited: r => editor.draft = r
-                        onSaveRequested: r => editor.save(r)
+                        onSaveRequested: r => editor.ruleToSave = r
                         onDeleteRequested: r => editor.ruleToDelete = r
                     }
                     // ContentUnavailableView
@@ -327,8 +343,22 @@ Sheet {
         AppMenuItem { text: qsTr("Ans Ende"); icon.name: SF.icon("arrow.down.to.line"); enabled: editor.menuIndex >= 0 && editor.menuIndex < AppModel.rules.length - 1
                       onTriggered: editor.moveRule(editor.menuRule.id, AppModel.rules.length - 1) }
         AppMenuSeparator {}
+        AppMenuItem { text: qsTr("Exportieren …"); icon.name: SF.icon("square.and.arrow.up"); onTriggered: exchange.exportRules([editor.menuRule.id]) }
+        AppMenuSeparator {}
         AppMenuItem { text: qsTr("Regel löschen …"); icon.name: SF.icon("trash"); onTriggered: editor.ruleToDelete = editor.menuRule }
     }
+
+    // the menu of the exchange bar (#1057)
+    AppMenu {
+        id: exchangeMenu
+        AppMenuItem { text: qsTr("Regeln importieren …"); onTriggered: exchange.startImport() }
+        AppMenuSeparator {}
+        AppMenuItem { text: qsTr("Alle Regeln exportieren …"); enabled: AppModel.rules.length > 0; onTriggered: exchange.exportRules([]) }
+        AppMenuItem { text: qsTr("Ausgewählte Regel exportieren …"); enabled: editor.selection !== null
+                      onTriggered: exchange.exportRules([editor.selection]) }
+    }
+    // .ruleTagExchange(export:importing:)
+    RuleTagExchange { id: exchange }
 
     // .confirmationDialog("Regel löschen?")
     ConfirmDialog {
@@ -342,5 +372,27 @@ Sheet {
         message: qsTr("Buchungen, die diese Regel kategorisiert hat, sind danach wieder ohne Kategorie. Das lässt sich nicht widerrufen.")
         actionTitle: qsTr("Löschen")
         onConfirmed: editor.remove(current)
+    }
+
+    // RuleForm: .confirmationDialog("Auf welche Buchungen soll die Regel angewendet werden?")
+    // { "Nur unkategorisierte Buchungen"; "Alle Buchungen" (.destructive with a category); "Abbrechen" }
+    ConfirmDialog {
+        id: saveScope
+        property var current: null
+        visible: editor.ruleToSave !== null
+        parent: Overlay.overlay
+        onAboutToShow: current = editor.ruleToSave
+        onClosed: editor.ruleToSave = null
+        heading: qsTr("Auf welche Buchungen soll die Regel angewendet werden?")
+        // only a category can overwrite one set by hand; a tag-only rule (#580) just adds tags
+        message: current !== null && current.category_id !== 0
+                 ? qsTr("Bei „Alle Buchungen“ kann die Regel auch manuell gesetzte Kategorien überschreiben.") : ""
+        secondaryTitle: qsTr("Nur unkategorisierte Buchungen")
+        // three long choices: a vertical list as on the Mac, fits at any text size
+        stackedButtons: true
+        actionTitle: qsTr("Alle Buchungen")
+        destructive: current !== null && current.category_id !== 0
+        onSecondary: editor.save(current, true)
+        onConfirmed: editor.save(current, false)
     }
 }

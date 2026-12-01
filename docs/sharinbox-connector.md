@@ -1,8 +1,8 @@
 # Sharinbox browser connector (Société Générale employee shares)
 
 <!-- sync:connector-note:start -->
-> **Hinweis / Note:** Dieser Connector ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zur Société Générale. Schnittstelle: inoffiziell. Bei inoffiziellen Schnittstellen kann die Nutzung gegen die Nutzungsbedingungen der Bank verstoßen.
-> This connector is an independent community project and is not affiliated with Société Générale. Interface: unofficial. Using unofficial interfaces may violate the bank's terms of service.
+> **Hinweis / Note:** Dieser Connector ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zum Anbieter Société Générale. Schnittstelle: inoffiziell. Bei inoffiziellen Schnittstellen kann die Nutzung gegen die Nutzungsbedingungen des Anbieters verstoßen.
+> This connector is an independent community project and is not affiliated with Société Générale. Interface: unofficial. Using unofficial interfaces may violate the provider's terms of service.
 <!-- sync:connector-note:end -->
 
 Employee share plans administered by Société Générale Securities Services are shown on
@@ -17,8 +17,17 @@ optionally, the **PDF documents** of the document list ("Meine Dokumente").
 
 - One securities account ("Mitarbeiteraktien") with one position per security the start page
   lists: ISIN, name, quantity, price with its date, and value.
-- Quantity and value are the available and the blocked balance added up.
-- Share rights (Aktienrechte) are not imported.
+- Quantity and value of the securities are the available and the blocked balance added up.
+- Share rights (Aktienrechte), i.e. claims to shares that are allotted later, appear as their own
+  position "<security name> (noch nicht zugeteilt)" (with several securities: "Aktienrechte (noch
+  nicht zugeteilt)") with the number the start page shows. The
+  portal gives no ISIN or price for them. If the page lists exactly one security, the rights are
+  valued at its price (assumption: one right becomes one share) and count towards the account
+  total; with several securities they cannot be assigned and carry no value. Without such a
+  section on the page, no position is created.
+- The switch "Nicht zugeteilte Aktienrechte abrufen" (browser window and connection settings,
+  default on) is stored with the connection. Switching it off removes the position at once and
+  reduces the account total by its value; later fetches leave the rights out.
 - The portal shows no purchase price, so no profit or loss is derived.
 - Only EUR is accepted; anything else is rejected rather than guessed.
 - Documents: every entry of the portal's document list (statements, transaction notices,

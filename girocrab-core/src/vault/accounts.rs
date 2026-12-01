@@ -18,14 +18,15 @@ pub(crate) const IN_TOTAL_SQL: &str =
 impl Vault {
     /// Fills `initial_balance_cents` from the largest historical absolute
     /// balance, reconstructed backwards from the current balance over the
-    /// account's own bookings. Never overwrites an existing value.
+    /// account's own bookings. Never overwrites an existing value, nor an
+    /// amount the user cleared (stamped, #2164); the derived one is not stamped.
     pub(crate) fn derive_initial_balance(conn: &Connection, account_id: i64) -> CoreResult<()> {
-        let (balance, existing): (i64, Option<i64>) = conn.query_row(
-            "SELECT balance_cents, initial_balance_cents FROM accounts WHERE id = ?1",
+        let (balance, existing, cleared): (i64, Option<i64>, bool) = conn.query_row(
+            "SELECT balance_cents, initial_balance_cents, initial_balance_ms > 0 FROM accounts WHERE id = ?1",
             [account_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        if existing.is_some() {
+        if existing.is_some() || cleared {
             return Ok(());
         }
         let mut stmt = conn.prepare("SELECT amount_cents FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL ORDER BY booking_date DESC, id DESC")?;
@@ -196,6 +197,9 @@ impl Vault {
         )?;
         // document retrieval switch and catch-up days of this login
         crate::connectors::clear_documents_settings(db, connection_id)?;
+        crate::connectors::sharinbox::clear_rights_setting(db, connection_id)?;
+        // its pending full fetch (#1043)
+        crate::connectors::history::clear(db, connection_id)?;
         // its own Enable Banking application (#824)
         super::enable_banking_apps::forget(db, connection_id)?;
         // the account choice of this login (#346): a re-added login starts fresh,
@@ -218,6 +222,66 @@ impl Vault {
             db.execute("DELETE FROM settings WHERE key = ?1", [sel])?;
         }
         Ok(())
+    }
+
+    /// Puts an account into `kind` with everything that hangs on it: its
+    /// "by kind" sidebar section, depot history, Sachwerte and loan values.
+    /// `stamp` is the sync stamp a merge takes over; `None` is a local edit,
+    /// stamped only when the kind really changes (an edit is always newer than
+    /// the kind it replaces, like the note). False: no such account.
+    pub(crate) fn apply_account_kind(
+        tx: &Connection,
+        account_id: i64,
+        kind: AccountKind,
+        stamp: Option<i64>,
+    ) -> CoreResult<bool> {
+        // valued by its items or loan terms until now (see below)
+        let valued = crate::assets::is_tangible(tx, account_id)?
+            || crate::loans::is_manual_loan(tx, account_id)?;
+        // The "by kind" sidebar sections are the `account_groups`: move the
+        // account into the section of its new kind (#575).
+        let (group, sym, order) = crate::connectors::group_for(kind);
+        let gid = Self::ensure_group(tx, group, sym, order)?;
+        // MoneyMoney twins folded into it, found while the kinds still match
+        let twins = crate::sync_merge::twins::folded_twins_of(tx, account_id)?;
+        let n = match stamp {
+            None => tx.execute(
+                "UPDATE accounts SET group_id = ?2, kind = ?1,
+                        kind_ms = CASE WHEN kind IS ?1 THEN kind_ms ELSE max(kind_ms + 1, ?4) END,
+                        include_in_total = CASE WHEN ?1 = 'order' AND kind <> 'order' AND total_ms = 0 THEN 0 ELSE include_in_total END,
+                        total_ms = CASE WHEN ?1 = 'order' AND kind <> 'order' AND total_ms = 0 AND include_in_total <> 0 THEN MAX(?4, total_ms + 1) ELSE total_ms END
+                  WHERE id = ?3",
+                params![kind.as_str(), gid, account_id, crate::dates::now_ms()],
+            )?,
+            Some(ms) => tx.execute(
+                "UPDATE accounts SET kind = ?1, group_id = ?2, kind_ms = ?4 WHERE id = ?3",
+                params![kind.as_str(), gid, account_id, ms],
+            )?,
+        };
+        if n == 0 {
+            return Ok(false);
+        }
+        // Without an IBAN a twin matches its bank account by kind and number:
+        // the folded twins take the new kind along, so later edits made on
+        // them on other devices still find the bank account (#2164).
+        for twin in twins {
+            tx.execute(
+                "UPDATE accounts SET kind = ?2 WHERE id = ?1",
+                params![twin, kind.as_str()],
+            )?;
+        }
+        // a depot's value history counts only while it is one (#578)
+        crate::depot_values::rebuild(tx, account_id, None)?;
+        // Sachwerte accounts and manual loans value themselves only while
+        // they keep their kind: recompute the balance on the way in and out.
+        crate::assets::refresh_balances(tx)?;
+        crate::loans::refresh_all(tx)?;
+        let still = crate::assets::is_tangible(tx, account_id)?
+            || crate::loans::is_manual_loan(tx, account_id)?;
+        if valued && !still {
+            crate::opening_balance::recompute(tx, account_id)?;
+        }
+        Ok(true)
     }
 }
 
@@ -288,7 +352,15 @@ impl Vault {
             crate::banking_gate::check_connector(connector.as_str())?;
         }
         let db = self.db()?;
-        Ok(Self::add_bank_connection_inner(&db, connector, display_name, login_name)?.0)
+        // the login and its full fetch together: a retry finds the login and marks nothing
+        let tx = db.unchecked_transaction()?;
+        let (id, created) =
+            Self::add_bank_connection_inner(&tx, connector, display_name, login_name)?;
+        if created {
+            crate::connectors::history::request_default(&tx, id)?;
+        }
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Adds a login at any FinTS 3.0 PIN/TAN bank and stores the bank's URL
@@ -319,15 +391,19 @@ impl Vault {
             crate::banking_gate::check_connector(&key)?;
         }
         let db = self.db()?;
-        let (id, _) = Self::add_bank_connection_keyed(
-            &db,
+        let tx = db.unchecked_transaction()?;
+        let (id, created) = Self::add_bank_connection_keyed(
+            &tx,
             ConnectorKind::FinTsGeneric,
             &key,
             Some(&blz),
             display_name,
             login_name,
         )?;
-        db.execute(
+        if created {
+            crate::connectors::history::request_default(&tx, id)?;
+        }
+        tx.execute(
             "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, 0)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![format!("fints.url.{blz}"), url],
@@ -335,12 +411,13 @@ impl Vault {
         // Optional TAN medium name (HKTAN), e.g. Postbank BestSign "SO:Gerät".
         let tan_medium = tan_medium.trim();
         if !tan_medium.is_empty() {
-            db.execute(
+            tx.execute(
                 "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, 0)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 params![format!("fints.tan_medium.{id}"), tan_medium],
             )?;
         }
+        tx.commit()?;
         Ok(id)
     }
 
@@ -374,14 +451,19 @@ impl Vault {
             display_name
         };
         let db = self.db()?;
-        let (id, _) = Self::add_bank_connection_keyed(
-            &db,
+        let tx = db.unchecked_transaction()?;
+        let (id, created) = Self::add_bank_connection_keyed(
+            &tx,
             ConnectorKind::EnableBanking,
             &key,
             None,
             display,
             login,
         )?;
+        if created {
+            crate::connectors::history::request_default(&tx, id)?;
+        }
+        tx.commit()?;
         Ok(id)
     }
 
@@ -473,7 +555,7 @@ impl Vault {
                     a.initial_balance_cents, g.uuid, {in_total},
                     a.color_hex, IFNULL(c.connector, ''), IFNULL(c.bank_code, ''), IFNULL(c.login_name, ''), a.external_ref,
                     a.archived_unix, a.access_revoked,
-                    o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label
+                    o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix
              FROM accounts a LEFT JOIN bank_connections c ON c.id = a.connection_id
              LEFT JOIN user_groups g ON g.uuid = a.user_group_uuid AND g.deleted_ms IS NULL
              LEFT JOIN opening_balances o ON o.account_id = a.id
@@ -535,6 +617,7 @@ impl Vault {
                 balance_derived: r.get(30)?,
                 note: r.get(31)?,
                 bank_label: r.get(33)?,
+                last_fetch_unix: r.get(34)?,
             })
         })?;
         let mut accounts = rows.collect::<Result<Vec<_>, _>>()?;
@@ -555,8 +638,9 @@ impl Vault {
         // (unless a Startsaldo drives the balance; bank-synced cards ignore one).
         for a in accounts.iter_mut().filter(|a| {
             a.kind == AccountKind::CreditCard
-                // Advanzia imports require a checked bank balance, including genuine zero.
-                && a.connector != Some(ConnectorKind::Advanzia)
+                // Advanzia imports require a checked bank balance, including genuine zero;
+                // AirPlus reports the used limit, a read 0 is a genuine 0 (#1143).
+                && !matches!(a.connector, Some(ConnectorKind::Advanzia | ConnectorKind::AirPlus))
                 && a.balance_cents == 0
                 && a.transaction_count > 0
                 && !(a.balance_derived && a.opening_balance_cents.is_some())
@@ -596,10 +680,17 @@ impl Vault {
                     .collect();
                 // Archived and switched-out accounts stay listed but don't
                 // count (GiroCrab/GiroCrab#208, #337); `in_total` is the
-                // effective flag (own switch, group, archiving).
+                // effective flag (own switch, group, archiving). Order
+                // accounts (Bestellkonten) are evidence accounts: their
+                // balance is the evidence value, so the kind section sums it
+                // even while the overall money totals keep them out (#337).
                 let balance = accs
                     .iter()
-                    .filter(|a| a.currency == "EUR" && a.in_total)
+                    .filter(|a| {
+                        a.currency == "EUR"
+                            && (a.in_total
+                                || (a.kind == AccountKind::Order && a.archived_unix.is_none()))
+                    })
                     .map(|a| a.balance_cents)
                     .sum();
                 AccountGroup {
@@ -642,18 +733,31 @@ impl Vault {
         let start = today - crate::dates::days(days.max(1) as i64 - 1);
         // Securities depots with a valuation history (`depot_values`) take their course from it;
         // the walk back over bookings is only for the other accounts, so nothing counts twice.
-        let depot_series = crate::depot_values::series(&*self.db()?, &ids, start, today)?;
+        let depot_series = crate::depot_values::series(&*self.db()?, &ids, start, today, true)?;
+        // a crypto holding (#1836) has no bookings: its course is its value history only, and
+        // without one its balance (maybe a partial sum) is no value of the days before
+        let crypto: Vec<i64> = {
+            let db = self.db()?;
+            let mut out = Vec::new();
+            for id in &ids {
+                if crate::crypto::is_crypto(&db, *id)? {
+                    out.push(*id);
+                }
+            }
+            out
+        };
         let book_ids: Vec<i64> = ids
             .iter()
             .copied()
             .filter(|id| {
-                depot_series
-                    .as_ref()
-                    .is_none_or(|s| s.firsts.iter().all(|f| f.0 != *id))
+                !crypto.contains(id)
+                    && depot_series
+                        .as_ref()
+                        .is_none_or(|s| s.firsts.iter().all(|f| f.0 != *id))
             })
             .collect();
         // the depots with a history enter with their values of each day, not with today's balance
-        if depot_series.is_some() {
+        if depot_series.is_some() || !crypto.is_empty() {
             balance = chosen
                 .iter()
                 .filter(|a| book_ids.contains(&a.id))
@@ -758,7 +862,8 @@ impl Vault {
             .collect();
         let today = crate::dates::today();
         let start = today - crate::dates::days(days.max(1) as i64 - 1);
-        let Some(series) = crate::depot_values::series(&*self.db()?, &ids, start, today)? else {
+        let Some(series) = crate::depot_values::series(&*self.db()?, &ids, start, today, false)?
+        else {
             return Ok(vec![]);
         };
         let Some(first) = series.covered.iter().position(|&c| c > 0) else {
@@ -787,48 +892,140 @@ impl Vault {
         Ok(())
     }
 
+    /// Order counts and gross order/credit values for the inclusive period, in
+    /// the account's own booking currency (never a mix across currencies).
+    /// Uses SQL over the full evidence, regardless of list pagination or inclusion in totals.
+    pub fn order_account_summary(
+        &self,
+        account_id: i64,
+        date_from: Option<String>,
+        date_to: Option<String>,
+    ) -> Result<crate::models::OrderAccountSummary, CoreError> {
+        let db = self.db()?;
+        db.query_row(
+            "SELECT COUNT(CASE WHEN amount_cents<=0 THEN 1 END),
+                    COUNT(CASE WHEN amount_cents>0 THEN 1 END),
+                    COALESCE(SUM(CASE WHEN amount_cents<0 THEN -amount_cents ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN amount_cents>0 THEN amount_cents ELSE 0 END),0)
+             FROM transactions WHERE account_id=?1 AND deleted_ms IS NULL
+               AND currency = (SELECT currency FROM accounts WHERE id = ?1)
+               AND (?2 IS NULL OR booking_date>=?2) AND (?3 IS NULL OR booking_date<=?3)",
+            params![account_id, date_from, date_to],
+            |r| {
+                Ok(crate::models::OrderAccountSummary {
+                    order_count: r.get::<_, i64>(0)? as u64,
+                    credit_count: r.get::<_, i64>(1)? as u64,
+                    order_value_cents: r.get(2)?,
+                    credit_value_cents: r.get(3)?,
+                })
+            },
+        )
+        .map_err(Into::into)
+    }
+
+    /// The same evidence for a selection of order accounts (a single account,
+    /// a user group, a kind section, a bank), one entry per booking currency —
+    /// different currencies are never added up (#337: the order overview is an
+    /// evidence context even while the overall money totals keep these
+    /// accounts out). Empty `account_ids` returns no entry.
+    pub fn order_selection_summary(
+        &self,
+        account_ids: Vec<i64>,
+        date_from: Option<String>,
+        date_to: Option<String>,
+    ) -> Result<Vec<crate::models::OrderCurrencySummary>, CoreError> {
+        if account_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let db = self.db()?;
+        let list = account_ids
+            .iter()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut stmt = db.prepare(&format!(
+            "SELECT t.currency,
+                    COUNT(CASE WHEN t.amount_cents<=0 THEN 1 END),
+                    COUNT(CASE WHEN t.amount_cents>0 THEN 1 END),
+                    COALESCE(SUM(CASE WHEN t.amount_cents<0 THEN -t.amount_cents ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN t.amount_cents>0 THEN t.amount_cents ELSE 0 END),0)
+             FROM transactions t
+             WHERE t.deleted_ms IS NULL AND t.account_id IN ({list})
+               AND (?1 IS NULL OR t.booking_date>=?1) AND (?2 IS NULL OR t.booking_date<=?2)
+             GROUP BY t.currency",
+        ))?;
+        let rows = stmt.query_map(params![date_from, date_to], |r| {
+            Ok(crate::models::OrderCurrencySummary {
+                currency: r.get(0)?,
+                order_count: r.get::<_, i64>(1)? as u64,
+                credit_count: r.get::<_, i64>(2)? as u64,
+                order_value_cents: r.get(3)?,
+                credit_value_cents: r.get(4)?,
+            })
+        })?;
+        let mut out: Vec<crate::models::OrderCurrencySummary> = rows.collect::<Result<_, _>>()?;
+        if out.is_empty() {
+            // no booking in the range: zeros in the selection's own currency
+            // (like the single-account summary), never a missing header value
+            let currency: String = db
+                .query_row(
+                    &format!(
+                        "SELECT COALESCE(NULLIF(currency, ''), 'EUR') FROM accounts
+                          WHERE id IN ({list}) AND deleted_ms IS NULL ORDER BY id LIMIT 1"
+                    ),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or_else(|_| "EUR".into());
+            out.push(crate::models::OrderCurrencySummary {
+                currency,
+                ..Default::default()
+            });
+        }
+        // primary currency first: EUR, then the largest order value, then name
+        out.sort_by(|a, b| {
+            let key = |s: &crate::models::OrderCurrencySummary| {
+                (
+                    s.currency != "EUR",
+                    std::cmp::Reverse(s.order_value_cents),
+                    s.currency.clone(),
+                )
+            };
+            key(a).cmp(&key(b))
+        });
+        Ok(out)
+    }
+
     /// Changes the account type (Kontoart), e.g. a checking account that is really a card.
+    /// Syncs like the name (#2164): the newer edit wins, and choosing the kind the
+    /// account already has is no edit.
     pub fn set_account_kind(&self, account_id: i64, kind: AccountKind) -> Result<(), CoreError> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        // valued by its items or loan terms until now (see below)
-        let valued = crate::assets::is_tangible(&tx, account_id)?
-            || crate::loans::is_manual_loan(&tx, account_id)?;
-        // The "by kind" sidebar sections are the `account_groups`: move the
-        // account into the section of its new kind (#575).
-        let (group, sym, order) = crate::connectors::group_for(kind);
-        let gid = Self::ensure_group(&tx, group, sym, order)?;
-        let n = tx.execute(
-            "UPDATE accounts SET kind = ?1, group_id = ?2 WHERE id = ?3",
-            params![kind.as_str(), gid, account_id],
-        )?;
-        if n == 0 {
+        if !Self::apply_account_kind(&tx, account_id, kind, None)? {
             return Err(CoreError::NotFound {
                 what: trf("Konto {0}", &[&account_id]),
             });
-        }
-        // a depot's value history counts only while it is one (#578)
-        crate::depot_values::rebuild(&tx, account_id, None)?;
-        // Sachwerte accounts and manual loans value themselves only while
-        // they keep their kind: recompute the balance on the way in and out.
-        crate::assets::refresh_balances(&tx)?;
-        crate::loans::refresh_all(&tx)?;
-        let still = crate::assets::is_tangible(&tx, account_id)?
-            || crate::loans::is_manual_loan(&tx, account_id)?;
-        if valued && !still {
-            crate::opening_balance::recompute(&tx, account_id)?;
         }
         tx.commit()?;
         Ok(())
     }
 
-    /// Sets the account owner (Kontoinhaber); empty clears it.
+    /// Sets the account owner (Kontoinhaber); empty clears it. Syncs like the
+    /// name (#2164): the newer edit wins, the same owner again is no edit.
     pub fn set_account_owner(&self, account_id: i64, owner: String) -> Result<(), CoreError> {
-        let n = self.db()?.execute(
-            "UPDATE accounts SET owner = ?1 WHERE id = ?2",
-            params![owner.trim(), account_id],
+        let db = self.db()?;
+        db.execute(
+            "UPDATE accounts SET owner = ?1, owner_ms = max(owner_ms + 1, ?3)
+              WHERE id = ?2 AND owner IS NOT ?1",
+            params![owner.trim(), account_id, crate::dates::now_ms()],
         )?;
-        if n == 0 {
+        let exists: bool = db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)",
+            [account_id],
+            |r| r.get(0),
+        )?;
+        if !exists {
             return Err(CoreError::NotFound {
                 what: trf("Konto {0}", &[&account_id]),
             });
@@ -868,17 +1065,27 @@ impl Vault {
     }
 
     /// Sets (or clears with `None`) the original loan amount of an account.
+    /// Syncs like the name (#2164): the newer edit wins, the same amount again
+    /// is no edit. The amount derived from the bookings is not stamped.
     pub fn set_account_initial_balance(
         &self,
         account_id: i64,
         cents: Option<i64>,
     ) -> Result<(), CoreError> {
         let cents = cents.map(|c| c.abs()).filter(|c| *c > 0);
-        let n = self.db()?.execute(
-            "UPDATE accounts SET initial_balance_cents = ?1 WHERE id = ?2",
-            params![cents, account_id],
+        let db = self.db()?;
+        db.execute(
+            "UPDATE accounts SET initial_balance_cents = ?1,
+                    initial_balance_ms = max(initial_balance_ms + 1, ?3)
+              WHERE id = ?2 AND initial_balance_cents IS NOT ?1",
+            params![cents, account_id, crate::dates::now_ms()],
         )?;
-        if n == 0 {
+        let exists: bool = db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)",
+            [account_id],
+            |r| r.get(0),
+        )?;
+        if !exists {
             return Err(CoreError::NotFound {
                 what: trf("Konto {0}", &[&account_id]),
             });

@@ -6,6 +6,8 @@ Thanks for helping! / Danke für die Mitarbeit! Issues and PRs may be in English
 bank exports (MT940/CAMT/CSV) or real people's names. Use invented data (e.g. the public example IBAN
 `DE89 3704 0044 0532 0130 00`, "Max Mustermann").
 
+> **Feature freeze (v0.9):** GiroCrab is currently in a feature freeze. Please focus pull requests on **bugfixes, stabilization, and tests** rather than new features. Feature ideas can still be discussed in issues for a later release.
+
 ## Setup
 
 ```bash
@@ -104,7 +106,7 @@ automatically get a monogram, never a logo.
 ## Testing with demo data
 
 `GIROCRAB_DEMO_SEED=1 cargo run` (or `cargo run -- --demo-seed`) opens a throw-away vault with
-fictional accounts, invented bookings and demo depot positions (`girocrab-core/src/demo.rs`). Change the data
+15 fictional accounts, 79 invented bookings (including Amazon orders and credits) and demo depot positions
 there only with invented names and amounts.
 
 ## Mit KI-Unterstützung beitragen (In 4 Schritten zum PR) / Contributing with AI Agents
@@ -146,7 +148,7 @@ New issue authors get this hint once as a comment (`.github/workflows/issue-ai-i
 
 **DE**
 - **Erst abstimmen, dann Code & Tokens einsetzen:** Bei größeren Themen (Plattform-Parität wie Android/Windows/Linux, übergreifende Architektur-Änderungen oder mehrstufige Features) bitte **vor** dem ersten Code-PR ein Architektur-/Tracking-Issue eröffnen: Ist-Stand, vorgeschlagener Stufen-Schnitt, offene Designfragen und geplante Teil-PRs kurz skizzieren. Das spart allen Beteiligten unnötige Review-Schleifen und Agenten-Tokens.
-- **Ablageort für Spezifikationen:** Architektur-Vorschläge und Meilenstein-Pläne werden im **GitHub-Issue** abgestimmt; dauerhafte Architektur-Dokumentation gehört unter `docs/`. Bitte keine externen Planungs- oder Agenten-Verzeichnisse (wie `.cursor/`, `.claude/` oder Top-Level-Spec-Frameworks ohne Code) als PR einreichen – unsere Triage-Pipeline ist auf lauffähige, testbare Teil-PRs ausgelegt und hält oder schließt reine Planungs-Bäume automatisch.
+- **Ablageort für Spezifikationen:** Architektur-Vorschläge und Meilenstein-Pläne werden im **GitHub-Issue** abgestimmt; dauerhafte Architektur-Dokumentation gehört unter `docs/`. Bitte keine externen Planungs- oder Agenten-Verzeichnisse (wie `.cursor/` oder Top-Level-Spec-Frameworks ohne Code) als PR einreichen; im Projekt geteilte Skills unter `.claude/skills/` sind erlaubt, lokale `.claude/`-Dateien (z. B. `settings.local.json`) bitte nicht – unsere Triage-Pipeline ist auf lauffähige, testbare Teil-PRs ausgelegt und hält oder schließt reine Planungs-Bäume automatisch.
 
 **EN**
 - **Align before writing code or spending agent tokens:** For larger efforts (platform parity across Android/Windows/Linux, cross-cutting refactors, or multi-stage features), open an architecture/tracking issue **before** sending code PRs: outline the current gap, proposed stages, open design questions, and small PR slices.
@@ -171,6 +173,11 @@ To avoid two people building the same thing (it has happened, e.g. account group
 
 * **Keep PRs small and focused (one concern per PR):** Oversized PRs touching dozens of files or bundling multiple features and schema versions are automatically held for splitting. For larger features, split into (1) schema + core logic and (2) UI + tests.
 * CI runs `cargo fmt --check`, `cargo clippy`, `cargo test -p girocrab-core` and a Swift build.
+* CI also runs **Fix-Proof** ([docs/fix-proof.md](docs/fix-proof.md)): for a `fix:` PR that changes Rust production
+  code of the root workspace, the new or changed Rust tests run once without the fix and once with it. At least one
+  must fail without the fix and pass with it (Swift and port fixes are not checked yet). Check before pushing:
+  `python3 -I tools/fix_proof.py check --base upstream/main`. If a fix cannot be tested automatically, write
+  `Fix-Proof: skip – <reason>` in the PR body.
 * Work through the checklist below. Tick what applies, write "n/a: <why>" for the rest.
 * By contributing you agree to license your work under GPL-3.0-or-later.
 
@@ -205,7 +212,7 @@ fehlende Angabe mit ⚠️.
 - [ ] **Text size:** text styles use `.appFont(...)` (`scripts/lint-fonts.sh`); check visually with `--screenshot <png> --text-size larger` next to `--text-size standard`.
 - [ ] **Linux / serde:** every `uniffi::Record` / `uniffi::Enum` carries the `serde` `cfg_attr`. `scripts/lint-serde-feature.sh` passes and `cargo check -q -p girocrab-core --features serde` builds.
 - [ ] **iOS:** with `#if os(macOS)` or other platform-specific APIs, the iOS target still builds (`xcodebuild -quiet`, iOS scheme).
-- [ ] **Schema:** a new table or column is a new entry at the end of `STEPS` in `girocrab-core/src/schema.rs`, plus the fixture (`cargo run -q -p girocrab-core --example make_fixture_vault`). Check what `vault/merge.rs` (iCloud merge) does with it. Never edit an existing step.
+- [ ] **Schema:** a new table or column is a new entry at the end of `STEPS` in `girocrab-core/src/schema.rs`, plus the fixture (`cargo run -q -p girocrab-core --example make_fixture_vault`). Describe the step in the module comment of `schema.rs` and in the table of `docs/ARCHITECTURE.md` (checked by `scripts/lint-schema-docs.sh`). Check what `vault/merge.rs` (iCloud merge) does with it. Never edit an existing step.
 - [ ] **Strings:** `scripts/xcstrings.py check` passes.
 - [ ] **Swift tests and `UserDefaults`:** tests that use `UserDefaults.standard` carry `// test: serial-defaults` (run serially after the parallel phase, `scripts/swift-test-split.sh`); own suites always with `\(UUID().uuidString)` (`scripts/lint-test-defaults.sh`).
 - [ ] **Before pushing:** `cargo fmt --all`, `cargo clippy -q --workspace --all-targets -- -D warnings`, `scripts/lint-appmodel-internals.sh`.
@@ -219,7 +226,7 @@ PRs written with AI help carry two things (details and examples: [AI transparenc
    * `AI-Agent: <tool>` or `AI-Model: <model>` is the coding agent that wrote the code.
    * Optional: `Security-Check: <text>` and `Perf-Check: <text>`, with the same content as the bullets below. The card reads both places.
 2. **A `### 🤖 AI Process Reflection` block** at the end of the PR body with five bullets: `Human-Steering`, `AI-Agency`, `Review-Focus` and the mandatory **`Security-Check`** and **`Perf-Check`**:
-   * **Security-Check:** what you checked for secrets and personal data (logs, `.sensitive()` redaction, new HTTP/process/file access, new or upgraded dependencies, `THIRD_PARTY_NOTICES.md`). "Nothing relevant: <why>" is a valid answer; an empty one is not.
+   * **Security-Check:** what you checked for secrets and personal data (logs, `.sensitive()` redaction, new HTTP/process/file access, new or upgraded dependencies, `THIRD_PARTY_NOTICES.md`). "Nothing relevant: <why>" is a valid answer; an empty one is not. PRs that change security-critical paths (vault, secrets, SEPA, connectors, Local API, workflows, scripts; list in `tools/check-security-checklist.py`) must tick it as `- [x] **Security-Check:** <what was checked>` in the PR body, with the explanation on the same line; the `security-checklist` job fails otherwise, and a commit trailer does not count.
    * **Perf-Check:** what you measured or ruled out (`offMain` for calls over ~16 ms, no `list_transactions` for counts or sums, `category_perf` numbers for changes on the category path). "No hot path touched: <why>" is a valid answer. Naming `category_perf` in the PR body is shown as a hint.
 
    The card lists both in stage 4 "Verification & Audit" and in the reflection block. PRs that only have the three original bullets still render.

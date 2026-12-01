@@ -75,6 +75,7 @@ fn main() {
         // GiroCode in dropped invoices: pages as grey images (QImageReader, QtPdf plugin)
         .cpp_file(manifest.join("cpp/qrscan.cpp"))
         .file(manifest.join("src/bridge.rs"))
+        .file(manifest.join("src/booking_list.rs"))
         .build();
     // Our C++ (printing.cpp, prepare.cpp, …) sits in the static library cxx-qt links after its
     // Qt libraries. With `--as-needed` (Debian arm64) the linker has already dropped a Qt

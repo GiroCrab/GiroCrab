@@ -1,6 +1,6 @@
 # GiroCrab – agent efficiency rules
 
-Rust core (`girocrab-core`, UniFFI) + SwiftUI app (`GiroCrabApp`). Root = this dir (`app/`).
+Rust core (`girocrab-core`, UniFFI + serde) + native apps: `GiroCrabApp/` (macOS & iOS, SwiftUI), `GiroCrabLinux/` (Linux, Rust + Qt 6.6/QML), `GiroCrabWindows/` (Windows, Rust + Slint), `GiroCrabAndroid/` (Android, Kotlin + Jetpack Compose). Project skills live in `.claude/skills/`.
 
 ## File map (go here first; don't `find`/`grep` to locate code)
 - `girocrab-core/src/lib.rs` – crate root, UniFFI exports
@@ -11,7 +11,8 @@ Rust core (`girocrab-core`, UniFFI) + SwiftUI app (`GiroCrabApp`). Root = this d
 - `girocrab-core/src/connectors/` – `mod.rs` (submodule decls + shared HTTP helpers), `types.rs` (`BankConnector`
   trait + DTOs), `catalog.rs` (`descriptor`, `make_connector*`), `bank_directory.rs` (search routing + curated PSD2 catalog),
   `sync_session.rs` / `transfer_session.rs` (FFI state machines), `persist.rs` (`impl Vault`: `store_fetch`,
-  `begin_sync`/`begin_transfer`), `html.rs` (helpers for connectors that read web pages), tests in `connectors/tests/`; connector impls alongside: `fints/`, `comdirect.rs`,
+  `begin_sync`/`begin_transfer`), `history.rs` (how far back a sync reaches: `sync.days_back`, full fetch of a login, #1043),
+  `html.rs` (helpers for connectors that read web pages), tests in `connectors/tests/`; connector impls alongside: `fints/`, `comdirect.rs`,
   `trade_republic.rs`, `enable_banking.rs` (`needs_lean_request` 90d cap for Revolut/Spuerkeess/N26), `paypal.rs`
 - `girocrab-core/src/importers/` – one-off file/web-capture importers: `moneymoney_db.rs` (encrypted SQLCipher database import),
   `moneymoney_import.rs` (CSV/XML/CAMT/MT940 exports), `portal_import.rs` (Amex/Amazon Visa web + CSV/PDF import),
@@ -19,8 +20,10 @@ Rust core (`girocrab-core`, UniFFI) + SwiftUI app (`GiroCrabApp`). Root = this d
 - `girocrab-core/src/tags.rs` – booking tags (#228): schema step, `impl Vault` API, booking tag loading; `tags/merge.rs` (iCloud merge of tags and tag sets), `tags/tests.rs`
 - `girocrab-core/src/merchants.rs` – merchant matching (`MerchantRules`: the bundled table with the user's changes, per vault);
   `merchants/custom.rs` – the user's merchant settings (#1373): master switch, switched-off bundled merchants, own merchants, iCloud merge
+- `girocrab-core/src/institutions.rs` – website domain of the institution behind a connection or account (for logos; docs: `docs/LOGOS_UI.md`): connector, BIC code, local Sparkasse/Volksbank → group brand
 - `girocrab-core/src/recipients.rs` – known recipients of the transfer form (one per IBAN, cached), hidden IBANs + merge (#978)
 - `girocrab-core/src/documents.rs` – booking documents / PDF text extraction
+- `girocrab-core/src/document_links.rs` – linked receipts (#590): references to documents kept outside the vault (schema step, `impl Vault` API, iCloud merge by uuid), listed together with the stored files of `documents.rs`; `document_links/tests.rs`
 - `girocrab-core/src/text.rs` – text helpers (mojibake repair etc.)
 - `girocrab-core/src/local_api.rs` + `local_api/server.rs` – read-only local interface for external analysis (#136): queries, scope/token, Unix socket server (`docs/local-api.md`)
 - `girocrab-mcp/` – MCP stdio adapter for that socket (own crate, no core dependency outside tests; architecture, bundling, local testing: `docs/local-api-entwicklung.md`)
@@ -39,9 +42,19 @@ Rust core (`girocrab-core`, UniFFI) + SwiftUI app (`GiroCrabApp`). Root = this d
 - `GiroCrabApp/Sources/GiroCrabUI/RootView.swift` – top-level UI
 - `GiroCrabApp/Sources/GiroCrabUI/BookingListView.swift` – booking list
 - `GiroCrabApp/Sources/GiroCrabUI/ConnectionsUI.swift` – bank connections UI
+- `GiroCrabLinux/` – Linux desktop app (Rust + `cxx-qt` + QML); UI strings require English entries in `en-linux.json` (`python3 -I GiroCrabLinux/scripts/i18n-report.py`)
+- `GiroCrabWindows/` – Windows desktop app (Rust + Slint in `src/` and `ui/`); must compile on macOS/Linux/Windows (`cargo clippy --manifest-path GiroCrabWindows/Cargo.toml --all-targets -- -D warnings`)
+- `GiroCrabAndroid/` – Android app (`app/src/main/java/de/girocrab/app/`, Jetpack Compose + JNI bridge)
 
 Other UI files live in the same `GiroCrabUI/` dir. A view with its own design page (`docs/*_UI.md`) names it in a comment on its type; a new view gets one.
 Design context for reviews: `PRODUCT.md` (product, users, platforms), `DESIGN.md` (tokens and rules as they are today); UI audits follow `docs/ui-audit.md`, reports in `docs/ui-audits/`. Ignore `cashcrab-core/` and `CashCrabApp/` (legacy).
+
+## Surgical diffs & minimalism (Karpathy / Ponytail rules)
+- **Smallest viable diff:** Target **< 300 changed lines** and one single concern per PR so automated review does not hit `size L` / `hold`. Split multi-part work into stacked or sequential PRs.
+- **Reuse `girocrab-core` & stdlib first:** Before writing a helper, check existing `girocrab-core` modules. Never add a crate or Swift package unless strictly necessary (every dependency change requires `THIRD_PARTY_NOTICES.md`, lockfile sync, and `cargo audit`).
+- **No speculative scaffolding:** Touch only lines required by the issue. Do not add unrequested config flags, traits for single implementations, or dead fallback branches.
+- **Test behavior, not implementation:** Every behavioral fix or feature ships with focused unit tests covering the user-observable behavior and privacy/redaction edge cases.
+- **Repo skills (`.claude/skills/`):** Use `girocrab-preflight` before every commit/push, `girocrab-ui-parity` when porting features across macOS/Linux/Windows/Android, and `girocrab-connector` when adding or changing bank connectors.
 
 ## Builds
 - **Swift-only change** (only `GiroCrabApp/**/*.swift`): NEVER rebuild `girocrab-core` or run `./build-xcframework.sh`. Run only `swift build -q` (in `GiroCrabApp/`) or `xcodebuild -quiet`.
@@ -80,6 +93,12 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
   run against a demo vault: `AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))`,
   pattern in `Tests/GiroCrabUITests/SelectionLoadTests.swift`. Run them before pushing.
 - Tests, die `UserDefaults.standard` nutzen, tragen `// test: serial-defaults` (läuft seriell nach der parallelen Phase, `scripts/swift-test-split.sh`). Eigene Suites immer mit `\(UUID().uuidString)` (`scripts/lint-test-defaults.sh`).
+- **Fix-Proof** (CI job `fix-proof`, `tools/fix_proof.py`, `docs/fix-proof.md`): a `fix:` PR that changes Rust production
+  code of the root workspace needs a Rust test that FAILS on the base without the fix and passes with it (Swift and port
+  fixes are not checked yet). Before pushing: `python3 -I tools/fix_proof.py check --base upstream/main`.
+  A test that is also green without the fix proves nothing; rewrite it. Test through an interface that already existed:
+  a test that only compiles with the fix is weak proof and not enough on its own. Untestable fix:
+  `Fix-Proof: skip – <reason>` in the PR body (editing the body re-runs the check).
 - Rust: `cargo test -q -p girocrab-core --lib <module>` for one module; whole `--lib` run ~10 s. It stays
   that fast only because unit tests skip `cipher_memory_security` (`cfg!(test)` in `Vault::apply_key`) and
   `.cargo/config.toml` builds SQLite with `SQLITE_DEFAULT_MEMSTATUS=0`: both make parallel test threads
@@ -250,7 +269,7 @@ whenever `README.md`, `docs/screenshots/**`, `docs/assets/**` or a release chang
 - Check the TestFlight version/build before running; a build number must be higher than any already uploaded for that version.
 
 ## Data tables
-`girocrab-core/data/*.tsv` are embedded at compile time and parsed by `src/data_tables.rs`: `bic_directory.tsv` (BIC, bank name),
+`girocrab-core/data/*.tsv` are embedded at compile time and parsed by `src/data_tables.rs`: `bic_directory.tsv` (BIC, bank name), `securities.tsv` (ISIN, website domain),
 `fints_directory.tsv` (FinTS endpoints), `merchants.tsv` (merchant dictionary). Never read them whole; `grep -n` a key instead.
 
 ## Bank-Konnektoren: End-to-End-Pflicht (kein reiner Core-Merge)
@@ -263,3 +282,9 @@ whenever `README.md`, `docs/screenshots/**`, `docs/assets/**` or a release chang
   3. FFI-Anbindung (`girocrab-core` / UniFFI)
   4. UI-Einrichtung & Tests in `GiroCrabApp`
 - Vor jedem PR `bash scripts/lint-connectors.sh` ausführen (und bei Nacharbeit an `finpension` / `paypal_nvp` deren Eintrag aus der Allowlist entfernen).
+
+### UI-Änderungen in Pull Requests (Pflicht: Vorher / Nachher)
+
+- Jeder PR, der sichtbare Oberflächen ändert (`GiroCrabApp/**/*.swift`, `GiroCrabLinux/qml/**`, `GiroCrabWindows/ui/**`, `GiroCrabAndroid/**`), **muss** in der PR-Beschreibung:
+  1. **konkret beschreiben**, was sich sichtbar und im Verhalten ändert (Ansicht, Element, Vorher vs. Nachher),
+  2. **Vorher- und Nachher-Screenshots** nebeneinander zeigen (ausschließlich mit Demo-Daten – macOS/Linux `--demo-seed`, Windows `GIROCRAB_DEMO_SEED=1`, Android „Demo-Bank ausprobieren“ –, niemals echte Bank-/Personendaten).

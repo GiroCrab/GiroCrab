@@ -30,7 +30,9 @@ QtObject {
     /// otherwise the row alone (like a file manager).
     function categorizeTargets(b) {
         if (!b) return []
-        return AppModel.isMultiSelection && AppModel.selectedBookingIDs[b.id] ? AppModel.selectedBookings : [b]
+        if (!(AppModel.isMultiSelection && AppModel.selectedBookingIDs[b.id])) return [b]
+        // a range still being read: nothing yet, it would leave bookings out
+        return AppModel.selectionComplete ? AppModel.selectedBookings : []
     }
 
     // MARK: ListPurpose (#497)
@@ -114,7 +116,8 @@ QtObject {
         }
         const title = shownName(b)
         if (b.counterparty !== title) add("counterparty", qsTr("Gegenpartei"), b.counterparty)
-        add("category", qsTr("Kategorie"), b.category_path || b.category_name, "labels")
+        // always shown: in an expanded row this field is the only way to the category picker
+        add("category", qsTr("Kategorie"), b.category_path || b.category_name || SidebarModel.uncategorizedLabel, "labels")
         // tag names often name people: hidden like personal data (#228)
         add("tags", qsTr("Tags"), (b.tags || []).map(t => t.name).join(", "))
         add("note", qsTr("Notiz"), b.note)

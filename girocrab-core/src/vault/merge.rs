@@ -47,7 +47,7 @@ impl Vault {
         st.groups_updated = crate::user_groups::merge_attached(&tx, &acc_map, &acc_inserted)?;
 
         // categories and rules (newest edit wins, deletions stay deleted)
-        let cat_map = crate::sync_merge::merge_categories(&tx, legacy, &mut st)?;
+        let cat_map = crate::sync_merge::merge_categories(&tx, &mut st)?;
         let rule_map = crate::sync_merge::merge_rules(&tx, &cat_map, &acc_map, legacy, &mut st)?;
         // bookings only point at live categories and rules
         let cat_map = crate::sync_merge::live_targets(&tx, "categories", &cat_map)?;
@@ -56,18 +56,37 @@ impl Vault {
         // tags (by uuid, newest edit wins), before the bookings that carry them
         crate::tags::merge::merge_attached(&tx)?;
         // bookings, splits and tag sets (newest edit per field wins, deletions stay)
-        crate::sync_merge::merge_bookings(&tx, &acc_map, &cat_map, &rule_map, &mut st)?;
+        let booking_map =
+            crate::sync_merge::merge_bookings(&tx, &acc_map, &cat_map, &rule_map, &mut st)?;
+        // refund links only write `refund_links`: the change delta is their count
+        let before = tx.total_changes();
+        crate::refunds::merge_attached(&tx, &booking_map)?;
+        st.refund_links_updated = u32::try_from(tx.total_changes() - before).unwrap_or(u32::MAX);
+        crate::offline::loan_payments::merge_attached(&tx, &booking_map)?;
+        // linked receipts (by uuid, newest edit wins), after the bookings they hang on
+        st.documents_updated = crate::document_links::merge_attached(&tx, &acc_map, &booking_map)?;
         crate::loans::merge_attached(&tx, &acc_map)?;
         crate::opening_balance::merge_attached(&tx, &acc_map)?;
         crate::assets::merge_attached(&tx, &acc_map)?;
+        crate::crypto::merge_attached(&tx, &acc_map)?;
         crate::security_transactions::merge_attached(&tx, &acc_map)?;
         crate::depot_values::merge_attached(&tx, &acc_map)?;
+        // kind, owner, original amount (#2164) – after the values a new kind recomputes
+        st.groups_updated += crate::sync_merge::merge_kind_owner_amount(&tx, &acc_map)?;
         crate::planned::merge_attached(&tx, &acc_map)?;
         crate::asset_classification::store::merge_attached(&tx)?;
         crate::mandates::merge_attached(&tx, &acc_map)?;
         crate::mandates::merge_ack(&tx, &acc_map)?;
         crate::recipients::merge_attached(&tx)?;
         crate::merchants::custom::merge_attached(&tx)?;
+        let refund_changes: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM main.refund_links WHERE changed_ms > 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        st.refund_links_changed = u64::try_from(refund_changes.max(0)).unwrap_or(0);
         tx.commit()?;
         Ok(st)
     }
@@ -85,9 +104,23 @@ pub struct MergeStats {
     /// User groups and account fields taken over from the other vault (rows
     /// changed by `user_groups::merge_attached`).
     pub groups_updated: u32,
+    /// Refund-link rows taken over from the other vault (`refunds::merge_attached`): a merge
+    /// that changed only links still refreshes the booking markers.
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub refund_links_updated: u32,
+    /// Linked receipts (#590) whose row was added or changed, by the merge or
+    /// by a fold after it. A receipt that only lost its booking to a deletion
+    /// is not among them: views reload on [`MergeStats::changes`], which
+    /// counts the deleted booking.
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub documents_updated: u32,
     /// Rows this merge changed in the vault (part of [`Vault::change_count`]),
     /// so the app can tell its own changes from merged ones.
     pub changes: u64,
+    /// Refund-link rows written or updated during this merge.
+    pub refund_links_changed: u64,
 }
 
 #[uniffi::export]
@@ -100,11 +133,13 @@ impl Vault {
     }
 
     /// Merges another vault file (e.g. a copy synced via iCloud) into this one.
-    /// Categories and rules: newest edit wins, deletions stay deleted, same
-    /// ones created on both sides are combined. Missing connections, accounts
+    /// Category edits merge per UUID, and deletions stay deleted. Equivalent
+    /// rules created on both sides are combined. Missing connections, accounts
     /// and bookings are added; existing bookings (matched by account +
     /// external id, else import fingerprint) take the newest edit per field
     /// (category, note, checked, text, splits, tags) and stay deleted once deleted.
+    /// Linked receipts (#590) come over with their bookings; files stored in
+    /// the vault do not.
     pub fn merge_other_vault(
         &self,
         other_path: String,
@@ -134,6 +169,7 @@ impl Vault {
         };
         let conn = self.db()?;
         let before = conn.total_changes();
+        let links_before = crate::document_links::snapshot(&conn)?;
         let raw_key = Zeroizing::new(format!("x'{}'", hex::encode(&*key)));
         conn.execute(
             "ATTACH DATABASE ?1 AS other KEY ?2",
@@ -143,11 +179,16 @@ impl Vault {
         let detach_res = conn.execute_batch("DETACH DATABASE other");
         // MoneyMoney twins the merge brought in from a device that did not
         // fetch (best effort, like on open: the merge itself is committed)
-        let res = res.and_then(|st| {
+        let res = res.and_then(|mut st| {
             detach_res?;
             let _ = crate::sync_merge::twins::fold_twins(&conn);
             // … and card holds an older build turned into bookings on a switch (#1134)
             let _ = super::connections::drop_switched_holds(&conn);
+            // linked receipts the merge took over and those a fold moved
+            // after it, each once (best effort, like the folds)
+            if let Ok(n) = crate::document_links::changed_since(&conn, &links_before) {
+                st.documents_updated = n;
+            }
             Ok(st)
         });
         // Fold WAL frames into the main file so a plain file copy is complete.
@@ -351,6 +392,40 @@ mod merge_tests {
         a.write_snapshot(snap.clone()).unwrap();
         assert!(Vault::open(snap.clone(), vec![7u8; 32]).is_err());
         assert!(Vault::open(snap, vec![9u8; 32]).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// CodeRabbit (#1852): a merge that brings only a refund link reports it on its own.
+    #[test]
+    fn merge_counts_refund_link_rows() {
+        let dir = temp_dir("merge-refunds");
+        let a = Vault::open(path_in(&dir, "a.db"), vec![7u8; 32]).unwrap();
+        let b = Vault::open(path_in(&dir, "b.db"), vec![7u8; 32]).unwrap();
+        let account = a
+            .create_offline_account(
+                "W".into(),
+                crate::models::AccountKind::Cash,
+                "EUR".into(),
+                0,
+            )
+            .unwrap();
+        let setup = |cents| crate::offline::ManualBookingSetup {
+            booking_date: "2026-01-10".into(),
+            amount_cents: cents,
+            counterparty: "Shop".into(),
+            purpose: String::new(),
+            category_id: None,
+            note: String::new(),
+        };
+        let o = a.save_manual_booking(account, None, setup(-100)).unwrap();
+        let r = a.save_manual_booking(account, None, setup(100)).unwrap();
+        let first = b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+        assert_eq!(first.refund_links_updated, 0);
+        a.link_refund(r, String::new(), o, String::new()).unwrap();
+        let st = b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+        assert!(st.refund_links_updated > 0);
+        let again = b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+        assert_eq!(again.refund_links_updated, 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

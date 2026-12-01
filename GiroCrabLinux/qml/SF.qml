@@ -15,7 +15,7 @@ QtObject {
         "doc": "document-new", "doc.text.magnifyingglass": "document-preview", "questionmark.folder": "folder",
         "questionmark": "dialog-question", "plus": "list-add", "minus": "list-remove", "folder.badge.plus": "folder-new",
         "folder": "folder", "lock": "object-locked", "lock.open": "object-unlocked", "lock.slash": "object-unlocked",
-        "theatermasks": "view-media-artist", "chevron.right": "go-next", "chevron.down": "go-down",
+        "theatermasks": "view-media-artist", "chevron.right": "go-next", "arrow.right.circle": "go-next", "chevron.down": "go-down",
         "calendar": "view-calendar", "line.3.horizontal.decrease": "view-filter", "magnifyingglass": "edit-find",
         "paperplane": "mail-send", "arrow.triangle.2.circlepath": "view-refresh", "sidebar.trailing": "sidebar-collapse-right",
         "checkmark": "dialog-ok",   // light Breeze has "checkmark" only as an emblem (a filled badge)
@@ -25,7 +25,7 @@ QtObject {
         "paintpalette": "color-picker", "wand.and.stars": "tools-wizard", "arrow.triangle.branch": "split",
         "archivebox": "archive-insert", "gearshape": "settings-configure", "printer": "document-print",
         "square.and.arrow.up": "document-export", "square.and.arrow.down": "document-import", "command": "code-context",
-        "square.and.arrow.down.on.square": "document-import",
+        "square.and.arrow.down.on.square": "document-import", "square.and.arrow.up.on.square": "document-export",
         "exclamationmark.triangle": "dialog-warning", "exclamationmark.shield": "security-low", "globe": "globe-symbolic",
         "person": "im-user", "tray": "mail-folder-inbox", "chart.bar.xaxis": "office-chart-bar", "chart.bar": "office-chart-bar",
         "chart.pie": "office-chart-pie", "chart.xyaxis.line": "office-chart-line", "arrow.down": "view-financial-category-income",
@@ -37,6 +37,7 @@ QtObject {
         "gamecontroller": "applications-games", "play.tv": "media-playback-start", "briefcase": "view-financial-account",
         "person.badge.shield.checkmark": "security-high", "sparkles": "games-hint", "paperclip": "mail-attachment",
         "xmark": "window-close", "iphone.radiowaves.left.and.right": "smartphone", "iphone": "smartphone",
+        "chart.bar.doc.horizontal": "office-chart-bar",
         "play.circle": "media-playback-start", "play": "media-playback-start", "lock.rotation": "object-locked",
         "qrcode.viewfinder": "view-barcode-qr", "qrcode": "view-barcode-qr", "square.and.pencil": "document-edit",
         "eye.slash": "view-hidden", "eye": "view-visible", "lock.shield": "security-high", "safari": "internet-services",
@@ -72,7 +73,7 @@ QtObject {
         // rule editor / category menu
         "arrow.turn.down.right": "go-next", "arrow.up.to.line": "go-top", "pause": "media-playback-pause",
         "plus.circle": "list-add",
-        "bolt.slash": "dialog-cancel", "xmark.octagon": "dialog-error", "camera.viewfinder": "camera-photo",
+        "bolt.slash": "dialog-cancel", "nosign": "dialog-cancel", "xmark.octagon": "dialog-error", "camera.viewfinder": "camera-photo",
         // settings & recurring dialogs
         "keyboard": "help-keybord-shortcuts", "network": "network-wired", "flag.checkered": "flag",
         "ladybug": "tools-report-bug", "bubble.left.and.bubble.right": "dialog-messages", "hand.point.up.left": "transform-browse",

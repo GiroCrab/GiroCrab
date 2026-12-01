@@ -3,17 +3,37 @@ import GiroCrabCore
 
 /// One inspector card for a booking, as placed by `InspectorLayout` (#448).
 struct InspectorSectionCard: View {
+    @Environment(\.textScale) private var textScale
     let section: InspectorSection
     let booking: Booking
     /// In the edit mode a card that would not show for this booking stands in as a placeholder.
     var placeholderWhenEmpty = false
+    var standardLayout = false
     var scrollToNote: (() -> Void)?
 
     var body: some View {
         switch section {
-        case .receipt: ReceiptCard(booking: booking)
+        case .receipt:
+            #if os(macOS)
+            if standardLayout {
+                // Long purposes and wrapped names can exceed a normal receipt. Keep the controls
+                // below anchored and allow scrolling the complete receipt when needed.
+                ViewThatFits(in: .vertical) {
+                    ReceiptCard(booking: booking).fixedSize(horizontal: false, vertical: true)
+                    ScrollView { ReceiptCard(booking: booking) }.id(booking.id)
+                }
+                .frame(height: 180 * textScale, alignment: .top)
+            } else {
+                ReceiptCard(booking: booking)
+            }
+            #else
+            ReceiptCard(booking: booking)
+            #endif
         case .note: NoteCard(booking: booking, scrollToNote: scrollToNote)
-        case .tags: TagsCard(booking: booking)
+        case .tags: TagsCard(booking: booking, standardLayout: standardLayout)
+        case .refunds:
+            if booking.refundMarker != "none" { RefundLinksCard(booking: booking) }
+            else if placeholderWhenEmpty { InspectorPlaceholderCard(section: section, hint: "Mit einer Erstattung verknüpft") }
         case .salary:
             if booking.amountCents > 0 {
                 SalaryCard(booking: booking)
@@ -21,7 +41,12 @@ struct InspectorSectionCard: View {
                 InspectorPlaceholderCard(section: section, hint: "Nur bei Einnahmen sichtbar")
             }
         case .recurring: RecurringCard(booking: booking)
-        case .merchantHistory: MerchantHistoryCard(booking: booking)
+        case .merchantHistory:
+            #if os(macOS)
+            MerchantHistoryCard(booking: booking, presentation: standardLayout ? .summary : .full)
+            #else
+            MerchantHistoryCard(booking: booking)
+            #endif
         case .categories: CategoryGridCard(booking: booking)
         case .documents: DocumentsCard(booking: booking)
         case .rawData: RawDataCard(booking: booking)

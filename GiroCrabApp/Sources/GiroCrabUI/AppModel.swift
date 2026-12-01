@@ -23,9 +23,14 @@ public final class AppModel {
     private(set) var vault: Vault? {
         didSet {
             vaultRevision &+= 1
+            refundPickerBooking = nil
+            refundUndo = nil
+            offlineStore.loanPaymentRequest = nil
             showRuleEditor = false
             ruleDraft = nil
             advanziaWorkflow?.cancel()
+            // connection ids belong to one vault: the demo must not show the own vault's progress
+            historyIncomplete = [:]
             if vault != nil { refreshSidebarCounts() }
         }
     }
@@ -37,6 +42,8 @@ public final class AppModel {
     @ObservationIgnored let loanStore = ManualLoanStore()
     /// Sachwerte (GitHub #87), see TangibleAssetsUI.swift.
     @ObservationIgnored let assetStore = AssetStore()
+    /// Crypto holdings (#1836), see CryptoHoldingsUI.swift.
+    @ObservationIgnored let cryptoStore = CryptoStore()
     /// Offline accounts and manual bookings (#679, #81), see OfflineAccountsUI.swift.
     @ObservationIgnored let offlineStore = OfflineStore()
     var vaultState: VaultState = .locked {
@@ -46,6 +53,10 @@ public final class AppModel {
             reconcileLocalApiServer()
             // A link held on the lock screen or while unlocking (docs/payment-link.md).
             if vaultState == .open { resumePaymentLink() }
+            #if os(macOS)
+            // the idle interval starts at the unlock, also when no check saw the lock
+            if vaultState == .open { MacAutoLock.shared?.vaultOpened() }
+            #endif
         }
     }
     /// The vault is open and the lock screen shows the crab's unlock hop for a moment.
@@ -79,6 +90,9 @@ public final class AppModel {
     @ObservationIgnored var categoriesRequest: CategorySumsRequest?
     /// A background refresh (sync, merge, filter change) is to bring new sums.
     @ObservationIgnored var categoriesAwaitRefresh = false
+    /// A sync or merge may have filled a category of the scope: the next published selection load
+    /// reloads the set, also when a search replaced the sync's load (`loadScopeCategories` clears it).
+    @ObservationIgnored var scopeCategoriesAwaitRefresh = false
     /// "Zusätzlich" next to the sidebar totals (#1049): per category (with subcategories) what it holds in
     /// currencies other than EUR, which its total leaves out. Empty when no booking has another currency.
     var categoryOtherTotals: [Int64: [CurrencyAmount]] = [:]
@@ -108,6 +122,10 @@ public final class AppModel {
     var listBalances = ListBalances()
     /// Watches Ansicht › Saldo anzeigen, which the settings window can change too.
     @ObservationIgnored private var runningBalanceObserver: NSKeyValueObservation?
+    /// Order evidence of the current selection, one entry per booking currency
+    /// (never added up), primary currency first (#337); the tiles and the
+    /// header read `orderAccountSummary` / `orderSelectionCurrency` from it.
+    var orderCurrencySummaries: [OrderCurrencySummary] = []
     /// Bumped whenever the effective total set changes (#337: account / group
     /// switch, group move). The overall money figures (cashflow card) follow
     /// it — the booking list count alone does not move, it is a proof view.
@@ -157,6 +175,11 @@ public final class AppModel {
     /// Not observed: signets read it in their body (`cachedLogo`), and filling it
     /// must not re-render every signet on screen.
     @ObservationIgnored var logoCache: [String: (image: Image, pixels: Int)] = [:]
+    /// Bank and broker logos by domain; the in-memory part of the same cache as `logoCache`.
+    @ObservationIgnored var institutionLogoCache: [String: Image] = [:]
+    /// One request per domain and vault: a request of a vault that was locked or switched meanwhile must
+    /// neither be joined by the next session nor write into the cache.
+    @ObservationIgnored var institutionLogoInflight: [String: (vault: Vault, task: Task<Image?, Never>)] = [:]
 
     // UI state
     var sidebarSelection: SidebarItem? = .allAccounts {
@@ -167,6 +190,9 @@ public final class AppModel {
                 oldValue.flatMap { sidebarRowSelections[$0] }?.isSelected = false
                 sidebarSelection.flatMap { sidebarRowSelections[$0] }?.isSelected = true
                 requestStreamTop()
+                dropMultiSelection()
+                // the next list belongs to this switch: `publish` keeps only what it still shows (#1808)
+                viewSwitchPending = MainColumn(sidebarSelection) == .bookings
             }
             // Any other choice in the sidebar ends the merchant list (#495).
             if !appliesMerchantFocus { merchantFocus = nil; merchantFocusReturn = nil }
@@ -182,6 +208,15 @@ public final class AppModel {
             // all accounts only replaced the list the column shows next (#1396).
             guard MainColumn(sidebarSelection) == .bookings else {
                 if selectionLoadTask != nil { endSelectionLoad() }
+                // No booking list here: a selection left over from the last list would stay in the
+                // inspector, and its pending auto review would still run (#1808).
+                if oldValue != sidebarSelection {
+                    selectedBookingID = nil
+                    #if os(iOS)
+                    // the iPhone sheet would otherwise reopen with the next booking selected
+                    showBookingSheet = false
+                    #endif
+                }
                 // the recurring data and salary cycle follow the selection (all accounts here)
                 refreshSalaryCycle()
                 refreshRecurring()
@@ -193,11 +228,18 @@ public final class AppModel {
             reloadSelection(periodChanged: false)
         }
     }
+    /// A sidebar switch to a booking list is under way and the list has not been published yet.
+    @ObservationIgnored var viewSwitchPending = false
     /// The selection the booking column shows: `sidebarSelection` once its data is in, so a new
     /// title never stands over the old figures (#1396). Views read this; loads `sidebarSelection`.
     private(set) var shownSelection: SidebarItem? = .allAccounts {
         didSet {
-            mainColumn = MainColumn(shownSelection)
+            let column = MainColumn(shownSelection)
+            #if os(iOS)
+            // The detail sheet belongs to the list it was opened from (not a depot or Sachwerte view).
+            if !Self.keepsDetailSheet(from: mainColumn, to: column, presentation: presentation) { showBookingSheet = false }
+            #endif
+            mainColumn = column
             showsOverview = shownSelection == .allAccounts
             showsNewBookings = shownSelection == .newBookings
             // „Neue Umsätze“ orders the stream by account card (`visibleBookings`)
@@ -262,9 +304,17 @@ public final class AppModel {
     var assetClassificationVersion = 0
     var wealthScope: WealthScope = .all
 
+    /// Categories that hold bookings of `scope` (nil = the filter shows every category); the sidebar
+    /// lists only these while a filter is on, so no category is picked that leaves the list empty.
+    var scopeCategoryIDs: Set<Int64>?
+    @ObservationIgnored var scopeCategoryTask: Task<Void, Never>?
+
     var scope: BookingScope = .all {
         didSet {
             guard scope != oldValue else { return }
+            // The previous filter's categories must not stay listed until the new set has loaded.
+            if scopeCategoryIDs != nil { scopeCategoryIDs = nil }
+            loadScopeCategories()
             listLimit = Self.defaultListLimit
             if scope == .investments, dashboardStale { loadDashboard() }
             // A selection still loading in the background has to pick up the new scope.
@@ -273,7 +323,7 @@ public final class AppModel {
     }
     var period: Period = .all {
         didSet {
-            if oldValue != period { requestStreamTop() }
+            if oldValue != period { requestStreamTop(); dropMultiSelection() }
             periodDidChange()
         }
     }
@@ -339,6 +389,22 @@ public final class AppModel {
     /// Recurring bookings of the current month: booked vs. still due.
     var recurringMonth: RecurringMonthOverview?
     var showRecurringSheet = false
+    /// Subscriptions (GitHub #1787): the marked series with their contract fields, and the manual entries.
+    var subscriptionData = SubscriptionData()
+    /// Bookings of the marked series by `seriesKey` (newest first), for the icon and the booking list.
+    var subscriptionBookings: [String: [Booking]] = [:]
+    @ObservationIgnored var subscriptionReloadTask: Task<Void, Never>?
+    /// The subscription setting was read at least once; until then nothing is written over it.
+    @ObservationIgnored var subscriptionDataLoaded = false
+    /// Accounts whose subscription bookings wait for the next reload (all of them when the flag is set).
+    @ObservationIgnored var pendingSubscriptionReload: Set<Int64>?
+    @ObservationIgnored var reloadsAllSubscriptionAccounts = false
+    var showDuplicatesSheet = false
+    /// Pairs offered in "Mögliche Doppel …" (bank booking vs. imported MoneyMoney row).
+    var possibleDuplicates: [PossibleDuplicate] = []
+    /// Vault the shown pairs were loaded from (actions refuse any other).
+    var duplicatesPin: VaultPin?
+    var duplicatesTask: Task<Void, Never>?
     var showAddBank = false
     /// Series hidden with "Nicht wiederkehrend" (can be shown again).
     var recurringHidden: [IgnoredRecurring] = []
@@ -467,6 +533,8 @@ public final class AppModel {
     var selectedBookingID: Booking.ID? {
         didSet {
             if stickyBooking?.id != selectedBookingID { stickyBooking = nil }
+            // a newer selection (click, arrow keys) supersedes a pending ⌘A (#1696)
+            if selectedBookingID != oldValue { isSelectingAllBookings = false; selectAllAfterReload = false }
             if let id = lingeringBookingID, id != selectedBookingID {
                 lingeringBookingID = nil
                 bookings.removeAll { $0.id == id }
@@ -493,6 +561,8 @@ public final class AppModel {
     /// Bumped when a keyboard move keeps the selected row (Pos1 on the first row, Ende/Bild↓ on
     /// the last): `selectedBookingID` does not change then, so `SelectionScroller` scrolls on this.
     var keyboardScrollToken = 0
+    /// Booking the last keyboard move selected; consumed by `SelectionScroller`.
+    @ObservationIgnored var keyboardSelectedBookingID: Booking.ID?
     var autoReviewDelay: AutoReviewDelay = .stored {
         didSet {
             AppDefaults.store.set(autoReviewDelay.rawValue, forKey: AutoReviewDelay.defaultsKey)
@@ -507,7 +577,14 @@ public final class AppModel {
 
     /// All selected bookings (⌘-click adds/removes, ⇧-click selects a range,
     /// ⌘A all visible). `selectedBookingID` is the one shown in the inspector.
-    var selectedBookingIDs: Set<Booking.ID> = []
+    var selectedBookingIDs: Set<Booking.ID> = [] {
+        // a newer selection (also a ⌘-click) supersedes a pending ⌘A (#1696)
+        didSet {
+            guard selectedBookingIDs != oldValue else { return }
+            if isSelectingAllBookings { isSelectingAllBookings = false }
+            if selectAllAfterReload { selectAllAfterReload = false }
+        }
+    }
 
     /// A booking that left the filtered list because the user just edited it
     /// (e.g. "kein Gehalt" in the salary period). It stays selected and visible
@@ -517,7 +594,12 @@ public final class AppModel {
     /// bookings: its row stays in place (shown as checked) until the user
     /// selects something else, instead of vanishing under the cursor.
     var lingeringBookingID: Booking.ID?
-    /// iPhone: set by a tap on a booking row, presents the detail sheet.
+    /// The lingering row was put back into a list whose filter it no longer matches:
+    /// it does not count towards the loaded pages (offset of the next page, ⌘A).
+    @ObservationIgnored var lingeringRowOutsideFilter = false
+    /// iOS: set by a tap on a row (booking, planned payment, mandate), presents the detail
+    /// sheet when the window has no room for the detail column; cleared when the column changes,
+    /// a depot or Sachwerte account is shown, or an editor opens from the sheet.
     var showBookingSheet = false
     var collapsedGroups: Set<Int64> = Set(AppDefaults.store.array(forKey: "sidebar.collapsedKindGroups") as? [Int64] ?? []) {
         didSet { AppDefaults.store.set(Array(collapsedGroups), forKey: "sidebar.collapsedKindGroups") }
@@ -589,6 +671,8 @@ public final class AppModel {
     /// Counts the sidebar badge reads: an older read that finishes late must not overwrite a newer one.
     @ObservationIgnored var sidebarCountsGeneration = 0
     var selectedPlannedID: String?
+    /// The subscription shown in the inspector (GitHub #1787), `SubscriptionItem.id`.
+    var selectedSubscriptionID: String?
     /// „Lastschriften“ (#143): mandates of the creditor account shown.
     var mandates: [Mandate] = []
     var mandateAccountID: Int64?
@@ -629,7 +713,10 @@ public final class AppModel {
     // Opening commands also raise an editor that is already open.
     var ruleEditorRequest = 0
     #endif
+    /// iOS: Einstellungen as a sheet over the main view (macOS opens its own window, `openSettings`).
     var showSettings = false
+    /// A sync started in the Einstellungen sheet, run once the sheet is gone (#1831).
+    @ObservationIgnored var afterSettingsDismiss: (@MainActor () -> Void)?
     var showCommandPalette = false
     /// macOS: the "Problem melden" window is open. Greys out its menu item
     /// (a second report would silently discard the markings of this one).
@@ -654,6 +741,11 @@ public final class AppModel {
     /// The balance chart has keyboard focus (Return there jumps to its day,
     /// instead of editing the selected booking's note).
     @ObservationIgnored var chartHasKeyboardFocus = false
+    /// The sidebar has keyboard focus (macOS): a list that appears because of a sidebar
+    /// selection then leaves it there, so ↑/↓ go on through the sidebar (#1779).
+    @ObservationIgnored var sidebarHasKeyboardFocus = false
+    /// A list in the main column may take the keyboard focus when it appears.
+    var listMayTakeFocusOnAppear: Bool { options.screenshotPath == nil && !sidebarHasKeyboardFocus }
     /// Run after the command palette sheet has been dismissed (opens the next sheet).
     @ObservationIgnored var afterPaletteDismiss: (@MainActor () -> Void)?
     var showCategorizer = false
@@ -672,6 +764,9 @@ public final class AppModel {
     /// (demo, `--demo-sheet add-bank[:search:<text> | :bank:<name>[:setup]]`)
     /// opens "Bank hinzufügen" on that step, for PR screenshots.
     var demoAddBank: String?
+    /// Period of the first fetch chosen in "Bank hinzufügen" (#1043), as `sync.days_back`
+    /// stores it; nil = the setting, which the core marks a new login with anyway.
+    var newLoginHistory: String?
     var pendingLogin: PendingLogin?
     var setupRequest: SetupRequest?
     /// Trade Republic in-app browser login (WKWebView).
@@ -679,11 +774,38 @@ public final class AppModel {
     var webLoginConnection: BankConnection? {
         didSet {
             if let c = webLoginConnection, let gate = bankingGate(for: c) {
+                // a portal login of "Alle Konten abrufen" whose sheet never opens: skipped,
+                // the batch goes on (no sheet, so no onDismiss would continue it)
+                let inBatch = portalBatchConnectionID == c.id
+                if inBatch { portalBatchConnectionID = nil }
                 webLoginConnection = nil
-                showError(gate.title, gate.detail)
+                if inBatch { skipPortalInSyncBatch(c) } else { showError(gate.title, gate.detail) }
+                return
             }
+            // a portal login of "Alle Konten abrufen" closed: on with the next login once
+            // its sheet is gone (RootView's onDismiss), so the next window is not opened
+            // while this one is still being dismissed
+            if webLoginConnection == nil, let id = portalBatchConnectionID, let closed = oldValue, closed.id == id {
+                portalBatchConnectionID = nil
+                let generation = syncBatchGeneration
+                let openedAt = portalBatchOpenedAt
+                afterWebLoginDismiss = { [weak self] in
+                    self?.continueSyncBatchAfterPortal(generation: generation, connection: closed, openedAt: openedAt)
+                }
+            }
+            if webLoginConnection == nil, let closed = oldValue { webLoginClosedInSyncRun(closed) }
         }
     }
+    /// The portal login "Alle Konten abrufen" opened and waits for (`webLoginConnection`).
+    var portalBatchConnectionID: Int64?
+    /// When that window opened (Unix seconds): a login not fetched since then was closed
+    /// without an import and is named as skipped.
+    @ObservationIgnored var portalBatchOpenedAt: Int64 = 0
+    /// Run after the browser login sheet has been dismissed (goes on with "Alle Konten abrufen").
+    @ObservationIgnored var afterWebLoginDismiss: (@MainActor () -> Void)?
+    /// Bumped whenever a sync batch starts or ends: a continuation scheduled for an
+    /// earlier batch must not resume a later one.
+    @ObservationIgnored var syncBatchGeneration = 0
     /// Connector key per login (`fints:<BLZ>`, …) for the banking policy.
     var connectionKeys: [Int64: String] = [:]
     /// Showing the throw-away demo vault (also when the own vault is still empty).
@@ -729,6 +851,8 @@ public final class AppModel {
     @ObservationIgnored var localApiQueue: Task<Void, Never>?
     /// Counts queued jobs: only the newest one publishes the whole scope.
     @ObservationIgnored var localApiJobs = 0
+    /// The vault a reload after edits through the local API is scheduled for (AppModel+LocalApi).
+    @ObservationIgnored var localApiReloadPending: ObjectIdentifier?
     var activeChallenge: ActiveChallenge?
     var payeeCheck: PendingPayeeCheck?
     var syncingConnectionID: Int64? { didSet { if syncingConnectionID == nil { resumePaymentLink() } } }
@@ -736,7 +860,14 @@ public final class AppModel {
     /// ("<Konto> abrufen", statements), nil for the whole login. Set with it by
     /// `startSync`; read only through `isSyncing(_:)` (#1572).
     var syncingAccountID: Int64?
-    var toast: String?
+    /// `vaultRevision` when the running sync started: a result from another vault must not
+    /// write this vault's per-connection state (`historyIncomplete`, #1660).
+    @ObservationIgnored var syncVaultRevision = 0
+    /// Any assignment other than `showToast` marks the text as unchecked again.
+    var toast: String? { didSet { toastHiding = nil } }
+    /// Names inside `toast` to mask while personal data is hidden; nil = not checked,
+    /// the whole toast is hidden then (`ToastText`, #1998).
+    var toastHiding: [String]?
     /// Text of the error alert. Clearing it also clears title and retry.
     var errorMessage: String? {
         didSet {
@@ -780,6 +911,7 @@ public final class AppModel {
     }
 
     var activeSession: SyncSession?
+    @ObservationIgnored var pendingPsd2Enrollment: EnableBankingEnrollment?
     var activeTransfer: TransferSession? {
         // the frozen order data belongs to one session: a new one, the end, a cancel or the lock clears it
         didSet {
@@ -809,6 +941,8 @@ public final class AppModel {
     var standingUnknown: String?
     /// Bumped whenever a sync wrote a row to the Abrufprotokoll (#238); the log window reloads on it.
     var syncLogVersion = 0
+    /// Connections whose last sync read only part of the history (the next sync continues it).
+    var historyIncomplete: [Int64: HistoryProgress] = [:]
     /// Unified booking export (PDF / CSV / XML).
     var showExportSheet = false
     var exportFile = ExportFileDocument(data: Data())
@@ -842,13 +976,32 @@ public final class AppModel {
     var transferUnknown: TransferUnknownNotice?
     /// The user cancelled, but the bank did not confirm it (re-check or retry).
     var transferCancelNotice: UnconfirmedTransferCancel?
-    var splitBooking: Booking?
+    /// The booking whose SplitSheet is open; closing it drops the preset share.
+    var splitBooking: Booking? { didSet { if splitBooking == nil { splitPresetPercent = nil } } }
+    /// Share of the booking the sheet puts into the second part (#1663, row menu `SplitMath.shares`).
+    var splitPresetPercent: Int64?
+    var refundPickerBooking: Booking?
+    var refundUndo: RefundUndo?
+    weak var refundUndoHistoryStep: RefundHistoryStep?
+    var refundBusy = false
+    var refundHistoryTask: Task<Void, Never>?
+    var refundHistoryPending = 0
+    var refundRevision = 0
+    /// Einstellungen › Allgemein › Auswertungen „Erstattungen mit der Ursprungsbuchung verrechnen“ (#714):
+    /// linked refunds are netted against their originals in every statistic; bookings stay as they are.
+    var netRefundsInStats = false
+    /// Bumped by every toggle of `netRefundsInStats`: only the newest write publishes its result.
+    var netRefundsWriteGeneration = 0
     var transferBusy = false
     var syncQueue: [BankConnection] = []
-    /// "Alle abrufen": number of logins in the running batch (0 = single sync).
-    var syncBatchTotal = 0
-    /// Logins the user skipped in the running batch, named when it ends.
-    var syncBatchSkipped: [String] = []
+    /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
+    /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
+    var syncRun: SyncRun?
+    /// What a failed login of the run offers besides "Erneut versuchen" (another FinTS
+    /// registration …). Shown once the run is over; using one closes the window first.
+    @ObservationIgnored var syncRunActions: [Int64: [(title: String, action: @MainActor () -> Void)]] = [:]
+    /// Bookings a browser window of the run imported itself (FNZ), counted when it closes.
+    @ObservationIgnored var syncRunBrowserImports: [Int64: Int] = [:]
     /// Bumped by every sync start, cancel, skip and lock: a deferred step of
     /// an older one (e.g. the end of "Überspringen") checks it before acting.
     @ObservationIgnored var syncGeneration = 0
@@ -896,6 +1049,14 @@ public final class AppModel {
     var appendPageSize: UInt32 = AppModel.defaultListLimit
     /// The next page is being fetched in the background.
     var isLoadingMoreBookings = false
+    /// ⌘A is loading the rest of the list before it selects everything (#1696).
+    var isSelectingAllBookings = false
+    /// ⌘A came while a new list was on its way (edit, search, scope): it runs on that list
+    /// once it is published, not on the rows of the previous one (#1696).
+    var selectAllAfterReload = false
+    /// The filter the list on screen was loaded with: further pages continue that list,
+    /// even when `listFilter` already describes the next one (#1696).
+    @ObservationIgnored var shownListFilter: BookingFilter?
     @ObservationIgnored var loadMoreTask: Task<Void, Never>?
     /// Bumped by every full reload of the list; a page requested before is dropped.
     @ObservationIgnored var listGeneration = 0
@@ -1014,17 +1175,27 @@ public final class AppModel {
             case "geplant", "planned": sidebarSelection = .planned
             case "neu", "new": sidebarSelection = .newBookings
             case "lastschriften", "debits": sidebarSelection = .directDebits
+            case "abos", "subscriptions": sidebarSelection = .subscriptions
             case "vermoegen", "vermögen", "wealth": sidebarSelection = .wealth
             case "vermoegen-cash": sidebarSelection = .wealth; wealthScope = .cash
             case "vermoegen-wertpapiere": sidebarSelection = .wealth; wealthScope = .securities
             case "vermoegen-sachwerte": sidebarSelection = .wealth; wealthScope = .tangibles
             default: break
             }
-            if let q = options.selectAccount, let a = allAccounts.first(where: { $0.name.lowercased().contains(q) }) {
-                sidebarSelection = .account(a.id)
-                if options.depotTab == "activities" { depotTab = .activities }
-                if options.depotTab == "plans" { depotTab = .plans }
-                selectedBookingID = bookings.first?.id
+            if let q = options.selectAccount {
+                // an exact group name selects the group (e.g. the order
+                // overview `--select Bestellungen`); otherwise the account whose
+                // name contains the text, else a group containing it
+                if let g = userGroups.first(where: { $0.name.lowercased() == q && !$0.isUngrouped }) {
+                    sidebarSelection = .userGroup(g.uuid)
+                } else if let a = allAccounts.first(where: { $0.name.lowercased().contains(q) }) {
+                    sidebarSelection = .account(a.id)
+                    if options.depotTab == "activities" { depotTab = .activities }
+                    if options.depotTab == "plans" { depotTab = .plans }
+                    selectedBookingID = bookings.first?.id
+                } else if let g = userGroups.first(where: { $0.name.lowercased().contains(q) && !$0.isUngrouped }) {
+                    sidebarSelection = .userGroup(g.uuid)
+                }
             }
             switch options.demoFilter {
             case "income": directionFilter = .income
@@ -1034,6 +1205,9 @@ public final class AppModel {
             reloadBookings()
             if let q = options.pickBooking, let b = bookings.first(where: { $0.merchantName.lowercased().contains(q) || $0.counterparty.lowercased().contains(q) }) {
                 selectedBookingID = b.id
+                // iPhone: the inspector is a sheet that otherwise only a tap opens; UI audits and
+                // simulator screenshots need it (docs/ui-audit.md). Ignored where it is a column.
+                showBookingSheet = true
                 if options.merchantList { focusMerchant(of: b) }
             }
             // Sachwerte (#87): --pick also selects an item by name
@@ -1042,10 +1216,12 @@ public final class AppModel {
                 selectAssetItem(item.id)
             }
             if let sheet = options.demoSheetName {
+                let demoPin = pinVault()
                 // --demo-sheet report:<sheet> opens the bug report over that sheet
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 600_000_000)
-                    self?.presentDemoSheet(sheet)
+                    guard let self, let demoPin, self.isCurrent(demoPin), self.demoActive else { return }
+                    self.presentDemoSheet(sheet)
                 }
             }
             if let settings = options.demoSettings {
@@ -1070,6 +1246,12 @@ public final class AppModel {
     /// Screenshot helper: open a sheet pre-filled with fictional data.
     private func presentDemoSheet(_ name: String) {
         switch name {
+        case "sync-run", "sync-run-done":
+            // "Alle abrufen" window (docs/ABRUF_UI.md) with every status, or its end
+            presentDemoSyncRun(finished: name == "sync-run-done")
+        case "refund-split", "refund-negative", "refund-linked":
+            guard demoActive else { return }
+            Task { await prepareRefundDemo(name) }
         case "mandate", "collection", "collection-files", "mandate-select":
             // Lastschriften (#143): the mandate form / the collection sheet
             Task { @MainActor [weak self] in
@@ -1087,6 +1269,10 @@ public final class AppModel {
                     if name == "collection-files" { self.buildCollection(dueDate: Date().addingTimeInterval(5 * 86_400)) }
                 }
             }
+        #if os(macOS)
+        case "toolbar":
+            ToolbarLayoutStore.shared.isCustomizing = true // Ansicht › Symbolleiste anpassen … (#2049)
+        #endif
         case "tags", "tags-accounts":
             // Konten › Tags verwalten … (#228); `tags-accounts`: the first tag's bookings per account
             showTagManager = true
@@ -1108,6 +1294,9 @@ public final class AppModel {
             if let c = categories.first(where: { $0.depth == 0 }) {
                 newCategoryRequest = NewCategoryRequest(parent: c.id)
             }
+        case "split":
+            // "Umsatz aufteilen" › „50 %“ of the first expense (#1663)
+            if let b = bookings.first(where: { $0.amountCents < 0 }) { openSplit(b, percent: 50) }
         case "export":
             // Export dialog on the current view's demo bookings.
             period = Period.previousMonth()
@@ -1303,7 +1492,7 @@ public final class AppModel {
     }()
 
     nonisolated private static func makeDemoVault() throws -> Vault {
-        let url = Self.tempVaultURL("GiroCrab-Demo")
+        let url = Self.tempVaultURL(runningUnitTests ? "GiroCrab-Demo-\(UUID().uuidString)" : "GiroCrab-Demo")
         for suffix in ["", "-wal", "-shm"] {
             try? FileManager.default.removeItem(atPath: url.path + suffix)
         }
@@ -1315,6 +1504,10 @@ public final class AppModel {
     }
 
     private func adoptDemoVault(_ v: Vault) {
+        resetSubscriptionState()
+        cancelPsd2Enrollment()
+        // pairs of the previous vault must not stay on screen
+        closeDuplicates()
         vault = v
         accountsLoaded = false
         lockPreview = false
@@ -1331,7 +1524,7 @@ public final class AppModel {
     }
 
     private func openDemoVault() {
-        let url = Self.tempVaultURL("GiroCrab-Demo")
+        let url = Self.tempVaultURL(Self.runningUnitTests ? "GiroCrab-Demo-\(UUID().uuidString)" : "GiroCrab-Demo")
         // (developer) GIROCRAB_DEMO_VAULT=<file>: a ready demo vault (e.g. 30k bookings from
         // `OUT=<file> cargo run --release --example category_perf`) opened as is, for profiling.
         let prepared = ProcessInfo.processInfo.environment["GIROCRAB_DEMO_VAULT"].flatMap { $0.isEmpty ? nil : $0 }
@@ -1345,6 +1538,10 @@ public final class AppModel {
         do {
             let v = try Vault.open(path: prepared ?? url.path, key: key)
             if prepared == nil { _ = try v.seedDemoData() }
+            resetSubscriptionState()
+            cancelPsd2Enrollment()
+            // pairs of the own vault must not stay on screen over the demo
+            closeDuplicates()
             vault = v
             accountsLoaded = false
             lockPreview = false
@@ -1636,8 +1833,33 @@ public final class AppModel {
         }
     }
 
-    private func performSyncOrAutoAdopt(vault v: Vault) async {
-        await CloudSyncManager.shared.sync(vault: v)
+    /// After a restore (#1090): waits for a running sync, then syncs the restored
+    /// vault (`CloudSyncManager.syncWhenIdle`). `onStart` runs once that sync has
+    /// started; false (and no `onStart`) when iCloud Sync is off, was switched
+    /// off or the vault was locked/released during the wait, or it did not run.
+    @discardableResult
+    func syncRestoredVault(onStart: @escaping @MainActor () -> Void) async -> Bool {
+        guard let v = ownVault, CloudSyncManager.shared.isEnabled else { return false }
+        return await performSyncOrAutoAdopt(vault: v, whenIdle: onStart)
+    }
+
+    @discardableResult
+    private func performSyncOrAutoAdopt(vault v: Vault, whenIdle onStart: (@MainActor () -> Void)? = nil) async -> Bool {
+        // Locked before this task ran: a released vault is never synced.
+        guard ownVault === v else { return false }
+        let ran: Bool
+        if let onStart {
+            // Checked right before the sync starts (no await in between), so a
+            // vault locked during the wait is never written (#1090).
+            ran = await CloudSyncManager.shared.syncWhenIdle(
+                vault: v, onStart: onStart, isCurrent: { [weak self] in self?.ownVault === v })
+        } else {
+            ran = await CloudSyncManager.shared.sync(vault: v)
+        }
+        // Locked or swapped meanwhile (also the sync after unlocking): don't restart
+        // auto sync or reload a released vault. Each unlock opens a new `Vault`, so a
+        // stale run never matches the next session's vault.
+        guard ownVault === v else { return ran }
         CloudSyncManager.shared.startAutoSync(vault: v) { [weak self] in self?.reloadAllInBackground() }
         if CloudSyncManager.shared.legacyFolderWritten {
             self.toast = String(localized: "Ein anderes Gerät nutzt noch eine ältere GiroCrab-Version und schreibt in den alten Ordner. Bitte alle Geräte aktualisieren.")
@@ -1651,6 +1873,7 @@ public final class AppModel {
         } else {
             self.reloadAll()
         }
+        return ran
     }
 
     func connectionsExist(_ v: Vault) -> Bool {
@@ -1663,12 +1886,13 @@ public final class AppModel {
         // Without a vault the selection reset loads nothing: its `didSet` would
         // otherwise scan the bookings synchronously, before the load below.
         vault = nil
+        resetSubscriptionState()
         selectedBookingID = nil
         sidebarSelection = .allAccounts
         vault = v
         demoActive = false
         AppDefaults.store.set(true, forKey: Self.realDataKey)
-        logoCache = [:]
+        logoCache = [:]; institutionLogoCache = [:]
         // nothing of the vault shown before (demo) may appear under the new one
         page = nil; bookings = []; history = []; categoryOtherCurrencies = []; listBalances = ListBalances()
         assetClassificationVersion += 1
@@ -1693,6 +1917,12 @@ public final class AppModel {
     }
 
     func useVault(_ v: Vault, demo: Bool) {
+        if vault !== v {
+            cancelPsd2Enrollment()
+            // pairs of the previous vault (demo ↔ own) must not stay on screen
+            closeDuplicates()
+        }
+        resetSubscriptionState()
         vault = v
         demoActive = demo
         // The accounts loaded so far are the previous vault's (demo ↔ own): a waiting link
@@ -1793,11 +2023,15 @@ public final class AppModel {
         enableBankingUploadGate.close()
         enableBankingUploadGate = EnableBankingUploadGate()
         enableBankingLoginConflicts = []
+        closeDuplicates()
         scopeLoadTask?.cancel()
         categoryRefreshTask?.cancel()
         dashboardTask?.cancel()
         endSelectionLoad()
         dropPendingPage()
+        // a ⌘A waiting at lock time must not run on the first list after unlocking (#1696)
+        selectAllAfterReload = false
+        shownListFilter = nil
         merchantStatsTask?.cancel()
         merchantStatsCache = [:]
         categorySuggestionTask?.cancel()
@@ -1813,14 +2047,16 @@ public final class AppModel {
         ownVault = nil
         demoActive = false
         vault = nil
+        resetSubscriptionState()
         accountsLoaded = false
         groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; categories = []; categoryTree = []; rules = []; tags = []; tagFilter = BookingTagFilter(); showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
-        page = nil; listBalances = ListBalances(); dashboard = nil; merchantStats = nil; merchantAccountStats = nil; categorySuggestion = nil; listSuggestions = [:]; logoCache = [:]
+        page = nil; listBalances = ListBalances(); dashboard = nil; merchantStats = nil; merchantAccountStats = nil; categorySuggestion = nil; listSuggestions = [:]; logoCache = [:]; institutionLogoCache = [:]
     }
 
     /// Locking ends every bank dialog: no session keeps writing into the vault,
     /// no PIN/TAN prompt comes back after unlocking, no PIN stays in memory.
     private func endBankDialogsForLock() {
+        cancelPsd2Enrollment()
         pollTask?.cancel()
         pollTask = nil
         let session = activeSession
@@ -1831,8 +2067,11 @@ public final class AppModel {
         payeeCheck = nil
         pendingLogin = nil
         setupRequest = nil
+        // the sheet may go without its onDismiss: a stale wait would block scheduled syncs (#1831)
+        afterSettingsDismiss = nil
         webLoginConnection = nil
         syncingConnectionID = nil
+        historyIncomplete = [:]
         quietSyncConnectionID = nil
         // the failure text may name a bank: gone with the vault
         autoSyncStatus = AutoSyncStatus()

@@ -5,7 +5,7 @@ import AppKit
 
 let args = CommandLine.arguments
 guard args.count >= 3, let svg = NSImage(contentsOf: URL(fileURLWithPath: args[1])) else {
-    FileHandle.standardError.write("cannot load SVG (needs macOS 14+ NSImage SVG support)\n".data(using: .utf8)!)
+    FileHandle.standardError.write("cannot load SVG (NSImage SVG support)\n".data(using: .utf8)!)
     exit(1)
 }
 let out = URL(fileURLWithPath: args[2])

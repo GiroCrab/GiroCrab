@@ -360,6 +360,9 @@ pub(crate) struct Capture {
     pub pending: Vec<Parsed>,
     /// A pending list (possibly empty) was among the captured responses (diagnostics).
     pub pending_listed: bool,
+    /// The portal's own booking list was among the responses (Edenred): even when
+    /// none of its entries counts (all declined), the visible table is not read instead.
+    pub bookings_listed: bool,
     pub balance: Option<(String, i64)>,
 }
 
@@ -469,7 +472,10 @@ fn find_key<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
 /// Returns the matched key and the balance in cents.
 fn find_balance(v: &Value, kind: ConnectorKind) -> Option<(String, i64)> {
     let owed = |c: i64| {
-        if charges_positive(kind) || c > 0 {
+        // a benefit card holds a credit, not a debt
+        if kind == ConnectorKind::Edenred {
+            c
+        } else if charges_positive(kind) || c > 0 {
             -c.abs()
         } else {
             c
@@ -539,16 +545,146 @@ pub fn parse_json_bodies(bodies: &[String], kind: ConnectorKind) -> (Vec<Parsed>
     (c.posted, c.balance.map(|(_, c)| c))
 }
 
+/// Edenred (`nutzer.edenred.de`): the portal's card list and card operations in
+/// the shape the generic reader understands. Operations become a `transactions`
+/// list (`operation_ref`, `date`, the merchant `outlet.name`, the sum of the
+/// wallet amounts: negative = payment; a top-up is named after the `employer`, as
+/// its `outlet.name` holds only the portal's greeting); the card list becomes the card balance,
+/// the sum of the wallets' `total_balance` (a credit, not a debt), written as a
+/// balance summary so that 0 counts too. Edenred gives amounts and balances in
+/// cents. Other bodies stay as they are.
+fn edenred_body(v: &Value, employer: Option<&str>) -> Option<Value> {
+    let data = v.get("data")?;
+    let items = data
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| vec![data.clone()]);
+    // An empty list is the booking list of a card without (or with only declined)
+    // operations: it must count as present, or the visible table would be read instead.
+    if items.is_empty() || items.iter().any(|i| i.get("operation_ref").is_some()) {
+        let tx: Vec<Value> = items
+            .iter()
+            .filter(|i| {
+                let status = format!("{} {}", text_of(i, "status"), text_of(i, "cleared_status"))
+                    .to_lowercase();
+                !["declin", "reject", "cancel", "fail", "refus"]
+                    .iter()
+                    .any(|w| status.contains(w))
+            })
+            .filter_map(|i| {
+                let wallets = i.pointer("/transaction_details/wallets")?.as_array()?;
+                let cents: i64 = wallets
+                    .iter()
+                    .filter_map(|w| edenred_cents(w.get("amount")?))
+                    .sum();
+                let kind = text_of(i, "type").to_lowercase();
+                let outlet = text_of(i, "/outlet/name");
+                let text = match employer {
+                    // a top-up: the outlet name is a greeting ("Viel Spaß beim Shoppen!")
+                    Some(e) if cents > 0 && EDENRED_TOP_UPS.contains(&kind.as_str()) => {
+                        e.to_string()
+                    }
+                    _ if outlet.is_empty() => text_of(i, "type"),
+                    _ => outlet,
+                };
+                Some(serde_json::json!({
+                    "date": text_of(i, "date"),
+                    "amount": cents as f64 / 100.0,
+                    "description": text,
+                    "identifier": text_of(i, "operation_ref"),
+                }))
+            })
+            .collect();
+        return Some(serde_json::json!({ "transactions": tx }));
+    }
+    let wallets: Vec<&Value> = items
+        .iter()
+        .filter_map(|i| i.get("wallets")?.as_array())
+        .flatten()
+        .collect();
+    if wallets.iter().any(|w| w.get("total_balance").is_some()) {
+        let cents: i64 = wallets
+            .iter()
+            .filter_map(|w| edenred_cents(w.get("total_balance")?))
+            .sum();
+        let amount = cents as f64 / 100.0;
+        return Some(serde_json::json!({
+            "current_balance": amount,
+            "card_balance": amount,
+            "wallet_balance": amount,
+        }));
+    }
+    None
+}
+
+/// Operation types of an Edenred top-up by the employer.
+const EDENRED_TOP_UPS: [&str; 3] = ["topup", "top_up", "load"];
+
+/// The employer that loads the cards, from the portal's card list (`employer.name`).
+fn edenred_employer(v: &Value) -> Option<String> {
+    let data = v.get("data")?;
+    let items = data
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| vec![data.clone()]);
+    items
+        .iter()
+        .map(|i| text_of(i, "/employer/name"))
+        .find(|n| !n.trim().is_empty())
+}
+
+/// An Edenred amount: a number of cents (2406 = 24,06 €).
+fn edenred_cents(v: &Value) -> Option<i64> {
+    v.as_f64()
+        .or_else(|| v.as_str()?.trim().parse().ok())
+        .map(|c| c.round() as i64)
+}
+
+/// The text at `key` (a field name or a JSON pointer), "" if missing.
+fn text_of(v: &Value, key: &str) -> String {
+    let x = if key.starts_with('/') {
+        v.pointer(key)
+    } else {
+        v.get(key)
+    };
+    x.and_then(value_text).unwrap_or_default()
+}
+
 pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
     let mut c = Capture::default();
     let mut cards = HashMap::new();
+    // Edenred: the card list names the employer that top-ups come from.
+    let employer = (kind == ConnectorKind::Edenred)
+        .then(|| {
+            bodies
+                .iter()
+                .filter_map(|b| serde_json::from_str::<Value>(b).ok())
+                .find_map(|v| edenred_employer(&v))
+        })
+        .flatten();
     for b in bodies {
         let Ok(v) = serde_json::from_str::<Value>(b) else {
             continue;
         };
+        let v = match kind {
+            ConnectorKind::Edenred => match edenred_body(&v, employer.as_deref()) {
+                Some(t) => {
+                    c.bookings_listed |= t.get("transactions").is_some();
+                    t
+                }
+                None => v,
+            },
+            _ => v,
+        };
         walk(&v, kind, false, &mut c);
         card_directory(&v, &mut cards);
-        if c.balance.is_none() {
+        // Edenred reloads its card list while the portal is open: the latest
+        // reported balance counts; a body without one keeps the earlier one.
+        if kind == ConnectorKind::Edenred {
+            if let Some(b) = find_balance(&v, kind) {
+                c.balance = Some(b);
+            }
+        } else if c.balance.is_none() {
             c.balance = find_balance(&v, kind);
         }
     }
@@ -892,7 +1028,7 @@ fn to_fetch(
     holds: Vec<Parsed>,
     balance: Option<i64>,
 ) -> FetchResult {
-    let (account, transactions) = card_account(
+    let (mut account, transactions) = card_account(
         &account_ref(kind, connection_id),
         name,
         "",
@@ -900,6 +1036,10 @@ fn to_fetch(
         holds,
         balance,
     );
+    // a benefit card holds a credit: no credit-card rules (open amount, settlement)
+    if kind == ConnectorKind::Edenred {
+        account.kind = AccountKind::PaymentService;
+    }
     FetchResult {
         // a reported balance, even 0, replaces the stored one
         balances_reported: if balance.is_some() {
@@ -982,6 +1122,37 @@ pub(crate) fn account_ref(kind: ConnectorKind, connection_id: i64) -> String {
         kind.as_str().replace(':', "-"),
         connection_id
     )
+}
+
+/// Connector of a portal the app reads in its embedded browser (Edenred): a
+/// sync always goes through the portal window, never through the core.
+pub struct PortalOnlyConnector;
+
+#[async_trait::async_trait]
+impl crate::connectors::BankConnector for PortalOnlyConnector {
+    async fn begin(
+        &mut self,
+        _: &crate::connectors::ConnectContext,
+    ) -> crate::error::CoreResult<crate::connectors::Phase> {
+        Err(CoreError::BrowserLoginRequired {
+            message: tr("Bitte im Portal-Fenster anmelden und abrufen.").into(),
+        })
+    }
+    async fn respond(
+        &mut self,
+        ctx: &crate::connectors::ConnectContext,
+        _: crate::connectors::ChallengeResponse,
+    ) -> crate::error::CoreResult<crate::connectors::Phase> {
+        self.begin(ctx).await
+    }
+    async fn fetch(
+        &mut self,
+        _: &crate::connectors::ConnectContext,
+    ) -> crate::error::CoreResult<FetchResult> {
+        Err(CoreError::BrowserLoginRequired {
+            message: tr("Bitte im Portal-Fenster anmelden und abrufen.").into(),
+        })
+    }
 }
 
 // ------------------------------------------------------------------ several cards (#243)
@@ -1188,7 +1359,11 @@ pub(crate) fn resolve_holds(
                 "SELECT c.id, h.id FROM transactions c JOIN transactions h
                     ON h.account_id = c.account_id AND h.deleted_ms IS NULL
                    AND h.external_id = 'pending-hold-portal-' || c.external_id
-                 WHERE c.account_id = ?1 AND c.deleted_ms IS NULL AND c.external_id LIKE 'id:P%'",
+                 WHERE c.account_id = ?1 AND c.deleted_ms IS NULL AND c.external_id LIKE 'id:P%'
+                   -- a copy with a linked receipt (#590) stays: the hand-over
+                   -- deletes the copy and would leave the receipt on it
+                   AND NOT EXISTS (SELECT 1 FROM document_links l
+                                    WHERE l.booking_id = c.id AND l.deleted_ms IS NULL)",
             )?;
             let rows = q.query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<Result<_, _>>()?
@@ -1204,6 +1379,8 @@ pub(crate) fn resolve_holds(
               WHERE t.account_id = ?1 AND t.deleted_ms IS NULL AND {}
                 AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
                 AND NOT EXISTS (SELECT 1 FROM booking_documents d WHERE d.booking_id = t.id)
+                AND NOT EXISTS (SELECT 1 FROM document_links l
+                                 WHERE l.booking_id = t.id AND l.deleted_ms IS NULL)
               ORDER BY t.booking_date, t.id",
             hold_sql(legacy)
         ))?;
@@ -1302,13 +1479,42 @@ fn convert_legacy_copies(db: &rusqlite::Connection, account_id: i64) -> Result<u
             "SELECT t.id FROM transactions t
               WHERE t.account_id = ?1 AND t.deleted_ms IS NULL AND t.external_id LIKE 'id:P%'
                 AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
-                AND NOT EXISTS (SELECT 1 FROM booking_documents d WHERE d.booking_id = t.id)",
+                AND NOT EXISTS (SELECT 1 FROM booking_documents d WHERE d.booking_id = t.id)
+                AND NOT EXISTS (SELECT 1 FROM document_links l
+                                 WHERE l.booking_id = t.id AND l.deleted_ms IS NULL)",
         )?;
         let rows = q.query_map([account_id], |r| r.get(0))?;
         rows.collect::<Result<_, _>>()?
     };
     for id in &copies {
         db.execute(&copy_sql, [id])?;
+        // only a live copy takes the links: a deleted hold that already owns the id (the insert
+        // was ignored) never does; then the links stay on the converted row, inactive with it
+        let survivor: Option<i64> = rusqlite::OptionalExtension::optional(db.query_row(
+            "SELECT c.id FROM transactions c JOIN transactions old
+                ON c.account_id=old.account_id AND c.external_id=?2 || old.external_id
+               AND c.deleted_ms IS NULL
+             WHERE old.id=?1",
+            params![id, HOLD_PREFIX],
+            |r| r.get(0),
+        ))?;
+        if let Some(survivor) = survivor {
+            crate::refunds::move_booking(db, *id, survivor)?;
+        }
+        // the row under the hold id, just made or there before
+        let under_hold_id: Option<i64> = db
+            .query_row(
+                // includes soft-deleted rows: a discarded hold holds the id
+                "SELECT h.id FROM transactions c JOIN transactions h
+                    ON h.account_id = c.account_id AND h.external_id = ?2 || c.external_id
+                  WHERE c.id = ?1",
+                params![id, HOLD_PREFIX],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(to) = under_hold_id {
+            crate::document_links::hand_over(db, *id, to)?;
+        }
         crate::sync_merge::soft_delete_booking(db, *id)?;
     }
     Ok(copies.len() as u32)
@@ -1342,7 +1548,9 @@ fn eref_of(purpose: &str) -> Option<&str> {
 /// the parts' categories, amounts and notes; tags carried over; checked when all parts
 /// were) and the parts are deleted (tombstones, iCloud-safe). Its own category goes
 /// unless set by hand: a split booking is shown by the categories of its parts.
-/// Parts with splits or documents and parts that don't add up stay as they are.
+/// Parts with splits or documents and parts that don't add up stay as they are,
+/// and so does a whole group with a linked receipt (#590) on one of its parts:
+/// the others could add up by chance without it.
 /// Idempotent; returns the number of merged bookings.
 pub(crate) fn merge_imported_split_parts(
     db: &rusqlite::Connection,
@@ -1351,6 +1559,18 @@ pub(crate) fn merge_imported_split_parts(
     // (id, amount, category, note, checked) of imported parts, by reference
     type Part = (i64, i64, Option<i64>, String, bool);
     let mut by_ref: std::collections::BTreeMap<String, Vec<Part>> = Default::default();
+    // asked on its own: a part left out below still protects its group
+    let receipted: std::collections::HashSet<String> = db
+        .prepare(
+            "SELECT t.purpose FROM document_links l JOIN transactions t ON t.id = l.booking_id
+              WHERE t.account_id = ?1 AND t.deleted_ms IS NULL AND l.deleted_ms IS NULL
+                AND t.external_id LIKE 'mm-%'",
+        )?
+        .query_map([account_id], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?
+        .iter()
+        .filter_map(|purpose| eref_of(purpose).map(str::to_string))
+        .collect();
     {
         let mut q = db.prepare(
             "SELECT t.id, t.purpose, t.amount_cents, t.category_id, t.note, t.checked FROM transactions t
@@ -1383,7 +1603,7 @@ pub(crate) fn merge_imported_split_parts(
     let now = crate::dates::now_ms();
     let mut merged = 0u32;
     for (reference, parts) in by_ref {
-        if parts.len() < 2 || parts.iter().any(|p| p.1 == 0) {
+        if receipted.contains(&reference) || parts.len() < 2 || parts.iter().any(|p| p.1 == 0) {
             continue;
         }
         // the portal booking with this reference (exactly one, not split yet)
@@ -1407,9 +1627,80 @@ pub(crate) fn merge_imported_split_parts(
         }
         let lines: Vec<_> = parts
             .iter()
-            .map(|(_, cents, cat, note, _)| (*cat, *cents, note.as_str()))
+            .map(
+                |(_, cents, cat, note, _)| crate::models::TransactionSplitInput {
+                    uuid: None,
+                    category_id: *cat,
+                    amount_cents: *cents,
+                    note: note.clone(),
+                },
+            )
             .collect();
         crate::planning::store_splits(db, bank_id, &lines)?;
+        // Same import on two devices -> same part UUIDs (CodeRabbit #1853): derive each part's
+        // identity from the portal booking and the imported part it came from. A UUID already
+        // taken keeps the random one.
+        let bank_key = crate::sync_merge::booking_key(db, bank_id)?;
+        let stored: Vec<String> = db
+            .prepare_cached(
+                "SELECT uuid FROM transaction_splits WHERE transaction_id=?1 ORDER BY position,id",
+            )?
+            .query_map([bank_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for (part, uuid) in parts.iter().zip(&stored) {
+            let source = crate::sync_merge::booking_key(db, part.0)?;
+            let identity = serde_json::to_vec(&("girocrab.import-part.v1", &bank_key, source))
+                .expect("import part identity");
+            let stable = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, &identity).to_string();
+            db.execute(
+                "UPDATE OR IGNORE transaction_splits SET uuid=?2 WHERE transaction_id=?1 AND uuid=?3",
+                params![bank_id, stable, uuid],
+            )?;
+        }
+        let uuids = db
+            .prepare_cached(
+                "SELECT uuid FROM transaction_splits WHERE transaction_id=?1 ORDER BY position,id",
+            )?
+            .query_map([bank_id], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut endpoints: std::collections::HashMap<_, _> = parts
+            .iter()
+            .zip(uuids.iter())
+            .map(|(part, uuid)| {
+                (
+                    crate::refunds::Endpoint(part.0, String::new()),
+                    crate::refunds::Endpoint(bank_id, uuid.clone()),
+                )
+            })
+            .collect();
+        let matching: Vec<_> = lines
+            .iter()
+            .zip(uuids)
+            .filter(|(line, _)| line.amount_cents == bank_cents)
+            .map(|(_, uuid)| uuid)
+            .collect();
+        if let [uuid] = matching.as_slice() {
+            endpoints.insert(
+                crate::refunds::Endpoint(bank_id, String::new()),
+                crate::refunds::Endpoint(bank_id, uuid.clone()),
+            );
+        }
+        // only when a link names one of these bookings (no link-table scan otherwise)
+        let touched = parts
+            .iter()
+            .map(|p| p.0)
+            .chain([bank_id])
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let linked: bool = db.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM refund_links WHERE refund_id IN ({touched}) OR original_id IN ({touched}))"),
+            [],
+            |r| r.get(0),
+        )?;
+        if linked {
+            crate::refunds::move_endpoints(db, &endpoints)?;
+        }
         crate::planning::clear_split_category(db, bank_id)?;
         if !bank_checked && parts.iter().all(|p| p.4) {
             db.execute(
@@ -1436,6 +1727,7 @@ pub(crate) fn merge_imported_split_parts(
             )?;
         }
         for (id, ..) in &parts {
+            crate::document_links::hand_over(db, *id, bank_id)?;
             crate::sync_merge::soft_delete_booking(db, *id)?;
         }
         merged += 1;
@@ -1465,6 +1757,8 @@ pub(crate) fn hand_over(db: &rusqlite::Connection, from: i64, to: i64) -> Result
           WHERE id = ?2 AND checked = 0 AND (SELECT checked FROM transactions WHERE id = ?1) = 1",
         params![from, to, now],
     )?;
+    crate::refunds::move_booking(db, from, to)?;
+    crate::document_links::hand_over(db, from, to)?;
     crate::sync_merge::soft_delete_booking(db, from)
 }
 
@@ -1567,7 +1861,9 @@ impl Vault {
         balance: Option<i64>,
     ) -> Result<SyncSummary, CoreError> {
         let (kind, name) = self.portal_connection(connection_id)?;
-        if parsed.is_empty() && (holds.is_empty() || balance.is_none()) {
+        // Edenred: the balance alone is worth storing (a card without bookings)
+        let balance_only = kind == ConnectorKind::Edenred && balance.is_some();
+        if parsed.is_empty() && !balance_only && (holds.is_empty() || balance.is_none()) {
             return Err(CoreError::InvalidInput {
                 message: tr("Keine Umsätze erkannt.").into(),
             });
@@ -1688,11 +1984,12 @@ impl Vault {
             posted: mut parsed,
             pending,
             pending_listed,
+            bookings_listed,
             ..
         } = capture;
         let from_json = parsed.len();
         // The visible table only when the JSON held no bookings at all (it may mix in pending rows).
-        if parsed.is_empty() && pending.is_empty() {
+        if parsed.is_empty() && pending.is_empty() && !bookings_listed {
             let rows: Vec<Vec<String>> = serde_json::from_str(&dom_rows_json).unwrap_or_default();
             parsed = parse_dom_rows(&rows, kind);
         }
@@ -1725,9 +2022,13 @@ impl Vault {
             0
         };
         let mut n = c.posted.len() + holds;
-        if c.posted.is_empty() && c.pending.is_empty() {
+        if c.posted.is_empty() && c.pending.is_empty() && !c.bookings_listed {
             let rows: Vec<Vec<String>> = serde_json::from_str(&dom_rows_json).unwrap_or_default();
             n = parse_dom_rows(&rows, kind).len();
+        }
+        // Edenred: a card without bookings (new or used up) still brings its balance
+        if n == 0 && kind == ConnectorKind::Edenred && c.balance.is_some() {
+            n = 1;
         }
         Ok(n as u32)
     }
@@ -2030,6 +2331,156 @@ mod tests {
     }
 
     #[test]
+    fn edenred_operations_and_card_balance() {
+        let cards = r#"{"data":[{"card_ref":"C1","account_ref":"A1","status":"active","wallets":[{"currency":"EUR","product_ref":"P","product_type":"meal","total_balance":4250}]},{"card_ref":"C0","account_ref":"A0","status":"expired","wallets":[{"currency":"EUR","product_ref":"P","product_type":"meal","total_balance":0}]}],"meta":{"status":"ok"}}"#;
+        let ops = r#"{"data":[
+            {"operation_ref":"OP1","date":"2026-11-12T11:30:00.000Z","currency":"EUR","status":"accepted","cleared_status":"cleared","type":"payment","outlet":{"name":"Kantine Musterhaus","ref":"O1"},"transaction_details":{"wallets":[{"amount":-740,"product_ref":"P","status":"ok"}]}},
+            {"operation_ref":"OP2","date":"2026-11-01T00:00:00.000Z","currency":"EUR","status":"accepted","cleared_status":"cleared","type":"load","outlet":{"name":"","ref":""},"transaction_details":{"wallets":[{"amount":5000,"product_ref":"P","status":"ok"}]}},
+            {"operation_ref":"OP3","date":"2026-11-13T12:00:00.000Z","currency":"EUR","status":"declined","cleared_status":"","type":"payment","outlet":{"name":"Bistro","ref":"O2"},"transaction_details":{"wallets":[{"amount":-990,"product_ref":"P","status":"ko"}]}}
+        ],"meta":{"status":"ok"}}"#;
+        let c = parse_capture(
+            &[cards.to_string(), ops.to_string()],
+            ConnectorKind::Edenred,
+        );
+        // a credit in cents, the sum of the cards' wallets
+        assert_eq!(c.balance.map(|(_, b)| b), Some(4250));
+        let got: Vec<(String, i64, String, Option<String>)> = c
+            .posted
+            .iter()
+            .map(|p| (p.date.clone(), p.cents, p.text.clone(), p.id.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "2026-11-12".to_string(),
+                    -740,
+                    "Kantine Musterhaus".to_string(),
+                    Some("OP1".to_string())
+                ),
+                (
+                    "2026-11-01".to_string(),
+                    5000,
+                    "load".to_string(),
+                    Some("OP2".to_string())
+                ),
+            ]
+        );
+        // a balance of 0 counts (cards used up)
+        let empty = r#"{"data":[{"card_ref":"C1","wallets":[{"total_balance":0}]}]}"#;
+        let c = parse_capture(&[empty.to_string()], ConnectorKind::Edenred);
+        assert_eq!(c.balance.map(|(_, b)| b), Some(0));
+    }
+
+    #[test]
+    fn an_edenred_top_up_is_named_after_the_employer() {
+        let cards = r#"{"data":[{"card_ref":"C1","status":"active","employer":{"name":"Beispiel GmbH"},"wallets":[{"currency":"EUR","total_balance":5000}]}]}"#;
+        let ops = r#"{"data":[
+            {"operation_ref":"OP1","date":"2026-10-24T08:00:00.000Z","status":"accepted","type":"topup","outlet":{"name":"Viel Spaß beim Shoppen!"},"transaction_details":{"wallets":[{"amount":5000}]}},
+            {"operation_ref":"OP2","date":"2026-10-28T10:00:00.000Z","status":"accepted","type":"payment","outlet":{"name":"Drogerie, Musterstadt"},"transaction_details":{"wallets":[{"amount":-1135}]}}
+        ]}"#;
+        let names = |bodies: &[&str]| -> Vec<String> {
+            let bodies: Vec<String> = bodies.iter().map(|b| b.to_string()).collect();
+            parse_capture(&bodies, ConnectorKind::Edenred)
+                .posted
+                .iter()
+                .map(|p| p.text.clone())
+                .collect()
+        };
+        // the card list may come before or after the operations
+        for order in [[cards, ops], [ops, cards]] {
+            assert_eq!(names(&order), ["Beispiel GmbH", "Drogerie, Musterstadt"]);
+        }
+        // without an employer in the card list the portal's text stays
+        assert_eq!(
+            names(&[ops]),
+            ["Viel Spaß beim Shoppen!", "Drogerie, Musterstadt"]
+        );
+    }
+
+    #[test]
+    fn declined_edenred_operations_never_come_back_from_the_table() {
+        let declined = r#"{"data":[{"operation_ref":"OP3","date":"2026-11-13T12:00:00.000Z","status":"declined","outlet":{"name":"Bistro"},"transaction_details":{"wallets":[{"amount":-990}]}}]}"#;
+        let empty = r#"{"data":[],"meta":{"status":"ok"}}"#;
+        for (i, ops) in [declined, empty].into_iter().enumerate() {
+            let dir = crate::test_support::TempDir::new(&format!("girocrab-edenred-declined-{i}"));
+            let v = Vault::open(
+                dir.join("v.db").to_string_lossy().to_string(),
+                vec![3u8; 32],
+            )
+            .unwrap();
+            let conn = v
+                .add_bank_connection(ConnectorKind::Edenred, String::new(), "Edenred".into())
+                .unwrap();
+            let cards =
+                r#"{"data":[{"card_ref":"C1","wallets":[{"total_balance":2500}]}]}"#.to_string();
+            // the page (still) shows the declined payment in its table
+            let rows = r#"[["13.11.2026","Bistro","-9,90"]]"#.to_string();
+            let bodies = vec![ops.to_string(), cards];
+            let c = parse_capture(&bodies, ConnectorKind::Edenred);
+            assert!(c.bookings_listed, "case {i}");
+            v.clone().import_portal_capture(conn, bodies, rows).unwrap();
+            let n: i64 = v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 0, "case {i}");
+        }
+    }
+
+    #[test]
+    fn edenred_takes_the_latest_balance() {
+        let cards = |cents: i64| {
+            format!(r#"{{"data":[{{"card_ref":"C1","wallets":[{{"total_balance":{cents}}}]}}]}}"#)
+        };
+        let other = r#"{"data":{"cardOrigin":"x"}}"#.to_string();
+        let c = parse_capture(
+            &[cards(4250), other.clone(), cards(3510), other],
+            ConnectorKind::Edenred,
+        );
+        assert_eq!(c.balance.map(|(_, b)| b), Some(3510));
+    }
+
+    #[test]
+    fn an_edenred_card_without_bookings_brings_its_balance() {
+        let dir = crate::test_support::TempDir::new("girocrab-edenred-balance-only");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![3u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::Edenred, String::new(), "Edenred".into())
+            .unwrap();
+        let cards =
+            r#"{"data":[{"card_ref":"C1","wallets":[{"total_balance":2500}]}]}"#.to_string();
+        assert_eq!(
+            v.clone()
+                .preview_portal_capture(conn, vec![cards.clone()], "[]".into())
+                .unwrap(),
+            1
+        );
+        v.clone()
+            .import_portal_capture(conn, vec![cards], "[]".into())
+            .unwrap();
+        let (balance, kind): (i64, String) = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT balance_cents, kind FROM accounts WHERE deleted_ms IS NULL",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((balance, kind.as_str()), (2500, "payment_service"));
+    }
+
+    #[test]
     fn amex_paid_statement_leaves_a_zero_balance() {
         // the last statement is paid by direct debit: nothing is owed any more
         let b = r#"{"cash_advance_balance_amount":0,"charges_amount":0,"debits_balance_amount":0,"disputed_amount":0,"last_statement_balance_amount":123.45,"payment_due_amount":0,"payments_credits_amount":-123.45,"remaining_statement_balance_amount":0,"statement_balance_amount":0,"total_amount":0,"total_debits_balance_amount":0,"total_payments_credits_amount":-123.45}"#;
@@ -2317,6 +2768,59 @@ mod hold_tests {
         b
     }
 
+    /// CodeRabbit (#1853): merging the same imported parts on two devices gives the same part
+    /// UUIDs, so a refund link to a part survives the sync of the split vector.
+    #[test]
+    fn imported_split_parts_get_the_same_uuids_on_every_device() {
+        let uuids = |reverse: bool| {
+            let (v, _, _dir) = vault();
+            let account = v
+                .create_offline_account(
+                    "Karte".into(),
+                    crate::models::AccountKind::Cash,
+                    "EUR".into(),
+                    0,
+                )
+                .unwrap();
+            let db = v.db().unwrap();
+            // the account key is synced, so it is the same on every device
+            db.execute(
+                "UPDATE accounts SET external_ref='offline-shared' WHERE id=?1",
+                [account],
+            )
+            .unwrap();
+            db.execute_batch(&format!(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, purpose) VALUES
+                   ({account}, 'id:REF1234567---1', '2026-01-02', -1000, '');"
+            ))
+            .unwrap();
+            // the imported parts arrive in either order on the two devices
+            let mut parts = [("mm-1", -400), ("mm-2", -600)];
+            if reverse {
+                parts.reverse();
+            }
+            for (ext, cents) in parts {
+                db.execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, purpose)
+                     VALUES (?1, ?2, '2026-01-02', ?3, 'EREF: REF1234567')",
+                    params![account, ext, cents],
+                )
+                .unwrap();
+            }
+            assert_eq!(merge_imported_split_parts(&db, account).unwrap(), 1);
+            // each amount keeps its UUID, whatever the order
+            db.prepare("SELECT amount_cents, uuid FROM transaction_splits ORDER BY amount_cents")
+                .unwrap()
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        let first = uuids(false);
+        assert_eq!(first.len(), 2);
+        assert_eq!(first, uuids(true));
+    }
+
     fn sync(v: &Arc<Vault>, conn: i64, body: &str) -> Result<SyncSummary, CoreError> {
         v.clone()
             .import_portal_capture(conn, vec![body.to_string()], "[]".into())
@@ -2423,6 +2927,157 @@ mod hold_tests {
         sync(&v, conn, &body(&[old, whole], None)).unwrap();
         assert_eq!(ids(&v).len(), 4, "not certain: nothing merged");
         assert!(split_lines(&v, "id:AT260000000000000000001---0005---20260105").is_empty());
+    }
+
+    /// A linked receipt (#590) on one part keeps the whole group: without
+    /// that part the others can add up by chance.
+    #[test]
+    fn a_linked_receipt_on_one_part_keeps_the_whole_group() {
+        for amount in ["89,95", "79,95"] {
+            let (v, conn, _dir) = vault();
+            let old = posted("R1", "2026-01-02", "10,00", "SHOP A");
+            sync(&v, conn, &body(std::slice::from_ref(&old), None)).unwrap();
+            let reference = "AT260000000000000000001";
+            imported_parts(&v, reference, -5000, -3995, false);
+            sql(
+                &v,
+                &format!(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents,
+                            currency, counterparty, counterparty_iban, purpose, booking_text)
+                     SELECT id, 'mm-cccc', '2026-01-05', '2026-01-05', 1000, 'EUR', 'SHOP', '',
+                            'SHOP, CITY EREF: {reference}', ''
+                       FROM accounts"
+                ),
+            );
+            let refund: i64 = v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT id FROM transactions WHERE external_id = 'mm-cccc'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            v.attach_document_link(refund, "https://archiv.example/9".into(), "Bon".into())
+                .unwrap();
+            // -89,95 is the sum without the linked part, -79,95 the group's:
+            // merged, the part would be deleted under its receipt
+            let whole = posted(
+                "AT260000000000000000001---0005---20260105",
+                "2026-01-05",
+                amount,
+                "SHOP   CITY",
+            );
+            sync(&v, conn, &body(&[old, whole], None)).unwrap();
+            assert!(
+                split_lines(&v, "id:AT260000000000000000001---0005---20260105").is_empty(),
+                "{amount}"
+            );
+            assert_eq!(ids(&v).len(), 5, "nothing merged");
+        }
+    }
+
+    /// So does a linked receipt on a part that stays for a reason of its own
+    /// (a stored document).
+    #[test]
+    fn a_linked_receipt_next_to_a_document_keeps_the_whole_group() {
+        let (v, conn, _dir) = vault();
+        let old = posted("R1", "2026-01-02", "10,00", "SHOP A");
+        sync(&v, conn, &body(std::slice::from_ref(&old), None)).unwrap();
+        let reference = "AT260000000000000000001";
+        imported_parts(&v, reference, -5000, -3995, false);
+        sql(
+            &v,
+            &format!(
+                "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents,
+                        currency, counterparty, counterparty_iban, purpose, booking_text)
+                 SELECT id, 'mm-cccc', '2026-01-05', '2026-01-05', 1000, 'EUR', 'SHOP', '',
+                        'SHOP, CITY EREF: {reference}', ''
+                   FROM accounts"
+            ),
+        );
+        let refund: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM transactions WHERE external_id = 'mm-cccc'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        v.attach_document_link(refund, "https://archiv.example/9".into(), "Bon".into())
+            .unwrap();
+        v.attach_document_to_booking(refund, "r.pdf".into(), b"%PDF-1.4 receipt".to_vec())
+            .unwrap();
+        let whole = posted(
+            "AT260000000000000000001---0005---20260105",
+            "2026-01-05",
+            "89,95",
+            "SHOP   CITY",
+        );
+        sync(&v, conn, &body(&[old, whole], None)).unwrap();
+        assert!(split_lines(&v, "id:AT260000000000000000001---0005---20260105").is_empty());
+    }
+
+    /// Wherever a booking hands over to another, what a twin fold paired
+    /// with it goes along (#590): settled hold, converted copy, merged parts.
+    #[test]
+    fn a_pairing_follows_every_hand_over() {
+        let reference = "AT260000000000000000001";
+        for case in ["settled", "converted", "parts"] {
+            let (v, conn, _dir) = vault();
+            let old = posted("R1", "2026-01-02", "10,00", "SHOP A");
+            sync(&v, conn, &body(std::slice::from_ref(&old), None)).unwrap();
+            let db = v.db().unwrap();
+            let account: i64 = db
+                .query_row("SELECT id FROM accounts", [], |r| r.get(0))
+                .unwrap();
+            let add = |ext: &str, cents: i64, purpose: &str| {
+                db.execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents,
+                            currency, counterparty, counterparty_iban, purpose, booking_text)
+                     VALUES (?1, ?2, '2026-01-05', '2026-01-05', ?3, 'EUR', 'SHOP', '', ?4, 'Kartenumsatz')",
+                    params![account, ext, cents, purpose],
+                )
+                .unwrap();
+                db.last_insert_rowid()
+            };
+            let twin = add("of-a-twin", -1, "");
+            let paired = |copy: i64| {
+                db.execute(
+                    "INSERT INTO folded_bookings(booking_id, copy_id) VALUES (?1, ?2)",
+                    params![twin, copy],
+                )
+                .unwrap();
+            };
+            match case {
+                "settled" => {
+                    let (hold, post) = (add("hold", -500, ""), add("post", -500, ""));
+                    paired(hold);
+                    hand_over(&db, hold, post).unwrap();
+                }
+                "converted" => {
+                    paired(add("id:P7", -500, ""));
+                    convert_legacy_copies(&db, account).unwrap();
+                }
+                _ => {
+                    let purpose = format!("SHOP EREF: {reference}");
+                    paired(add("mm-aaaa", -5000, &purpose));
+                    add("mm-bbbb", -3995, &purpose);
+                    add(&format!("id:{reference}---0005---20260105"), -8995, "");
+                    assert_eq!(merge_imported_split_parts(&db, account).unwrap(), 1);
+                }
+            }
+            let live: bool = db
+                .query_row(
+                    "SELECT t.deleted_ms IS NULL FROM folded_bookings f
+                       JOIN transactions t ON t.id = f.copy_id",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(live, "{case}");
+        }
     }
 
     #[test]
@@ -2692,6 +3347,49 @@ mod hold_tests {
                 && ids.contains(&format!("{HOLD_PREFIX}id:P1")),
             "imported row and hold side by side: {ids:?}"
         );
+    }
+
+    /// A pre-#629 copy that carries a linked receipt (#590) is not handed
+    /// over to the hold of its charge: the hand-over deletes the copy, and
+    /// the receipt would be left on a deleted booking.
+    #[test]
+    fn a_pre_629_copy_with_a_linked_receipt_keeps_it() {
+        let (v, conn, _dir) = vault();
+        let old = posted("R1", "2026-01-02", "10,00", "SHOP A");
+        sync(&v, conn, &body(std::slice::from_ref(&old), Some(&[]))).unwrap();
+        sql(
+            &v,
+            "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents,
+                    currency, counterparty, counterparty_iban, purpose, booking_text)
+             SELECT id, 'id:P3', '2026-01-07', '2026-01-07', -500, 'EUR', 'SHOP', '', '', 'Kartenumsatz'
+               FROM accounts;",
+        );
+        let copy: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM transactions WHERE external_id = 'id:P3'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        v.attach_document_link(copy, "https://archiv.example/3".into(), "Bon".into())
+            .unwrap();
+        // P3 is still pending: its hold arrives next to the copy
+        let b = body(&[old], Some(&[pending("P3", "2026-01-07", "5,00", "SHOP")]));
+        sync(&v, conn, &b).unwrap();
+        let on_live_booking: bool = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT t.deleted_ms IS NULL FROM document_links l
+                   JOIN transactions t ON t.id = l.booking_id",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(on_live_booking);
+        assert_eq!(v.list_documents_for_booking(copy).unwrap().len(), 1);
     }
 
     #[test]

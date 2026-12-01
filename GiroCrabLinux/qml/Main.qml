@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtCore
+import GiroCrab
 
 // RootView.swift: GiroCrabScenes (window + menu commands), GiroCrabRootView
 // (vault state) and MainSplitView (sidebar | booking column | inspector).
@@ -27,11 +28,29 @@ ApplicationWindow {
     // LanguagePreference.startupQuestion (RootView on the Mac): decided once at start-up.
     readonly property string languageQuestion: (AppModel.run(() => AppModel.core("language_state")) || { question: "none" }).question
     property bool languagePromptDone: false
+    // Externe Analyse (#136): the singleton starts and stops the local socket with the vault
+    // (AppModel+LocalApi.swift › reconcileLocalApiServer), also while Settings never opened.
+    readonly property QtObject externalAccess: ExternalAccess
     readonly property bool showLanguagePrompt: languageQuestion === "choose" && !languagePromptDone
     Component.onCompleted: {
+        // `girocrab girocrab://transfer?…` (desktop file, %u): the link waits for the open
+        // vault (AppModel.openLink); links of later starts come through `Core.linkReceived`.
+        Core.listenForLinks()
+        const link = Qt.application.arguments.slice(1).find(a => /^girocrab:/i.test(a))
+        if (link !== undefined) AppModel.openLink(link)
         if (showLanguagePrompt) return   // the vault opens after the language screen
         Qt.callLater(AppModel.bootstrap)
         if (languageQuestion.startsWith("changed:")) Qt.callLater(systemLanguageChanged.open)
+    }
+    /// A link opened while GiroCrab runs: the open main window takes it and comes to the front.
+    Connections {
+        target: Core
+        function onLinkReceived(url) {
+            if (window.visibility === Window.Minimized || !window.visible) window.showNormal()
+            window.raise()
+            window.requestActivate()
+            AppModel.openLink(url)
+        }
     }
     /// Bearbeiten › Suchen …: after the menu has closed (it hands the focus back to the
     /// item that had it before), so the search field keeps it.
@@ -65,10 +84,10 @@ ApplicationWindow {
             Action { text: qsTr("Neue Hauptkategorie …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.newCategoryRequest = { parent: null } }
             AppMenuSeparator {}
             Action { text: qsTr("Vorhandene Daten importieren …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.openMoneyMoneyImport() }
-            Action { text: qsTr("Umsätze exportieren …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.openBookingExport(false) }
-            Action { text: qsTr("Umsätze als CSV exportieren …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.exportFilteredBookingsCSV() }
+            // RootView.swift: one export command (#831), ⇧⌘E
+            Action { text: qsTr("Umsätze exportieren …"); shortcut: "Ctrl+Shift+E"; enabled: AppModel.isUnlocked; onTriggered: AppModel.openBookingExport(false) }
             AppMenuSeparator {}
-            Action { text: qsTr("Drucken …"); shortcut: "Ctrl+P"; enabled: AppModel.isUnlocked; onTriggered: AppModel.showPrintSheet = true }
+            Action { text: qsTr("Drucken …"); shortcut: "Ctrl+P"; enabled: AppModel.exportAllowed; onTriggered: AppModel.openPrintSheet() }
             AppMenuSeparator {}
             Action { text: qsTr("Einstellungen …"); shortcut: "Ctrl+,"; onTriggered: AppModel.openSettings() }
             AppMenuSeparator {}
@@ -94,9 +113,15 @@ ApplicationWindow {
                      shortcut: "Ctrl+Alt+I"; enabled: AppModel.isUnlocked; onTriggered: AppModel.showInspector = !AppModel.showInspector }
             Action { text: qsTr("Auswertungen anzeigen"); checkable: true; checked: AppModel.showStatistics; onToggled: AppModel.showStatistics = checked }
             Action { text: qsTr("Budgets anzeigen"); checkable: true; checked: AppModel.showBudgets; enabled: AppModel.isUnlocked; onToggled: AppModel.showBudgets = checked }
+            // RootView.swift › Toggle("Saldo anzeigen") (#577)
+            Action { text: qsTr("Saldo anzeigen"); checkable: true; checked: ListBalances.shown; enabled: AppModel.isUnlocked
+                     onToggled: { ListBalances.setShown(checked); checked = Qt.binding(() => ListBalances.shown) } }
             // RootView.swift › Toggle("Kopfbereich minimieren") (#358)
             Action { text: qsTr("Kopfbereich minimieren"); checkable: true; checked: AppModel.compactHeader; enabled: AppModel.isUnlocked; onToggled: AppModel.compactHeader = checked }
-            // the header chart (#634): same switches as the row below it
+            // RootView.swift › Toggle("Letzten Abruf anzeigen") (#815)
+            Action { text: qsTr("Letzten Abruf anzeigen"); checkable: true; checked: LastFetch.shown; enabled: AppModel.isUnlocked
+                     onToggled: { LastFetch.setShown(checked); checked = Qt.binding(() => LastFetch.shown) } }
+            // the header chart (#634, #1760): its own switch, independent of „Auswertungen anzeigen“
             Action { text: qsTr("Diagramm anzeigen"); checkable: true; checked: !BalanceChartPrefs.collapsed; enabled: AppModel.isUnlocked
                      onToggled: { BalanceChartPrefs.setCollapsed(!checked); checked = Qt.binding(() => !BalanceChartPrefs.collapsed) } }
             AppMenu {
@@ -203,9 +228,10 @@ ApplicationWindow {
             Action { text: qsTr("Nächste Buchung"); shortcut: "Ctrl+Meta+Down"; onTriggered: AppModel.moveSelection(1) }
             Action { text: qsTr("Vorherige Buchung"); shortcut: "Ctrl+Meta+Up"; onTriggered: AppModel.moveSelection(-1) }
             AppMenuSeparator {}
-            Action { text: qsTr("Alle Buchungen"); shortcut: "Ctrl+1"; onTriggered: AppModel.scope = "All" }
-            Action { text: qsTr("Alltag && Konsum"); shortcut: "Ctrl+2"; onTriggered: AppModel.scope = "Everyday" }
-            Action { text: qsTr("Sparpläne && Perks"); shortcut: "Ctrl+3"; onTriggered: AppModel.scope = "Investments" }
+            // AccountPresentation.menuTitle: booking scopes, the depot tabs (#564) or nothing for Sachwerte
+            Action { text: DepotState.menuTitle(0, qsTr("Alle Buchungen")); shortcut: "Ctrl+1"; onTriggered: DepotState.applyScopeShortcut(0, "All") }
+            Action { text: DepotState.menuTitle(1, qsTr("Alltag && Konsum")); shortcut: "Ctrl+2"; onTriggered: DepotState.applyScopeShortcut(1, "Everyday") }
+            Action { text: DepotState.menuTitle(2, qsTr("Sparpläne && Perks")); shortcut: "Ctrl+3"; onTriggered: DepotState.applyScopeShortcut(2, "Investments") }
             // MARK: manual loans – LoanAssignMenu(model:booking: model.selectedBooking)
             AppMenuSeparator {}
             LoanAssignMenu { booking: AppModel.selectedBooking }
@@ -249,7 +275,7 @@ ApplicationWindow {
         }
     }
 
-    property real sidebarWidth: 260
+    property real sidebarWidth: 300
 
     ColumnLayout {
     id: rootLayout
@@ -263,16 +289,14 @@ ApplicationWindow {
         currentIndex: AppModel.vaultState === "open" ? 2 : AppModel.vaultState === "starting" ? 0 : 1
 
         // splash (starting)
-        Rectangle {
-            color: Theme.canvas
-            // RootView.swift › StartLogo: square #263040 backdrop, crab on top, spinner 96 below the centre
-            Rectangle {
+        // RootView.swift › SplashView (Mac window): MacLaunchBackground, MacHeroIcon(.idle) and a spinner
+        LaunchBackground {
+            ColumnLayout {
                 anchors.centerIn: parent
-                width: 120; height: 120
-                color: "#263040"
-                AnimatedCrabLogo { size: 120; showBackgroundSquircle: false; busy: true }
+                spacing: 20
+                HeroIcon { Layout.alignment: Qt.AlignHCenter }
+                Spinner { Layout.alignment: Qt.AlignHCenter; size: 32 }
             }
-            BusyIndicator { anchors.centerIn: parent; anchors.verticalCenterOffset: 96; running: true }
         }
 
         // LockView / LockView(error:)
@@ -287,23 +311,41 @@ ApplicationWindow {
             }
             SidebarView {
                 id: sidebarPane
-                SplitView.minimumWidth: 240 * Theme.textScale; SplitView.preferredWidth: 260 * Theme.textScale; SplitView.maximumWidth: 480 * Theme.textScale
+                SplitView.minimumWidth: 240 * Theme.textScale; SplitView.preferredWidth: 300 * Theme.textScale; SplitView.maximumWidth: 480 * Theme.textScale
                 onWidthChanged: window.sidebarWidth = width
             }
             // bookingColumn: Belege, Vermögen, Geplant or Lastschriften replace the booking list
             StackLayout {
-                SplitView.minimumWidth: Math.max(360, Math.min(560, window.width - sidebarPane.width - (AppModel.showInspector ? 280 : 0) - 2))
+                SplitView.minimumWidth: Math.max(360, Math.min(560, window.width - sidebarPane.width - (inspectorPane.visible ? 280 : 0) - 2))
                 SplitView.fillWidth: true
-                currentIndex: ({ documents: 1, wealth: 2, planned: 3, directDebits: 4 })[AppModel.sidebarSelection] ?? 0
+                currentIndex: DepotState.presentation === "securities" ? 5 : DepotState.presentation === "tangible" ? 6
+                              : ({ documents: 1, wealth: 2, planned: 3, directDebits: 4 })[AppModel.sidebarSelection] ?? 0
                 BookingStreamView {}
                 DocumentsView {}
                 // built only while shown (it loads the depot positions and the cash history)
                 Loader { active: AppModel.sidebarSelection === "wealth"; sourceComponent: Component { WealthView {} } }
                 Loader { active: AppModel.sidebarSelection === "planned"; sourceComponent: Component { PlannedPaymentsView {} } }
                 Loader { active: AppModel.sidebarSelection === "directDebits"; sourceComponent: Component { DirectDebitsView {} } }
+                // accountColumn (RootView.swift, #564): a securities depot and a Sachwerte account each have their
+                // own view; one instance per account (`.id(account.id)`), so no state of another account stays
+                Item {
+                    Repeater {
+                        model: DepotState.selectedSecuritiesDepot ? [DepotState.selectedSecuritiesDepot.id] : []
+                        DepotDetailView { required property var modelData; anchors.fill: parent; account: AppModel.account(modelData) }
+                    }
+                }
+                Item {
+                    Repeater {
+                        model: DepotState.selectedTangibleAccount ? [DepotState.selectedTangibleAccount.id] : []
+                        TangibleAccountDetailView { required property var modelData; anchors.fill: parent; account: AppModel.account(modelData) }
+                    }
+                }
             }
             InspectorView {
-                visible: AppModel.showInspector
+                id: inspectorPane
+                // RootView.swift (#934): Belege & Postbox has its own preview; the booking inspector
+                // would show whatever booking was selected last
+                visible: AppModel.showInspector && AppModel.sidebarSelection !== "documents"
                 SplitView.minimumWidth: 280; SplitView.preferredWidth: 320; SplitView.maximumWidth: 380
             }
         }
@@ -340,8 +382,17 @@ ApplicationWindow {
                 HoverHandler { id: docScopeHover }
                 ToolTip.text: qsTr("Alle Dokumente, eigene Belege oder Bankdokumente anzeigen"); ToolTip.visible: docScopeHover.hovered; ToolTip.delay: 600
             }
+            // DepotTabPicker (DepotDetailView.swift, #564); Sachwerte have neither booking scopes nor depot tabs
             Segmented {
-                visible: AppModel.sidebarSelection !== "wealth" && AppModel.sidebarSelection !== "documents"
+                visible: DepotState.presentation === "securities"
+                options: DepotState.depotTabs
+                current: DepotState.depotTab
+                onActivated: id => DepotState.depotTab = id
+                HoverHandler { id: depotTabHover }
+                ToolTip.text: qsTr("Positionen oder Wertpapieraktivitäten (Strg+1, Strg+2)"); ToolTip.visible: depotTabHover.hovered; ToolTip.delay: 600
+            }
+            Segmented {
+                visible: AppModel.sidebarSelection !== "wealth" && AppModel.sidebarSelection !== "documents" && DepotState.presentation === "bookings"
                 options: AppModel.scopes
                 current: AppModel.scope
                 enabled: AppModel.sidebarSelection !== "newBookings"
@@ -387,12 +438,16 @@ ApplicationWindow {
             TextField {
                 id: search
                 Layout.preferredWidth: Math.max(220, Math.min(510, window.width * 0.22))
-                placeholderText: qsTr("Händler, Zweck, IBAN, Betrag")
-                text: AppModel.searchText
-                onTextEdited: AppModel.searchText = text
+                // AssetAccountFrame `.searchable`: the holdings views search their own positions (#564)
+                readonly property bool holdings: DepotState.presentation !== "bookings"
+                // BookingListView.swift `.searchable(prompt:)`: the short prompt at large text sizes
+                placeholderText: holdings ? DepotState.searchPrompt
+                    : Theme.textScale > 1 ? qsTr("Händler, Zweck, IBAN …") : qsTr("Händler, Zweck, IBAN / Kontonummer, Betrag")
+                text: holdings ? DepotState.query : AppModel.searchText
+                onTextEdited: { if (holdings) DepotState.query = text; else AppModel.searchText = text }
                 leftPadding: 28
                 SFIcon { symbol: "magnifyingglass"; size: 14; anchors.verticalCenter: parent.verticalCenter; x: 8 }
-                Keys.onEscapePressed: AppModel.searchText = ""
+                Keys.onEscapePressed: { if (holdings) DepotState.query = ""; else AppModel.searchText = "" }
                 Sensitive { when: search.text !== "" }   // typed names, IBANs, amounts (#301)
             }
         }
@@ -417,6 +472,26 @@ ApplicationWindow {
         // a changed notice gets its full time again
         Timer { id: toastTimer; interval: 3500; onTriggered: AppModel.toast = "" }
         Connections { target: AppModel; function onToastChanged() { if (AppModel.toast !== "") toastTimer.restart() } }
+    }
+
+    // Linux addition: while QtWebEngine lays out a report (a minute for some thousand pages, no
+    // progress to show), a notice in the toast's place says it is on its way.
+    Rectangle {
+        visible: AppModel.printJob !== null
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 22
+        width: printRow.implicitWidth + 32; height: printRow.implicitHeight + 20
+        radius: height / 2
+        color: Theme.card; border.color: Theme.border
+        z: 100
+        RowLayout { id: printRow; anchors.centerIn: parent; spacing: 8
+            BusyIndicator { running: parent.visible; implicitWidth: 16; implicitHeight: 16; padding: 0 }
+            Text { text: AppModel.printJob && AppModel.printJob.done ? qsTr("PDF wird erstellt …") : qsTr("Druck wird vorbereitet …")
+                   color: Theme.text; font.pixelSize: Theme.body }
+            Text { readonly property int pages: AppModel.printJob && AppModel.printJob.pages ? AppModel.printJob.pages : 0
+                   visible: pages >= 10
+                   text: qsTr("etwa %1 Seiten").arg(pages.toLocaleString(Fmt.locale, "f", 0))
+                   color: Theme.secondary; font.pixelSize: Theme.body; font.features: { "tnum": 1 } } }
     }
 
     // Sheets of MainSplitView
@@ -500,12 +575,12 @@ ApplicationWindow {
 
     // Printing: QtWebEngine lays the report out (optional at runtime, loaded per job).
     Loader {
-        active: AppModel.printJob !== null
+        active: AppModel.printJob !== null && AppModel.printJob.html !== undefined
         source: "WebPrinter.qml"
         onStatusChanged: if (status === Loader.Error)
             Qt.callLater(AppModel.finishPrintJob, false, qsTr("Zum Drucken fehlt QtWebEngine (Paket „qml6-module-qtwebengine“)."))
         onLoaded: {
-            item.finished.connect(ok => Qt.callLater(AppModel.finishPrintJob, ok, ""))
+            item.finished.connect(ok => Qt.callLater(AppModel.finishPrintJob, ok, item.failure))
             item.render(AppModel.printJob.html, AppModel.printJob.path)
         }
     }
@@ -516,6 +591,7 @@ ApplicationWindow {
     Loader { active: AppModel.showRuleEditor; sourceComponent: Component { RuleEditorView {} } }
     Loader { active: AppModel.showCategorizer; sourceComponent: Component { CategorizerSheet {} } }
     Loader { active: AppModel.splitBooking !== null; sourceComponent: Component { SplitSheet {} } }
+    Loader { active: AppModel.isUnlocked && AppModel.refundBooking !== null; sourceComponent: Component { RefundSheet {} } }
     Loader { active: AppModel.newCategoryRequest !== null; sourceComponent: Component { NewCategoryDialog {} } }
     Loader { active: AppModel.budgetCategoryID !== null; sourceComponent: Component { BudgetEditorSheet {} } }
     CategoryDialogs {}
@@ -537,21 +613,7 @@ ApplicationWindow {
             }
         }
     }
-    // .fileExporter(… defaultFilename: "GiroCrab-Buchungen")
-    FileDialog {
-        id: csvExporter
-        title: qsTr("Buchungen als CSV exportieren")
-        fileMode: FileDialog.SaveFile
-        defaultSuffix: "csv"
-        nameFilters: [qsTr("CSV-Dateien (*.csv)")]
-        currentFolder: StandardPaths.writableLocation(StandardPaths.DocumentsLocation)
-        selectedFile: currentFolder + "/GiroCrab-Buchungen.csv"
-        visible: AppModel.showCSVExporter
-        onAccepted: { AppModel.showCSVExporter = false; AppModel.writeFilteredBookingsCSV(AppModel.localPath(selectedFile)) }
-        onRejected: AppModel.showCSVExporter = false
-    }
-
-    // Umsätze exportieren (ExportSheet.swift); „Unter …“ asks here, after the sheet has closed.
+    // Umsätze exportieren (ExportSheet.swift); the save panel opens here, after the sheet has closed.
     Loader { active: AppModel.showExportSheet; sourceComponent: Component { ExportSheet { visible: AppModel.showExportSheet } } }
     FileDialog {
         readonly property var request: AppModel.exportSaveRequest
@@ -566,6 +628,16 @@ ApplicationWindow {
         visible: request !== null
         onAccepted: BookingExport.saveExportRequest(AppModel.localPath(selectedFile))
         onRejected: BookingExport.saveExportRequest(null)
+    }
+    // AppModel+Printing.swift › presentExportFiles: NSOpenPanel for the folder of the per-account files
+    FolderDialog {
+        readonly property var files: AppModel.exportFolderRequest
+        title: qsTr("Ordner für %1 Dateien wählen").arg(files ? files.length : 0)
+        acceptLabel: qsTr("Sichern")
+        currentFolder: "file://" + BookingExport.preferredDirectory()
+        visible: files !== null
+        onAccepted: BookingExport.saveExportFiles(AppModel.localPath(selectedFolder))
+        onRejected: BookingExport.saveExportFiles(null)
     }
 
     TransferSheet {}

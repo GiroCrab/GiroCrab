@@ -79,11 +79,12 @@ struct GeneralSettings: View {
     @AppStorage(BookingDensity.defaultsKey) private var bookingDensity: BookingDensity = .standard
     @AppStorage(SidebarDensity.defaultsKey) private var sidebarDensity: SidebarDensity = .defaultValue
 
-    /// Core setting `sync.days_back`: how far the first fetch of a new account reaches back.
-    private var firstFetchDays: Binding<Int> {
+    /// Core setting `sync.days_back`: how far the first fetch of a new login reaches back,
+    /// `max` (as far as the bank delivers, #1043) or days.
+    private var firstFetchPeriod: Binding<String> {
         Binding(
-            get: { Int(model.settingEntry("sync.days_back")?.value ?? "") ?? 90 },
-            set: { model.saveSetting("sync.days_back", String($0)) }
+            get: { model.settingEntry("sync.days_back")?.value ?? "max" },
+            set: { model.saveSetting("sync.days_back", $0) }
         )
     }
 
@@ -115,7 +116,7 @@ struct GeneralSettings: View {
                 Picker("Seitenleiste", selection: $sidebarDensity) {
                     ForEach(SidebarDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
                 }
-                Text("Großzügig zeigt Kontoname, Inhaber, neue Buchungen und Saldo in einer Zeile. Kompakt braucht weniger Breite und zeigt den Saldo unter dem Namen.")
+                Text("Der Saldo steht in beiden Ansichten neben dem Kontonamen. Großzügig zeigt die Bank unter dem Namen und bei mehreren Kontoinhabern deren Initialen. Kompakt verwendet kleinere Kontosymbole und zeigt Konten einzeilig, außer bei gleichnamigen Konten und Suchtreffern.")
                     .appFont(.caption).foregroundStyle(.secondary)
                 #if os(macOS)
                 // iOS: the system's Dynamic Type setting (Einstellungen › Anzeige & Helligkeit).
@@ -136,7 +137,7 @@ struct GeneralSettings: View {
                         .help("Versteht Angaben wie „Lebensmittel letzten Monat über 50 €“. Läuft vollständig auf diesem Gerät; an das Modell gehen nur Suchtext, heutiges Datum und Kategorienamen.")
                 }
                 Toggle("Auswertungen in der Übersicht anzeigen", isOn: $showStatistics)
-                Text("Blendet Saldoverlauf, Cashflow und Budgets über der Buchungsliste aus. Auch im Menü Ansicht umschaltbar.")
+                Text("Blendet die Kennzahlen (Konsumausgaben, Investiert, Einnahmen, Fixkosten offen) und die Cashflow-Karte über der Buchungsliste aus. Das Diagramm hat mit „Diagramm anzeigen“ einen eigenen Schalter. Budgets bleiben unabhängig und haben ebenfalls einen eigenen Schalter. Auch im Menü Ansicht umschaltbar.")
                     .appFont(.caption).foregroundStyle(.secondary)
                 Toggle("Budgets anzeigen", isOn: $showBudgets)
                 Text("Wer keine Monatsbudgets nutzt, blendet die Budget-Karte und „Monatsbudget festlegen …“ ganz aus. Auch im Menü Ansicht umschaltbar.")
@@ -145,7 +146,7 @@ struct GeneralSettings: View {
                 Text("Zeigt den Kontostand nach jeder Buchung und am Ende jedes Tages, zum Abgleich mit dem Kontoauszug. Bei mehreren Konten die Summe der Euro-Konten ohne Depots und Darlehen. Innerhalb eines Tages kann die Reihenfolge von der Bank abweichen, der Tagessaldo stimmt immer. Auch im Menü Ansicht umschaltbar.")
                     .appFont(.caption).foregroundStyle(.secondary)
                 Toggle("Letzten Abruf anzeigen", isOn: $showLastFetch)
-                Text("Zeigt unter dem Kontostand, wann die Bankverbindung des Kontos zuletzt abgerufen wurde. Der Zeitpunkt gilt je Bankverbindung, Konten derselben Bank zeigen also denselben Wert. Nur in der Ansicht eines einzelnen Kontos und bei ausgeklapptem Kopfbereich. Auch im Menü Ansicht umschaltbar.")
+                Text("Zeigt unter dem Kontostand, wann das Konto zuletzt abgerufen wurde, mit der ganzen Bankverbindung oder einzeln. Nur in der Ansicht eines einzelnen Kontos und bei ausgeklapptem Kopfbereich. Auch im Menü Ansicht umschaltbar.")
                     .appFont(.caption).foregroundStyle(.secondary)
                 Picker("Negative Beträge", selection: $negativeAmountStyle) {
                     ForEach(NegativeAmountStyle.allCases) { Text($0.title).tag($0) }
@@ -153,24 +154,36 @@ struct GeneralSettings: View {
                 Text("Farbe von Abbuchungen in der Buchungsliste: neutral wie der übrige Text, rot wie negative Salden in der Seitenleiste oder kontraststark (orange und blau, auch bei Rot-Grün-Schwäche gut unterscheidbar). Das Vorzeichen bleibt immer sichtbar.")
                     .appFont(.caption).foregroundStyle(.secondary)
             } header: { Text("Ansicht").appSectionHeader() }
+            LogoSettingsSection()
             Section {
                 Picker("Als geprüft markieren", selection: $model.autoReviewDelay) {
                     ForEach(AutoReviewDelay.allCases) { Text($0.title).tag($0) }
                 }
                 Text(model.autoReviewDelay.helpText)
                     .appFont(.caption).foregroundStyle(.secondary)
-                Picker("Zeitraum beim ersten Abruf", selection: firstFetchDays) {
-                    Text("90 Tage").tag(90)
-                    Text("1 Jahr").tag(365)
-                    Text("2 Jahre").tag(730)
+                Picker("Zeitraum beim ersten Abruf", selection: firstFetchPeriod) {
+                    Text("90 Tage").tag("90")
+                    Text("1 Jahr").tag("365")
+                    Text("2 Jahre").tag("730")
+                    Text("Maximum").tag("max")
                     // a value set elsewhere (e.g. synced from another device) stays selectable
-                    if ![90, 365, 730].contains(firstFetchDays.wrappedValue) {
-                        Text("\(firstFetchDays.wrappedValue) Tage").tag(firstFetchDays.wrappedValue)
+                    if !["90", "365", "730", "max"].contains(firstFetchPeriod.wrappedValue) {
+                        Text("\(Int(firstFetchPeriod.wrappedValue) ?? 90) Tage").tag(firstFetchPeriod.wrappedValue)
                     }
                 }
-                Text("Wie weit GiroCrab beim ersten Abruf eines neuen Kontos zurückgeht. Viele Banken liefern nur 90 Tage oder verlangen für mehr eine TAN. Bereits abgerufene Konten betrifft das nicht.")
+                Text("Wie weit GiroCrab beim ersten Abruf eines neuen Zugangs zurückgeht. „Maximum“ reicht so weit zurück, wie Bank und Anbindung es zulassen. Für mehr als 90 Tage verlangen viele Banken eine TAN. Bestehende Zugänge rufen weiter ab ihrem neuesten Umsatz ab.")
                     .appFont(.caption).foregroundStyle(.secondary)
             } header: { Text("Buchungen").appSectionHeader() }
+            Section {
+                // core setting of the vault (#714): every statistic reloads
+                Toggle("Erstattungen mit der Ursprungsbuchung verrechnen", isOn: Binding(
+                    get: { model.netRefundsInStats },
+                    set: { on in Task { await model.setNetRefundsInStats(on) } }
+                ))
+                .disabled(!model.isUnlocked)
+                Text("Eine verknüpfte Erstattung zählt in Summen, Budgets und Diagrammen nicht als Einnahme, sondern verringert den Betrag ihrer Ursprungsbuchung, auch rückwirkend in deren Monat. Das gilt, wenn Erstattung und Ursprungsbuchung in den betrachteten Konten liegen. Buchungen, Liste und Kontostände bleiben unverändert.")
+                    .appFont(.caption).foregroundStyle(.secondary)
+            } header: { Text("Auswertungen").appSectionHeader() }
             TransferSettingsSection()
             BalanceChartSettingsSection()
             #if os(macOS)
@@ -236,7 +249,7 @@ enum SettingsTab: Hashable {
         case "banks": self = .banks
         case "credentials": self = .banks   // FinTS registration now lives under "Banken"
         case "merchants": self = .merchants
-        case "logos": self = .merchants   // merchant logos are a section of "Händler" (#1373)
+        case "logos": self = .general   // the logo provider is a section of "Allgemein" (docs/LOGOS_UI.md)
         case "documents": self = .documents
         case "security": self = .security
         case "external": self = .externalAccess
@@ -246,6 +259,7 @@ enum SettingsTab: Hashable {
     }
 }
 
+/// Einstellungen › Banken. Layout and rules: `docs/BANKEN_EINSTELLUNGEN_UI.md`.
 struct BankConnectionsSettings: View {
     @Environment(\.reportRedaction) private var redaction
     @Environment(AppModel.self) private var model
@@ -274,10 +288,15 @@ struct BankConnectionsSettings: View {
                 }
                 ForEach(model.connections) { c in
                     HStack(spacing: 10) {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        let monogramTile = RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(c.tint.opacity(0.12))
                             .overlay(Text(c.monogram).appFont(.caption, weight: .bold).foregroundStyle(c.tint).sensitive())
                             .frame(width: 30, height: 30)
+                        if let domain = institutionDomainForConnection(connector: c.connector) {
+                            InstitutionLogoIcon(domain: domain, size: 30) { monogramTile }
+                        } else {
+                            monogramTile
+                        }
                         VStack(alignment: .leading, spacing: 1) {
                             Text(c.displayName).fontWeight(.medium).sensitive()
                             Text(protocolName(c.connector) + (c.loginName.isEmpty ? "" : " · \(redaction.masking(c.loginName))"))
@@ -374,9 +393,10 @@ struct BankConnectionsSettings: View {
     }
 }
 
-/// Merchant logos from the internet (GitHub #33), a section of Einstellungen › Händler
-/// (#1373); needs an open vault.
-struct MerchantLogoSettingsSection: View {
+/// Logos from the internet (GitHub #33), a section of Einstellungen › Allgemein: one provider for the
+/// logos of merchants (bookings), banks and brokers (sidebar, bank connections). Layout and rules:
+/// `docs/LOGOS_UI.md`. Needs an open vault.
+struct LogoSettingsSection: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -391,11 +411,16 @@ struct MerchantLogoSettingsSection: View {
                 Text("DuckDuckGo").tag("duckduckgo")
                 Text("Google").tag("google")
             }
+            Toggle("Logos in der Depotansicht", isOn: Binding(
+                get: { model.settings.first { $0.key == "logos.positions" }?.value != "0" },
+                set: { model.saveSettingInBackground("logos.positions", $0 ? "1" : "0") }
+            ))
+            .disabled(!model.onlineLogos)
             Button("Logo-Cache leeren") { model.clearLogoCache() }
         } header: {
-            Text("Händler-Logos").appSectionHeader()
+            Text("Logos").appSectionHeader()
         } footer: {
-            Text("Ohne Anbieter zeigt GiroCrab mitgelieferte Markenzeichen, sonst Monogramme und Kategorie-Symbole. Mit Anbieter werden Favicons geladen und verschlüsselt im Tresor zwischengespeichert. Übertragen wird nur die Händler-Domain (z. B. lidl.de) – keine Beträge, keine Kontodaten.")
+            Text("Ohne Anbieter zeigt GiroCrab mitgelieferte Markenzeichen, sonst Monogramme und Symbole. Mit Anbieter werden Logos für Händler in Buchungen, für Banken und Broker in der Seitenleiste und bei den Bankzugängen sowie für Wertpapierpositionen in der Depotansicht (abschaltbar) geladen und verschlüsselt im Tresor zwischengespeichert. Übertragen wird nur die Website-Domain (z. B. lidl.de) – keine Beträge, keine Kontodaten. Wer Händler-Logos schon eingeschaltet hat, sieht damit auch die Logos der Banken.")
                 .appFont(.footnote)
                 .foregroundStyle(.secondary)
                 .leadingFooter()
@@ -475,10 +500,13 @@ struct SecuritySettings: View {
                 LabeledContent("Verschlüsselung", value: "SQLCipher 4 (AES-256)")
                 LabeledContent("Hauptschlüssel", value: model.isDemo ? String(localized: "Demo-Schlüssel (Wegwerf)") : String(localized: "Schlüsselbund, geschützt durch \(VaultKeyManager.shared.biometryName)"))
                 #if os(macOS)
-                if !model.isDemo {
+                // `--demo-settings security:touchid` shows these rows in the demo (screenshots)
+                if !model.isDemo || model.demoSettingsSheet == "touchid" {
                     Toggle("Beim Entsperren \(VaultKeyManager.shared.biometryName) verlangen", isOn: $requireBiometrics)
+                        .disabled(model.isDemo)
                         .onChange(of: requireBiometrics) { _, on in
-                            guard on != VaultKeyManager.shared.requireBiometrics else { return }
+                            // the demo (screenshot rows) never changes the real key protection
+                            guard !model.isDemo, on != VaultKeyManager.shared.requireBiometrics else { return }
                             Task {
                                 do { try await VaultKeyManager.shared.setRequireBiometrics(on) }
                                 catch {
@@ -487,6 +515,8 @@ struct SecuritySettings: View {
                                 }
                             }
                         }
+                    // read-only in the demo: these are the real device settings
+                    if requireBiometrics { MacAutoLockRows().disabled(model.isDemo) }
                 }
                 #endif
                 LabeledContent("Datei") { Text(vaultPath).sensitive() } // the path names the user
@@ -531,6 +561,46 @@ struct SecuritySettings: View {
 }
 
 #if os(macOS)
+/// Einstellungen › Sicherheit › Tresor, below "Beim Entsperren Touch ID verlangen" (only while
+/// that is on): lock when the main window goes into the Dock or the app is hidden, and after a time
+/// without input (`MacAutoLock`).
+struct MacAutoLockRows: View {
+    @AppStorage(MacAutoLock.onMinimizeKey, store: AppDefaults.store) private var lockOnMinimize = false
+    @AppStorage(MacAutoLock.idleKey, store: AppDefaults.store) private var lockWhenIdle = false
+    @AppStorage(MacAutoLock.idleMinutesKey, store: AppDefaults.store) private var idleMinutes = MacAutoLock.defaultIdleMinutes
+    @Environment(\.textScale) private var textScale
+
+    var body: some View {
+        Toggle("Sperren beim Ablegen im Dock", isOn: $lockOnMinimize)
+            .toggleStyle(.checkbox)
+            .help("Sperrt, sobald das Hauptfenster im Dock abgelegt (⌘M) oder GiroCrab ausgeblendet wird (⌘H).")
+        Toggle(isOn: $lockWhenIdle) {
+            HStack(spacing: 6) {
+                Text("Sperren nach")
+                TextField("Minuten", value: minutes, format: .number)
+                    .labelsHidden()
+                    .multilineTextAlignment(.trailing)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 52 * textScale)
+                    .disabled(!lockWhenIdle)
+                Stepper("Minuten", value: minutes, in: MacAutoLock.idleMinutesRange)
+                    .labelsHidden()
+                    .disabled(!lockWhenIdle)
+                Text("Minuten Inaktivität")
+            }
+        }
+        .toggleStyle(.checkbox)
+    }
+
+    /// The stored minutes, kept inside `MacAutoLock.idleMinutesRange`.
+    private var minutes: Binding<Int> {
+        Binding(
+            get: { MacAutoLock.idleMinutes(in: AppDefaults.store) },
+            set: { idleMinutes = min(max($0, MacAutoLock.idleMinutesRange.lowerBound), MacAutoLock.idleMinutesRange.upperBound) }
+        )
+    }
+}
+
 /// Einstellungen › Updates (nur im Developer-ID-Build mit Sparkle; im App-Store-
 /// oder Xcode-Build ist kein Updater registriert und der Tab fehlt). Bedienbar
 /// auch ohne geöffneten Tresor.
@@ -647,6 +717,14 @@ struct ICloudSyncSection: View {
     /// Shown in the section: a toast would land in the main window, behind Settings on macOS.
     @State private var keyCopyError: String?
 
+    @ViewBuilder private var keychainTradeOff: some View {
+        if let text = KeychainSyncNote.tradeOff(available: VaultKeyManager.canShareViaICloudKeychain,
+                                                shared: keychainSync, syncEnabled: sync.isEnabled) {
+            Text(text).appFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     var body: some View {
         Section {
             Toggle("Tresor über iCloud synchronisieren", isOn: Bindable(sync).isEnabled)
@@ -660,6 +738,8 @@ struct ICloudSyncSection: View {
                         model.syncNow()
                     }
                 }
+            // before the switch is turned: it shares the key as well (#1798)
+            if !sync.isEnabled { keychainTradeOff }
             if sync.isEnabled {
                 LabeledContent("Ordner") { Text(sync.folderName ?? "iCloud Drive / GiroCrab").sensitive() }
                 if sync.folderNotice {
@@ -726,6 +806,7 @@ struct ICloudSyncSection: View {
                 if let note = KeychainSyncNote.text(available: VaultKeyManager.canShareViaICloudKeychain) {
                     Text(note).appFont(.caption).foregroundStyle(.secondary)
                 }
+                keychainTradeOff
                 HStack {
                     Button {
                         confirmKeyCopy = true
@@ -1005,8 +1086,21 @@ struct OwnProductIDField: View {
     }
 }
 
-/// Why the iCloud Keychain switch is off in this build (#909), or nil when it works.
+/// The notes on sharing the vault key via iCloud Keychain.
 enum KeychainSyncNote {
+    /// What sharing costs: a synchronizable keychain item cannot carry `userPresence` (#1798).
+    /// Nil when it can neither be on nor be turned on in this build.
+    static func tradeOff(available: Bool, shared: Bool, syncEnabled: Bool) -> String? {
+        guard available || shared else { return nil }
+        let cost = String(localized: "Geteilt ist der Schlüssel nicht an Touch ID, Face ID oder den Gerätecode gebunden: Eine Abfrage beim Entsperren kommt dann nur noch von GiroCrab, nicht mehr vom Schlüsselbund. Umso wichtiger ist ein gut geschützter Apple Account.")
+        if syncEnabled { return cost } // below the key's own switch
+        let state = shared // turning the sync off does not unshare the key
+            ? String(localized: "Der Tresor-Schlüssel wird weiterhin über den iCloud-Schlüsselbund geteilt.")
+            : String(localized: "Beim Einschalten wird auch der Tresor-Schlüssel über den iCloud-Schlüsselbund geteilt.")
+        return state + " " + cost
+    }
+
+    /// Why the switch is off in this build (#909), or nil when it works.
     static func text(available: Bool) -> String? {
         available ? nil : String(localized: "In dieser Version nicht verfügbar. Übertragen Sie den Schlüssel mit „Tresor-Schlüssel kopieren“ und fügen Sie ihn auf dem anderen Gerät mit „Schlüssel einfügen …“ ein.")
     }

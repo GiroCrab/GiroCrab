@@ -7,17 +7,245 @@ import QtQuick.Shapes
 // then a scrolling stream of statistics cards and day cards with booking rows.
 Rectangle {
     id: stream
+    // The list on the Rust model BookingListModel (booking_list.rs): every booking of the filter
+    // is a row from the start, only the pages in view are loaded (skeleton rows until then), so
+    // the scroll bar spans the whole history and a jump never builds the rows in between.
+    // „Neue Umsätze“ (cards per account, a short list) keeps AppModel.streamModel.
+    readonly property bool paged: AppModel.sidebarSelection !== "newBookings"
+    onPagedChanged: AppModel.listSource = paged ? pagedSource : null
+    Component.onCompleted: AppModel.listSource = paged ? pagedSource : null
+    readonly property var pagedSource: ({
+        // reads `selectedRevision`: the inspector follows a deep booking whose page was reloaded;
+        // the selected one also when its page left the cache (`selectedJson`)
+        booking: id => {
+            const r = stream.selectedRevision >= 0 ? pagedRows.rowOf(id) : -1
+            // a current page first; for the selected booking its snapshot (read by id after every
+            // edit) rather than a page from before the refresh
+            const j = r >= 0 && pagedRows.freshAt(r) ? pagedRows.bookingAt(r)
+                    : id === AppModel.selectedBookingID && stream.selectedJson !== "" ? stream.selectedJson
+                    : r >= 0 ? pagedRows.bookingAt(r) : ""
+            const b = j ? JSON.parse(j) : null
+            return b && b.id === id ? b : null
+        },
+        // `delta` may be ±Infinity (Pos1/Ende); nothing selected counts as just above the first row.
+        // A row whose page is not loaded yet is scrolled to and selected once it is there.
+        neighbor: (id, delta) => {
+            const r = id === null ? -1 : stream.rowOfSelected(id)
+            const t = Math.max(0, Math.min(pagedRows.count - 1, r + delta))
+            const j = pagedRows.freshAt(t) ? pagedRows.bookingAt(t) : ""
+            if (j) return JSON.parse(j).id
+            // waiting for the page anyway: a saved or stale rank of the selected booking may be off
+            // after a refresh, so the step is taken again from its current row once that is there
+            // (`onPageLoaded`); Pos1/Ende are direct targets
+            const exact = id === null || !isFinite(delta) || pagedRows.freshAt(r)
+            stream.relativeMove = exact ? null : { id: id, delta: delta, target: t }
+            stream.selectRowWhenLoaded = t
+            list.positionViewAtIndex(t, ListView.Contain)
+            list.wantVisible()
+            return null
+        },
+        // the selected bookings beyond the loaded rows (`onBookingsReady`)
+        requestBookings: ids => pagedRows.requestBookings(JSON.stringify(ids)),
+        // a new selection action starts (also on the booking already selected, which changes
+        // no id): a selection still waiting for its row is dropped
+        selectionStarted: () => { stream.selectRowWhenLoaded = -1; stream.pendingRange = null; stream.oldestDayPending = false },
+        // also a booking whose page left the cache; `checkMembers` drops what an edit moved out
+        keeps: id => stream.pagedFilterNow() === stream.pagedFilter && (pagedRows.rowOf(id) >= 0 || pagedRows.knows(id)),
+        // null: a row in between is not loaded or from before a refresh; the whole range is
+        // then read from the current list by the two ids (`onRangeReady`)
+        idsBetween: (a, b) => {
+            const ids = {}
+            const ra = pagedRows.rowOf(a), rb = pagedRows.rowOf(b)
+            if (rb < 0 || (ra < 0 && !pagedRows.knows(a))) { ids[b] = true; return ids }
+            // an anchor whose page left the cache: its saved rank may be off, the range is read by id
+            if (ra < 0) {
+                stream.pendingRange = { anchor: a, focus: b }
+                pagedRows.requestRange(a, b)
+                return null
+            }
+            for (let r = Math.min(ra, rb); r <= Math.max(ra, rb); r++) {
+                const j = pagedRows.freshAt(r) ? pagedRows.bookingAt(r) : ""
+                if (!j) {
+                    stream.pendingRange = { anchor: a, focus: b }
+                    pagedRows.requestRange(a, b)
+                    return null
+                }
+                ids[JSON.parse(j).id] = true
+            }
+            return ids
+        }
+    })
+    BookingListModel {
+        id: pagedRows
+        onBalances: json => ListBalances.merge(JSON.parse(json))
+        onPageLoaded: {
+            Qt.callLater(list.trackTopDay)
+            // the bubble at the scroll bar gets its date once the page in view is there
+            if (vbar.pressed || list.moving) scrollDate.show()
+            // a deep selected booking reloaded (an edit): the inspector shows the new state
+            const id = AppModel.selectedBookingID
+            if (id !== null && !AppModel.bookings.some(b => b.id === id)) {
+                const r = pagedRows.rowOf(id), j = r >= 0 && pagedRows.freshAt(r) ? pagedRows.bookingAt(r) : ""
+                if (j && j !== stream.selectedJson) { stream.selectedJson = j; stream.selectedRevision++ }
+            }
+            if (id !== null) { const r = pagedRows.rowOf(id); if (r >= 0) stream.selectedRow = r }
+            // a day jump before every booking: the oldest day is known once the last row is there
+            if (stream.oldestDayPending) {
+                // the last row of the current list (a page from before a refresh may be off)
+                const d = pagedRows.freshAt(pagedRows.count - 1) ? pagedRows.dateAt(pagedRows.count - 1) : ""
+                if (d === "") return
+                stream.oldestDayPending = false
+                stream.jumpToRow(pagedRows.rowForDate(d))
+                return
+            }
+            // a relative step from a saved rank: taken again from the booking's current row
+            const m = stream.relativeMove
+            if (m && m.target === stream.selectRowWhenLoaded) {
+                const from = pagedRows.rowOf(m.id)
+                if (from >= 0 && pagedRows.freshAt(from)) {
+                    stream.relativeMove = null
+                    const t = Math.max(0, Math.min(pagedRows.count - 1, from + m.delta))
+                    if (t !== stream.selectRowWhenLoaded) {
+                        stream.selectRowWhenLoaded = t
+                        list.positionViewAtIndex(t, ListView.Contain)
+                        list.wantVisible()
+                    }
+                }
+            }
+            if (stream.selectRowWhenLoaded < 0 || !pagedRows.freshAt(stream.selectRowWhenLoaded)) return
+            const k = pagedRows.bookingAt(stream.selectRowWhenLoaded)
+            if (k) { stream.selectRowWhenLoaded = -1; AppModel.selectBooking(JSON.parse(k).id, false, false) }
+        }
+        onRangeReady: (anchor, focus, json) => {
+            const p = stream.pendingRange
+            if (!p || p.anchor !== anchor || p.focus !== focus) return
+            stream.pendingRange = null
+            const ids = {}
+            for (const id of JSON.parse(json)) ids[id] = true
+            // both ends must be in it: otherwise the list changed under the range
+            if (!ids[p.focus] || !ids[p.anchor]) return
+            AppModel.selectedBookingIDs = ids
+            AppModel.selectedBookingID = p.focus
+        }
+        onBookingsReady: json => AppModel.addSelectionBookings(JSON.parse(json))
+        onMembersChecked: json => {
+            const r = JSON.parse(json), gone = {}
+            for (const id of r.checked) gone[id] = true
+            for (const id of r.present) delete gone[id]
+            const kept = {}
+            let dropped = false
+            for (const k of Object.keys(AppModel.selectedBookingIDs)) {
+                // the focused booking stays (like the sticky booking of the old list)
+                if (gone[k] && Number(k) !== AppModel.selectedBookingID) dropped = true
+                else kept[k] = true
+            }
+            if (dropped) AppModel.selectedBookingIDs = kept
+        }
+    }
+    /// row to select once its page is loaded (Pos1/Ende, day jump from the balance chart);
+    /// another selection or a new filter cancels it
+    property int selectRowWhenLoaded: -1
+    /// ↑/↓ from a booking whose row was not current: { id, delta, target } (`neighbor`)
+    property var relativeMove: null
+    /// Umschalt-Klick over rows not loaded: `{ anchor, focus }` (booking ids) until the range is there
+    property var pendingRange: null
+    /// the selected deep booking as last shown, and a counter the inspector's binding reads
+    property string selectedJson: ""
+    property int selectedRevision: 0
+    /// the row of the selected booking when it was last seen: the anchor of arrow keys and
+    /// Umschalt-Klick when its page has left the cache since
+    property int selectedRow: -1
+    function rowOfSelected(id) {
+        const r = pagedRows.rowOf(id)
+        return r >= 0 ? r : id === AppModel.selectedBookingID ? stream.selectedRow : -1
+    }
+    /// a day jump before every booking waits for the last row (`onPageLoaded`)
+    property bool oldestDayPending: false
+    /// `row` to the top, its booking selected (once its page is there)
+    function jumpToRow(r) {
+        if (r < 0) return
+        // a newer jump replaces one still waiting, and an older ↑/↓ step or Umschalt-range
+        stream.oldestDayPending = false
+        stream.selectRowWhenLoaded = -1
+        stream.relativeMove = null
+        stream.pendingRange = null
+        list.pinnedTop = false
+        list.positionViewAtIndex(r, ListView.Beginning)
+        const j = pagedRows.freshAt(r) ? pagedRows.bookingAt(r) : ""
+        if (j) AppModel.selectBooking(JSON.parse(j).id, false, false)
+        stream.selectRowWhenLoaded = j ? -1 : r
+        list.wantVisible()
+    }
+    /// the filter the model holds; the old list's limit must not make an edit look like a new filter
+    property string pagedFilter: ""
+    function pagedFilterNow() { const f = ListBalances.listFilter(); f.limit = 0; f.offset = 0; return JSON.stringify(f) }
+    function reloadPaged() {
+        if (!stream.paged || !AppModel.isUnlocked) return
+        const now = stream.pagedFilterNow()
+        const same = now === stream.pagedFilter
+        if (!same) {
+            stream.selectRowWhenLoaded = -1
+            stream.pendingRange = null
+            stream.oldestDayPending = false
+            stream.selectedRow = -1
+        }
+        stream.pagedFilter = now
+        pagedRows.setFilter(now)   // a new list revision: answers asked for before are dropped
+        if (same) {
+            // an edit: the selected bookings it moved out of the list leave the selection
+            const ids = Object.keys(AppModel.selectedBookingIDs).map(Number)
+            if (ids.length > 1) pagedRows.checkMembers(JSON.stringify(ids))
+            // a range still on its way is asked for again on the new revision, by its two ids
+            const p = stream.pendingRange
+            if (p) pagedRows.requestRange(p.anchor, p.focus)
+            // a waiting row target (Pos1/Ende, day jump) may not exist any more or hold another
+            // booking: it is dropped
+            stream.selectRowWhenLoaded = -1
+            stream.oldestDayPending = false
+            // the selected deep booking is read again by id, also while a page from before the
+            // edit still holds it (it may have left the list, e.g. given a category)
+            const id = AppModel.selectedBookingID
+            if (id !== null && stream.selectedJson !== "" && !AppModel.bookings.some(b => b.id === id)) {
+                const fresh = AppModel.freshBooking(JSON.parse(stream.selectedJson))
+                if (fresh && fresh.id === id) { stream.selectedJson = JSON.stringify(fresh); stream.selectedRevision++ }
+            }
+        }
+        Qt.callLater(list.wantVisible)
+    }
+    Connections {
+        target: AppModel
+        enabled: stream.paged
+        function onPageChanged() { Qt.callLater(stream.reloadPaged) }
+        // a booking checked while selected under „Neu“ stays at its row until the selection
+        // moves (AppModel.lingeringBookingID, #470), like in the first page
+        function onLingeringBookingIDChanged() {
+            const id = AppModel.lingeringBookingID, kept = AppModel.stickyBooking
+            if (id === null) { pagedRows.clearLinger(); return }
+            const r = stream.rowOfSelected(id)
+            if (kept !== null && kept.id === id && r >= 0) pagedRows.setLinger(r, JSON.stringify(kept))
+        }
+        function onSelectedBookingIDChanged() {
+            // the snapshot of a deep selected booking, for when its page leaves the cache
+            const id = AppModel.selectedBookingID
+            const r = id === null ? -1 : pagedRows.rowOf(id)
+            stream.selectedRow = r
+            stream.selectedJson = r >= 0 ? pagedRows.bookingAt(r) : ""
+        }
+    }
+    /// height of a skeleton row: follows the rows drawn so far, so the list hardly moves
+    /// when a page replaces its skeletons
+    property real skeletonHeight: (BookingPrefs.density === "compact" ? 36 : 62) * Theme.textScale
+    /// one shimmer phase for every skeleton row (0 → 1, repeating)
+    property real shimmer: 0
+    NumberAnimation on shimmer { from: 0; to: 1; duration: 1200; loops: Animation.Infinite; running: stream.paged && stream.visible }
     color: Theme.canvas
     readonly property bool isOverview: AppModel.sidebarSelection === "all"
     readonly property bool isNewBookings: AppModel.sidebarSelection === "newBookings"
     /// Cashflow and budget cards: overview always, a single account only when toggled on; never in „Neue Umsätze“
-    /// and never for a depot (BookingListView.swift, #611). Each card follows its own switch
+    /// (BookingListView.swift, #611; depots have their own view since #564). Each card follows its own switch
     /// (ViewLayout.cards, #544): the budgets stay when „Auswertungen anzeigen“ is off.
     readonly property bool showsAnalytics: (AppModel.showStatistics || AppModel.showBudgets) && !isNewBookings && AppModel.allAccounts.length > 0
-                                           && (isOverview || showAnalytics) && AppModel.scope !== "Investments" && !isDepot
-    readonly property bool isDepot: AppModel.selectedAccount !== null
-        && (AppModel.selectedAccount.kind === "Brokerage" || AppModel.selectedAccount.name.toLowerCase().indexOf("depot") >= 0)
-    readonly property bool isTangible: AppModel.selectedAccount !== null && AppModel.isTangible(AppModel.selectedAccount.id)
+                                           && (isOverview || showAnalytics) && AppModel.scope !== "Investments"
     /// @AppStorage("showAccountAnalytics")
     readonly property bool showAnalytics: AppModel.uiDefaults.showAccountAnalytics
     /// No accounts in the personal vault: the welcome card replaces header and placeholder.
@@ -27,10 +255,20 @@ Rectangle {
     Keys.onDownPressed: AppModel.moveSelection(1)
     Keys.onUpPressed: AppModel.moveSelection(-1)
     Keys.onPressed: e => {
+        // Bild↓/Bild↑ page through the list, Pos1/Ende jump to its ends (#1561); the list scrolls
+        // also when the target row is already selected (Mac: keyboardScrollToken)
+        const page = { [Qt.Key_PageDown]: AppModel.keyboardPageStep, [Qt.Key_PageUp]: -AppModel.keyboardPageStep,
+                       [Qt.Key_Home]: -Infinity, [Qt.Key_End]: Infinity }[e.key]
+        if (page !== undefined && !(e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier | Qt.ShiftModifier))) {
+            AppModel.moveSelection(page)
+            Qt.callLater(list.revealSelection)
+            e.accepted = true
+            return
+        }
         if (AppModel.screenshotMode || AppModel.selectedBooking === null) return
         const b = AppModel.selectedBooking
-        // Strg+C copies the selected booking (Bearbeiten › Kopieren)
-        if (e.matches(StandardKey.Copy)) { AppModel.copyToClipboard(AppModel.clipboardLine(b)); e.accepted = true; return }
+        // Strg+C copies the selected booking (Bearbeiten › Kopieren); not in privacy mode (039a8b97)
+        if (e.matches(StandardKey.Copy)) { if (AppModel.allowsBookingCopy) AppModel.copyToClipboard(AppModel.clipboardLine(b)); e.accepted = true; return }
         if (e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
         // C: categorise, R: rule for this merchant
         if (e.key === Qt.Key_C) { AppModel.showCategorizer = true; e.accepted = true }
@@ -71,7 +309,7 @@ Rectangle {
             DemoBanner { visible: AppModel.demoActive && !AppModel.screenshotMode; Layout.fillWidth: true }
             StreamHeaderCard { visible: !stream.emptyVault; Layout.fillWidth: true }
             RowLayout {
-                visible: !stream.emptyVault && AppModel.showStatistics && !stream.isOverview && !stream.isDepot && AppModel.scope !== "Investments" && AppModel.allAccounts.length > 0
+                visible: !stream.emptyVault && AppModel.showStatistics && !stream.isOverview && AppModel.scope !== "Investments" && AppModel.allAccounts.length > 0
                 Rectangle {
                     implicitWidth: an.implicitWidth + 20; implicitHeight: an.implicitHeight + 8; radius: height / 2
                     color: stream.showAnalytics ? Theme.withAlpha(Theme.accent, 0.18) : Theme.withAlpha(Theme.secondary, 0.12)
@@ -91,7 +329,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            model: AppModel.streamModel
+            model: stream.paged ? pagedRows : AppModel.streamModel
             reuseItems: true
             cacheBuffer: 800
             boundsBehavior: Flickable.StopAtBounds
@@ -113,15 +351,21 @@ Rectangle {
             // a line 24 px below the top edge; the balance chart moves its marker there. Reported
             // only when it changes, so a selected booking's day stays until the list moves on.
             property string topDay: ""
+            /// day of the element at `y` in the list ("" above the first one or not loaded yet)
+            function dayAt(y) {
+                const i = indexAt(40, y)
+                if (i < 0) return ""
+                if (stream.paged) return pagedRows.dateAt(i)
+                const item = AppModel.streamItems[i]
+                return !item ? "" : item.type === "header" ? item.day.date : item.type === "row" ? item.booking.booking_date : ""
+            }
             function trackTopDay() {
-                const i = indexAt(40, contentY + 24)
-                const item = i >= 0 ? AppModel.streamItems[i] : null
-                const day = !item ? "" : item.type === "header" ? item.day.date : item.type === "row" ? item.booking.booking_date : ""
+                const day = dayAt(contentY + 24)
                 if (day === topDay) return
                 topDay = day
                 StreamFollow.scrollFocusDay = day
             }
-            readonly property int firstDayIndex: AppModel.streamItems.findIndex(x => x.type === "header")
+            readonly property int firstDayIndex: stream.paged ? 0 : AppModel.streamItems.findIndex(x => x.type === "header")
 
             header: ColumnLayout {
                 width: list.width
@@ -152,13 +396,6 @@ Rectangle {
                     visible: stream.showsAnalytics && AppModel.showBudgets
                     Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                 }
-                // DepotPositionsView (Sachwerte, #87): held and sold items instead of bookings
-                Loader {
-                    active: stream.isTangible
-                    visible: active
-                    Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
-                    sourceComponent: Component { AssetPositionsView { account: AppModel.selectedAccount } }
-                }
                 // ProgressView while a slow selection load runs (AppModel.isLoadingSelection)
                 BusyIndicator {
                     visible: AppModel.isLoadingSelection
@@ -166,20 +403,8 @@ Rectangle {
                     Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 40
                     implicitWidth: 24; implicitHeight: 24; padding: 0
                 }
-                // ContentUnavailableView "Keine Buchungen im Depot", in the middle of the visible area
                 ColumnLayout {
-                    visible: AppModel.dayGroups.length === 0 && stream.isDepot && !stream.isTangible && AppModel.searchText === "" && !AppModel.isLoadingSelection
-                    Layout.alignment: Qt.AlignHCenter // the column is only as wide as its texts
-                    Layout.topMargin: Math.max(40, (list.height - implicitHeight) / 2 - 20)
-                    spacing: 6
-                    SFIcon { Layout.alignment: Qt.AlignHCenter; symbol: "chart.line.uptrend.xyaxis"; size: 32 }
-                    Text { Layout.alignment: Qt.AlignHCenter; text: qsTr("Keine Buchungen im Depot"); font.pixelSize: Theme.title2; font.weight: Font.Bold; color: Theme.text }
-                    Text { Layout.alignment: Qt.AlignHCenter; Layout.maximumWidth: Math.min(460, list.width - 40); horizontalAlignment: Text.AlignHCenter
-                           wrapMode: Text.WordWrap; color: Theme.secondary; font.pixelSize: Theme.body
-                           text: qsTr("Ein Depot zeigt seine Positionen oben. Käufe, Verkäufe und Sparpläne stehen als Buchungen im Verrechnungskonto.") }
-                }
-                ColumnLayout {
-                    visible: AppModel.dayGroups.length === 0 && !(stream.isDepot && AppModel.searchText === "") && !stream.emptyVault && !stream.isNewBookings && !AppModel.isLoadingSelection
+                    visible: AppModel.dayGroups.length === 0 && !stream.emptyVault && !stream.isNewBookings && !AppModel.isLoadingSelection
                     Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 40
                     spacing: 6
                     SFIcon { Layout.alignment: Qt.AlignHCenter; symbol: AppModel.searchText ? "magnifyingglass" : "tray"; size: 32 }
@@ -216,6 +441,7 @@ Rectangle {
                 if (n > 50 && h > 0) list.estItemHeight = h / n
             }
             function loadVisible() {
+                if (stream.paged) return
                 const f = list.footerItem
                 if (!AppModel.hasMoreBookings || AppModel.isLoadingMoreBookings || !f || !f.visible) return
                 // A page just published off the GUI thread is not laid out yet: the footer
@@ -227,7 +453,7 @@ Rectangle {
                 AppModel.loadMoreBookings(Math.min(3000, Math.max(AppModel.defaultListLimit,
                                                                   Math.ceil(missing / perBooking) + 100)))
             }
-            onContentYChanged: { Qt.callLater(loadVisible); if (userScrolling) scrollDate.show(); trackTopDay() }
+            onContentYChanged: { if (stream.paged && !wantTimer.running) { list.wantVisible(); wantTimer.start() } Qt.callLater(loadVisible); if (userScrolling) scrollDate.show(); trackTopDay() }
             onHeightChanged: Qt.callLater(loadVisible)
             Connections {
                 target: AppModel
@@ -237,7 +463,7 @@ Rectangle {
             }
             footer: Item {
                 width: list.width
-                visible: AppModel.hasMoreBookings
+                visible: !stream.paged && AppModel.hasMoreBookings
                 height: visible ? info.implicitHeight + 28 + list.placeholderHeight : 0
                 onVisibleChanged: if (visible) Qt.callLater(list.loadVisible)
                 ColumnLayout {
@@ -249,7 +475,7 @@ Rectangle {
                         Layout.alignment: Qt.AlignHCenter; Layout.maximumWidth: list.width - 40
                         horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
                         text: qsTr("%1 von %2 Buchungen geladen – ältere Buchungen sind noch nicht sichtbar.")
-                              .arg(AppModel.bookings.length).arg(AppModel.bookings.length + AppModel.remainingBookingCount)
+                              .arg(AppModel.loadedMatchingCount).arg(AppModel.loadedMatchingCount + AppModel.remainingBookingCount)
                         font.pixelSize: Theme.caption; color: Theme.secondary
                     }
                     BusyIndicator { Layout.alignment: Qt.AlignHCenter; implicitWidth: 18; implicitHeight: 18; opacity: AppModel.isLoadingMoreBookings ? 1 : 0; running: AppModel.isLoadingMoreBookings }
@@ -271,7 +497,9 @@ Rectangle {
                 }
             }
 
-            delegate: Item {
+            delegate: stream.paged ? pagedDelegate : streamDelegate
+            Component { id: streamDelegate
+            Item {
                 id: item
                 required property int index
                 readonly property var modelData: AppModel.streamItems[index] ?? ({ type: "none" })
@@ -306,16 +534,82 @@ Rectangle {
                     x: 20; width: item.width - 40
                 }
             }
+            }
+            // one row of BookingListModel – the day header on the day's first booking,
+            // the unchanged DayCardRow, a skeleton while its page loads
+            Component { id: pagedDelegate
+            Item {
+                id: pd
+                // like the old list: out of sight and reach while a slow selection load runs
+                opacity: AppModel.isLoadingSelection ? 0 : 1
+                enabled: !AppModel.isLoadingSelection
+                required property int index
+                required property bool loaded
+                required property string bookingJson
+                required property bool dayStart
+                required property bool dayEnd
+                required property real daySum
+                readonly property var b: loaded && bookingJson !== "" ? JSON.parse(bookingJson) : null
+                readonly property bool compact: BookingPrefs.density === "compact"
+                readonly property bool showsHeader: dayStart && !compact && b !== null
+                readonly property int dayGap: index === 0 ? 4 : 14
+                readonly property real headerHeight: showsHeader ? dayGap + pagedHeader.height : 0
+                width: list.width
+                height: headerHeight + (b !== null ? pagedRow.height : stream.skeletonHeight)
+                DayHeader {
+                    id: pagedHeader
+                    visible: pd.showsHeader
+                    day: pd.b ? { date: pd.b.booking_date, sum: pd.daySum } : null
+                    x: 20; y: pd.dayGap; width: pd.width - 40
+                }
+                DayCardRow {
+                    id: pagedRow
+                    visible: pd.b !== null
+                    onHeightChanged: if (pd.b !== null && height > 0) stream.skeletonHeight = Math.round(stream.skeletonHeight * 0.9 + height * 0.1)
+                    booking: pd.b
+                    isLast: pd.dayEnd
+                    x: 20; y: pd.headerHeight; width: pd.width - 40
+                }
+                // skeleton: grey bars in the card, the shared shimmer running across
+                Rectangle {
+                    visible: pd.b === null
+                    x: 20; width: pd.width - 40; height: stream.skeletonHeight
+                    color: Theme.card; border.color: Theme.border
+                    Rectangle { x: 14; y: (parent.height - 36) / 2; width: 36; height: 36; radius: 18; color: Theme.neutralTile }
+                    Rectangle { x: 62; y: parent.height / 2 - 12; width: parent.width * 0.32; height: 10; radius: 5; color: Theme.neutralTile }
+                    Rectangle { x: 62; y: parent.height / 2 + 4; width: parent.width * 0.2; height: 8; radius: 4; color: Theme.neutralTile }
+                    Rectangle { anchors.right: parent.right; anchors.rightMargin: 14; y: parent.height / 2 - 5; width: 70; height: 10; radius: 5; color: Theme.neutralTile }
+                    Rectangle {
+                        width: Math.min(parent.width * 0.3, 260); height: parent.height - 2; y: 1
+                        x: 1 + (parent.width - width - 2) * stream.shimmer
+                        opacity: Math.sin(Math.PI * stream.shimmer)
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0; color: "transparent" }
+                            GradientStop { position: 0.5; color: Qt.rgba(1, 1, 1, Theme.dark ? 0.06 : 0.5) }
+                            GradientStop { position: 1; color: "transparent" }
+                        }
+                    }
+                }
+            }
+            }
+            // the rows in view, at most every 100 ms while the list moves (also while the bar is dragged)
+            function wantVisible() {
+                if (!stream.paged || pagedRows.count === 0) return
+                const top = list.indexAt(40, list.contentY + 1)
+                const bottom = list.indexAt(40, list.contentY + list.height - 2)
+                const first = top >= 0 ? top : Math.max(0, Math.floor((list.contentY - list.originY) / stream.skeletonHeight))
+                pagedRows.want(first, bottom >= 0 ? bottom : first + Math.ceil(list.height / stream.skeletonHeight))
+            }
+            Timer { id: wantTimer; interval: 100; onTriggered: list.wantVisible() }
+            onCountChanged: if (stream.paged) wantTimer.restart()
 
             Rectangle {
                 id: scrollDate
                 /// Day of the topmost visible booking ("" over the cards above the list).
                 property string label: ""
                 function show() {
-                    const i = list.indexAt(40, list.contentY + 1)
-                    const item = i >= 0 ? AppModel.streamItems[i] : null
-                    const day = !item ? "" : item.type === "header" ? item.day.date : item.type === "row" ? item.booking.booking_date : ""
-                    const d = Fmt.date(day)
+                    const d = Fmt.date(list.dayAt(list.contentY + 1))
                     label = d ? d.toLocaleDateString(Fmt.locale, Fmt.pattern("d. MMMM yyyy")) : estimate()
                     hideTimer.restart()
                 }
@@ -363,6 +657,13 @@ Rectangle {
                 if (b && StreamFollow.scrollFocusDay !== b.booking_date) StreamFollow.scrollFocusDay = b.booking_date
             }
             function revealSelection() {
+                if (stream.paged) {
+                    // a selection on its way (Pos1/Ende, day jump) owns the view: no scrolling back
+                    if (stream.selectRowWhenLoaded >= 0 || stream.oldestDayPending) return
+                    const r = pagedRows.rowOf(AppModel.selectedBookingID)
+                    if (r >= 0) list.positionViewAtIndex(r, ListView.Contain)
+                    return
+                }
                 const i = AppModel.streamItems.findIndex(x => x.type === "row" && x.booking.id === AppModel.selectedBookingID)
                 if (i >= 0) list.positionViewAtIndex(i, ListView.Contain)
             }
@@ -373,6 +674,10 @@ Rectangle {
                 function onScopeChanged() { list.pinnedTop = true; list.positionViewAtBeginning() }
                 // SelectionScroller: keep the selected booking visible.
                 function onSelectedBookingIDChanged() {
+                    // the user chose another booking: a selection still waiting for its rows is dropped
+                    stream.selectRowWhenLoaded = -1
+                    stream.pendingRange = null
+                    stream.oldestDayPending = false
                     if (AppModel.scrollOnSelect) Qt.callLater(list.revealSelection)
                     Qt.callLater(list.followSelection)
                 }
@@ -380,6 +685,23 @@ Rectangle {
                 function onStreamItemsChanged() { Qt.callLater(list.trackTopDay) }
                 // click in the balance chart: that day's card to the top, its first booking selected
                 function onScrollToDay(day) {
+                    if (stream.paged) {
+                        // its first booking selected, once its page is there if it is not yet;
+                        // -1: the vault could not count (nothing moves)
+                        const r = pagedRows.rowForDate(day)
+                        if (r !== -2) { stream.jumpToRow(r); return }
+                        // before every booking: the oldest day, known once the last row is loaded
+                        list.pinnedTop = false
+                        list.positionViewAtIndex(pagedRows.count - 1, ListView.End)
+                        const d = pagedRows.freshAt(pagedRows.count - 1) ? pagedRows.dateAt(pagedRows.count - 1) : ""
+                        if (d !== "") { stream.jumpToRow(pagedRows.rowForDate(d)); return }
+                        // waiting for the oldest day: an older ↑/↓ step or range is dropped now
+                        stream.relativeMove = null
+                        stream.pendingRange = null
+                        stream.oldestDayPending = true
+                        list.wantVisible()
+                        return
+                    }
                     const i = AppModel.streamItems.findIndex(x => x.type === "header" && x.day.date === day)
                     if (i < 0) return
                     list.pinnedTop = false
@@ -389,6 +711,8 @@ Rectangle {
                 }
             }
         }
+        // .safeAreaInset(edge: .bottom) { SelectionSummaryBar() }: count and sum of the selection (#878)
+        SelectionSummaryBar { Layout.fillWidth: true }
     }
 
     // The drag image of bookings dragged onto a sidebar category (#366): the merchant (or the
@@ -497,6 +821,16 @@ Rectangle {
             Rectangle { visible: dh.marked; width: 7; height: 7; radius: 3.5; color: Theme.accent }
             Text { text: day ? Fmt.dayHeader(day.date) : ""; font.pixelSize: Theme.subheadline + 1; font.weight: Font.DemiBold; color: dh.marked ? Theme.accent : Theme.text; Layout.fillWidth: true }
             Text { text: day ? Fmt.signed(day.sum) : ""; font.pixelSize: Theme.subheadline + 1; font.features: { "tnum": 1 }; color: day && day.sum > 0 ? Theme.inflow : Theme.secondary; Sensitive { amounts: true } }
+            // end-of-day balance (#577): exact, whatever the order within the day
+            Text {
+                readonly property string balance: day ? ListBalances.days[day.date] || "" : ""
+                visible: balance !== ""
+                text: qsTr("Saldo %1").arg(balance)
+                font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.secondary
+                HoverHandler { id: dayBalanceHover }
+                ToolTip.visible: dayBalanceHover.hovered; ToolTip.delay: 600; ToolTip.text: qsTr("Kontostand am Ende des Tages")
+                Sensitive { amounts: true }
+            }
         }
     }
 
@@ -510,6 +844,17 @@ Rectangle {
         readonly property bool compact: BookingPrefs.density === "compact"
         readonly property bool card: !compact
         height: row.implicitHeight
+        /// a plain click on the row, also BookingRow's Accessible.onPressAction
+        function primaryActivate(toggle = false, extend = false) {
+            if (!dc.booking) return
+            stream.forceActiveFocus()
+            // „Kompakt“: a click on the open row folds it, a click on another row opens that one
+            if (dc.compact && AppModel.selectedBookingID === dc.booking.id && !toggle && !extend)
+                stream.compactCollapsedID = stream.compactCollapsedID === dc.booking.id ? null : dc.booking.id
+            else
+                stream.compactCollapsedID = null
+            AppModel.selectBooking(dc.booking.id, toggle, extend, true)
+        }
 
         // background: rounded only at the bottom of the day's last row
         Rectangle {
@@ -590,15 +935,15 @@ Rectangle {
                 // the Amazon drill-down chevron sits below this area
                 const c = row.chevron
                 if (c.visible && c.contains(c.mapFromItem(dc, m.x, m.y))) { stream.toggleAmazonExpanded(dc.booking.id); return }
-                const toggle = m.modifiers & Qt.ControlModifier, extend = m.modifiers & Qt.ShiftModifier
-                // „Kompakt“: a click on the open row folds it, a click on another row opens that one
-                if (dc.compact && AppModel.selectedBookingID === dc.booking.id && !toggle && !extend)
-                    stream.compactCollapsedID = stream.compactCollapsedID === dc.booking.id ? null : dc.booking.id
-                else
-                    stream.compactCollapsedID = null
-                AppModel.selectBooking(dc.booking.id, toggle, extend, true)
+                // .bookingRowControl(): the category label opens its picker and leaves the selection alone
+                const t = row.categoryTriggerAt(dc, m.x, m.y)
+                if (t) { t.openPicker(); return }
+                // BookingNoteIndicator: the note icon opens the note in the inspector
+                const n = row.noteIcon
+                if (n.visible && n.contains(n.mapFromItem(dc, m.x, m.y))) { n.clicked = true; AppModel.editNote(dc.booking); return }
+                dc.primaryActivate(m.modifiers & Qt.ControlModifier, m.modifiers & Qt.ShiftModifier)
             }
-            onDoubleClicked: m => { if (m.button === Qt.LeftButton) AppModel.editNote(dc.booking) }
+            onDoubleClicked: m => { if (m.button === Qt.LeftButton && !row.categoryTriggerAt(dc, m.x, m.y)) AppModel.editNote(dc.booking) }
             // .draggable(BookingDrag.payload(…)): onto a sidebar category (#366)
             DragHandler {
                 target: null
@@ -618,6 +963,8 @@ Rectangle {
     // shown for the row that was right-clicked. A menu per row was rebuilt with every list
     // reload and made switching accounts slow with many bookings.
     property var menuBooking: null
+    // BookingCategoryLabel's popover (#1857): one for the whole list, opened at the clicked label
+    readonly property BookingCategoryPicker categoryPicker: BookingCategoryPicker { parent: stream }
     function openRowMenu(booking, item, x, y) {
         menuBooking = booking
         rowMenu.popup(item, x, y)
@@ -630,7 +977,34 @@ Rectangle {
         AppMenuItem { text: qsTr("Notiz bearbeiten …"); icon.name: SF.icon("note.text"); onTriggered: AppModel.editNote(stream.menuBooking) }
         // TagsMenu (#228)
         TagsMenu { booking: stream.menuBooking }
-        AppMenuItem { text: qsTr("Umsatz aufteilen (Splitbuchung) …"); icon.name: SF.icon("arrow.triangle.branch"); onTriggered: AppModel.splitBooking = stream.menuBooking }
+        // #1663: a common share opens the sheet with that share already in the second part
+        AppMenu {
+            id: splitMenu
+            title: qsTr("Umsatz aufteilen (Splitbuchung)")
+            icon.name: SF.icon("arrow.triangle.branch")
+            Instantiator {
+                model: AppModel.splitShares
+                delegate: AppMenuItem {
+                    required property int modelData
+                    text: qsTr("%1 %").arg(modelData)
+                    onTriggered: AppModel.openSplit(stream.menuBooking, modelData)
+                }
+                onObjectAdded: (index, item) => splitMenu.insertItem(index, item)
+                onObjectRemoved: (index, item) => splitMenu.removeItem(item)
+            }
+            AppMenuSeparator {}
+            AppMenuItem { text: qsTr("Andere Aufteilung …"); onTriggered: AppModel.openSplit(stream.menuBooking) }
+        }
+        AppMenuItem {
+            readonly property var b: stream.menuBooking
+            visible: b !== null && (b.amount_cents !== 0 || b.split_count > 0)
+            height: visible ? implicitHeight : 0
+            text: b && b.amount_cents > 0
+                ? (["refund", "both"].includes(b.refund_marker) ? qsTr("Ursprüngliche Buchungen bearbeiten …") : qsTr("Ursprüngliche Buchung zuordnen …"))
+                : (b && ["original", "both"].includes(b.refund_marker) ? qsTr("Erstattungen bearbeiten …") : qsTr("Erstattung zuordnen …"))
+            icon.name: SF.icon("arrow.uturn.backward")
+            onTriggered: AppModel.refundBooking = b
+        }
         // LoanAssignMenu(hidesWhenUnavailable: true): left out for loan bookings and unlinked inflows
         Instantiator {
             model: AppModel.loanAssignable(stream.menuBooking) ? 1 : 0
@@ -638,7 +1012,7 @@ Rectangle {
             onObjectAdded: (index, menu) => {
                 let at = 0
                 for (let i = 0; i < rowMenu.count; ++i)
-                    if (rowMenu.itemAt(i) && rowMenu.itemAt(i).text === qsTr("Umsatz aufteilen (Splitbuchung) …")) at = i + 1
+                    if (rowMenu.itemAt(i) && rowMenu.itemAt(i).subMenu === splitMenu) at = i + 1
                 rowMenu.insertMenu(at, menu)
             }
             onObjectRemoved: (index, menu) => rowMenu.removeMenu(menu)
@@ -653,7 +1027,7 @@ Rectangle {
                    text: qsTr("Buchung löschen …"); icon.name: SF.icon("trash")
                    onTriggered: OfflineAccounts.deleting = stream.menuBooking }
         Instantiator {
-            model: stream.menuBooking && OfflineAccounts.offlineAccounts.some(a => a.id !== stream.menuBooking.account_id) ? 1 : 0
+            model: OfflineAccounts.mirrorTargets(stream.menuBooking).length > 0 ? 1 : 0
             delegate: OfflineMirrorMenu { booking: stream.menuBooking }
             onObjectAdded: (index, menu) => {
                 let at = 0
@@ -672,8 +1046,8 @@ Rectangle {
                    onTriggered: AppModel.openTransferFrom(stream.menuBooking) }
         AppMenuItem { text: qsTr("Als Dauerauftrag anlegen …"); icon.name: SF.icon("repeat"); enabled: Payments.canMakeStandingOrder(stream.menuBooking)
                    onTriggered: Payments.openStandingOrder("fromBooking", stream.menuBooking) }
-        AppMenuItem { text: qsTr("Umsatz kopieren"); icon.name: SF.icon("doc.on.doc")
-                   onTriggered: AppModel.copyToClipboard(AppModel.clipboardLine(stream.menuBooking)) }
+        AppMenuItem { text: qsTr("Umsatz kopieren"); icon.name: SF.icon("doc.on.doc"); enabled: AppModel.allowsBookingCopy
+                   onTriggered: if (AppModel.allowsBookingCopy) AppModel.copyToClipboard(AppModel.clipboardLine(stream.menuBooking)) }
         // exportMenuButton(for:)
         AppMenuItem {
             readonly property int count: AppModel.isMultiSelection && stream.menuBooking !== null && !!AppModel.selectedBookingIDs[stream.menuBooking.id]
@@ -729,12 +1103,45 @@ Rectangle {
         readonly property var refundSource: amazonRef !== null && amazonRef.isRefund ? AmazonOrderRef.refundSource(booking, AppModel.bookings) : null
         readonly property bool expanded: amazonRef !== null && booking !== null && !!stream.amazonExpanded[booking.id]
         readonly property var counterAccount: BookingDetails.counterAccount(booking)
+        readonly property bool hasRefund: booking !== null && ["refund", "original", "both"].includes(booking.refund_marker)
+        readonly property real refundRoom: hasRefund ? refundBadge.implicitWidth + 8 : 0
         property alias chevron: chevron
+        /// The category label's trigger under (x, y) of `item`, or null (the row's MouseArea lies above it).
+        function categoryTriggerAt(item, x, y) {
+            for (const l of [singleLineCategory, lineCategory]) {
+                const t = l.trigger
+                if (l.visible && t.contains(t.mapFromItem(item, x, y))) return l
+            }
+            // the expanded rows show the category among the details
+            const f = detailsLoader.item ? detailsLoader.item.categoryField : null
+            if (f && f.visible && f.contains(f.mapFromItem(item, x, y))) return { openPicker: () => stream.categoryPicker.show(booking, f) }
+            return null
+        }
+        property alias noteIcon: noteIcon
+        /// BookingNoteIndicator.preview(of:): the first three lines of at most 240 characters.
+        function notePreview(note) {
+            const limited = note.slice(0, 240)
+            const lines = limited.split("\n")
+            const head = lines.slice(0, 3).join("\n").trim()
+            return limited.length < note.length || lines.length > 3 ? head + " …" : head
+        }
         /// Width the name line gets in a single line: the row minus date, signet, marks and amount.
         readonly property real nameLineWidth: width - 28 - (compact ? 80 * Theme.textScale + 8 : 0) - Theme.scaled(signetSize) - 8
+            - (noteIcon.visible ? noteIcon.width + 8 : 0)
             - (checkIcon.visible ? checkIcon.width + 8 : 0) - (pendingIcon.visible ? pendingIcon.width + 8 : 0)
-            - (amountLabel.visible ? amountLabel.implicitWidth : orderAmount.implicitWidth + 16) - 8
+            - amountColumn.implicitWidth - 8 - refundRoom
         implicitHeight: Math.max((effectiveDensity === "compact" ? 28 : 44) * Theme.textScale, column.implicitHeight) + 2 * verticalPadding
+        // DayCard: .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton) (ff91866);
+        // name, amount and date follow the redaction like the planned rows.
+        Accessible.role: Accessible.Button
+        Accessible.name: booking ? AppModel.masking(booking.merchant.name || booking.booking_text) + ", "
+            + AppModel.masking(Fmt.money(booking.amount_cents), AppModel.redactAmounts) + ", " + Fmt.medium(booking.booking_date) : ""
+        Accessible.selected: booking !== null && (AppModel.selectedBookingID === booking.id || !!AppModel.selectedBookingIDs[booking.id])
+        Accessible.onPressAction: {
+            let p = parent
+            while (p && typeof p.primaryActivate !== "function") p = p.parent
+            if (p) p.primaryActivate()
+        }
 
         ColumnLayout {
             id: column
@@ -752,13 +1159,23 @@ Rectangle {
                     Layout.preferredWidth: 80 * Theme.textScale
                     Layout.alignment: br.isSingleLine ? Qt.AlignVCenter : Qt.AlignTop
                 }
-                MerchantSignet {
-                    size: br.signetSize
+                Item {
                     Layout.alignment: br.isSingleLine ? Qt.AlignVCenter : Qt.AlignTop
-                    merchant: br.booking ? br.booking.merchant : null
-                    categorySymbol: br.booking ? br.booking.category_symbol : ""
-                    showNewDot: br.booking ? !br.booking.checked : false
-                    opacity: br.booking && br.booking.is_pending ? 0.7 : 1
+                    implicitWidth: rowSignet.width; implicitHeight: rowSignet.height
+                    MerchantSignet {
+                        id: rowSignet
+                        size: br.signetSize
+                        merchant: br.booking ? br.booking.merchant : null
+                        categorySymbol: br.booking ? br.booking.category_symbol : ""
+                        showNewDot: br.booking ? !br.booking.checked : false
+                        opacity: br.booking && br.booking.is_pending ? 0.7 : 1
+                    }
+                    // not booked yet: dashed outline instead of a solid tile (not dimmed, .overlay after .opacity)
+                    DashedFrame {
+                        anchors.fill: rowSignet
+                        visible: br.booking !== null && !!br.booking.is_pending
+                        radius: br.signetSize * 0.28; lineWidth: 1.5; dash: [3, 3]; strokeColor: Theme.secondary
+                    }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -825,7 +1242,7 @@ Rectangle {
                             symbol: br.booking ? AppModel.accountSymbol(br.booking.account_id) : ""
                         }
                         // category with the sidebar's icon and colour (unless hidden for this account, #336)
-                        BookingCategoryLabel { booking: br.booking; visible: br.showsCategoryChip }
+                        BookingCategoryLabel { id: lineCategory; booking: br.booking; visible: br.showsCategoryChip }
                         BookingTagMarkers { tags: br.booking ? (br.booking.tags || []) : [] }
                         // a transfer to an own account or pocket names it (#523), else the payment method
                         Text {
@@ -896,32 +1313,104 @@ Rectangle {
                         Item { Layout.fillWidth: true }
                     }
                 }
+                // BookingNoteIndicator: a click edits the note (DayCardRow), hovering shows its start
+                Item {
+                    id: noteIcon
+                    readonly property string note: br.booking ? (br.booking.note || "").trim() : ""
+                    property bool clicked: false
+                    visible: note !== ""
+                    implicitWidth: 18 * Theme.textScale; implicitHeight: 16 * Theme.textScale
+                    Layout.alignment: br.isSingleLine ? Qt.AlignVCenter : Qt.AlignTop; Layout.topMargin: br.isSingleLine ? 0 : 2
+                    // SpiralNotebook
+                    Shape {
+                        width: 13; height: 14; anchors.centerIn: parent; scale: Theme.textScale
+                        preferredRendererType: Shape.CurveRenderer
+                        ShapePath {
+                            strokeColor: Theme.secondary; strokeWidth: 1.15; fillColor: "transparent"; capStyle: ShapePath.RoundCap
+                            PathSvg { path: "M3 2.75 H10 A1.5 1.5 0 0 1 11.5 4.25 V11.75 A1.5 1.5 0 0 1 10 13.25 H3 A1.5 1.5 0 0 1 1.5 11.75 V4.25 A1.5 1.5 0 0 1 3 2.75 Z"
+                                             + " M4 1 V4.25 M6.5 1 V4.25 M9 1 V4.25 M4 7 H9 M4 9.5 H8" }
+                        }
+                    }
+                    HoverHandler { id: noteHover; onHoveredChanged: if (!hovered) noteIcon.clicked = false }
+                    // no preview of the personal note while it is redacted
+                    ToolTip.visible: noteHover.hovered && !clicked && (AppModel.effectiveRedaction & AppModel.redactPersonal) === 0
+                    ToolTip.delay: 500
+                    ToolTip.text: br.notePreview(note)
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Notiz bearbeiten")
+                    Accessible.onPressAction: AppModel.editNote(br.booking)
+                }
                 // the row just checked in „Neue Umsätze“ or under "Neu" stays without a mark until it leaves
                 SFIcon { id: checkIcon; visible: br.booking && br.booking.checked && AppModel.lingeringBookingID !== br.booking.id; symbol: "checkmark"; size: 11; color: Theme.tertiary
                          Layout.alignment: br.isSingleLine ? Qt.AlignVCenter : Qt.AlignTop; Layout.topMargin: br.isSingleLine ? 0 : 4 }
                 SFIcon { id: pendingIcon; visible: br.booking && br.booking.is_pending; symbol: "clock"; size: 11; color: Theme.tertiary
                          Layout.alignment: br.isSingleLine ? Qt.AlignVCenter : Qt.AlignTop; Layout.topMargin: br.isSingleLine ? 0 : 4 }
-                AmountLabel { id: amountLabel; visible: br.amazonRef === null; cents: br.booking ? br.booking.amount_cents : 0
-                              Layout.alignment: br.isSingleLine ? Qt.AlignVCenter : Qt.AlignTop }
-                // Order account: the direction is never colour alone — charges get a
-                // minus, refunds a plus (#571); both are badged symmetrically.
-                Rectangle {
-                    visible: br.amazonRef !== null
+                RowLayout {
+                    id: refundBadge
+                    visible: br.hasRefund
+                    spacing: 3
                     Layout.alignment: br.isSingleLine ? Qt.AlignVCenter : Qt.AlignTop
-                    implicitWidth: orderAmount.implicitWidth + 16; implicitHeight: orderAmount.implicitHeight + 6
-                    radius: height / 2
-                    color: br.amazonRef !== null && br.amazonRef.isRefund ? Theme.inflowBadge : Theme.outflowBadge
+                    SFIcon { symbol: "arrow.uturn.backward"; size: 12; color: Theme.accent }
                     Text {
-                        id: orderAmount
-                        anchors.centerIn: parent
-                        text: br.amazonRef === null ? "" : br.amazonRef.isRefund ? Fmt.signed(br.booking.amount_cents) : Fmt.money(-Math.abs(br.booking.amount_cents))
-                        font.pixelSize: Theme.body; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
-                        color: br.amazonRef !== null && br.amazonRef.isRefund ? Theme.inflow : Theme.charge
+                        text: br.booking ? Fmt.money(Math.max(br.booking.refund_cents, br.booking.refunded_cents), br.booking.currency) : ""
+                        font.pixelSize: Theme.caption; color: Theme.secondary; font.features: { "tnum": 1 }
                         Sensitive { amounts: true }
                     }
-                    HoverHandler { id: orderAmountHover }
-                    ToolTip.visible: orderAmountHover.hovered; ToolTip.delay: 600
-                    ToolTip.text: br.amazonRef !== null && br.amazonRef.isRefund ? qsTr("Gutschrift (Erstattung)") : qsTr("Bestellung")
+                    HoverHandler { id: refundHover }
+                    ToolTip.visible: refundHover.hovered
+                    ToolTip.text: qsTr("Erstattung zugeordnet")
+                }
+                // compact rows stay one line: the balance goes next to the amount (#577)
+                GridLayout {
+                    id: amountColumn
+                    columns: br.isSingleLine ? 3 : 1
+                    columnSpacing: 8; rowSpacing: 1
+                    Layout.alignment: br.isSingleLine ? Qt.AlignVCenter : Qt.AlignTop
+                    AmountLabel {
+                        id: amountLabel; visible: br.amazonRef === null; cents: br.booking ? br.booking.amount_cents : 0
+                        readonly property bool pending: br.booking !== null && br.booking.is_pending
+                        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                        // pending: a dashed capsule around the amount
+                        Layout.leftMargin: pending ? 6 : 0; Layout.rightMargin: pending ? 6 : 0
+                        Layout.topMargin: pending ? 2 : 0; Layout.bottomMargin: pending ? 2 : 0
+                        DashedFrame {
+                            visible: amountLabel.pending
+                            x: -6; y: -2; width: parent.width + 12; height: parent.height + 4
+                            radius: height / 2; strokeColor: Theme.secondary; lineWidth: 1; dash: [3, 3]
+                        }
+                    }
+                    // Order account: the direction is never colour alone — charges get a
+                    // minus, refunds a plus (#571); both are badged symmetrically.
+                    Rectangle {
+                        visible: br.amazonRef !== null
+                        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                        implicitWidth: orderAmount.implicitWidth + 16; implicitHeight: orderAmount.implicitHeight + 6
+                        radius: height / 2
+                        color: br.amazonRef !== null && br.amazonRef.isRefund ? Theme.inflowBadge : Theme.outflowBadge
+                        Text {
+                            id: orderAmount
+                            anchors.centerIn: parent
+                            text: br.amazonRef === null ? "" : br.amazonRef.isRefund ? Fmt.signed(br.booking.amount_cents) : Fmt.money(-Math.abs(br.booking.amount_cents))
+                            font.pixelSize: Theme.body; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
+                            color: br.amazonRef !== null && br.amazonRef.isRefund ? Theme.inflow : Theme.charge
+                            Sensitive { amounts: true }
+                        }
+                        HoverHandler { id: orderAmountHover }
+                        ToolTip.visible: orderAmountHover.hovered; ToolTip.delay: 600
+                        ToolTip.text: br.amazonRef !== null && br.amazonRef.isRefund ? qsTr("Gutschrift (Erstattung)") : qsTr("Bestellung")
+                    }
+                    // balance after this booking (#577); pending ones have none
+                    Text {
+                        readonly property string balance: br.booking ? ListBalances.bookings[br.booking.id] || "" : ""
+                        visible: balance !== ""
+                        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                        text: balance
+                        font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.tertiary
+                        HoverHandler { id: balanceHover }
+                        ToolTip.visible: balanceHover.hovered; ToolTip.delay: 600; ToolTip.text: qsTr("Saldo nach dieser Buchung")
+                        Accessible.name: qsTr("Saldo") + ": " + AppModel.masking(balance, AppModel.redactAmounts)
+                        Sensitive { amounts: true }
+                    }
                 }
             }
             // „Standard“: one line of purpose below the name; opened rows: all of it
@@ -936,10 +1425,11 @@ Rectangle {
                 Sensitive {}
             }
             Loader {
+                id: detailsLoader
                 active: br.showsDetails
                 visible: active
                 Layout.fillWidth: true; Layout.leftMargin: br.detailInset; Layout.topMargin: 4
-                sourceComponent: BookingInlineDetails { booking: br.booking }
+                sourceComponent: BookingInlineDetails { booking: br.booking; onCategoryActivated: f => stream.categoryPicker.show(br.booking, f) }
             }
             // drill-down: every item on its own line, indented under the signet
             ColumnLayout {
@@ -969,13 +1459,36 @@ Rectangle {
     }
 
     component BookingCategoryLabel: RowLayout {
+        id: cl
         property var booking
         readonly property bool none: !booking || booking.category_name === ""
         readonly property color tint: none ? Theme.warning : Theme.readable(booking.category_color_hex)
+        /// The button part (label + chevron); the suggestion hint behind it is not part of it.
+        property alias trigger: trigger
+        function openPicker() { stream.categoryPicker.show(booking, trigger) }
+        // a reused row shows another booking: .onChange(of: booking.id) { showsPicker = false };
+        // a reload of the same booking keeps the picker open
+        readonly property var bookingID: booking ? booking.id : null
+        onBookingIDChanged: if (stream.categoryPicker.parent === trigger) stream.categoryPicker.close()
         spacing: 3
-        SFIcon { symbol: none ? "questionmark.folder" : (booking.category_symbol || "tag.fill"); size: 11; color: parent.tint }
-        Text { text: none ? SidebarModel.uncategorizedLabel : booking.category_name; font.pixelSize: Theme.callout + 1; font.weight: Font.Medium; color: parent.tint; elide: Text.ElideRight
-               Sensitive { labels: true } }   // also a custom „Ohne Kategorie“ label (#597)
+        // Button { showsPicker = true }: the row's MouseArea passes clicks on it to openPicker()
+        RowLayout {
+            id: trigger
+            spacing: 3
+            Accessible.role: Accessible.Button
+            Accessible.name: AppModel.masking(cl.none ? SidebarModel.uncategorizedLabel : cl.booking.category_name, AppModel.redactLabels)
+            Accessible.onPressAction: cl.openPicker()
+            // reachable with Tab, opened with Return or Space
+            activeFocusOnTab: true
+            Keys.onReturnPressed: e => { cl.openPicker(); e.accepted = true }
+            Keys.onEnterPressed: e => { cl.openPicker(); e.accepted = true }
+            Keys.onSpacePressed: e => { cl.openPicker(); e.accepted = true }
+            SFIcon { symbol: cl.none ? "questionmark.folder" : (cl.booking.category_symbol || "tag.fill"); size: 11; color: cl.tint }
+            Text { text: cl.none ? SidebarModel.uncategorizedLabel : cl.booking.category_name; font.pixelSize: Theme.callout + 1; font.weight: Font.Medium; color: cl.tint; elide: Text.ElideRight
+                   font.underline: trigger.activeFocus   // where the keyboard focus is
+                   Sensitive { labels: true } }   // also a custom „Ohne Kategorie“ label (#597)
+            SFIcon { symbol: "chevron.down"; size: 9; color: cl.tint }
+        }
         // BookingListView.swift › BookingSuggestionHint (#664): the history's suggestion behind
         // „Ohne Kategorie“, in the secondary colour so it never reads as assigned
         readonly property var suggested: none ? CategorySuggestions.category(CategorySuggestions.forBooking(booking)) : null

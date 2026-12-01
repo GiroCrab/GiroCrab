@@ -8,9 +8,16 @@ use crate::connectors::{ConnectContext, RemoteTransaction, today};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::trf;
 
-/// Start date of a card statement request: `since`, but not further back than the
+/// Closing balance of a statements answer (`:62F:` / camt `CLBD`): the booked balance.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Closing {
+    pub cents: i64,
+    pub date: Option<String>,
+}
+
+/// Start date of a statement request: `since`, but not further back than the
 /// bank's storage period (`storage_days`, 0 = unknown). Dates are `YYYY-MM-DD`.
-pub(super) fn card_since(since: &str, today: &str, storage_days: i64) -> String {
+pub(super) fn stored_since(since: &str, today: &str, storage_days: i64) -> String {
     let parse = |d: &str| jiff::civil::Date::strptime("%Y-%m-%d", d).ok();
     match (parse(since), parse(today)) {
         (Some(s), Some(t)) if storage_days > 0 => {
@@ -154,6 +161,16 @@ pub(super) fn hex_decode(s: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// Warning of a statements request that stopped at its page limit with pages
+/// left: kept as a warning, not an error, so a long first fetch still stores
+/// what it read.
+pub(super) fn truncated_warning(label: &str) -> String {
+    trf(
+        "{0}: Die Umsatzliste war länger als 50 Seiten und wurde nicht vollständig gelesen.",
+        &[&label],
+    )
+}
+
 /// Period of a statements request (HKCAZ/HKKAZ): from `since` (YYYY-MM-DD), open end.
 /// An explicit "bis" date of today cuts off entries a bank already dates on the
 /// next business day, e.g. weekend card holds and credits dated Monday (#1570);
@@ -200,9 +217,13 @@ impl FinTsConnector {
         ctx: &ConnectContext,
         acc: &SepaAccount,
         label: &str,
-    ) -> CoreResult<(Vec<RemoteTransaction>, Option<i64>)> {
+    ) -> CoreResult<(Vec<RemoteTransaction>, Option<Closing>)> {
         let format = self.st.camt_formats.first().cloned().unwrap_or_default();
-        let (from, to) = request_period(&ctx.since);
+        // never ask for more than the bank keeps: an older start ends in a partial reply (3997)
+        // This account's own start, not the login's earliest: a dormant savings account must
+        // not pull a current account's request beyond the 90 days banks serve without a TAN.
+        let since = stored_since(ctx.since_for(label), &today(), self.st.caz_storage_days);
+        let (from, to) = request_period(&since);
         let mut touchdown: Option<String> = None;
         let mut txs = Vec::new();
         let mut closing = None;
@@ -226,8 +247,11 @@ impl FinTsConnector {
                         let (t, rep) = camt::parse(&crate::text::decode_xml_bytes(xml), label);
                         txs.extend(t);
                         add_pending(rep.pending);
-                        if rep.closing_balance_cents.is_some() {
-                            closing = rep.closing_balance_cents;
+                        if let Some(cents) = rep.closing_balance_cents {
+                            closing = Some(Closing {
+                                cents,
+                                date: rep.closing_date,
+                            });
                         }
                     }
                 }
@@ -246,6 +270,7 @@ impl FinTsConnector {
                 break;
             }
         }
+        self.truncated_statements |= touchdown.is_some();
         txs.extend(pending);
         Ok((txs, closing))
     }
@@ -290,7 +315,17 @@ impl FinTsConnector {
         b.build()
     }
 
-    /// HKKKU / DKKKU (`tx`): bookings and balance of a credit card account, all pages.
+    /// First day (ISO) a card request asks for; empty when the bank takes no period.
+    pub(super) fn card_since(&self, ctx: &ConnectContext) -> String {
+        if self.st.kku_no_date_range {
+            return String::new();
+        }
+        // Never ask for more than the bank keeps: an older start date is an error.
+        stored_since(&ctx.since, &today(), self.st.kku_storage_days)
+    }
+
+    /// HKKKU / DKKKU (`tx`): bookings and balance of a credit card account, all pages, and
+    /// whether the list is complete (every booking group read, no partial reply).
     pub(super) async fn statements_card(
         &mut self,
         ctx: &ConnectContext,
@@ -298,20 +333,22 @@ impl FinTsConnector {
         acc: &SepaAccount,
         label: &str,
         currency: &str,
-    ) -> CoreResult<(Vec<RemoteTransaction>, Option<kku::CardBalance>)> {
+    ) -> CoreResult<(Vec<RemoteTransaction>, Option<kku::CardBalance>, bool)> {
         let v = self.version(tx);
         // HIKKU / DIKKU
         let reply_id = format!("{}I{}", &tx[..1], &tx[2..]);
-        let (from, to) = if self.st.kku_no_date_range {
-            (String::new(), String::new())
+        let from = self.card_since(ctx).replace('-', "");
+        let to = if self.st.kku_no_date_range {
+            String::new()
         } else {
-            // Never ask for more than the bank keeps: an older start date is an error.
-            let since = card_since(&ctx.since, &today(), self.st.kku_storage_days);
-            (since.replace('-', ""), today().replace('-', ""))
+            today().replace('-', "")
         };
         let mut touchdown: Option<String> = None;
         let mut txs = Vec::new();
         let mut balance = None;
+        let mut read = kku::CardRead::default();
+        // 3997: the bank executed only part of the request
+        let mut partial = false;
         for page in 0..50 {
             let seg = Self::card_request(
                 tx,
@@ -323,7 +360,8 @@ impl FinTsConnector {
                 touchdown.as_deref(),
             );
             let r = self.request(ctx, tx, seg).await?;
-            let (t, bal) = kku::parse(r.all(&reply_id), label, currency);
+            partial |= r.has("3997");
+            let (t, bal) = kku::parse(r.all(&reply_id), label, currency, &mut read);
             if crate::depot_debug::enabled() {
                 let groups: Vec<usize> = r
                     .all(&reply_id)
@@ -350,7 +388,9 @@ impl FinTsConnector {
                 break;
             }
         }
-        Ok((txs, balance))
+        // unread pages may list holds (#2113): the stored ones stay
+        self.truncated_statements |= touchdown.is_some();
+        Ok((txs, balance, !read.unreadable && !partial))
     }
 
     pub(super) async fn statements_mt940(
@@ -359,14 +399,15 @@ impl FinTsConnector {
         acc: &SepaAccount,
         label: &str,
         currency: &str,
-    ) -> CoreResult<(Vec<RemoteTransaction>, Option<i64>)> {
+    ) -> CoreResult<(Vec<RemoteTransaction>, Option<Closing>)> {
         let v = self.version("HKKAZ");
         let acct = if v >= 7 {
             Self::kti(acc)
         } else {
             Self::ktv(acc)
         };
-        let (from, to) = request_period(&ctx.since);
+        let since = stored_since(ctx.since_for(label), &today(), self.st.kaz_storage_days);
+        let (from, to) = request_period(&since);
         let mut touchdown: Option<String> = None;
         let mut data = Vec::<u8>::new();
         for _page in 0..50 {
@@ -394,8 +435,13 @@ impl FinTsConnector {
                 break;
             }
         }
+        self.truncated_statements |= touchdown.is_some();
         let (txs, stmt) = mt940::parse(&crate::text::decode_bank_bytes(&data), label, currency);
-        Ok((txs, stmt.closing_balance_cents))
+        let closing = stmt.closing_balance_cents.map(|cents| Closing {
+            cents,
+            date: stmt.closing_date,
+        });
+        Ok((txs, closing))
     }
 
     /// The statement transaction the bank offers: HKEKA (statement in a chosen
@@ -457,6 +503,8 @@ impl FinTsConnector {
         let reply_id = format!("HI{}", &tx[2..]);
         let mut docs = Vec::new();
         let mut touchdown: Option<String> = None;
+        // a failing page drops the PDFs read so far: their receipt codes go with them
+        let receipts_before = self.st.pending_receipts.len();
         for _page in 0..12 {
             // HKEKA: account, format 3 (PDF), number, year, max entries.
             // HKEKP: account, number, year, max entries (always PDF).
@@ -468,7 +516,13 @@ impl FinTsConnector {
             if let Some(t) = &touchdown {
                 b = b.de(&[t]);
             }
-            let r = self.request(ctx, tx, b.build()).await?;
+            let r = match self.request(ctx, tx, b.build()).await {
+                Ok(r) => r,
+                Err(e) => {
+                    self.st.pending_receipts.truncate(receipts_before);
+                    return Err(e);
+                }
+            };
             for s in r.all(&reply_id) {
                 crate::depot_debug::log(&format!(
                     "statements: {reply_id} v{} layout: {}",

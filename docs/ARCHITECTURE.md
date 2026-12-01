@@ -38,12 +38,34 @@ and `migrate` runs the missing ones in a single transaction.
 | 31 | `booking_documents.seen_at`: read status of documents; the document list index carries the column, a partial index finds the unread ones |
 | 32 | `accounts.note` / `note_ms`: the account note syncs like the name (#980); moves the setting `account.note.<id>` onto the account |
 | 33 | `hidden_recipients`: IBANs left out of the transfer suggestions (#978); index `tx_recipients` over the outgoing bookings with an IBAN |
-| 34+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 34 | `accounts.include_in_total` / `total_ms`: per-account switch for the totals (#337); existing order accounts start excluded |
+| 35 | `merchant_switches`, `custom_merchants`: merchant recognition settings and own merchants, both merged (#1373) |
+| 36 | `accounts.bank_label` / `bank_label_ms`: per-account bank label (#1467) |
+| 37 | one sidebar section per account kind (#1003): accounts of the old section "Giro & Tagesgeld" move by `accounts.kind` |
+| 38 | repair (#998): accounts an import archived because of a cancelled refresh are active again, marked in `accounts.archive_unknown` |
+| 39 | `transaction_splits.uuid` / `position`: stable split-part identities, deterministic UUIDv5 backfill (#714) |
+| 40 | `refund_links`: refund links between bookings or split parts (#714) |
+| 41 | `transactions.date_ms`: edit stamp of a manual booking's date, synced on its own (#714) |
+| 42 | `accounts.last_fetch_unix`: last single-account fetch timestamp (#1716) |
+| 43 | `planned_transfers.settled_ms`: settled scheduled orders (NULL = open), date index over `(execution_date, settled_ms)` (#1900) |
+| 44 | offline loan compatibility (#1970): older readers must refuse vaults whose offline loans they cannot reconcile. No tables change. |
+| 45 | `offline_loan_payments` (#1970): source links between original bookings and mirrored principal payments, and `offline_loan_source_moves` for booking replacements. |
+| 46 | crypto holdings (#1836): `crypto_positions` (ticker, quantity, purchase price per unit; merged by uuid, newest edit wins) and `crypto_prices` (the last EUR price per ticker). The positions are written into `holdings` of their depot. |
+| 47 | Replace the unique live sibling-name index with a lookup index. Separate category UUIDs can share a name. Older schema-aware clients refuse the upgraded snapshot before merging it. |
+| 48 | `categories.role` / `role_ms`: financial role of a category, inherited down the tree (#931); seeded with stamp 0: `investment`/`loan`/`neutral` only where `builtin_role` decided the classification before, plus the defaults `income` (top-level `Einnahmen`) and `salary` (`Gehalt`), which change no classification yet |
+| 49 | sync stamps for the account kind, owner and original loan amount (#2164): `accounts.kind_ms`, `owner_ms` and `initial_balance_ms`. A user edit of these fields reaches the other devices; the newer edit wins, an equal stamp the larger value (a cleared amount counts as the smaller one), 0 = not edited yet. Also drops the unique category sibling-name index again, for vaults of development builds that numbered this step 47. |
+| 50 | repair (#1715, #2114): a booking a FinTS account stored twice, under its MT940 id (`c…`) and its camt id (`camt:…`), becomes one row: the MT940 row is soft-deleted, newer edits move by their stamps. Both stay when the MT940 row carries data the repair cannot move (split parts or a newer removal of them, documents, refund links, offline-loan payments); loan and securities links move to the camt row. No tables change. |
+| 51 | linked receipts (#590): `document_links`, references to documents kept outside the vault (URL, title, date; the address is never fetched), merged by `uuid`, newest edit wins, deletions stay as tombstones; `folded_bookings`, the device-local record of which copy took over a folded booking |
+| 52 | own account kind Bestellkonto (#337): existing accounts of the amazon-orders connector become `kind = 'order'` and move to their section "Bestellkonten"; symbol and total switch choices stay |
+| 53 | `transactions.amount_ms`: stamp of a corrected imported order/refund amount, so a correction syncs on its own (#337) |
+| 54+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 
 1. Append a step to `STEPS` (SQL, or a hook for Rust logic such as backfills). Never edit or
-   reorder an existing step: vaults in the wild have already run it.
+   reorder an existing step: vaults in the wild have already run it. Describe the step in the
+   module comment of `schema.rs` and in the table above, and move the "future changes" row on
+   (`scripts/lint-schema-docs.sh`, CI).
 2. Run `cargo run -q -p girocrab-core --example make_fixture_vault`. It writes
    `girocrab-core/tests/fixtures/vault-v{N}.girocrab`; commit it. Never regenerate or edit an
    older fixture – each stands for vaults written by that version.
@@ -88,6 +110,7 @@ module adds its own methods to it and reaches the database through `self.db()`.
   | `vault/rules.rs` | pattern and expression rules |
   | `vault/settings.rs` | settings and `KNOWN_SETTINGS` |
   | `vault/merge.rs` | merging a peer snapshot or another vault file |
+  | `refunds.rs`, `refunds/` | UUID endpoint resolution, allocation, link API, suggestions and full-row link merge |
   | `loans.rs`, `planning.rs`, `documents.rs`, `insights.rs`, `connectors/*.rs`, `importers/*.rs`, … | their feature |
 
 - A feature module has at most one `#[uniffi::export] impl Vault` (the Swift API) and one plain
@@ -107,3 +130,31 @@ module adds its own methods to it and reaches the database through `self.db()`.
   (`kept_key`, `migrate`). Other modules use `Vault::db()` only.
 - Tests sit in the module whose code they exercise.
 - A new feature gets a new module. Don't add another section to an existing file.
+
+## Refund links
+
+Refund links are stored independently of bank bookings and user splits. Split
+parts have durable UUIDs; their display position is not an endpoint identity.
+`planning/split_ids.rs` implements migration 39; step 40 in `schema.rs` creates `refund_links`. `planning.rs` preserves kept
+UUIDs, and the split and twin merge paths retain them.
+
+`refunds.rs` resolves endpoints and allocates capacity in creation order (`created_ms`, then sync identity as tie-break);
+`refunds/store.rs` merges complete link rows after exact booking-id mapping,
+including import take-overs. Local edits and deletions keep original link keys
+and stamps. Split replacement inherits a referenced UUID only for an unambiguous
+same-amount replacement in the same edit; resolution is exact-UUID only.
+Import remaps retain moved tombstones and source-key provenance so a later user
+unlink suppresses the moved row at read time. Merge remains full-row LWW.
+`refunds/api.rs` exposes link/unlink and compare-and-set restore. Allocation is
+cached by vault data revision, not persisted as additional financial truth.
+
+Links are documentation only: no report reads them; allocated cents appear
+only as row markers, in the refund card and in the assignment dialog.
+
+See [ADR 0004](adr/0004-refund-links.md) for the rules, rejected
+alternatives and test evidence, and the [refund UI guide](ERSTATTUNGEN_UI.md)
+for platform entry points and privacy behavior.
+
+Manual bookings in offline accounts merge amount and split vector atomically
+under `splits_ms`, with a deterministic value tie-break. Bank booking amounts
+keep their existing merge semantics. The manual amount unit needs no schema step.

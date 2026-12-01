@@ -8,10 +8,21 @@ use super::syntax::{SegmentBuilder, escape};
 use super::{CONSORSBANK_BLZ, COUNTRY, FinTsConnector, SepaAccount, UpdAccount, fints_date, mt535};
 use crate::connectors::{ConnectContext, today};
 use crate::error::{CoreError, CoreResult};
-use crate::i18n::trf;
+use crate::i18n::{tr, trf};
 use crate::iban::normalize_iban;
 use crate::models::AccountKind;
 use crate::money::{cents, decimal};
+
+/// Why a depot fetch ended without any holdings statement: what the bank said instead.
+pub(super) fn no_holdings_message(codes: &[String]) -> String {
+    if codes.is_empty() {
+        return tr("Die Bank hat keinen Depotbestand geliefert.").to_string();
+    }
+    trf(
+        "Die Bank hat keinen Depotbestand geliefert ({0}).",
+        &[&codes.join("; ")],
+    )
+}
 
 pub(super) fn kind_from_code(code: u32) -> AccountKind {
     // FinTS Kontoart: 1-9 Kontokorrent, 10-19 Sparkonto, 20-29 Festgeld,
@@ -24,6 +35,36 @@ pub(super) fn kind_from_code(code: u32) -> AccountKind {
         40..=49 => AccountKind::Loan,
         50..=59 => AccountKind::CreditCard,
         _ => AccountKind::Checking,
+    }
+}
+
+/// Kind of an account the bank serves through HKKKU/DKKKU. comdirect reports its
+/// credit cards with Kontoart 1 (#807), so a Kontokorrent becomes a credit card –
+/// unless a name marks a debit card ("Mastercard direkt", "Visa Debit",
+/// "Debitkarte"): its bookings leave the Girokonto right away, so it has no open
+/// amount of its own (#967).
+pub(super) fn card_account_kind(kind: AccountKind, names: &[&str]) -> AccountKind {
+    let debit = names.iter().any(|n| {
+        let n = n.to_lowercase();
+        n.contains("debit") || n.contains("mastercard direkt")
+    });
+    if kind == AccountKind::Checking && !debit {
+        AccountKind::CreditCard
+    } else {
+        kind
+    }
+}
+
+/// Balance of an account the bank serves through HKKKU/DKKKU, `kind` as
+/// [`card_account_kind`] returned it. A card that stays a Kontokorrent is a debit card:
+/// its bookings are already in the Girokonto's balance, so the amount the bank names for
+/// the card would count twice in the overview and the totals. It is 0, also when nothing
+/// was read (a balance stored while it was led as a credit card must not stay, #967).
+pub(super) fn card_balance(kind: AccountKind, bank: Option<i64>) -> Option<i64> {
+    if kind == AccountKind::Checking {
+        Some(0)
+    } else {
+        bank
     }
 }
 
@@ -164,9 +205,10 @@ impl FinTsConnector {
             }
         }
         let mut accounts = merge_upd_with_sepa(&self.upd, sepa, &self.blz);
-        // Postbank also serves accounts of other banks of the group (BIC DEUT…) behind
-        // the one login, so the login's server decides, not the account's BIC.
-        if is_postbank_server(&self.url) {
+        // Postbank (which also serves accounts of other banks of the group, BIC DEUT…, behind
+        // the one login), norisbank and Deutsche Bank: the login's server decides, not the
+        // account's BIC.
+        if needs_full_kti(&self.url) {
             for (acc, _) in &mut accounts {
                 acc.full_kti = true;
             }
@@ -256,6 +298,9 @@ impl FinTsConnector {
         let v = self.version("HKWPD");
         let mut data = Vec::<u8>::new();
         let mut touchdown: Option<String> = None;
+        let mut seen_codes: Vec<String> = Vec::new();
+        // bytes of holdings statements received; the CRLF separators below do not count
+        let mut payload_len = 0usize;
         crate::depot_debug::log(&format!(
             "fints HKWPD: bpd HIWPDS versions={:?} (bank_supports={}), sending v{v} with KTV",
             self.st.versions.get("HKWPD"),
@@ -296,14 +341,31 @@ impl FinTsConnector {
             ));
             for s in r.all("HIWPD") {
                 if let Some(b) = s.binary(1) {
+                    payload_len += b.len();
                     data.extend_from_slice(b);
                     data.extend_from_slice(b"\r\n");
+                }
+            }
+            for c in &r.codes {
+                // 0010/0020 only say that the message arrived and ran
+                let note = format!("{} {}", c.0, c.2);
+                if !c.0.starts_with('9')
+                    && !matches!(c.0.as_str(), "0010" | "0020")
+                    && !seen_codes.contains(&note)
+                {
+                    seen_codes.push(note);
                 }
             }
             touchdown = r.code("3040").and_then(|c| c.3.first().cloned());
             if touchdown.is_none() {
                 break;
             }
+        }
+        // No error code, but no holdings statement either: the bank did not answer the order
+        // (#1743). That is not an empty depot, and its stored value must not look current.
+        // An HIWPD with a zero-length binary (`@0@`) carries no statement either.
+        if payload_len == 0 {
+            return Err(CoreError::protocol(no_holdings_message(&seen_codes)));
         }
         Ok(mt535::parse(&crate::text::decode_bank_bytes(&data)))
     }
@@ -325,10 +387,11 @@ impl FinTsConnector {
         if acc.blz == CONSORSBANK_BLZ && !acc.iban.is_empty() && !acc.account_number.is_empty() {
             return Self::kti_full(acc, &acc.account_number);
         }
-        // Postbank answers HKCAZ/HKCDB with 9210 "nationale Kontoverbindung erforderlich"
-        // for IBAN:BIC alone (#1702) and "Keine gültige Kontoverbindung" for the 10-digit
-        // number from the IBAN combined with its 3-digit sub-account. It accepts the
-        // account exactly as its HIUPD lists it (as HKKAZ already does through KTV).
+        // Postbank, norisbank and Deutsche Bank answer HKCAZ/HKCDB with 9210 "nationale
+        // Kontoverbindung erforderlich" for IBAN:BIC alone (#1702, #2040); Postbank also
+        // rejects ("Keine gültige Kontoverbindung") the 10-digit number from the IBAN with its
+        // 3-digit sub-account. All three get the account exactly as HIUPD lists it (as HKKAZ
+        // already does through KTV).
         if acc.full_kti && !acc.iban.is_empty() && !acc.account_number.is_empty() {
             return Self::kti_full(acc, &acc.account_number);
         }
@@ -366,13 +429,49 @@ impl FinTsConnector {
     }
 }
 
-fn is_postbank_server(url: &str) -> bool {
-    url.to_ascii_lowercase().contains("hbci.postbank.de")
+/// Servers that identify an account for HKCAZ/HKCDB only with the national account (KTI
+/// with Konto:Unterkonto:280:BLZ): Postbank (#1702), norisbank and Deutsche Bank, which
+/// answer IBAN:BIC alone with the same 9210 "Angaben zur nationalen Kontoverbindung …
+/// erforderlich" (Deutsche Bank for a maxblue Depotkonto, #2040).
+fn needs_full_kti(url: &str) -> bool {
+    let url = url.to_ascii_lowercase();
+    [
+        "hbci.postbank.de",
+        "fints.norisbank.de",
+        "fints.deutsche-bank.de",
+    ]
+    .iter()
+    .any(|host| url.contains(host))
 }
 
 #[cfg(test)]
 mod postbank_kti_tests {
     use super::*;
+
+    #[test]
+    fn postbank_norisbank_and_deutsche_bank_servers_need_the_national_account() {
+        assert!(needs_full_kti("https://hbci.postbank.de/banking/hbci.do"));
+        assert!(needs_full_kti("https://fints.norisbank.de/"));
+        assert!(needs_full_kti("https://fints.deutsche-bank.de/"));
+        assert!(!needs_full_kti("https://fints.dkb.de/fints"));
+    }
+
+    #[test]
+    fn deutsche_bank_kti_names_the_sub_account_of_a_depotkonto() {
+        // #2040: for IBAN:BIC alone the bank cannot tell the maxblue Depotkonto apart (9210)
+        let acc = SepaAccount {
+            iban: "DE00500700240123456700".into(),
+            bic: "DEUTDEFFXXX".into(),
+            account_number: "0123456".into(),
+            sub_account: "01".into(),
+            blz: "50070024".into(),
+            full_kti: needs_full_kti("https://fints.deutsche-bank.de/"),
+        };
+        assert_eq!(
+            FinTsConnector::kti(&acc),
+            "DE00500700240123456700:DEUTDEFFXXX:0123456:01:280:50070024"
+        );
+    }
 
     #[test]
     fn postbank_kti_carries_the_upd_account_with_sub_account() {
@@ -387,6 +486,27 @@ mod postbank_kti_tests {
         assert_eq!(
             FinTsConnector::kti(&acc),
             "DE89100100100123456789:PBNKDEFFXXX:123456789:000:280:10010010"
+        );
+    }
+
+    #[test]
+    fn norisbank_kti_carries_the_national_account_only_with_the_flag() {
+        let mut acc = SepaAccount {
+            iban: "DE02100777770123456700".into(),
+            bic: "NORSDE51XXX".into(),
+            account_number: "1234567".into(),
+            sub_account: "00".into(),
+            blz: "10077777".into(),
+            full_kti: needs_full_kti("https://fints.norisbank.de/"),
+        };
+        assert_eq!(
+            FinTsConnector::kti(&acc),
+            "DE02100777770123456700:NORSDE51XXX:1234567:00:280:10077777"
+        );
+        acc.full_kti = false;
+        assert_eq!(
+            FinTsConnector::kti(&acc),
+            "DE02100777770123456700:NORSDE51XXX"
         );
     }
 }

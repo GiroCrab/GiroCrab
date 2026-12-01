@@ -33,6 +33,7 @@ use crate::documents::RemoteDocument;
 use crate::error::CoreResult;
 use crate::i18n::{tr, trf};
 use crate::models::AccountKind;
+use crate::secret::SecretJson;
 
 /// The REST side of the PostBox fetch: comdirect's API, a fake in tests.
 #[async_trait]
@@ -277,6 +278,10 @@ impl BankConnector for FintsWithPostbox {
             self.fints.finish(ctx).await;
         }
     }
+
+    fn state_after_failed_fetch(&self) -> Option<SecretJson> {
+        self.fints.state_after_failed_fetch()
+    }
 }
 
 /// comdirect's per-document assignment, shared by REST and the FinTS PostBox source.
@@ -336,6 +341,7 @@ fn kind_name(kind: AccountKind) -> &'static str {
         AccountKind::Loan => "loan",
         AccountKind::Cash => "cash",
         AccountKind::PaymentService => "payment service",
+        AccountKind::Order => "order",
     }
 }
 

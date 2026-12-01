@@ -79,6 +79,9 @@ fn source_label(source: &str) -> String {
     match source {
         MANUAL_SOURCE => "Manuell".into(),
         "XAU" => "Gold (XAU)".into(),
+        "XAG" => "Silber (XAG)".into(),
+        "XPT" => "Platin (XPT)".into(),
+        "XPD" => "Palladium (XPD)".into(),
         other => other.to_string(),
     }
 }
@@ -1203,12 +1206,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sources_start_with_manual_and_label_gold() {
+    fn sources_start_with_manual_and_label_every_metal() {
         let s = sources();
         assert_eq!(s[0], MANUAL_SOURCE);
-        assert!(s.contains(&"XAU".to_string()));
+        // every automatic source has a readable name (#2230)
+        for symbol in &s[1..] {
+            assert_ne!(source_label(symbol), *symbol, "{symbol} without a label");
+        }
         assert_eq!(source_label("manual"), "Manuell");
         assert_eq!(source_label("XAU"), "Gold (XAU)");
+        assert_eq!(source_label("XAG"), "Silber (XAG)");
         assert_eq!(source_label("XYZ"), "XYZ");
     }
 

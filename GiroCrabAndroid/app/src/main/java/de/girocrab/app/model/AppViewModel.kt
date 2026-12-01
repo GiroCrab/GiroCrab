@@ -2,8 +2,10 @@ package de.girocrab.app.model
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import de.girocrab.app.security.OwnVault
 import de.girocrab.app.ui.screens.SepaTransferDraft
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +24,12 @@ data class AppUiState(
     val vaultMayHoldRealData: Boolean = false,
     val loading: Boolean = false,
     val privacyMode: Boolean = false,
+    /**
+     * #1428 (2.5): the app left the foreground. The vault stays open and the data stays loaded —
+     * only the window has to be unlocked again. Distinct from [VaultState.Locked], which means
+     * there is no vault content at all.
+     */
+    val backgroundLocked: Boolean = false,
     val data: VaultSnapshot = VaultSnapshot(),
     val scope: Scope = Scope.All,
     val search: String = "",
@@ -51,6 +59,10 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
+    /** The demo load in flight; tests wait for it instead of guessing at timing. */
+    var demoLoad: Job? = null
+        private set
+
     /** Bookings after scope, search and filter, newest first. */
     val visibleBookings: StateFlow<List<Booking>> = _state
         .map { filterBookings(it) }
@@ -58,51 +70,164 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
 
     // Own vault snapshot is kept while demo is shown so switching back loses nothing.
     private var ownSnapshot: VaultSnapshot? = null
+    /**
+     * The open handle behind [ownSnapshot], kept for the unlocked session (#1880). The Apple
+     * client does the same (`AppModel.swift`, `ownVault`), and it is what makes the core's own
+     * rule application and paged reads reachable after the snapshot was taken. Dropped only by
+     * [lock] — a background lock keeps it, because the vault stays unlocked there (#1428, 2.5).
+     */
+    private var ownVault: OwnVault? = null
+    /** A background lock that arrived before the vault did (import still running). */
+    private var pendingBackgroundLock = false
+    /** Set in [onCleared]; a late import result must never resurrect a dead owner. */
+    private var cleared = false
 
     init { bootstrap() }
 
     // ---- Vault lifecycle ----
 
     fun bootstrap() {
-        viewModelScope.launch {
+        demoLoad = viewModelScope.launch {
             _state.update { it.copy(loading = true) }
             // No vault is opened here anymore: the own vault needs the device key, and that only
             // comes back from the biometric gate (#1428, 2.2/2.4). Until then the app starts in
             // demo mode, which is exactly what it did while `openOwnVault()` returned null.
-            showDemo()
+            loadDemo(onlyWhileNoRealData = true)
         }
     }
 
-    private fun adoptOwn(snapshot: VaultSnapshot) {
+    private fun adoptOwn(snapshot: VaultSnapshot, vault: OwnVault?) {
+        if (cleared) {
+            // The import finished after the activity was gone (review on #2213): the result belongs
+            // to nobody, and storing the handle would keep the master key reachable until GC. Close
+            // it here — `onCleared` already closed the previous one, so this is the only owner left.
+            if (vault != null) closeQuietly(vault)
+            return
+        }
+        // A second adoption (import after an unlock) must not leak the handle it replaces.
+        if (ownVault !== vault) closeOwnVault()
+        ownVault = vault
         ownSnapshot = snapshot
+        // Two ways a lock arrives here: it was waiting for the vault (import in the background) or
+        // it is already set (`showOwnVault` hands back the cached snapshot). Both have to survive —
+        // only a successful prompt clears it.
+        val locked = pendingBackgroundLock
+        pendingBackgroundLock = false
         _state.update {
             it.copy(
                 vaultState = VaultState.Own, vaultMayHoldRealData = true, loading = false,
                 data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
+                backgroundLocked = locked || it.backgroundLocked,
             )
         }
     }
 
     fun showDemo() {
-        viewModelScope.launch {
-            val demo = withContext(Dispatchers.Default) { core.demoSnapshot() }
-            _state.update {
-                it.copy(
-                    vaultState = VaultState.Demo, loading = false, data = demo,
-                    scope = Scope.All, filter = BookingFilter(), search = "", error = null,
-                )
-            }
+        demoLoad = viewModelScope.launch { loadDemo(onlyWhileNoRealData = false) }
+    }
+
+    /**
+     * Loads the demo snapshot. The cold start passes [onlyWhileNoRealData]: that load was started
+     * before the user could reach the vault, so finishing late must not replace a snapshot that may
+     * hold real data (`vaultMayHoldRealData`, #1985 review). An explicit "show demo" does replace it.
+     */
+    private suspend fun loadDemo(onlyWhileNoRealData: Boolean) {
+        val demo = withContext(Dispatchers.Default) { core.demoSnapshot() }
+        _state.update {
+            if (onlyWhileNoRealData && it.vaultMayHoldRealData) it.copy(loading = false)
+            else it.copy(
+                vaultState = VaultState.Demo, loading = false, data = demo,
+                scope = Scope.All, filter = BookingFilter(), search = "", error = null,
+            )
         }
     }
 
+    /**
+     * Adopts the snapshot read from the own vault (#1429, 3.1) together with the handle it came
+     * from (#1880). The ViewModel owns the handle from here on and closes it on [lock]; [vault] is
+     * null only for callers that have no native handle (tests, demo-only paths).
+     */
+    fun adoptOwnVault(snapshot: VaultSnapshot, vault: OwnVault? = null) = adoptOwn(snapshot, vault)
+
     fun showOwnVault() {
         val own = ownSnapshot
-        if (own != null) adoptOwn(own) else bootstrap()
+        if (own != null) {
+            adoptOwn(own, ownVault)
+        } else {
+            // Nothing read yet: back to the unlock screen. Falling into the demo here looked like
+            // the own vault had been opened, only to reload demo data (#1429).
+            _state.update { it.copy(vaultState = VaultState.Locked, loading = false, error = null) }
+        }
+    }
+
+    /**
+     * #1428 (2.5): leaving the foreground locks the window, not the vault. Dropping the snapshot
+     * here would mean reading the whole vault again on every app switch for nothing.
+     */
+    fun lockForBackground() {
+        if (_state.value.vaultState != VaultState.Own) {
+            // A running import: the vault arrives after the app is gone. Remember the lock, or the
+            // imported data would be readable on return without a new prompt.
+            pendingBackgroundLock = true
+            return
+        }
+        _state.update { it.copy(backgroundLocked = true) }
+    }
+
+    fun clearBackgroundLock() {
+        pendingBackgroundLock = false
+        _state.update { it.copy(backgroundLocked = false) }
     }
 
     fun lock() {
+        // Order matters: the handle has to go before the state, because closing fails when the
+        // core no longer answers and the lock must not depend on it. The vault file is replaced by
+        // "Wiederherstellen" right after this call — an open handle would still hold it.
+        closeOwnVault()
         ownSnapshot = null
+        pendingBackgroundLock = false
         _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData) }
+    }
+
+    /**
+     * Flushes the core's WAL into the vault file. Required before the file is copied as a backup:
+     * with the handle open ([ownVault]) committed frames can still sit in `-wal`, and a plain file
+     * copy would silently miss them. Returns null on success, else the message to show.
+     */
+    fun checkpointVault(): String? {
+        val vault = ownVault ?: return "Kein Tresor geöffnet — Sicherung nicht erstellt."
+        return try {
+            vault.checkpoint()
+            null
+        } catch (e: Exception) {
+            "Sicherung nicht erstellt: der Tresor konnte nicht auf die Platte geschrieben werden " +
+                "(${e.javaClass.simpleName}: ${e.message})."
+        }
+    }
+
+    /**
+     * Closes the handle without touching the state: a close that fails cannot be shown anywhere
+     * (the screen it belonged to is already gone) and must not keep the lock from happening.
+     */
+    private fun closeOwnVault() {
+        val vault = ownVault
+        ownVault = null
+        if (vault != null) closeQuietly(vault)
+    }
+
+    private fun closeQuietly(vault: OwnVault) {
+        try {
+            vault.close()
+        } catch (_: Exception) {
+            // Deliberately dropped: see above.
+        }
+    }
+
+    /** The activity is gone for good; the session handle must not outlive it. */
+    override fun onCleared() {
+        cleared = true
+        closeOwnVault()
+        super.onCleared()
     }
 
     fun clearError() = _state.update { it.copy(error = null) }
@@ -190,11 +315,13 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         d.copy(rules = if (exists) d.rules.map { if (it.id == rule.id) rule else it } else d.rules + rule)
     }
 
+    /** Demo only: a real loan is written through the core (Stufe 2, #1430). */
     fun upsertLoan(loan: ManualLoan) = editData { d ->
-        d.copy(loans = if (d.loans.any { it.id == loan.id }) d.loans.map { if (it.id == loan.id) loan else it } else d.loans + loan)
+        val others = d.loans.filterNot { it.accountId == loan.accountId }
+        d.copy(loans = others + loan)
     }
 
-    fun deleteLoan(id: String) = editData { d -> d.copy(loans = d.loans.filterNot { it.id == id }) }
+    fun deleteLoan(accountId: String) = editData { d -> d.copy(loans = d.loans.filterNot { it.accountId == accountId }) }
 
     fun upsertAsset(asset: TangibleAsset) = editData { d ->
         d.copy(assets = if (d.assets.any { it.id == asset.id }) d.assets.map { if (it.id == asset.id) asset else it } else d.assets + asset)
@@ -204,16 +331,16 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
 
     fun deleteRule(ruleId: String) = editData { d -> d.copy(rules = d.rules.filterNot { it.id == ruleId }) }
 
-    /** Applies enabled rules to uncategorized bookings (never overrides manual categories). Returns count changed. */
+    /**
+     * Applies enabled rules: a category only to uncategorized bookings (never overrides manual
+     * categories), tags from every matching rule. Returns count changed.
+     */
     fun applyRules(): Int {
         var changed = 0
         editData { d ->
             val active = d.rules.filter { it.enabled }
             d.copy(bookings = d.bookings.map { b ->
-                if (b.categoryId != null) return@map b
-                val r = active.firstOrNull { it.matches(b) } ?: return@map b
-                changed++
-                b.copy(categoryId = r.categoryId, categoryByRule = true, tagIds = b.tagIds + r.tagIds)
+                applyRulesTo(active, b).also { if (it !== b) changed++ }
             })
         }
         return changed
@@ -225,9 +352,8 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         val scoped = _state.value.scopedAccountIds
         editData { d ->
             d.copy(bookings = d.bookings.map { b ->
-                if (b.categoryId != null || b.accountId !in scoped || !rule.matches(b)) return@map b
-                changed++
-                b.copy(categoryId = rule.categoryId, categoryByRule = true, tagIds = b.tagIds + rule.tagIds)
+                if (b.categoryId != null || b.accountId !in scoped) return@map b
+                applyRulesTo(listOf(rule), b).also { if (it !== b) changed++ }
             })
         }
         return changed
@@ -250,13 +376,48 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
             .groupBy { it.categoryId }
             .mapValues { (_, v) -> -v.sumOf { it.amountCents } }
 
-    fun netWorthCents(): Long {
+    /**
+     * Net worth in [currency] — only that currency, because balances of different currencies are
+     * not converted anywhere in the vault. Adding them would produce a number without a unit.
+     */
+    fun netWorthCents(currency: String = _state.value.data.primaryCurrency()): Long {
         val d = _state.value.data
-        return d.accounts.filterNot { it.hidden }.sumOf { it.balanceCents } +
-            d.assets.sumOf { it.valueCents } - d.loans.sumOf { it.remainingCents }
+        val counted = d.accounts.filter {
+            !it.hidden && it.includeInTotal && it.currency.ifBlank { "EUR" } == currency
+        }
+        val countedIds = counted.map { it.id }.toSet()
+        // A tangible asset whose account is counted is already inside that account's balance; only
+        // assets of **uncounted** accounts (excluded, hidden or absent) never were, and only those
+        // without any account at all are added on top (#1429).
+        val allIds = d.accounts.map { it.id }.toSet()
+        val looseAssets = d.assets.filter { it.accountId.isBlank() || it.accountId !in allIds }
+        // A manual loan is an account whose balance already is the outstanding debt. Its record is
+        // the progress behind that figure, so it counts only when that account is missing from the
+        // snapshot (`allIds`, not `countedIds`): a loan account the user excluded — hidden,
+        // includeInTotal = false, another currency — keeps its debt out of the total too, instead of
+        // sneaking it back in through the record. Same predicate as the Kredite bucket.
+        val looseLoans = d.loans.filter { it.accountId !in allIds }
+        return counted.sumOf { it.balanceCents } + looseAssets.sumOf { it.valueCents } -
+            looseLoans.sumOf { it.remainingCents }
     }
 
     companion object {
+        /**
+         * The core's split (`RuleSet::categorise` / `tags_for`): the category comes from the first
+         * matching rule that sets one, and only for an uncategorized booking; tag-only rules never
+         * categorise. Tags are the union of every matching rule. Returns [b] itself when nothing changes.
+         */
+        fun applyRulesTo(rules: List<Rule>, b: Booking): Booking {
+            val matching = rules.filter { it.matches(b) }
+            val tags = b.tagIds + matching.flatMap { it.tagIds }
+            val category = if (b.categoryId == null) matching.firstOrNull { it.categoryId != null }?.categoryId else null
+            return when {
+                category != null -> b.copy(categoryId = category, categoryByRule = true, tagIds = tags)
+                tags != b.tagIds -> b.copy(tagIds = tags)
+                else -> b
+            }
+        }
+
         fun filterBookings(s: AppUiState): List<Booking> {
             val ids = s.scopedAccountIds
             val f = s.filter

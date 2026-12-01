@@ -97,24 +97,84 @@ pub(super) fn pain_formats(reply: &BankReply, seg_id: &str) -> Vec<String> {
     out
 }
 
-/// Picks the TAN function from the codes allowed by 3920: app/decoupled
-/// methods first (SecureGo plus, pushTAN …), then a fixed preference list,
-/// never 999 (one-step).
-fn choose_tan_function(allowed: &[String], names: &HashMap<String, String>) -> String {
-    let by_name = allowed.iter().find(|a| {
+/// Storage period (days) of a statement parameter segment (HIKAZS / HICAZS):
+/// the first value of its parameters, from the segment of `version`. Another
+/// version's segment only while nothing is `known` yet (0): it must not
+/// replace what the version in use said. `None`: nothing to learn here.
+pub(super) fn storage_days(
+    reply: &BankReply,
+    seg_id: &str,
+    version: u32,
+    known: i64,
+) -> Option<i64> {
+    let days = |s: &Segment| s.get(4, 0).parse().unwrap_or(0);
+    match reply.all(seg_id).filter(|s| s.version() == version).last() {
+        Some(seg) => Some(days(seg)),
+        None if known == 0 => reply.all(seg_id).last().map(days),
+        None => None,
+    }
+}
+
+/// What HITANS says about a two-step function besides its name (#2188).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct TanMethod {
+    /// DK TAN method ("Decoupled", "DecoupledPush", "HHD", …); empty when the bank leaves it out.
+    dk_method: String,
+    /// HITANS v7: most status queries of an app approval and the seconds before the first
+    /// and each further one (0 = not given).
+    max_polls: u32,
+    first_wait: u32,
+    next_wait: u32,
+}
+
+impl TanMethod {
+    /// `Some(true)` for an app approval, `None` when the bank does not say.
+    fn decoupled(&self) -> Option<bool> {
+        (!self.dk_method.is_empty())
+            .then(|| self.dk_method.to_ascii_lowercase().starts_with("decoupled"))
+    }
+
+    /// Takes what `other` states; empty fields keep what is known (v6 after v7 or the other way).
+    fn merge(&mut self, other: TanMethod) {
+        if !other.dk_method.is_empty() {
+            self.dk_method = other.dk_method;
+        }
+        if other.max_polls > 0 {
+            self.max_polls = other.max_polls;
+            self.first_wait = other.first_wait;
+            self.next_wait = other.next_wait;
+        }
+    }
+}
+
+/// Picks the TAN function from the codes allowed by 3920: app approvals first (DK method
+/// "Decoupled" in HITANS; by name – SecureGo plus, pushTAN … – only where the bank leaves that
+/// field empty, #2188), then a fixed preference list, never 999 (one-step).
+fn choose_tan_function(
+    allowed: &[String],
+    names: &HashMap<String, String>,
+    methods: &HashMap<String, TanMethod>,
+) -> String {
+    let decoupled = |a: &String| methods.get(a).and_then(TanMethod::decoupled);
+    let by_name = |a: &&String| {
         let n = names.get(*a).map(|s| s.to_lowercase()).unwrap_or_default();
-        [
-            "decoupled",
-            "securego",
-            "pushtan",
-            "push",
-            "app",
-            "banking-app",
-        ]
+        decoupled(a).is_none()
+            && [
+                "decoupled",
+                "securego",
+                "pushtan",
+                "push",
+                "app",
+                "banking-app",
+            ]
+            .iter()
+            .any(|k| n.contains(k))
+    };
+    let pick = allowed
         .iter()
-        .any(|k| n.contains(k))
-    });
-    if let Some(a) = by_name {
+        .find(|a| decoupled(a) == Some(true))
+        .or_else(|| allowed.iter().find(by_name));
+    if let Some(a) = pick {
         return a.clone();
     }
     // chipTAN: QR (913) shows an image; manual (910) takes a typed code; optical (911) and
@@ -163,14 +223,19 @@ fn trace_tan_parameters(reply: &BankReply) {
     }
 }
 
+/// Versions of `tx` this client implements.
+fn implemented(tx: &str) -> &'static [u32] {
+    IMPLEMENTED
+        .iter()
+        .find(|(k, _)| *k == tx)
+        .map(|(_, v)| *v)
+        .unwrap_or(&[])
+}
+
 impl FinTsConnector {
     /// Highest version of `tx` that both the bank (BPD) and this client support.
     fn negotiated(&self, tx: &str) -> Option<u32> {
-        let ours = IMPLEMENTED
-            .iter()
-            .find(|(k, _)| *k == tx)
-            .map(|(_, v)| *v)
-            .unwrap_or(&[]);
+        let ours = implemented(tx);
         self.st
             .versions
             .get(tx)
@@ -201,8 +266,12 @@ impl FinTsConnector {
         // .09 whenever offered: banks that still list .03 may refuse it
         // (comdirect: "Sepa-Format nicht mehr gültig").
         let has = |suffix: &str| formats.is_some_and(|l| l.iter().any(|f| f.ends_with(suffix)));
+        // comdirect lists only the DK profile `.003.03` for HKCCS and rejects `.001.03`
+        // as not valid any more (#1792): use what the bank lists.
         Some(if has(".001.09") {
             sepa::PainVersion::V09
+        } else if !has(".001.03") && has(".003.03") {
+            sepa::PainVersion::V03Dk
         } else {
             sepa::PainVersion::V03
         })
@@ -210,6 +279,48 @@ impl FinTsConnector {
 
     pub(super) fn bank_supports(&self, tx: &str) -> bool {
         self.negotiated(tx).is_some()
+    }
+
+    /// HKTAN version for the chosen two-step function: the HITANS version that describes it,
+    /// else the highest both sides support (#1641).
+    pub(super) fn hktan_version(&self) -> u32 {
+        self.st
+            .tan_function_versions
+            .get(&self.st.sec_func)
+            .copied()
+            .unwrap_or_else(|| self.version("HKTAN"))
+    }
+
+    /// Seconds before the first and each further status query of an app approval and how many
+    /// queries: the bank's HITANS v7 values for the chosen function (waits 1–30 s, about 5 min
+    /// in all at most), else 3 s and 60 queries (#2188).
+    pub(super) fn decoupled_polling(&self) -> (u32, u32, u32) {
+        match self.st.tan_methods.get(&self.st.sec_func) {
+            Some(m) if m.max_polls > 0 => {
+                let next = m.next_wait.clamp(1, 30);
+                (m.first_wait.clamp(1, 30), next, m.max_polls.min(300 / next))
+            }
+            _ => (3, 3, 60),
+        }
+    }
+
+    /// HKTAN versions both sides support other than the one in use, highest first.
+    pub(super) fn other_hktan_versions(&self) -> Vec<u32> {
+        let current = self.hktan_version();
+        let ours = implemented("HKTAN");
+        let mut out: Vec<u32> = self
+            .st
+            .versions
+            .get("HKTAN")
+            .map(|vs| {
+                vs.iter()
+                    .copied()
+                    .filter(|v| *v != current && ours.contains(v))
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort_unstable_by(|a, b| b.cmp(a));
+        out
     }
 
     /// The bank's two-step functions other than `refused` with their names, best first
@@ -225,7 +336,7 @@ impl FinTsConnector {
             .collect();
         let mut ordered = Vec::new();
         while !rest.is_empty() {
-            let pick = choose_tan_function(&rest, &names);
+            let pick = choose_tan_function(&rest, &names, &self.st.tan_methods);
             rest.retain(|code| *code != pick);
             let name = names.get(&pick).cloned().unwrap_or_default();
             ordered.push((pick, name));
@@ -344,12 +455,20 @@ impl FinTsConnector {
             self.st.kku_no_date_range = p.get(4, 2) == "N";
             self.st.kku_no_account = p.get(4, 3) == "N";
         }
+        // HIKAZS / HICAZS: storage days : … of the version in use (#1043)
+        let kaz = self.st.kaz_storage_days;
+        if let Some(days) = storage_days(reply, "HIKAZS", self.version("HKKAZ"), kaz) {
+            self.st.kaz_storage_days = days;
+        }
+        let caz = self.st.caz_storage_days;
+        if let Some(days) = storage_days(reply, "HICAZS", self.version("HKCAZ"), caz) {
+            self.st.caz_storage_days = days;
+        }
         if crate::depot_debug::enabled() && reply.all("HIPINS").next().is_some() {
-            let card: Vec<String> = ["HKKKU", "DKKKU"]
-                .iter()
-                .filter_map(|t| self.st.tan_required.get(*t).map(|r| format!("{t}={r}")))
-                .collect();
-            crate::depot_debug::log(&format!("fints HIPINS cards: [{}]", card.join(",")));
+            let mut jobs: Vec<(&String, &bool)> = self.st.tan_required.iter().collect();
+            jobs.sort();
+            let jobs: Vec<String> = jobs.iter().map(|(t, r)| format!("{t}={r}")).collect();
+            crate::depot_debug::log(&format!("fints HIPINS: [{}]", jobs.join(",")));
         }
         for cazs in reply.all("HICAZS") {
             for el in &cazs.elements {
@@ -362,6 +481,18 @@ impl FinTsConnector {
             }
             // best (newest) format first: …camt.052.001.08 > …001.02
             self.st.camt_formats.sort_by(|a, b| b.cmp(a));
+        }
+        // A full BPD comes with HIBPA. A new BPD version replaces the learned pain formats and
+        // TAN function versions, so a schema the bank withdrew (e.g. .001.09 from HISPAS) stops being chosen. Replies
+        // without HIBPA (HKTAB, …) and further messages of the same version only add.
+        if let Some(bpa) = reply.first("HIBPA") {
+            let version = bpa.get(1, 0);
+            if !version.is_empty() && version != self.st.bpd_version {
+                self.st.pain_formats.clear();
+                self.st.tan_function_versions.clear();
+                self.st.tan_methods.clear();
+                self.st.bpd_version = version.to_string();
+            }
         }
         for (seg, tx) in [
             ("HICCSS", "HKCCS"),
@@ -380,7 +511,8 @@ impl FinTsConnector {
             ("HIBSES", "HKBSE"),
             ("HIBMES", "HKBME"),
         ] {
-            // Merge across BPD messages (anonymous and authenticated dialog).
+            // Merge across BPD messages of the same BPD version (anonymous and
+            // authenticated dialog); a new version was cleared above.
             for f in pain_formats(reply, seg) {
                 let list = self.st.pain_formats.entry(tx.to_string()).or_default();
                 if !list.contains(&f) {
@@ -396,7 +528,7 @@ impl FinTsConnector {
                     let t = v.text();
                     let targets: &[&str] = if t.contains("pain.001.") {
                         &[
-                            "HKCCS", "HKCUM", "HKCSE", "HKCCM", "HKCDE", "HKCDN", "HKCDL",
+                            "HKCCS", "HKCUM", "HKCSE", "HKCCM", "HKCDE", "HKCDN", "HKCDL", "HKCDB",
                         ]
                     } else if t.contains("pain.008.") {
                         &["HKDSE", "HKDME", "HKDSC", "HKDMC", "HKBSE", "HKBME"]
@@ -456,6 +588,16 @@ impl FinTsConnector {
                 self.st.system_id = id.to_string();
             }
         }
+        // The HITANS version that describes each two-step function (#1641); further replies
+        // of the same BPD version only add, the highest version wins (cleared with HIBPA above)
+        for (code, version) in Self::tan_function_versions(reply) {
+            let known = self.st.tan_function_versions.entry(code).or_default();
+            *known = (*known).max(version);
+        }
+        // DK method and polling limits of each function (#2188), kept the same way
+        for (code, method) in Self::tan_methods(reply) {
+            self.st.tan_methods.entry(code).or_default().merge(method);
+        }
         // Allowed TAN methods for this user.
         if let Some(c) = reply.code("3920") {
             let allowed: Vec<String> =
@@ -464,6 +606,13 @@ impl FinTsConnector {
                     .cloned()
                     .collect();
             let names = self.tan_method_names(reply);
+            // process variant 1 cannot take HKTAN process 4 (login, orders): only a last resort (#1876)
+            let single = Self::single_process_methods(reply);
+            let usable: Vec<String> = allowed
+                .iter()
+                .filter(|a| !single.contains(*a))
+                .cloned()
+                .collect();
             if !allowed.is_empty() {
                 // an init reply carries no HITANS unless the BPD changed: keep the names
                 let known: HashMap<String, String> =
@@ -480,7 +629,11 @@ impl FinTsConnector {
                 && (self.st.sec_func.is_empty() || !allowed.contains(&self.st.sec_func))
             {
                 // Prefer app based / decoupled methods.
-                let pick = choose_tan_function(&allowed, &names);
+                let pick = choose_tan_function(
+                    if usable.is_empty() { &allowed } else { &usable },
+                    &names,
+                    &self.st.tan_methods,
+                );
                 self.st.tan_method_name = names.get(&pick).cloned().unwrap_or_default();
                 self.st.sec_func = pick;
                 // a new function: the bank may take HKTAN in the init again (#1641)
@@ -501,6 +654,76 @@ impl FinTsConnector {
                 }
             }
         }
+    }
+
+    /// TAN functions whose HITANS entry has process variant 1 (code, process, …).
+    fn single_process_methods(reply: &BankReply) -> std::collections::HashSet<String> {
+        let mut out = std::collections::HashSet::new();
+        for s in reply.all("HITANS") {
+            if let Some(el) = s.elements.get(4) {
+                let t: Vec<&str> = el.iter().map(|v| v.text()).collect();
+                for i in 0..t.len().saturating_sub(1) {
+                    if t[i].len() == 3 && t[i].starts_with('9') && t[i + 1] == "1" {
+                        out.insert(t[i].to_string());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// code -> the highest HITANS version describing it, among the HKTAN versions we build.
+    fn tan_function_versions(reply: &BankReply) -> HashMap<String, u32> {
+        let ours = implemented("HKTAN");
+        let mut out: HashMap<String, u32> = HashMap::new();
+        for s in reply.all("HITANS").filter(|s| ours.contains(&s.version())) {
+            if let Some(el) = s.elements.get(4) {
+                let t: Vec<&str> = el.iter().map(|v| v.text()).collect();
+                for i in 0..t.len().saturating_sub(1) {
+                    if t[i].len() == 3
+                        && t[i].starts_with('9')
+                        && (t[i + 1] == "1" || t[i + 1] == "2")
+                    {
+                        let v = out.entry(t[i].to_string()).or_default();
+                        *v = (*v).max(s.version());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// code -> DK method (+3) and, from v7, max. status queries and the waits before the first
+    /// and each further one (+21 … +23) of each two-step function (#2188).
+    fn tan_methods(reply: &BankReply) -> HashMap<String, TanMethod> {
+        let mut out: HashMap<String, TanMethod> = HashMap::new();
+        for s in reply.all("HITANS") {
+            let Some(el) = s.elements.get(4) else {
+                continue;
+            };
+            let t: Vec<&str> = el.iter().map(|v| v.text()).collect();
+            for i in 0..t.len().saturating_sub(5) {
+                if !(t[i].len() == 3
+                    && t[i].starts_with('9')
+                    && (t[i + 1] == "1" || t[i + 1] == "2"))
+                {
+                    continue;
+                }
+                let num =
+                    |k: usize| -> u32 { t.get(i + k).and_then(|v| v.parse().ok()).unwrap_or(0) };
+                let mut m = TanMethod {
+                    dk_method: t[i + 3].to_string(),
+                    ..TanMethod::default()
+                };
+                if s.version() >= 7 {
+                    m.max_polls = num(21);
+                    m.first_wait = num(22);
+                    m.next_wait = num(23);
+                }
+                out.entry(t[i].to_string()).or_default().merge(m);
+            }
+        }
+        out
     }
 
     /// code -> human name, from HITANS (v6/v7: code, process, tech id, ZKA name, ZKA version, name …).

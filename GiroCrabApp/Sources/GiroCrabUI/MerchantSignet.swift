@@ -24,6 +24,12 @@ struct MerchantSignet: View {
         merchant.domainCandidates.joined(separator: "|") + merchant.domain + model.logoProvider + "\(model.logoVersion)"
     }
 
+    /// A logo names the counterparty if it belongs to a person, or if it was set by hand for a
+    /// merchant that is not a known brand (own merchants have `known = false`, #2127).
+    static func logoIsPersonal(isPerson: Bool, known: Bool, domainSource: String) -> Bool {
+        isPerson || (!known && domainSource == "override")
+    }
+
     var body: some View {
         let size = self.size * textScale   // grows with the text size (#343)
         // A logo loaded before "Aus" was picked must vanish at once, not after the task reran (#422).
@@ -32,10 +38,14 @@ struct MerchantSignet: View {
         let logo = model.cachedLogo(for: merchant) ?? (model.onlineLogos ? loaded : nil)
         let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
         let brand = Color(hex: merchant.colorHex)
-        let sharpLogo = logo.flatMap { $0.pixels >= 48 ? $0.image : nil }
+        // A domain set by hand beats the bundled glyph, small favicon or not: a copy of a bundled
+        // merchant keeps its glyph, which would otherwise hide the logo the user asked for.
+        let sharpLogo = logo.flatMap { $0.pixels >= 48 || merchant.domainSource == "override" ? $0.image : nil }
         ZStack {
-            if merchant.isPerson {
-                // private person: calm circular initials, never a company logo
+            // a person shows initials, unless a logo domain was set by hand (the person
+            // guess also catches small firms with a contract)
+            if merchant.isPerson && (merchant.domainSource != "override" || sharpLogo == nil) {
+                // private person: calm circular initials
                 Circle().fill(Theme.personFill)
                 Text(merchant.monogram)
                     .font(.system(size: size * 0.36, weight: .semibold, design: .rounded))
@@ -45,6 +55,9 @@ struct MerchantSignet: View {
                 // downloaded favicon (Google s2, 128 px) – real brand logo
                 shape.fill(Color.white)
                 img.resizable().interpolation(.high).scaledToFit().padding(size * 0.14)
+                    // a logo set by hand for a person or an own merchant can name them
+                    .sensitive(Self.logoIsPersonal(isPerson: merchant.isPerson, known: merchant.known,
+                                                   domainSource: merchant.domainSource) ? .personal : [])
             } else if !merchant.svgPath.isEmpty {
                 // simple-icons vector glyph in the brand colour
                 shape.fill(brand.opacity(0.09))
@@ -55,6 +68,11 @@ struct MerchantSignet: View {
                 // small favicons only for known brands – a guessed domain must deliver a sharp logo
                 shape.fill(Color.white)
                 small.resizable().interpolation(.high).scaledToFit().padding(size * 0.2)
+            } else if !merchant.known && merchant.sfSymbol == "chart.line.uptrend.xyaxis" {
+                shape.fill(brand.opacity(0.09))
+                Image(systemName: merchant.sfSymbol)
+                    .font(.system(size: size * 0.42, weight: .medium))
+                    .foregroundStyle(Color.readable(hex: merchant.colorHex))
             } else if !merchant.known && !categorySymbol.isEmpty {
                 shape.fill(Theme.neutralTile)
                 Image(systemName: categorySymbol)
@@ -68,7 +86,8 @@ struct MerchantSignet: View {
                     .minimumScaleFactor(0.6)
                     .sensitive(merchant.known ? [] : .personal) // initials of an unknown counterparty
             }
-            if !merchant.isPerson {
+            // a person's circle has no frame; a logo set by hand for one gets the tile's
+            if !merchant.isPerson || (merchant.domainSource == "override" && sharpLogo != nil) {
                 shape.strokeBorder(sharpLogo == nil ? brand.opacity(0.16) : Theme.border, lineWidth: 1)
             }
         }

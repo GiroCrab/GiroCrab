@@ -11,6 +11,26 @@ extension View {
         #endif
     }
 
+    /// A checkbox on the Mac; iOS has none and keeps its switch.
+    @ViewBuilder
+    func macCheckbox() -> some View {
+        #if os(macOS)
+        toggleStyle(.checkbox)
+        #else
+        self
+        #endif
+    }
+
+    /// A link on the Mac; iOS has no link style and shows a borderless button (a destructive one in red).
+    @ViewBuilder
+    func macLinkButton() -> some View {
+        #if os(macOS)
+        buttonStyle(.link)
+        #else
+        buttonStyle(.borderless)
+        #endif
+    }
+
     /// Fixed/min sizes are for macOS windows & sheets only; on iOS the sheet fills the screen.
     /// They grow with the text size (#343), like the text in them.
     @ViewBuilder
@@ -56,19 +76,14 @@ struct FormFit: Equatable {
 
 extension View {
     /// Reports a scrolling form's content and visible height into `fit`.
-    /// Needs macOS 15; before that the sheet keeps its fixed height.
     @ViewBuilder
     func reportsFormFit(_ fit: Binding<FormFit>) -> some View {
         #if os(macOS)
-        if #available(macOS 15, *) {
-            onScrollGeometryChange(for: [CGFloat].self) { g in
-                [g.contentSize.height + g.contentInsets.top + g.contentInsets.bottom, g.containerSize.height]
-            } action: { _, h in
-                fit.wrappedValue.content = h[0]
-                fit.wrappedValue.container = h[1]
-            }
-        } else {
-            self
+        onScrollGeometryChange(for: [CGFloat].self) { g in
+            [g.contentSize.height + g.contentInsets.top + g.contentInsets.bottom, g.containerSize.height]
+        } action: { _, h in
+            fit.wrappedValue.content = h[0]
+            fit.wrappedValue.container = h[1]
         }
         #else
         self

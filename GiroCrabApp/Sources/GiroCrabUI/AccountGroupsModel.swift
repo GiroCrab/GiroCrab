@@ -14,7 +14,17 @@ extension Account {
     /// Whether the sidebar row marks the account as outside the overall money
     /// totals (eye.slash + dimming, #337) — its own switch is off, an above
     /// group is excluded or it is archived; `inTotal` is the effective flag.
-    var showsTotalExclusionIndicator: Bool { !inTotal }
+    /// Not for order accounts: being outside is their normal state — the
+    /// context-menu switch shows it.
+    var showsTotalExclusionIndicator: Bool { !inTotal && kind != .order }
+
+    /// What the sidebar row shows as the account's figure. An order account
+    /// outside the money totals shows its evidence value (order sum after
+    /// credits) as a positive number — a minus would read like debt (#337).
+    /// Counted into the totals (or any money account), the signed balance stays.
+    var displayBalanceCents: Int64 {
+        (kind == .order && !inTotal) ? abs(balanceCents) : balanceCents
+    }
 
     /// IBAN and account number without spaces, for sidebar / list search.
     var compactAccountIds: [String] {
@@ -139,10 +149,11 @@ extension AppModel {
             return a.localizedCaseInsensitiveCompare(b) == .orderedAscending
         }.map { key in
             let accounts = buckets[key] ?? []
-            // like the other group sums: only effectively included accounts
-            // count (#337; `inTotal` also covers archiving and the own switch)
+            // like the other group sums: effectively included accounts count, and
+            // order accounts with their evidence value even outside the totals —
+            // unless archived (#337, like the core's sums)
             let balance = accounts
-                .filter { $0.currency == "EUR" && $0.inTotal }
+                .filter { $0.currency == "EUR" && ($0.inTotal || ($0.kind == .order && !$0.isArchived)) }
                 .reduce(Int64(0)) { $0 + $1.balanceCents }
             let symbol: String = {
                 if let cid = accounts.first?.connectionId,
@@ -229,6 +240,14 @@ struct BankGroup: Identifiable {
     var sfSymbol: String
     var balanceCents: Int64
     var accounts: [Account]
+    /// Official website domain of the institution (core: `institutions.rs`) when every account points to the same one.
+    var logoDomain: String? {
+        let domains = Set(accounts.map {
+            institutionDomain(connector: $0.connector, kind: $0.kind, iban: $0.iban, bankName: $0.bankName) ?? ""
+        })
+        guard domains.count == 1, let only = domains.first, !only.isEmpty else { return nil }
+        return only
+    }
 }
 
 /// Group dialogs. One state for all of them, set from menus, ⇧⌘N, the
@@ -288,7 +307,7 @@ enum GroupDialog {
         case .rename(let g): g.name
         case .renameAccount(let a): a.name
         case .editOwner(let a): a.owner
-        case .renameCategory(let c): c.name
+        case .renameCategory(let c): c.editName
         case .renameUncategorized: ""
         default: ""
         }
@@ -344,6 +363,11 @@ enum BankLabelChoice: Hashable, CaseIterable {
 extension Account {
     /// The bank in the sidebar row (#1467): the user's label, else the bank name.
     var sidebarBankName: String { bankLabel ?? bankName }
+
+    /// The subtitle combines the chosen bank label with the distinction for namesakes.
+    func sidebarSubtitle(distinction: String) -> String {
+        [sidebarBankName, distinction].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 }
 
 /// IBAN, else account number, else bank.
@@ -654,7 +678,7 @@ extension AppModel {
         userGroups.first(where: \.isUngrouped) ?? UserGroup(
             uuid: "", name: String(localized: "Ohne Gruppe"), sfSymbol: "tray", colorHex: "",
             sortOrder: .max, includeInTotal: true, inTotal: true, isUngrouped: true,
-            parentUuid: nil, depth: 0, balanceCents: 0, accounts: []
+            parentUuid: nil, depth: 0, balanceCents: 0, balances: [], accounts: []
         )
     }
 

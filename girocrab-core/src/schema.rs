@@ -57,6 +57,48 @@
 //! - 37: one sidebar section per account kind (#1003): the accounts of the old
 //!   section "Giro & Tagesgeld" move to Girokonten, Tagesgeld / Sparen, Festgeld, Bargeld
 //!   and Zahlungsdienste by `accounts.kind`; the old section is removed.
+//! - 38: repair (#998): accounts the MoneyMoney import archived because their last refresh there
+//!   was cancelled (`cancel_tsp`) are active again ([`unarchive_cancelled_refreshes`]), marked
+//!   in `accounts.archive_unknown` until an import or the user settles their state.
+//! - 39: stable split-part identities (#714): `transaction_splits.uuid` (UUIDv5 backfill from
+//!   booking identity and content) and `position`.
+//! - 40: refund links (#714): `refund_links` between bookings or their split parts.
+//! - 41: `transactions.date_ms` (#714): edit stamp of the date of a manual booking, so a date
+//!   edit syncs on its own (neither with the text nor with amount and splits).
+//! - 42: last single-account fetch (#1716): `accounts.last_fetch_unix` (NULL =
+//!   none; the login's `last_sync_unix` still counts for every account).
+//! - 43: settled scheduled orders (#1900): `planned_transfers.settled_ms` (NULL = open), date
+//!   index over `(execution_date, settled_ms)`.
+//! - 44: compatibility fence for offline loans (#1970). Earlier builds cannot
+//!   merge manual loan booking edits or recompute their opening balances.
+//! - 45: the source links of mirrored offline-loan payments (#1970), mapped through
+//!   booking merges and MoneyMoney twin folding.
+//! - 46: crypto holdings (#1836): `crypto_positions` (merged by uuid) and
+//!   `crypto_prices` (the last EUR price per ticker).
+//! - 47: sibling category names may repeat. The schema version prevents older clients
+//!   from reading snapshots that can hold separate categories with the same name.
+//! - 48: explicit category financial roles (#931): `categories.role` (NULL = inherit from
+//!   parent, root default `consumption`) and its sync stamp `categories.role_ms`, seeded
+//!   from `categories.builtin_role` with stamp 0 so user edits win on sync
+//!   ([`category_roles`]): `investment`, `loan` and `neutral` only where `builtin_role`
+//!   decided the classification before; `income` and `salary` as defaults that change no
+//!   classification yet.
+//! - 49: sync stamps for the account kind, owner and original loan amount (#2164):
+//!   `accounts.kind_ms`, `owner_ms` and `initial_balance_ms`; 0 = no user edit yet, so any
+//!   edit from another device wins.
+//! - 50: repair (#1715, #2114): a booking a FinTS account stored twice, under its MT940 and
+//!   its camt id, becomes one row (`connectors::merge_switched_duplicates`). Both stay when
+//!   the MT940 row carries data the repair cannot move (split parts or a newer removal of
+//!   them, documents, refund links, offline-loan payments); loan and securities links move
+//!   to the camt row.
+//! - 51: linked receipts (#590): table `document_links`, references to documents kept outside
+//!   the vault (URL, title, date); synced by `uuid`, unlike the files in `booking_documents`.
+//!   Plus `folded_bookings`, the device-local record of which copy took over a folded booking.
+//! - 52: eigene Kontoart „Bestellkonto" (#337): existing amazon-orders accounts
+//!   become `kind = 'order'` (their own sidebar section), keeping symbol and
+//!   total switch choices.
+//! - 53: field stamp for corrected imported order/refund amounts (#337):
+//!   `transactions.amount_ms`.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -110,7 +152,120 @@ const STEPS: &[Step] = &[
     Step::Sql(crate::merchants::custom::SCHEMA),               // 35: merchant settings (#1373)
     Step::Hook(account_bank_label),                            // 36 (#1467)
     Step::Hook(account_kind_groups),                           // 37 (#1003)
+    Step::Hook(unarchive_cancelled_refreshes),                 // 38: repair (#998)
+    Step::Hook(crate::planning::stable_split_ids),             // 39 (#714)
+    Step::Sql(REFUND_LINKS),                                   // 40 (#714)
+    Step::Hook(manual_date_stamp),                             // 41 (#714)
+    Step::Hook(account_last_fetch),                            // 42 (#1716)
+    Step::Hook(crate::planned::planned_settled),               // 43 (#1900)
+    Step::Sql(""), // 44: offline-loan compatibility fence
+    Step::Hook(crate::offline::loan_payments::migrate), // 45: mirrored payments retain their source
+    Step::Sql(crate::crypto::SCHEMA), // 46: crypto holdings (#1836)
+    Step::Sql(CATEGORY_SIBLING_LOOKUP), // 47
+    Step::Hook(category_roles), // 48 (#931)
+    Step::Hook(account_kind_owner_stamps), // 49 (#2164)
+    Step::Hook(crate::connectors::merge_switched_duplicates), // 50: repair (#1715, #2114)
+    Step::Sql(crate::document_links::SCHEMA), // 51: linked receipts (#590)
+    Step::Hook(order_accounts), // 52 (#337)
+    Step::Hook(booking_amount_stamp), // 53 (#337)
 ];
+
+const CATEGORY_SIBLING_LOOKUP: &str = "
+DROP INDEX IF EXISTS categories_unique_name;
+CREATE INDEX IF NOT EXISTS categories_sibling_name
+    ON categories(parent_id, name COLLATE NOCASE) WHERE deleted_ms IS NULL;
+";
+
+/// Step 48 (#931): user-editable financial role on categories (`categories.role`, NULL = inherit
+/// from parent) and its sync stamp `role_ms`. Seeded from `builtin_role` with stamp 0 so any
+/// explicit user choice on another device wins on sync. Idempotent.
+///
+/// Two purposes. `investment`, `loan` and `neutral` only where `builtin_role` decided the
+/// previous classification (root's role, or any transfer ancestor), so rearranged trees keep
+/// their flows: roots (also below a deleted parent, where the old walk stopped) and transfer
+/// categories at any depth. `income` (root `Einnahmen`) and `salary` (`Gehalt`) are defaults
+/// for later steps of #931 and change no classification yet; `Gehalt` gets `salary` unless a
+/// live ancestor got `investment`, `loan` or `neutral`, because `salary` there would stop the
+/// inheritance of that role.
+///
+/// Only live categories: a deleted one did not count before, and a role on a duplicate
+/// combined into another must not inherit into its survivor unless chosen by the user.
+fn category_roles(conn: &Connection) -> CoreResult<()> {
+    for (col, def) in [("role", "TEXT"), ("role_ms", "INTEGER NOT NULL DEFAULT 0")] {
+        if !has_column(conn, "main", "categories", col)? {
+            conn.execute_batch(&format!("ALTER TABLE categories ADD COLUMN {col} {def};"))?;
+        }
+    }
+    conn.execute_batch(
+        "UPDATE categories SET role = 'investment'
+          WHERE role IS NULL AND role_ms = 0 AND deleted_ms IS NULL
+            AND (parent_id IS NULL OR parent_id NOT IN (SELECT id FROM categories WHERE deleted_ms IS NULL))
+            AND builtin_role IN ('Sparen & Investieren', 'ETF-Sparpläne', 'Aktien');
+         UPDATE categories SET role = 'loan'
+          WHERE role IS NULL AND role_ms = 0 AND deleted_ms IS NULL
+            AND (parent_id IS NULL OR parent_id NOT IN (SELECT id FROM categories WHERE deleted_ms IS NULL))
+            AND builtin_role = 'Kredite & Darlehen';
+         UPDATE categories SET role = 'neutral'
+          WHERE role IS NULL AND role_ms = 0 AND deleted_ms IS NULL
+            AND builtin_role IN ('Umbuchungen', 'import:transfers');
+         UPDATE categories SET role = 'income'
+          WHERE role IS NULL AND role_ms = 0 AND deleted_ms IS NULL
+            AND (parent_id IS NULL OR parent_id NOT IN (SELECT id FROM categories WHERE deleted_ms IS NULL))
+            AND builtin_role = 'Einnahmen';
+         WITH RECURSIVE ancestors(id, ancestor, depth) AS (
+             SELECT id, parent_id, 1 FROM categories WHERE builtin_role = 'Gehalt'
+             UNION ALL
+             SELECT a.id, p.parent_id, a.depth + 1
+               FROM ancestors a
+               JOIN categories p ON p.id = a.ancestor AND p.deleted_ms IS NULL
+              WHERE a.depth < 32
+         )
+         UPDATE categories SET role = 'salary'
+          WHERE role IS NULL AND role_ms = 0 AND deleted_ms IS NULL
+            AND builtin_role = 'Gehalt'
+            AND id NOT IN (
+                SELECT a.id FROM ancestors a
+                  JOIN categories p ON p.id = a.ancestor AND p.deleted_ms IS NULL
+                 WHERE p.role IN ('investment', 'loan', 'neutral'));",
+    )?;
+    Ok(())
+}
+
+/// Step 41 (#714): `transactions.date_ms`, the edit stamp of a manual booking's date.
+/// Idempotent (repair paths run steps again).
+fn manual_date_stamp(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "transactions", "date_ms")? {
+        conn.execute_batch(
+            "ALTER TABLE transactions ADD COLUMN date_ms INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    Ok(())
+}
+
+/// Step 40 (#714): refund links between bookings or their split parts (`crate::refunds`).
+const REFUND_LINKS: &str = "CREATE TABLE IF NOT EXISTS refund_links (
+            id INTEGER PRIMARY KEY,
+            refund_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+            refund_part TEXT NOT NULL DEFAULT '',
+            original_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+            original_part TEXT NOT NULL DEFAULT '',
+            refund_cents INTEGER NOT NULL,
+            original_cents INTEGER NOT NULL,
+            created_ms INTEGER NOT NULL,
+            changed_ms INTEGER NOT NULL,
+            deleted_ms INTEGER,
+            moved INTEGER NOT NULL DEFAULT 0,
+            moved_from_refund_id INTEGER REFERENCES transactions(id) ON DELETE SET NULL,
+            moved_from_refund_part TEXT,
+            moved_from_original_id INTEGER REFERENCES transactions(id) ON DELETE SET NULL,
+            moved_from_original_part TEXT,
+            moved_from_key TEXT NOT NULL DEFAULT '',
+            unlink_id TEXT NOT NULL DEFAULT '',
+            UNIQUE(refund_id, refund_part, original_id, original_part)
+         );
+         CREATE INDEX IF NOT EXISTS refund_links_original ON refund_links(original_id, deleted_ms);
+         CREATE INDEX IF NOT EXISTS refund_links_moved_refund ON refund_links(moved_from_refund_id);
+         CREATE INDEX IF NOT EXISTS refund_links_moved_original ON refund_links(moved_from_original_id);";
 
 /// Step 32 (#980): the account note moves from the vault setting `account.note.<id>` (keyed by
 /// this device's account id and never merged) to `accounts.note` with its edit stamp `note_ms`,
@@ -135,6 +290,46 @@ fn account_notes(conn: &Connection) -> CoreResult<()> {
         [crate::user_groups::MOVED_NOTE_MS],
     )?;
     conn.execute("DELETE FROM settings WHERE key GLOB 'account.note.*'", [])?;
+    Ok(())
+}
+
+/// An archive the app (`set_account_archived`, also the account selection) or the MoneyMoney
+/// import sets carries its time and its stamp from the same second. Step 38 takes an archive
+/// whose time lies more than this before its stamp for one the import of v0.8.5 made.
+pub(crate) const ARCHIVE_STAMP_GAP_MS: i64 = 2000;
+
+/// Step 38 (#998): the MoneyMoney import of v0.8.5 read `cancel_tsp` (when the last refresh of an
+/// account was cancelled there, e.g. a TAN not confirmed) as "closed" and archived accounts that
+/// are in use: they left the totals and syncs skipped them. Such an archive carries MoneyMoney's
+/// earlier time next to the import's stamp (see [`ARCHIVE_STAMP_GAP_MS`]), and the vault merge
+/// copies time and stamp as a pair. Only the import archived that way: accounts that still carry
+/// its reference, and those with its bookings (`mm-…`, not the `mm-switch-…` marks of a switch):
+/// a fetch took them over by IBAN in the meantime (the reference is gone, the archive stayed), or
+/// the import merged into a bank account. One taken over without imported bookings stays; the next
+/// import brings it back when its own MoneyMoney account reports it open.
+/// The reactivation is stamped one millisecond after that wrong archive: the merge carries it to
+/// devices that still hold the archive, an edit made after it (on any device) still wins, and two
+/// devices that repair the same account stamp it alike, so neither takes the other's. Some of these
+/// accounts are closed in MoneyMoney after all, which the vault cannot tell: `archive_unknown`
+/// marks them, so the next import gives them MoneyMoney's state. The mark is part of the archive
+/// state: it syncs with it (a device that gets such an account by merge gets the mark, #1591),
+/// and any later archive choice ends it.
+fn unarchive_cancelled_refreshes(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "accounts", "archive_unknown")? {
+        conn.execute_batch(
+            "ALTER TABLE accounts ADD COLUMN archive_unknown INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    conn.execute(
+        "UPDATE accounts SET archived_unix = NULL, archived_ms = archived_ms + 1, archive_unknown = 1
+          WHERE archived_unix IS NOT NULL AND archived_unix * 1000 < archived_ms - ?1
+            AND deleted_ms IS NULL
+            AND (external_ref LIKE 'moneymoney-db:%'
+                 OR EXISTS (SELECT 1 FROM transactions t
+                             WHERE t.account_id = accounts.id AND t.external_id LIKE 'mm-%'
+                               AND t.external_id NOT LIKE 'mm-switch-%'))",
+        [ARCHIVE_STAMP_GAP_MS],
+    )?;
     Ok(())
 }
 
@@ -883,6 +1078,29 @@ CREATE TABLE loan_links (
 CREATE INDEX loan_links_loan ON loan_links(loan_account_id);
 "#;
 
+/// Step 53: field stamp for corrected imported order/refund amounts.
+fn booking_amount_stamp(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "transactions", "amount_ms")? {
+        conn.execute_batch(
+            "ALTER TABLE transactions ADD COLUMN amount_ms INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    Ok(())
+}
+
+/// Step 52: classify existing Amazon evidence accounts without touching user total choices.
+fn order_accounts(conn: &Connection) -> CoreResult<()> {
+    let has_orders: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM accounts a JOIN bank_connections c ON c.id=a.connection_id WHERE c.connector='amazon-orders')", [], |r| r.get(0))?;
+    if !has_orders {
+        return Ok(());
+    }
+    let (name, symbol, order) = crate::connectors::group_for(crate::models::AccountKind::Order);
+    let group = crate::vault::Vault::ensure_group(conn, name, symbol, order)?;
+    conn.execute("UPDATE accounts SET kind='order', group_id=?1, sf_symbol=CASE WHEN sf_symbol='envelope.circle' AND symbol_ms=0 THEN 'shippingbox' ELSE sf_symbol END
+        WHERE connection_id IN (SELECT id FROM bank_connections WHERE connector='amazon-orders')", [group])?;
+    Ok(())
+}
+
 /// Step 34 (#337): per-account switch for the overall money totals, with its
 /// sync stamp. The one-time refill puts the order connector's existing
 /// accounts out of the totals (a Bestellkonto is a proof account, not a money
@@ -913,6 +1131,33 @@ fn account_bank_label(conn: &Connection) -> CoreResult<()> {
         conn.execute_batch(
             "ALTER TABLE accounts ADD COLUMN bank_label_ms INTEGER NOT NULL DEFAULT 0;",
         )?;
+    }
+    Ok(())
+}
+
+/// Step 49 (#2164): edit stamps for the account kind, owner and original loan
+/// amount, so a change on one device reaches the others (the newer edit wins).
+/// Idempotent like the other column steps. Development builds of this change
+/// numbered it 47, so such a vault never ran [`CATEGORY_SIBLING_LOOKUP`]: run it
+/// here as well (it is idempotent too).
+fn account_kind_owner_stamps(conn: &Connection) -> CoreResult<()> {
+    for col in ["kind_ms", "owner_ms", "initial_balance_ms"] {
+        if !has_column(conn, "main", "accounts", col)? {
+            conn.execute_batch(&format!(
+                "ALTER TABLE accounts ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0;"
+            ))?;
+        }
+    }
+    conn.execute_batch(CATEGORY_SIBLING_LOOKUP)?;
+    Ok(())
+}
+
+/// Step 39 (#1716): when an account was last fetched on its own ("<Konto>
+/// abrufen"). The login's `last_sync_unix` stays as it is then, so the other
+/// accounts do not count as fresh; the account shows the later of the two.
+fn account_last_fetch(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "accounts", "last_fetch_unix")? {
+        conn.execute_batch("ALTER TABLE accounts ADD COLUMN last_fetch_unix INTEGER;")?;
     }
     Ok(())
 }
@@ -1139,7 +1384,210 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 37);
+        assert_eq!(SCHEMA_VERSION, 53);
+    }
+
+    /// #2164: step 49 adds the three account stamps at 0 and leaves the category roles of
+    /// step 48 alone; running it again changes nothing.
+    #[test]
+    fn account_stamps_step_adds_columns_at_zero() {
+        let mut conn = schema_at(48);
+        conn.execute_batch(
+            "INSERT INTO categories(id, parent_id, name, role, role_ms)
+             VALUES (1, NULL, 'Eigene', 'neutral', 700);",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        for col in ["kind_ms", "owner_ms", "initial_balance_ms"] {
+            assert!(has_column(&conn, "main", "accounts", col).unwrap(), "{col}");
+            let dflt: String = conn
+                .query_row(
+                    "SELECT dflt_value FROM pragma_table_info('accounts') WHERE name = ?1",
+                    [col],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(dflt, "0", "{col}");
+        }
+        let role: (String, i64) = conn
+            .query_row(
+                "SELECT role, role_ms FROM categories WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(role, ("neutral".into(), 700));
+        account_kind_owner_stamps(&conn).unwrap();
+    }
+
+    /// #2164: development builds numbered the account stamps step 47. Their vault sits at
+    /// version 47 without main's step 47, so step 49 drops the unique sibling-name index too.
+    #[test]
+    fn a_vault_of_the_old_step_47_numbering_loses_the_unique_category_index() {
+        let mut conn = schema_at(46);
+        account_kind_owner_stamps_without_lookup(&conn);
+        conn.pragma_update(None, "user_version", 47_i64).unwrap();
+        let index = |conn: &Connection, name: &str| -> bool {
+            conn.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                [name],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+                > 0
+        };
+        assert!(index(&conn, "categories_unique_name"));
+        migrate(&mut conn).unwrap();
+        assert!(!index(&conn, "categories_unique_name"));
+        assert!(index(&conn, "categories_sibling_name"));
+    }
+
+    /// What the old step 47 of the development builds did: only the three columns.
+    fn account_kind_owner_stamps_without_lookup(conn: &Connection) {
+        for col in ["kind_ms", "owner_ms", "initial_balance_ms"] {
+            conn.execute_batch(&format!(
+                "ALTER TABLE accounts ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0;"
+            ))
+            .unwrap();
+        }
+    }
+
+    /// #931: step 48 adds `categories.role` and `categories.role_ms` and seeds built-in
+    /// categories from `builtin_role` with stamp 0, leaving custom categories `NULL`.
+    #[test]
+    fn category_roles_backfill_from_builtin_role() {
+        let mut conn = schema_at(47);
+        conn.execute_batch(
+            "INSERT INTO categories(id, parent_id, name, builtin_role) VALUES
+               (1, NULL, 'Sparen & Investieren', 'Sparen & Investieren'),
+               (2, 1, 'ETF-Sparpläne', 'ETF-Sparpläne'),
+               (3, NULL, 'Kredite & Darlehen', 'Kredite & Darlehen'),
+               (4, NULL, 'Umbuchungen', 'Umbuchungen'),
+               (5, NULL, 'Geldtransit', 'import:transfers'),
+               (6, NULL, 'Einnahmen', 'Einnahmen'),
+               (7, 6, 'Gehalt', 'Gehalt'),
+               (8, NULL, 'Lebensmittel', 'Lebensmittel'),
+               (9, NULL, 'Eigene Kategorie', NULL),
+               (10, NULL, 'ETF-Sparpläne', 'ETF-Sparpläne'),
+               (11, 4, 'Gehalt (unter Umbuchungen)', 'Gehalt'),
+               (12, 9, 'Sparen (unter eigener Wurzel)', 'Sparen & Investieren'),
+               (13, 9, 'Kredite (unter eigener Wurzel)', 'Kredite & Darlehen'),
+               (14, 9, 'Umbuchungen (verschachtelt)', 'Umbuchungen'),
+               (15, 1, 'Gehalt (unter Sparen)', 'Gehalt'),
+               (16, 3, 'Gehalt (unter Kredite)', 'Gehalt'),
+               (19, 9, 'Gehalt (unter eigener Wurzel)', 'Gehalt'),
+               (20, 4, 'Lebender Zwischenordner', NULL),
+               (21, 20, 'Gehalt (unter lebendem Zwischenordner)', 'Gehalt');
+             INSERT INTO categories(id, parent_id, name, builtin_role, deleted_ms) VALUES
+               (17, 4, 'Gelöschte Zwischenkategorie', NULL, 1);
+             INSERT INTO categories(id, parent_id, name, builtin_role) VALUES
+               (18, 17, 'Gehalt (unter gelöschter Zwischenkategorie)', 'Gehalt'),
+               (22, 17, 'Kredite (unter gelöschtem Ordner)', 'Kredite & Darlehen');",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let read = |id: i64| -> (Option<String>, i64) {
+            conn.query_row(
+                "SELECT role, role_ms FROM categories WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(read(1), (Some("investment".into()), 0));
+        assert_eq!(read(2), (None, 0));
+        assert_eq!(read(3), (Some("loan".into()), 0));
+        assert_eq!(read(4), (Some("neutral".into()), 0));
+        assert_eq!(read(5), (Some("neutral".into()), 0));
+        assert_eq!(read(6), (Some("income".into()), 0));
+        assert_eq!(read(7), (Some("salary".into()), 0));
+        assert_eq!(read(8), (None, 0));
+        assert_eq!(read(9), (None, 0));
+        assert_eq!(read(10), (Some("investment".into()), 0));
+        assert_eq!(read(11), (None, 0));
+        assert_eq!(read(12), (None, 0));
+        assert_eq!(read(13), (None, 0));
+        assert_eq!(read(14), (Some("neutral".into()), 0));
+        assert_eq!(read(15), (None, 0));
+        assert_eq!(read(16), (None, 0));
+        assert_eq!(read(18), (Some("salary".into()), 0));
+        assert_eq!(read(19), (Some("salary".into()), 0));
+        assert_eq!(read(20), (None, 0));
+        assert_eq!(read(21), (None, 0));
+        assert_eq!(read(22), (Some("loan".into()), 0));
+        // Idempotent: re-running never overwrites an explicit role or an explicit
+        // reset to inherit (`role = NULL, role_ms > 0`).
+        conn.execute(
+            "UPDATE categories SET role = 'consumption', role_ms = 500 WHERE id = 4",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE categories SET role = NULL, role_ms = 600 WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        category_roles(&conn).unwrap();
+        assert_eq!(read(4), (Some("consumption".into()), 500));
+        assert_eq!(read(1), (None, 600));
+    }
+
+    /// #998: what the MoneyMoney import archived from `cancel_tsp` is active again and noted for
+    /// the next import, also once a fetch took it over (its bookings show the import); an account
+    /// the user archived, a deleted one, an archive from before the stamps and a bank account
+    /// without imported bookings stay as they are.
+    #[test]
+    fn accounts_archived_for_a_cancelled_refresh_are_reactivated() {
+        let mut conn = schema_at(37);
+        conn.execute_batch(
+            "INSERT INTO account_groups(name,sf_symbol,sort_order) VALUES ('Konten','building.columns',1);
+             INSERT INTO accounts(group_id,external_ref,name,archived_unix,archived_ms,deleted_ms) VALUES
+               (1,'moneymoney-db:1','Girokonto',1790000000,1790001000123,NULL),
+               (1,'moneymoney-db:2','Alte Karte',1790002000,1790002000456,NULL),
+               (1,'moneymoney-db:3','Gelöscht',1790000000,1790001000123,1790003000000),
+               (1,'moneymoney-db:4','Früher archiviert',1700000000,0,NULL),
+               (1,'DE89370400440532013000','Bankkonto',1790000000,1790001000123,NULL),
+               (1,'DE02120300000000202051','Übernommen',1790000000,1790001000123,NULL),
+               (1,'DE02500105170137075030','Umgestellt',1790000000,1790001000123,NULL);
+             INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+                 SELECT id, 'mm-abc-1', '2026-01-01', -5 FROM accounts WHERE name = 'Übernommen';
+             INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+                 SELECT id, 'mm-switch-pending-hold-1', '2026-01-01', -5 FROM accounts WHERE name = 'Umgestellt';",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        // (id, archived_unix, archived_ms)
+        let row = |name: &str| {
+            conn.query_row(
+                "SELECT id, archived_unix, archived_ms FROM accounts WHERE name = ?1",
+                [name],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Option<i64>>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        let (giro, archived, stamp) = row("Girokonto");
+        assert_eq!(archived, None);
+        // just after the wrong archive: the merge carries it, a later edit wins
+        assert_eq!(stamp, 1790001000124);
+        assert_eq!(row("Alte Karte").1, Some(1790002000));
+        assert_eq!(row("Gelöscht").1, Some(1790000000));
+        assert_eq!(row("Früher archiviert").1, Some(1700000000));
+        assert_eq!(row("Bankkonto").1, Some(1790000000));
+        // the mark of a switch is no imported booking
+        assert_eq!(row("Umgestellt").1, Some(1790000000));
+        // taken over by a fetch: the import's reference is gone, its bookings show it
+        let (adopted, archived, _) = row("Übernommen");
+        assert_eq!(archived, None);
+        assert_eq!(
+            crate::importers::moneymoney_db::archive_unknown(&conn).unwrap(),
+            vec![giro, adopted]
+        );
     }
 
     /// A vault that an early draft migrated as version 15 (scheduled transfers

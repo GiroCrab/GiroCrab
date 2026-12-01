@@ -15,12 +15,12 @@ import Foundation
 ///                         "Portal-Struktur prüfen"; also GIROCRAB_DEVELOPER=1
 ///  --try-add-bank <name>  (developer, with --fresh-vault) add a bank on start,
 ///                         e.g. 1822direkt, to see the setup form
-///  --select <text>        (demo) preselect the account whose name contains <text>
+///  --select <text>        (demo) preselect the account (or user group) whose name contains <text>
 ///  --demo-inspector-edit (demo) open the right-hand inspector in its edit mode (#448)
 ///  --demo-sheet account-selection|transfer|moneymoney|moneymoney-db|recurring|print|export|rules|palette|
 ///               categorizer|payee-match|payee-close|payee-nomatch|error|rule-edit|icon-color|category|icon-color-category|
 ///               asset|asset-edit|asset-values|asset-quantities|mandate|collection|collection-files|mandate-select|
-///               tags|tags-accounts|tag-filter|rule-tags|position-history
+///               tags|tags-accounts|tag-filter|rule-tags|position-history|split|sync-run|sync-run-done
 ///                         (demo) open that sheet pre-filled with fictional data,
 ///                         for README / PR screenshots
 ///  --demo-settings general|banks|groups|documents|security|external[:edit|:add|:remove|:select]
@@ -74,10 +74,10 @@ public struct LaunchOptions: Sendable {
     /// accuracy report of the category suggestions (#664, counts only) to this file
     public var evalSuggestions: String?
     public var tryAddBank: String?
-    /// (demo) preselect the account whose name contains this text
+    /// (demo) preselect the account (or user group) whose name contains this text
     public var selectAccount: String?
     /// (demo) preselect the booking whose merchant/counterparty contains this text
-    /// (in „Belege & Postbox“: the document whose title contains it)
+    /// (in „Belege & Postbox“: the document whose title contains it; on the iPhone it also opens the booking sheet)
     public var pickBooking: String?
     /// (demo) `--depot-tab activities|plans`: tab of the securities depot view
     public var depotTab: String?

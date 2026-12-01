@@ -51,7 +51,7 @@
 //! without a user choice the colour is derived from the account's sync
 //! identity, so every device shows the same colour without storing it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -60,7 +60,8 @@ use crate::dates::now_ms;
 use crate::error::{CoreError, CoreResult};
 use crate::fnv::Fnv1a64;
 use crate::i18n::{tr, trf};
-use crate::models::{Account, UserGroup};
+use crate::models::AccountKind;
+use crate::models::{Account, CurrencyAmount, UserGroup};
 use crate::schema::has_column;
 use crate::vault::Vault;
 
@@ -517,6 +518,33 @@ pub(crate) fn pass_bank_label_on(conn: &Connection, from: i64, to: i64) -> CoreR
     Ok(())
 }
 
+/// When an archive state (`?2` archive time, `?3` stamp, `?4` the #998 mark
+/// "state unknown", `archive_unknown`) wins over an account's own: a newer
+/// stamp; on an equal one (the same repair, then an import here or there that
+/// found the account open) the known state, between two known ones the larger
+/// archive time (archived over active), so both directions end alike.
+const ARCHIVE_WINS: &str = "(archived_ms < ?3 OR (archived_ms = ?3 AND (archive_unknown > ?4
+     OR (archive_unknown = ?4 AND IFNULL(archived_unix, -1) < IFNULL(?2, -1)))))";
+
+/// The archive state of a folded twin, mark included, goes on to its bank
+/// account when it wins there (#1691): MoneyMoney's "closed" is the user's
+/// flag, so a bank still delivering the account proves nothing.
+pub(crate) fn pass_archive_on(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
+    let (archived, stamp, unknown): (Option<i64>, i64, bool) = conn.query_row(
+        "SELECT archived_unix, archived_ms, archive_unknown != 0 FROM accounts WHERE id = ?1",
+        [from],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    conn.execute(
+        &format!(
+            "UPDATE accounts SET archived_unix = ?2, archived_ms = ?3, archive_unknown = ?4
+              WHERE id = ?1 AND {ARCHIVE_WINS}"
+        ),
+        params![to, archived, stamp, unknown],
+    )?;
+    Ok(())
+}
+
 /// The note of account `from` merged into account `to` (a folded twin's note
 /// goes to its bank account).
 pub(crate) fn pass_note_on(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
@@ -573,31 +601,34 @@ pub(crate) fn merge_attached(
     // A←B and B←A end up identical.
     // (`merge_other_vault` migrates the other file first, so it has all columns.)
     let mut changed = tx.execute(&group_upsert_sql(), [])? as u32;
+    // accounts whose archive state this merge changed: a folded twin among them
+    // passes it on after the loop, once the bank row's own (maybe fresh) write is in
+    let mut archive_changed = Vec::new();
     #[allow(clippy::type_complexity)]
     let rows: Vec<(
         (i64, Option<String>, i64, i64, String, i64, Option<String>, i64),
         (Option<i64>, i64, String, i64, String, i64),
-        (bool, i64, Option<String>, i64),
+        (bool, i64, Option<String>, i64, bool, Option<i64>),
     )> = tx
         .prepare(
             // includes soft-deleted rows (vault merge)
             "SELECT id, user_group_uuid, user_sort_order, placement_ms, name, name_ms, color_hex, color_ms,
                     archived_unix, archived_ms, sf_symbol, symbol_ms, note, note_ms,
-                    include_in_total != 0, total_ms, bank_label, bank_label_ms
+                    include_in_total != 0, total_ms, bank_label, bank_label_ms, archive_unknown != 0, last_fetch_unix
              FROM other.accounts",
         )?
         .query_map([], |r| {
             Ok((
                 (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?),
                 (r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?, r.get(13)?),
-                (r.get(14)?, r.get(15)?, r.get(16)?, r.get(17)?),
+                (r.get(14)?, r.get(15)?, r.get(16)?, r.get(17)?, r.get(18)?, r.get(19)?),
             ))
         })?
         .collect::<Result<_, _>>()?;
     for (
         (oid, uuid, order, placed, name, named, color, colored),
         (archived, archived_ms, symbol, symbol_ms, note, noted),
-        (in_total, total_ms, label, label_ms),
+        (in_total, total_ms, label, label_ms, unknown, last_fetch),
     ) in rows
     {
         let Some(&id) = acc_map.get(&oid) else {
@@ -618,10 +649,20 @@ pub(crate) fn merge_attached(
             "UPDATE accounts SET color_hex = ?2, color_ms = ?3 WHERE id = ?1 AND (?4 OR color_ms < ?3)",
             params![id, color, colored, fresh],
         )? as u32;
-        changed += tx.execute(
-            "UPDATE accounts SET archived_unix = ?2, archived_ms = ?3 WHERE id = ?1 AND (?4 OR archived_ms < ?3)",
-            params![id, archived, archived_ms, fresh],
-        )? as u32;
+        // the #998 mark "state unknown" (`archive_unknown`) is part of the archive state and
+        // goes with it (`ARCHIVE_WINS`). Chosen on a twin folded here, it goes on to the
+        // bank account, like the note (#1691).
+        let archive_rows = tx.execute(
+            &format!(
+                "UPDATE accounts SET archived_unix = ?2, archived_ms = ?3, archive_unknown = ?4
+                  WHERE id = ?1 AND (?5 OR {ARCHIVE_WINS})"
+            ),
+            params![id, archived, archived_ms, unknown, fresh],
+        )?;
+        if archive_rows > 0 {
+            archive_changed.push(id);
+        }
+        changed += archive_rows as u32;
         // total switch (#337): the one field merge of value and stamp — newer
         // stamp wins, an equal stamp breaks the tie towards `true` (like the
         // group flag), inserted accounts take both unconditionally
@@ -644,6 +685,15 @@ pub(crate) fn merge_attached(
             pass_bank_label_on(tx, id, bank)?;
         }
         changed += label_rows as u32;
+        // last single-account fetch (#1716): the later time wins, so every
+        // device ends up with the same one; no stamp needed
+        if let Some(fetched) = last_fetch {
+            changed += tx.execute(
+                "UPDATE accounts SET last_fetch_unix = ?2
+                  WHERE id = ?1 AND (last_fetch_unix IS NULL OR last_fetch_unix < ?2)",
+                params![id, fetched],
+            )? as u32;
+        }
         // only a user's choice travels; the type's default stays local
         changed += tx.execute(
             "UPDATE accounts SET sf_symbol = ?2, symbol_ms = ?3 WHERE id = ?1 AND symbol_ms < ?3",
@@ -664,6 +714,13 @@ pub(crate) fn merge_attached(
             pass_note_on(tx, id, bank)?;
         }
         changed += note_rows;
+    }
+    // a twin folded here passes its archive state on (#1691): a fresh bank row
+    // later in the loop would otherwise overwrite it, depending on row order
+    for id in archive_changed {
+        if let Some(bank) = crate::sync_merge::twins::folded_into(tx, id)? {
+            pass_archive_on(tx, id, bank)?;
+        }
     }
     changed += combine_same_names(tx)?;
     changed += follow_merges(tx)?;
@@ -1018,17 +1075,68 @@ impl Vault {
         // (own switch, group, archiving). Review point on #1100: an excluded
         // group's header keeps showing its own balance — the exclusion only
         // pulls it out of the overview figures, never zeroes its own sum.
+        // Order accounts (Bestellkonten) are evidence accounts: their balance
+        // is the evidence value, so a group of order accounts sums it even
+        // while the overall money totals keep them out — no double counting:
+        // Verfügbar / wealth / dashboard filter exactly as before (#337).
+        // an account without a currency counts as EUR, codes upper case,
+        // like „Alle Konten“ (#2154)
+        let code = |a: &Account| -> String {
+            if a.currency.is_empty() {
+                "EUR".into()
+            } else {
+                a.currency.to_ascii_uppercase()
+            }
+        };
         let sum = |v: &[Account]| {
             v.iter()
-                .filter(|a| a.currency == "EUR" && a.in_total)
+                .filter(|a| {
+                    code(a) == "EUR"
+                        && (a.in_total
+                            || (a.kind == AccountKind::Order && a.archived_unix.is_none()))
+                })
                 .map(|a| a.balance_cents)
                 .sum()
         };
         let sum_own = |v: &[Account]| {
             v.iter()
-                .filter(|a| a.currency == "EUR" && a.include_in_total && a.archived_unix.is_none())
+                .filter(|a| {
+                    code(a) == "EUR"
+                        && (a.include_in_total || a.kind == AccountKind::Order)
+                        && a.archived_unix.is_none()
+                })
                 .map(|a| a.balance_cents)
                 .sum()
+        };
+        // the same rules per currency (#1844) as `sum` / `sum_own`: order accounts
+        // add their evidence value unless archived; `own` = like `sum_own`
+        let per_currency = |v: &[Account], own: bool| -> BTreeMap<String, i64> {
+            let mut m = BTreeMap::new();
+            for a in v {
+                let counts = if own {
+                    (a.include_in_total || a.kind == AccountKind::Order)
+                        && a.archived_unix.is_none()
+                } else {
+                    a.in_total || (a.kind == AccountKind::Order && a.archived_unix.is_none())
+                };
+                if counts {
+                    *m.entry(code(a)).or_insert(0) += a.balance_cents;
+                }
+            }
+            m
+        };
+        // other currencies alphabetically, EUR last (like „Alle Konten“)
+        let amounts = |mut m: BTreeMap<String, i64>| -> Vec<CurrencyAmount> {
+            let eur = m.remove("EUR");
+            let mut v: Vec<CurrencyAmount> = m
+                .into_iter()
+                .map(|(currency, cents)| CurrencyAmount { currency, cents })
+                .collect();
+            v.extend(eur.map(|cents| CurrencyAmount {
+                currency: "EUR".into(),
+                cents,
+            }));
+            v
         };
         let (parents, excluded) = {
             let db = self.db()?;
@@ -1041,6 +1149,8 @@ impl Vault {
             children.entry(parent).or_default().push(i);
         }
         let mut out: Vec<UserGroup> = Vec::with_capacity(groups.len() + 1);
+        // per-currency sums, parallel to `out`
+        let mut currencies: Vec<BTreeMap<String, i64>> = Vec::with_capacity(groups.len());
         // (index into `groups`, depth); a group's subgroups follow it
         let mut stack: Vec<(usize, u32)> = children
             .get(&None)
@@ -1052,12 +1162,14 @@ impl Vault {
             if let Some(kids) = children.get(&Some(uuid.as_str())) {
                 stack.extend(kids.iter().rev().map(|k| (*k, depth + 1)));
             }
+            currencies.push(per_currency(&accs, excluded.contains(uuid)));
             out.push(UserGroup {
                 balance_cents: if excluded.contains(uuid) {
                     sum_own(&accs)
                 } else {
                     sum(&accs)
                 },
+                balances: Vec::new(),
                 uuid: uuid.clone(),
                 name: name.clone(),
                 sf_symbol: sf_symbol.clone(),
@@ -1086,7 +1198,13 @@ impl Vault {
             }
             if let Some(p) = out[i].parent_uuid.as_ref().and_then(|p| index.get(p)) {
                 out[*p].balance_cents += out[i].balance_cents;
+                for (currency, cents) in currencies[i].clone() {
+                    *currencies[*p].entry(currency).or_insert(0) += cents;
+                }
             }
+        }
+        for (g, m) in out.iter_mut().zip(currencies) {
+            g.balances = amounts(m);
         }
         let rest = members(None);
         if !rest.is_empty() {
@@ -1102,6 +1220,7 @@ impl Vault {
                 parent_uuid: None,
                 depth: 0,
                 balance_cents: sum(&rest),
+                balances: amounts(per_currency(&rest, false)),
                 accounts: rest,
             });
         }
@@ -1434,9 +1553,11 @@ fn renumber(tx: &Connection, ids: &[i64]) -> CoreResult<()> {
 
 /// [`Vault::set_account_archived`] on a held connection; the number of accounts
 /// changed (0: no such account). Time and stamp come from the same second, and
-/// archiving an archived account keeps both: the MoneyMoney import of v0.8.5
-/// left archives whose time lies before their stamp (#998), and an archive made
-/// here must never look like one of those.
+/// archiving an archived account keeps both: the #998 repair (schema step 38)
+/// tells the old MoneyMoney import's archives by a gap between them. Confirming
+/// such an archive renews both, so neither the repair nor an import undoes it.
+/// The state is chosen now: a MoneyMoney import keeps it from now on (#890,
+/// `archive_unknown` ends).
 pub(crate) fn set_archived_inner(
     conn: &Connection,
     account_id: i64,
@@ -1444,10 +1565,13 @@ pub(crate) fn set_archived_inner(
 ) -> CoreResult<usize> {
     let now = now_ms();
     Ok(conn.execute(
-        "UPDATE accounts SET archived_unix = CASE WHEN ?2 THEN IFNULL(archived_unix, ?3) END,
-                             archived_ms = CASE WHEN ?2 AND archived_unix IS NOT NULL THEN archived_ms ELSE ?4 END
+        "UPDATE accounts SET archived_unix = CASE WHEN ?2 THEN CASE WHEN archived_unix IS NOT NULL
+                                 AND archived_unix * 1000 >= archived_ms - ?5 THEN archived_unix ELSE ?3 END END,
+                             archived_ms = CASE WHEN ?2 AND archived_unix IS NOT NULL
+                                 AND archived_unix * 1000 >= archived_ms - ?5 THEN archived_ms ELSE ?4 END,
+                             archive_unknown = 0
          WHERE id = ?1",
-        params![account_id, archived, now / 1000, now],
+        params![account_id, archived, now / 1000, now, crate::schema::ARCHIVE_STAMP_GAP_MS],
     )?)
 }
 

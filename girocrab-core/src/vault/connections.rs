@@ -180,6 +180,11 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         })?
         .collect::<Result<Vec<_>, _>>()?
     };
+    // Join all equivalent sources before removing any node. Several bookings
+    // in this account can be intermediate nodes in the same alias tree.
+    for &(keep_id, duplicate_id, ..) in &pairs {
+        crate::offline::loan_payments::move_source(conn, duplicate_id, keep_id)?;
+    }
     for (k, o, same_amount, cat, src, rule, checked, note, salary) in pairs {
         conn.execute(
             "UPDATE transactions SET
@@ -198,12 +203,19 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
             [k],
             |r| r.get(0),
         )?;
+        let source_had_splits: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)",
+            [o],
+            |r| r.get(0),
+        )?;
         if same_amount && !keep_has_splits {
             conn.execute(
                 "UPDATE transaction_splits SET transaction_id = ?1 WHERE transaction_id = ?2",
                 params![k, o],
             )?;
         }
+        crate::refunds::fold_booking(conn, o, k, same_amount, source_had_splits)?;
+        crate::offline::loan_payments::retire_source(conn, o, k)?;
         // a loan link of `keep` wins (transaction_id is the key)
         conn.execute(
             "UPDATE OR IGNORE loan_links SET transaction_id = ?1 WHERE transaction_id = ?2",
@@ -213,6 +225,10 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
             "UPDATE booking_documents SET booking_id = ?1 WHERE booking_id = ?2",
             params![k, o],
         )?;
+        // linked receipts (#590) move with the booking, like its documents.
+        // Unlike those they are merged between devices: the move is stamped,
+        // or another device would bring the old booking back.
+        crate::document_links::hand_over(conn, o, k)?;
     }
     // bookings only in `dup` move over unchanged (with splits / links / documents)
     conn.execute(
@@ -232,6 +248,10 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
     conn.execute(
         "UPDATE booking_documents SET account_id = ?1 WHERE account_id = ?2",
         params![keep, dup],
+    )?;
+    conn.execute(
+        crate::document_links::MOVE_ACCOUNT_SQL,
+        params![dup, keep, crate::document_links::new_move_mark()],
     )?;
     conn.execute(
         "UPDATE loan_links SET loan_account_id = ?1 WHERE loan_account_id = ?2",
@@ -330,6 +350,7 @@ fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
                         merge_duplicate_account(conn, t, acc_id)?;
                         // only true duplicates are left; their data now lives on `t`
                         conn.execute("DELETE FROM accounts WHERE id = ?1", [acc_id])?;
+                        crate::offline::loan_payments::reconcile(conn)?;
                     }
                     None => {
                         conn.execute(
@@ -503,6 +524,37 @@ impl Vault {
         };
         tx.commit()?;
         Ok(DocumentResortResult { resorted, linked })
+    }
+
+    /// Clears the Trade Republic history cursors so the next sync starts from the beginning.
+    pub fn reset_trade_republic_history(&self, connection_id: i64) -> Result<(), CoreError> {
+        let db = self.db()?;
+        let connector: String = db.query_row(
+            "SELECT connector FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+            [connection_id],
+            |r| r.get(0),
+        )?;
+        if connector != ConnectorKind::TradeRepublic.as_str() {
+            return Err(CoreError::invalid(tr("Kein Trade-Republic-Zugang.")));
+        }
+        let state = connection_state(&db, connection_id)?;
+        update_state(&db, connection_id, &state, |o| {
+            for key in [
+                "trade_history_v3_before",
+                "trade_history_v3_complete",
+                "trade_history_v3_retry",
+                "trade_retry_rows_v1",
+                "transaction_history_cursor_v1",
+                "doc_listing_cursor_v1",
+                // the Activity Log is listed to its end once more
+                "doc_listing_complete_v1",
+            ] {
+                if let Some(mut value) = o.remove(key) {
+                    wipe(&mut value);
+                }
+            }
+            o.insert("doc_listing_open_v1".into(), serde_json::json!(true));
+        })
     }
 
     pub fn connection_status(&self, connection_id: i64) -> Result<ConnectionStatus, CoreError> {
@@ -756,12 +808,14 @@ impl Vault {
                       WHERE transactions.id = ?1",
                     params![live, stale],
                 )?;
+                crate::refunds::move_booking(&tx, stale, live)?;
             }
             tx.execute(
                 "UPDATE transactions SET external_id = 'switch-stale-' || id || ':' || substr(external_id, 11)
                   WHERE id = ?1",
                 [stale],
             )?;
+            crate::document_links::hand_over(&tx, stale, live)?;
             if !deleted {
                 crate::sync_merge::soft_delete_booking(&tx, stale)?;
             }
@@ -832,6 +886,194 @@ mod tests {
     use crate::models::BookingFilter;
 
     #[test]
+    fn duplicate_account_fold_preserves_refund_parts_only_for_matching_amounts() {
+        for (same_amount, whole) in [(true, false), (false, false), (true, true), (false, true)] {
+            let dir = crate::test_support::TempDir::new("refund-duplicate-account");
+            let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![6; 32]).unwrap();
+            let keep = v
+                .create_offline_account(
+                    "Keep".into(),
+                    crate::models::AccountKind::Cash,
+                    "EUR".into(),
+                    0,
+                )
+                .unwrap();
+            let dup = v
+                .create_offline_account(
+                    "Duplicate".into(),
+                    crate::models::AccountKind::Cash,
+                    "EUR".into(),
+                    0,
+                )
+                .unwrap();
+            let add = |acc, amount| {
+                v.save_manual_booking(
+                    acc,
+                    None,
+                    crate::offline::ManualBookingSetup {
+                        booking_date: "2026-01-01".into(),
+                        amount_cents: amount,
+                        counterparty: String::new(),
+                        purpose: String::new(),
+                        category_id: None,
+                        note: String::new(),
+                    },
+                )
+                .unwrap()
+            };
+            let k = add(keep, if same_amount { -100 } else { -200 });
+            let o = add(dup, -100);
+            let r = add(keep, 60);
+            {
+                let db = v.db().unwrap();
+                db.execute(
+                    "UPDATE transactions SET external_id='original' WHERE id IN (?1,?2)",
+                    params![k, o],
+                )
+                .unwrap();
+            }
+            if whole {
+                v.link_refund(r, String::new(), o, String::new()).unwrap();
+            }
+            v.set_transaction_splits(
+                o,
+                (if whole {
+                    vec![-100, 20, -20]
+                } else {
+                    vec![-60, -40]
+                })
+                .into_iter()
+                .map(|amount| crate::models::TransactionSplitInput {
+                    uuid: None,
+                    category_id: None,
+                    amount_cents: amount,
+                    note: String::new(),
+                })
+                .collect(),
+            )
+            .unwrap();
+            let uuid = v.list_transaction_splits(o).unwrap()[0].uuid.clone();
+            if !whole {
+                v.link_refund(r, String::new(), o, uuid.clone()).unwrap();
+            }
+            {
+                let db = v.db().unwrap();
+                let tx = db.unchecked_transaction().unwrap();
+                merge_duplicate_account(&tx, keep, dup).unwrap();
+                tx.execute("DELETE FROM accounts WHERE id=?1", [dup])
+                    .unwrap();
+                tx.commit().unwrap();
+            }
+            let links = v.refund_links(r).unwrap();
+            if same_amount {
+                assert_eq!(links[0].original_id, k);
+                assert_eq!(
+                    links[0].original_part,
+                    if whole { String::new() } else { uuid }
+                );
+                assert_eq!(links[0].allocated_cents, if whole { 0 } else { 60 });
+            } else {
+                assert!(links.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_account_fold_keeps_unlink_and_provenance_on_unaffected_endpoints() {
+        let dir = crate::test_support::TempDir::new("refund-duplicate-provenance");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![6; 32]).unwrap();
+        let keep = v
+            .create_offline_account(
+                "Keep".into(),
+                crate::models::AccountKind::Cash,
+                "EUR".into(),
+                0,
+            )
+            .unwrap();
+        let dup = v
+            .create_offline_account(
+                "Duplicate".into(),
+                crate::models::AccountKind::Cash,
+                "EUR".into(),
+                0,
+            )
+            .unwrap();
+        let add = |account, cents| {
+            v.save_manual_booking(
+                account,
+                None,
+                crate::offline::ManualBookingSetup {
+                    booking_date: "2026-01-01".into(),
+                    amount_cents: cents,
+                    counterparty: String::new(),
+                    purpose: String::new(),
+                    category_id: None,
+                    note: String::new(),
+                },
+            )
+            .unwrap()
+        };
+        let canonical = add(keep, -100);
+        let source = add(dup, -100);
+        let target = add(keep, -100);
+        let refund = add(keep, 100);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET external_id='original' WHERE id IN (?1,?2)",
+                params![canonical, source],
+            )
+            .unwrap();
+        v.link_refund(refund, String::new(), source, String::new())
+            .unwrap();
+        crate::importers::portal_import::hand_over(&v.db().unwrap(), source, target).unwrap();
+        let token: i64 = v
+            .db()
+            .unwrap()
+            .query_row("SELECT MAX(changed_ms)+1000 FROM refund_links", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        {
+            let db = v.db().unwrap();
+            db.execute(
+                "UPDATE refund_links SET moved=0,changed_ms=?2,deleted_ms=?2,unlink_id='peer-unlink' WHERE original_id=?1",
+                params![source, token],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE transactions SET deleted_ms=?2 WHERE id=?1",
+                params![canonical, token],
+            )
+            .unwrap();
+            let tx = db.unchecked_transaction().unwrap();
+            merge_duplicate_account(&tx, keep, dup).unwrap();
+            tx.execute("DELETE FROM accounts WHERE id=?1", [dup])
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        assert!(v.refund_links(refund).unwrap()[0].inactive);
+        let mapped:i64=v.db().unwrap().query_row("SELECT moved_from_original_id FROM refund_links WHERE original_id=?1 AND deleted_ms IS NULL",[target],|r|r.get(0)).unwrap();
+        assert_eq!(mapped, canonical);
+        v.restore_refund(
+            refund,
+            String::new(),
+            canonical,
+            String::new(),
+            "peer-unlink".into(),
+        )
+        .unwrap();
+        assert_eq!(
+            v.refund_links(refund)
+                .unwrap()
+                .iter()
+                .map(|l| l.allocated_cents)
+                .sum::<i64>(),
+            100
+        );
+    }
+
+    #[test]
     fn session_hand_over_and_clear_keep_the_other_state() {
         let dir = crate::test_support::TempDir::new("girocrab-session");
         let path = dir.join("v.db");
@@ -865,6 +1107,42 @@ mod tests {
         v.clear_connection_session(c).unwrap();
         assert!(!v.connection_status(c).unwrap().has_session);
         assert_eq!(stored(&v), serde_json::json!({"doc_items": ["a"]}));
+    }
+
+    #[test]
+    fn restarting_trade_republic_history_preserves_docs_and_session() {
+        let dir = crate::test_support::TempDir::new("girocrab-tr-reset-state");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![5u8; 32],
+        )
+        .unwrap();
+        let c = v
+            .add_bank_connection(ConnectorKind::TradeRepublic, String::new(), "login".into())
+            .unwrap();
+        let original = SecretJson::from(serde_json::json!({
+            "cookies": "tr_session=test",
+            "doc_items": ["already-downloaded"],
+            "trade_history_v3_complete": true,
+            "transaction_history_cursor_v1": "next-page",
+            "doc_listing_complete_v1": true
+        }));
+        store_state(&v.db().unwrap(), c, &original).unwrap();
+
+        v.reset_trade_republic_history(c).unwrap();
+
+        let state = connection_state(&v.db().unwrap(), c).unwrap();
+        state.with_value(|state| {
+            assert_eq!(state["cookies"], "tr_session=test");
+            assert_eq!(
+                state["doc_items"],
+                serde_json::json!(["already-downloaded"])
+            );
+            assert!(state["trade_history_v3_complete"].is_null());
+            assert!(state["transaction_history_cursor_v1"].is_null());
+            assert!(state["doc_listing_complete_v1"].is_null());
+            assert_eq!(state["doc_listing_open_v1"], true);
+        });
     }
 
     #[test]
@@ -1912,6 +2190,115 @@ mod tests {
         );
     }
 
+    #[test]
+    fn connection_switch_retargets_only_unique_signed_survivor_parts() {
+        for amounts in [
+            vec![-6000, -2600],
+            vec![-3400, -2600, -2600],
+            vec![-4300, -4300],
+            vec![2600, -11200],
+        ] {
+            let dir = crate::test_support::TempDir::new("refund-switch-survivor");
+            let (v, c, giro, _, live) = comdirect_vault(dir.path(), "v.db");
+            let (stale, refund) = {
+                let db = v.db().unwrap();
+                db.execute(
+                    "INSERT INTO transactions(account_id,external_id,booking_date,amount_cents)
+                    VALUES (?1,'mm-switch-rest-1','2026-11-03',-8600)",
+                    [giro],
+                )
+                .unwrap();
+                let stale = db.last_insert_rowid();
+                db.execute(
+                    "INSERT INTO transactions(account_id,external_id,booking_date,amount_cents)
+                    VALUES (?1,'refund','2026-11-03',2600)",
+                    [giro],
+                )
+                .unwrap();
+                (stale, db.last_insert_rowid())
+            };
+            let parts = |amounts: &[i64]| {
+                amounts
+                    .iter()
+                    .map(|amount| crate::models::TransactionSplitInput {
+                        uuid: None,
+                        amount_cents: *amount,
+                        category_id: None,
+                        note: String::new(),
+                    })
+                    .collect()
+            };
+            v.set_transaction_splits(stale, parts(&[-6000, -2600]))
+                .unwrap();
+            v.set_transaction_splits(live, parts(&amounts)).unwrap();
+            let old = v.list_transaction_splits(stale).unwrap()[1].uuid.clone();
+            let matches = v
+                .list_transaction_splits(live)
+                .unwrap()
+                .into_iter()
+                .filter(|p| p.amount_cents == -2600)
+                .collect::<Vec<_>>();
+            let expected = (matches.len() == 1).then(|| matches[0].uuid.clone());
+            v.link_refund(refund, String::new(), stale, old.clone())
+                .unwrap();
+            assert_eq!(v.switch_comdirect_access(c).unwrap(), "fints:20041155");
+            let links = v.refund_links(refund).unwrap();
+            assert_eq!(links.len(), 1);
+            assert_eq!(links[0].original_id, live);
+            assert_eq!(
+                links[0].original_part,
+                expected.as_ref().unwrap_or(&old).clone()
+            );
+            assert_eq!(
+                links[0].allocated_cents,
+                if expected.is_some() { 2600 } else { 0 }
+            );
+            assert_eq!(links[0].inactive, expected.is_none());
+        }
+    }
+
+    /// The stale booking hands over its linked receipt (#590) and a fold's
+    /// pairing with it, like what the user set on it.
+    #[test]
+    fn switching_again_hands_receipts_and_pairings_to_the_live_booking() {
+        let dir = crate::test_support::TempDir::new("girocrab-switch-stale-links");
+        let (v, c, giro, _, booking) = comdirect_vault(dir.path(), "v.db");
+        let (stale, twin) = {
+            let db = v.db().unwrap();
+            let add = |ext: &str| {
+                db.execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+                     VALUES (?1, ?2, '2026-11-03', -8600)",
+                    params![giro, ext],
+                )
+                .unwrap();
+                db.last_insert_rowid()
+            };
+            let ids = (add("mm-switch-rest-1"), add("pending-twin"));
+            db.execute(
+                "INSERT INTO folded_bookings(booking_id, copy_id) VALUES (?1, ?2)",
+                params![ids.1, ids.0],
+            )
+            .unwrap();
+            ids
+        };
+        v.attach_document_link(stale, "https://dms.example/doc/1".into(), "Beleg".into())
+            .unwrap();
+
+        v.switch_comdirect_access(c).unwrap();
+        assert_eq!(v.list_documents_for_booking(booking).unwrap().len(), 1);
+        let copy: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT copy_id FROM folded_bookings WHERE booking_id = ?1",
+                [twin],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(copy, booking);
+    }
+
     // ---------------------------------------------------------------- card holds (#1134)
 
     /// A card payment of 25,00 € the bank reports as hold `id` (no counterparty,
@@ -2340,5 +2727,221 @@ mod tests {
         assert!(take("camt:REF2"), "a marked booking still is");
         add("mm-switch-pending-e2e-1");
         assert!(take("camt:REF3"), "and a marked transfer of the app");
+    }
+
+    /// A linked receipt (#590) on a booking of the duplicate account moves
+    /// to the kept account's booking. Links are merged between devices, so
+    /// the move must sort above the edit it moves: otherwise another device
+    /// brings the old booking back. It keeps the edit's time and extends its
+    /// mark (`document_links`, module docs).
+    #[test]
+    fn dedup_moves_linked_receipts_with_a_stamp_above_their_edit() {
+        let dir = crate::test_support::TempDir::new("girocrab-dedup-links");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![4u8; 32],
+        )
+        .unwrap();
+        let (keep_acc, keep_booking, dup_booking) = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            let g = db.last_insert_rowid();
+            let mut ids = Vec::new();
+            for n in [1, 2] {
+                db.execute(
+                    "INSERT INTO bank_connections(connector, display_name, login_name)
+                     VALUES ('fints:52090000', 'VB', '1234567890')",
+                    [],
+                )
+                .unwrap();
+                let c = db.last_insert_rowid();
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name) VALUES (?1, ?2, 'DE1', ?3)",
+                    params![c, g, format!("Giro {n}")],
+                )
+                .unwrap();
+                let acc = db.last_insert_rowid();
+                db.execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+                     VALUES (?1, 'B1', '2026-11-07', -23800)",
+                    [acc],
+                )
+                .unwrap();
+                ids.push((acc, db.last_insert_rowid()));
+            }
+            (ids[0].0, ids[0].1, ids[1].1)
+        };
+        v.attach_document_link(
+            dup_booking,
+            "https://dms.example/doc/1".into(),
+            "Beleg".into(),
+        )
+        .unwrap();
+        let stamp = |v: &Vault| -> (Option<i64>, i64, String) {
+            v.db()
+                .unwrap()
+                .query_row(
+                    "SELECT booking_id, updated_ms, rev FROM document_links",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap()
+        };
+        let before = stamp(&v);
+        assert_eq!(before.0, Some(dup_booking));
+
+        assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+        let after = stamp(&v);
+        assert_eq!(after.0, Some(keep_booking));
+        assert_eq!(after.1, before.1, "at the time of the edit it moves");
+        assert!(
+            after.2.starts_with(&before.2) && after.2 > before.2,
+            "with a mark appended to that edit's"
+        );
+        assert_eq!(v.list_documents_for_booking(keep_booking).unwrap().len(), 1);
+        let _ = keep_acc;
+    }
+
+    /// Both bookings carry the same link when the duplicate bank logins are
+    /// merged: both references end up on the kept booking, like two files (#590).
+    #[test]
+    fn dedup_keeps_both_references_to_the_same_link() {
+        let dir = crate::test_support::TempDir::new("girocrab-dedup-links-double");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![4u8; 32],
+        )
+        .unwrap();
+        let mut bookings = Vec::new();
+        {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            let g = db.last_insert_rowid();
+            for n in [1, 2] {
+                db.execute(
+                    "INSERT INTO bank_connections(connector, display_name, login_name)
+                     VALUES ('fints:52090000', 'VB', '1234567890')",
+                    [],
+                )
+                .unwrap();
+                let c = db.last_insert_rowid();
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name) VALUES (?1, ?2, 'DE1', ?3)",
+                    params![c, g, format!("Giro {n}")],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+                     VALUES (?1, 'B1', '2026-11-07', -23800)",
+                    [db.last_insert_rowid()],
+                )
+                .unwrap();
+                bookings.push(db.last_insert_rowid());
+            }
+        }
+        for booking in &bookings {
+            v.attach_document_link(*booking, "https://dms.example/doc/1".into(), "Beleg".into())
+                .unwrap();
+        }
+
+        assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+        assert_eq!(v.list_documents_for_booking(bookings[0]).unwrap().len(), 2);
+    }
+
+    /// The remembered pairing of a twin fold follows a merged duplicate: it
+    /// must never name a deleted booking, whose row id SQLite hands out again.
+    #[test]
+    fn dedup_takes_the_pairing_of_a_fold_along() {
+        let dir = crate::test_support::TempDir::new("girocrab-dedup-pairing");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![4u8; 32],
+        )
+        .unwrap();
+        let mut bookings = Vec::new();
+        let twin_booking: i64;
+        {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            let g = db.last_insert_rowid();
+            db.execute(
+                "INSERT INTO accounts(group_id, external_ref, name) VALUES (?1, 'TWIN', 'Import')",
+                [g],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+                 VALUES (?1, 'mm-1', '2026-11-07', -23800)",
+                [db.last_insert_rowid()],
+            )
+            .unwrap();
+            twin_booking = db.last_insert_rowid();
+            for n in [1, 2] {
+                db.execute(
+                    "INSERT INTO bank_connections(connector, display_name, login_name)
+                     VALUES ('fints:52090000', 'VB', '1234567890')",
+                    [],
+                )
+                .unwrap();
+                let c = db.last_insert_rowid();
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name) VALUES (?1, ?2, 'DE1', ?3)",
+                    params![c, g, format!("Giro {n}")],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+                     VALUES (?1, 'B1', '2026-11-07', -23800)",
+                    [db.last_insert_rowid()],
+                )
+                .unwrap();
+                bookings.push(db.last_insert_rowid());
+            }
+            db.execute(
+                "INSERT INTO folded_bookings(booking_id, copy_id) VALUES (?1, ?2)",
+                params![twin_booking, bookings[1]],
+            )
+            .unwrap();
+        }
+
+        assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+        let copy: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT copy_id FROM folded_bookings WHERE booking_id = ?1",
+                [twin_booking],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(copy, bookings[0]);
+    }
+
+    /// A paired booking that is removed for good takes the pairing with it.
+    #[test]
+    fn a_pairing_goes_with_the_booking_it_names() {
+        let dir = crate::test_support::TempDir::new("girocrab-pairing-cascade");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![4u8; 32],
+        )
+        .unwrap();
+        let db = v.db().unwrap();
+        db.execute_batch(
+            "INSERT INTO account_groups(id, name) VALUES (901, 'G');
+             INSERT INTO accounts(id, group_id, external_ref, name) VALUES (901, 901, 'P', 'P');
+             INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents)
+                  VALUES (901, 901, 'twin', '2026-11-07', -1), (902, 901, 'copy', '2026-11-07', -1);
+             INSERT INTO folded_bookings(booking_id, copy_id) VALUES (901, 902);
+             DELETE FROM transactions WHERE id = 902;",
+        )
+        .unwrap();
+        let left: i64 = db
+            .query_row("SELECT count(*) FROM folded_bookings", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
     }
 }

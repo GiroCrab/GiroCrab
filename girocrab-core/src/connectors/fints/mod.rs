@@ -70,10 +70,10 @@ use serde::{Deserialize, Serialize};
 
 use self::accounts::{account_label, kind_from_code};
 use self::dialog::{
-    approval_pending, has_so_prefix, is_comdirect, period_hint, tan_beyond_free_period,
-    tan_demanded,
+    approval_pending, demands_sca, has_so_prefix, is_comdirect, period_hint,
+    tan_beyond_free_period, tan_demanded,
 };
-use self::syntax::{Segment, SegmentBuilder};
+use self::syntax::Segment;
 use super::{
     BankConnector, BatchTransferJob, Challenge, ChallengeResponse, ConnectContext, DebitJob,
     FetchResult, PayeeMatch, Phase, RemoteAccount, StandingOrderJob, TransferJob, TransferResult,
@@ -101,10 +101,22 @@ struct FinTsState {
     /// the two-step signature; orders still carry HKTAN (#1641).
     #[serde(default)]
     init_without_hktan: bool,
+    /// Two-step function -> the HITANS version that describes it: HKTAN goes out in that
+    /// version (Sparkasse: chipTAN only in v6, v7 only pushTAN; v7 with 913 is 9110, #1641).
+    #[serde(default)]
+    tan_function_versions: HashMap<String, u32>,
+    /// Two-step function -> DK method and app-approval polling limits from HITANS (#2188);
+    /// replaced by a new BPD version like `tan_function_versions`.
+    #[serde(default)]
+    tan_methods: HashMap<String, bpd::TanMethod>,
     /// Supported versions per business transaction (from BPD "...S" segments).
     versions: HashMap<String, Vec<u32>>,
     /// HKxxx -> TAN required (HIPINS).
     tan_required: HashMap<String, bool>,
+    /// Jobs the bank answered with a TAN demand (0030) or an app approval (3955/3956) the last time
+    /// they were sent outside an approved dialog (#1828). Automatic syncs leave them out.
+    #[serde(default)]
+    sca_seen: std::collections::BTreeSet<String>,
     /// camt descriptors from HICAZS, best first.
     #[serde(default)]
     camt_formats: Vec<String>,
@@ -125,10 +137,19 @@ struct FinTsState {
     /// HIKKUS: days of card history the bank keeps (0 = unknown).
     #[serde(default)]
     kku_storage_days: i64,
+    /// HIKAZS (MT940) / HICAZS (camt): days of bookings the bank keeps (0 = unknown).
+    #[serde(default)]
+    kaz_storage_days: i64,
+    #[serde(default)]
+    caz_storage_days: i64,
     /// pain.001 descriptors per transfer transaction (HKCCS/HKIPZ/HKCSE) from the BPD
-    /// parameter segments HICCSS / HIIPZS / HICSES.
+    /// parameter segments HICCSS / HIIPZS / HICSES and HISPAS. Valid for `bpd_version`:
+    /// a new BPD version replaces them (a withdrawn schema must stop being chosen).
     #[serde(default)]
     pain_formats: HashMap<String, Vec<String>>,
+    /// BPD version (HIBPA) the `pain_formats` were learned from, "" = unknown.
+    #[serde(default)]
+    bpd_version: String,
     /// Batch transfer parameters from HICCMS; `None` = not offered.
     #[serde(default)]
     batch_params: Option<transfer::BatchParams>,
@@ -284,6 +305,31 @@ pub struct FinTsConnector {
     /// The bank answered a statement request with 3997 ("nur teilweise
     /// ausgeführt"): it delivered less than the requested period.
     partial_statements: bool,
+    /// A statement request still had pages left after the last one GiroCrab
+    /// reads: the list is not complete (#1043).
+    truncated_statements: bool,
+    /// A TAN or an approval the bank asked for in this dialog was given and accepted (not when
+    /// it was only asked, skipped or refused): a later reply without SCA (a further page,
+    /// another job) says nothing about the next sync (#1828).
+    sca_in_dialog: bool,
+    /// The user skipped the TAN for this account's bookings (#1828): the late HKSAL is not sent either.
+    tan_skipped: bool,
+    /// An approval the bank demanded was left out (`SCA_NOT_ASKED`) or waited
+    /// for in vain (`3956`) during this fetch (#1997): the result says so, so
+    /// the UI keeps its scheduled-sync back-off.
+    approval_skipped: bool,
+    /// `sca_seen` changed during this connector's requests: a fetch that fails still hands the
+    /// state back (`state_after_failed_fetch`, #1828).
+    sca_seen_changed: bool,
+    /// Jobs that demanded a TAN or an approval during this connector's requests: another
+    /// account's reply without SCA does not forget them in the same fetch (#1828).
+    sca_asked: HashSet<String>,
+    /// Jobs whose TAN or app approval the bank accepted in this dialog (#1828): an automatic
+    /// sync sends their further pages; an approval for one job lets no other job through.
+    sca_approved: HashSet<String>,
+    /// The state as `begin` read it from storage: a failed fetch keeps only the receipt codes
+    /// found here (codes of dropped PDFs must not be stored, #1828).
+    stored: FinTsState,
     /// The order was handed to the bank: from here on, an unclear reply or a
     /// lost connection means "result unknown", never "not executed".
     order_submitted: bool,
@@ -366,6 +412,14 @@ impl FinTsConnector {
             transferring: false,
             tan_medium_override: String::new(),
             partial_statements: false,
+            truncated_statements: false,
+            sca_in_dialog: false,
+            tan_skipped: false,
+            approval_skipped: false,
+            sca_seen_changed: false,
+            sca_asked: HashSet::new(),
+            sca_approved: HashSet::new(),
+            stored: FinTsState::default(),
             order_submitted: false,
             result: TransferResult::default(),
             order: None,
@@ -427,7 +481,17 @@ impl BankConnector for FinTsConnector {
                 return Err(CoreError::SessionClosed);
             }
         } else {
-            self.url = ctx.setting(&format!("fints.url.{}", self.blz))?.to_string();
+            let url_key = format!("fints.url.{}", self.blz);
+            // no address that reaches the bank: it shut down FinTS (#2020)
+            if crate::connectors::fints_directory::fints_discontinued(
+                &self.blz,
+                ctx.setting_or(&url_key, ""),
+            ) {
+                return Err(CoreError::invalid(tr(
+                    "Diese Bank bietet kein FinTS mehr an. Über diesen Zugang lassen sich keine Konten abrufen.",
+                )));
+            }
+            self.url = ctx.setting(&url_key)?.to_string();
         }
         self.product_id = ctx.setting("fints.product_id")?.to_string();
         self.product_version = ctx.setting_or("fints.product_version", "0.1").to_string();
@@ -437,6 +501,7 @@ impl BankConnector for FinTsConnector {
             });
         }
         if let Ok(st) = ctx.state.decode::<FinTsState>() {
+            self.stored = st.clone();
             self.st = st;
         }
         // comdirect: log in under the bank code found last time (the address
@@ -489,40 +554,33 @@ impl BankConnector for FinTsConnector {
         match response {
             ChallengeResponse::ConfirmPayee => unreachable!(),
             ChallengeResponse::Poll => {
-                let seg = SegmentBuilder::new("HKTAN", n, self.version("HKTAN"))
-                    .raw("S")
-                    .raw("")
-                    .raw("")
-                    .raw("")
-                    .de(&[&task])
-                    .raw("N")
-                    .build();
-                payload.push(seg);
+                payload.push(self.hktan_status(n, &task));
                 let reply = self.send(ctx, payload, &sec, None).await?;
                 if approval_pending(&reply) {
                     let c = self.challenge.clone().ok_or(CoreError::SessionClosed)?;
                     return Ok(Phase::Pending(c));
                 }
-                self.after_approval(ctx, reply).await
+                // accepted by the bank (a refusal returns below, a new TAN or approval
+                // demanded is none): this dialog is approved (#1828)
+                let accepted = !demands_sca(&reply);
+                let phase = self.after_approval(ctx, reply).await?;
+                self.sca_in_dialog |= accepted;
+                Ok(phase)
             }
             ChallengeResponse::Code(tan) => {
-                let seg = SegmentBuilder::new("HKTAN", n, self.version("HKTAN"))
-                    .raw("2")
-                    .raw("")
-                    .raw("")
-                    .raw("")
-                    .de(&[&task])
-                    .raw("N")
-                    .build();
                 self.tan_for_next = None;
-                payload.push(seg);
+                payload.push(self.hktan_with_tan(n, &task));
                 let reply = self.send(ctx, payload, &sec, Some(tan.expose())).await?;
-                self.after_approval(ctx, reply).await
+                let accepted = !demands_sca(&reply);
+                let phase = self.after_approval(ctx, reply).await?;
+                self.sca_in_dialog |= accepted;
+                Ok(phase)
             }
         }
     }
 
     async fn fetch(&mut self, ctx: &ConnectContext) -> CoreResult<FetchResult> {
+        self.approval_skipped = false;
         let (accounts, list_error) = self.account_list(ctx).await;
         // A rejected HKSPA only matters when the UPD lists no account either: flatex
         // answers it with 9380 on every sync and serves all accounts anyway (#1083).
@@ -532,6 +590,8 @@ impl BankConnector for FinTsConnector {
             .collect();
         let mut result = FetchResult::default();
         let mut ok_any = false;
+        // what the bank does not offer: said, but no failure of the sync (#1743)
+        let mut not_offered: Vec<String> = Vec::new();
         // a TAN was demanded for more statements than banks serve without one (#1627)
         let mut period_too_long = false;
         // not yet booked entries ("vorgemerkt"), see `camt::HOLD_PREFIX`
@@ -577,8 +637,12 @@ impl BankConnector for FinTsConnector {
                 .as_ref()
                 .map(|u| kind_from_code(u.kind_code))
                 .unwrap_or(AccountKind::Checking);
-            // Some banks report depots with a generic Kontoart; trust the product name.
+            // Some banks report depots with a generic Kontoart; trust the product name, unless
+            // the bank's list of what the account allows leaves out HKWPD. comdirect's depot
+            // (Kontoart 1) allows it (#805); Deutsche Bank's "maxblue Depotkonto" (Kontoart 1,
+            // HKCAZ/HKSAL) is the depot's cash account and must not get its holdings (#2040).
             if kind == AccountKind::Checking
+                && allowed("HKWPD")
                 && (upd
                     .as_ref()
                     .is_some_and(|u| u.product.to_lowercase().contains("depot"))
@@ -608,19 +672,24 @@ impl BankConnector for FinTsConnector {
                 .unwrap_or_else(|| "EUR".into());
             let mut balance: Option<i64> = None;
             let mut balance_date = super::today();
+            // Holdings asked for and not read, or none offered: no other figure (HKSAL, the
+            // closing balance of the bookings) stands in for the value of a depot (#1743).
+            let mut depot_value_unknown = false;
 
             // --- Balance (HKSAL), only if the account allows it
-            if self.bank_supports("HKSAL") && allowed("HKSAL") {
-                match self.balance(ctx, acc).await {
-                    Ok(Some((b, cur, date))) => {
-                        balance = Some(b);
-                        currency = cur;
-                        balance_date = date;
-                        ok_any = true;
-                    }
-                    Ok(None) => {}
-                    Err(e) => errors.push(trf("{0}: Saldo – {1}", &[&label, &e])),
-                }
+            let hksal = self.bank_supports("HKSAL") && allowed("HKSAL");
+            // #1828: the bank wants a TAN for the balance: the bookings' closing balance may save it
+            let balance_late = hksal && self.st.sca_seen.contains("HKSAL");
+            if hksal && !balance_late {
+                apply_balance(
+                    self.balance(ctx, acc).await,
+                    label,
+                    &mut balance,
+                    &mut currency,
+                    &mut balance_date,
+                    &mut ok_any,
+                    &mut errors,
+                );
             }
 
             // --- Depot value (HKWPD / MT535), only for depots that allow it
@@ -671,25 +740,57 @@ impl BankConnector for FinTsConnector {
                             }
                         }
                     }
-                    Err(e) => errors.push(trf("{0}: Depotbestand (HKWPD) – {1}", &[&label, &e])),
+                    Err(e) => {
+                        errors.push(trf("{0}: Depotbestand (HKWPD) – {1}", &[&label, &e]));
+                        depot_value_unknown = true;
+                    }
                 }
+            } else if kind == AccountKind::Brokerage {
+                // a depot, by its Kontoart or its product name as it is stored: its value stays
+                // as it was, and the user is told (#1743).
+                // A hint, not a warning: there is nothing to fix, and a login with only this
+                // depot must not fail at every sync.
+                depot_value_unknown = true;
+                not_offered.push(trf(
+                    "{0}: Depotbestand (HKWPD) – von der Bank nicht angeboten",
+                    &[&label],
+                ));
             }
 
+            // only a TAN skipped for the bookings leaves out the late HKSAL (#1828)
+            self.tan_skipped = false;
             // --- Statements: camt (HKCAZ) first, MT940 (HKKAZ) as fallback. Loans are
             // included only when HIUPD permits it (or lists nothing); every request is
             // its own FinTS message, so a 9050 on one loan is just collected in `errors`.
             let mut txs = Vec::new();
-            // Credit cards the bank serves through HKKKU or DKKKU (explicitly allowed
-            // in HIUPD). comdirect reports its cards with Kontoart 1 (#807).
+            // Cards the bank serves through HKKKU or DKKKU (explicitly allowed in
+            // HIUPD). comdirect reports its credit cards with Kontoart 1 (#807);
+            // debit cards stay Kontokorrent (#967).
             if let Some(card_tx) = self.card_tx(upd.as_ref()) {
-                if kind == AccountKind::Checking {
-                    kind = AccountKind::CreditCard;
-                }
+                let product = upd.as_ref().map_or("", |u| u.product.as_str());
+                kind = accounts::card_account_kind(kind, &[product, label.as_str()]);
                 match self
                     .statements_card(ctx, card_tx, acc, label, &currency)
                     .await
                 {
-                    Ok((t, bal)) => {
+                    Ok((t, bal, all_read)) => {
+                        // card holds ("Vorgemerkt", #2113) share the FinTS hold list; an
+                        // incomplete card list keeps only the card's holds (#2155)
+                        holds_listed = true;
+                        let truncated = std::mem::take(&mut self.truncated_statements);
+                        if truncated {
+                            errors.push(statements::truncated_warning(label));
+                        }
+                        if all_read && !truncated {
+                            // an empty list proves no day: a reply without card data
+                            // would otherwise retire every old hold since the start
+                            let since = self.card_since(ctx);
+                            if !since.is_empty() && !t.is_empty() {
+                                result.holds_since.insert(label.clone(), since);
+                            }
+                        } else {
+                            result.holds_incomplete.push(label.clone());
+                        }
                         txs = t;
                         if let Some(b) = bal {
                             balance = Some(b.cents);
@@ -702,11 +803,17 @@ impl BankConnector for FinTsConnector {
                         }
                         ok_any = true;
                     }
-                    Err(e) => errors.push(trf(
-                        "{0}: Kartenumsätze ({1}) – {2}",
-                        &[&label, &card_tx, &e],
-                    )),
+                    Err(e) => {
+                        // the card's stored holds stay as they are (#2155)
+                        result.holds_incomplete.push(label.clone());
+                        errors.push(trf(
+                            "{0}: Kartenumsätze ({1}) – {2}",
+                            &[&label, &card_tx, &e],
+                        ))
+                    }
                 }
+                // a debit card adds nothing to the overview and the totals (#967)
+                balance = accounts::card_balance(kind, balance);
             } else {
                 let can_camt = self.bank_supports("HKCAZ")
                     && allowed("HKCAZ")
@@ -721,11 +828,21 @@ impl BankConnector for FinTsConnector {
                             // list; then MT940 is tried before giving up.
                             let empty_loan = kind == AccountKind::Loan && t.is_empty() && can_mt940;
                             txs = t;
-                            if balance.is_none() {
-                                balance = closing;
+                            if balance.is_none()
+                                && let Some(c) = closing
+                            {
+                                balance = Some(c.cents);
+                                if let Some(d) = c.date {
+                                    balance_date = d;
+                                }
                             }
                             done = !empty_loan;
                             ok_any = true;
+                            if std::mem::take(&mut self.truncated_statements) {
+                                // unread pages may list holds: the stored ones stay
+                                holds_complete = false;
+                                errors.push(statements::truncated_warning(label));
+                            }
                         }
                         Err(e) => {
                             // the stored holds of this login stay as they are
@@ -743,8 +860,13 @@ impl BankConnector for FinTsConnector {
                             if !t.is_empty() || txs.is_empty() {
                                 txs = t;
                             }
-                            if balance.is_none() {
-                                balance = closing;
+                            if balance.is_none()
+                                && let Some(c) = closing
+                            {
+                                balance = Some(c.cents);
+                                if let Some(d) = c.date {
+                                    balance_date = d;
+                                }
                             }
                             ok_any = true;
                             if std::mem::take(&mut self.partial_statements) {
@@ -752,6 +874,9 @@ impl BankConnector for FinTsConnector {
                                     "{0}: Die Bank hat nur einen Teil des angeforderten Zeitraums geliefert (Rückmeldung 3997).",
                                     &[&label],
                                 ));
+                            }
+                            if std::mem::take(&mut self.truncated_statements) {
+                                errors.push(statements::truncated_warning(label));
                             }
                         }
                         Err(e) => {
@@ -768,13 +893,35 @@ impl BankConnector for FinTsConnector {
                     .for_each(super::comdirect::fill_card_merchant);
             }
             result.transactions.extend(txs);
+            if balance_late && balance.is_none() && !self.tan_skipped {
+                apply_balance(
+                    self.balance(ctx, acc).await,
+                    label,
+                    &mut balance,
+                    &mut currency,
+                    &mut balance_date,
+                    &mut ok_any,
+                    &mut errors,
+                );
+            }
 
             // --- Standing orders (HKCDB), read-only. Sent right after the statements,
             // in the same dialog: a bank that wants SCA for it usually accepts the
             // approval just given. A decoupled (push) approval is handled by `request`.
             if kind == AccountKind::Checking && self.bank_supports("HKCDB") && allowed("HKCDB") {
                 match self.standing_orders(ctx, acc, label).await {
-                    Ok(orders) => {
+                    Ok((orders, unreadable)) => {
+                        // read: the warning below must not fail the sync (#1902)
+                        ok_any = true;
+                        // a list without them would look complete (#1902)
+                        if unreadable > 0 {
+                            let of = unreadable + orders.len();
+                            let what = trf(
+                                "{0} von {1} Aufträgen der Bank konnten nicht gelesen werden.",
+                                &[&unreadable, &of],
+                            );
+                            errors.push(trf("{0}: Daueraufträge – {1}", &[&label, &what]));
+                        }
                         result.standing_orders.extend(orders);
                         result.standing_orders_fetched.push(label.clone());
                     }
@@ -789,6 +936,7 @@ impl BankConnector for FinTsConnector {
                 let upd_ok = tx.is_some_and(allowed);
                 self.log_statement_support(Some(upd_ok));
                 if upd_ok {
+                    let approval_before = self.approval_skipped;
                     match self.statements_pdf(ctx, acc, label).await {
                         Ok(docs) => {
                             crate::depot_debug::log(&format!(
@@ -803,7 +951,12 @@ impl BankConnector for FinTsConnector {
                             e.to_string().chars().take(160).collect::<String>()
                         )),
                     }
+                    // #1997: a skipped automatic statement is only logged, it does not back the scheduled sync off
+                    self.approval_skipped = approval_before;
                 }
+            }
+            if depot_value_unknown {
+                balance = None;
             }
             // Not read this time (#1083): the stored balance stays instead of
             // becoming 0. Cards without one get theirs derived when storing.
@@ -839,17 +992,28 @@ impl BankConnector for FinTsConnector {
         let hints: Vec<String> = period_too_long
             .then(|| period_hint().into())
             .into_iter()
+            .chain(not_offered)
             .collect();
         if !ok_any && !errors.is_empty() {
             errors.extend(hints);
+            // #1997: the app records the 24-h back-off only from codes that name
+            // the approval ("SCA", "0030", "3956"). A scheduled sync whose jobs
+            // were all left out must not come back as the aggregate code, or it
+            // would log in to the bank again at every interval.
+            let code = if self.approval_skipped {
+                dialog::SCA_NOT_ASKED
+            } else {
+                "FinTS"
+            };
             return Err(CoreError::Bank {
-                code: "FinTS".into(),
+                code: code.into(),
                 message: errors.join(" / "),
             });
         }
         // Something worked: the sync is done, and says what did not (#1083).
         result.warnings = errors;
         result.hints = hints;
+        result.approval_skipped = self.approval_skipped;
         // Claim the hold list as complete only when every camt request worked.
         if holds_listed && holds_complete {
             result.hold_prefix = Some(camt::HOLD_PREFIX.into());
@@ -861,6 +1025,20 @@ impl BankConnector for FinTsConnector {
     async fn finish(&mut self, ctx: &ConnectContext) {
         let sec = self.sec();
         self.end_dialog(ctx, &sec).await;
+    }
+
+    /// A bank that wants a TAN for every job fails the whole fetch (nothing was read), and the
+    /// next automatic sync would send the same jobs again: the jobs this fetch found out about
+    /// are kept (#1828). Receipt codes that are new since `begin` are dropped: their statements'
+    /// PDFs went with the error, so they must never be acknowledged (HKQTG).
+    fn state_after_failed_fetch(&self) -> Option<SecretJson> {
+        if !self.sca_seen_changed {
+            return None;
+        }
+        let mut kept = self.st.clone();
+        kept.pending_receipts
+            .retain(|code| self.stored.pending_receipts.contains(code));
+        SecretJson::encode(&kept).ok()
     }
 
     async fn send_transfer(
@@ -931,5 +1109,92 @@ impl BankConnector for FinTsConnector {
 
 #[cfg(test)]
 mod invariant_tests;
+/// Takes the answer of an `HKSAL` request into the account's balance, or its error into `errors`.
+#[allow(clippy::too_many_arguments)]
+fn apply_balance(
+    read: CoreResult<Option<(i64, String, String)>>,
+    label: &str,
+    balance: &mut Option<i64>,
+    currency: &mut String,
+    date: &mut String,
+    ok_any: &mut bool,
+    errors: &mut Vec<String>,
+) {
+    match read {
+        Ok(Some((b, cur, d))) => {
+            *balance = Some(b);
+            *currency = cur;
+            *date = d;
+            *ok_any = true;
+        }
+        Ok(None) => {}
+        Err(e) => errors.push(trf("{0}: Saldo – {1}", &[&label, &e])),
+    }
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod sca_seen_tests {
+    use super::*;
+
+    fn reply(codes: &[&str]) -> BankReply {
+        BankReply {
+            segments: Vec::new(),
+            codes: codes
+                .iter()
+                .map(|c| (c.to_string(), Some(3), String::new(), Vec::new()))
+                .collect(),
+            sent: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn a_failed_fetch_keeps_the_learned_tan_jobs_but_no_new_receipt_codes() {
+        let mut c = FinTsConnector::new("12345678");
+        c.stored.pending_receipts = vec!["aa".into()];
+        c.st = c.stored.clone();
+        // a PDF page read before the error: its receipt code went into the state
+        c.st.pending_receipts.push("bb".into());
+        assert!(c.learn_sca("HKCAZ", &reply(&["0030"])));
+        let kept: FinTsState = c
+            .state_after_failed_fetch()
+            .expect("sca_seen changed")
+            .decode::<FinTsState>()
+            .unwrap();
+        assert!(kept.sca_seen.contains("HKCAZ"));
+        assert_eq!(kept.pending_receipts, vec!["aa".to_string()]);
+    }
+
+    #[test]
+    fn a_failed_fetch_that_learned_nothing_stores_nothing() {
+        let c = FinTsConnector::new("12345678");
+        assert!(c.state_after_failed_fetch().is_none());
+    }
+
+    #[test]
+    fn a_reply_without_sca_forgets_a_job_from_an_earlier_fetch() {
+        let mut c = FinTsConnector::new("12345678");
+        c.st.sca_seen.insert("HKSAL".into());
+        assert!(!c.learn_sca("HKSAL", &reply(&["0020"])));
+        assert!(!c.st.sca_seen.contains("HKSAL"));
+        assert!(c.sca_seen_changed);
+    }
+
+    #[test]
+    fn another_account_without_sca_does_not_forget_a_job_that_asked_in_this_fetch() {
+        let mut c = FinTsConnector::new("12345678");
+        assert!(c.learn_sca("HKCAZ", &reply(&["0030"])));
+        assert!(!c.learn_sca("HKCAZ", &reply(&["0020"])));
+        assert!(c.st.sca_seen.contains("HKCAZ"));
+    }
+
+    #[test]
+    fn a_status_reply_that_asks_for_a_tan_again_is_no_approval() {
+        // ends the polling (not pending) but must not mark the dialog approved
+        let r = reply(&["0010", "0030"]);
+        assert!(!dialog::approval_pending(&r));
+        assert!(dialog::demands_sca(&r));
+    }
+}

@@ -234,6 +234,22 @@ pub const KNOWN_SETTINGS: &[(&str, &str, &str, &str, bool, &str)] = &[
         "off",
     ),
     (
+        "logos.positions",
+        "Logos in der Depotansicht",
+        "1 = Wertpapierpositionen zeigen ihr Logo, sofern ein Logo-Anbieter eingestellt ist. 0 = nur das Symbol der Anlageklasse. Standard: 1.",
+        "Händler-Logos",
+        false,
+        "1",
+    ),
+    (
+        "bitcoin.esplora_url",
+        "Eigener Bitcoin-Server (Esplora)",
+        "Optional: Adresse eines eigenen Esplora- oder mempool-Servers (z. B. https://node.local/api) für alle Bitcoin-Wallets. Leer = mempool.space. http ist nur im eigenen Netz erlaubt.",
+        "Bitcoin",
+        false,
+        "",
+    ),
+    (
         "sync.psd2_auto_hours",
         "Automatischer PSD2-Abruf (Stunden)",
         "Solange GiroCrab läuft, werden PSD2-Bankzugänge (Enable Banking) alle N Stunden ohne TAN abgerufen, solange die Zustimmung gilt. Banken erlauben meist nur 4 Abrufe pro Tag. 0 = aus.",
@@ -243,11 +259,11 @@ pub const KNOWN_SETTINGS: &[(&str, &str, &str, &str, bool, &str)] = &[
     ),
     (
         "sync.days_back",
-        "Tage beim ersten Abruf",
-        "Ältere Umsätze werden nur einmal abgefragt.",
+        "Zeitraum beim ersten Abruf",
+        "max = so weit Bank und Anbindung es zulassen, sonst Anzahl Tage. Gilt für neue Zugänge und Konten ohne Umsätze.",
         "Allgemein",
         false,
-        "90",
+        "max",
     ),
 ];
 

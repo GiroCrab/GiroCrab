@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Qt.labs.qmlmodels
 
 // BalanceHeaderView.swift › StreamHeaderCard: title, balance, chart, KPI tiles, filter row.
 Card {
@@ -11,8 +12,12 @@ Card {
     readonly property bool isTangible: account !== null && AppModel.isTangible(account.id)
     readonly property var selectedItem: account !== null ? AppModel.selectedAssetItem(account.id) : null
     /// The selected item's value instead of the account's.
+    /// AppModel+Loading.swift › headerBalance (#1981): an offline loan shows its remaining debt as a positive "Restschuld".
+    readonly property bool isOfflineLoan: account !== null && account.kind === "Loan" && OfflineAccounts.isOffline(account.id) && account.balance_cents <= 0
     readonly property var balance: selectedItem
         ? { label: selectedItem.sold ? qsTr("Verkauft") : qsTr("Wert heute"), cents: selectedItem.holding.value_cents }
+        : isOfflineLoan && AppModel.headerBalance && !AppModel.headerTotalSplit
+        ? { label: qsTr("Restschuld"), cents: -account.balance_cents }
         : AppModel.headerBalance
     /// Sachwerte: "Sachwerte · Auto (Kombi)" while an item is selected, else "Sachwerte · Gesamt".
     readonly property string headerTitle: isTangible ? AppModel.title + " · " + (selectedItem ? selectedItem.setup.name : qsTr("Gesamt")) : AppModel.title
@@ -37,10 +42,12 @@ Card {
     readonly property string holder: account ? (account.owner || "").trim() : ""
 
     // Header chart (#634): chart and HeaderChartControls below it; „Ausgeblendet“ folds only the
-    // chart. Depots and Sachwerte keep their own value chart without the controls (no pie).
-    readonly property bool showsChartArea: !compact && AppModel.showStatistics && AppModel.scope !== "Investments" && (!isDepot || isTangible)
+    // chart. The chart follows only „Diagramm anzeigen“, the KPIs follow „Auswertungen anzeigen“ (#1760).
+    // Depots and Sachwerte keep their own value chart without the controls (no pie).
+    readonly property bool showsChartArea: !compact && AppModel.scope !== "Investments" && (!isDepot || isTangible)
     readonly property bool hasChartControls: showsChartArea && !isDepot
     readonly property bool chartShown: showsChartArea && (isDepot || !BalanceChartPrefs.collapsed)
+    readonly property bool showsKpis: !isDepot && !compact && AppModel.showStatistics
     readonly property bool pie: !isDepot && BalanceChartPrefs.style === "pie"
 
     // ViewLayout.cardPadding / cardVerticalPadding(collapsed:) (#603)
@@ -141,6 +148,18 @@ Card {
                     Sensitive { amounts: true }
                 }
                 Text { visible: !card.compact; Layout.alignment: Qt.AlignRight; text: card.balance ? card.balance.label : ""; font.pixelSize: Theme.caption; color: Theme.secondary }
+                // BalanceHeaderView.swift: „Abgerufen vor …“ of a single account, switchable (#815)
+                Text {
+                    readonly property var fetch: LastFetch.shown && !card.compact && !card.selectedItem ? LastFetch.text(card.account) : null
+                    visible: fetch !== null
+                    Layout.alignment: Qt.AlignRight
+                    text: fetch ? fetch.text : ""
+                    font.pixelSize: Theme.caption; color: Theme.secondary; elide: Text.ElideRight
+                    HoverHandler { id: fetchHover }
+                    ToolTip.visible: fetchHover.hovered && fetch !== null && fetch.help !== ""; ToolTip.delay: 600
+                    ToolTip.text: fetch ? fetch.help : ""
+                    Sensitive {}
+                }
                 // #569: the total adds up the base currency only, further currencies stand apart
                 Text {
                     readonly property var split: card.account === null && !card.selectedItem ? AppModel.headerTotalSplit : null
@@ -206,7 +225,7 @@ Card {
         }
 
         RowLayout {
-            visible: !card.isDepot && !card.compact
+            visible: card.showsKpis
             Layout.fillWidth: true
             spacing: 10
             KPI { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1
@@ -233,7 +252,19 @@ Card {
         }
         Component {
         id: filterRow
+        // ViewThatFits { filterContent; ScrollView(.horizontal) { filterContent } }: never let the
+        // fixed-size filter controls widen the header card – too narrow, the row scrolls sideways.
+        Flickable {
+            id: filterFlick
+            implicitHeight: filterContent.implicitHeight
+            contentWidth: filterContent.width; contentHeight: height
+            interactive: contentWidth > width + 1
+            clip: interactive
+            flickableDirection: Flickable.HorizontalFlick
+            boundsBehavior: Flickable.StopAtBounds
         RowLayout {
+            id: filterContent
+            width: Math.max(filterFlick.width, implicitWidth); height: filterFlick.height
             spacing: 12
             MenuLabel {
                 symbol: "calendar"; text: AppModel.periodTitle
@@ -266,7 +297,8 @@ Card {
                 }
             }
             MenuLabel {
-                symbol: AppModel.statusFilter === "all" && AppModel.directionFilter === "All" ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
+                symbol: AppModel.statusFilter === "all" && AppModel.directionFilter === "All" && !ListFilters.excludesSubcategories
+                        ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
                 text: AppModel.filterTitle
                 onClicked: filterMenu.popup()
                 AppMenu {
@@ -283,6 +315,14 @@ Card {
                         AppMenuItem { required property var modelData; text: modelData.title; checkable: true
                                    checked: AppModel.directionFilter === modelData.id; onTriggered: AppModel.directionFilter = modelData.id }
                     }
+                    // Toggle("Unterkategorien einbeziehen") in a category's list (#1494)
+                    AppMenuSeparator { visible: ListFilters.showsSubcategoryFilter; height: visible ? implicitHeight : 0 }
+                    AppMenuItem {
+                        visible: ListFilters.showsSubcategoryFilter; height: visible ? implicitHeight : 0
+                        text: qsTr("Unterkategorien einbeziehen"); checkable: true; checked: ListFilters.includeSubcategories
+                        // the click flipped `checked`: back to the binding (Filter zurücksetzen sets it too)
+                        onTriggered: { ListFilters.includeSubcategories = checked; checked = Qt.binding(() => ListFilters.includeSubcategories) }
+                    }
                 }
             }
             // TagFilterUI.swift › TagFilterButton (#228, part 3): the popover anchors on the button
@@ -295,9 +335,10 @@ Card {
                 ToolTip.visible: hovered && !TagFilter.shown; ToolTip.delay: 600; ToolTip.text: qsTr("Nach Tags filtern")
                 TagFilterPopover { wanted: TagFilter.shown && tagFilterButton.visible }
             }
-            // Category views: only the bookings of the chosen accounts (GitHub #406).
+            // Only the bookings of the chosen accounts: category views (GitHub #406), „Alle Konten“,
+            // groups and „Neue Umsätze“ (#357).
             MenuLabel {
-                visible: AppModel.showsCategoryAccountFilter && AppModel.allAccounts.length > 1
+                visible: AppModel.showsAccountFilter && AppModel.accountFilterCandidates.length > 1
                 symbol: AppModel.categoryAccountIDs.length ? "building.columns.fill" : "building.columns"
                 text: AppModel.categoryAccountFilterTitle
                 onClicked: accountMenu.popup()
@@ -307,24 +348,80 @@ Card {
                     AppMenuItem { text: qsTr("Alle Konten"); checkable: true
                                   checked: AppModel.categoryAccountIDs.length === 0
                                   onTriggered: { checked = Qt.binding(() => AppModel.categoryAccountIDs.length === 0); AppModel.setCategoryAccountFilter([]) } }
-                    AppMenuSeparator {}
+                    // Grouped like the sidebar (#357): a group's entry chooses all its accounts at
+                    // once, its accounts stay choosable below it; with one group the flat list stays.
+                    readonly property var entries: {
+                        const groups = AppModel.accountFilterGroups
+                        if (groups.length <= 1)
+                            return [{ type: "separator" }].concat(AppModel.accountFilterCandidates.map(a => ({ type: "account", account: a })))
+                        const out = []
+                        for (const g of groups) {
+                            out.push({ type: "separator" }, { type: "group", group: g })
+                            for (const a of g.accounts) out.push({ type: "account", account: a })
+                        }
+                        return out
+                    }
                     Repeater {
-                        model: AppModel.allAccounts
-                        AppMenuItem {
-                            required property var modelData
-                            text: !modelData.bank_name || modelData.name.toLowerCase().indexOf(modelData.bank_name.toLowerCase()) >= 0
-                                  ? modelData.name : modelData.name + " · " + modelData.bank_name
-                            checkable: true
-                            checked: AppModel.categoryAccountIDs.indexOf(modelData.id) >= 0
-                            onTriggered: { checked = Qt.binding(() => AppModel.categoryAccountIDs.indexOf(modelData.id) >= 0); AppModel.toggleCategoryAccount(modelData.id) }
+                        model: accountMenu.entries
+                        delegate: DelegateChooser {
+                            role: "type"
+                            DelegateChoice { roleValue: "separator"; delegate: AppMenuSeparator {} }
+                            DelegateChoice { roleValue: "group"; delegate: AppMenuItem {
+                                required property var modelData
+                                text: modelData.group.name
+                                icon.name: SF.icon(modelData.group.symbol)
+                                checkable: true
+                                checked: AppModel.isCategoryGroupChosen(modelData.group)
+                                onTriggered: { checked = Qt.binding(() => AppModel.isCategoryGroupChosen(modelData.group)); AppModel.toggleCategoryGroup(modelData.group) }
+                            } }
+                            DelegateChoice { roleValue: "account"; delegate: AppMenuItem {
+                                required property var modelData
+                                readonly property var a: modelData.account
+                                text: !a.bank_name || a.name.toLowerCase().indexOf(a.bank_name.toLowerCase()) >= 0
+                                      ? a.name : a.name + " · " + a.bank_name
+                                checkable: true
+                                checked: AppModel.categoryAccountIDs.indexOf(a.id) >= 0
+                                onTriggered: { checked = Qt.binding(() => AppModel.categoryAccountIDs.indexOf(a.id) >= 0); AppModel.toggleCategoryAccount(a.id) }
+                            } }
                         }
                     }
                 }
+            }
+            // amountFilterPill (#357): the pill opens the popover and shows the range while one is set;
+            // the cross next to it resets it with one click.
+            RowLayout {
+                spacing: 4
+                MenuLabel {
+                    id: amountPill
+                    symbol: ListFilters.amountActive ? "eurosign.circle.fill" : "eurosign.circle"
+                    text: ListFilters.amountTitle
+                    sensitiveText: ListFilters.amountActive
+                    onClicked: amountPopover.visible ? amountPopover.close() : amountPopover.open()
+                    ToolTip.visible: hovered && !amountPopover.visible; ToolTip.delay: 600; ToolTip.text: qsTr("Nach Betrag filtern")
+                    AmountFilterPopover { id: amountPopover }
+                }
+                IconButton {
+                    visible: ListFilters.amountActive
+                    symbol: "xmark.circle.fill"; symbolSize: 13
+                    implicitWidth: 20; implicitHeight: 20
+                    ToolTip.text: qsTr("Betragsfilter zurücksetzen")
+                    Accessible.name: qsTr("Betragsfilter zurücksetzen")
+                    onClicked: ListFilters.clearAmount()
+                }
+            }
+            // all list filters at once (#840); the period is a view choice and stays
+            MenuLabel {
+                visible: ListFilters.hasActive
+                symbol: "xmark.circle"; text: qsTr("Filter zurücksetzen"); chevron: false
+                onClicked: ListFilters.reset()
+                ToolTip.visible: hovered; ToolTip.delay: 600
+                ToolTip.text: qsTr("Alle Buchungsfilter zurücksetzen")
             }
             MenuLabel { visible: card.account !== null; symbol: "doc.text"; text: qsTr("Dokumente"); chevron: false
                         onClicked: AppModel.openAccountDocuments(card.account) }
             Item { Layout.fillWidth: true }
             Text { text: qsTr("%1 Buchungen").arg(AppModel.bookingCountLabel); font.pixelSize: Theme.caption; color: Theme.secondary }
+        }
         }
         }
         // depotRow
@@ -339,8 +436,8 @@ Card {
             IconButton {
                 visible: card.isTangible && !AppModel.assetRefreshing && card.account !== null
                          && AppModel.assetItems(card.account.id).some(i => i.setup.price_source !== "manual")
-                text: qsTr("Goldpreis aktualisieren"); symbol: "arrow.clockwise"; symbolSize: 12; font.pixelSize: Theme.caption
-                ToolTip.text: qsTr("Goldpreis jetzt abrufen")
+                text: qsTr("Metallkurse aktualisieren"); symbol: "arrow.clockwise"; symbolSize: 12; font.pixelSize: Theme.caption
+                ToolTip.text: qsTr("Metallkurse jetzt abrufen")
                 onClicked: AppModel.refreshAssetPrices(true)
             }
             IconButton {
@@ -357,6 +454,8 @@ Card {
         property string text
         property bool chevron: true
         property color tint: Theme.text
+        /// The label shows amounts (the amount pill's range): covered in privacy mode / bug reports.
+        property bool sensitiveText: false
         readonly property bool hovered: mlArea.containsMouse
         signal clicked()
         implicitWidth: r.implicitWidth; implicitHeight: 22
@@ -378,7 +477,8 @@ Card {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 5
             SFIcon { symbol: ml.symbol; size: 14; color: ml.tint }
-            Text { text: ml.text; font.pixelSize: Theme.body; color: ml.tint }
+            Text { text: ml.text; font.pixelSize: Theme.body; color: ml.tint
+                   Sensitive { amounts: true; when: ml.sensitiveText } }
             SFIcon { visible: ml.chevron; symbol: "chevron.down"; size: 9; color: ml.tint }
         }
         MouseArea { id: mlArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ml.clicked() }

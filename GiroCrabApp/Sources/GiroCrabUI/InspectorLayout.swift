@@ -1,10 +1,13 @@
 import SwiftUI
 
 /// One card of the booking inspector (right-hand column) that the user can move or hide (#448).
-/// The case order is the standard layout: the merchant history, whose stats load asynchronously
-/// and grow the card, comes after the interactive category and document cards (#492).
+/// The case order is the standard layout on each platform.
 enum InspectorSection: String, CaseIterable, Identifiable, Sendable {
-    case receipt, note, tags, salary, recurring, categories, documents, merchantHistory, rawData
+    #if os(macOS)
+    case receipt, merchantHistory, tags, categories, note, refunds, salary, recurring, documents, rawData
+    #else
+    case receipt, note, tags, refunds, salary, recurring, categories, documents, merchantHistory, rawData
+    #endif
 
     var id: String { rawValue }
 
@@ -14,6 +17,7 @@ enum InspectorSection: String, CaseIterable, Identifiable, Sendable {
         case .receipt: "Buchung"
         case .note: "Notiz"
         case .tags: "Tags"
+        case .refunds: "Erstattungen"
         case .salary: "Gehalt / Rente"
         case .recurring: "Wiederkehrend"
         case .merchantHistory: "Händler-Historie"
@@ -28,6 +32,7 @@ enum InspectorSection: String, CaseIterable, Identifiable, Sendable {
         case .receipt: "doc.text"
         case .note: "note.text"
         case .tags: "number"
+        case .refunds: "arrow.uturn.backward"
         case .salary: "briefcase"
         case .recurring: "repeat"
         case .merchantHistory: "clock.arrow.circlepath"

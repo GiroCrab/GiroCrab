@@ -66,8 +66,9 @@ import de.girocrab.app.model.Booking
 import de.girocrab.app.model.CorePaymentDetails
 import de.girocrab.app.model.CorePaymentParser
 import de.girocrab.app.model.DirectDebitMandate
-import de.girocrab.app.model.Interval
 import de.girocrab.app.model.StandingOrder
+import de.girocrab.app.model.noNextRunNote
+import de.girocrab.app.model.StandingOrderRun
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -110,37 +111,42 @@ data class RecurringContract(
     val next: LocalDate,
 )
 
-fun Interval.advance(d: LocalDate): LocalDate = when (this) {
-    Interval.Weekly -> d.plusWeeks(1)
-    Interval.Monthly -> d.plusMonths(1)
-    Interval.Quarterly -> d.plusMonths(3)
-    Interval.Yearly -> d.plusYears(1)
-}
-
-fun intervalLabel(i: Interval) = when (i) {
-    Interval.Weekly -> "wöchentlich"
-    Interval.Monthly -> "monatlich"
-    Interval.Quarterly -> "vierteljährlich"
-    Interval.Yearly -> "jährlich"
-}
-
-/** Expands standing orders into dated occurrences within [today, today + horizon]. */
-fun expandStandingOrders(orders: List<StandingOrder>, today: LocalDate, horizon: PlannedHorizon): List<PlannedPayment> {
+/**
+ * The upcoming standing-order runs as the core computed them: each date comes from
+ * list_planned_payments; the app does not recompute the recurrence.
+ */
+fun expandStandingOrders(
+    orders: List<StandingOrder>,
+    runs: List<StandingOrderRun>,
+    today: LocalDate,
+    horizon: PlannedHorizon,
+): List<PlannedPayment> {
     val end = today.plusDays(horizon.days)
-    val out = mutableListOf<PlannedPayment>()
-    for (o in orders) {
-        var d = o.nextDate
-        var guard = 0
-        while (d <= end && guard++ < 400) {
-            if (d >= today) out += PlannedPayment(
-                "so-${o.id}-$d", o.accountId, o.recipient, o.purpose, -abs(o.amountCents), d,
-                "Dauerauftrag · ${intervalLabel(o.interval)}",
-            )
-            d = o.interval.advance(d)
-        }
+    val byId = orders.associateBy { it.id }
+    return runs.mapNotNull { run ->
+        val o = byId[run.orderId] ?: return@mapNotNull null
+        // A snapshot taken before midnight can still carry yesterday's run: it is history, not planned.
+        if (run.date < today || run.date > end) return@mapNotNull null
+        PlannedPayment(
+            id = "so-${o.id}-${run.date}",
+            accountId = o.accountId,
+            counterparty = o.recipient,
+            purpose = o.purpose,
+            amountCents = -abs(o.amountCents),
+            date = run.date,
+            kindText = "Dauerauftrag · ${o.rhythm}",
+        )
     }
-    return out
 }
+
+/**
+ * The next run per order for the standing-order card: the earliest core-reported run on or after
+ * [today]. Like the planned tab, a run from a snapshot loaded before midnight is history, not next.
+ */
+fun nextStandingOrderRuns(runs: List<StandingOrderRun>, today: LocalDate): Map<String, LocalDate> =
+    runs.filter { it.date >= today }
+        .groupBy { it.orderId }
+        .mapValues { (_, list) -> list.minOf { it.date } }
 
 /** Detects monthly recurring expenses: ≥3 distinct months, amounts within 10 % of each other. */
 fun detectRecurring(bookings: List<Booking>, today: LocalDate): List<RecurringContract> =
@@ -182,12 +188,50 @@ fun isValidIban(raw: String): Boolean {
 
 fun formatIban(raw: String) = raw.filter { !it.isWhitespace() }.uppercase(Locale.ROOT).chunked(4).joinToString(" ")
 
-/** Parses an amount like "12,50" into cents; null if invalid or ≤ 0. */
+/**
+ * Parses an amount like "12,50", "12.50" or "1.250,00" into cents; null if invalid or ≤ 0.
+ * Separators follow the core's `parse_cents` (money.rs): with both `.` and `,` the last one is the
+ * decimal separator. A single kind is a thousands separator only when it repeats in groups of three,
+ * or appears once with exactly three digits after 1–3 digits without a leading zero ("1.250").
+ */
 fun parseCents(text: String): Long? {
-    val t = text.trim().replace(".", "").replace(',', '.')
-    val v = t.toBigDecimalOrNull() ?: return null
+    val t = text.trim().removePrefix("+")
+    if (t.startsWith('+') || t.startsWith('-')) return null
+    val lastDot = t.lastIndexOf('.')
+    val lastComma = t.lastIndexOf(',')
+    val normalized = when {
+        lastDot >= 0 && lastComma >= 0 -> {
+            val dec = if (lastDot > lastComma) '.' else ','
+            val group = if (dec == '.') ',' else '.'
+            val parts = t.split(dec)
+            if (parts.size != 2 || !isDigitGrouped(parts[0], group)) return null
+            parts[0].replace(group.toString(), "") + "." + parts[1]
+        }
+        lastDot >= 0 || lastComma >= 0 -> {
+            val sep = if (lastDot >= 0) '.' else ','
+            val parts = t.split(sep)
+            val head = parts[0]
+            val thousands = parts.size > 2 ||
+                (parts[1].length == 3 && head.length in 1..3 && !head.startsWith('0') && head.all { it.isDigit() })
+            when {
+                !thousands -> "$head.${parts[1]}"
+                isDigitGrouped(t, sep) -> t.replace(sep.toString(), "")
+                else -> return null
+            }
+        }
+        else -> t
+    }
+    val v = normalized.toBigDecimalOrNull() ?: return null
     val c = v.movePointRight(2).setScale(0, java.math.RoundingMode.HALF_UP).toLong()
     return c.takeIf { it > 0 }
+}
+
+/** True if [s] has no [sep] or is "1–3 digits" followed by groups of exactly three digits. */
+private fun isDigitGrouped(s: String, sep: Char): Boolean {
+    val parts = s.split(sep)
+    if (parts.size == 1) return true
+    return parts[0].length in 1..3 && parts[0].all { it.isDigit() } &&
+        parts.drop(1).all { p -> p.length == 3 && p.all { it.isDigit() } }
 }
 
 /** Offline stand-in for the bank's Verification of Payee: compares the name with known recipients. */
@@ -243,13 +287,34 @@ fun parsePaymentInput(text: String): EpcPayload? {
 
 private fun CorePaymentDetails.hasValidIban(): Boolean = iban?.let { isValidIban(it.filter { c -> !c.isWhitespace() }) } == true
 
+/**
+ * What the core says the next collection gets (`FRST`/`RCUR`/`OOFF`). A mandate marked as one-off
+ * and a manual override in the sheet win over it; an empty or unknown value falls back to what the
+ * mandate's own history implies.
+ */
 fun sequenceTypeFor(m: DirectDebitMandate, oneOff: Set<String>): SequenceType = when {
-    m.id in oneOff -> SequenceType.OOFF
-    m.lastUsed == null -> SequenceType.FRST
-    else -> SequenceType.RCUR
+    m.id in oneOff || m.oneOff -> SequenceType.OOFF
+    else -> when (m.nextSequence.uppercase(Locale.ROOT)) {
+        "FRST" -> SequenceType.FRST
+        "OOFF" -> SequenceType.OOFF
+        "RCUR" -> SequenceType.RCUR
+        else -> if (m.lastCollected == null) SequenceType.FRST else SequenceType.RCUR
+    }
 }
 
-/** Minimal pain.008.001.02 skeleton for a collection (preview/export). */
+/** What the core's `collect` accepts: active, and not a one-off mandate that has already been collected. */
+private fun DirectDebitMandate.einziehbar(): Boolean = active && !(oneOff && lastCollected != null)
+
+/**
+ * Collectable through the creditor account [accountId]: the core collects a mandate only from the
+ * account it belongs to, so a mandate of another account must not end up under this IBAN.
+ */
+fun DirectDebitMandate.collectableFrom(accountId: String?): Boolean = this.accountId == accountId && einziehbar()
+
+/**
+ * Minimal pain.008.001.02 skeleton for a collection (preview/export). One payment block per scheme
+ * and sequence type: SEPA does not allow CORE and B2B collections in the same `PmtInf`.
+ */
 fun buildPain008(
     creditorName: String, creditorIban: String, creditorId: String,
     items: List<Triple<DirectDebitMandate, Long, SequenceType>>, collectionDate: LocalDate,
@@ -261,14 +326,14 @@ fun buildPain008(
         appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
         appendLine("""<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.008.001.02"><CstmrDrctDbtInitn>""")
         appendLine("<GrpHdr><MsgId>GC-${collectionDate}</MsgId><NbOfTxs>${items.size}</NbOfTxs><CtrlSum>${eur(total)}</CtrlSum><InitgPty><Nm>${esc(creditorName)}</Nm></InitgPty></GrpHdr>")
-        for (seq in items.map { it.third }.distinct()) {
-            val g = items.filter { it.third == seq }
-            appendLine("<PmtInf><PmtMtd>DD</PmtMtd><NbOfTxs>${g.size}</NbOfTxs><PmtTpInf><SeqTp>${seq.code}</SeqTp></PmtTpInf>")
+        for ((scheme, seq) in items.map { it.first.scheme to it.third }.distinct()) {
+            val g = items.filter { it.first.scheme == scheme && it.third == seq }
+            appendLine("<PmtInf><PmtMtd>DD</PmtMtd><NbOfTxs>${g.size}</NbOfTxs><PmtTpInf><SvcLvl><Cd>SEPA</Cd></SvcLvl><LclInstrm><Cd>${scheme.label}</Cd></LclInstrm><SeqTp>${seq.code}</SeqTp></PmtTpInf>")
             appendLine("<ReqdColltnDt>$collectionDate</ReqdColltnDt><Cdtr><Nm>${esc(creditorName)}</Nm></Cdtr>")
             appendLine("<CdtrAcct><Id><IBAN>${creditorIban.filter { !it.isWhitespace() }}</IBAN></Id></CdtrAcct>")
             appendLine("<CdtrSchmeId><Id><PrvtId><Othr><Id>${esc(creditorId)}</Id></Othr></PrvtId></Id></CdtrSchmeId>")
             for ((m, cents, _) in g) {
-                appendLine("<DrctDbtTxInf><InstdAmt Ccy=\"EUR\">${eur(cents)}</InstdAmt><DrctDbtTx><MndtRltdInf><MndtId>${esc(m.mandateRef)}</MndtId><DtOfSgntr>${m.signedDate}</DtOfSgntr></MndtRltdInf></DrctDbtTx><Dbtr><Nm>${esc(m.creditor)}</Nm></Dbtr></DrctDbtTxInf>")
+                appendLine("<DrctDbtTxInf><InstdAmt Ccy=\"EUR\">${eur(cents)}</InstdAmt><DrctDbtTx><MndtRltdInf><MndtId>${esc(m.reference)}</MndtId><DtOfSgntr>${m.signedDate}</DtOfSgntr></MndtRltdInf></DrctDbtTx><Dbtr><Nm>${esc(m.debtorName)}</Nm></Dbtr><DbtrAcct><Id><IBAN>${esc(m.debtorIban.filter { !it.isWhitespace() })}</IBAN></Id></DbtrAcct></DrctDbtTxInf>")
             }
             appendLine("</PmtInf>")
         }
@@ -353,7 +418,7 @@ fun PaymentsScreen(
                     }
                     when (tab) {
                         0 -> PlannedTab(state, today, masked)
-                        1 -> StandingOrdersTab(state, masked)
+                        1 -> StandingOrdersTab(state, today, masked)
                         else -> DirectDebitsTab(state, today, masked)
                     }
                 }
@@ -402,7 +467,7 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
     val accounts = state.data.accounts
 
     val planned = remember(state.data, horizon, accountFilter, withContracts, today) {
-        val so = expandStandingOrders(state.data.standingOrders, today, horizon)
+        val so = expandStandingOrders(state.data.standingOrders, state.data.standingOrderRuns, today, horizon)
         val rc = if (withContracts) {
             val covered = state.data.standingOrders.map { it.recipient.lowercase(Locale.ROOT) }.toSet()
             recurringToPlanned(detectRecurring(state.data.bookings, today).filter { it.counterparty.lowercase(Locale.ROOT) !in covered }, today, horizon)
@@ -463,10 +528,14 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(if (masked) "••••••" else p.counterparty, fontWeight = FontWeight.Medium, maxLines = 1)
-                            Text(
-                                if (masked) accName else listOf(p.purpose, accName).filter { it.isNotBlank() }.joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
-                            )
+                            // Purpose and account name are data like the counterparty: while the app is
+                            // masked the line disappears entirely, as in the standing-order card.
+                            if (!masked) {
+                                Text(
+                                    listOf(p.purpose, accName).filter { it.isNotBlank() }.joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                                )
+                            }
                             Text(p.kindText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
                         }
                         Column(horizontalAlignment = Alignment.End) {
@@ -489,8 +558,12 @@ private fun TotalCell(label: String, cents: Long, masked: Boolean, modifier: Mod
 }
 
 @Composable
-private fun StandingOrdersTab(state: AppUiState, masked: Boolean) {
-    val orders = state.data.standingOrders.sortedBy { it.nextDate }
+private fun StandingOrdersTab(state: AppUiState, today: LocalDate, masked: Boolean) {
+    // Checked against today, not taken from the snapshot: one loaded before midnight still carries
+    // yesterday's run as the order's next date.
+    val nextRuns = nextStandingOrderRuns(state.data.standingOrderRuns, today)
+    fun nextOf(o: StandingOrder): LocalDate? = nextRuns[o.id] ?: o.nextDate?.takeUnless { it < today }
+    val orders = state.data.standingOrders.sortedBy { nextOf(it) ?: LocalDate.MAX }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (orders.isEmpty()) item { Text("Keine Daueraufträge vorhanden.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         items(orders, key = { it.id }) { o ->
@@ -503,8 +576,13 @@ private fun StandingOrdersTab(state: AppUiState, masked: Boolean) {
                     }
                     Text(if (masked) "••••" else formatIban(o.iban), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (o.purpose.isNotBlank() && !masked) Text(o.purpose, style = MaterialTheme.typography.bodySmall)
+                    val next = nextOf(o)
+                    val note = o.copy(nextDate = next).noNextRunNote(today)
                     Text(
-                        "${intervalLabel(o.interval)} · nächste Ausführung ${o.nextDate.format(dateFmt)}${acc?.let { " · ${it.name}" }.orEmpty()}",
+                        "${o.rhythm} · seit ${o.firstDate.format(dateFmt)} · " +
+                            "nächste Ausführung ${next?.format(dateFmt) ?: note}" +
+                            // The account name is data like the recipient: hidden while the app is masked.
+                            acc?.takeUnless { masked }?.let { " · ${it.name}" }.orEmpty(),
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline,
                     )
                 }
@@ -520,12 +598,14 @@ private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean
     var pain by remember { mutableStateOf<String?>(null) }
     var showCollect by remember { mutableStateOf(false) }
     val mandates = state.data.mandates
+    val collectableIds = mandates.filter { it.einziehbar() }.map { it.id }.toSet()
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("SEPA-Mandate", style = MaterialTheme.typography.titleMedium)
-                OutlinedButton(onClick = { showCollect = true }, enabled = mandates.isNotEmpty()) { Text("Einzug (pain.008)") }
+                // Privacy mode locks the collection: the dialog shows debtors and references unmasked.
+                OutlinedButton(onClick = { showCollect = true }, enabled = mandates.isNotEmpty() && !masked) { Text("Einzug (pain.008)") }
             }
         }
         if (mandates.isEmpty()) item { Text("Keine Lastschriftmandate vorhanden.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -534,17 +614,23 @@ private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean
             Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (masked) "••••••" else m.creditor, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
+                        Text(if (masked) "••••••" else m.debtorName, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
                         FilterChip(
                             selected = seq == SequenceType.OOFF,
                             onClick = { oneOff = if (m.id in oneOff) oneOff - m.id else oneOff + m.id },
                             label = { Text(seq.code) },
                         )
                     }
-                    Text("Gläubiger-ID: ${if (masked) "••••" else m.creditorId}", style = MaterialTheme.typography.bodySmall)
-                    Text("Mandatsreferenz: ${if (masked) "••••" else m.mandateRef}", style = MaterialTheme.typography.bodySmall)
+                    Text(if (masked) "••••" else formatIban(m.debtorIban), style = MaterialTheme.typography.bodySmall)
                     Text(
-                        "Unterschrieben ${m.signedDate.format(dateFmt)} · zuletzt genutzt ${m.lastUsed?.format(dateFmt) ?: "nie"}",
+                        "Schema ${m.scheme.label} · Mandatsreferenz ${if (masked) "••••" else m.reference}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (m.defaultAmountCents > 0) {
+                        Text("Vorgabe ${formatMoney(m.defaultAmountCents, masked = masked)}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text(
+                        "Unterschrieben ${m.signedDate.format(dateFmt)} · zuletzt eingezogen ${m.lastCollected?.format(dateFmt) ?: "nie"}",
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline,
                     )
                     Text(seq.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
@@ -555,7 +641,7 @@ private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean
 
     if (showCollect) {
         CollectionDialog(
-            mandates = mandates, selected = selected, onSelected = { selected = it },
+            mandates = mandates, selected = selected.filter { it in collectableIds }.toSet(), onSelected = { selected = it },
             seqOf = { sequenceTypeFor(it, oneOff) },
             accounts = state.data.accounts,
             today = today,
@@ -590,8 +676,12 @@ private fun CollectionDialog(
     var accountId by rememberSaveable { mutableStateOf(accounts.firstOrNull { it.kind == AccountKind.Giro }?.id) }
     var amounts by remember { mutableStateOf(mapOf<String, String>()) }
     val acc = accounts.firstOrNull { it.id == accountId }
-    val items = mandates.filter { it.id in selected }.mapNotNull { m -> parseCents(amounts[m.id].orEmpty())?.let { Triple(m, it, seqOf(m)) } }
-    val valid = name.isNotBlank() && creditorId.isNotBlank() && acc?.iban?.let(::isValidIban) == true && items.isNotEmpty()
+    val chosen = mandates.filter { it.id in selected && it.collectableFrom(accountId) }
+    val items = chosen.mapNotNull { m -> parseCents(amounts[m.id].orEmpty())?.let { Triple(m, it, seqOf(m)) } }
+    // Every chosen mandate needs a valid amount: otherwise it would drop out of the file unnoticed,
+    // and the file's count and sum would no longer match the selection.
+    val valid = name.isNotBlank() && creditorId.isNotBlank() && acc?.iban?.let(::isValidIban) == true &&
+        items.isNotEmpty() && items.size == chosen.size
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -603,14 +693,24 @@ private fun CollectionDialog(
                 AccountDropdown(accounts, accountId, allowAll = false, onSelect = { accountId = it })
                 mandates.forEach { m ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        androidx.compose.material3.Checkbox(m.id in selected, { c -> onSelected(if (c) selected + m.id else selected - m.id) })
+                        androidx.compose.material3.Checkbox(m.id in selected, { c -> onSelected(if (c) selected + m.id else selected - m.id) }, enabled = m.collectableFrom(accountId))
                         Column(Modifier.weight(1f)) {
-                            Text(m.creditor, maxLines = 1)
-                            Text("${seqOf(m).code} · ${m.mandateRef}", style = MaterialTheme.typography.labelSmall)
+                            Text(m.debtorName, maxLines = 1)
+                            Text(
+                                when {
+                                    m.collectableFrom(accountId) -> "${seqOf(m).code} · ${m.reference}"
+                                    !m.active -> "inaktiv"
+                                    m.einziehbar() -> "anderes Konto"
+                                    else -> "bereits eingezogen"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                            )
                         }
                         OutlinedTextField(
                             amounts[m.id].orEmpty(), { amounts = amounts + (m.id to it) }, label = { Text("€") }, singleLine = true,
-                            enabled = m.id in selected, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            enabled = m.collectableFrom(accountId) && m.id in selected, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            isError = m.collectableFrom(accountId) && m.id in selected &&
+                                amounts[m.id].orEmpty().isNotBlank() && parseCents(amounts[m.id].orEmpty()) == null,
                             modifier = Modifier.width(100.dp),
                         )
                     }

@@ -1,4 +1,4 @@
-//! Demo mode: five fictional German accounts and exactly 50 invented bookings
+//! Demo mode: fictional bank and order accounts with invented bookings
 //! (`--demo-seed` / `GIROCRAB_DEMO_SEED=1`). Deterministic and relative to
 //! today so screenshots are reproducible. Nothing in here is real data.
 
@@ -180,6 +180,48 @@ fn demo_documents(conn: &Connection, today: Date) -> CoreResult<()> {
         )?;
     }
     Ok(())
+}
+
+/// Order evidence mirrors the existing Amazon card payments. Only the card
+/// settlement enters totals; the separate order account starts excluded.
+fn demo_orders(conn: &Connection, card: i64, today: Date) -> CoreResult<u32> {
+    conn.execute("INSERT INTO bank_connections(connector,display_name,login_name,sf_symbol) VALUES ('amazon-orders','Amazon','demo-amazon-orders','shippingbox')", [])?;
+    let cid = conn.last_insert_rowid();
+    let (name, symbol, order) = group_for(AccountKind::Order);
+    let group = Vault::ensure_group(conn, name, symbol, order)?;
+    conn.execute("INSERT INTO accounts(connection_id,group_id,external_ref,name,bank_name,currency,kind,sf_symbol,include_in_total,total_ms,balance_derived,balance_date)
+        VALUES (?1,?2,?3,'Amazon Bestellungen (Demo)','Amazon','EUR','order','shippingbox',0,0,1,?4)",
+        params![cid,group,format!("amazon-orders-{cid}"),crate::dates::iso(today)])?;
+    let account = conn.last_insert_rowid();
+    let (uuid, _) = crate::user_groups::find_or_create(conn, "Bestellungen", "shippingbox")?;
+    crate::user_groups::assign(conn, account, Some(&uuid), 0)?;
+    for (days, code, cents, item) in [
+        (3, "302-1234567-8901234", -3999, "USB-Kabel"),
+        (18, "302-2345678-9012345", -2490, "Buch"),
+        (37, "302-3456789-0123456", -6149, "Haushaltsartikel"),
+    ] {
+        let date = crate::dates::iso(today - crate::dates::days(days));
+        conn.execute("INSERT INTO transactions(account_id,external_id,booking_date,value_date,amount_cents,currency,counterparty,purpose,booking_text)
+            VALUES (?1,?2,?3,?3,?4,'EUR','Amazon',?5,'Amazon-Bestellung')",
+            params![account,format!("amazon:{code}"),date,cents,format!("{item} – Bestellung {code}")])?;
+    }
+    let date = crate::dates::iso(today - crate::dates::days(2));
+    for (id, key, text) in [
+        (
+            account,
+            "amazon-refund:302-1234567-8901234:0:1000",
+            "Amazon-Erstattung",
+        ),
+        (card, "demo-amazon-bank-credit", "GUTSCHRIFT"),
+    ] {
+        conn.execute("INSERT INTO transactions(account_id,external_id,booking_date,value_date,amount_cents,currency,counterparty,purpose,booking_text)
+            VALUES (?1,?2,?3,?3,1000,'EUR','Amazon','Erstattung für Bestellung 302-1234567-8901234',?4)",params![id,key,date,text])?;
+    }
+    conn.execute(
+        "UPDATE accounts SET balance_cents=-11638 WHERE id=?1",
+        [account],
+    )?;
+    Ok(5)
 }
 
 /// Login name that switches a bank connection to the simulated demo bank
@@ -575,34 +617,112 @@ pub(crate) const STARTER_TREE: Tree = &[
 fn categories(conn: &Connection) -> CoreResult<std::collections::HashMap<&'static str, i64>> {
     let mut map = std::collections::HashMap::new();
     for (i, (name, sym, color, kids)) in STARTER_TREE.iter().enumerate() {
+        let role = crate::models::CategoryRole::from_builtin_role(name)
+            .map(crate::models::CategoryRole::as_str);
         conn.execute(
-            "INSERT INTO categories(parent_id, name, sf_symbol, color_hex, sort_order, builtin_role) VALUES (NULL, ?1, ?2, ?3, ?4, ?1)",
-            params![name, sym, color, i as i32],
+            "INSERT INTO categories(parent_id, name, sf_symbol, color_hex, sort_order, builtin_role, role) VALUES (NULL, ?1, ?2, ?3, ?4, ?1, ?5)",
+            params![name, sym, color, i as i32, role],
         )?;
         let pid = conn.last_insert_rowid();
         map.insert(*name, pid);
         for (j, (kid, ksym)) in kids.iter().enumerate() {
+            let krole = crate::models::CategoryRole::from_builtin_role(kid)
+                .map(crate::models::CategoryRole::as_str);
             conn.execute(
-                "INSERT INTO categories(parent_id, name, sf_symbol, color_hex, sort_order, builtin_role) VALUES (?1, ?2, ?3, ?4, ?5, ?2)",
-                params![pid, kid, ksym, color, j as i32],
+                "INSERT INTO categories(parent_id, name, sf_symbol, color_hex, sort_order, builtin_role, role) VALUES (?1, ?2, ?3, ?4, ?5, ?2, ?6)",
+                params![pid, kid, ksym, color, j as i32, krole],
             )?;
             map.insert(*kid, conn.last_insert_rowid());
         }
     }
-    conn.execute(
-        "UPDATE categories SET budget_cents = 60000 WHERE name = 'Supermarkt'",
-        [],
-    )?;
-    conn.execute(
-        "UPDATE categories SET budget_cents = 15000 WHERE name = 'Restaurants & Cafés'",
-        [],
-    )?;
+    for (name, cents) in STARTER_BUDGETS {
+        conn.execute(
+            "UPDATE categories SET budget_cents = ?2 WHERE name = ?1",
+            params![name, cents],
+        )?;
+    }
     Ok(map)
 }
 
-fn rules(conn: &Connection, cat: &std::collections::HashMap<&'static str, i64>) -> CoreResult<()> {
-    // (name, category, field, kind, pattern, min, max)
-    let rules: &[(&str, &str, &str, &str, &str, Option<i64>, Option<i64>)] = &[
+/// Monthly budgets the starter tree comes with.
+const STARTER_BUDGETS: &[(&str, i64)] = &[("Supermarkt", 60000), ("Restaurants & Cafés", 15000)];
+
+/// Whether the live categories and rules are exactly the untouched starter seed
+/// (#1992): every live row is a starter row (`builtin_role` = name) without an
+/// edit stamp and with the seeded values, and nothing else is live. Anything
+/// uncertain (custom rows, edits, legacy rows without provenance) is `false`.
+pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
+    // one key per row, fields joined by tabs; the last field is "untouched"
+    let opt = |v: Option<i64>| v.map(|v| v.to_string()).unwrap_or_default();
+    let mut want = Vec::new();
+    for (i, (name, sym, color, kids)) in STARTER_TREE.iter().enumerate() {
+        let rows = std::iter::once((i, *name, "", *sym))
+            .chain(kids.iter().enumerate().map(|(j, k)| (j, k.0, *name, k.1)));
+        for (order, cat, parent, sym) in rows {
+            let budget = opt(STARTER_BUDGETS.iter().find(|b| b.0 == cat).map(|b| b.1));
+            want.push(format!(
+                "{cat}\t{parent}\t{sym}\t{color}\t{order}\t{budget}\t1"
+            ));
+        }
+    }
+    let cats = "SELECT c.name || char(9) || IFNULL(p.name, '') || char(9) || c.sf_symbol
+                || char(9) || c.color_hex || char(9) || c.sort_order
+                || char(9) || IFNULL(c.budget_cents, '') || char(9)
+                || (c.builtin_role IS c.name AND c.merged_into IS NULL AND c.name_ms = 0
+                    AND c.parent_ms = 0 AND c.symbol_ms = 0 AND c.color_ms = 0
+                    AND c.budget_ms = 0 AND c.order_ms = 0)
+           FROM categories c LEFT JOIN categories p ON p.id = c.parent_id
+          WHERE c.deleted_ms IS NULL";
+    if !same_keys(conn, cats, want)? {
+        return Ok(false);
+    }
+    let want = starter_rules()
+        .iter()
+        .enumerate()
+        .map(|(i, (name, cat, field, kind, pattern, min, max))| {
+            let (min, max, prio) = (opt(*min), opt(*max), (i + 1) * 10);
+            format!("{name}\t{cat}\t{field}\t{kind}\t{pattern}\t{min}\t{max}\t{prio}\t1")
+        })
+        .collect();
+    let rules = "SELECT r.name || char(9) || IFNULL(c.name, '') || char(9) || r.field
+                || char(9) || r.match_kind || char(9) || r.pattern
+                || char(9) || IFNULL(r.min_amount_cents, '') || char(9) || IFNULL(r.max_amount_cents, '')
+                || char(9) || r.priority || char(9)
+                || (r.enabled = 1 AND r.case_sensitive = 0 AND r.account_id IS NULL
+                    AND r.updated_ms = 0 AND r.tag_uuids = '' AND r.merged_into IS NULL
+                    AND c.builtin_role IS c.name AND c.deleted_ms IS NULL)
+           FROM rules r LEFT JOIN categories c ON c.id = r.category_id
+          WHERE r.deleted_ms IS NULL";
+    same_keys(conn, rules, want)
+}
+
+/// Whether `sql` yields exactly the keys in `want` (in any order).
+fn same_keys(conn: &Connection, sql: &str, mut want: Vec<String>) -> CoreResult<bool> {
+    let mut live: Vec<String> = conn
+        .prepare(sql)?
+        .query_map([], |r| {
+            Ok(r.get::<_, Option<String>>(0)?.unwrap_or_default())
+        })?
+        .collect::<Result<_, _>>()?;
+    live.sort();
+    want.sort();
+    Ok(live == want)
+}
+
+/// (name, category, field, kind, pattern, min, max) of a starter rule.
+type StarterRule = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<i64>,
+    Option<i64>,
+);
+
+/// The starter rules, in priority order.
+fn starter_rules() -> &'static [StarterRule] {
+    &[
         (
             "Saveback & Round up",
             "Saveback & Round up",
@@ -927,8 +1047,11 @@ fn rules(conn: &Connection, cat: &std::collections::HashMap<&'static str, i64>) 
             None,
             None,
         ),
-    ];
-    for (i, (name, c, field, kind, pattern, min, max)) in rules.iter().enumerate() {
+    ]
+}
+
+fn rules(conn: &Connection, cat: &std::collections::HashMap<&'static str, i64>) -> CoreResult<()> {
+    for (i, (name, c, field, kind, pattern, min, max)) in starter_rules().iter().enumerate() {
         conn.execute(
             "INSERT INTO rules(name, category_id, field, match_kind, pattern, min_amount_cents, max_amount_cents, priority, enabled)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
@@ -1663,6 +1786,11 @@ impl Vault {
             )?;
             acc_ids.insert(spec.external_ref, tx.last_insert_rowid());
         }
+        // One account fetched on its own a minute ago, so the header of a single fetch shows in the demo (#1716).
+        tx.execute(
+            "UPDATE accounts SET last_fetch_unix = strftime('%s','now') - 60 WHERE id = ?1",
+            [acc_ids.values().min().copied().unwrap_or(0)],
+        )?;
         // Scheduled transfers for the "Geplant" page (#240): fictional, relative to today.
         for (n, (days, name, iban, cents, purpose)) in [
             (
@@ -2757,6 +2885,7 @@ impl Vault {
         // bookings, starting with the statement balance at the start of the
         // month three months ago, calibrated to today's balance of the spec.
         let visa = acc_ids["demo-visa"];
+        n += demo_orders(&tx, visa, today)?;
         tx.execute(
             "UPDATE accounts SET balance_derived = 1 WHERE id = ?1",
             [visa],
@@ -2792,14 +2921,14 @@ impl Vault {
         ] {
             let day = crate::dates::iso(today - crate::dates::days(days_ago));
             let setup = crate::offline::ManualBookingSetup {
-                booking_date: day.clone(),
+                booking_date: day,
                 amount_cents: cents,
                 counterparty: who.into(),
                 purpose: purpose.into(),
                 category_id: None,
                 note: String::new(),
             };
-            crate::offline::insert_booking(&tx, cash, &day, &setup, who, purpose, "")?;
+            crate::offline::insert_booking(&tx, cash, &setup, None)?;
             n += 1;
         }
         crate::opening_balance::refresh(&tx, cash)?;
@@ -3325,12 +3454,12 @@ mod tests {
     }
 
     #[test]
-    fn demo_seed_has_fourteen_accounts_and_exactly_seventy_four_bookings() {
+    fn demo_seed_has_fifteen_accounts_and_exactly_seventy_nine_bookings() {
         let dir_dir = crate::test_support::TempDir::new("girocrab-test");
         let dir = dir_dir.join("v.db");
         let v = Vault::open(dir.to_string_lossy().to_string(), vec![7u8; 32]).unwrap();
-        assert_eq!(v.seed_demo_data().unwrap(), 74);
-        assert_eq!(v.account_count().unwrap(), 14);
+        assert_eq!(v.seed_demo_data().unwrap(), 79);
+        assert_eq!(v.account_count().unwrap(), 15);
         // #679: the offline cash account takes manual bookings and keeps its computed balance
         let cash = v
             .list_accounts()
@@ -3494,7 +3623,7 @@ mod tests {
         let days = s.iter().find(|e| e.key == "sync.days_back").unwrap();
         assert_eq!(days.group, "Allgemein");
         assert_eq!(days.group_title, "General");
-        assert_eq!(days.label, "Days on first sync");
+        assert_eq!(days.label, "Period of the first fetch");
         drop(v);
         let _ = std::fs::remove_file(&dir);
     }

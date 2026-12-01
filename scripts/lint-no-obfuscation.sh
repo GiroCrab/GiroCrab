@@ -17,7 +17,7 @@ cd "$(dirname "$0")/.."
 # Test code: exempt from the process and include rules below, and never part of
 # the shipped library (`--compiled`). Data tables: girocrab-core/data/<name>.tsv.
 test_re='(^|/)tests(\.rs$|/)|_tests\.rs$|(^|/)test_support\.rs$'
-tables="merchants fints_directory bic_directory"
+tables="merchants securities fints_directory bic_directory"
 
 if [ "${1:-}" = --compiled ]; then
     shift

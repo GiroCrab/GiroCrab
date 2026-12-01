@@ -18,6 +18,12 @@ extension AppModel {
         return selectedBookingIDs.compactMap(self.booking(withID:))
     }
 
+    /// Keep a booking's category source intact when it already has the chosen category.
+    func setCategoryFromPicker(_ categoryID: Int64?, for booking: Booking) {
+        let changed = categorizeTargets(for: booking).filter { $0.categoryId != categoryID }
+        setCategory(categoryID, for: changed)
+    }
+
     /// Bookings dragged onto a sidebar category (#366); false when `items`
     /// carry no loaded booking.
     func dropBookings(_ items: [String], onCategory categoryID: Int64) -> Bool {
@@ -132,9 +138,10 @@ extension AppModel {
                     )
                 }
                 guard !Task.isCancelled, let self, self.vault === vault else { return }
+                self.categoryRefreshTask = nil // done (a newer edit cancels this one first)
                 if generation == self.listGeneration {
                     self.dropPendingPage()
-                    self.publish(r.page)
+                    self.publish(r.page, filter: filter)
                 }
                 let (nowFrom, nowTo) = self.periodRange
                 let nowSums = self.categorySumFilter
@@ -149,6 +156,8 @@ extension AppModel {
                     self.categories = r.categories
                     self.uncategorizedFilteredCount = r.uncategorized
                     self.categoryTree = Self.buildTree(r.categories)
+                    // the edit may have put a booking of the filter into another category
+                    self.loadScopeCategories()
                 }
                 self.applyAccountGroups(r.groups, r.userGroups)
             } catch {
@@ -329,7 +338,7 @@ extension AppModel {
         guard let vault, var c = categories.first(where: { $0.id == id }) else { return }
         change(&c)
         runCore {
-            try vault.updateCategory(id: c.id, name: c.name, parentId: c.parentId,
+            try vault.updateCategory(id: c.id, name: c.editName, parentId: c.parentId,
                                      sfSymbol: c.sfSymbol, colorHex: c.colorHex)
         }
         reloadCategories()
@@ -340,7 +349,7 @@ extension AppModel {
     func renameCategory(_ id: Int64, to name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        editCategory(id) { $0.name = trimmed }
+        editCategory(id) { $0.editName = trimmed }
     }
 
     /// "Verschieben nach ▸" of a category: under another category, or to the

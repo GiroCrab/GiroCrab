@@ -27,7 +27,7 @@
 # checkout, merge or rebase, so stale bindings show up before `swift build`
 # fails with misleading errors.
 #
-# Requirements: Xcode 15+, rustup with the targets
+# Requirements: Xcode 16+, rustup with the targets
 #   aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
 set -euo pipefail
 
@@ -42,6 +42,7 @@ FORCE_IOS=0
 CHECK_ONLY=0
 NO_SIM=0
 NEED_IOS=0
+NEED_SIM=0
 STRICT_ENV=0
 PROFILE=release
 for arg in "$@"; do
@@ -52,6 +53,7 @@ for arg in "$@"; do
     --check) CHECK_ONLY=1 ;;
     --no-sim) NO_SIM=1 ;;
     --need-ios) NEED_IOS=1 ;;
+    --need-sim) NEED_SIM=1 ;;
     --strict-env) STRICT_ENV=1 ;;
     -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
@@ -121,6 +123,11 @@ if [[ $CHECK_ONLY -eq 1 ]]; then
     echo "note: xcframework has no iOS device slice" >&2
     exit 1
   fi
+  # Simulator builds (ui-nav-check.sh): "ios-device" must not count as "ios".
+  if [[ $NEED_SIM -eq 1 && ",$(stamp_value slices)," != *,ios,* ]]; then
+    echo "note: xcframework has no iOS simulator slice – rebuild with ./build-xcframework.sh (without --macos-only/--no-sim)" >&2
+    exit 1
+  fi
   if [[ $STRICT_ENV -eq 1 ]]; then
     if [[ "$(stamp_value profile)" != "release" ]]; then
       echo "note: xcframework was not built with the release profile" >&2
@@ -148,7 +155,7 @@ OUT="$ROOT/generated/GiroCrabCorePackage"
 BUILD_FLAGS=()
 [[ "$PROFILE" == "release" ]] && BUILD_FLAGS+=(--release)
 
-export IPHONEOS_DEPLOYMENT_TARGET=17.0
+export IPHONEOS_DEPLOYMENT_TARGET=18.0
 
 TARGETS=($MAC_TARGET)
 if [[ $MACOS_ONLY -eq 0 || $FORCE_IOS -eq 1 ]]; then
@@ -247,7 +254,7 @@ import PackageDescription
 
 let package = Package(
     name: "GiroCrabCorePackage",
-    platforms: [.macOS(.v14), .iOS(.v17)],
+    platforms: [.macOS("15.0"), .iOS("18.0")],
     products: [
         .library(name: "GiroCrabCore", targets: ["GiroCrabCore"]),
     ],

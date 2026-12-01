@@ -8,6 +8,42 @@ use crate::models::{AccountKind, BookingFilter, BookingScope, ConnectorKind, Sep
 use crate::vault::Vault;
 
 #[test]
+fn dkb_offers_fints_and_one_psd2_access_with_or_without_live_catalog() {
+    use super::bank_directory::{BankAccessMode, Psd2Bank, search_banks};
+
+    let live_dkb = Psd2Bank {
+        name: "DKB".into(),
+        country: "DE".into(),
+        aspsp: "DKB".into(),
+        connector: None,
+        live: true,
+        tested: String::new(),
+    };
+    for live_catalog in [vec![], vec![live_dkb]] {
+        let banks = search_banks("DKB".into(), live_catalog, 10);
+        let fints = banks
+            .iter()
+            .find(|bank| bank.mode == BankAccessMode::FinTs && bank.blz == "12030000")
+            .expect("existing DKB FinTS access");
+        let psd2: Vec<_> = banks
+            .iter()
+            .filter(|bank| bank.mode == BankAccessMode::Psd2)
+            .collect();
+        assert_eq!(psd2.len(), 1);
+        let bank = psd2[0];
+        assert_eq!(bank.name, fints.name);
+        assert_eq!(bank.id, "psd2:DE:DKB");
+        assert_eq!(bank.aspsp, "DKB");
+        assert_eq!(bank.country, "DE");
+        assert_eq!(bank.connector, None);
+        assert!(bank.tested.is_empty());
+    }
+    // The assistant searches again using the selected FinTS entry's full name.
+    let banks = search_banks("DKB (Deutsche Kreditbank)".into(), vec![], 10);
+    assert!(banks.iter().any(|bank| bank.id == "psd2:DE:DKB"));
+}
+
+#[test]
 fn errors_after_submit_leave_outcome_unknown() {
     use super::{CoreError, error_leaves_outcome_unknown as unknown};
     assert!(unknown(&CoreError::Network {
@@ -66,6 +102,428 @@ fn store_fetch_matches_depot_holdings_without_iban() {
         let acc = v.list_accounts().unwrap().pop().unwrap();
         assert_eq!(v.list_holdings(acc.id).unwrap().len(), 1, "ref {r}");
     }
+}
+
+#[test]
+fn store_fetch_keeps_stored_purchase_price_when_fetch_has_none() {
+    let p_dir = crate::test_support::TempDir::new("girocrab-depot-purchase");
+    let p = p_dir.join("v.db");
+    let v = Vault::open(p.to_string_lossy().to_string(), vec![3u8; 32]).unwrap();
+    let conn = v
+        .add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+        .unwrap();
+    let fetch = |isin: &str, price: i64, purchase: i64| FetchResult {
+        accounts: vec![RemoteAccount {
+            external_ref: "0012345678".into(),
+            name: "Depot".into(),
+            owner: String::new(),
+            iban: String::new(),
+            account_number: "0012345678".into(),
+            currency: "EUR".into(),
+            kind: AccountKind::Brokerage,
+            balance_cents: 5000,
+            balance_date: "2026-11-10".into(),
+        }],
+        holdings: vec![RemoteHolding {
+            classification: Default::default(),
+            direct_crypto: false,
+            account_ref: "0012345678".into(),
+            holding: crate::models::Holding {
+                isin: isin.into(),
+                name: "X".into(),
+                quantity: 2.0,
+                current_price_cents: price,
+                purchase_price_cents: purchase,
+                value_cents: price * 2,
+                ..Default::default()
+            },
+        }],
+        ..Default::default()
+    };
+    // synthetic data: stored purchase price (as after an import), then a fetch without one
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch("DE0001234567", 100, 80),
+    )
+    .unwrap();
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch("DE0001234567", 120, 0),
+    )
+    .unwrap();
+    let acc = v.list_accounts().unwrap().pop().unwrap();
+    let h = v.list_holdings(acc.id).unwrap().pop().unwrap();
+    assert_eq!(h.current_price_cents, 120, "price is updated");
+    assert_eq!(h.purchase_price_cents, 80, "purchase price is kept");
+    // a purchase price the fetch brings wins
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch("DE0001234567", 130, 90),
+    )
+    .unwrap();
+    let h = v.list_holdings(acc.id).unwrap().pop().unwrap();
+    assert_eq!(h.purchase_price_cents, 90);
+    // another position does not inherit it
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch("DE0007654321", 50, 0),
+    )
+    .unwrap();
+    let h = v.list_holdings(acc.id).unwrap().pop().unwrap();
+    assert_eq!(h.purchase_price_cents, 0);
+}
+
+#[test]
+fn store_fetch_matches_stored_purchase_price_by_wkn_when_isin_is_missing() {
+    let p_dir = crate::test_support::TempDir::new("girocrab-depot-purchase-wkn");
+    let p = p_dir.join("v.db");
+    let v = Vault::open(p.to_string_lossy().to_string(), vec![3u8; 32]).unwrap();
+    let conn = v
+        .add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+        .unwrap();
+    let fetch = |isin: &str, wkn: &str, price: i64, purchase: i64| FetchResult {
+        accounts: vec![RemoteAccount {
+            external_ref: "0012345678".into(),
+            name: "Depot".into(),
+            owner: String::new(),
+            iban: String::new(),
+            account_number: "0012345678".into(),
+            currency: "EUR".into(),
+            kind: AccountKind::Brokerage,
+            balance_cents: 5000,
+            balance_date: "2026-11-10".into(),
+        }],
+        holdings: vec![RemoteHolding {
+            classification: Default::default(),
+            direct_crypto: false,
+            account_ref: "0012345678".into(),
+            holding: crate::models::Holding {
+                isin: isin.into(),
+                wkn: wkn.into(),
+                name: "X".into(),
+                quantity: 2.0,
+                current_price_cents: price,
+                purchase_price_cents: purchase,
+                value_cents: price * 2,
+                ..Default::default()
+            },
+        }],
+        ..Default::default()
+    };
+    // synthetic data: stored without ISIN (as after an import), fetch brings the ISIN
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch("", "A0TEST", 100, 80),
+    )
+    .unwrap();
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch("DE0001234567", "A0TEST", 120, 0),
+    )
+    .unwrap();
+    let acc = v.list_accounts().unwrap().pop().unwrap();
+    let h = v.list_holdings(acc.id).unwrap().pop().unwrap();
+    assert_eq!(h.isin, "DE0001234567");
+    assert_eq!(h.purchase_price_cents, 80, "kept via WKN");
+    // two different non-empty ISINs never match via the WKN
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch("DE0007654321", "A0TEST", 50, 0),
+    )
+    .unwrap();
+    let h = v.list_holdings(acc.id).unwrap().pop().unwrap();
+    assert_eq!(h.purchase_price_cents, 0);
+}
+
+#[test]
+fn store_fetch_keeps_no_purchase_price_when_stored_rows_disagree_or_currency_changes() {
+    let p_dir = crate::test_support::TempDir::new("girocrab-depot-purchase-ambiguous");
+    let p = p_dir.join("v.db");
+    let v = Vault::open(p.to_string_lossy().to_string(), vec![3u8; 32]).unwrap();
+    let conn = v
+        .add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+        .unwrap();
+    // every row: same ISIN, (currency, purchase price) as given
+    let fetch = |rows: &[(&str, i64)]| FetchResult {
+        accounts: vec![RemoteAccount {
+            external_ref: "0012345678".into(),
+            name: "Depot".into(),
+            owner: String::new(),
+            iban: String::new(),
+            account_number: "0012345678".into(),
+            currency: "EUR".into(),
+            kind: AccountKind::Brokerage,
+            balance_cents: 5000,
+            balance_date: "2026-11-10".into(),
+        }],
+        holdings: rows
+            .iter()
+            .map(|&(currency, purchase)| RemoteHolding {
+                classification: Default::default(),
+                direct_crypto: false,
+                account_ref: "0012345678".into(),
+                holding: crate::models::Holding {
+                    isin: "DE0001234567".into(),
+                    name: "X".into(),
+                    quantity: 1.0,
+                    current_price_cents: 100,
+                    purchase_price_cents: purchase,
+                    value_cents: 100,
+                    currency: currency.into(),
+                    ..Default::default()
+                },
+            })
+            .collect(),
+        ..Default::default()
+    };
+    // synthetic data: two stored rows of one ISIN with different purchase prices
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(&[("EUR", 80), ("EUR", 95)]),
+    )
+    .unwrap();
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(&[("EUR", 0), ("EUR", 0)]),
+    )
+    .unwrap();
+    let acc = v.list_accounts().unwrap().pop().unwrap();
+    let held = v.list_holdings(acc.id).unwrap();
+    assert_eq!(held.len(), 2);
+    assert!(
+        held.iter().all(|h| h.purchase_price_cents == 0),
+        "ambiguous: nothing is kept"
+    );
+    // a stored row with a price next to one without is ambiguous too
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(&[("EUR", 80), ("EUR", 0)]),
+    )
+    .unwrap();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(&[("EUR", 0)])).unwrap();
+    let h = v.list_holdings(acc.id).unwrap().pop().unwrap();
+    assert_eq!(h.purchase_price_cents, 0);
+    // a stored USD purchase price is not carried over to an EUR position
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(&[("USD", 80)])).unwrap();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(&[("EUR", 0)])).unwrap();
+    let h = v.list_holdings(acc.id).unwrap().pop().unwrap();
+    assert_eq!(h.purchase_price_cents, 0, "currency changed");
+    assert_eq!(h.native_purchase_price_cents, None);
+    // the same currency keeps it
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(&[("EUR", 80)])).unwrap();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(&[("EUR", 0)])).unwrap();
+    let h = v.list_holdings(acc.id).unwrap().pop().unwrap();
+    assert_eq!(h.purchase_price_cents, 80);
+}
+
+#[test]
+fn history_bookings_arrive_checked_and_stored_documents_get_linked() {
+    let p_dir = crate::test_support::TempDir::new("girocrab-history-docs");
+    let p = p_dir.join("v.db");
+    let v = Vault::open(p.to_string_lossy().to_string(), vec![3u8; 32]).unwrap();
+    let conn = v
+        .add_bank_connection(
+            ConnectorKind::TradeRepublic,
+            String::new(),
+            "+491701234567".into(),
+        )
+        .unwrap();
+    let account = RemoteAccount {
+        external_ref: "tr:cash".into(),
+        name: "Verrechnungskonto".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::Checking,
+        balance_cents: 1000,
+        balance_date: "2026-11-10".into(),
+    };
+    let doc = |bytes: &[u8], booking: Option<&str>| crate::documents::RemoteDocument {
+        account_ref: "tr:cash".into(),
+        booking_external_id: booking.map(str::to_string),
+        title: "Abrechnung – Beispiel".into(),
+        doc_type: "abrechnung".into(),
+        mime_type: "application/pdf".into(),
+        file_name: "a.pdf".into(),
+        bytes: bytes.to_vec(),
+        source_url: "https://example.invalid/doc/1".into(),
+        date: "2024-05-02".into(),
+    };
+    // first the PDF alone (its booking is older than the sync window of that time)
+    let first = FetchResult {
+        accounts: vec![account.clone()],
+        documents: vec![doc(b"%PDF-1.4 test", None)],
+        ..Default::default()
+    };
+    let s = store_fetch(&v, ConnectorKind::TradeRepublic, conn, first).unwrap();
+    assert_eq!(s.documents_imported, 1);
+    let docs = v.list_all_documents(Default::default()).unwrap();
+    assert!(docs.iter().all(|d| d.booking_id.is_none()));
+
+    // later the history pass brings the booking (as checked) and the link-only document
+    let booking = RemoteTransaction {
+        account_ref: "tr:cash".into(),
+        external_id: "item-1".into(),
+        booking_date: "2024-05-02".into(),
+        value_date: "2024-05-02".into(),
+        amount_cents: -7500,
+        currency: "EUR".into(),
+        counterparty: "Beispiel".into(),
+        checked: true,
+        ..Default::default()
+    };
+    let second = || FetchResult {
+        accounts: vec![account.clone()],
+        transactions: vec![booking.clone()],
+        documents: vec![doc(&[], Some("item-1"))],
+        ..Default::default()
+    };
+    let s = store_fetch(&v, ConnectorKind::TradeRepublic, conn, second()).unwrap();
+    assert_eq!(
+        s.documents_imported, 0,
+        "a link-only document is no new document"
+    );
+    assert_eq!(
+        v.list_accounts().unwrap().pop().unwrap().new_count,
+        0,
+        "history is not new"
+    );
+    let docs = v.list_all_documents(Default::default()).unwrap();
+    assert_eq!(docs.len(), 1);
+    let doc_id = docs[0].id;
+    assert!(
+        docs[0].booking_id.is_some(),
+        "the stored document is linked now"
+    );
+    v.link_document(doc_id, None).unwrap();
+    store_fetch(&v, ConnectorKind::TradeRepublic, conn, second()).unwrap();
+    assert_eq!(
+        v.list_all_documents(Default::default()).unwrap()[0].booking_id,
+        None,
+        "replaying an already stored booking does not restore a manual unlink"
+    );
+}
+
+/// The document pass can reach a known receipt only in a later sync than its booking (#1660).
+#[test]
+fn a_known_receipt_reached_later_links_to_its_booking_unless_unlinked() {
+    let p_dir = crate::test_support::TempDir::new("girocrab-history-docs-later");
+    let v = Vault::open(
+        p_dir.join("v.db").to_string_lossy().into_owned(),
+        vec![3u8; 32],
+    )
+    .unwrap();
+    let conn = v
+        .add_bank_connection(ConnectorKind::TradeRepublic, String::new(), "login".into())
+        .unwrap();
+    let mut base = fetch_with_document();
+    let account = base.accounts.remove(0);
+    let doc = |bytes: &[u8], booking: Option<&str>, url: &str| crate::documents::RemoteDocument {
+        booking_external_id: booking.map(str::to_string),
+        bytes: bytes.to_vec(),
+        source_url: url.into(),
+        ..base.documents[0].clone()
+    };
+    let booking = |id: &str| RemoteTransaction {
+        account_ref: "tr:cash".into(),
+        external_id: id.into(),
+        booking_date: "2024-05-02".into(),
+        value_date: "2024-05-02".into(),
+        amount_cents: -7500,
+        currency: "EUR".into(),
+        counterparty: "Beispiel".into(),
+        checked: true,
+        ..Default::default()
+    };
+    let store = |transactions: Vec<RemoteTransaction>, documents| {
+        let fetched = FetchResult {
+            accounts: vec![account.clone()],
+            transactions,
+            documents,
+            ..Default::default()
+        };
+        store_fetch(&v, ConnectorKind::TradeRepublic, conn, fetched).unwrap();
+    };
+    // both receipts stored without a booking, then both bookings arrive while the pass is full
+    store(
+        vec![],
+        vec![
+            doc(b"%PDF-1.4 a", None, "tr:doc:a"),
+            doc(b"%PDF-1.4 b", None, "tr:doc:b"),
+            doc(b"%PDF-1.4 c", None, "tr:doc:c"),
+        ],
+    );
+    store(
+        vec![booking("item-a"), booking("item-b"), booking("item-c")],
+        vec![],
+    );
+    let docs = v.list_all_documents(Default::default()).unwrap();
+    let id_of = |url: &str| docs.iter().find(|d| d.source_url == url).unwrap().id;
+    let (a, b) = (id_of("tr:doc:a"), id_of("tr:doc:b"));
+    let booking_a = v
+        .list_all_documents(Default::default())
+        .unwrap()
+        .iter()
+        .find(|d| d.id == a)
+        .and_then(|d| d.booking_id);
+    assert_eq!(booking_a, None, "no link without the receipt in the fetch");
+    // the user unlinks receipt b from a booking it was put to by hand
+    let other = v.list_accounts().unwrap()[0].id;
+    let any_booking: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM transactions WHERE account_id = ?1 ORDER BY id LIMIT 1",
+            [other],
+            |r| r.get(0),
+        )
+        .unwrap();
+    v.link_document(b, Some(any_booking)).unwrap();
+    v.link_document(b, None).unwrap();
+    // a later pass reaches the known receipts (link-only, no bytes); c is no longer remembered
+    // as known and comes downloaded again
+    store(
+        vec![],
+        vec![
+            doc(&[], Some("item-a"), "tr:doc:a"),
+            doc(&[], Some("item-b"), "tr:doc:b"),
+            doc(b"%PDF-1.4 c", Some("item-c"), "tr:doc:c"),
+        ],
+    );
+    let docs = v.list_all_documents(Default::default()).unwrap();
+    let linked = |id: i64| docs.iter().find(|d| d.id == id).unwrap().booking_id;
+    assert!(
+        linked(a).is_some(),
+        "the booking of an earlier sync gets its receipt"
+    );
+    assert_eq!(linked(b), None, "a manual unlink stays");
+    let c = id_of("tr:doc:c");
+    assert!(
+        linked(c).is_some(),
+        "a receipt downloaded again gets its link"
+    );
+    assert_eq!(docs.len(), 3, "the copy is not stored twice");
 }
 
 #[test]
@@ -189,6 +647,56 @@ fn fetch_warnings_name_accounts_by_their_stored_name() {
     assert_eq!(
         v.list_accounts().unwrap().pop().unwrap().balance_cents,
         250_00
+    );
+}
+
+#[test]
+fn fetch_hints_name_accounts_by_their_stored_name_without_any_warning() {
+    // #1743: "Depotbestand (HKWPD) – von der Bank nicht angeboten" is a hint, not a warning.
+    // With no warning in the fetch, the IBAN must still become the stored name.
+    let p_dir = crate::test_support::TempDir::new("girocrab-fetch-hints");
+    let p = p_dir.join("v.db");
+    let v = Vault::open(p.to_string_lossy().to_string(), vec![3u8; 32]).unwrap();
+    let conn = v
+        .add_bank_connection(
+            ConnectorKind::FinTsGeneric,
+            "fints:50010517".into(),
+            "login".into(),
+        )
+        .unwrap();
+    let iban = "DE02120300000000202051";
+    let depot = RemoteAccount {
+        external_ref: iban.into(),
+        name: "Direkt-Depot".into(),
+        owner: String::new(),
+        iban: iban.into(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::Brokerage,
+        balance_cents: 0,
+        balance_date: "2026-11-10".into(),
+    };
+    let first = FetchResult {
+        accounts: vec![depot.clone()],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, conn, first).unwrap();
+    let id = v.list_accounts().unwrap().pop().unwrap().id;
+    v.rename_account(id, "Mein Depot".into()).unwrap();
+
+    let hinted = FetchResult {
+        accounts: vec![depot],
+        balances_unknown: vec![iban.into()],
+        hints: vec![format!(
+            "{iban}: Depotbestand (HKWPD) – von der Bank nicht angeboten"
+        )],
+        ..Default::default()
+    };
+    let s = store_fetch(&v, ConnectorKind::FinTsGeneric, conn, hinted).unwrap();
+    assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+    assert_eq!(
+        s.hints,
+        vec!["Mein Depot: Depotbestand (HKWPD) – von der Bank nicht angeboten".to_string()]
     );
 }
 
@@ -533,6 +1041,556 @@ fn card_holds_are_replaced_on_each_sync() {
     // Hold 1 cleared (booked elsewhere), hold 2 still open.
     store_fetch(&v, ConnectorKind::Bunq, conn, fetch(vec![hold("2", -7_10)])).unwrap();
     assert_eq!(holds(), vec!["pending-hold-bunq-2"]);
+    // The hold list of the account could not be read completely: hold 2 stays.
+    let mut partial = fetch(Vec::new());
+    partial.holds_incomplete = vec!["bunq:1".into()];
+    store_fetch(&v, ConnectorKind::Bunq, conn, partial).unwrap();
+    assert_eq!(holds(), vec!["pending-hold-bunq-2"]);
+    // The next complete list removes it.
+    store_fetch(&v, ConnectorKind::Bunq, conn, fetch(Vec::new())).unwrap();
+    assert!(holds().is_empty());
+    std::fs::remove_file(path).ok();
+}
+
+/// Two cards of one login can list holds with the same id (content ids carry no
+/// account): a hold one card still lists keeps no stale hold of the other card.
+#[test]
+fn card_holds_with_the_same_id_are_cleared_per_account() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::Bunq, String::new(), "me@example.com".into())
+        .unwrap();
+    let card = |r: &str| RemoteAccount {
+        external_ref: r.into(),
+        name: r.into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: r.into(),
+        currency: "EUR".into(),
+        kind: AccountKind::CreditCard,
+        balance_cents: 0,
+        balance_date: "2026-11-10".into(),
+    };
+    let hold = |r: &str| RemoteTransaction {
+        account_ref: r.into(),
+        external_id: "pending-hold-bunq-same".into(),
+        booking_date: "2026-11-09".into(),
+        value_date: "2026-11-09".into(),
+        amount_cents: -9_90,
+        currency: "EUR".into(),
+        counterparty: "Testcafe".into(),
+        ..Default::default()
+    };
+    let fetch = |txs: Vec<RemoteTransaction>| FetchResult {
+        accounts: vec![card("card:a"), card("card:b")],
+        transactions: txs,
+        hold_prefix: Some("pending-hold-bunq-".into()),
+        ..Default::default()
+    };
+    let holds = || -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE external_id LIKE 'pending-hold-%' AND deleted_ms IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    store_fetch(
+        &v,
+        ConnectorKind::Bunq,
+        conn,
+        fetch(vec![hold("card:a"), hold("card:b")]),
+    )
+    .unwrap();
+    assert_eq!(holds(), 2);
+    // card b's hold cleared, card a's still open
+    store_fetch(&v, ConnectorKind::Bunq, conn, fetch(vec![hold("card:a")])).unwrap();
+    assert_eq!(holds(), 1);
+    std::fs::remove_file(path).ok();
+}
+
+/// A FinTS fetch whose hold list is incomplete (camt failed or was cut at its page
+/// limit, #1043) leaves the stored holds alone, also older ones; optimistic transfer
+/// bookings still go after 14 days.
+#[test]
+fn incomplete_fints_hold_list_keeps_old_holds() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::FinTsGeneric, String::new(), "u".into())
+        .unwrap();
+    let acc = RemoteAccount {
+        external_ref: "f:1".into(),
+        name: "Giro".into(),
+        owner: String::new(),
+        iban: "DE02120300000000202051".into(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::Checking,
+        balance_cents: 0,
+        balance_date: "2026-11-10".into(),
+    };
+    let pending = |id: &str| RemoteTransaction {
+        account_ref: "f:1".into(),
+        external_id: id.into(),
+        booking_date: "2026-10-01".into(),
+        value_date: "2026-10-01".into(),
+        amount_cents: -12_00,
+        currency: "EUR".into(),
+        counterparty: "Hotel".into(),
+        ..Default::default()
+    };
+    let hold = format!("{}1", crate::connectors::fints::camt::HOLD_PREFIX);
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        FetchResult {
+            accounts: vec![acc.clone()],
+            transactions: vec![pending(&hold), pending("pending-transfer-1")],
+            hold_prefix: Some(crate::connectors::fints::camt::HOLD_PREFIX.into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET imported_unix = strftime('%s','now') - 30*86400
+              WHERE external_id LIKE 'pending-%'",
+            [],
+        )
+        .unwrap();
+    // no `hold_prefix`: the list of open holds is not complete
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        FetchResult {
+            accounts: vec![acc],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let open: Vec<String> = {
+        let db = v.db().unwrap();
+        let mut q = db
+            .prepare("SELECT external_id FROM transactions WHERE external_id LIKE 'pending-%' AND deleted_ms IS NULL")
+            .unwrap();
+        q.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    assert_eq!(open, vec![hold]);
+    std::fs::remove_file(path).ok();
+}
+
+/// #2113: equal holds of two cards in one login share a content-based id; a complete
+/// fetch drops a card's hold when only the other card still lists it.
+#[test]
+fn card_holds_are_matched_per_account() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::FinTsGeneric, String::new(), "u".into())
+        .unwrap();
+    let prefix = crate::connectors::fints::camt::HOLD_PREFIX;
+    let acc = |r: &str| RemoteAccount {
+        external_ref: r.into(),
+        name: r.into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::CreditCard,
+        balance_cents: 0,
+        balance_date: "2026-11-10".into(),
+    };
+    // invented data
+    let hold = |r: &str| RemoteTransaction {
+        account_ref: r.into(),
+        external_id: format!("{prefix}c1"),
+        booking_date: "2026-11-05".into(),
+        value_date: "2026-11-05".into(),
+        amount_cents: -7_00,
+        currency: "EUR".into(),
+        counterparty: "KAFFEEBAR".into(),
+        purpose: "Vorgemerkt 1 MUSTERSTADT DEU".into(),
+        booking_text: "Vorgemerkt".into(),
+        ..Default::default()
+    };
+    let fetch = |txs: Vec<RemoteTransaction>| FetchResult {
+        accounts: vec![acc("f:a"), acc("f:b")],
+        transactions: txs,
+        hold_prefix: Some(prefix.into()),
+        ..Default::default()
+    };
+    let holds = || -> Vec<String> {
+        let db = v.db().unwrap();
+        let mut q = db
+            .prepare(
+                "SELECT a.external_ref FROM transactions t JOIN accounts a ON a.id = t.account_id
+                 WHERE t.deleted_ms IS NULL AND t.external_id LIKE 'pending-hold-fints-%'
+                 ORDER BY a.external_ref",
+            )
+            .unwrap();
+        q.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(vec![hold("f:a"), hold("f:b")]),
+    )
+    .unwrap();
+    assert_eq!(holds(), vec!["f:a", "f:b"]);
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(vec![hold("f:b")]),
+    )
+    .unwrap();
+    assert_eq!(holds(), vec!["f:b"]);
+    // #2155: f:b's list is not complete this time (its card fetch failed): only
+    // f:b keeps its hold, f:a's hold the bank no longer lists still goes
+    let other = RemoteTransaction {
+        external_id: format!("{prefix}c2"),
+        ..hold("f:a")
+    };
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(vec![other, hold("f:b")]),
+    )
+    .unwrap();
+    assert_eq!(holds(), vec!["f:a", "f:b"]);
+    let partial = FetchResult {
+        holds_incomplete: vec!["f:b".into()],
+        ..fetch(Vec::new())
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, conn, partial).unwrap();
+    assert_eq!(holds(), vec!["f:b"]);
+    std::fs::remove_file(path).ok();
+}
+
+/// #2155: a card balance derived in the same sync follows the old holds the
+/// cleanup removes afterwards.
+#[test]
+fn a_derived_card_balance_drops_the_removed_legacy_holds() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::FinTsGeneric, String::new(), "u".into())
+        .unwrap();
+    let acc = RemoteAccount {
+        external_ref: "f:card".into(),
+        name: "Kreditkarte".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::CreditCard,
+        balance_cents: 0,
+        balance_date: "2026-11-29".into(),
+    };
+    // invented data
+    let card = |date: &str, purpose: &str, cents: i64| RemoteTransaction {
+        account_ref: "f:card".into(),
+        booking_date: date.into(),
+        value_date: date.into(),
+        amount_cents: cents,
+        currency: "EUR".into(),
+        counterparty: "KAFFEEBAR".into(),
+        purpose: purpose.into(),
+        booking_text: "Kartenumsatz".into(),
+        ..Default::default()
+    };
+    let legacy = card("2026-11-05", "Vorgemerkt 1 MUSTERSTADT DEU", -4_50);
+    let recent = card("2026-11-20", "Kreditkartenumsatz 2 MUSTERSTADT, DEU", -7_00);
+    let prefix = Some(crate::connectors::fints::camt::HOLD_PREFIX.to_string());
+    // an older version stored the hold as a booking; the bank reported a zero balance
+    let first = FetchResult {
+        accounts: vec![acc.clone()],
+        transactions: vec![legacy],
+        hold_prefix: prefix.clone(),
+        balances_reported: vec!["f:card".into()],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, conn, first).unwrap();
+    // now without a balance: derived, and the old hold is gone in the same sync
+    let second = FetchResult {
+        accounts: vec![acc],
+        transactions: vec![recent],
+        hold_prefix: prefix,
+        holds_since: std::collections::HashMap::from([(
+            "f:card".to_string(),
+            "2026-11-01".to_string(),
+        )]),
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, conn, second).unwrap();
+    let balance: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT balance_cents FROM accounts WHERE external_ref = 'f:card'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(balance.abs(), 7_00);
+    std::fs::remove_file(path).ok();
+}
+
+/// #2155: an old hold stored as a booking is looked for from the first day the card
+/// request covered, not only from the earliest booking the bank reported.
+#[test]
+fn legacy_card_holds_are_looked_for_from_the_requested_start() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::FinTsGeneric, String::new(), "u".into())
+        .unwrap();
+    let acc = RemoteAccount {
+        external_ref: "f:card".into(),
+        name: "Kreditkarte".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::CreditCard,
+        balance_cents: 0,
+        balance_date: "2026-11-29".into(),
+    };
+    // invented data
+    let card = |date: &str, purpose: &str, cents: i64| RemoteTransaction {
+        account_ref: "f:card".into(),
+        booking_date: date.into(),
+        value_date: date.into(),
+        amount_cents: cents,
+        currency: "EUR".into(),
+        counterparty: "KAFFEEBAR".into(),
+        purpose: purpose.into(),
+        booking_text: "Kartenumsatz".into(),
+        ..Default::default()
+    };
+    let legacy = card("2026-11-05", "Vorgemerkt 1 MUSTERSTADT DEU", -4_50);
+    let recent = card("2026-11-20", "Kreditkartenumsatz 2 MUSTERSTADT, DEU", -7_00);
+    let fetch = |txs: Vec<RemoteTransaction>, since: Option<&str>| FetchResult {
+        accounts: vec![acc.clone()],
+        transactions: txs,
+        hold_prefix: Some(crate::connectors::fints::camt::HOLD_PREFIX.into()),
+        holds_since: since
+            .map(|s| std::collections::HashMap::from([("f:card".to_string(), s.to_string())]))
+            .unwrap_or_default(),
+        ..Default::default()
+    };
+    let legacy_rows = || -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE deleted_ms IS NULL AND purpose LIKE 'Vorgemerkt%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    // an older version stored the hold as a booking
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(vec![legacy], None),
+    )
+    .unwrap();
+    assert_eq!(legacy_rows(), 1);
+    // the next fetch reports nothing before 20.11.: without the requested start the row stays
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(vec![recent.clone()], None),
+    )
+    .unwrap();
+    assert_eq!(legacy_rows(), 1);
+    // the request covered 01.11. onwards: the bank no longer lists the row, so it goes
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(vec![recent], Some("2026-11-01")),
+    )
+    .unwrap();
+    assert_eq!(legacy_rows(), 0);
+    std::fs::remove_file(path).ok();
+}
+
+/// #2113: card holds ("Vorgemerkt …") that older versions stored as bookings go once
+/// a complete FinTS fetch lists the holds itself; open holds stay only while listed.
+#[test]
+fn fints_card_holds_replace_legacy_vorgemerkt_bookings() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::FinTsGeneric, String::new(), "u".into())
+        .unwrap();
+    let acc = RemoteAccount {
+        external_ref: "f:card".into(),
+        name: "Kreditkarte".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::CreditCard,
+        balance_cents: 0,
+        balance_date: "2026-11-10".into(),
+    };
+    // invented data
+    let card =
+        |purpose: &str, booking_text: &str, external_id: &str, cents: i64| RemoteTransaction {
+            account_ref: "f:card".into(),
+            external_id: external_id.into(),
+            booking_date: "2026-11-05".into(),
+            value_date: "2026-11-05".into(),
+            amount_cents: cents,
+            currency: "EUR".into(),
+            counterparty: "KAFFEEBAR".into(),
+            purpose: purpose.into(),
+            booking_text: booking_text.into(),
+            ..Default::default()
+        };
+    let legacy = card("Vorgemerkt 1 MUSTERSTADT DEU", "Kartenumsatz", "", -4_50);
+    // without a merchant the marker line became the counterparty
+    let legacy_unnamed = RemoteTransaction {
+        counterparty: "Vorgemerkt 3 MUSTERSTADT DEU".into(),
+        ..card("", "Kartenumsatz", "", -2_50)
+    };
+    // booked payments the stored columns can't tell from old holds: the bank
+    // still reports them, so they stay
+    let merchant = RemoteTransaction {
+        counterparty: "Vorgemerkt SHOP".into(),
+        ..card(
+            "Kreditkartenumsatz 4 MUSTERSTADT, DEU",
+            "Kartenumsatz",
+            "",
+            -2_00,
+        )
+    };
+    let second_line = RemoteTransaction {
+        counterparty: "Kreditkartenumsatz 5 MUSTERSTADT, DEU".into(),
+        ..card("Vorgemerkt am 04.11.", "Kartenumsatz", "", -3_00)
+    };
+    // older than the fetch reaches: left alone
+    let old = RemoteTransaction {
+        counterparty: "Vorgemerkt ALT".into(),
+        booking_date: "2026-10-01".into(),
+        value_date: "2026-10-01".into(),
+        ..card(
+            "Kreditkartenumsatz 7 ALTSTADT, DEU",
+            "Kartenumsatz",
+            "",
+            -1_00,
+        )
+    };
+    let booked = card(
+        "Kreditkartenumsatz 1 MUSTERSTADT, DEU",
+        "Kartenumsatz",
+        "",
+        -4_50,
+    );
+    let hold = card(
+        "Vorgemerkt 2 MUSTERSTADT DEU",
+        "Vorgemerkt",
+        &format!("{}c1", crate::connectors::fints::camt::HOLD_PREFIX),
+        -7_00,
+    );
+    let fetch = |txs: Vec<RemoteTransaction>, complete: bool| FetchResult {
+        accounts: vec![acc.clone()],
+        transactions: txs,
+        hold_prefix: complete.then(|| crate::connectors::fints::camt::HOLD_PREFIX.into()),
+        ..Default::default()
+    };
+    let purposes = || -> Vec<String> {
+        let db = v.db().unwrap();
+        let mut q = db
+            .prepare(
+                "SELECT purpose FROM transactions WHERE deleted_ms IS NULL
+                   AND account_id IN (SELECT id FROM accounts WHERE external_ref = 'f:card')
+                 ORDER BY purpose",
+            )
+            .unwrap();
+        q.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    // an older version stored the hold as a booking
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(
+            vec![
+                legacy.clone(),
+                legacy_unnamed,
+                merchant.clone(),
+                second_line.clone(),
+                old,
+            ],
+            false,
+        ),
+    )
+    .unwrap();
+    // an incomplete fetch leaves it alone
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(vec![booked.clone()], false),
+    )
+    .unwrap();
+    assert_eq!(purposes().len(), 6);
+    // a complete fetch: the old holds go, the bookings and the listed hold stay
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(
+            vec![booked.clone(), merchant.clone(), second_line.clone(), hold],
+            true,
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        purposes(),
+        vec![
+            "Kreditkartenumsatz 1 MUSTERSTADT, DEU",
+            "Kreditkartenumsatz 4 MUSTERSTADT, DEU",
+            "Kreditkartenumsatz 7 ALTSTADT, DEU",
+            "Vorgemerkt 2 MUSTERSTADT DEU",
+            "Vorgemerkt am 04.11."
+        ]
+    );
+    // the hold is no longer listed: gone
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(vec![booked, merchant, second_line], true),
+    )
+    .unwrap();
+    assert_eq!(
+        purposes(),
+        vec![
+            "Kreditkartenumsatz 1 MUSTERSTADT, DEU",
+            "Kreditkartenumsatz 4 MUSTERSTADT, DEU",
+            "Kreditkartenumsatz 7 ALTSTADT, DEU",
+            "Vorgemerkt am 04.11."
+        ]
+    );
     std::fs::remove_file(path).ok();
 }
 
@@ -897,6 +1955,225 @@ fn automatic_names_and_bank_name_are_updated_user_names_kept() {
             ),
         ]
     );
+    std::fs::remove_file(path).ok();
+}
+
+/// #2164: a kind the user picked stays when a later retrieval reports another
+/// one (like a picked symbol); an unedited kind still follows the bank.
+#[test]
+fn a_kind_the_user_picked_is_not_overwritten_by_a_fetch() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::EnableBanking, String::new(), "Bank".into())
+        .unwrap();
+    let fetch = |ext: &str, kind| {
+        store_fetch(
+            &v,
+            ConnectorKind::EnableBanking,
+            conn,
+            FetchResult {
+                accounts: vec![RemoteAccount {
+                    external_ref: ext.into(),
+                    name: ext.into(),
+                    owner: String::new(),
+                    iban: String::new(),
+                    account_number: String::new(),
+                    currency: "EUR".into(),
+                    kind,
+                    balance_cents: 0,
+                    balance_date: "2026-11-11".into(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    let kind_of = |ext: &str| -> (i64, String) {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id, kind FROM accounts WHERE external_ref = ?1",
+                [ext],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    fetch("P", AccountKind::Checking);
+    fetch("U", AccountKind::Checking);
+    v.set_account_kind(kind_of("P").0, AccountKind::Cash)
+        .unwrap();
+    fetch("P", AccountKind::Savings);
+    fetch("U", AccountKind::Savings);
+    assert_eq!(kind_of("P").1, "cash");
+    assert_eq!(kind_of("U").1, "savings");
+    std::fs::remove_file(path).ok();
+}
+
+/// #2164 (PR review): a card balance the bank does not report is kept by the
+/// kind the account keeps: a credit card the user picked keeps its known
+/// balance although the bank calls it a savings account; an unedited account
+/// the bank calls a savings account takes the reported 0 as before.
+#[test]
+fn a_picked_credit_card_keeps_its_balance_when_the_bank_reports_none() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::EnableBanking, String::new(), "Bank".into())
+        .unwrap();
+    let fetch = |ext: &str, balance: i64, reported: bool| {
+        store_fetch(
+            &v,
+            ConnectorKind::EnableBanking,
+            conn,
+            FetchResult {
+                accounts: vec![RemoteAccount {
+                    external_ref: ext.into(),
+                    name: ext.into(),
+                    owner: String::new(),
+                    iban: String::new(),
+                    account_number: String::new(),
+                    currency: "EUR".into(),
+                    kind: AccountKind::Savings,
+                    balance_cents: balance,
+                    balance_date: "2026-11-11".into(),
+                }],
+                balances_reported: if reported { vec![ext.into()] } else { vec![] },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    let account = |ext: &str| -> (i64, i64) {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id, balance_cents FROM accounts WHERE external_ref = ?1",
+                [ext],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    fetch("K", -90_000, true);
+    fetch("U", -90_000, true);
+    v.set_account_kind(account("K").0, AccountKind::CreditCard)
+        .unwrap();
+    fetch("K", 0, false);
+    fetch("U", 0, false);
+    assert_eq!(account("K").1, -90_000);
+    assert_eq!(account("U").1, 0);
+    std::fs::remove_file(path).ok();
+}
+
+/// #2164 (PR review): the original loan amount is derived by the kind the
+/// account has after the fetch, not the one the bank reports: a Loan the user
+/// picked gets one, an account the bank calls a loan but the user re-filed does not.
+#[test]
+fn the_loan_amount_follows_the_kind_the_account_keeps() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::EnableBanking, String::new(), "Bank".into())
+        .unwrap();
+    let fetch = |ext: &str, kind| {
+        store_fetch(
+            &v,
+            ConnectorKind::EnableBanking,
+            conn,
+            FetchResult {
+                accounts: vec![RemoteAccount {
+                    external_ref: ext.into(),
+                    name: ext.into(),
+                    owner: String::new(),
+                    iban: String::new(),
+                    account_number: String::new(),
+                    currency: "EUR".into(),
+                    kind,
+                    balance_cents: -90_000,
+                    balance_date: "2026-11-11".into(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    let account_of = |ext: &str| -> (i64, Option<i64>) {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id, initial_balance_cents FROM accounts WHERE external_ref = ?1",
+                [ext],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    for (ext, picked) in [("L", AccountKind::Loan), ("G", AccountKind::Cash)] {
+        fetch(ext, AccountKind::Savings);
+        let id = account_of(ext).0;
+        v.set_account_kind(id, picked).unwrap();
+        // repayments of +5000 each: before them the balance was -100000
+        for (i, d) in ["2026-09-01", "2026-10-01"].iter().enumerate() {
+            v.db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+                     VALUES (?1, ?2, ?3, 5000)",
+                    rusqlite::params![id, format!("{ext}{i}"), d],
+                )
+                .unwrap();
+        }
+    }
+    fetch("L", AccountKind::Savings);
+    fetch("G", AccountKind::Loan);
+    assert_eq!(account_of("L").1, Some(100_000));
+    assert_eq!(account_of("G").1, None);
+    std::fs::remove_file(path).ok();
+}
+
+/// #2164 review: an owner the user cleared stays cleared when the bank reports
+/// one; an owner nobody edited is still filled in.
+#[test]
+fn an_owner_the_user_cleared_is_not_refilled_by_a_fetch() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::EnableBanking, String::new(), "Bank".into())
+        .unwrap();
+    let fetch = |ext: &str, owner: &str| {
+        store_fetch(
+            &v,
+            ConnectorKind::EnableBanking,
+            conn,
+            FetchResult {
+                accounts: vec![RemoteAccount {
+                    external_ref: ext.into(),
+                    name: ext.into(),
+                    owner: owner.into(),
+                    iban: String::new(),
+                    account_number: String::new(),
+                    currency: "EUR".into(),
+                    kind: AccountKind::Checking,
+                    balance_cents: 0,
+                    balance_date: "2026-11-11".into(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    let owner_of = |ext: &str| -> (i64, String) {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id, owner FROM accounts WHERE external_ref = ?1",
+                [ext],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    fetch("C", "Max Mustermann");
+    fetch("U", "");
+    v.set_account_owner(owner_of("C").0, String::new()).unwrap();
+    fetch("C", "Max Mustermann");
+    fetch("U", "Erika Mustermann");
+    assert_eq!(owner_of("C").1, "");
+    assert_eq!(owner_of("U").1, "Erika Mustermann");
     std::fs::remove_file(path).ok();
 }
 
@@ -1521,6 +2798,23 @@ async fn account_sync_stores_only_that_account() {
     assert!(accounts.iter().all(|a| !stored(a.id).access_revoked));
     // the login counts as synced only after a full sync (automatic sync)
     assert_eq!(last_sync(&v), synced_before);
+    // the fetched account notes its own time (#1716), the others keep theirs
+    let now = crate::dates::now_ms() / 1000;
+    let fetched = stored(other.id)
+        .last_fetch_unix
+        .expect("fetch time of the account");
+    assert!(
+        (now - 10..=now + 10).contains(&fetched),
+        "{fetched} vs {now}"
+    );
+    for a in accounts.iter().filter(|a| a.id != other.id) {
+        assert_eq!(
+            stored(a.id).last_fetch_unix,
+            a.last_fetch_unix,
+            "{}",
+            a.name
+        );
+    }
     let s = v
         .clone()
         .begin_account_sync(giro.id, "pin".into(), true)
@@ -1638,6 +2932,7 @@ fn keep_only_follows_a_renamed_ref_and_keeps_revocations() {
         accounts: vec![account("new-a"), account("b")],
         renamed_refs: vec![("a".into(), "new-a".into())],
         revoked_refs: vec!["c".into()],
+        holds_incomplete: vec!["new-a".into(), "b".into()],
         accounts_complete: true,
         ..Default::default()
     };
@@ -1645,6 +2940,8 @@ fn keep_only_follows_a_renamed_ref_and_keeps_revocations() {
     assert_eq!(data.accounts.len(), 1);
     assert_eq!(data.accounts[0].external_ref, "new-a");
     assert_eq!(data.revoked_refs, ["c"]);
+    // the one account's incomplete hold list stays incomplete
+    assert_eq!(data.holds_incomplete, ["new-a"]);
     assert!(!data.accounts_complete && data.single_account);
 }
 
@@ -1774,6 +3071,112 @@ fn amounts_above_the_sepa_limit_are_rejected_before_the_tan() {
             .begin_standing_order(order(MAX_AMOUNT_CENTS + 1), "pin".into(), true),
         Err(CoreError::InvalidInput { .. })
     ));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn savings_transfer_only_goes_to_an_own_active_checking_account() {
+    let (v, path) = demo_vault();
+    let accounts = v.list_accounts().unwrap();
+    let savings = accounts
+        .iter()
+        .find(|a| a.name == "Tagesgeld Plus" && a.connection_id.is_some())
+        .unwrap();
+    assert_eq!(savings.kind, AccountKind::Savings);
+    let own = accounts
+        .iter()
+        .find(|a| a.name == "Musterbank Girokonto" && a.connection_id.is_some())
+        .unwrap();
+    let send = |iban: &str| {
+        v.clone().begin_transfer(
+            SepaTransferRequest {
+                account_id: savings.id,
+                recipient_name: "Müller GmbH".into(),
+                recipient_iban: iban.into(),
+                recipient_bic: None,
+                amount_cents: 100,
+                purpose: "Test".into(),
+                instant: false,
+                execution_date: None,
+            },
+            "pin".into(),
+            true,
+        )
+    };
+    // Third party and another savings account are refused.
+    assert!(matches!(
+        send("DE02120300000000202051"),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    let other_savings = accounts
+        .iter()
+        .find(|a| a.name == "Tagesgeld Familie")
+        .unwrap();
+    assert!(matches!(
+        send(&other_savings.iban),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    // Own checking account (spaces and case ignored) is accepted.
+    let spaced = own
+        .iban
+        .as_bytes()
+        .chunks(4)
+        .map(|c| std::str::from_utf8(c).unwrap().to_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(send(&spaced).is_ok());
+    // An archived target no longer counts as own.
+    v.set_account_archived(own.id, true).unwrap();
+    assert!(matches!(
+        send(&own.iban),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn savings_batch_transfer_only_goes_to_own_active_checking_accounts() {
+    use crate::models::{BatchPaymentInput, BatchTransferRequest};
+    let (v, path) = demo_vault();
+    let accounts = v.list_accounts().unwrap();
+    let savings = accounts
+        .iter()
+        .find(|a| a.name == "Tagesgeld Plus" && a.connection_id.is_some())
+        .unwrap();
+    let own = accounts
+        .iter()
+        .find(|a| a.name == "Musterbank Girokonto" && a.connection_id.is_some())
+        .unwrap();
+    let payment = |iban: &str| BatchPaymentInput {
+        name: "Müller GmbH".into(),
+        iban: iban.into(),
+        bic: None,
+        amount_cents: 100,
+        purpose: "Test".into(),
+    };
+    let send = |ibans: &[&str]| {
+        v.clone().begin_batch_transfer(
+            BatchTransferRequest {
+                account_id: savings.id,
+                payments: ibans.iter().map(|i| payment(i)).collect(),
+                batch_booking: true,
+                execution_date: None,
+            },
+            "pin".into(),
+            true,
+        )
+    };
+    // A third party is refused, even when it is only one payment of the batch.
+    assert!(matches!(
+        send(&["DE02120300000000202051"]),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    let err = send(&[own.iban.as_str(), "DE02120300000000202051"]).err();
+    assert!(matches!(err, Some(CoreError::InvalidInput { .. })));
+    // The error names the rejected payment (one-based position).
+    assert!(err.unwrap().to_string().contains("Zahlung 2:"));
+    // Only own active checking accounts pass.
+    assert!(send(&[own.iban.as_str()]).is_ok());
     let _ = std::fs::remove_file(path);
 }
 
@@ -2044,6 +3447,8 @@ mod body_limit;
 mod content_id;
 mod direct_debit;
 mod document_matching;
+mod fetch_prompt;
+mod history;
 mod import_takeover;
 mod payment_method;
 mod postbox;
@@ -2339,13 +3744,15 @@ fn a_fetch_stores_no_documents_while_retrieval_is_off() {
         .add_bank_connection(ConnectorKind::TradeRepublic, String::new(), "login".into())
         .unwrap();
     v.set_documents_fetch(conn, false).unwrap();
-    store_fetch(
+    let summary = store_fetch(
         &v,
         ConnectorKind::TradeRepublic,
         conn,
         fetch_with_document(),
     )
     .unwrap();
+    // the log can say why no document came
+    assert!(summary.documents_off);
     assert!(
         v.list_all_documents(crate::documents::DocumentFilter::default())
             .unwrap()
@@ -2353,13 +3760,14 @@ fn a_fetch_stores_no_documents_while_retrieval_is_off() {
     );
     // on again: the same delivery is stored
     v.set_documents_fetch(conn, true).unwrap();
-    store_fetch(
+    let on = store_fetch(
         &v,
         ConnectorKind::TradeRepublic,
         conn,
         fetch_with_document(),
     )
     .unwrap();
+    assert!(!on.documents_off);
     assert_eq!(
         v.list_all_documents(crate::documents::DocumentFilter::default())
             .unwrap()

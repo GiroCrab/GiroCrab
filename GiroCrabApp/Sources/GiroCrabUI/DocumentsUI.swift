@@ -108,6 +108,10 @@ struct DocumentsCard: View {
     @State private var targeted = false
     @State private var exporting = false
     @State private var docToDelete: DocumentInfo?
+    @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
+
+    /// Privacy mode or a locked vault: no decrypted copy leaves the app (Finder, pasteboard).
+    private var fileActionsOff: Bool { privacyMode || !model.isUnlocked }
 
     var body: some View {
         let docs = model.documents(for: booking)
@@ -134,7 +138,9 @@ struct DocumentsCard: View {
                     Menu {
                         #if os(macOS)
                         Button("Im Finder anzeigen") { model.showInFinder(d) }
+                            .disabled(fileActionsOff)
                         Button("Pfad kopieren") { model.copyDocumentPath(d) }
+                            .disabled(fileActionsOff)
                         #endif
                         Button("Zuordnung aufheben") { model.linkDocument(d, to: nil) }
                             .disabled(d.bookingId == nil)
@@ -226,12 +232,17 @@ struct DocumentsView: View {
     @State private var yearFilter: Int?
     /// The documents the export was started for (nil: all); the iOS folder dialog answers later.
     @State private var exportIDs: [Int64]?
-    @State private var selected: Int64?
+    /// Several documents: no preview, only delete, unlink and move to an account (#1968).
+    @State private var selected: Set<Int64> = []
     @State private var importing = false
     @State private var exporting = false
     @State private var targeted = false
-    @State private var docToDelete: DocumentInfo?
+    @State private var docsToDelete: [DocumentInfo] = []
     @State private var previewDoc: DocumentInfo?
+    @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
+
+    /// Privacy mode or a locked vault: no decrypted copy leaves the app (Finder, pasteboard).
+    private var fileActionsOff: Bool { privacyMode || !model.isUnlocked }
     #if os(macOS)
     /// The list has the focus: only then macOS draws its selection in the accent colour (`DocumentRow`).
     @FocusState private var listFocused: Bool
@@ -248,89 +259,33 @@ struct DocumentsView: View {
     var body: some View {
         @Bindable var model = model
         let found = model.allDocuments(search: search, unlinkedOnly: unlinkedOnly, accountId: model.documentsAccountFilter, connectionId: model.documentsConnectionFilter, scope: model.documentsScope)
-        let docs = DocumentFilters.apply(found, type: typeFilter, year: yearFilter, unseenOnly: unseenOnly, keeping: selected ?? previewDoc?.id)
+        let docs = DocumentFilters.apply(found, type: typeFilter, year: yearFilter, unseenOnly: unseenOnly, keeping: selected.union(previewDoc.map { [$0.id] } ?? []))
         let choices = typeAndYearChoices(found)
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(model.documentsScope.heading).appFont(.title2, weight: .semibold)
-                    Text(model.documentsScope.description)
-                        .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                #if os(iOS)
-                DocumentsScopePicker(compact: isCompact)
-                #endif
-                VStack(alignment: .leading, spacing: 10) {
-                    if isCompact {
-                        VStack(alignment: .leading, spacing: 8) {
-                            connectionPicker
-                            accountPicker
-                            if choices.showsType || choices.showsYear {
-                                HStack(spacing: 12) {
-                                    if choices.showsType { typePicker(choices.types).fixedSize() }
-                                    if choices.showsYear { yearPicker(choices.years).fixedSize() }
-                                }
-                            }
-                            unseenToggle
-                            unlinkedToggle
-                        }
-                    } else {
-                        filterRows(choices)
-                    }
-                    documentsOffHint
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            importButton
-                            Spacer(minLength: 12)
-                            exportButton(docs)
-                            moreMenu(docs)
-                        }
-                        VStack(alignment: .leading, spacing: 8) {
-                            importButton
-                            HStack(spacing: 8) {
-                                exportButton(docs)
-                                moreMenu(docs)
-                            }
-                        }
-                    }
-                    Text(docs.count == found.count ? String(localized: "\(docs.count) Dokumente")
-                         : String(localized: "\(docs.count) von \(found.count) Dokumenten"))
-                        .appFont(.caption).foregroundStyle(Theme.secondary)
-                }
+                if !isCompact { header(docs, found: found.count, choices) }
                 List(selection: $selected) {
+                    // iPhone: scrolls away with the list, which otherwise has hardly any room (#1526)
+                    if isCompact {
+                        Group {
+                            header(docs, found: found.count, choices)
+                            if docs.isEmpty { emptyState }
+                        }
+                        .buttonStyle(.borderless) // in one row iOS otherwise fires all its buttons on a tap
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 12, trailing: 2))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Theme.canvas)
+                        .selectionDisabled()
+                    }
                     ForEach(docs) { d in
-                        DocumentRow(doc: d, account: accountText(d), focusedSelection: selected == d.id && listHasFocus,
+                        DocumentRow(doc: d, account: accountText(d), focusedSelection: selected.contains(d.id) && listHasFocus,
                                     showsUnlinked: unlinkedOnly)
                             .tag(d.id)
                             .contentShape(Rectangle())
-                            .contextMenu {
-                                Button("Vorschau") { model.quickLook(d) }
-                                Button(d.seen ? "Als ungelesen markieren" : "Als gelesen markieren") {
-                                    model.markDocumentsSeen([d.id], seen: !d.seen)
-                                }
-                                #if os(macOS)
-                                Button("Im Finder anzeigen") { model.showInFinder(d) }
-                                Button("Pfad kopieren") { model.copyDocumentPath(d) }
-                                #endif
-                                Button("Zuordnung aufheben") { model.linkDocument(d, to: nil) }
-                                .disabled(d.bookingId == nil)
-                                Menu("Konto zuordnen") {
-                                    Button("Ohne Konto") { model.setDocumentAccount(d, nil) }
-                                        .disabled(d.accountId == nil)
-                                    ForEach(model.accountMenuSections) { section in
-                                        Section(section.title) {
-                                            ForEach(section.accounts) { a in
-                                                Button(a.name) { model.setDocumentAccount(d, a.id) }
-                                                    .disabled(d.accountId == a.id)
-                                            }
-                                        }
-                                    }
-                                }
-                                Divider()
-                                Button("Beleg löschen …", role: .destructive) { docToDelete = d }
-                            }
                     }
                 }
+                // the clicked row, or the whole selection when the click is inside it
+                .contextMenu(forSelectionType: Int64.self) { ids in documentMenu(docs.filter { ids.contains($0.id) }) }
                 .listStyle(.inset)
                 #if os(macOS)
                 .focused($listFocused)
@@ -340,35 +295,25 @@ struct DocumentsView: View {
                 // clickable (GitHub #174). On compact iOS, turn the selection
                 // into the preview sheet instead and clear it so the same
                 // document can be opened again.
-                .onChange(of: selected) { _, id in
-                    guard let id, let d = docs.first(where: { $0.id == id }) else { return }
+                .onChange(of: selected) { _, ids in
+                    guard ids.count == 1, let id = ids.first, let d = docs.first(where: { $0.id == id }) else { return }
                     // opened = read
                     if !d.seen { model.markDocumentsSeen([id], seen: true) }
                     guard isCompact else { return }
                     previewDoc = d
-                    selected = nil
+                    selected = []
                 }
                 .overlay {
-                    if docs.isEmpty && !isFiltered {
-                        ContentUnavailableView("Keine Belege", systemImage: "doc.on.doc", description: Text("Belege kommen beim Abruf (Trade Republic, comdirect-Postbox, FinTS-Kontoauszug) oder per Drag & Drop."))
-                    } else if docs.isEmpty {
-                        ContentUnavailableView {
-                            Label("Keine passenden Dokumente", systemImage: "doc.on.doc")
-                        } description: {
-                            Text("Für diese Auswahl wurden keine Dokumente gefunden.")
-                        } actions: {
-                            Button("Alle Dokumente anzeigen") { showAllDocuments() }
-                        }
-                    }
+                    if docs.isEmpty && !isCompact { emptyState }
                 }
                 // (demo) `--pick <text>`: the document whose title contains it starts selected (screenshots)
                 .task {
                     guard model.options.demoSeed, !Self.pickedDemoDocument, let q = model.options.pickBooking else { return }
                     Self.pickedDemoDocument = true
-                    selected = docs.first { $0.title.lowercased().contains(q) }?.id
+                    selected = Set(docs.first { $0.title.lowercased().contains(q) }.map { [$0.id] } ?? [])
                 }
                 .onChange(of: docs.map(\.id)) { _, ids in
-                    if let selected, !ids.contains(selected) { self.selected = nil }
+                    selected.formIntersection(ids)
                     if let previewDoc, !ids.contains(previewDoc.id) { self.previewDoc = nil }
                 }
             }
@@ -377,8 +322,10 @@ struct DocumentsView: View {
             if !isCompact {
             Divider()
             Group {
-                if let id = selected, let d = docs.first(where: { $0.id == id }), let data = model.documentData(d) {
+                if selected.count == 1, let id = selected.first, let d = docs.first(where: { $0.id == id }), let data = model.documentData(d) {
                     DocumentPreview(doc: d, data: data)
+                } else if selected.count > 1 {
+                    ContentUnavailableView("\(selected.count) Dokumente ausgewählt", systemImage: "doc.on.doc", description: Text("Die Vorschau zeigt ein einzelnes Dokument."))
                 } else {
                     ContentUnavailableView("Dokument auswählen", systemImage: "doc.richtext", description: Text("Ein Dokument aus der Liste auswählen, um die Vorschau zu öffnen."))
                 }
@@ -411,16 +358,55 @@ struct DocumentsView: View {
             unseenOnly = false
             typeFilter = nil
             yearFilter = nil
-            return model.dropAnywhere(urls)
+            return model.dropAnywhere(urls, account: model.documentsAccountFilter)
         } isTargeted: { targeted = $0 }
         .fileImporter(isPresented: $exporting, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result { model.exportAllDocuments(to: url, ids: exportIDs, subfolder: exportSubfolder) }
         }
-        .confirmationDialog("Beleg löschen?", isPresented: Binding(get: { docToDelete != nil }, set: { if !$0 { docToDelete = nil } }), presenting: docToDelete) { d in
-            Button("Löschen", role: .destructive) { model.deleteDocument(d) }
+        // Beside the export's importer, not inside its view: on the button, iOS never presented it
+        // (and the button scrolls away with the header).
+        .background {
+            Color.clear
+                .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf, .png, .jpeg, .heic], allowsMultipleSelection: true) { result in
+                    switch result {
+                    case .success(let urls):
+                        guard !urls.isEmpty else { return }
+                        // An unmatched upload stays on the chosen account (#1967), else it has
+                        // none. Make it visible even when the dialog was opened from Postbox.
+                        let account = model.documentsAccountFilter
+                        model.documentsScope = .receipts
+                        if account == nil || account == AppModel.documentsWithoutAccount {
+                            model.documentsAccountFilter = nil
+                            model.documentsConnectionFilter = nil
+                        }
+                        search = ""
+                        unlinkedOnly = false
+                        // a new receipt is stored as read, with today's type and year: no filter may hide it
+                        unseenOnly = false
+                        typeFilter = nil
+                        yearFilter = nil
+                        model.dropAnywhere(urls, account: account)
+                    case .failure(let error):
+                        guard (error as NSError).code != NSUserCancelledError else { return }
+                        model.showError(String(localized: "Beleg konnte nicht importiert werden"), error.localizedDescription)
+                    }
+                }
+        }
+        .confirmationDialog(docsToDelete.count == 1 ? LocalizedStringKey("Beleg löschen?") : LocalizedStringKey("\(docsToDelete.count) Belege löschen?"),
+                            isPresented: Binding(get: { !docsToDelete.isEmpty }, set: { if !$0 { docsToDelete = [] } }),
+                            presenting: docsToDelete) { list in
+            Button("Löschen", role: .destructive) {
+                // bound to the vault open now: the IDs were confirmed for it, not for one opened meanwhile
+                let pin = model.pinVault()
+                Task { await model.deleteDocuments(list.map(\.id), in: pin) }
+            }
             Button("Abbrechen", role: .cancel) {}
-        } message: { d in
-            Text("„\(d.title)“ wird unwiderruflich gelöscht.")
+        } message: { list in
+            if list.count == 1, let d = list.first {
+                Text("„\(d.title)“ wird unwiderruflich gelöscht.")
+            } else {
+                Text("\(list.count) Belege werden unwiderruflich gelöscht.")
+            }
         }
         #if os(iOS)
         .navigationTitle("")
@@ -436,33 +422,125 @@ struct DocumentsView: View {
         }
     }
 
+    /// Context menu of the clicked document or of the selection. With several documents only delete,
+    /// unlink and move to an account work; the rest stays visible but off (#1968).
+    @ViewBuilder
+    private func documentMenu(_ chosen: [DocumentInfo]) -> some View {
+        if !chosen.isEmpty {
+            let single = chosen.count == 1 ? chosen.first : nil
+            let linked = chosen.filter { $0.bookingId != nil }.map(\.id)
+            let ids = chosen.map(\.id)
+            Button("Vorschau") { if let single { model.quickLook(single) } }
+                .disabled(single == nil)
+            Button(single?.seen == false ? "Als gelesen markieren" : "Als ungelesen markieren") {
+                if let single { model.markDocumentsSeen([single.id], seen: !single.seen) }
+            }
+            .disabled(single == nil)
+            #if os(macOS)
+            Button("Im Finder anzeigen") { if let single { model.showInFinder(single) } }
+                .disabled(single == nil || fileActionsOff)
+            Button("Pfad kopieren") { if let single { model.copyDocumentPath(single) } }
+                .disabled(single == nil || fileActionsOff)
+            #endif
+            Button("Zuordnung aufheben") { Task { await model.unlinkDocuments(linked) } }
+                .disabled(linked.isEmpty)
+            Menu("Konto zuordnen") {
+                Button("Ohne Konto") { Task { await model.setDocumentsAccount(ids, nil) } }
+                    .disabled(chosen.allSatisfy { $0.accountId == nil })
+                ForEach(model.accountMenuSections) { section in
+                    Section(section.title) {
+                        ForEach(section.accounts) { a in
+                            Button(a.name) { Task { await model.setDocumentsAccount(ids, a.id) } }
+                                .disabled(chosen.allSatisfy { $0.accountId == a.id })
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button(single == nil ? LocalizedStringKey("\(chosen.count) Belege löschen …") : LocalizedStringKey("Beleg löschen …"),
+                   role: .destructive) { docsToDelete = chosen }
+        }
+    }
+
+    /// Heading, filters, actions and the number of documents.
+    private func header(_ docs: [DocumentInfo], found: Int, _ choices: TypeAndYearChoices) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.documentsScope.heading).appFont(.title2, weight: .semibold)
+                Text(model.documentsScope.description)
+                    .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            #if os(iOS)
+            DocumentsScopePicker(compact: isCompact)
+            #endif
+            VStack(alignment: .leading, spacing: 10) {
+                if isCompact {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Group {
+                            connectionPicker
+                            accountPicker
+                        }
+                        .labelsHidden()
+                        if choices.showsType || choices.showsYear {
+                            let pickers = Group {
+                                if choices.showsType { typePicker(choices.types).fixedSize() }
+                                if choices.showsYear { yearPicker(choices.years).fixedSize() }
+                            }
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 12) { pickers }
+                                VStack(alignment: .leading, spacing: 8) { pickers }
+                            }
+                            .labelsHidden()
+                        }
+                        unseenToggle
+                        unlinkedToggle
+                    }
+                } else {
+                    filterRows(choices)
+                }
+                documentsOffHint
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        importButton
+                        Spacer(minLength: 12)
+                        exportButton(docs)
+                        moreMenu(docs)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        importButton
+                        HStack(spacing: 8) {
+                            exportButton(docs)
+                            moreMenu(docs)
+                        }
+                    }
+                }
+                Text(docs.count == found ? String(localized: "\(docs.count) Dokumente")
+                     : String(localized: "\(docs.count) von \(found) Dokumenten"))
+                    .appFont(.caption).foregroundStyle(Theme.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var emptyState: some View {
+        if !isFiltered {
+            ContentUnavailableView("Keine Belege", systemImage: "doc.on.doc", description: Text("Belege kommen beim Abruf (Trade Republic, comdirect-Postbox, FinTS-Kontoauszug) oder per Drag & Drop."))
+        } else {
+            ContentUnavailableView {
+                Label("Keine passenden Dokumente", systemImage: "doc.on.doc")
+            } description: {
+                Text("Für diese Auswahl wurden keine Dokumente gefunden.")
+            } actions: {
+                Button("Alle Dokumente anzeigen") { showAllDocuments() }
+            }
+        }
+    }
+
     private var importButton: some View {
         Button { importing = true } label: {
             Label("Beleg hinzufügen …", systemImage: "plus.circle")
                 .lineLimit(isCompact ? nil : 1).fixedSize(horizontal: !isCompact, vertical: true)
         }
         .help("PDFs oder Fotos auswählen und einem passenden Umsatz zuordnen")
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf, .png, .jpeg, .heic], allowsMultipleSelection: true) { result in
-            switch result {
-            case .success(let urls):
-                guard !urls.isEmpty else { return }
-                // An unmatched upload has no account. Make it visible even when
-                // the dialog was opened from Postbox or a filtered account.
-                model.documentsScope = .receipts
-                model.documentsAccountFilter = nil
-                model.documentsConnectionFilter = nil
-                search = ""
-                unlinkedOnly = false
-                // a new receipt is stored as read, with today's type and year: no filter may hide it
-                unseenOnly = false
-                typeFilter = nil
-                yearFilter = nil
-                model.dropAnywhere(urls)
-            case .failure(let error):
-                guard (error as NSError).code != NSUserCancelledError else { return }
-                model.showError(String(localized: "Beleg konnte nicht importiert werden"), error.localizedDescription)
-            }
-        }
     }
 
     /// Without a filter: the whole collection. With one (account, type, year, search, "ohne Umsatz"):
@@ -722,6 +800,9 @@ private struct DocumentRow: View {
     @Environment(\.backgroundProminence) private var prominence
     #if os(macOS)
     @Environment(\.controlActiveState) private var controlActiveState
+    #elseif os(iOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
     let doc: DocumentInfo
     let account: String
@@ -744,10 +825,20 @@ private struct DocumentRow: View {
         onAccentHighlight ? AnyShapeStyle(highlighted) : AnyShapeStyle(normal)
     }
 
+    private var stacksDate: Bool {
+        #if os(iOS)
+        horizontalSizeClass == .compact && dynamicTypeSize.isAccessibilitySize
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         let secondary = tint(Theme.secondary, highlighted: .secondary)
-        HStack(spacing: 10) {
-            Image(systemName: docSymbol(doc)).foregroundStyle(tint(Theme.accent)).frame(width: 22)
+        let date = Text(DateText.medium(doc.docDate)).appFont(.caption, monospacedDigit: true).foregroundStyle(secondary)
+        HStack(alignment: stacksDate ? .top : .center, spacing: 10) {
+            Image(systemName: docSymbol(doc)).foregroundStyle(tint(Theme.accent))
+                .frame(width: stacksDate ? nil : 22)
                 .overlay(alignment: .topLeading) {
                     if !doc.seen {
                         Circle().fill(tint(Color.blue)).frame(width: 8, height: 8).offset(x: -4, y: -3)
@@ -755,10 +846,11 @@ private struct DocumentRow: View {
                     }
                 }
             VStack(alignment: .leading, spacing: 2) {
-                Text(doc.title).fontWeight(doc.seen ? .medium : .bold).lineLimit(2)
+                Text(doc.title).fontWeight(doc.seen ? .medium : .bold).lineLimit(stacksDate ? nil : 2)
                     .frame(maxWidth: .infinity, alignment: .leading).sensitive()
                 Text("\(doc.originTitle) · \(account)")
                     .appFont(.caption).foregroundStyle(secondary).lineLimit(1).sensitive()
+                if stacksDate { date }
                 if !doc.bookingLabel.isEmpty {
                     Text(doc.bookingLabel)
                         .appFont(.caption).foregroundStyle(secondary).lineLimit(1)
@@ -774,7 +866,7 @@ private struct DocumentRow: View {
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .multilineTextAlignment(.leading)
-            Text(DateText.medium(doc.docDate)).appFont(.caption, monospacedDigit: true).foregroundStyle(secondary)
+            if !stacksDate { date }
         }
     }
 }
@@ -831,13 +923,13 @@ enum DocumentFilters {
         }
     }
 
-    /// `unseenOnly`: only unread ones, plus the one in `keeping` (the open document must not vanish
+    /// `unseenOnly`: only unread ones, plus those in `keeping` (a selected document must not vanish
     /// from the list the moment it is read).
     static func apply(_ docs: [DocumentInfo], type: String?, year: Int?, unseenOnly: Bool = false,
-                      keeping: Int64? = nil) -> [DocumentInfo] {
+                      keeping: Set<Int64> = []) -> [DocumentInfo] {
         docs.filter { d in
             (type == nil || d.docType == type) && (year == nil || d.docDate.hasPrefix("\(year!)-"))
-                && (!unseenOnly || !d.seen || d.id == keeping)
+                && (!unseenOnly || !d.seen || keeping.contains(d.id))
         }
     }
 }

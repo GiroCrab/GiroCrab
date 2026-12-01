@@ -11,6 +11,8 @@ struct PinSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.reportRedaction) private var redaction
     @Environment(\.dismiss) private var dismiss
+    /// Shown inside the sync window: dismiss() would aim at that window.
+    @Environment(\.inSyncRunWindow) private var inSyncRunWindow
     let connection: BankConnection
     @State private var login = ""
     @State private var secret = ""
@@ -75,7 +77,24 @@ struct PinSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Button {
                         saveLoginIfChanged()
-                        dismiss()
+                        if !inSyncRunWindow { dismiss() }
+                        model.pendingLogin = nil
+                        model.webLoginConnection = currentConnection
+                    } label: {
+                        Label("Im Browser-Fenster anmelden …", systemImage: "safari")
+                    }
+                }
+            }
+            if connection.connector == .fnz {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Direkt-Login nicht möglich?").appFont(.caption, weight: .semibold)
+                    Text("Melden Sie sich im eingebauten Browser-Fenster an und geben Sie die Anmeldung in der FNZsecure-App frei. Der Abruf im Browser-Fenster übernimmt die Konten wie bisher.")
+                        .appFont(.caption).foregroundStyle(Theme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        saveLoginIfChanged()
+                        if !inSyncRunWindow { dismiss() }
                         model.pendingLogin = nil
                         model.webLoginConnection = currentConnection
                     } label: {
@@ -153,12 +172,22 @@ struct ConnectionEditSheet: View {
     @State private var documentsSupported = false
     @State private var confirmResort = false
     @State private var resorting = false
+    @State private var confirmRebuild = false
     @State private var documentsFetch = true
     /// "Dokumente abrufen" is off: nothing that fetches documents runs (Postbox included).
     private var documentsBlocked: Bool { documentsSupported && !documentsFetch }
     @State private var initialDocumentsFetch = true
+    /// Full fetch at the next sync (#1043): `max`, days, or "" for none.
+    @State private var fullHistory = ""
+    @State private var initialFullHistory = ""
+    /// Sharinbox: "Nicht zugeteilte Aktienrechte abrufen".
+    @State private var rightsFetch = true
+    @State private var initialRightsFetch = true
     @State private var syncSchedule = 0
     @State private var initialSyncSchedule = 0
+    /// Browser-login connections: join "Alle Konten abrufen" with their sign-in window.
+    @State private var portalInSyncAll = false
+    @State private var initialPortalInSyncAll = false
     /// The values as loaded: "Speichern" is only available once something differs.
     @State private var initialValues: [String: String] = [:]
     @State private var initialTanMedium = ""
@@ -188,13 +217,14 @@ struct ConnectionEditSheet: View {
         case .finTsGeneric: return isRah10 ? ["fints.product_id", "fints.product_version"] : ["fints.url.\(connection.bankCode)", "fints.product_id", "fints.product_version"]
         case .comdirect: return ["comdirect.client_id", "comdirect.client_secret"]
         case .kontist: return ["kontist.client_id", "kontist.client_secret"]
+        case .bitcoin: return ["bitcoin.esplora_url"]
         case .payPal: return ["paypal.client_id", "paypal.client_secret", "paypal.environment"]
         case .tradeRepublic: return []
-        case .americanExpress, .amazonVisa, .advanzia: return []
+        case .americanExpress, .amazonVisa, .advanzia, .edenred: return []
         case .bunq: return ["bunq.environment"]
         case .bitcoinCore: return ["bitcoin_core.datadir", "bitcoin_core.rpc_url"]
         case .enableBanking: return ["enablebanking.application_id", "enablebanking.private_key_pem", "enablebanking.redirect_url"]
-        case .scalableCapital, .amazonOrders, .fnz, .ibkr, .quirion, .sharinbox, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension: return []
+        case .scalableCapital, .amazonOrders, .fnz, .ibkr, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank: return []
         }
     }
 
@@ -272,10 +302,12 @@ struct ConnectionEditSheet: View {
     }
     @State private var showAdvanced = false
 
-    private var usesPin: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .comdirect, .tradeRepublic, .bunq, .ibkr, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .kontist].contains(connection.connector) }
+    private var usesPin: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .comdirect, .tradeRepublic, .bunq, .ibkr, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank, .fnz].contains(connection.connector) }
+    /// Logins whose stored secret is a password, not a PIN.
+    private var usesPassword: Bool { [.easybank, .alteLeipziger, .uberspace, .fordMoney, .opelDirektbank, .hanseaticBank, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank].contains(connection.connector) }
     private var isTR: Bool { connection.connector == .tradeRepublic }
-    /// Amex and Amazon Visa: portal credentials are kept as vault secrets and
-    /// filled into the login form of the portal window.
+    /// Amex, Amazon Visa and Schwäbisch Hall: portal credentials are kept as vault
+    /// secrets and filled into the login form of the portal window.
     private var savesPortalLogin: Bool { AppModel.supportsStoredPortalLogin(connection.connector) }
     @State private var storePortalLogin = false
     @State private var portalUser = ""
@@ -318,9 +350,9 @@ struct ConnectionEditSheet: View {
                         LabeledContent("BLZ", value: blz)
                     }
                     if usesPin {
-                        Toggle(isRah10 ? "Passwort im Tresor speichern" : connection.connector == .bunq ? "API-Schlüssel im Tresor speichern" : connection.connector == .ibkr ? "Flex-Query-ID im Tresor speichern" : connection.connector == .bhw ? "Anmeldedaten im Tresor speichern" : [.easybank, .alteLeipziger, .uberspace, .fordMoney, .opelDirektbank, .hanseaticBank, .kontist].contains(connection.connector) ? "Passwort im Tresor speichern" : "PIN im Tresor speichern", isOn: $storePin)
+                        Toggle(isRah10 ? "Passwort im Tresor speichern" : connection.connector == .bunq ? "API-Schlüssel im Tresor speichern" : connection.connector == .ibkr ? "Flex-Query-ID im Tresor speichern" : connection.connector == .bhw ? "Anmeldedaten im Tresor speichern" : usesPassword ? "Passwort im Tresor speichern" : "PIN im Tresor speichern", isOn: $storePin)
                         if storePin {
-                            SecureField(isRah10 ? "Passwort der Schlüsseldatei (leer = unverändert)" : status?.hasPin == true ? "Gespeicherte PIN (leer = unverändert)" : (connection.connector == .ibkr ? "Flex-Query-ID" : connection.connector == .bhw ? "Vorname;TT.MM.JJJJ;PLZ" : [.easybank, .alteLeipziger, .uberspace, .fordMoney, .opelDirektbank, .hanseaticBank, .kontist].contains(connection.connector) ? "Passwort" : "PIN"), text: $pin)
+                            SecureField(isRah10 ? "Passwort der Schlüsseldatei (leer = unverändert)" : status?.hasPin == true ? "Gespeicherte PIN (leer = unverändert)" : (connection.connector == .ibkr ? "Flex-Query-ID" : connection.connector == .bhw ? "Vorname;TT.MM.JJJJ;PLZ" : usesPassword ? "Passwort" : "PIN"), text: $pin)
                         }
                     }
                     if isFinTs {
@@ -331,7 +363,19 @@ struct ConnectionEditSheet: View {
                     }
                     if documentsSupported {
                         Toggle("Dokumente abrufen", isOn: $documentsFetch)
-                            .help("Belege, Kontoauszüge und Postbox-Dokumente werden bei jedem Abruf geladen. Aus: keine neuen Dokumente, bereits gespeicherte bleiben. Beim Einschalten lädt der nächste Abruf fehlende Dokumente nach.")
+                            .help(isFinTs
+                                ? Text("Aus: keine neuen Dokumente, bereits gespeicherte bleiben.")
+                                : Text("Belege, Kontoauszüge und Postbox-Dokumente werden bei jedem Abruf geladen. Aus: keine neuen Dokumente, bereits gespeicherte bleiben. Beim Einschalten lädt der nächste Abruf fehlende Dokumente nach."))
+                        // FinTS brings PDF statements only, per account (#1465)
+                        if isFinTs {
+                            Text("Per FinTS kommen nur PDF-Kontoauszüge, und nur wenn die Bank sie per FinTS anbietet: beim Sync für Konten, bei denen unter „Dokumente“ „Kontoauszüge automatisch beim Sync abrufen“ eingeschaltet ist, sonst über „Kontoauszüge abrufen“ an gleicher Stelle. Postbox-Dokumente wie Wertpapier- oder Ertragsabrechnungen ruft GiroCrab per FinTS nicht ab.")
+                                .appFont(.caption).foregroundStyle(Theme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if connection.connector == .sharinbox {
+                        Toggle("Nicht zugeteilte Aktienrechte abrufen", isOn: $rightsFetch)
+                            .help("Aktienrechte, die erst später zugeteilt werden, erscheinen als eigene Position im Depot. Aus: die Position wird entfernt und nicht mehr abgerufen.")
                     }
                 } header: { Text("Zugang").appSectionHeader() }
                 if connection.connector == .advanzia {
@@ -355,11 +399,11 @@ struct ConnectionEditSheet: View {
                 }
                 if connection.connector == .finpension {
                     Section {
-                        Text("Finpension hat keine Schnittstelle: Laden Sie in Ihrem Finpension-Konto den Export (CSV oder JSON) mit Positionen und Cash-Buchungen herunter und lesen Sie ihn hier ein. Säule 3a, Freizügigkeit und 1e werden gleich behandelt. Es gibt keine Anmeldung und keinen Netzwerkzugriff.")
+                        Text("Optional können Sie hier auch eine CSV- oder JSON-Exportdatei (Transaktionsbericht oder Depotaufstellung) aus Ihrem Finpension-Konto manuell importieren.")
                             .appFont(.caption).foregroundStyle(Theme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Button { importingFinpension = true } label: { Label("Finpension-Export importieren …", systemImage: "doc.badge.plus") }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.bordered)
                             .fileImporter(isPresented: $importingFinpension, allowedContentTypes: [.commaSeparatedText, .json, .plainText, .data]) { result in
                                 if case .success(let url) = result {
                                     guard save() else { return }
@@ -414,8 +458,9 @@ struct ConnectionEditSheet: View {
                     }
                 }
                 // Browser-only portals keep their session cookies in the app's web
-                // store: offer to remove them like for the card portals above.
-                if connection.connector == .schwaebischHall {
+                // store: offer to remove them like for the card portals above. For
+                // Edenred this revokes the remembered sign-in (SSO on edenred.io too).
+                if [.schwaebischHall, .edenred].contains(connection.connector) {
                     Section {
                         Button {
                             guard save() else { return }
@@ -423,6 +468,19 @@ struct ConnectionEditSheet: View {
                             model.webLoginConnection = model.connections.first { $0.id == connection.id } ?? connection
                         } label: { Label("Anmelden & Abrufen", systemImage: "safari") }
                             .buttonStyle(.borderedProminent)
+                        if connection.connector == .schwaebischHall && savesPortalLogin {
+                            Toggle("Anmeldedaten im Tresor speichern", isOn: $storePortalLogin)
+                            if storePortalLogin {
+                                TextField("Benutzername", text: $portalUser)
+                                    .autocorrectionDisabled()
+                                    .textContentType(.username)
+                                SecureField(status?.hasPin == true ? "Gespeichertes Passwort (leer = unverändert)" : "Passwort", text: $pin)
+                                    .textContentType(.password)
+                                Text("GiroCrab trägt beide verschlüsselt gespeichert ins Anmeldeformular ein. „Anmelden“ und den Bestätigungscode bestätigen Sie selbst.")
+                                    .appFont(.caption).foregroundStyle(Theme.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                         Button("Web-Sitzung (Cookies) löschen …", role: .destructive) { confirmClear = .portal }
                     } header: { Text("Direkt-Login (Web-Session)").appSectionHeader() }
                 }
@@ -512,7 +570,38 @@ struct ConnectionEditSheet: View {
                                 Text(AutoSync.label(syncSchedule)).tag(syncSchedule)
                             }
                         }
+                        if let hint = model.autoSyncHint(connection) {
+                            Text(hint)
+                                .appFont(.caption).foregroundStyle(Theme.secondary)
+                                .leadingFooter()
+                        }
                     } header: { Text("Abruf").appSectionHeader() }
+                }
+                if model.offersSyncAllPortal(connection) {
+                    Section {
+                        Toggle("Bei „Alle Konten abrufen“ einbeziehen", isOn: $portalInSyncAll)
+                    } header: {
+                        Text("Abruf").appSectionHeader()
+                    } footer: {
+                        Text("Öffnet das Anmeldefenster dieses Zugangs, nachdem die Bankzugänge ohne Anmeldefenster abgerufen sind. Nach „Fertig“ geht es mit dem nächsten weiter, „Abbrechen“ lässt diesen Zugang aus.")
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                            .leadingFooter()
+                    }
+                }
+                Section {
+                    Picker("Beim nächsten Abruf", selection: $fullHistory) {
+                        Text("Ab dem neuesten Umsatz").tag("")
+                        ForEach(HistoryRange.pickerOptions, id: \.setting) { Text($0.title).tag($0.setting) }
+                        if !fullHistory.isEmpty, !HistoryRange.pickerOptions.contains(where: { $0.setting == fullHistory }) {
+                            Text("\(Int(fullHistory) ?? 90) Tage").tag(fullHistory)
+                        }
+                    }
+                } header: {
+                    Text("Umsätze").appSectionHeader()
+                } footer: {
+                    Text("Ein Zeitraum holt beim nächsten Abruf alle Umsätze daraus, auch für Konten, die schon Umsätze haben. Vorhandene Umsätze werden nicht doppelt angelegt. Für mehr als 90 Tage verlangen viele Banken eine TAN.")
+                        .appFont(.caption).foregroundStyle(Theme.secondary)
+                        .leadingFooter()
                 }
                 Section {
                     // saved by the sheet's own Speichern, so there is a single place to confirm
@@ -530,6 +619,8 @@ struct ConnectionEditSheet: View {
                             if st.hasSession {
                                 Button("Sitzung löschen …", role: .destructive) { confirmClear = .tradeRepublic }
                             }
+                            Button("Historie neu aufbauen …") { confirmRebuild = true }
+                                .disabled(model.syncingConnectionID != nil)
                         }
                     }
                     if let t = connection.lastSyncUnix {
@@ -591,6 +682,12 @@ struct ConnectionEditSheet: View {
         } message: {
             Text("GiroCrab prüft die vorhandenen Belege dieses Bankzugangs erneut. Dabei können sich Dokumenttypen und manuell gewählte Ablagekonten ändern. Bestehende Buchungsverknüpfungen bleiben erhalten. Offene Belege können eine neue Verknüpfung erhalten, auch wenn Sie diese zuvor gelöst haben.")
         }
+        .confirmationDialog("Historie neu aufbauen?", isPresented: $confirmRebuild, titleVisibility: .visible) {
+            Button("Neu aufbauen") { model.resetTradeRepublicHistory(connection.id) }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Die folgenden Abrufe holen Buchungen, Wertpapieraktivitäten und noch fehlende Dokumente nach. Das kann einige Abrufe dauern.")
+        }
         .confirmationDialog("Sitzung löschen?", isPresented: Binding(get: { confirmClear != nil }, set: { if !$0 { confirmClear = nil } }),
                             titleVisibility: .visible, presenting: confirmClear) { kind in
             Button("Sitzung löschen", role: .destructive) {
@@ -626,6 +723,7 @@ struct ConnectionEditSheet: View {
         case .comdirect: return "comdirect REST-API"
         case .payPal: return "PayPal REST-App"
         case .kontist: return "Kontist OAuth2-Client"
+        case .bitcoin: return "Bitcoin-Server (Esplora)"
         case .bunq: return "bunq API"
         case .ibkr: return "Interactive Brokers Flex Web Service"
         case .alteLeipziger: return "fin4u"
@@ -728,7 +826,10 @@ struct ConnectionEditSheet: View {
         if values != initialValues { return true }
         if isFinTs, tanMedium.trimmingCharacters(in: .whitespaces) != initialTanMedium { return true }
         if documentsSupported, documentsFetch != initialDocumentsFetch { return true }
+        if connection.connector == .sharinbox, rightsFetch != initialRightsFetch { return true }
         if syncSchedule != initialSyncSchedule { return true }
+        if portalInSyncAll != initialPortalInSyncAll { return true }
+        if fullHistory != initialFullHistory { return true }
         // Amex portal login (user name, password, save switch) and Advanzia (password, release method)
         // are not in `values`.
         if savesPortalLogin,
@@ -754,17 +855,32 @@ struct ConnectionEditSheet: View {
     }
 
     private func saveSyncScheduleIfChanged() -> Bool {
+        if portalInSyncAll != initialPortalInSyncAll {
+            guard model.setSyncAllIncludesPortal(connection.id, portalInSyncAll) else { return false }
+            initialPortalInSyncAll = portalInSyncAll
+        }
         guard syncSchedule != initialSyncSchedule else { return true }
         guard model.setSyncSchedule(connection.id, syncSchedule) else { return false }
         initialSyncSchedule = syncSchedule
         return true
     }
 
+    /// Before anything that fetches: the next sync must reach back as chosen (#1043).
+    /// `force`: a fetch starts right away, so the shown period is stored even when it is the one
+    /// loaded: a full sync that finished while the sheet was open has deleted the stored one.
+    private func saveFullHistoryIfChanged(force: Bool = false) -> Bool {
+        guard force || fullHistory != initialFullHistory else { return true }
+        guard model.setFullHistory(connection.id, fullHistory) else { return false }
+        initialFullHistory = fullHistory
+        return true
+    }
+
     /// The login's settings and the account selection, saved together; a fetch only starts after
     /// the selection is stored (a switched-off account must not be fetched).
     private func saveAll(thenSync: Bool = false) {
+        guard !thenSync || saveFullHistoryIfChanged(force: true) else { return }
         if connection.connector == .advanzia {
-            guard saveSyncScheduleIfChanged() else { return }
+            guard saveSyncScheduleIfChanged(), saveFullHistoryIfChanged() else { return }
             Task { @MainActor in
                 guard let updated = await advanziaSettings.save(connection: connection, name: name, login: login, model: model) else { return }
                 dismiss()
@@ -794,8 +910,16 @@ struct ConnectionEditSheet: View {
         documentsSupported = model.documentsFetchSupported(connection.id)
         documentsFetch = model.documentsFetchEnabled(connection.id)
         initialDocumentsFetch = documentsFetch
+        if connection.connector == .sharinbox {
+            rightsFetch = model.sharinboxRightsEnabled(connection.id)
+            initialRightsFetch = rightsFetch
+        }
         syncSchedule = model.syncSchedule(connection.id)
         initialSyncSchedule = syncSchedule
+        portalInSyncAll = model.syncAllIncludesPortal(connection.id)
+        initialPortalInSyncAll = portalInSyncAll
+        fullHistory = model.pendingFullHistory(connection.id)
+        initialFullHistory = fullHistory
         if isFinTs { tanMedium = model.revealSetting(tanMediumKey) }
         if savesPortalLogin {
             let storedUser = model.revealSetting(AppModel.portalLoginKey(connection.id))
@@ -840,10 +964,14 @@ struct ConnectionEditSheet: View {
     }
 
     private func save() -> Bool {
-        guard saveSyncScheduleIfChanged() else { return false }
+        guard saveSyncScheduleIfChanged(), saveFullHistoryIfChanged() else { return false }
         if documentsSupported, documentsFetch != initialDocumentsFetch {
             model.setDocumentsFetch(connection.id, documentsFetch)
             initialDocumentsFetch = documentsFetch
+        }
+        if connection.connector == .sharinbox, rightsFetch != initialRightsFetch {
+            model.setSharinboxRights(connection.id, rightsFetch)
+            initialRightsFetch = rightsFetch
         }
         let l = isTR ? normalizePhoneNumber(input: login) : login.trimmingCharacters(in: .whitespaces)
         model.updateConnection(connection.id, name: name, login: l)
@@ -1043,16 +1171,37 @@ final class TRWebCoordinator: NSObject, WKNavigationDelegate {
     let phone: String
     init(phone: String) { self.phone = phone }
 
+    /// The default data store is the one `WebLoginSheet` polls for `tr_session`. Desktop mode
+    /// (Safari's "Request Desktop Website"): Trade Republic's web app shows an iPhone or iPad
+    /// user agent only "get the app", without a login form (#2074); on macOS it changes nothing.
+    @MainActor
+    static func makeConfiguration() -> WKWebViewConfiguration {
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .default()
+        cfg.defaultWebpagePreferences.preferredContentMode = .desktop
+        return cfg
+    }
+
+    // Same rule as the portal guard: https only in the main frame (the saved phone number
+    // is filled in only on Trade Republic's own host, see below).
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+        let ok = !(navigationAction.targetFrame?.isMainFrame ?? true) || ConsentRedirect.allowsMainFrame(navigationAction.request.url)
+        decisionHandler(ok ? .allow : .cancel)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         // The phone number goes into Trade Republic's own form only (https).
         guard !phone.isEmpty, webView.url?.scheme == "https",
               WebLoginSheet.isTradeRepublicHost(webView.url?.host) else { return }
-        let digits = phone.replacingOccurrences(of: "\"", with: "")
+        // a JSON string literal (as on Linux): quotes, backslashes and line breaks in the
+        // stored value cannot break the script
+        guard let literal = (try? JSONEncoder().encode(phone)).flatMap({ String(data: $0, encoding: .utf8) }) else { return }
         let js = """
         (function fill(tries) {
           var el = document.querySelector('input[type="tel"], input[autocomplete="tel"], input[name*="phone" i], input[id*="phone" i]');
           if (!el) { if (tries > 0) setTimeout(function(){ fill(tries - 1); }, 500); return; }
-          var v = "\(digits)";
+          var v = \(literal);
           if (el.maxLength > 0 && el.maxLength < v.length && v.startsWith("+49")) v = v.substring(3);
           var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
           setter.call(el, v);
@@ -1070,9 +1219,7 @@ struct TRWebView: NSViewRepresentable {
     var phone: String = ""
     func makeCoordinator() -> TRWebCoordinator { TRWebCoordinator(phone: phone) }
     func makeNSView(context: Context) -> WKWebView {
-        let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()
-        let v = WKWebView(frame: .zero, configuration: cfg)
+        let v = WKWebView(frame: .zero, configuration: TRWebCoordinator.makeConfiguration())
         v.navigationDelegate = context.coordinator
         v.load(URLRequest(url: url))
         return v
@@ -1085,9 +1232,7 @@ struct TRWebView: UIViewRepresentable {
     var phone: String = ""
     func makeCoordinator() -> TRWebCoordinator { TRWebCoordinator(phone: phone) }
     func makeUIView(context: Context) -> WKWebView {
-        let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()
-        let v = WKWebView(frame: .zero, configuration: cfg)
+        let v = WKWebView(frame: .zero, configuration: TRWebCoordinator.makeConfiguration())
         v.navigationDelegate = context.coordinator
         v.load(URLRequest(url: url))
         return v

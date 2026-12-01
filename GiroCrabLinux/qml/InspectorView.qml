@@ -26,6 +26,23 @@ Rectangle {
     // InspectorSectionCard: one card per section, for the selected booking. In the edit mode
     // (`placeholderWhenEmpty`) a card that would not show for this booking stands in as a placeholder.
     property Component receiptCard: Component { ReceiptCard { booking: inspector.cardBooking } }
+    property Component refundCard: Component {
+        ColumnLayout {
+            readonly property bool sectionVisible: inspector.showsBookingCards && (inspector.editingLayout || refund.rows.length > 0 || refund.error !== "")
+            visible: sectionVisible
+            RefundLinksCard {
+                id: refund
+                Layout.fillWidth: true
+                visible: rows.length > 0 || error !== ""
+                booking: inspector.b
+            }
+            PlaceholderCard {
+                section: "refunds"
+                hint: qsTr("Keine Erstattungen")
+                visible: inspector.editingLayout && refund.rows.length === 0 && refund.error === ""
+            }
+        }
+    }
     property Component noteCard: Component { NoteCard { booking: inspector.cardBooking } }
     // TagsUI.swift › TagsCard (#228)
     property Component tagsCard: Component { Card { TagsSection { width: parent.width; bookings: inspector.cardBooking ? [inspector.cardBooking] : [] } } }
@@ -40,6 +57,7 @@ Rectangle {
     property Component mandateInspector: Component { MandateInspector {} }
     function cardComponent(section, placeholderWhenEmpty) {
         switch (section) {
+        case "refunds": return refundCard
         case "receipt": return receiptCard
         case "note": return noteCard
         case "tags": return tagsCard
@@ -100,8 +118,11 @@ Rectangle {
                     id: multiColumn
                     width: parent.width; spacing: 12
                     RowLayout { SFIcon { symbol: "checkmark.circle"; size: 16; color: Theme.text }
-                        Text { text: qsTr("%1 Buchungen ausgewählt").arg(AppModel.selectedBookings.length); font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: Theme.text } }
+                        Text { text: qsTr("%1 Buchungen ausgewählt").arg(AppModel.selectedCount); font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: Theme.text } }
+                    // a range over unloaded rows: its bookings are still being read
+                    Text { visible: !AppModel.selectionComplete; text: qsTr("Auswahl wird geladen …"); font.pixelSize: Theme.callout; color: Theme.secondary }
                     GridLayout {
+                        visible: AppModel.selectionComplete
                         columns: 2; Layout.fillWidth: true; rowSpacing: 4
                         Text { text: qsTr("Summe"); color: Theme.text; font.pixelSize: Theme.callout + 1; Layout.fillWidth: true }
                         Text { text: Fmt.money(multi.income + multi.expense); color: Theme.secondary; font.pixelSize: Theme.callout + 1; Sensitive { amounts: true } }
@@ -111,8 +132,9 @@ Rectangle {
                         Text { visible: multi.expense !== 0; text: Fmt.money(multi.expense); color: Theme.secondary; font.pixelSize: Theme.callout + 1; Sensitive { amounts: true } }
                     }
                     // MultiSelectionTags (#228)
-                    TagsSection { Layout.fillWidth: true; bookings: multi.visible ? AppModel.selectedBookings : [] }
-                    Button { text: qsTr("Kategorisieren …"); icon.name: SF.icon("tag"); highlighted: true; Layout.fillWidth: true; onClicked: AppModel.showCategorizer = true }
+                    TagsSection { Layout.fillWidth: true; enabled: AppModel.selectionComplete; bookings: multi.visible ? AppModel.selectedBookings : [] }
+                    Button { text: qsTr("Kategorisieren …"); icon.name: SF.icon("tag"); highlighted: true; Layout.fillWidth: true
+                             enabled: AppModel.selectionComplete; onClicked: AppModel.showCategorizer = true }
                     Button { text: qsTr("Auswahl aufheben"); onClicked: AppModel.selectBooking(AppModel.selectedBookingID) }
                     Text { text: qsTr("Strg-Klick fügt eine Buchung hinzu oder entfernt sie, ⇧-Klick wählt einen Bereich, Strg+A alle.")
                            font.pixelSize: Theme.caption; color: Theme.tertiary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
@@ -148,7 +170,7 @@ Rectangle {
                 Loader {
                     required property string modelData
                     Layout.fillWidth: true
-                    visible: status === Loader.Ready
+                    visible: status === Loader.Ready && (modelData !== "refunds" || item.sectionVisible)
                     sourceComponent: inspector.cardComponent(modelData, false)
                 }
             }
@@ -294,7 +316,8 @@ Rectangle {
                         font.pixelSize: Theme.caption; font.family: counter ? Qt.application.font.family : "monospace"; color: Theme.secondary
                         Sensitive {}
                     }
-                    MerchantDomainRow { merchant: rc.booking.merchant; Layout.fillWidth: true }
+                    // with the recognition off no logo shows, so there is no domain to set (#1373)
+                    MerchantDomainRow { visible: AppModel.merchantRecognitionEnabled; merchant: rc.booking.merchant; Layout.fillWidth: true }
                     Item { Layout.fillHeight: true }
                 }
             }
@@ -319,10 +342,11 @@ Rectangle {
                     readonly property string iban: rc.booking.counterparty_iban.replace(/ /g, "").toUpperCase()
                     readonly property bool ownIban: iban !== "" && Object.values(AppModel.accountsByID)
                         .some(a => a.iban.replace(/ /g, "").toUpperCase() === iban)
+                    readonly property var bookingCategory: AppModel.categoryByID(rc.booking.category_id)
                     text: !visible ? ""
                         : ownIban ? qsTr("Umbuchung erkannt: Die Gegenkonto-IBAN gehört zu einem eigenen Konto.")
-                        : rc.booking.category_name === "Umbuchungen" || rc.booking.category_path.startsWith("Umbuchungen")
-                          ? qsTr("Umbuchung erkannt: Die Buchung hat die Kategorie „Umbuchungen“.")
+                        : (bookingCategory && bookingCategory.effective_role === "Neutral")
+                          ? qsTr("Umbuchung erkannt: Die Kategorie der Buchung zählt nicht als Einnahme oder Ausgabe.")
                         : qsTr("Umbuchung erkannt: Der Buchungstext deutet auf eine Übertragung zwischen eigenen Konten oder eine Abrechnung hin.")
                     font.pixelSize: Theme.caption; color: Theme.secondary; wrapMode: Text.Wrap; Layout.fillWidth: true
                 }
@@ -690,7 +714,7 @@ Rectangle {
                                selectedId: index + 1 < cg.path.length ? cg.path[index + 1] : (cg.booking.category_id ?? -1) }
                 }
             }
-            Button { Layout.fillWidth: true; text: qsTr("Umsatz aufteilen (Splitbuchung) …"); icon.name: SF.icon("arrow.triangle.branch"); onClicked: AppModel.splitBooking = cg.booking }
+            Button { Layout.fillWidth: true; text: qsTr("Umsatz aufteilen (Splitbuchung) …"); icon.name: SF.icon("arrow.triangle.branch"); onClicked: AppModel.openSplit(cg.booking) }
             Button { Layout.fillWidth: true; text: qsTr("Regel für diesen Händler erstellen …"); icon.name: SF.icon("wand.and.stars"); highlighted: true
                      onClicked: AppModel.openRuleEditor(cg.booking) }
             Text { text: qsTr("In der Liste: C kategorisieren · R Regel erstellen"); font.pixelSize: Theme.caption2; color: Theme.tertiary }
@@ -822,6 +846,7 @@ Rectangle {
                     TapHandler { onTapped: dc.selectedDoc = dc.selectedDoc && dc.selectedDoc.id === modelData.id ? null : modelData }
                     AppMenu { id: docMenu
                         AppMenuItem { text: qsTr("Im Dateimanager anzeigen"); onTriggered: AppModel.showInFileManager(modelData) }
+                        AppMenuItem { text: qsTr("Pfad kopieren"); onTriggered: AppModel.copyDocumentPath(modelData) }
                         AppMenuItem { text: qsTr("Zuordnung aufheben"); enabled: modelData.booking_id !== null && modelData.booking_id !== undefined
                                       onTriggered: AppModel.linkDocument(modelData, null) }
                         AppMenuSeparator {}

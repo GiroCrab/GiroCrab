@@ -559,6 +559,29 @@ fn pick_account_balance(balances: &[Value]) -> (i64, Option<String>) {
     (cents, b["reference_date"].as_str().map(str::to_string))
 }
 
+/// Account currency for GiroCrab: PayPal reports "XXX" ("no currency") for its
+/// wallet although the balances come in EUR; an empty or "XXX" currency is EUR.
+fn account_currency(currency: &str) -> String {
+    let c = currency.trim();
+    if c.is_empty() || c.eq_ignore_ascii_case("XXX") {
+        "EUR".into()
+    } else {
+        c.to_uppercase()
+    }
+}
+
+/// Booking text when the bank sends no description: PayPal only sends the
+/// plain-word code `PAYMENT` / `REFUND` (no remittance information at all).
+/// ISO codes of other banks (`PMNT`, `RCDT`, …) are left alone.
+fn code_booking_text(btc: &Value) -> String {
+    let word = |k: &str| btc[k].as_str().unwrap_or_default().trim().to_uppercase();
+    match (word("code").as_str(), word("sub_code").as_str()) {
+        ("PAYMENT", "REFUND") => tr("Erstattung").into(),
+        ("PAYMENT", "PAYMENT" | "") => tr("Zahlung").into(),
+        _ => String::new(),
+    }
+}
+
 /// One Enable Banking transaction as a GiroCrab booking. `external_id` is the
 /// bank's `entry_reference` (stable across sessions), else empty – the caller
 /// fills in a content id. `transaction_id` is not used: it "may change".
@@ -604,10 +627,10 @@ fn map_transaction(t: &Value, account_ref: &str) -> Option<RemoteTransaction> {
                     .join(" ")
             })
             .unwrap_or_default(),
-        booking_text: t["bank_transaction_code"]["description"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string(),
+        booking_text: match t["bank_transaction_code"]["description"].as_str() {
+            Some(d) if !d.trim().is_empty() => d.to_string(),
+            _ => code_booking_text(&t["bank_transaction_code"]),
+        },
         purpose_code: eb_purpose_code(t),
         // The API has no end-to-end id or creditor id on transactions; a direct
         // debit's mandate reference comes as `reference_number` with scheme SDDM.
@@ -664,6 +687,96 @@ fn split_transactions(items: &[Value], account_ref: &str) -> Vec<RemoteTransacti
         ));
     }
     out
+}
+
+/// `entry_reference` values that identify nothing: empty or only zeros. Some banks send
+/// `"0"` for every pending card authorisation, so it cannot tell two of them apart.
+fn is_placeholder_ref(r: &str) -> bool {
+    r.trim().chars().all(|c| c == '0')
+}
+
+/// The payee of a pending card authorisation without a payee name: some banks put a time
+/// stamp first ("MM-DD hh:mm:ss MERCHANT TOWN CC") and repeat the merchant alone in a last
+/// line. That last line, else the text without the leading stamp, names the booking and
+/// feeds the merchant recognition (`None` keeps what `map_transaction` chose). The shape
+/// is that of a real Bank Norwegian card authorisation; no other bank was checked against
+/// live data.
+fn hold_counterparty(t: &Value, amount_cents: i64) -> Option<String> {
+    let party = if amount_cents < 0 {
+        &t["creditor"]
+    } else {
+        &t["debtor"]
+    };
+    if party["name"].as_str().is_some_and(|n| !n.trim().is_empty()) {
+        return None;
+    }
+    let lines: Vec<&str> = t["remittance_information"]
+        .as_array()?
+        .iter()
+        .filter_map(|x| x.as_str())
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .collect();
+    if let [_, .., last] = lines.as_slice() {
+        let name = strip_leading_time_stamp(last);
+        if !name.is_empty() {
+            return Some(name.to_string());
+        }
+    }
+    let rest: Vec<&str> = strip_leading_time_stamp(lines.first()?)
+        .split_whitespace()
+        .take(4)
+        .collect();
+    (!rest.is_empty()).then(|| rest.join(" "))
+}
+
+/// `text` without leading date or time tokens such as "11-26" or "21:53:56".
+fn strip_leading_time_stamp(text: &str) -> &str {
+    let mut rest = text.trim_start();
+    while let Some(token) = rest.split_whitespace().next() {
+        let stamp = token.chars().any(|c| c.is_ascii_digit())
+            && token
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, '-' | ':' | '.' | '/'))
+            && token.chars().any(|c| matches!(c, '-' | ':' | '.' | '/'));
+        if !stamp {
+            break;
+        }
+        rest = rest[token.len()..].trim_start();
+    }
+    rest
+}
+
+/// Pending card authorisations (`PDNG` / `HOLD`) of a card in generic mode: kept as
+/// bookings with the hold prefix, so the vault shows them and removes them once the bank
+/// no longer lists them (`hold_prefix`). A missing or placeholder `entry_reference` gets
+/// a content id. The card balance keeps adding the pending sum on its own; these bookings
+/// never enter it. An entry without a `status` counts as pending: the separate `PDNG`
+/// request lists pending entries only, and the default listing hands over entries
+/// whose status says `PDNG` or `HOLD`.
+fn card_pending_holds(
+    items: &[Value],
+    account_ref: &str,
+    ids: &mut super::ContentIds,
+) -> Vec<RemoteTransaction> {
+    let mut holds = Vec::new();
+    for t in items {
+        if !matches!(t["status"].as_str(), Some("PDNG" | "HOLD") | None) {
+            continue;
+        }
+        let Some(mut rt) = map_transaction(t, account_ref) else {
+            continue;
+        };
+        if let Some(name) = hold_counterparty(t, rt.amount_cents) {
+            rt.counterparty = name;
+        }
+        if is_placeholder_ref(&rt.external_id) {
+            rt.external_id = ids.next(&rt);
+        }
+        rt.external_id = format!("{HOLD_PREFIX}{}", rt.external_id);
+        holds.push(rt);
+    }
+    holds
 }
 
 impl EnableBankingConnector {
@@ -799,9 +912,7 @@ impl EnableBankingConnector {
             if a.name.is_empty() {
                 a.name = self.aspsp_default.clone();
             }
-            if a.currency.is_empty() || a.currency.eq_ignore_ascii_case("XXX") {
-                a.currency = "EUR".into();
-            }
+            a.currency = account_currency(&a.currency);
         }
         let refs: Vec<String> = out.iter().map(|a| stable_ref(a, &out, card_mode)).collect();
         for (a, r) in out.iter_mut().zip(refs) {
@@ -926,8 +1037,9 @@ impl EnableBankingConnector {
             .await?;
         let balances = bal["balances"].as_array().cloned().unwrap_or_default();
         let (balance_cents, ref_date) = pick_account_balance(&balances);
-        let since_query = format!("date_from={}", ctx.since_for(&acc.ext_ref));
-        let listed = if acc.history_done {
+        let since = booked_history_start(ctx, ctx.since_for(&acc.ext_ref));
+        let since_query = format!("date_from={since}");
+        let listed = if acc.history_done || ctx.bounded_history_from.is_some() {
             self.list_transactions(&acc.uid, &since_query, TX_MAX_PAGES)
                 .await?
         } else {
@@ -972,7 +1084,8 @@ impl EnableBankingConnector {
             owner: acc.holder.clone(),
             iban: acc.iban.clone(),
             account_number: acc.account_number.clone(),
-            currency: acc.currency.clone(),
+            // stored state of older versions (or a /details refresh) can still hold "XXX"
+            currency: account_currency(&acc.currency),
             kind: self.bank_account_kind(acc),
             balance_cents,
             balance_date: ref_date.unwrap_or_else(super::today),
@@ -1446,7 +1559,7 @@ impl BankConnector for EnableBankingConnector {
                     name: display_name(&a),
                     ..a.clone()
                 };
-                self.fetch_card(ctx, &mut out, &named).await.map(|()| true)
+                self.fetch_card(ctx, &mut out, &named).await
             } else {
                 self.fetch_bank_account(ctx, &a, &mut out).await
             };
@@ -1471,6 +1584,12 @@ impl BankConnector for EnableBankingConnector {
             }
         }
         note_history(&mut self.st.accounts, &listed);
+        if let Some(from) = ctx.bounded_history_from.as_deref() {
+            // A provider can return transactions outside the requested window.
+            out.transactions
+                .retain(|tx| tx.booking_date.as_str() >= from);
+        }
+        out.history_incomplete = history_is_incomplete(ctx, &listed, stopped_early);
         // The vault uses the fetched name when inserting a new account.
         if let Some(label) =
             paypal_account_label(&self.aspsp_default, self.st.accounts.len(), &ctx.login_name)
@@ -1504,16 +1623,11 @@ impl EnableBankingConnector {
         ctx: &ConnectContext,
         out: &mut FetchResult,
         acc: &EbAccount,
-    ) -> CoreResult<()> {
+    ) -> CoreResult<bool> {
         let uid = acc.uid.clone();
         let name = acc.name.clone();
         let iban = acc.iban.clone();
-        let currency = if acc.currency.trim().is_empty() || acc.currency.eq_ignore_ascii_case("XXX")
-        {
-            "EUR".to_string()
-        } else {
-            acc.currency.clone()
-        };
+        let currency = account_currency(&acc.currency);
         let external_ref = acc.ext_ref.clone();
         {
             crate::depot_debug::log(&format!(
@@ -1543,6 +1657,27 @@ impl EnableBankingConnector {
                 balances.len(),
                 balance_cents.signum()
             ));
+            // Card cycles span months: look back at least 180 days.
+            let floor = crate::dates::iso(crate::dates::today() - crate::dates::days(180));
+            let since = if ctx.since > floor {
+                floor
+            } else {
+                ctx.since.clone()
+            };
+            let mut n = 0u32;
+            let mut skipped_non_book = 0u32;
+            let mut skipped_unreadable = 0u32;
+            let mut ids = super::ContentIds::default();
+            // Generic mode (a card of any bank, not the frozen Amex / Amazon Visa mode):
+            // pending authorisations become bookings too, like on bank accounts.
+            let generic = !self.card_mode();
+            // A later page failing keeps the earlier ones (logged by `list_transactions`).
+            let booked_since = booked_history_start(ctx, &since);
+            let listed = self
+                .list_transactions(&uid, &format!("date_from={booked_since}"), TX_MAX_PAGES)
+                .await?;
+            // Only now deliver the card: if the listing fails (e.g. daily limit), a partial
+            // sync must not report it without holds, which would remove its stored holds.
             let acct_idx = out.accounts.len();
             out.accounts.push(RemoteAccount {
                 external_ref: external_ref.clone(),
@@ -1555,23 +1690,16 @@ impl EnableBankingConnector {
                 balance_cents,
                 balance_date: ref_date.unwrap_or_else(super::today),
             });
-            // Card cycles span months: look back at least 180 days.
-            let floor = crate::dates::iso(crate::dates::today() - crate::dates::days(180));
-            let since = if ctx.since > floor {
-                floor
-            } else {
-                ctx.since.clone()
-            };
-            let mut n = 0u32;
-            let mut skipped_non_book = 0u32;
-            let mut skipped_unreadable = 0u32;
-            let mut ids = super::ContentIds::default();
-            // A later page failing keeps the earlier ones (logged by `list_transactions`).
-            let booked = self
-                .list_transactions(&uid, &format!("date_from={since}"), TX_MAX_PAGES)
-                .await?
-                .items;
+            // a cut-off listing may lack pending entries of its later pages
+            let complete = listed.stopped.is_none();
+            let booked = listed.items;
+            // pending authorisations the default listing already carries (generic mode)
+            let mut listed_pending: Vec<Value> = Vec::new();
             for t in &booked {
+                if generic && matches!(t["status"].as_str(), Some("PDNG" | "HOLD")) {
+                    listed_pending.push(t.clone());
+                    continue;
+                }
                 if t["status"].as_str().map(|s| s != "BOOK").unwrap_or(false) {
                     skipped_non_book += 1;
                     continue;
@@ -1652,20 +1780,40 @@ impl EnableBankingConnector {
                 out.transactions.push(rt);
             }
             // Pending authorizations (not yet booked) are part of what the card
-            // currently owes. Summed only (never stored as bookings), so nothing
-            // has to be reconciled when they get booked later.
+            // currently owes. In card mode they are summed only (never stored as
+            // bookings), so nothing has to be reconciled when they get booked later.
+            // In generic mode they are stored as holds too (the vault removes a hold
+            // once the bank no longer lists it); the default listing usually carries
+            // them already, which saves the extra request of the PSD2 daily limit.
             let mut pending_sum = 0i64;
             let mut pending_n = 0u32;
             // Optional: without them the balance only lacks the pending part.
-            let pending = self
-                .list_transactions(
-                    &uid,
-                    &format!("date_from={since}&transaction_status=PDNG"),
-                    PENDING_MAX_PAGES,
-                )
-                .await
-                .map(|p| p.items)
-                .unwrap_or_default();
+            let pending = if generic && complete && !listed_pending.is_empty() {
+                listed_pending
+            } else {
+                let res = self
+                    .list_transactions(
+                        &uid,
+                        &format!("date_from={since}&transaction_status=PDNG"),
+                        PENDING_MAX_PAGES,
+                    )
+                    .await;
+                // Generic mode: an incomplete listing must not remove the stored holds.
+                if generic && !res.as_ref().is_ok_and(|p| p.stopped.is_none()) {
+                    out.holds_incomplete.push(external_ref.clone());
+                    out.warnings.push(trf(
+                        "{0}: Die Vormerkungen konnten nicht vollständig abgerufen werden. Bereits gespeicherte Vormerkungen bleiben bis zum nächsten Abruf stehen.",
+                        &[&name],
+                    ));
+                }
+                res.map(|p| p.items).unwrap_or_default()
+            };
+            if generic {
+                // own counter: a booked twin must not shift a hold's id
+                let mut hold_ids = super::ContentIds::default();
+                out.transactions
+                    .extend(card_pending_holds(&pending, &external_ref, &mut hold_ids));
+            }
             for t in &pending {
                 if t["status"].as_str().is_some_and(|s| s == "BOOK") {
                     continue;
@@ -1692,14 +1840,33 @@ impl EnableBankingConnector {
             }
             out.accounts[acct_idx].balance_cents = balance_cents;
             crate::depot_debug::log(&format!(
-                "amex transactions: since={since} raw={} skipped_non_book={skipped_non_book} skipped_unreadable={skipped_unreadable} booked_kept={n} pending={pending_n} pending_sign={} final_balance_sign={}",
+                "amex transactions: since={booked_since} raw={} skipped_non_book={skipped_non_book} skipped_unreadable={skipped_unreadable} booked_kept={n} pending={pending_n} pending_sign={} final_balance_sign={}",
                 booked.len(),
                 pending_sum.signum(),
                 balance_cents.signum()
             ));
+            Ok(complete)
         }
-        Ok(())
     }
+}
+
+/// A pending bounded fetch starts at its selected date, even after a partial
+/// fetch has already advanced the newest local booking past that date.
+fn booked_history_start<'a>(ctx: &'a ConnectContext, ordinary_since: &'a str) -> &'a str {
+    ctx.bounded_history_from
+        .as_deref()
+        .unwrap_or(ordinary_since)
+}
+
+fn history_is_incomplete(
+    ctx: &ConnectContext,
+    listed: &HashMap<String, bool>,
+    stopped_early: bool,
+) -> bool {
+    // Include explicit Maximum requests and finite requests still pending
+    // during a normal sync.
+    (ctx.full_fetch || ctx.bounded_history_from.is_some())
+        && (stopped_early || listed.values().any(|complete| !complete))
 }
 
 /// Records whose booking history is complete after a fetch (`listed`: uid →
@@ -1848,6 +2015,90 @@ pub(crate) fn evaluate_application(v: &Value, redirect: &str) -> EnableBankingAp
 
 #[uniffi::export(async_runtime = "tokio")]
 impl Vault {
+    /// Starts the first PSD2 consent without creating a bank connection.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn begin_enable_banking_enrollment(
+        self: Arc<Self>,
+        aspsp: String,
+        country: String,
+        display_name: String,
+        label: String,
+        application_id: Option<String>,
+        private_key_pem: Option<String>,
+        history_range: Option<super::HistoryRange>,
+    ) -> Result<Arc<EnableBankingEnrollment>, CoreError> {
+        use crate::models::ConnectorKind;
+        use crate::vault::enable_banking_apps::{APP_ID_KEY, PEM_KEY};
+
+        let aspsp = aspsp.trim();
+        let country = country.trim().to_uppercase();
+        let key = ConnectorKind::enable_banking_key(&country, aspsp);
+        if aspsp.is_empty() || ConnectorKind::enable_banking_target(&key).is_none() {
+            return Err(CoreError::invalid(tr("Bank oder Ländercode ungültig.")));
+        }
+        crate::banking_gate::check_connector(&key)?;
+        let label = if label.trim().is_empty() {
+            aspsp.to_string()
+        } else {
+            label
+        };
+        let kind = ConnectorKind::EnableBanking;
+        let label = crate::vault::connections::normalize_login(kind, &label);
+        if crate::demo::is_magic_demo_login(&label) {
+            return Err(CoreError::SessionClosed);
+        }
+        let (app_id, pem, redirect) = {
+            let db = self.db()?;
+            ensure_enrollment_label_available(&db, &key, &label)?;
+            let app = match (application_id, private_key_pem) {
+                (Some(id), Some(pem)) => (id, pem),
+                (None, None) => (
+                    Self::setting_inner(&db, APP_ID_KEY)?.unwrap_or_default(),
+                    Self::setting_inner(&db, PEM_KEY)?.unwrap_or_default(),
+                ),
+                _ => {
+                    return Err(CoreError::invalid(tr(
+                        "Application-ID und privater Schlüssel gehören zusammen: bitte beide angeben.",
+                    )));
+                }
+            };
+            let redirect = Self::setting_inner(&db, "enablebanking.redirect_url")?
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| "https://localhost/girocrab/callback".into());
+            (app.0, SecretString::new(app.1), redirect)
+        };
+        if app_id.trim().is_empty() || pem.expose().trim().is_empty() {
+            return Err(CoreError::invalid(tr(
+                "Application-ID und privater Schlüssel gehören zusammen: bitte beide angeben.",
+            )));
+        }
+        let ctx = ConnectContext {
+            login_name: label,
+            settings: HashMap::from([
+                (APP_ID_KEY.into(), app_id.trim().into()),
+                (PEM_KEY.into(), pem),
+                ("enablebanking.redirect_url".into(), redirect.clone().into()),
+            ]),
+            ..Default::default()
+        };
+        let mut connector = EnableBankingConnector::for_aspsp(aspsp, &country);
+        let Phase::Challenge(challenge) = connector.begin(&ctx).await? else {
+            return Err(CoreError::SessionClosed);
+        };
+        let url = challenge.redirect_url.ok_or(CoreError::SessionClosed)?;
+        Ok(Arc::new(EnableBankingEnrollment {
+            vault: self,
+            key,
+            display_name,
+            ctx,
+            url,
+            redirect,
+            history_range,
+            cancelled: std::sync::Mutex::new(false),
+            connector: tokio::sync::Mutex::new(Some(connector)),
+        }))
+    }
+
     /// Checks an Enable Banking application before it is saved / used: the
     /// key and ID must belong together, and the application must be active,
     /// in production and allow `redirect_url`.
@@ -1879,9 +2130,268 @@ impl Vault {
     }
 }
 
+fn enrollment_label_in_use() -> CoreError {
+    CoreError::invalid(tr(
+        "Diese Bezeichnung wird für diese Bank bereits verwendet. Bitte eine andere Bezeichnung eingeben.",
+    ))
+}
+
+fn ensure_enrollment_label_available(
+    db: &rusqlite::Connection,
+    key: &str,
+    label: &str,
+) -> CoreResult<()> {
+    let key = key.to_lowercase();
+    let mut stmt = db.prepare(
+        "SELECT connector, login_name FROM bank_connections
+         WHERE connector LIKE 'enablebanking:%' AND deleted_ms IS NULL",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (connector, login) = row?;
+        if connector.to_lowercase() == key
+            && crate::vault::connections::normalize_login(
+                crate::models::ConnectorKind::EnableBanking,
+                &login,
+            )
+            .eq_ignore_ascii_case(label)
+        {
+            return Err(enrollment_label_in_use());
+        }
+    }
+    Ok(())
+}
+
+/// First consent for an unsaved bank connection. Dropping it leaves the vault alone.
+#[derive(uniffi::Object)]
+pub struct EnableBankingEnrollment {
+    vault: Arc<Vault>,
+    key: String,
+    display_name: String,
+    ctx: ConnectContext,
+    url: String,
+    redirect: String,
+    history_range: Option<super::HistoryRange>,
+    // Cancellation and the local transaction are mutually exclusive. Locking
+    // the app invalidates a pending response before it can start storing.
+    cancelled: std::sync::Mutex<bool>,
+    connector: tokio::sync::Mutex<Option<EnableBankingConnector>>,
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl EnableBankingEnrollment {
+    pub fn authorization_url(&self) -> String {
+        self.url.clone()
+    }
+
+    pub fn redirect_url(&self) -> String {
+        self.redirect.clone()
+    }
+
+    pub fn cancel(&self) {
+        *self.cancelled.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    }
+
+    pub async fn finish(&self, callback: String) -> Result<i64, CoreError> {
+        // A bare code would bypass the state check used for redirect URLs.
+        if reqwest::Url::parse(&callback).is_err() {
+            return Err(CoreError::SessionClosed);
+        }
+        crate::banking_gate::check_connector(&self.key)?;
+        let mut connector = self
+            .connector
+            .lock()
+            .await
+            .take()
+            .ok_or(CoreError::SessionClosed)?;
+        if *self.cancelled.lock().unwrap_or_else(|e| e.into_inner()) {
+            return Err(CoreError::SessionClosed);
+        }
+        let result = connector
+            .respond(&self.ctx, ChallengeResponse::Code(callback.into()))
+            .await
+            .and_then(|phase| {
+                if !matches!(phase, Phase::Ready) || connector.st.session_id.is_empty() {
+                    return Err(CoreError::SessionClosed);
+                }
+                self.store(&SecretJson::encode(&connector.st)?)
+            });
+        if result.is_err() && !connector.st.session_id.is_empty() {
+            let path = format!("/sessions/{}", connector.st.session_id.expose());
+            if connector
+                .call(reqwest::Method::DELETE, &path, None)
+                .await
+                .is_err()
+            {
+                crate::depot_debug::log("enable_banking: cleanup of an unsaved consent failed");
+            }
+        }
+        result
+    }
+}
+
+impl EnableBankingEnrollment {
+    fn store(&self, state: &SecretJson) -> CoreResult<i64> {
+        use crate::models::ConnectorKind;
+        use crate::vault::enable_banking_apps::{APP_ID_KEY, PEM_KEY, own_keys};
+
+        let cancelled = self.cancelled.lock().unwrap_or_else(|e| e.into_inner());
+        if *cancelled {
+            return Err(CoreError::SessionClosed);
+        }
+        let app_id = self.ctx.setting(APP_ID_KEY)?;
+        let pem = self.ctx.setting(PEM_KEY)?;
+        let db = self.vault.db()?;
+        let tx = db.unchecked_transaction()?;
+        ensure_enrollment_label_available(&tx, &self.key, &self.ctx.login_name)?;
+        let (id, created) = Vault::add_bank_connection_keyed(
+            &tx,
+            ConnectorKind::EnableBanking,
+            &self.key,
+            None,
+            self.display_name.clone(),
+            self.ctx.login_name.clone(),
+        )?;
+        if !created {
+            return Err(enrollment_label_in_use());
+        }
+        let [id_key, pem_key] = own_keys(id);
+        Vault::set_setting_inner(&tx, &id_key, app_id)?;
+        Vault::set_setting_inner(&tx, &pem_key, pem)?;
+        // The first successful enrollment also makes its key available to bank search.
+        if Vault::setting_inner(&tx, APP_ID_KEY)?
+            .unwrap_or_default()
+            .is_empty()
+            || Vault::setting_inner(&tx, PEM_KEY)?
+                .unwrap_or_default()
+                .is_empty()
+        {
+            Vault::set_setting_inner(&tx, APP_ID_KEY, app_id)?;
+            Vault::set_setting_inner(&tx, PEM_KEY, pem)?;
+        }
+        if Vault::setting_inner(&tx, "enablebanking.redirect_url")?
+            .unwrap_or_default()
+            .is_empty()
+        {
+            Vault::set_setting_inner(&tx, "enablebanking.redirect_url", &self.redirect)?;
+        }
+        crate::vault::connections::store_state(&tx, id, state)?;
+        super::history::request_first_fetch(&tx, id, self.history_range)?;
+        tx.commit()?;
+        Ok(id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_history_starts_at_the_selected_date_during_incremental_sync() {
+        let mut ctx = ConnectContext {
+            bounded_history_from: Some("2025-11-12".into()),
+            ..Default::default()
+        };
+        assert!(!ctx.full_fetch);
+        assert_eq!(booked_history_start(&ctx, "2026-10-31"), "2025-11-12");
+        assert_eq!(booked_history_start(&ctx, "2025-10-01"), "2025-11-12");
+        ctx.bounded_history_from = None;
+        assert_eq!(booked_history_start(&ctx, "2026-10-31"), "2026-10-31");
+    }
+
+    #[test]
+    fn reports_partial_history_for_requested_windows() {
+        for (full_fetch, bounded_from, reports_partial) in [
+            (true, None, true),                // Maximum
+            (true, Some("2025-11-12"), true),  // Requested dates
+            (false, Some("2025-11-12"), true), // Pending dates on a regular sync
+            (false, None, false),              // Regular incremental sync
+        ] {
+            let ctx = ConnectContext {
+                full_fetch,
+                bounded_history_from: bounded_from.map(str::to_owned),
+                ..Default::default()
+            };
+            for (account_complete, stopped_early) in [(true, false), (false, false), (true, true)] {
+                let listed = HashMap::from([("account".to_owned(), account_complete)]);
+                assert_eq!(
+                    history_is_incomplete(&ctx, &listed, stopped_early),
+                    reports_partial && (!account_complete || stopped_early),
+                    "full_fetch={full_fetch}, from={bounded_from:?}, complete={account_complete}, stopped={stopped_early}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn enrollment_stores_only_the_approved_connection_and_its_selected_key() {
+        use crate::vault::enable_banking_apps::{APP_ID_KEY, PEM_KEY};
+
+        let dir = crate::test_support::TempDir::new("girocrab-psd2-enrollment");
+        let vault = Vault::open(
+            dir.join("vault").to_string_lossy().into_owned(),
+            vec![4; 32],
+        )
+        .unwrap();
+        let enrollment = |label: &str, key: &str| EnableBankingEnrollment {
+            vault: vault.clone(),
+            key: "enablebanking:DE:DKB".into(),
+            display_name: "DKB".into(),
+            ctx: ConnectContext {
+                login_name: label.into(),
+                settings: HashMap::from([
+                    (APP_ID_KEY.into(), key.into()),
+                    (PEM_KEY.into(), key.into()),
+                ]),
+                ..Default::default()
+            },
+            url: String::new(),
+            redirect: "https://localhost/girocrab/callback".into(),
+            history_range: Some(super::super::HistoryRange::Days { days: 30 }),
+            cancelled: std::sync::Mutex::new(false),
+            connector: tokio::sync::Mutex::new(None),
+        };
+        drop(enrollment("Cancelled", "unused-key"));
+        assert!(vault.list_bank_connections().unwrap().is_empty());
+        assert!(vault.get_setting(APP_ID_KEY.into()).unwrap().is_none());
+
+        let state = SecretJson::encode(&json!({"session_id": "test-session"})).unwrap();
+        let cancelled = enrollment("Locked", "unused-key");
+        cancelled.cancel();
+        assert!(matches!(
+            cancelled.store(&state),
+            Err(CoreError::SessionClosed)
+        ));
+        assert!(vault.list_bank_connections().unwrap().is_empty());
+        let first = enrollment("DKB", "key-a").store(&state).unwrap();
+        let second = enrollment("DKB 2", "key-b").store(&state).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            vault.pending_full_history(second).unwrap(),
+            Some(super::super::HistoryRange::Days { days: 30 })
+        );
+        assert!(enrollment("DKB", "wrong-key").store(&state).is_err());
+        let mut mixed_case = enrollment("dkb", "wrong-key");
+        mixed_case.key = "enablebanking:DE:dkb".into();
+        assert!(mixed_case.store(&state).is_err());
+        assert_eq!(vault.list_bank_connections().unwrap().len(), 2);
+        assert_eq!(
+            vault.get_setting(APP_ID_KEY.into()).unwrap().as_deref(),
+            Some("key-a")
+        );
+        for (id, expected) in [(first, "key-a"), (second, "key-b")] {
+            assert_eq!(
+                vault
+                    .connection_enable_banking_app(id)
+                    .unwrap()
+                    .unwrap()
+                    .application_id,
+                expected
+            );
+        }
+    }
 
     #[test]
     fn application_check_explains_what_is_missing() {
@@ -1916,6 +2426,48 @@ mod tests {
             evaluate_application(&Value::Null, redirect).problems.len(),
             3
         );
+    }
+
+    /// PayPal via PSD2 sends no remittance information and no description,
+    /// only the plain-word code (shape as delivered, values invented).
+    #[test]
+    fn a_paypal_booking_gets_its_code_as_booking_text() {
+        let paypal = |sub: &str, indicator: &str| {
+            json!({
+                "entry_reference": "E1", "status": "BOOK", "transaction_date": "2026-11-10",
+                "transaction_amount": {"amount": "12.34", "currency": "EUR"},
+                "credit_debit_indicator": indicator,
+                "bank_transaction_code": {"code": "PAYMENT", "sub_code": sub, "description": null},
+                "creditor": {"name": "Beispielladen", "contact_details": {"email_address": "shop@example.org"}},
+                "debtor": {"name": null},
+                "remittance_information": []
+            })
+        };
+        let pay = map_transaction(&paypal("PAYMENT", "DBIT"), "r").unwrap();
+        assert_eq!(pay.booking_text, "Zahlung");
+        assert_eq!(pay.counterparty, "Beispielladen");
+        assert_eq!(pay.purpose, "");
+        let refund = map_transaction(&paypal("REFUND", "CRDT"), "r").unwrap();
+        assert_eq!(refund.booking_text, "Erstattung");
+
+        // a description always wins; ISO codes of other banks stay unnamed
+        let mut described = paypal("PAYMENT", "DBIT");
+        described["bank_transaction_code"]["description"] = json!("Lastschrift");
+        assert_eq!(
+            map_transaction(&described, "r").unwrap().booking_text,
+            "Lastschrift"
+        );
+        let mut iso = paypal("", "DBIT");
+        iso["bank_transaction_code"] = json!({"code": "PMNT", "sub_code": "RCDT"});
+        assert_eq!(map_transaction(&iso, "r").unwrap().booking_text, "");
+    }
+
+    #[test]
+    fn no_currency_is_euro() {
+        assert_eq!(account_currency("XXX"), "EUR");
+        assert_eq!(account_currency("xxx"), "EUR");
+        assert_eq!(account_currency(" "), "EUR");
+        assert_eq!(account_currency("usd"), "USD");
     }
 
     fn generic() -> EnableBankingConnector {
@@ -2350,6 +2902,102 @@ mod tests {
         );
         // unknown -> 90 days (card mode always uses this)
         assert!(consent_valid_until(now, None).starts_with("2027-02-09T00:00:00"));
+    }
+
+    /// A card of any bank (generic mode) keeps pending authorisations as holds. Values are
+    /// made up; only the shape follows a bank that sends `"0"` for every authorisation.
+    #[test]
+    fn generic_card_keeps_pending_authorisations_as_holds() {
+        let pending = |amount: &str, text: &str| {
+            json!({"entry_reference": "0", "status": "PDNG",
+                   "transaction_amount": {"amount": amount, "currency": "EUR"},
+                   "credit_debit_indicator": "DBIT", "booking_date": null, "value_date": null,
+                   "transaction_date": "2026-03-14", "creditor": {"name": ""},
+                   "bank_transaction_code": {"code": "Reserviert", "description": null},
+                   "remittance_information": [text]})
+        };
+        let items = vec![
+            json!({"entry_reference": "4711", "status": "BOOK",
+                   "transaction_amount": {"amount": "12.40", "currency": "EUR"},
+                   "credit_debit_indicator": "DBIT", "booking_date": "2026-03-12",
+                   "creditor": {"name": "Beispielbäcker"}}),
+            pending("7.25", "Musterkino Ticket"),
+            pending("3.10", "Testcafe Kaffee"),
+            json!({"entry_reference": "0", "status": "HOLD",
+                   "transaction_amount": {"amount": "1.00", "currency": "EUR"},
+                   "credit_debit_indicator": "CRDT", "transaction_date": "2026-03-14"}),
+        ];
+        let mut ids = super::super::ContentIds::default();
+        let holds = card_pending_holds(&items, "CARD-REF", &mut ids);
+        assert_eq!(holds.len(), 3, "booked entries are not holds");
+        assert!(holds.iter().all(|h| h.external_id.starts_with(HOLD_PREFIX)));
+        // "0" is no id: each authorisation gets its own
+        assert_ne!(holds[0].external_id, holds[1].external_id);
+        assert_ne!(holds[0].external_id, format!("{HOLD_PREFIX}0"));
+        assert_eq!(holds[0].amount_cents, -725);
+        assert_eq!(holds[0].booking_date, "2026-03-14");
+        assert_eq!(holds[0].account_ref, "CARD-REF");
+        assert_eq!(holds[2].amount_cents, 100);
+        // the same listing gives the same ids on the next sync (the hold is not re-added)
+        let again =
+            card_pending_holds(&items, "CARD-REF", &mut super::super::ContentIds::default());
+        assert_eq!(
+            holds.iter().map(|h| &h.external_id).collect::<Vec<_>>(),
+            again.iter().map(|h| &h.external_id).collect::<Vec<_>>()
+        );
+        // a real reference is kept
+        let real = vec![json!({"entry_reference": "A-9", "status": "PDNG",
+            "transaction_amount": {"amount": "2.00", "currency": "EUR"},
+            "credit_debit_indicator": "DBIT", "transaction_date": "2026-03-14"})];
+        let held = card_pending_holds(&real, "CARD-REF", &mut super::super::ContentIds::default());
+        assert_eq!(held[0].external_id, format!("{HOLD_PREFIX}A-9"));
+        // the separate PDNG request can leave the status out: pending by definition of the request
+        let unstated = vec![json!({"entry_reference": "B-2",
+            "transaction_amount": {"amount": "5.00", "currency": "EUR"},
+            "credit_debit_indicator": "DBIT", "transaction_date": "2026-03-14"})];
+        let unstated = card_pending_holds(
+            &unstated,
+            "CARD-REF",
+            &mut super::super::ContentIds::default(),
+        );
+        assert_eq!(unstated.len(), 1);
+        assert_eq!(unstated[0].external_id, format!("{HOLD_PREFIX}B-2"));
+        assert_eq!(unstated[0].amount_cents, -500);
+        assert!(is_placeholder_ref("0") && is_placeholder_ref("000") && is_placeholder_ref(" "));
+        // without a payee name: the last remittance line, else the text without its time stamp
+        let named = |lines: Vec<&str>, creditor: &str| {
+            json!({"entry_reference": "0", "status": "PDNG",
+                   "transaction_amount": {"amount": "4.50", "currency": "EUR"},
+                   "credit_debit_indicator": "DBIT", "transaction_date": "2026-03-14",
+                   "creditor": {"name": creditor}, "remittance_information": lines})
+        };
+        let payee = |t: Value| {
+            card_pending_holds(&[t], "CARD-REF", &mut super::super::ContentIds::default())[0]
+                .clone()
+        };
+        let two = payee(named(
+            vec!["03-14 18:02:11 MUSTERKINO BEISPIELSTADT XX", "MUSTERKINO"],
+            "",
+        ));
+        assert_eq!(two.counterparty, "MUSTERKINO");
+        assert_eq!(
+            two.purpose,
+            "03-14 18:02:11 MUSTERKINO BEISPIELSTADT XX MUSTERKINO"
+        );
+        let one = payee(named(vec!["03-14 09:15:00 TESTCAFE MUSTERORT XX"], ""));
+        assert_eq!(one.counterparty, "TESTCAFE MUSTERORT XX");
+        // the row title (merchant name) carries no time stamp
+        for (hold, word) in [(&two, "musterkino"), (&one, "testcafe")] {
+            let title =
+                crate::merchants::MerchantResolver::resolve(&hold.counterparty, &hold.purpose).name;
+            assert!(title.to_lowercase().contains(word), "{title}");
+            assert!(!title.starts_with(|c: char| c.is_ascii_digit()), "{title}");
+        }
+        let kept = payee(named(vec!["03-14 09:15:00 TESTCAFE"], "Testcafe GmbH"));
+        assert_eq!(kept.counterparty, "Testcafe GmbH");
+        assert_eq!(strip_leading_time_stamp("14.03. 10:00 Laden 3"), "Laden 3");
+        assert_eq!(strip_leading_time_stamp("Laden 03-14"), "Laden 03-14");
+        assert!(!is_placeholder_ref("10") && !is_placeholder_ref("A0"));
     }
 
     #[test]
