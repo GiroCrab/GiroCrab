@@ -128,14 +128,15 @@ extension AppModel {
                     && (d.accountId == nil || d.accountId == $0.accountId)
                     && abs($0.amountCents - last) * 2 <= abs(last)
             }
-            // a marked series in the window makes it unclear too: it may be the real successor, marked again
-            claims[key] = near.contains { subscriptionData.entries[$0.seriesKey] != nil } ? [] : near
+            claims[key] = near
         }
         let claimed = Dictionary(claims.values.flatMap { $0 }.map { ($0.seriesKey, 1) }, uniquingKeysWith: +)
         var moves: [String: String] = [:]
         for (key, near) in claims {
-            // one candidate, and no other orphaned entry claims it
+            // one candidate, and no other orphaned entry claims it; a marked series in the window makes it unclear
+            // too (it may be the real successor, marked again), but the entry still counts as a claimant
             guard near.count == 1, let target = near.first, claimed[target.seriesKey] == 1,
+                  data.entries[target.seriesKey] == nil,
                   var moved = data.entries[key] else { continue }
             // earlier siblings stay excluded, also those not visible right now; the current ones are added
             let history = moved.siblingKeys ?? []
