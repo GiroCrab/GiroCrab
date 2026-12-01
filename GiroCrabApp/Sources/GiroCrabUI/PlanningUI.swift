@@ -339,9 +339,18 @@ private struct CashflowBookingDetailSheet: View {
     @State private var categoryFilter: CategoryFilter = .all
     @State private var bookingSort: BookingSort = .newest
 
+    private var categoryGroups: [String: [CashflowBooking]] {
+        Dictionary(grouping: rows) { $0.booking.categoryName }
+    }
+
     private var categories: [String] {
-        Array(Set(rows.map { $0.booking.categoryName }.filter { !$0.isEmpty }))
+        categoryGroups.keys.filter { !$0.isEmpty }
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private func categoryLabel(_ name: String, bookings: [CashflowBooking]) -> String {
+        let cents = bookings.reduce(Int64(0)) { $0 + $1.contributionCents }
+        return "\(name) (\(bookings.count) · \(Money.format(cents)))"
     }
 
     private var visibleRows: [CashflowBooking] {
@@ -402,10 +411,13 @@ private struct CashflowBookingDetailSheet: View {
             } else {
                 HStack {
                     Picker("Kategorie", selection: $categoryFilter) {
-                        Text("Alle Kategorien").tag(CategoryFilter.all)
-                        Text("Ohne Kategorie").tag(CategoryFilter.uncategorized)
+                        Text(verbatim: categoryLabel("Alle Kategorien", bookings: rows))
+                            .sensitive(.amounts).tag(CategoryFilter.all)
+                        Text(verbatim: categoryLabel("Ohne Kategorie", bookings: categoryGroups[""] ?? []))
+                            .sensitive(.amounts).tag(CategoryFilter.uncategorized)
                         ForEach(categories, id: \.self) { name in
-                            Text(verbatim: name).sensitive(.personal).tag(CategoryFilter.named(name))
+                            Text(verbatim: categoryLabel(name, bookings: categoryGroups[name] ?? []))
+                                .sensitive(.personal).sensitive(.amounts).tag(CategoryFilter.named(name))
                         }
                     }
                     Picker("Sortierung", selection: $bookingSort) {
