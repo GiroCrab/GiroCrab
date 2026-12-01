@@ -32,8 +32,9 @@ async fn check_bitcoin_core(
 fn category_role_choices(
     role: Option<CategoryRole>,
     inherited_role: CategoryRole,
+    has_parent: bool,
 ) -> Vec<CategoryRoleChoice> {
-    crate::models::category_role_choices(role, inherited_role)
+    crate::models::category_role_choices(role, inherited_role, has_parent)
 }
 
 #[uniffi::export]
