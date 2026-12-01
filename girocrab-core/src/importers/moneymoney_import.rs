@@ -2837,6 +2837,77 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
             .account_id
     }
 
+    #[test]
+    fn scalable_trade_adoption_and_duplicate_repair_preserve_category() {
+        for repair in [false, true] {
+            let (_dir, v) = vault();
+            let acc = mm_acct(
+                &v,
+                "23.11.2026;Vanguard;Vanguard FTSE All-World High Dividend Yield (Dist) 0,931214 Stk;-75,00;ETF-Sparpläne;Originalnotiz\n",
+            );
+            let db = v.db().unwrap();
+            db.execute(
+                "UPDATE accounts SET external_ref = 'sc:cash:test' WHERE id = ?1",
+                [acc],
+            )
+            .unwrap();
+            let original: (i64, i64, String) = db
+                .query_row(
+                    "SELECT id, category_id, note FROM transactions WHERE account_id = ?1",
+                    [acc],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            let name = "Vanguard FTSE All-World High Dividend Yield (Dist)";
+            let purpose = "Sparplan · IE00B8GKDB10 × 0.931214";
+            // Force the new fallback: the generic name matcher must not match.
+            db.execute(
+                "UPDATE transactions SET counterparty = 'Brokerabrechnung' WHERE id = ?1",
+                [original.0],
+            )
+            .unwrap();
+            if repair {
+                db.execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                     VALUES (?1, 'sc:trade', '2026-11-23', -7500, ?2, ?3)",
+                    params![acc, name, purpose],
+                )
+                .unwrap();
+                assert!(merge_synced_twin(
+                    &db, db.last_insert_rowid(), "2026-11-23", -7500, "", name, purpose,
+                )
+                .unwrap());
+            } else {
+                assert!(adopt_import(
+                    &db, acc, "sc:trade", "2026-11-23", -7500, "", name, purpose,
+                    "Sparplan ausgeführt",
+                )
+                .unwrap());
+            }
+            let live: (i64, i64, String, String) = db
+                .query_row(
+                    "SELECT id, category_id, note, external_id FROM transactions
+                     WHERE account_id = ?1 AND deleted_ms IS NULL",
+                    [acc],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(live, (original.0, original.1, original.2, "sc:trade".into()));
+            let count: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL",
+                    [acc],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1);
+            assert!(!adopt_import(
+                &db, acc, "sc:trade", "2026-11-23", -7500, "", name, purpose, "",
+            )
+            .unwrap());
+        }
+    }
+
     fn ext_ids(db: &Connection, acc: i64) -> Vec<String> {
         let mut st = db
             .prepare("SELECT external_id FROM transactions WHERE account_id = ?1 ORDER BY id")
