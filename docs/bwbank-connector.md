@@ -54,7 +54,8 @@ Anmeldefehler. HTTP 403 heißt „nicht angemeldet“.
   unter der Hauptkarte listet. Bringt die Abfrage der Partnerkarte keine ihrer Buchungen, gelten die unter
   der Hauptkarte gelisteten.
 * Weitere Teile der Liste holt `blaettern` mit derselben Anfrage, wie die Web-App; nach 100 Teilen bricht
-  der Abruf mit einem Fehler ab statt mit einer unvollständigen Liste.
+  der Abruf mit einem Fehler ab statt mit einer unvollständigen Liste. Ein angekündigter Teil ohne Liste ist
+  ebenfalls ein Fehler; nur die erste Antwort darf ohne Liste (= keine Umsätze) kommen.
 * Lehnt das Portal das Startdatum ab (HTTP 4xx außer 401/403/429), versucht der erste vollständige Abruf
   eines Zugangs es noch einmal mit 90 Tagen und meldet das (`history::retry_since`).
 * Ist die Saldenseite nicht lesbar, gilt der Saldo als unbekannt; die Umsätze werden trotzdem übernommen.

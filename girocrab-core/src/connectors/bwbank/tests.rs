@@ -215,6 +215,8 @@ struct Portal {
     second_main_fails: bool,
     /// The card list holds an entry without a card number.
     card_without_number: bool,
+    /// The announced second part of the main card's list comes without a list.
+    second_part_without_list: bool,
 }
 
 const OTHER_MAIN: &str = "4999 XXXX XXXX 0003";
@@ -328,6 +330,8 @@ fn serve(portal: Portal) -> (String, Arc<Mutex<Vec<String>>>) {
             };
             let answer = if portal.truncate_second_part && first.contains("/blaettern") {
                 r#"{"kreditkartenUmsatzliste": [{"kaufdatum"#.to_string()
+            } else if portal.second_part_without_list && first.contains("/blaettern") {
+                "{}".to_string()
             } else {
                 answer.to_string()
             };
@@ -472,10 +476,22 @@ async fn a_refused_start_date_is_tried_again_with_90_days_in_the_full_fetch() {
 
 #[tokio::test]
 async fn a_truncated_part_is_no_empty_last_part() {
-    let (base, _log) = serve(Portal {
-        truncate_second_part: true,
-        ..Portal::default()
-    });
+    for portal in [
+        Portal {
+            truncate_second_part: true,
+            ..Portal::default()
+        },
+        Portal {
+            second_part_without_list: true,
+            ..Portal::default()
+        },
+    ] {
+        a_broken_second_part_skips_the_account_bookings(portal).await;
+    }
+}
+
+async fn a_broken_second_part_skips_the_account_bookings(portal: Portal) {
+    let (base, _log) = serve(portal);
     let mut c = BwBankCardConnector::with_base(base);
     let ctx = ctx("12345", "2026-01-01", false);
     c.begin(&ctx).await.unwrap();

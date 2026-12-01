@@ -297,10 +297,12 @@ impl BwBankCardConnector {
         let body = json!({ "id": card_id, "datumVon": since, "datumBis": super::today() });
         let mut v = self.post("/kreditkarten/umsaetze/anzeigen", &body).await?;
         let mut all = Vec::new();
-        for _ in 0..MAX_PAGES {
+        for part in 0..MAX_PAGES {
             match &v["kreditkartenUmsatzliste"] {
                 Value::Array(items) => all.extend(items.iter().cloned()),
-                Value::Null => {}
+                // no list at all is an empty result only as the first answer: a part the
+                // portal announced must bring one, or the list would end short unnoticed
+                Value::Null if part == 0 => {}
                 _ => return Err(unexpected(200)),
             }
             if v["weitereUmsaetzeVorhanden"].as_bool() != Some(true) {
