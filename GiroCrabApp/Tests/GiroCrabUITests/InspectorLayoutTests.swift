@@ -168,6 +168,18 @@ final class InspectorLayoutTests: XCTestCase {
         }
 
         for scale in [CGFloat(1), 1.3] {
+            // Right after the text size changes, the tag card's text field (AppKit) can still
+            // measure at the previous size for a moment on a busy machine: CI saw the category
+            // card 3 pt off (530 instead of 533) for the first bookings at 1.3. The app never
+            // changes the text size while switching bookings, so wait until the measurement of
+            // the new size stands still (10 equal values, about 200 ms; a few stale values in a
+            // row came on CI) before comparing bookings.
+            var settled: [CGFloat] = []
+            let settleDeadline = ContinuousClock.now + .seconds(3)
+            while ContinuousClock.now < settleDeadline, settled.count < 10 || Set(settled.suffix(10)).count > 1 {
+                settled.append(top(of: .categories, booking: bakery, scale: scale))
+                try await Task.sleep(for: .milliseconds(20))
+            }
             var reference: [CGFloat]?
             for booking in [bakery, supermarket, security, bakery] {
                 model.selectBooking(booking.id)
@@ -186,7 +198,8 @@ final class InspectorLayoutTests: XCTestCase {
                 }
                 for (index, section) in sections.enumerated() {
                     let position = top(of: section, booking: selected, scale: scale)
-                    XCTAssertEqual(position, before[index], accuracy: 0.5)
+                    XCTAssertEqual(position, before[index], accuracy: 0.5,
+                                   "\(section) for \(selected.merchant.name), scale \(scale), before and after the merchant statistics")
                     XCTAssertEqual(position, reference?[index] ?? position, accuracy: 0.5,
                                    "\(section) for \(selected.merchant.name), scale \(scale)")
                 }
