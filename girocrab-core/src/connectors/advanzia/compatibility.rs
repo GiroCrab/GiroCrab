@@ -1,7 +1,7 @@
 //! Retain account and booking identities from 9a3d7a6. No content-only deduplication.
 use super::*;
 
-pub(super) const LEGACY_HOLD_PREFIX: &str = "advanzia-hold-";
+pub(crate) const LEGACY_HOLD_PREFIX: &str = "advanzia-hold-";
 pub(crate) fn is_hold(id: &str) -> bool {
     id.starts_with(HOLD_PREFIX) || id.starts_with(LEGACY_HOLD_PREFIX)
 }

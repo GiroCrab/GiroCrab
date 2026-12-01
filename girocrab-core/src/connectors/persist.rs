@@ -1867,13 +1867,15 @@ pub(crate) fn store_fetch(
         }
         // Card holds: keep exactly the ones the bank still reports as open.
         if let Some(prefix) = data.hold_prefix.as_deref().filter(|p| !p.is_empty()) {
+            // Advanzia retains the original IDs of already imported reservations.
+            let legacy_prefix = (prefix == super::advanzia::HOLD_PREFIX)
+                .then_some(super::advanzia::LEGACY_HOLD_PREFIX);
             // per account: content-based hold ids of two cards can be equal
             let mut current: HashMap<&str, HashSet<&str>> = HashMap::new();
-            for t in data
-                .transactions
-                .iter()
-                .filter(|t| t.external_id.starts_with(prefix))
-            {
+            for t in data.transactions.iter().filter(|t| {
+                t.external_id.starts_with(prefix)
+                    || legacy_prefix.is_some_and(|p| t.external_id.starts_with(p))
+            }) {
                 current
                     .entry(t.account_ref.as_str())
                     .or_default()
@@ -1881,6 +1883,7 @@ pub(crate) fn store_fetch(
             }
             let none = HashSet::new();
             let like = format!("{}%", prefix.replace('%', "").replace('_', "\\_"));
+            let legacy_like = legacy_prefix.map(|p| format!("{p}%"));
             for (account_ref, acc_id) in &account_ids {
                 // this account's list is not complete: its holds stay (#2155)
                 if data.holds_incomplete.contains(account_ref) {
@@ -1890,10 +1893,12 @@ pub(crate) fn store_fetch(
                 let stale: Vec<(i64, String)> = {
                     let mut q = tx.prepare(
                         "SELECT id, external_id FROM transactions
-                         WHERE account_id = ?1 AND external_id LIKE ?2 ESCAPE '\\' AND deleted_ms IS NULL",
+                         WHERE account_id = ?1 AND deleted_ms IS NULL
+                           AND (external_id LIKE ?2 ESCAPE '\\' OR external_id LIKE ?3)",
                     )?;
-                    let rows =
-                        q.query_map(params![acc_id, like], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                    let rows = q.query_map(params![acc_id, like, legacy_like], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?;
                     rows.collect::<Result<_, _>>()?
                 };
                 let mut removed = false;
@@ -2147,9 +2152,6 @@ pub(crate) fn store_fetch(
                 !unknown.contains(&id),
                 observed_ms,
             )?;
-        }
-        if kind == ConnectorKind::Advanzia {
-            super::advanzia::settle_holds(&tx, &account_ids, &mut data)?;
         }
         // Repeated deliveries alone cannot re-create a link that the user removed.
         if let Some(rules) = match_rules

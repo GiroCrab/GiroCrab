@@ -21,13 +21,12 @@ use std::{
     sync::Arc,
 };
 mod compatibility;
+pub(super) use compatibility::LEGACY_HOLD_PREFIX;
 pub(crate) use compatibility::is_hold as is_advanzia_hold;
 mod parser;
-mod reconcile;
 mod settings;
 mod statements;
 use parser::{parse_balance, parse_captures};
-pub(crate) use reconcile::settle_holds;
 #[cfg(test)]
 mod compatibility_tests;
 #[cfg(test)]
@@ -98,7 +97,8 @@ struct State {
     #[serde(default)]
     login_scope: String,
     bank_account_id: Option<String>,
-    #[serde(default)]
+    // Retain the old ledger on disk for versions that still use it.
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     settled_posts: HashSet<String>,
     // Import-only command, removed before state is stored; binds atomically with bookings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -146,7 +146,7 @@ fn decode_state(state: Option<&SecretJson>) -> CoreResult<State> {
 /// Runs inside store_fetch's transaction, before any adoption or account selection.
 pub(crate) fn prepare_import(db: &Connection, id: i64, data: &mut FetchResult) -> CoreResult<()> {
     let (_, stored) = connection(db, id)?;
-    let next = decode_state(data.state.as_ref())?;
+    let mut next = decode_state(data.state.as_ref())?;
     if stored.login_scope != login_scope(db, id)?
         || stored.profile_id.is_empty()
         || stored.profile_id != next.profile_id
@@ -202,10 +202,10 @@ pub(crate) fn prepare_import(db: &Connection, id: i64, data: &mut FetchResult) -
         ));
     }
     compatibility::prepare_ids(db, id, data, &next.import_aliases, legacy.is_some())?;
-    // A concurrent import must not overwrite the reconciliation ledger.
-    if !stored.settled_posts.is_subset(&next.settled_posts) {
-        return Err(invalid("Bitte den Abruf erneut starten."));
-    }
+    next.settled_posts = stored.settled_posts;
+    next.target_account_id = None;
+    next.import_aliases.clear();
+    data.state = Some(encode_state(&next)?);
     Ok(())
 }
 
@@ -290,15 +290,14 @@ impl Vault {
             transactions: entries.into_iter().map(|e| e.remote(&reference)).collect(),
             balances_reported: vec![reference],
             state: Some(encode_state(&state)?),
-            // A truncated transaction window is NOT a complete open-hold inventory.
-            hold_prefix: None,
+            // Only the fresh last response contributes the complete open-hold inventory.
+            hold_prefix: Some(HOLD_PREFIX.into()),
             ..Default::default()
         };
         super::store_fetch(&self, ConnectorKind::Advanzia, connection_id, out)
     }
 
-    /// Unresolved holds stay visible until a unique posting arrives or the user
-    /// explicitly discards them. Absence from a partial snapshot never deletes one.
+    /// Returns the active holds from the latest successful current snapshot.
     pub fn advanzia_open_holds(
         &self,
         connection_id: i64,
