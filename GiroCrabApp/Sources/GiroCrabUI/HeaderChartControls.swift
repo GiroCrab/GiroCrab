@@ -149,9 +149,9 @@ enum HeaderPieSlices {
 struct HeaderPieChart: View {
     let slices: [WealthSlice]
     let emptyText: LocalizedStringKey
+    var currency: String = "EUR"
     /// Click on a legend entry (category slices only).
     var onSelect: ((String) -> Void)? = nil
-    var currency: String = "EUR"
     @Environment(\.textScale) private var textScale
     /// Legend shows the share or the amount; the hover card shows both (#889).
     @AppStorage(PieValueMode.headerPieKey) private var mode: PieValueMode = .share
@@ -251,7 +251,7 @@ struct AccountExpensePie: View {
                 income: model.incomeThisMonth,
                 consumption: model.consumptionThisMonth,
                 invested: model.investedThisMonth
-            ), emptyText: "Keine Buchungen", currency: model.balanceCurrency)
+            ), emptyText: "Keine Buchungen im Zeitraum", currency: model.balanceCurrency)
         }
     }
 
