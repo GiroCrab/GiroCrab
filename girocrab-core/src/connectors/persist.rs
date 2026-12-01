@@ -193,7 +193,7 @@ fn switched_source_candidates(
     for row in rows {
         let (id, external_id, counterparty, stored_purpose, stored_iban) = row?;
         if fetched.contains(&(account_id, external_id.as_str()))
-            || switch_purpose(&stored_purpose) != purpose
+            || switch_purpose(without_purpose_code(&stored_purpose, &t.purpose_code)) != purpose
             || iban_conflict(&stored_iban, &t.counterparty_iban)
         {
             continue;
@@ -232,6 +232,18 @@ fn squash(s: &str) -> String {
 /// (`mt940::sepa_purpose`), else the whole purpose.
 fn switch_purpose(purpose: &str) -> String {
     squash(&crate::connectors::fints::mt940::sepa_purpose(purpose))
+}
+
+/// MT940 purpose without the SEPA purpose code in front of it (#2278): Deutsche Bank
+/// writes `OTHR text` into MT940 where camt has `text` and `Purp/Cd` `OTHR`. Only the
+/// code the camt booking names is removed, so a purpose that merely starts with
+/// capitals ("MIETE …") stays as it is.
+fn without_purpose_code<'a>(purpose: &'a str, code: &str) -> &'a str {
+    let text = purpose.trim_start();
+    match text.strip_prefix(code) {
+        Some(rest) if !code.is_empty() && rest.starts_with(char::is_whitespace) => rest,
+        _ => purpose,
+    }
 }
 
 /// Both sides name a counterparty IBAN and they differ (#1715): then the rows
