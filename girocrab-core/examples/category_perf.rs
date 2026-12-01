@@ -90,15 +90,11 @@ fn time<T>(label: &str, mut f: impl FnMut() -> T) -> f32 {
 }
 
 /// The first read after a write rebuilds the caches, which `time` (warm runs) hides: the
-/// median of three rounds of `write(round)` followed by one timed `read`.
-fn time_after_write<T>(
-    label: &str,
-    mut write: impl FnMut(usize),
-    mut read: impl FnMut() -> T,
-) -> f32 {
+/// median of three rounds of `write` followed by one timed `read`.
+fn time_after_write<T>(label: &str, mut write: impl FnMut(), mut read: impl FnMut() -> T) -> f32 {
     let mut ms: Vec<f32> = (0..3)
-        .map(|round| {
-            write(round);
+        .map(|_| {
+            write();
             let t = std::time::Instant::now();
             let _ = read();
             t.elapsed().as_secs_f32() * 1000.0
@@ -300,7 +296,7 @@ fn main() {
     };
     // alternates across all rounds and calls, so every write changes the category
     let on_c1 = std::cell::Cell::new(true);
-    let write = |_round: usize| {
+    let write = || {
         on_c1.set(!on_c1.get());
         let category = if on_c1.get() { c1 } else { c2 };
         vault
