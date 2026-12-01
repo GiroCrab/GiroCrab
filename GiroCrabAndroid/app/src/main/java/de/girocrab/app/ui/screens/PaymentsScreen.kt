@@ -578,11 +578,12 @@ private fun StandingOrdersTab(state: AppUiState, today: LocalDate, masked: Boole
                     if (o.purpose.isNotBlank() && !masked) Text(o.purpose, style = MaterialTheme.typography.bodySmall)
                     val next = nextOf(o)
                     val note = o.noNextRunNote(next, today)
-                    // "seit"/"zuletzt" are what the bank reported; the next execution is the core's.
-                    val last = o.lastDate?.format(dateFmt)
+                    // "seit" is the start of the order, "bis" its end as the bank reported it (which
+                    // may lie in the future); the next execution is the core's.
+                    val end = o.lastDate?.format(dateFmt)
                     Text(
                         "${o.rhythm} · seit ${o.firstDate.format(dateFmt)}" +
-                            (last?.let { " · zuletzt $it" } ?: "") +
+                            (end?.let { " · bis $it" } ?: "") +
                             " · nächste Ausführung ${next?.format(dateFmt) ?: note}" +
                             // The account name is data like the recipient: hidden while the app is masked.
                             acc?.takeUnless { masked }?.let { " · ${it.name}" }.orEmpty(),

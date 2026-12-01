@@ -192,8 +192,12 @@ data class StandingOrder(
     val every: Int,
     /** Day of the month the bank executes on; 0 is clamped to day 1, like the core. */
     val execDay: Int,
+    /** Start of the order's window ([firstDate] is "seit …"). */
     val firstDate: LocalDate,
-    /** Last execution the bank reported; `null` = open-ended, or none reported yet. */
+    /**
+     * End of the order's window as the bank reported it ("bis …"), `null` = open-ended. It is a
+     * planned date, so a future value is normal — it is not the last execution that happened.
+     */
     val lastDate: LocalDate?,
 ) {
     /** "wöchentlich", "monatlich", "alle 2 Monate", … */
@@ -213,8 +217,9 @@ data class StandingOrder(
 
 /**
  * What the card may claim when the core reported no run for this order (#1429, 3.2b): ended only
- * once the bank's last reported execution lies strictly before today. An order that ran today, or an
- * open one without a run in the window, is not called ended — the card says the window is empty.
+ * once the order's window — the bank's end date — lies strictly before today. An order whose end
+ * date is today or later, or an open one without a run in the window, is not called ended — the
+ * card says the window is empty.
  * [nextRun] is the core's earliest run for the order from today on, or null when there is none.
  */
 fun StandingOrder.noNextRunNote(nextRun: LocalDate?, today: LocalDate): String? = when {

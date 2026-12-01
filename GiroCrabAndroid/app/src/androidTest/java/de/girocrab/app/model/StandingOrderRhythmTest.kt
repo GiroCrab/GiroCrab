@@ -47,12 +47,12 @@ class StandingOrderRhythmTest {
         assertNull(order().noNextRunNote(LocalDate.parse("2026-12-01"), LocalDate.parse("2026-11-26")))
     }
 
-    /** Only a bank-reported last execution strictly before today makes an order ended. */
+    /** Only an end date strictly before today makes an order ended. */
     @Test
     fun onlyAReportedLastExecutionBeforeTodayMeansEnded() {
         val today = LocalDate.parse("2026-11-26")
         assertEquals("keine (beendet)", order().copy(lastDate = LocalDate.parse("2026-06-01")).noNextRunNote(null, today))
-        // Ran today or announced for the future: the card does not claim the order has ended.
+        // The window ends today or later: the card does not claim the order has ended.
         assertEquals("kein Termin im Zeitfenster", order().copy(lastDate = today).noNextRunNote(null, today))
         assertEquals("kein Termin im Zeitfenster", order().copy(lastDate = today.plusDays(1)).noNextRunNote(null, today))
     }
