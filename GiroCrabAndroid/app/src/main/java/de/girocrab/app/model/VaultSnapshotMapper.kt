@@ -363,6 +363,9 @@ object VaultSnapshotMapper {
         return 0xFF000000L or rgb
     }
 
+    /** The way back, for writes: an app colour as the core expects it (`#RRGGBB`). */
+    fun hex(color: Long): String = "#%06X".format(color and 0xFFFFFF)
+
     private fun accountKind(kind: CoreAccountKind): AccountKind = when (kind) {
         CoreAccountKind.CHECKING -> AccountKind.Giro
         CoreAccountKind.SAVINGS -> AccountKind.Savings
