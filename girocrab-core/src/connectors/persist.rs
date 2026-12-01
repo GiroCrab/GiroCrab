@@ -1803,13 +1803,6 @@ pub(crate) fn store_fetch(
                 }
             }
         }
-        for acc in &data.accounts {
-            if acc.external_ref.starts_with("sc:cash:") {
-                if let Some(id) = resolve(&acc.external_ref) {
-                    crate::importers::moneymoney_import::merge_synced_scalable_trades(&tx, id)?;
-                }
-            }
-        }
         // These banks abbreviate the tax lines that MoneyMoney shows in full.
         if matches!(
             kind,
