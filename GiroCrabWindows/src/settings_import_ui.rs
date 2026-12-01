@@ -564,6 +564,7 @@ fn wire_import(win: &MainWindow) {
                     bank_choices: vec![],
                     import_transfer_templates: true,
                     extra_statement_files: vec![],
+                    category_edits: vec![],
                 };
                 let r = v
                     .import_moneymoney_database_with_progress(location, password, options, observer)
