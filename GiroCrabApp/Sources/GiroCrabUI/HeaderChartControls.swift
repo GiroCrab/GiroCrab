@@ -257,9 +257,9 @@ struct AccountExpensePie: View {
 
     static func slices(income: Int64, consumption: Int64, invested: Int64) -> [WealthSlice] {
         [
-            WealthSlice(id: "income", label: String(localized: "Einnahmen"), cents: income, color: Theme.inflow),
-            WealthSlice(id: "consumption", label: String(localized: "Konsumausgaben"), cents: consumption, color: Theme.outflow),
-            WealthSlice(id: "invested", label: String(localized: "Investiert"), cents: invested, color: Theme.invest)
+            WealthSlice(id: "income", label: String(localized: "Einnahmen"), cents: income, color: Color(red: 0.16, green: 0.59, blue: 0.42)),
+            WealthSlice(id: "consumption", label: String(localized: "Konsumausgaben"), cents: consumption, color: Color(red: 0.87, green: 0.47, blue: 0.32)),
+            WealthSlice(id: "invested", label: String(localized: "Investiert"), cents: invested, color: Color(red: 0.33, green: 0.52, blue: 0.85))
         ].filter { $0.cents > 0 }
     }
 }
