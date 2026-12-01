@@ -10,6 +10,16 @@ Die Liste liest sich wie eine Tabelle: Jeder Tag beginnt mit einem grauen Band, 
 weiß und hellgrau, und zwischen den Tagen gibt es keinen Abstand. Links steht immer dieselbe Spalte (Datum und Kategorie),
 rechts der Betrag. Logos und Händler-Signets bleiben.
 
+## Kopfbereich (macOS)
+
+Der feste Kopf über der Liste (Titel, Kontostand, Saldo-Diagramm, Kennzahlen, Filterzeile; `StreamHeaderCard`) liegt
+auf einem Schieferblau-Band (`Theme.headerBand`, hell `#4A5A70`, dunkel `#26344A`). Das Band ist in beiden
+Darstellungen dunkel; sein Inhalt nutzt deshalb die dunklen Theme-Farben (`.environment(\.colorScheme, .dark)`), so
+bleiben Text, grüne und rote Beträge, Achsen und Bedienelemente lesbar. Das Saldo-Diagramm zeichnet Linie, Fläche,
+Balken und den Markierungspunkt dort weiß (`EnvironmentValues.onHeaderBand`); negative Balken bleiben rot. Cashflow und
+Monatsbudgets darunter gehören zum scrollenden Inhalt und behalten den normalen Hintergrund. Das Diagramm in der
+Vermögensansicht ist davon nicht betroffen.
+
 ## Tagesüberschrift (`DayHeader`)
 
 | Element | Inhalt |

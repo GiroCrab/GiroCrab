@@ -134,6 +134,9 @@ enum Theme {
     static let neutralTile = Color(light: "#F1F3F5", dark: "#273449")
     /// Background band of a day header in the booking list.
     static let dayBand = Color(light: "#E3E6EA", dark: "#2B3950")
+    /// Background of the booking list's header (chart, figures, filters): a slate band,
+    /// dark in both appearances; its content uses the dark theme colours.
+    static let headerBand = Color(light: "#4A5A70", dark: "#26344A")
     /// Alternating row tints of the booking list: almost white and a light grey.
     static let row = Color(light: "#FCFCFD", dark: "#1A2436")
     static let rowAlternate = Color(light: "#F2F3F5", dark: "#212C40")

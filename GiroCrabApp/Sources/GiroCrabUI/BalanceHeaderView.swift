@@ -794,6 +794,9 @@ struct KPI: View {
 struct BalanceChart: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// On the list's slate header band the balance is drawn in white, like chalk on a board.
+    @Environment(\.onHeaderBand) private var onBand
+    private var ink: Color { onBand ? .white : Theme.accent }
     let points: [DailyBalance]
     var usesLargerAxisLabels = false
     var preferredChartHeight: CGFloat? = nil
@@ -1167,7 +1170,7 @@ struct BalanceChart: View {
                 Rectangle().fill(Theme.secondary.opacity(0.45))
                     .frame(width: 1, height: frame.height)
                     .offset(x: frame.minX + x, y: frame.minY)
-                Circle().fill(Theme.accent).frame(width: 6, height: 6)
+                Circle().fill(ink).frame(width: 6, height: 6)
                     .offset(x: frame.minX + x - 3, y: frame.minY + y - 3)
                     .zIndex(usesLargerAxisLabels ? 1 : 0)
                 if !showsReadoutAbovePlot {
@@ -1181,7 +1184,7 @@ struct BalanceChart: View {
         }
     }
 
-    private static let lineColor = Theme.accent.opacity(0.8)
+    private static let bandAreaFill = LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0.04)], startPoint: .top, endPoint: .bottom)
     private static let lineStroke = StrokeStyle(lineWidth: 1.5)
 
     /// Area and line of the balance: one plot each instead of two marks per point, because Charts
@@ -1192,12 +1195,12 @@ struct BalanceChart: View {
     /// and rejects it ("'buildPartialBlock(first:)' is unavailable"). Newer compilers accept that
     /// code, so a local build passing proves nothing. Here the plots are joined with an explicit
     /// call to the `buildBlock` of macOS 15.
-    private static func balanceSeries(_ cur: Prepared) -> AnyChartContent {
+    private static func balanceSeries(_ cur: Prepared, onBand: Bool) -> AnyChartContent {
         let area = AreaPlot(cur.plotted, x: .value("Tag", \.date), yStart: .value("Min", \.floor), yEnd: .value("Saldo", \.euros))
-            .foregroundStyle(Theme.chartAreaFill)
+            .foregroundStyle(onBand ? bandAreaFill : Theme.chartAreaFill)
             .interpolationMethod(.monotone)
         let line = LinePlot(cur.plotted, x: .value("Tag", \.date), y: .value("Saldo", \.euros))
-            .foregroundStyle(lineColor)
+            .foregroundStyle(onBand ? Color.white.opacity(0.95) : Theme.accent.opacity(0.8))
             .lineStyle(lineStroke)
             .interpolationMethod(.monotone)
         return AnyChartContent(erasing: ChartContentBuilder.buildBlock(area, line))
@@ -1214,7 +1217,7 @@ struct BalanceChart: View {
                     .foregroundStyle(Theme.tertiary.opacity(0.5))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
             }
-            Self.balanceSeries(cur)
+            Self.balanceSeries(cur, onBand: onBand)
         }
         .chartXScale(domain: cur.xDomain)
         .chartYScale(domain: yDomain)
@@ -1265,7 +1268,7 @@ struct BalanceChart: View {
         Chart {
             ForEach(bars) { b in
                 BarMark(x: .value(xLabel, b.start, unit: unit), y: .value("Ø Saldo", b.euros))
-                    .foregroundStyle(b.averageCents < 0 ? Theme.outflow : Theme.accent)
+                    .foregroundStyle(b.averageCents < 0 ? Theme.outflow : ink)
                     .opacity(0.85)
                     .cornerRadius(1.5)
             }

@@ -284,6 +284,13 @@ struct BookingStreamView: View {
                 .padding(.bottom, ViewLayout.sectionSpacing)
                 #endif
                 .frame(maxWidth: .infinity)
+                #if os(macOS)
+                // Slate header band: chart, figures and filters sit apart from the list. The
+                // band is dark in both appearances, so its content uses the dark theme colours.
+                .environment(\.colorScheme, .dark)
+                .environment(\.onHeaderBand, true)
+                .background(Theme.headerBand)
+                #endif
                 // Full-width line between the pinned header and the scroll content.
                 #if os(macOS)
                 .overlay(alignment: .bottom) { Divider() }

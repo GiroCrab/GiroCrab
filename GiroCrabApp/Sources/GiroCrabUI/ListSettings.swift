@@ -12,6 +12,8 @@ extension EnvironmentValues {
     @Entry var negativeAmountStyle: NegativeAmountStyle = .neutral
     /// Accounts whose booking rows hide the category chip (GitHub #336).
     @Entry var hiddenCategoryChipAccounts: Set<Int64> = []
+    /// The view sits on the booking list's slate header band (macOS, `Theme.headerBand`).
+    @Entry var onHeaderBand = false
 }
 
 extension View {
