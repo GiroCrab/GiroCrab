@@ -67,6 +67,7 @@ struct KindAddForm: View {
             Section {
                 TextField(d.loginLabel, text: $login, prompt: loginRequired ? nil : Text("Optional"))
                     .autocorrectionDisabled()
+                    .sensitive() // login names and card numbers
                     .onChange(of: canAdd, initial: true) { _, ok in submit?.update(ok, commit) }
                 LabeledContent("Verfahren", value: d.protocol)
                 if !d.bankCode.isEmpty { LabeledContent("Bankleitzahl", value: d.bankCode) }

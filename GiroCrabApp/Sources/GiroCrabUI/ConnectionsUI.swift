@@ -342,6 +342,7 @@ struct ConnectionEditSheet: View {
                     TextField(descriptor?.loginLabel ?? String(localized: "Benutzerkennung"), text: $login)
                         .disabled(isRah10)
                         .autocorrectionDisabled()
+                        .sensitive() // login names and card numbers
                     if isTR && !login.isEmpty {
                         LabeledContent("Gespeichert als") { Text(normalizePhoneNumber(input: login)).sensitive() }
                     }
