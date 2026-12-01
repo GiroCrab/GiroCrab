@@ -48,6 +48,15 @@ extension AppModel {
         }
     }
 
+    /// Drill down into exactly the bookings (and net shares) behind one cashflow bar.
+    func cashflowBookings(_ granularity: PeriodGranularity, key: String, income: Bool,
+                          accountIds: [Int64], respectInTotal: Bool) async -> [CashflowBooking]? {
+        try? await vaultOffMain {
+            try $0.cashflowBookings(granularity: granularity, periodKey: key, income: income,
+                                    accountIds: accountIds, respectInTotal: respectInTotal)
+        }
+    }
+
     func transferTemplates() async -> [TransferTemplate] {
         (try? await vaultOffMain { try $0.listTransferTemplates() }) ?? []
     }
@@ -296,6 +305,134 @@ enum ChartColorPalette: String, CaseIterable, Identifiable {
     var expenseDot: Color { Color(hex: hexes.expense.0) }
 }
 
+/// The clicked cashflow bar. Keep its calculation context even if the sidebar changes.
+private struct CashflowBarSelection: Identifiable {
+    let id = UUID()
+    let granularity: PeriodGranularity
+    let key: String
+    let displayLabel: String
+    let income: Bool
+    let expectedCents: Int64
+}
+
+/// Read-only explanation of the exact booking shares in a bar. It never rewrites
+/// the user's period, scope or booking list filters.
+private struct CashflowBookingDetailSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let selection: CashflowBarSelection
+    let accountIds: [Int64]
+    let respectInTotal: Bool
+
+    @State private var rows: [CashflowBooking] = []
+    @State private var isLoading = true
+    @State private var failed = false
+
+    private var totalCents: Int64 {
+        rows.reduce(0) { $0 + $1.contributionCents }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(selection.displayLabel).appFont(.headline)
+                    Text(selection.income ? "Einnahmen" : "Ausgaben")
+                        .foregroundStyle(Theme.secondary)
+                }
+                Spacer()
+                Button("Schließen") { dismiss() }
+            }
+            HStack {
+                Text("Cashflow-Summe")
+                Spacer()
+                Text(verbatim: Money.format(selection.expectedCents))
+                    .sensitive(.amounts)
+                    .appFont(.headline, monospacedDigit: true)
+                    .foregroundStyle(selection.income ? Theme.inflow : Theme.outflow)
+            }
+            if isLoading {
+                ProgressView("Buchungen werden geladen …")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if failed {
+                ContentUnavailableView("Buchungen nicht verfügbar", systemImage: "exclamationmark.triangle")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                HStack {
+                    Text("\(rows.count) Buchungen")
+                        .foregroundStyle(Theme.secondary)
+                    Spacer()
+                    Text("Summe der Anteile")
+                        .foregroundStyle(Theme.secondary)
+                    Text(verbatim: Money.format(totalCents))
+                        .sensitive(.amounts)
+                        .monospacedDigit()
+                }
+                .appFont(.caption)
+                if totalCents != selection.expectedCents {
+                    Label("Die Cashflow-Summe hat sich seit dem Öffnen der Übersicht geändert.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(Theme.secondary)
+                        .appFont(.caption)
+                }
+                if rows.isEmpty {
+                    ContentUnavailableView("Keine zugeordneten Buchungen", systemImage: "tray")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List(rows, id: \.booking.id) { row in
+                        HStack(alignment: .top, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(row.booking.counterparty.isEmpty
+                                     ? (row.booking.merchantName.isEmpty ? row.booking.bookingText : row.booking.merchantName)
+                                     : row.booking.counterparty)
+                                    .appFont(.body, weight: .medium)
+                                    .sensitive(.personal)
+                                Text("\(DateText.medium(row.booking.bookingDate)) · \(row.booking.accountName)")
+                                    .appFont(.caption)
+                                    .foregroundStyle(Theme.secondary)
+                                    .sensitive(.personal)
+                                if !row.booking.categoryName.isEmpty {
+                                    Text(row.booking.categoryName)
+                                        .appFont(.caption)
+                                        .foregroundStyle(Theme.secondary)
+                                        .sensitive(.personal)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Text(verbatim: Money.format(
+                                selection.income ? row.contributionCents : -row.contributionCents,
+                                currency: row.booking.currency
+                            ))
+                            .sensitive(.amounts)
+                            .appFont(.body, monospacedDigit: true)
+                            .foregroundStyle(selection.income ? Theme.inflow : Theme.outflow)
+                        }
+                        .padding(.vertical, 3)
+                    }
+                    .listStyle(.plain)
+                    .accessibilityIdentifier("cashflow.detail.bookings")
+                }
+            }
+        }
+        .padding(20)
+        #if os(macOS)
+        .frame(minWidth: 600, minHeight: 430)
+        #endif
+        .task {
+            guard let loaded = await model.cashflowBookings(
+                selection.granularity, key: selection.key, income: selection.income,
+                accountIds: accountIds, respectInTotal: respectInTotal
+            ) else {
+                failed = true
+                isLoading = false
+                return
+            }
+            guard !Task.isCancelled else { return }
+            rows = loaded
+            isLoading = false
+        }
+    }
+}
+
 // MARK: - Cashflow comparison
 
 struct CashflowCard: View {
@@ -307,6 +444,7 @@ struct CashflowCard: View {
     /// Period (x label) under the pointer and where the pointer is (#889).
     @State private var hovered: String?
     @State private var spot: HoverCardSpot?
+    @State private var selectedBar: CashflowBarSelection?
 
     private struct Bar: Identifiable {
         let id = UUID()
@@ -329,6 +467,40 @@ struct CashflowCard: View {
         let frame = geo[plot]
         guard frame.contains(CGPoint(x: x, y: y)) else { return nil }
         return proxy.value(atX: x - frame.origin.x, as: String.self)
+    }
+
+    /// Resolve a click to one of the two clustered bars, not just its month.
+    /// The x half selects income/expense; the y test ignores empty space above bars.
+    private func bar(at point: CGPoint, proxy: ChartProxy, geo: GeometryProxy) -> CashflowBarSelection? {
+        guard let plot = proxy.plotFrame else { return nil }
+        let frame = geo[plot]
+        guard frame.contains(point) else { return nil }
+        let x = point.x - frame.minX
+        let y = point.y - frame.minY
+        guard let period = proxy.value(atX: x, as: String.self),
+              let row = rows.first(where: { label($0.key) == period }),
+              let center = proxy.position(forX: period),
+              let zeroY = proxy.position(forY: 0.0) else { return nil }
+        let groupWidth: CGFloat
+        if rows.count > 1,
+           let a = proxy.position(forX: label(rows[0].key)),
+           let b = proxy.position(forX: label(rows[1].key)) {
+            groupWidth = abs(b - a)
+        } else {
+            groupWidth = frame.width / CGFloat(max(rows.count, 1))
+        }
+        let isIncome = x < center
+        // Swift Charts places two clustered bars in the left and right halves.
+        let barCenter = center + groupWidth * (isIncome ? -0.2 : 0.2)
+        guard abs(x - barCenter) <= groupWidth * 0.2 else { return nil }
+        let cents = isIncome ? row.incomeCents : row.expenseCents
+        guard cents != 0,
+              let valueY = proxy.position(forY: Double(cents) / 100.0),
+              y >= min(zeroY, valueY),
+              y <= max(zeroY, valueY) else { return nil }
+        return CashflowBarSelection(granularity: granularity, key: row.key,
+                                    displayLabel: label(row.key), income: isIncome,
+                                    expectedCents: cents)
     }
 
     /// Income, expenses and the balance of one period, at the pointer.
@@ -409,6 +581,11 @@ struct CashflowCard: View {
             .chartOverlay { proxy in
                 GeometryReader { geo in
                     Color.clear.contentShape(Rectangle())
+                        .onTapGesture { point in
+                            if let bar = bar(at: point, proxy: proxy, geo: geo) {
+                                selectedBar = bar
+                            }
+                        }
                         .onContinuousHover { phase in
                             switch phase {
                             case .active(let point):
@@ -465,6 +642,10 @@ struct CashflowCard: View {
             if let row = rows.first(where: { label($0.key) == period }) {
                 hoverCard(row, income: income, expense: expense)
             }
+        }
+        .sheet(item: $selectedBar) { selection in
+            CashflowBookingDetailSheet(selection: selection, accountIds: accountIds,
+                                       respectInTotal: model.sidebarSelection?.usesTotalsContext ?? true)
         }
         .flatSection(vertical: collapsed ? 4 : ViewLayout.sectionPadding)
         // Follows the sidebar: overview = all accounts, account/group = its accounts (#731).
