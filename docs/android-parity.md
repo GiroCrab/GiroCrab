@@ -27,8 +27,8 @@ lesend — und zeigt acht Compose-Oberflächen (sieben Screens plus Buchungsdeta
   Notiz, Geprüft-Häkchen, Tags einer Buchung sowie Tag- und Kategorieverwaltung
   (`OwnVault.setTransactionCategory` usw.). Danach liest die App den Snapshot neu — sie zeigt nie
   einen Wert, den der Tresor nicht hat; ein abgelehnter Schreibzugriff erscheint als Meldung, und
-  das Notizfeld schreibt erst nach einer Tipppause. Die Demo-Sicherung (`core.demoSnapshot()`)
-  bleibt der einzige Pfad ohne Kern-Handle.
+  die Notiz geht beim Verlassen des Feldes an den Kern (wie im Apple-Client), nicht pro Tastendruck.
+  Die Demo-Sicherung (`core.demoSnapshot()`) bleibt der einzige Pfad ohne Kern-Handle.
 - **Offen.** Überweisungen über die Kern-Zustandsmaschine, Splits, der Regel-Editor samt
   `save_rule`/`apply_rules`, manuelle Buchungen/Loans/Sachwerte (nur Demo), dazu 3.2b (Daueraufträge,
   Mandate, Kredite), die Ankündigungen aus der signierten Policy-Datei, 3.3 Cursor-Paging,
@@ -90,8 +90,11 @@ Mapper entscheidet nichts über Geld.
 
 **Schreibpfade.** Buchungsfelder (Kategorie, Notiz, Geprüft-Häkchen, Tags), Tags und Kategorien
 gehen über den Kern und werden nach jedem Schreibzugriff neu gelesen; ein Fehlschlag erscheint als
-Meldung. Überweisungen, Splits, Regeln, manuelle Buchungen und Einstellungen mutieren weiterhin nur
-den Snapshot im Speicher.
+Meldung (Snackbar, im Detailblatt als Banner über dem Inhalt). Überweisungen, Splits, Regeln,
+manuelle Buchungen und Einstellungen mutieren weiterhin nur den Snapshot im Speicher — und **der
+nächste Schreibzugriff auf den Kern ersetzt den Snapshot**, solche Änderungen verschwinden also
+sichtbar beim nächsten über den Kern gespeicherten Edit. Sie sind bis zur Umstellung (unten, Stufe 2)
+nur zum Ausprobieren im eigenen Tresor geeignet.
 
 ## Stufenplan
 

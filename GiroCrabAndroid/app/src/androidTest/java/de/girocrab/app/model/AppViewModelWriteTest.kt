@@ -149,19 +149,66 @@ class AppViewModelWriteTest {
         assertFalse(vm.state.value.saving)
     }
 
-    /** The note field saves per keystroke; only the text of a pause may reach the core. */
+    /**
+     * The sheet saves the note when the field is left (`NoteField`), so the write goes straight
+     * through — no delay, nothing to lose on a lock.
+     */
     @Test
-    fun typingInTheNoteWritesOnlyTheLastText() {
+    fun aNoteGoesStraightThrough() {
         val vm = AppViewModel()
         val vault = RecordingVault()
         vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
 
-        vm.setNote("7", "erster Buchst")
-        vm.setNote("7", "zweiter Text")
+        vm.setNote("7", "Notiz")
         await(vm)
 
-        assertEquals(listOf("updateTransactionNote(7, zweiter Text)"), vault.calls)
+        assertEquals(listOf("updateTransactionNote(7, Notiz)"), vault.calls)
         assertEquals(1, vault.reloads)
+    }
+
+    /**
+     * Two quick taps: the second write must see what the first one stored, otherwise it repeats the
+     * first value instead of toggling back (review on this PR).
+     */
+    @Test
+    fun twoQuickTapsToggleBackInsteadOfWritingTheSameValueTwice() {
+        var stored = true
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = { call ->
+            if (call.startsWith("setTransactionChecked")) {
+                stored = call.substringAfter(", ").removeSuffix(")").toBoolean()
+            }
+            VaultSnapshot(bookings = listOf(booking(checked = stored)))
+        })
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking(checked = true))), vault)
+
+        vm.toggleBookingChecked("7")
+        vm.toggleBookingChecked("7")
+        await(vm)
+
+        assertEquals(listOf("setTransactionChecked(7, false)", "setTransactionChecked(7, true)"), vault.calls)
+        assertTrue("the screen ends on the second tap", vm.state.value.data.bookings.single().checked)
+    }
+
+    /** Same for tags: `set_booking_tags` replaces the whole set, so the second tap must include the first. */
+    @Test
+    fun twoQuickTagTapsKeepBothTags() {
+        var stored: Set<String> = emptySet()
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = { call ->
+            if (call.startsWith("setBookingTags")) {
+                stored = call.removePrefix("setBookingTags(7, ").removeSuffix(")")
+                    .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            }
+            VaultSnapshot(bookings = listOf(booking().copy(tagIds = stored)))
+        })
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.toggleTag("7", "1")
+        vm.toggleTag("7", "2")
+        await(vm)
+
+        assertEquals(listOf("setBookingTags(7, 1)", "setBookingTags(7, 1, 2)"), vault.calls)
     }
 
     @Test
@@ -180,7 +227,7 @@ class AppViewModelWriteTest {
         )
     }
 
-    private fun booking(id: String = "7", categoryId: String? = null) = Booking(
+    private fun booking(id: String = "7", categoryId: String? = null, checked: Boolean = true) = Booking(
         id = id,
         accountId = "1",
         bookingDate = LocalDate.parse("2026-11-02"),
@@ -188,6 +235,7 @@ class AppViewModelWriteTest {
         counterparty = "Kiosk",
         purpose = "",
         categoryId = categoryId,
+        checked = checked,
     )
 
     /**

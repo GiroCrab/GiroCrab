@@ -6,7 +6,6 @@ import de.girocrab.app.security.OwnVault
 import de.girocrab.app.ui.screens.SepaTransferDraft
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -90,8 +89,6 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     /** The last write queued through the core; tests wait on it instead of guessing at timing. */
     var lastWrite: Job? = null
         private set
-    /** Typing in the note field: only the text after a pause reaches the core. */
-    private var noteWrite: Job? = null
     /**
      * One write and its reload at a time. Two overlapping runs would interleave the commit and the
      * snapshot, and the older snapshot could then land last and undo the newer write on screen.
@@ -324,7 +321,9 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
                 outcome.fold(
                     onSuccess = { snapshot ->
                         ownSnapshot = snapshot
-                        _state.update { it.copy(data = snapshot) }
+                        // The demo may have replaced the screen while the write ran (`showDemo`):
+                        // own data must not land under the demo banner.
+                        _state.update { if (it.vaultState == VaultState.Own) it.copy(data = snapshot) else it }
                         true
                     },
                     onFailure = { e ->
@@ -357,24 +356,32 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         },
     ) { v -> v.setTransactionCategory(coreId(bookingId), categoryId?.let(::coreId)) }
 
-    fun toggleTag(bookingId: String, tagId: String) {
-        val booking = _state.value.data.bookings.firstOrNull { it.id == bookingId } ?: return
-        val tags = if (tagId in booking.tagIds) booking.tagIds - tagId else booking.tagIds + tagId
-        writeThrough(
-            "Tag speichern",
-            local = { d ->
-                d.copy(bookings = d.bookings.map { if (it.id == bookingId) it.copy(tagIds = tags) else it })
-            },
-        ) { v -> v.setBookingTags(coreId(bookingId), tags.map(::coreId)) }
-    }
+    /**
+     * The tag set is replaced as a whole in the core, so it is computed inside the write — under
+     * the lock, after the previous write's reload. Two quick taps therefore both count; reading the
+     * still-displayed state would let the second write drop the first tag.
+     */
+    fun toggleTag(bookingId: String, tagId: String) = writeThrough(
+        "Tag speichern",
+        local = { d ->
+            d.copy(bookings = d.bookings.map { if (it.id == bookingId) it.copy(tagIds = flipped(it.tagIds, tagId)) else it })
+        },
+    ) { v -> v.setBookingTags(coreId(bookingId), flipped(storedTags(bookingId), tagId).map(::coreId)) }
 
-    fun toggleBookingChecked(id: String) {
-        val checked = _state.value.data.bookings.firstOrNull { it.id == id }?.checked ?: return
-        writeThrough(
-            "Häkchen speichern",
-            local = { d -> d.copy(bookings = d.bookings.map { if (it.id == id) it.copy(checked = !checked) else it }) },
-        ) { v -> v.setTransactionChecked(coreId(id), !checked) }
-    }
+    /** Same reason as [toggleTag]: the flip has to see what the vault holds, not what is drawn. */
+    fun toggleBookingChecked(id: String) = writeThrough(
+        "Häkchen speichern",
+        local = { d -> d.copy(bookings = d.bookings.map { if (it.id == id) it.copy(checked = !it.checked) else it }) },
+    ) { v -> v.setTransactionChecked(coreId(id), !storedChecked(id)) }
+
+    private fun flipped(tags: Set<String>, tagId: String): Set<String> =
+        if (tagId in tags) tags - tagId else tags + tagId
+
+    private fun storedTags(bookingId: String): Set<String> =
+        _state.value.data.bookings.firstOrNull { it.id == bookingId }?.tagIds ?: emptySet()
+
+    private fun storedChecked(id: String): Boolean =
+        _state.value.data.bookings.firstOrNull { it.id == id }?.checked ?: true
 
     /** Books a SEPA transfer as an outgoing booking and reduces the account balance (Demo/Own). */
     fun submitTransfer(draft: SepaTransferDraft) {
@@ -394,23 +401,14 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     }
 
     /**
-     * The note field saves on every keystroke (see `BookingDetailSheet`), and a core write plus a
-     * full reload per character would fight with the typing: only the text of a pause goes to the
-     * core. The field keeps what was typed, the list shows the stored note after the reload.
+     * The note comes from the sheet's field, which saves when it is left (`NoteField`, like the
+     * Apple client). It therefore goes straight to the core — no debounce, so nothing typed can be
+     * lost by a lock inside a pause.
      */
-    fun setNote(bookingId: String, note: String) {
-        val vault = ownVault
-        if (vault == null || _state.value.vaultState != VaultState.Own) {
-            editBooking(bookingId) { it.copy(note = note) }
-            return
-        }
-        noteWrite?.cancel()
-        lastWrite = viewModelScope.launch {
-            delay(NOTE_DEBOUNCE_MS)
-            runWrite("Notiz speichern", vault) { it.updateTransactionNote(coreId(bookingId), note) }
-        }
-        noteWrite = lastWrite
-    }
+    fun setNote(bookingId: String, note: String) = writeThrough(
+        "Notiz speichern",
+        local = { d -> d.copy(bookings = d.bookings.map { if (it.id == bookingId) it.copy(note = note) else it }) },
+    ) { v -> v.updateTransactionNote(coreId(bookingId), note) }
 
     fun setSplits(bookingId: String, splits: List<SplitPart>) = editBooking(bookingId) { it.copy(splits = splits) }
 
@@ -550,9 +548,6 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     }
 
     companion object {
-        /** How long the note field waits for another keystroke before the text reaches the core. */
-        private const val NOTE_DEBOUNCE_MS = 400L
-
         /**
          * The core's split (`RuleSet::categorise` / `tags_for`): the category comes from the first
          * matching rule that sets one, and only for an uncategorized booking; tag-only rules never
