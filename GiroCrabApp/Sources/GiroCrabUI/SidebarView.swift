@@ -245,7 +245,7 @@ struct SidebarView: View {
                     Button("Neue Kontengruppe …", systemImage: "folder.badge.plus") { model.groupDialog = .create() }
                     Divider()
                     Button("Neue Kategorie …", systemImage: "tag") { model.newCategoryRequest = NewCategoryRequest(parent: selectedCategoryID) }
-                    Button("Neue Kategoriengruppe …", systemImage: "tag.circle") { model.newCategoryRequest = NewCategoryRequest(parent: nil) }
+                    Button("Neue Hauptkategorie", systemImage: "tag.circle") { model.newCategoryRequest = NewCategoryRequest(parent: nil) }
                 } label: {
                     Image(systemName: "plus").frame(width: 24, height: 18).contentShape(Rectangle())
                 }
