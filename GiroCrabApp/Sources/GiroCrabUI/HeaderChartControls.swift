@@ -49,6 +49,9 @@ struct HeaderChartControls<Unit: View>: View {
             if !collapsed && style == .pie { PieValueModeMenu() }
             if !collapsed { unitMenu }
             Spacer(minLength: 0)
+            #if os(macOS)
+            HeaderBandColorButton()
+            #endif
         }
         .appFont(.caption)
         .foregroundStyle(Theme.secondary)

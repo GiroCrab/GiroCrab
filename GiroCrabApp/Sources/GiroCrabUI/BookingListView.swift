@@ -261,7 +261,7 @@ struct BookingStreamView: View {
                 VStack(alignment: .leading, spacing: ViewLayout.cardGap) {
                     // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
                     if model.demoActive && LaunchOptions.current.screenshotPath == nil {
-                        DemoBanner()
+                        DemoBanner().modifier(OffBandCard())
                     }
                     #if os(iOS)
                     // writes through `selectScope` like the macOS toolbar picker: a chosen category ends
@@ -285,11 +285,8 @@ struct BookingStreamView: View {
                 #endif
                 .frame(maxWidth: .infinity)
                 #if os(macOS)
-                // Slate header band: chart, figures and filters sit apart from the list. The
-                // band is dark in both appearances, so its content uses the dark theme colours.
-                .environment(\.colorScheme, .dark)
-                .environment(\.onHeaderBand, true)
-                .background(Theme.headerBand)
+                // Header band: chart, figures and filters sit apart from the list (`HeaderBand`).
+                .headerBand()
                 #endif
                 // Full-width line between the pinned header and the scroll content.
                 #if os(macOS)
@@ -366,6 +363,9 @@ private struct StreamAnalysisCards: View {
                     BudgetProgressCard().transition(Motion.slide(.top))
                 }
             }
+            .padding(.bottom, 8)
+            // continues the header band above it: one calm block, then the list
+            .headerBand(horizontalBleed: 16, topBleed: 2 * ViewLayout.cardGap)
             #endif
         }
     }

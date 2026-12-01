@@ -1267,9 +1267,10 @@ struct BalanceChart: View {
             : bars.first.flatMap { f in bars.last.map { BalanceBuckets.yearStarts(from: f.start, to: $0.last) } } ?? []
         Chart {
             ForEach(bars) { b in
-                BarMark(x: .value(xLabel, b.start, unit: unit), y: .value("Ø Saldo", b.euros))
+                BarMark(x: .value(xLabel, b.start, unit: unit), y: .value("Ø Saldo", b.euros),
+                        width: onBand ? .ratio(Self.bandBarRatio) : .automatic)
                     .foregroundStyle(b.averageCents < 0 ? Theme.outflow : ink)
-                    .opacity(0.85)
+                    .opacity(onBand ? 1 : 0.85)
                     .cornerRadius(1.5)
             }
             // Plain date (no unit): the rule sits on the boundary between December and January.
@@ -1318,10 +1319,28 @@ struct BalanceChart: View {
     /// many times a second.
     @ViewBuilder private func barHighlight(in bars: [BalanceBucket], unit: BalanceBarUnit,
                                            proxy: ChartProxy, geo: GeometryProxy) -> some View {
-        if let b = hover.bar ?? followedBar(in: bars, unit: unit), let plot = proxy.plotFrame,
+        // On the header band the bars stay white and only the one under the pointer turns dark grey.
+        if let b = onBand ? hover.bar : hover.bar ?? followedBar(in: bars, unit: unit), let plot = proxy.plotFrame,
            let x0 = proxy.position(forX: b.start),
            let x1 = unit.end(after: b.start).flatMap({ proxy.position(forX: $0) }) {
             let frame = geo[plot]
+            if onBand, let yTop = proxy.position(forY: b.euros), let yZero = proxy.position(forY: 0.0) {
+                let width = (x1 - x0) * Self.bandBarRatio
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(Theme.bandBarHover)
+                        .frame(width: width, height: abs(yZero - yTop))
+                        .offset(x: frame.minX + (x0 + x1 - width) / 2, y: frame.minY + min(yTop, yZero))
+                    if !showsReadoutAbovePlot {
+                        PlotReadoutLayout(plot: frame, before: x0, after: x1, left: b.id * 2 > bars.count,
+                                          constrainsWidth: usesLargerAxisLabels) {
+                            readout(barTitle(b), prefix: "Ø ", cents: b.averageCents, plotWidth: frame.width)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .allowsHitTesting(false)
+            } else {
             // The chart sits on a `.card()`: a bar at 0.85 under this shows at about 0.35.
             let veil = Theme.card.opacity(0.59)
             let gapStart = min(max(0, x0), frame.width)
@@ -1342,8 +1361,12 @@ struct BalanceChart: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .allowsHitTesting(false)
+            }
         }
     }
+
+    /// Share of its day/month a bar takes on the header band (the hover bar is drawn to match).
+    private static let bandBarRatio = 0.7
 
     private func followedBar(in bars: [BalanceBucket], unit: BalanceBarUnit) -> BalanceBucket? {
         guard let day = model.scrollFocusDay, let date = DateText.date(day) else { return nil }
@@ -1497,7 +1520,9 @@ struct BalanceChart: View {
         .padding(.vertical, 3)
         .frame(maxWidth: usesLargerAxisLabels ? plotWidth : nil)
         .fixedSize(horizontal: false, vertical: usesLargerAxisLabels)
-        .background(Theme.systemSurface)
+        // A flat, unbordered plate keeps the readout legible over the chart
+        // without turning it into another card.
+        .background(onBand ? Theme.bandBarHover : Theme.systemSurface)
         .clipped()
     }
 }
@@ -1688,6 +1713,8 @@ struct AmountFilterForm: View {
         HStack(spacing: 4) {
             TextField(title, text: text, prompt: Text(prompt))
                 .labelsHidden()
+                // a framed field: the plain one was hard to tell from the popover's fill
+                .textFieldStyle(.roundedBorder)
                 .appFont(.body, monospacedDigit: true)
                 .multilineTextAlignment(.trailing)
                 .frame(width: 125)

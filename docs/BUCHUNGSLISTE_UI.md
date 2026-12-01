@@ -12,13 +12,18 @@ rechts der Betrag. Logos und Händler-Signets bleiben.
 
 ## Kopfbereich (macOS)
 
-Der feste Kopf über der Liste (Titel, Kontostand, Saldo-Diagramm, Kennzahlen, Filterzeile; `StreamHeaderCard`) liegt
-auf einem Schieferblau-Band (`Theme.headerBand`, hell `#4A5A70`, dunkel `#26344A`). Das Band ist in beiden
-Darstellungen dunkel; sein Inhalt nutzt deshalb die dunklen Theme-Farben (`.environment(\.colorScheme, .dark)`), so
-bleiben Text, grüne und rote Beträge, Achsen und Bedienelemente lesbar. Das Saldo-Diagramm zeichnet Linie, Fläche,
-Balken und den Markierungspunkt dort weiß (`EnvironmentValues.onHeaderBand`); negative Balken bleiben rot. Cashflow und
-Monatsbudgets darunter gehören zum scrollenden Inhalt und behalten den normalen Hintergrund. Das Diagramm in der
-Vermögensansicht ist davon nicht betroffen.
+Der feste Kopf über der Liste (Titel, Kontostand, Saldo-Diagramm, Kennzahlen, Filterzeile; `StreamHeaderCard`) und die
+Karten Cashflow und Monatsbudgets darunter liegen auf einem durchgehenden farbigen Band (`HeaderBand.swift`,
+`.headerBand()`). Erst darunter beginnt die Buchungsliste.
+
+| Element | Verhalten |
+| --- | --- |
+| Farbe | Standard Schieferblau (`Theme.headerBand`, hell `#52627A`, dunkel `#26344A`). Das Paletten-Symbol rechts in der Diagramm-Zeile öffnet die Auswahl: Schieferblau, Anthrazit, Petrol, Tannengrün, Aubergine, Hellgrau oder eine eigene Farbe (Einstellung `list.headerBandColor`, leer = Standard). |
+| Schrift | Dunkles Band (relative Leuchtdichte < 0,18): Inhalt in den dunklen Theme-Farben, weiße Schrift. Helles Band: normale Farben, dunkle Schrift. |
+| Saldo-Diagramm | Auf dunklem Band Linie, Fläche und Balken weiß (`EnvironmentValues.onHeaderBand`), negative Balken rot. Der Balken unter dem Mauszeiger und das Wertekästchen sind dunkelgrau (`Theme.bandBarHover`). Auf hellem Band das normale blaue Diagramm. Die Vermögensansicht ist nicht betroffen. |
+| Dialoge | Sheets und Popovers aus dem Band (Monatsbudget, Betrag, Tags, Farbauswahl …) kehren zur Darstellung außerhalb des Bands zurück (`schemeOutsideHeaderBand` in `ReportDialogContent`). |
+| Menüs | Ausklapp- und Kontextmenüs übernehmen beim Öffnen die Darstellung ihres Fensters (`MenuAppearanceFollowsWindow`), nicht die des Bands. |
+| Demo-Hinweis | Liegt als deckende Karte in der normalen Darstellung auf dem Band (`OffBandCard`). |
 
 ## Tagesüberschrift (`DayHeader`)
 

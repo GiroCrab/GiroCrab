@@ -74,4 +74,18 @@ final class ReadableColorTests: XCTestCase {
             XCTAssertEqual(ReadableColor.tagFill(hex: hex), "#" + hex)
         }
     }
+
+    // MARK: - header band (booking list)
+
+    func testHeaderBandTextFollowsBrightness() {
+        XCTAssertTrue(HeaderBand.isDark(hex: ""), "default slate is dark")
+        for preset in HeaderBand.presets where preset.hex != "#DDE1E6" {
+            XCTAssertTrue(HeaderBand.isDark(hex: preset.hex), preset.hex)
+            if !preset.hex.isEmpty {
+                XCTAssertGreaterThanOrEqual(ReadableColor.contrast(preset.hex, "#FFFFFF"), 4.5, preset.hex)
+            }
+        }
+        XCTAssertFalse(HeaderBand.isDark(hex: "#DDE1E6"), "light grey keeps dark text")
+        XCTAssertFalse(HeaderBand.isDark(hex: "#FFFFFF"))
+    }
 }

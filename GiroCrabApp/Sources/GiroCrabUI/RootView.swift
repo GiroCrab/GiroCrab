@@ -34,6 +34,7 @@ public struct GiroCrabScenes: Scene {
         GiroCrabTips.configure(options)
         #if os(macOS)
         MacAutoLock.install(for: model)
+        MenuAppearanceFollowsWindow.install()
         #endif
         return model
     }

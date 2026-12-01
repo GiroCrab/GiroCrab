@@ -14,6 +14,9 @@ extension EnvironmentValues {
     @Entry var hiddenCategoryChipAccounts: Set<Int64> = []
     /// The view sits on the booking list's slate header band (macOS, `Theme.headerBand`).
     @Entry var onHeaderBand = false
+    /// Colour scheme around the header band; sheets and popovers opened from the band go back to it
+    /// (`ReportDialogContent`), since their own background is not the band's.
+    @Entry var schemeOutsideHeaderBand: ColorScheme? = nil
 }
 
 extension View {

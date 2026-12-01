@@ -136,9 +136,11 @@ enum Theme {
     static let dayBand = Color(light: "#E3E6EA", dark: "#2B3950")
     /// Background of the booking list's header (chart, figures, filters): a slate band,
     /// dark in both appearances; its content uses the dark theme colours.
-    static let headerBand = Color(light: "#4A5A70", dark: "#26344A")
+    static let headerBand = Color(light: "#52627A", dark: "#26344A")
     /// Alternating row tints of the booking list: almost white and a light grey.
     static let row = Color(light: "#FCFCFD", dark: "#1A2436")
+    /// A bar of the balance chart under the mouse pointer, on the slate header band.
+    static let bandBarHover = Color(light: "#374151", dark: "#4B5563")
     static let rowAlternate = Color(light: "#F2F3F5", dark: "#212C40")
     /// Wide diagonal stripes behind a booking that is not booked yet.
     static let pendingStripe = Color(light: "#E4E7EB", dark: "#2E3B52")
