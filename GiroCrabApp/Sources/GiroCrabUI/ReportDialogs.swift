@@ -58,12 +58,14 @@ private struct ReportDialogContent: ViewModifier {
     @Environment(\.schemeOutsideHeaderBand) private var outsideBand
     @Environment(\.colorScheme) private var scheme
     @Environment(\.onHeaderBand) private var onBand
+    @Environment(\.headerBandTone) private var bandTone
 
     func body(content: Content) -> some View {
         content
             .environment(\.colorScheme, outsideBand ?? scheme)
             .environment(\.onHeaderBand, outsideBand == nil ? onBand : false)
             .environment(\.schemeOutsideHeaderBand, nil)
+            .environment(\.headerBandTone, outsideBand == nil ? bandTone : nil)
             .background(ReportWindowTracker(role: .dialog))
             .environment(\.reportRedaction, ReportRedactionState.shared.current
                 .union(LaunchOptions.current.redaction)

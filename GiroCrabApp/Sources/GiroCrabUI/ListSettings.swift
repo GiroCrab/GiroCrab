@@ -17,6 +17,9 @@ extension EnvironmentValues {
     /// Colour scheme around the header band; sheets and popovers opened from the band go back to it
     /// (`ReportDialogContent`), since their own background is not the band's.
     @Entry var schemeOutsideHeaderBand: ColorScheme? = nil
+    /// Inside the header band: whether it is dark (light text) or light (dark text); nil elsewhere.
+    /// `BandText` picks its text colours by it.
+    @Entry var headerBandTone: HeaderBandTone? = nil
 }
 
 extension View {

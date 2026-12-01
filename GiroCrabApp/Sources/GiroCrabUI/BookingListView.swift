@@ -837,6 +837,15 @@ struct BookingRow: View {
         #endif
     }
     private var ledgerColumnWidth: CGFloat { 136 * textScale }
+    /// Running balance beside the amount: on the Mac only compact rows (the other densities show
+    /// the day's balance in the header and this one in the amount's tooltip); iOS keeps it.
+    private var showsRowBalance: Bool {
+        #if os(macOS)
+        isSingleLine
+        #else
+        true
+        #endif
+    }
     private var detailInset: CGFloat {
         36 * textScale + 12 + (density == .compact ? 80 * textScale + 4 : 0) + (isLedger ? ledgerColumnWidth + 12 : 0)
     }
@@ -1010,7 +1019,7 @@ struct BookingRow: View {
                 // balance after this booking (#577); pending ones have none. Only compact rows
                 // show it: the other densities have the day header's end-of-day balance and
                 // name the running balance in the amount's tooltip.
-                if isSingleLine, let balance {
+                if showsRowBalance, let balance {
                     Text(balance.text)
                         .sensitive(.amounts)
                         .appFont(.caption, monospacedDigit: true)

@@ -25,8 +25,43 @@ enum HeaderBand {
         hex.isEmpty || ReadableColor.luminance(hex: hex) < 0.18
     }
 
+    /// The band's fill: the chosen colour, moved just enough that all band text reaches 4.5:1
+    /// (`ReadableColor.bandFill`).
     static func color(hex: String) -> Color {
-        hex.isEmpty ? Theme.headerBand : Color(hex: hex)
+        hex.isEmpty ? Theme.headerBand : Color(hex: ReadableColor.bandFill(hex: hex, darkBand: isDark(hex: hex)))
+    }
+}
+
+#if os(macOS)
+/// Where the header band lies in the main window (window content coordinates, top-left origin),
+/// so a menu opened over it can be told from the app's other menus (`MenuAppearanceFollowsWindow`).
+@MainActor enum HeaderBandFrames {
+    static var frames: [UUID: CGRect] = [:]
+    static func contains(_ point: CGPoint) -> Bool { frames.values.contains { $0.contains(point) } }
+}
+#endif
+
+enum HeaderBandTone: Sendable { case dark, light }
+
+/// Text colours that reach 4.5:1 on the header band and are the plain theme colours elsewhere:
+/// on the band the theme's increased-contrast variants (`ReadableColor.bandTexts`, which
+/// `bandFill` keeps readable), outside it `Theme.secondary` / `.tertiary` / `.inflow` as before.
+struct BandText: ShapeStyle {
+    let spec: ThemeShade
+    /// On the band this colour instead (a status colour that cannot reach 4.5:1 there).
+    var bandSpec: ThemeShade? = nil
+
+    static let secondary = BandText(spec: Theme.secondarySpec)
+    static let tertiary = BandText(spec: Theme.tertiarySpec)
+    static let inflow = BandText(spec: Theme.inflowSpec)
+
+    func resolve(in environment: EnvironmentValues) -> Color {
+        let band = bandSpec ?? spec
+        switch environment.headerBandTone {
+        case .dark: return Color(hex: band.darkHighContrast ?? band.dark)
+        case .light: return Color(hex: band.lightHighContrast ?? band.light)
+        case nil: return spec.color
+        }
     }
 }
 
@@ -36,6 +71,7 @@ enum HeaderBand {
 struct HeaderBandStyle: ViewModifier {
     @AppStorage(HeaderBand.defaultsKey) private var hex = ""
     @Environment(\.colorScheme) private var outside
+    @State private var frameID = UUID()
     var horizontalBleed: CGFloat = 0
     var topBleed: CGFloat = 0
 
@@ -43,9 +79,14 @@ struct HeaderBandStyle: ViewModifier {
         let dark = HeaderBand.isDark(hex: hex)
         content
             .environment(\.colorScheme, dark ? .dark : .light)
+            .environment(\.headerBandTone, dark ? .dark : .light)
             .environment(\.onHeaderBand, dark)
             .environment(\.schemeOutsideHeaderBand, outside)
             .background(HeaderBand.color(hex: hex).padding(.horizontal, -horizontalBleed).padding(.top, -topBleed))
+            #if os(macOS)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { HeaderBandFrames.frames[frameID] = $0 }
+            .onDisappear { HeaderBandFrames.frames[frameID] = nil }
+            #endif
     }
 }
 
@@ -138,6 +179,7 @@ struct OffBandCard: ViewModifier {
                 .background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(Theme.card))
                 .environment(\.colorScheme, outside)
                 .environment(\.onHeaderBand, false)
+                .environment(\.headerBandTone, nil)
         } else {
             content
         }
@@ -145,8 +187,9 @@ struct OffBandCard: ViewModifier {
 }
 
 #if os(macOS)
-/// Pop-up and context menus take the appearance of their window. A menu opened from the dark
-/// header band would otherwise be drawn in the band's dark scheme (near black over a light window).
+/// A pop-up or context menu opened over the header band takes the appearance of its window;
+/// it would otherwise be drawn in the band's scheme (near black over a light window). Menus
+/// elsewhere in the app, and the menu bar, are left alone.
 enum MenuAppearanceFollowsWindow {
     @MainActor private static var installed = false
 
@@ -156,8 +199,13 @@ enum MenuAppearanceFollowsWindow {
         NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { note in
             MainActor.assumeIsolated {
                 // menu-bar menus (supermenu = main menu) keep the system's
-                guard let menu = note.object as? NSMenu, menu !== NSApp.mainMenu, menu.supermenu == nil else { return }
-                menu.appearance = NSApp.keyWindow?.effectiveAppearance ?? NSApp.effectiveAppearance
+                guard let menu = note.object as? NSMenu, menu !== NSApp.mainMenu, menu.supermenu == nil,
+                      let window = NSApp.keyWindow, let content = window.contentView else { return }
+                // the pointer in window content coordinates with a top-left origin, like SwiftUI's `.global`
+                let p = content.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                let point = CGPoint(x: p.x, y: content.isFlipped ? p.y : content.bounds.height - p.y)
+                guard HeaderBandFrames.contains(point) else { return }
+                menu.appearance = window.effectiveAppearance
             }
         }
     }

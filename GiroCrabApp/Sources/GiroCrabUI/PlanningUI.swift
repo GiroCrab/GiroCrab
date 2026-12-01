@@ -90,7 +90,7 @@ struct CardChevron: View {
         } label: {
             Image(systemName: collapsed ? "chevron.down" : "chevron.up")
                 .appFont(.caption, weight: .semibold)
-                .foregroundStyle(Theme.secondary)
+                .foregroundStyle(BandText.secondary)
                 .padding(4)
                 .contentShape(Rectangle())
         }
@@ -106,6 +106,14 @@ enum BudgetTone {
     /// green < 80 %, yellow 80–100 %, red > 100 %.
     static func color(_ percent: Double) -> Color {
         percent > 100 ? Theme.negative : (percent >= 80 ? Theme.warning : Theme.inflow)
+    }
+
+    /// The amount's colour. On the header band red and yellow cannot reach 4.5:1: the amount is
+    /// then in the text colour and the bar below carries the state.
+    static func text(_ percent: Double) -> BandText {
+        percent > 100 ? BandText(spec: Theme.negativeSpec, bandSpec: Theme.textSpec)
+            : percent >= 80 ? BandText(spec: Theme.warningSpec, bandSpec: Theme.textSpec)
+            : BandText.inflow
     }
 }
 
@@ -161,7 +169,7 @@ struct BudgetProgressCard: View {
                     if !items.isEmpty {
                         Text("\(Money.format(totalSpent)) / \(Money.format(totalBudget))")
                             .sensitive(.amounts)
-                            .appFont(.subheadline, weight: .semibold, monospacedDigit: true).foregroundStyle(BudgetTone.color(totalPercent))
+                            .appFont(.subheadline, weight: .semibold, monospacedDigit: true).foregroundStyle(BudgetTone.text(totalPercent))
                             .fixedSize()
                         BudgetBar(percent: totalPercent).frame(width: 60)
                     }
@@ -176,7 +184,7 @@ struct BudgetProgressCard: View {
             }
             if !collapsed && items.isEmpty {
                 Text("Noch keine Budgets. Legen Sie über das Kontextmenü einer Kategorie ein Monatsbudget fest.")
-                    .appFont(.caption).foregroundStyle(Theme.secondary)
+                    .appFont(.caption).foregroundStyle(BandText.secondary)
             }
             if !collapsed { ForEach(items, id: \.categoryId) { s in
                 Button { editing = IDBox(id: s.categoryId) } label: {
@@ -186,11 +194,11 @@ struct BudgetProgressCard: View {
                             Spacer()
                             Text("\(Money.format(s.spentCents)) / \(Money.format(s.budgetCents))")
                                 .sensitive(.amounts)
-                                .appFont(.caption, monospacedDigit: true).foregroundStyle(BudgetTone.color(s.percent))
+                                .appFont(.caption, monospacedDigit: true).foregroundStyle(BudgetTone.text(s.percent))
                             // shows the row opens the editor (it looked read-only)
                             Image(systemName: "pencil")
                                 .appFont(.caption)
-                                .foregroundStyle(Theme.secondary)
+                                .foregroundStyle(BandText.secondary)
                                 .opacity(hovered == s.categoryId ? 1 : 0)
                                 .accessibilityHidden(true)
                         }
@@ -239,14 +247,14 @@ struct BudgetEditorSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Monatsbudget").appFont(.title3, weight: .bold)
-            Text(category?.path ?? "").foregroundStyle(Theme.secondary).sensitive(.labels)
+            Text(category?.path ?? "").foregroundStyle(BandText.secondary).sensitive(.labels)
             HStack {
                 TextField(Money.plain(0), text: $text)
                     .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
                     .appFont(.body, monospacedDigit: true).frame(maxWidth: 160)
-                Text("€ pro Monat").foregroundStyle(Theme.secondary)
+                Text("€ pro Monat").foregroundStyle(BandText.secondary)
             }
-            Text("Ausgaben der Unterkategorien zählen mit.").appFont(.caption).foregroundStyle(Theme.tertiary)
+            Text("Ausgaben der Unterkategorien zählen mit.").appFont(.caption).foregroundStyle(BandText.tertiary)
             HStack {
                 if category?.budgetCents != nil {
                     Button("Budget entfernen", role: .destructive) { model.setBudget(nil, for: categoryID); dismiss() }
@@ -336,7 +344,7 @@ struct CashflowCard: View {
         let net = r.incomeCents - r.expenseCents
         func line(_ title: String, _ cents: Int64, _ color: Color) -> some View {
             HStack(spacing: 10) {
-                Text(title).foregroundStyle(Theme.secondary)
+                Text(title).foregroundStyle(BandText.secondary)
                 Spacer(minLength: 0)
                 Text(verbatim: Money.format(cents)).sensitive(.amounts).foregroundStyle(color)
             }
@@ -457,7 +465,7 @@ struct CashflowCard: View {
                 legendDot(palette.incomeDot, income)
                 legendDot(palette.expenseDot, expense)
             }
-            .appFont(.caption).foregroundStyle(Theme.secondary)
+            .appFont(.caption).foregroundStyle(BandText.secondary)
             .accessibilityHidden(true)   // the chart descriptor names both series
             }
         }
@@ -620,7 +628,7 @@ struct SplitSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Umsatz aufteilen").appFont(.title3, weight: .bold)
             HStack(spacing: 8) {
-                Text("\(booking.merchantName) · \(Money.format(booking.amountCents))").foregroundStyle(Theme.secondary).sensitive([.personal, .amounts])
+                Text("\(booking.merchantName) · \(Money.format(booking.amountCents))").foregroundStyle(BandText.secondary).sensitive([.personal, .amounts])
                 Spacer(minLength: 8)
                 quickPicks
             }
@@ -675,7 +683,7 @@ struct SplitSheet: View {
             .disabled(!loaded)
             if let ignoredShare {
                 Text("Die Buchung ist schon aufgeteilt, deshalb wurde „\(ignoredShare)“ nicht eingetragen.")
-                    .appFont(.callout).foregroundStyle(Theme.secondary)
+                    .appFont(.callout).foregroundStyle(BandText.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if storedPartsDiffer {
@@ -688,7 +696,7 @@ struct SplitSheet: View {
                 Text(problem != .zeroPart
                     ? "Teilbeträge sind Beträge wie „43,71“ oder Anteile wie „50 %“."
                     : "Jeder Teil braucht einen Betrag ungleich 0.")
-                    .appFont(.callout).foregroundStyle(Theme.secondary)
+                    .appFont(.callout).foregroundStyle(BandText.secondary)
             }
             if draft.restIsNegative, error == nil {
                 Text("Der Rest in der ersten Zeile ist negativ und bucht die anderen Teile gegen. Ist das nicht gewollt, bitte die Beträge prüfen.")

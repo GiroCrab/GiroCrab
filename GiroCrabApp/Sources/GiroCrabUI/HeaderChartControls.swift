@@ -54,7 +54,7 @@ struct HeaderChartControls<Unit: View>: View {
             #endif
         }
         .appFont(.caption)
-        .foregroundStyle(Theme.secondary)
+        .foregroundStyle(BandText.secondary)
     }
 }
 
@@ -76,7 +76,7 @@ struct BarUnitMenu: View {
             }
             .pickerStyle(.inline)
         } label: {
-            Text(label).appFont(.caption2).foregroundStyle(Theme.secondary)
+            Text(label).appFont(.caption2).foregroundStyle(BandText.secondary)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.visible)
@@ -171,7 +171,7 @@ struct HeaderPieChart: View {
         if total <= 0 {
             Text(emptyText)
                 .appFont(.caption)
-                .foregroundStyle(Theme.secondary)
+                .foregroundStyle(BandText.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         } else {
             HStack(alignment: .center, spacing: 14) {
@@ -226,7 +226,7 @@ struct HeaderPieChart: View {
             }
             .sensitive(.amounts)
             .monospacedDigit()
-            .foregroundStyle(Theme.secondary)
+            .foregroundStyle(BandText.secondary)
             .fixedSize()
         }
         .appFont(.caption2)

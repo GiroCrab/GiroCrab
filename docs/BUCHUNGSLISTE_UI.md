@@ -18,11 +18,12 @@ Karten Cashflow und Monatsbudgets darunter liegen auf einem durchgehenden farbig
 
 | Element | Verhalten |
 | --- | --- |
-| Farbe | Standard Schieferblau (`Theme.headerBand`, hell `#52627A`, dunkel `#26344A`). Das Paletten-Symbol rechts in der Diagramm-Zeile öffnet die Auswahl: Schieferblau, Anthrazit, Petrol, Tannengrün, Aubergine, Hellgrau oder eine eigene Farbe (Einstellung `list.headerBandColor`, leer = Standard). |
-| Schrift | Dunkles Band (relative Leuchtdichte < 0,18): Inhalt in den dunklen Theme-Farben, weiße Schrift. Helles Band: normale Farben, dunkle Schrift. |
+| Farbe | Standard Schieferblau (`Theme.headerBand`, Ausgangswerte hell `#52627A`, dunkel `#26344A`). Das Paletten-Symbol rechts in der Diagramm-Zeile öffnet die Auswahl: Schieferblau, Anthrazit, Petrol, Tannengrün, Aubergine, Hellgrau oder eine eigene Farbe (Einstellung `list.headerBandColor`, leer = Standard). |
+| Schrift | Dunkles Band (relative Leuchtdichte < 0,18): Inhalt in den dunklen Theme-Farben, weiße Schrift. Helles Band: normale Farben, dunkle Schrift. Neben-, Dritt- und grüner Text nehmen auf dem Band die kontrastreichen Theme-Varianten (`BandText`, Umgebung `headerBandTone`); außerhalb des Bands die normalen Farben. |
+| Kontrast | Jede Bandfarbe wird in der Helligkeit (Farbton und Sättigung bleiben) gerade so weit verschoben, dass Text, Neben-, Dritt- und grüner Text mindestens 4,5:1 erreichen (`ReadableColor.bandFill`, Tests in `ReadableColorTests`). Budgetbeträge in Gelb oder Rot erscheinen auf dem Band in der Textfarbe, den Status zeigt der Balken. |
 | Saldo-Diagramm | Auf dunklem Band Linie, Fläche und Balken weiß (`EnvironmentValues.onHeaderBand`), negative Balken rot. Der Balken unter dem Mauszeiger und das Wertekästchen sind dunkelgrau (`Theme.bandBarHover`). Auf hellem Band das normale blaue Diagramm. Die Vermögensansicht ist nicht betroffen. |
 | Dialoge | Sheets und Popovers aus dem Band (Monatsbudget, Betrag, Tags, Farbauswahl …) kehren zur Darstellung außerhalb des Bands zurück (`schemeOutsideHeaderBand` in `ReportDialogContent`). |
-| Menüs | Ausklapp- und Kontextmenüs übernehmen beim Öffnen die Darstellung ihres Fensters (`MenuAppearanceFollowsWindow`), nicht die des Bands. |
+| Menüs | Ausklapp- und Kontextmenüs, die über dem Band geöffnet werden, übernehmen die Darstellung ihres Fensters (`MenuAppearanceFollowsWindow`, Bandfläche aus `HeaderBandFrames`); andere Menüs der App und die Menüleiste bleiben unberührt. |
 | Demo-Hinweis | Liegt als deckende Karte in der normalen Darstellung auf dem Band (`OffBandCard`). |
 
 ## Tagesüberschrift (`DayHeader`)
@@ -61,7 +62,7 @@ unter Zeile 2 auf, eingerückt bis hinter das Signet.
 
 Der Saldo steht einmal pro Tag in der Tagesüberschrift. Den Zwischensaldo nach einer einzelnen Buchung nennt der Tooltip
 des Betrags („Saldo nach dieser Buchung: …“). Die Dichte Kompakt hat keine Tagesüberschriften und zeigt den Zwischensaldo
-deshalb weiter neben dem Betrag.
+deshalb weiter neben dem Betrag. iOS hat keine Tooltips und zeigt ihn in allen Dichten unter dem Betrag.
 
 ## Problem melden (Redaktion)
 

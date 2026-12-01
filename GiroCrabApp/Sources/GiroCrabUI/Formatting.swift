@@ -136,7 +136,8 @@ enum Theme {
     static let dayBand = Color(light: "#E3E6EA", dark: "#2B3950")
     /// Background of the booking list's header (chart, figures, filters): a slate band,
     /// dark in both appearances; its content uses the dark theme colours.
-    static let headerBand = Color(light: "#52627A", dark: "#26344A")
+    static let headerBand = Color(light: ReadableColor.bandFill(hex: "#52627A", darkBand: true),
+                                  dark: ReadableColor.bandFill(hex: "#26344A", darkBand: true))
     /// Alternating row tints of the booking list: almost white and a light grey.
     static let row = Color(light: "#FCFCFD", dark: "#1A2436")
     /// A bar of the balance chart under the mouse pointer, on the slate header band.
@@ -458,6 +459,31 @@ enum ReadableColor {
         var out = hexString(r, g, b)
         while contrast(out, "#FFFFFF") < minContrast && l > 0 {
             l = max(0, l - 0.01)
+            let c = rgbFromHSL(h, s, l)
+            out = hexString(c.0, c.1, c.2)
+        }
+        return out
+    }
+
+    /// Text colours on the header band, which shows them in increased contrast
+    /// (`HeaderBandStyle`): primary, secondary and tertiary text and the inflow green.
+    static func bandTexts(darkBand: Bool) -> [String] {
+        [Theme.textSpec, Theme.secondarySpec, Theme.tertiarySpec, Theme.inflowSpec].map {
+            darkBand ? ($0.darkHighContrast ?? $0.dark) : ($0.lightHighContrast ?? $0.light)
+        }
+    }
+
+    /// Fill of the header band: `hex` with its HSL lightness moved (darker under light text,
+    /// lighter under dark text, hue and saturation unchanged) until every band text colour
+    /// reaches `minContrast`; unchanged when it already does.
+    static func bandFill(hex: String, darkBand: Bool, minContrast: Double = 4.5) -> String {
+        let texts = bandTexts(darkBand: darkBand)
+        let (r, g, b) = rgb(hex)
+        let (h, s, l0) = hsl(r, g, b)
+        var l = l0
+        var out = hexString(r, g, b)
+        while texts.contains(where: { contrast($0, out) < minContrast }) && l > 0 && l < 1 {
+            l = darkBand ? max(0, l - 0.01) : min(1, l + 0.01)
             let c = rgbFromHSL(h, s, l)
             out = hexString(c.0, c.1, c.2)
         }
