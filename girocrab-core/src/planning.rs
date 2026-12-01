@@ -1402,7 +1402,11 @@ mod tests {
                 1,
                 &[],
                 2025,
-                if granularity == PeriodGranularity::Month { 2 } else { 3 },
+                if granularity == PeriodGranularity::Month {
+                    2
+                } else {
+                    3
+                },
                 false,
             )
             .unwrap();
@@ -1427,12 +1431,26 @@ mod tests {
                 }
             );
         }
-        assert!(v
-            .cashflow_bookings(PeriodGranularity::Month, "2025-13".into(), false, None, false)
-            .is_err());
-        assert!(v
-            .cashflow_bookings(PeriodGranularity::Quarter, "2025-Q5".into(), false, None, false)
-            .is_err());
+        assert!(
+            v.cashflow_bookings(
+                PeriodGranularity::Month,
+                "2025-13".into(),
+                false,
+                None,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            v.cashflow_bookings(
+                PeriodGranularity::Quarter,
+                "2025-Q5".into(),
+                false,
+                None,
+                false
+            )
+            .is_err()
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -1581,7 +1599,11 @@ mod tests {
                 false,
             )
             .unwrap();
-        assert_eq!(details.len(), 1, "own transfer must not appear in drilldown");
+        assert_eq!(
+            details.len(),
+            1,
+            "own transfer must not appear in drilldown"
+        );
         assert_eq!(details[0].contribution_cents, 1_000);
         std::fs::remove_dir_all(dir).ok();
     }
