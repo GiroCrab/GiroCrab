@@ -613,9 +613,14 @@ impl BankConnector for FinTsConnector {
             let tx = self.statement_tx();
             let upd_allows = upd.as_ref().map(|u| u.allows(tx.unwrap_or("HKEKA")));
             self.log_statement_support(upd_allows);
-            // Not an error (#449): the app reports "no new statements" with a hint.
+            // Not an error (#449), but said as it is (#2280): "no new statements" would
+            // suggest that later fetches might bring some.
             let Some(tx) = tx.filter(|_| upd_allows.unwrap_or(true)) else {
                 crate::depot_debug::log("statements: no PDF statements offered for this account");
+                result.hints.push(
+                    tr("Die Bank bietet für dieses Konto keine elektronischen Kontoauszüge per FinTS an.")
+                        .into(),
+                );
                 return Ok(result);
             };
             result.documents = match self.statements_pdf(ctx, acc, wanted).await {
