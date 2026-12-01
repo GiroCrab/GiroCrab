@@ -277,7 +277,9 @@ struct IBANInput: View {
         guard focused else { return true }
         func clean(_ s: String) -> String { s.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) } }
         let (o, n) = (clean(old), clean(new))
-        return o != n && (n.hasPrefix(o) || o.hasPrefix(n))
+        // the end is judged on the text as shown: without its spaces a zero deleted before other zeros
+        // looks like one deleted at the end
+        return o != n && (new.hasPrefix(old) || old.hasPrefix(new))
     }
 
     private func regroup() {
