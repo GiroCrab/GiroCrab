@@ -30,6 +30,8 @@ QtObject {
     /// seriesKey → bookings of the series, newest first (icon, price rise, inspector).
     property var bookings: ({})
     property var selectedID: null
+    /// SubscriptionAddSheet is shown.
+    property bool showAdd: false
     property int loadGeneration: 0
     /// movedSubscriptionKeys: old key → new key of the entries `reconcile` moved this session.
     property var movedKeys: ({})
