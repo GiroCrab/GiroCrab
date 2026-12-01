@@ -1046,6 +1046,36 @@ async fn hktan_keeps_the_version_of_the_dialog_init_until_the_dialog_ends() {
     );
 }
 
+#[tokio::test]
+async fn init_without_hktan_leaves_the_version_to_what_its_reply_teaches() {
+    let (url, seen) = mock_bank_with(vec![BAADER_INIT, ACCEPT], id_and_version);
+    let mut state = state_with_functions("930", &[("930", "smsTAN"), ("940", "SealOne")]);
+    state["versions"] = serde_json::json!({"HKTAN": [6, 7]});
+    state["tan_required"] = serde_json::json!({"HKSPA": true});
+    state["init_without_hktan"] = true.into();
+    let mut c = two_step_connector(&url, state);
+    assert!(matches!(
+        c.open_dialog(&test_ctx()).await.unwrap(),
+        Phase::Ready
+    ));
+    c.request(
+        &test_ctx(),
+        "HKSPA",
+        syntax::SegmentBuilder::new("HKSPA", 3, 1).build(),
+    )
+    .await
+    .unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(!has_hktan_segment(&seen[0]), "{seen:?}");
+    // the dialog sent no HKTAN before: the first one goes out in the version just learned
+    assert!(seen[1].contains(&"HKTAN:6".to_string()), "{seen:?}");
+}
+
+fn has_hktan_segment(labels: &[String]) -> bool {
+    labels.iter().any(|l| l.starts_with("HKTAN:"))
+}
+
 /// biw Bank (#1876): 906 iTAN-Card has process variant 1 (no HKTAN process 4), 907 variant 2.
 const BIW_HITANS: &str = "HITANS:15:6:4+1+1+1+N:N:1:906:1:CR#3:::iTAN-Card:15:2:TAN:256:N:4:N:0:0:N:N:00:0:N:1:907:2:PPTAN:::flateXSecure:6:2:PPTAN:999:N:1:N:0:0:N:N:00:1:N:9'";
 const BIW_3920: &str = "HIRMS:3:2:3+3920::Zugelassene Zwei-Schritt-Verfahren:906:907'";

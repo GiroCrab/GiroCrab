@@ -1027,12 +1027,13 @@ impl FinTsConnector {
     }
 
     async fn send_dialog_init(&mut self, ctx: &ConnectContext, sec: &str) -> CoreResult<BankReply> {
-        // The init reply's BPD may tie the function to another HKTAN version (Baader Bank:
-        // smsTAN only in v6, SealOne only in v7): it applies from the next dialog on, the
-        // bank refuses a dialog that changes the version with HTTP 400 (#2276).
-        self.dialog_hktan_version = Some(self.learned_hktan_version());
         let mut payload = vec![self.hkidn(ctx, 3), self.hkvvb(4)];
         if sec != "999" && !self.st.init_without_hktan {
+            // The init reply's BPD may tie the function to another HKTAN version (Baader Bank:
+            // smsTAN only in v6, SealOne only in v7): it applies from the next dialog on, the
+            // bank refuses a dialog that changes the version with HTTP 400 (#2276). An init
+            // without HKTAN fixes nothing: the first job takes the version learned from it.
+            self.dialog_hktan_version = Some(self.learned_hktan_version());
             payload.push(self.hktan_process4(5, "HKIDN"));
         }
         self.send(ctx, payload, sec, None).await

@@ -312,8 +312,8 @@ pub struct FinTsConnector {
     /// it was only asked, skipped or refused): a later reply without SCA (a further page,
     /// another job) says nothing about the next sync (#1828).
     sca_in_dialog: bool,
-    /// HKTAN version fixed at the dialog init: the whole dialog keeps it, a version learned
-    /// from the init reply's BPD applies from the next dialog on (#2276).
+    /// HKTAN version of an init that carried HKTAN: the whole dialog keeps it, a version
+    /// learned from the init reply's BPD applies from the next dialog on (#2276).
     dialog_hktan_version: Option<u32>,
     /// The user skipped the TAN for this account's bookings (#1828): the late HKSAL is not sent either.
     tan_skipped: bool,
