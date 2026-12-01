@@ -336,6 +336,11 @@ private struct CashflowBookingDetailSheet: View {
         case newest, oldest, largest, smallest
     }
 
+    private enum CategorySort: Hashable {
+        case alphabetical, amount, count
+    }
+
+    @State private var categorySort: CategorySort = .alphabetical
     @State private var categoryFilter: CategoryFilter = .all
     @State private var bookingSort: BookingSort = .newest
 
@@ -344,8 +349,25 @@ private struct CashflowBookingDetailSheet: View {
     }
 
     private var categories: [String] {
-        categoryGroups.keys.filter { !$0.isEmpty }
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let groups = categoryGroups
+        return groups.keys.sorted { a, b in
+            let lhs = groups[a] ?? []
+            let rhs = groups[b] ?? []
+            switch categorySort {
+            case .alphabetical:
+                if a.isEmpty != b.isEmpty { return a.isEmpty }
+            case .amount:
+                let left = lhs.reduce(Int64(0)) { $0 + $1.contributionCents }
+                let right = rhs.reduce(Int64(0)) { $0 + $1.contributionCents }
+                if left != right { return left > right }
+            case .count:
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+            }
+            let leftName = a.isEmpty ? "Ohne Kategorie" : a
+            let rightName = b.isEmpty ? "Ohne Kategorie" : b
+            let order = leftName.localizedStandardCompare(rightName)
+            return order == .orderedSame ? a < b : order == .orderedAscending
+        }
     }
 
     private func categoryLabel(_ name: String, bookings: [CashflowBooking]) -> String {
@@ -413,14 +435,20 @@ private struct CashflowBookingDetailSheet: View {
                     Picker("Kategorie", selection: $categoryFilter) {
                         Text(verbatim: categoryLabel("Alle Kategorien", bookings: rows))
                             .sensitive(.amounts).tag(CategoryFilter.all)
-                        Text(verbatim: categoryLabel("Ohne Kategorie", bookings: categoryGroups[""] ?? []))
-                            .sensitive(.amounts).tag(CategoryFilter.uncategorized)
                         ForEach(categories, id: \.self) { name in
-                            Text(verbatim: categoryLabel(name, bookings: categoryGroups[name] ?? []))
-                                .sensitive(.personal).sensitive(.amounts).tag(CategoryFilter.named(name))
+                            Text(verbatim: categoryLabel(name.isEmpty ? "Ohne Kategorie" : name, bookings: categoryGroups[name] ?? []))
+                                .sensitive(.personal).sensitive(.amounts)
+                                .tag(name.isEmpty ? CategoryFilter.uncategorized : CategoryFilter.named(name))
                         }
                     }
-                    Picker("Sortierung", selection: $bookingSort) {
+                }
+                HStack {
+                    Picker("Kategorien sortieren", selection: $categorySort) {
+                        Text("Alphabetisch").tag(CategorySort.alphabetical)
+                        Text("Höchster Gesamtbetrag").tag(CategorySort.amount)
+                        Text("Meiste Buchungen").tag(CategorySort.count)
+                    }
+                    Picker("Buchungen sortieren", selection: $bookingSort) {
                         Text("Neueste zuerst").tag(BookingSort.newest)
                         Text("Älteste zuerst").tag(BookingSort.oldest)
                         Text("Größter Betrag zuerst").tag(BookingSort.largest)
@@ -484,7 +512,7 @@ private struct CashflowBookingDetailSheet: View {
         }
         .padding(20)
         #if os(macOS)
-        .frame(minWidth: 600, minHeight: 430)
+        .frame(minWidth: 800, minHeight: 600)
         #endif
         .task {
             guard let loaded = await model.cashflowBookings(
