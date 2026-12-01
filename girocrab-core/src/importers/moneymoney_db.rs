@@ -902,6 +902,11 @@ fn suggest_kind(a: &SrcAccount, bank: Option<&SrcBank>) -> AccountKind {
         AccountKind::Cash
     } else if has_any(&name, &["depot", "wertpapier"]) {
         AccountKind::Brokerage
+    } else if is_easybank_de_account(&a.bic, &a.iban, &a.bankcode)
+        || bank.is_some_and(|b| is_easybank_de_account("", "", &b.bankcode))
+    {
+        // the German easybank issues cards, whatever the account is called (#2256)
+        AccountKind::CreditCard
     } else {
         AccountKind::Checking
     }
@@ -948,6 +953,7 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
         // no FinTS access: GiroCrab's own logins, as the bank search routes them
         QUIRION_BLZ => return Some(ConnectorKind::Quirion),
         FNZ_BLZ => return Some(ConnectorKind::Fnz),
+        EASYBANK_DE_BLZ => return Some(ConnectorKind::Easybank),
         c if c.len() == 8 && crate::connectors::fints_presets::known_fints_blz(c) => {
             return Some(ConnectorKind::FinTsGeneric);
         }
@@ -980,12 +986,26 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
     }
 }
 
+/// A German easybank card account: MoneyMoney's login may carry no bank code
+/// (or only the BIC), then the accounts' BIC, bank code or IBAN say it.
+fn is_easybank_de_account(bic: &str, iban: &str, bankcode: &str) -> bool {
+    let is_bic = |s: &str| s.trim().to_uppercase().starts_with("BARCDEHA");
+    let iban = normalize_iban(iban);
+    is_bic(bic)
+        || is_bic(bankcode)
+        || digits(bankcode) == EASYBANK_DE_BLZ
+        || (iban.starts_with("DE") && iban.get(4..12) == Some(EASYBANK_DE_BLZ))
+}
+
 /// bunq's German bank code (BUNQDE82).
 const BUNQ_DE_BLZ: &str = "37019000";
 /// Quirin Privatbank, quirion's bank (QUBKDEBB).
 const QUIRION_BLZ: &str = "10110600";
 /// FNZ Bank, formerly ebase.
 const FNZ_BLZ: &str = "70013000";
+/// The German easybank cards (formerly Barclays), filed as "BAWAG
+/// Niederlassung Deutschland". The Austrian BAWAG does not serve them (#2256).
+const EASYBANK_DE_BLZ: &str = "20130600";
 
 /// Open Bank S.A. (Santander, issuer of the Amazon Visa via Zinia): German
 /// bank code 50034200 (OPENDEFF), or the login's name.
@@ -2055,6 +2075,13 @@ impl Source {
                 .any(|a| is_bunq_account(&a.bic, &a.iban, &a.bankcode))
             {
                 return Some(keyed(ConnectorKind::Bunq));
+            }
+            if is_easybank_de_account("", "", &b.bankcode)
+                || accounts
+                    .clone()
+                    .any(|a| is_easybank_de_account(&a.bic, &a.iban, &a.bankcode))
+            {
+                return Some(keyed(ConnectorKind::Easybank));
             }
             // The Amazon Visa is issued by Open Bank (Zinia); MoneyMoney files
             // the login as "Openbank" (bank code 50034200). Open Bank also has
@@ -3154,9 +3181,19 @@ fn connection_options(
         ));
     }
     // a card login is not the bank's current-account login the name finds in
-    // the catalogue
+    // the catalogue; a German bank code (8 digits) never means a bank of
+    // another country with a similar name (#2256)
+    let german = code.len() == 8;
+    let candidates: Vec<Psd2Bank> = catalog
+        .iter()
+        .filter(|bank| !german || bank.country == "DE")
+        .cloned()
+        .collect();
+    // Enable Banking has no German easybank: only its own login (#2256)
+    let easybank = out.iter().any(|o| o.connector == ConnectorKind::Easybank);
     if !b.card_only()
-        && let Some(bank) = match_psd2_bank(&b.name, catalog)
+        && !easybank
+        && let Some(bank) = match_psd2_bank(&b.name, &candidates)
     {
         out.push(MoneyMoneyDbConnectionOption::enable_banking(bank));
     }

@@ -396,6 +396,8 @@ public final class AppModel {
     @ObservationIgnored var subscriptionReloadTask: Task<Void, Never>?
     /// The subscription setting was read at least once; until then nothing is written over it.
     @ObservationIgnored var subscriptionDataLoaded = false
+    /// Entries a reconcile moved to a new series key (old → new), so a pending inspector edit of the old key is not lost.
+    @ObservationIgnored var movedSubscriptionKeys: [String: String] = [:]
     /// Accounts whose subscription bookings wait for the next reload (all of them when the flag is set).
     @ObservationIgnored var pendingSubscriptionReload: Set<Int64>?
     @ObservationIgnored var reloadsAllSubscriptionAccounts = false

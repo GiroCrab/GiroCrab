@@ -65,10 +65,11 @@ Der Serienschlüssel hängt am typischen Betrag (`…#1299`): eine Preiserhöhun
 Anbieters ändert ihn. Deshalb speichert jeder Eintrag zusätzlich Basisschlüssel, letzten Betrag und Konto;
 `reconcileSubscriptionKeys()` ordnet einen verwaisten Eintrag der Serie mit demselben Basisschlüssel zu, wenn das
 eindeutig ist (genau ein freier Kandidat, dessen Betrag höchstens die Hälfte vom letzten abweicht, der nicht schon beim
-Markieren neben dem Eintrag existierte und den kein zweiter verwaister Eintrag beansprucht). Ändert eine solche
+Markieren neben dem Eintrag existierte und den kein zweiter verwaister Eintrag beansprucht; liegt im selben
+Betragsfenster eine schon markierte Serie, ist es nicht eindeutig). Ändert eine solche
 Nachbarserie ihren Betrag und damit den Schlüssel, bleibt sie ausgeschlossen, auch wenn der Eintrag selbst inzwischen auf
 einen neuen Schlüssel gewandert ist. Alles Unklare bleibt
-unverändert liegen. Ist der gespeicherte Wert nicht lesbar (kaputtes JSON), wird nichts geschrieben.
+unverändert liegen. Eine Eingabe im Inspektor, die beim Umhängen noch nicht gespeichert war, landet beim neuen Schlüssel. Ist der gespeicherte Wert nicht lesbar (kaputtes JSON), wird nichts geschrieben.
 
 **Kein iCloud-Abgleich:** `merge_other_vault` übernimmt `subscriptions.v2` nicht; die Abos gelten nur im Tresor,
 in dem sie gepflegt wurden. Für einen späteren Abgleich (neueste Änderung gewinnt, Löschvermerke) ist ein eigener

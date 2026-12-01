@@ -558,9 +558,11 @@ Rectangle {
     property var moveTargets: []
     property bool menuCanShiftUp: false
     property bool menuCanShiftDown: false
+    property var roleChoices: []
     function openCategoryMenu(c, row) {
         menuCategory = c
         moveTargets = AppModel.categoryMoveTargets(c.id)
+        roleChoices = AppModel.categoryRoleChoices(c)
         menuCanShiftUp = SidebarModel.canShiftCategory(c.id, -1)
         menuCanShiftDown = SidebarModel.canShiftCategory(c.id, 1)
         iconPopover.y = Math.max(8, Math.min(sidebar.height - 520, row.mapToItem(sidebar, 0, 0).y))
@@ -606,6 +608,24 @@ Rectangle {
         AppMenuItem { text: qsTr("Neue Unterkategorie …"); icon.name: SF.icon("plus"); onTriggered: AppModel.newCategoryRequest = { parent: sidebar.menuCategory.id } }
         AppMenuItem { visible: AppModel.showBudgets; height: visible ? implicitHeight : 0
                    text: qsTr("Monatsbudget festlegen …"); icon.name: SF.icon("gauge.with.dots.needle.67percent"); onTriggered: AppModel.budgetCategoryID = sidebar.menuCategory.id }
+        // „Rolle in Auswertungen“ (#931, ADR 0003): the role from the core's list, "inherit" first
+        AppMenu {
+            id: roleMenu
+            title: qsTr("Rolle in Auswertungen")
+            icon.name: SF.icon("chart.pie")
+            Instantiator {
+                model: sidebar.roleChoices
+                delegate: AppMenuItem {
+                    required property var modelData
+                    text: AppModel.menuText(modelData.label)
+                    checkable: true
+                    checked: modelData.selected
+                    onTriggered: AppModel.setCategoryRole(sidebar.menuCategory.id, modelData.role ?? null)
+                }
+                onObjectAdded: (index, object) => roleMenu.insertItem(index, object)
+                onObjectRemoved: (index, object) => roleMenu.removeItem(object)
+            }
+        }
         AppMenuSeparator {}
         AppMenuItem { text: qsTr("Kategorie löschen …"); icon.name: SF.icon("trash"); onTriggered: AppModel.deleteCategoryTarget = sidebar.menuCategory }
     }

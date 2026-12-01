@@ -3922,6 +3922,26 @@ QtObject {
         editCategory(id, c => { c.parent_id = parent })
         if (parent !== null) SidebarModel.expandCategoryPath(parent) // keep it in view, also inside a folded main category (#633)
     }
+    /// „Rolle in Auswertungen“ (#931): the role a category counts as; null = inherit from its parent.
+    /// The role changes how its bookings count, so every figure reloads.
+    /// The entry already checked changes nothing: a new stamp would turn a role nobody chose
+    /// into a choice, which imports and updates then leave alone (ADR 0003).
+    function setCategoryRole(id, role) {
+        const cur = categoryByID(id)
+        if (!cur || (cur.role ?? null) === (role ?? null)) return
+        if (!run(() => { core("set_category_role", { category_id: id, role: role }); return true })) return
+        // categories reload off the GUI thread: patch the local copy at once, so the menu opened
+        // again and „Duplizieren“ see the new role before the reload arrives (as in editCategory)
+        categories = categories.map(x => x.id === id ? Object.assign({}, x, { role: role }) : x)
+        reloadAll()
+    }
+    function categoryRoleChoices(c) {
+        const cur = categoryByID(c.id) || c
+        return coreOrNull("category_role_choices", {
+            role: cur.role ?? null, inherited_role: cur.inherited_role,
+            has_parent: cur.parent_id !== null && cur.parent_id !== undefined
+        }) || []
+    }
     function setCategorySymbol(id, symbol) { editCategory(id, c => { c.sf_symbol = symbol }) }
     function setCategoryColor(id, hex) { editCategory(id, c => { c.color_hex = hex }) }
     /// Where a category can move: every category except itself and its own sub-categories.

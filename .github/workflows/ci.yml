@@ -137,10 +137,10 @@ jobs:
         run: cargo deny --workspace check
       - name: cargo deny (GiroCrabLinux)
         if: ${{ !cancelled() }}
-        run: cargo deny --manifest-path GiroCrabLinux/Cargo.toml --workspace check
+        run: cargo deny --manifest-path GiroCrabLinux/Cargo.toml --workspace --locked check
       - name: cargo deny (GiroCrabWindows)
         if: ${{ !cancelled() }}
-        run: cargo deny --manifest-path GiroCrabWindows/Cargo.toml --workspace check
+        run: cargo deny --manifest-path GiroCrabWindows/Cargo.toml --workspace --locked check
 
   # `rust` and `swift` deliberately run in parallel and independently: a red
   # fmt/Clippy/Rust test run must not hide the Swift build, and vice versa.

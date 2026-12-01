@@ -7278,3 +7278,145 @@ fn role_reset_on_the_starter_tree_keeps_it_on_first_import() {
     assert_eq!((after.name, after.role), (cat.name, None));
     assert_eq!(stamp(&v), chosen);
 }
+
+/// The German easybank cards (bank code of the former issuer, listed as BAWAG)
+/// go to the easybank login, not to the Austrian BAWAG at Enable Banking (#2256).
+#[test]
+fn german_easybank_card_uses_the_easybank_login() {
+    // the first fetch takes the imported card over instead of adding a second
+    // one, with or without an IBAN from the portal
+    for fetched_iban in ["DE36201306001234567890", ""] {
+        let v = vault();
+        let path = fake_db_with(
+            false,
+        "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, systemid, local_storage)
+           VALUES (30, 'DE', '20130600', 'karte-login', '', 'GEHEIM-30', 'BAWAG', 'SYS', 'LS');
+         INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred)
+           VALUES (30, 30, '1234567890', '20130600', 0, 'DE36 2013 0600 1234 5678 90', 'EUR', 'Easybank Kreditkarte', 'Max Mustermann', 0, 0, 30, 0, 0, 'GEHEIM');",
+        );
+        let p = v
+            .preview_moneymoney_database(path.clone(), PW.into(), None)
+            .unwrap();
+        let bank = p.banks.iter().find(|b| b.mm_id == 30).unwrap();
+        assert_eq!(bank.connector, Some(ConnectorKind::Easybank));
+        let keys: Vec<&str> = bank
+            .connection_options
+            .iter()
+            .map(|o| o.key.as_str())
+            .collect();
+        assert_eq!(keys, ["easybank"]);
+
+        v.import_moneymoney_database(path, PW.into(), options_from(&p, true))
+            .unwrap();
+
+        let card = account_by_name(&v, "Easybank Kreditkarte").id;
+        let db = v.db().unwrap();
+        let connection: i64 = db
+            .query_row(
+                "SELECT connection_id FROM accounts WHERE id = ?1",
+                [card],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let adopted = adopt_account(
+            &db,
+            connection,
+            "card:1234567890",
+            fetched_iban,
+            "1234567890",
+            "EUR",
+            AccountKind::CreditCard,
+            &["1234567890"],
+        )
+        .unwrap();
+        assert_eq!(adopted, Some(card), "IBAN {fetched_iban:?}");
+    }
+}
+
+/// A login with a German bank code is not offered a bank of another country.
+#[test]
+fn german_bank_code_is_not_matched_to_a_foreign_psd2_bank() {
+    let v = vault();
+    let path = fake_db_with(
+        false,
+        "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, systemid, local_storage)
+           VALUES (30, 'DE', '12345679', 'a', '', 'GEHEIM-30', 'BAWAG', 'SYS', 'LS'),
+                  (31, 'AT', '14000', 'b', '', 'GEHEIM-31', 'BAWAG', 'SYS', 'LS');
+         INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred)
+           VALUES (30, 30, '1000', '12345679', 0, '', 'EUR', 'Konto DE', 'Max Mustermann', 0, 0, 30, 0, 0, 'GEHEIM'),
+                  (31, 31, '2000', '14000', 0, '', 'EUR', 'Konto AT', 'Max Mustermann', 0, 0, 31, 0, 0, 'GEHEIM');",
+    );
+    let p = v
+        .preview_moneymoney_database(path, PW.into(), None)
+        .unwrap();
+    assert!(eb_option(&p, 30).is_none());
+    let austrian = eb_option(&p, 31).and_then(|o| o.psd2_bank).unwrap();
+    assert_eq!(austrian.country, "AT");
+}
+
+/// An old card login and the one set up after the move to easybank, both with the
+/// same IBAN: the bank code may be in the accounts' IBAN only (#2256).
+#[test]
+fn german_easybank_card_is_recognised_by_its_iban() {
+    // the portal may report the card without its IBAN: then the kind has to match
+    for (bankcode, fetched_iban) in [("", "DE36201306001234567890"), ("BARCDEHA", "")] {
+        let v = vault();
+        let path = fake_db_with(
+            false,
+            &format!(
+                "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, systemid, local_storage)
+                   VALUES (30, 'DE', '{bankcode}', 'alt', '', 'GEHEIM-30', 'BAWAG', 'SYS', 'LS'),
+                          (31, 'DE', '{bankcode}', 'neu', '', 'GEHEIM-31', 'BAWAG', 'SYS', 'LS');
+                 INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred)
+                   VALUES (30, 30, '1111', '', 0, 'DE36201306001234567890', 'EUR', 'Karte alt', 'Max Mustermann', 0, 3, 30, 0, 0, 'GEHEIM'),
+                          (31, 31, '2222', '', 0, 'DE36201306001234567890', 'EUR', 'Karte neu', 'Max Mustermann', 0, 3, 31, 0, 0, 'GEHEIM');"
+            ),
+        );
+        let p = v
+            .preview_moneymoney_database(path.clone(), PW.into(), None)
+            .unwrap();
+        for id in [30, 31] {
+            let bank = p.banks.iter().find(|b| b.mm_id == id).unwrap();
+            let keys: Vec<&str> = bank
+                .connection_options
+                .iter()
+                .map(|o| o.key.as_str())
+                .collect();
+            assert_eq!(keys, ["easybank"], "bank {id}, code {bankcode:?}");
+        }
+        // a card although neither its name nor the bank's says so
+        for account in &p.accounts {
+            if [30, 31].contains(&account.mm_id) {
+                assert_eq!(account.suggested_kind, AccountKind::CreditCard);
+            }
+        }
+        // only the new card is connected: its first fetch takes that one over
+        let mut o = options_from(&p, true);
+        o.bank_choices = vec![MoneyMoneyDbBankChoice {
+            mm_bank_id: 30,
+            connection: None,
+        }];
+        v.import_moneymoney_database(path, PW.into(), o).unwrap();
+        let card = account_by_name(&v, "Karte neu").id;
+        let db = v.db().unwrap();
+        let connection: i64 = db
+            .query_row(
+                "SELECT connection_id FROM accounts WHERE id = ?1",
+                [card],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let adopted = adopt_account(
+            &db,
+            connection,
+            "card:2222",
+            fetched_iban,
+            "2222",
+            "EUR",
+            AccountKind::CreditCard,
+            &["2222"],
+        )
+        .unwrap();
+        assert_eq!(adopted, Some(card));
+    }
+}

@@ -453,6 +453,89 @@ final class SubscriptionsTests: XCTestCase {
         XCTAssertNil(model.subscriptionData.entries[b.seriesKey])
     }
 
+    /// #2219: the successor is marked again by hand, a second contract of the payee is in the window too. The
+    /// orphaned entry must not hand its fields to that other contract.
+    @MainActor
+    func testMarkedSeriesInTheWindowKeepsTheOrphanedEntryWhereItIs() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.refreshRecurring()
+        var old = try XCTUnwrap(model.recurring.first { $0.amountCents < 0 })
+        let others = model.recurring.filter { $0.baseKey != old.baseKey }
+        old.amountCents = -1299; old.seriesKey = old.baseKey
+        model.recurring = others + [old]
+        model.setSubscription(old, marked: true)
+        var d = try XCTUnwrap(model.subscriptionData.entries[old.seriesKey])
+        d.note = "Kündigen zum Jahresende"
+        model.setSubscriptionDetails(try XCTUnwrap(model.subscriptionItems.first { $0.id == old.seriesKey }), d)
+
+        // a second contract splits the payee into two keys; the user marks the real successor again
+        var successor = old, second = old
+        successor.seriesKey = old.baseKey + "#1299"
+        second.amountCents = -999; second.seriesKey = old.baseKey + "#999"
+        model.recurring = others + [successor, second]
+        model.setSubscription(successor, marked: true)
+
+        model.reconcileSubscriptionKeys()
+        XCTAssertNil(model.subscriptionData.entries[second.seriesKey], "the other contract was never marked")
+        XCTAssertEqual(model.subscriptionData.entries[old.seriesKey]?.note, "Kündigen zum Jahresende", "kept as it is")
+    }
+
+    /// #2219: an orphan with a marked series in its window stays, and still counts as a claimant: a second orphan
+    /// whose window holds only the shared unmarked series must not take it either.
+    @MainActor
+    func testOrphanWithAMarkedSeriesStillCountsAsAClaimant() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.refreshRecurring()
+        var a = try XCTUnwrap(model.recurring.first { $0.amountCents < 0 })
+        let others = model.recurring.filter { $0.baseKey != a.baseKey }
+        a.amountCents = -1000; a.seriesKey = a.baseKey + "#1000"
+        var b = a
+        b.amountCents = -2000; b.seriesKey = a.baseKey + "#2000"
+        model.recurring = others + [a, b]
+        model.setSubscription(a, marked: true)
+        model.setSubscription(b, marked: true)
+        model.subscriptionData.entries[a.seriesKey]?.siblingKeys = []
+        model.subscriptionData.entries[b.seriesKey]?.siblingKeys = []
+
+        // both keys vanish; a marked series lies in a's window, one unmarked series in both windows
+        var marked = a, shared = a
+        marked.amountCents = -600; marked.seriesKey = a.baseKey + "#600"
+        shared.amountCents = -1400; shared.seriesKey = a.baseKey + "#1400"
+        model.recurring = others + [marked, shared]
+        model.setSubscription(marked, marked: true)
+        model.reconcileSubscriptionKeys()
+        XCTAssertNil(model.subscriptionData.entries[shared.seriesKey], "claimed by two orphans: goes to neither")
+        XCTAssertNotNil(model.subscriptionData.entries[a.seriesKey])
+        XCTAssertNotNil(model.subscriptionData.entries[b.seriesKey])
+    }
+
+    /// #2219: a reconcile moves the selected entry while the inspector still holds a text edit for the old key.
+    /// The edit lands on the new key, the identity fields of the move stay, and the selection follows.
+    @MainActor
+    func testPendingInspectorEditFollowsTheMovedEntry() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.refreshRecurring()
+        let s = try XCTUnwrap(model.recurring.first { $0.amountCents < 0 })
+        model.setSubscription(s, marked: true)
+        model.selectedSubscriptionID = s.seriesKey
+        let shown = try XCTUnwrap(model.subscriptionItems.first { $0.id == s.seriesKey })
+        var draft = shown.details
+        draft.note = "gerade getippt"
+
+        var risen = s
+        risen.seriesKey = s.baseKey + "#99999"; risen.amountCents = s.amountCents - 100
+        model.recurring = model.recurring.map { $0.seriesKey == s.seriesKey ? risen : $0 }
+        model.reconcileSubscriptionKeys()
+        XCTAssertEqual(model.selectedSubscriptionID, risen.seriesKey)
+
+        // the inspector of the old key saves when it disappears
+        model.setSubscriptionDetails(shown, draft)
+        let moved = try XCTUnwrap(model.subscriptionData.entries[risen.seriesKey])
+        XCTAssertEqual(moved.note, "gerade getippt")
+        XCTAssertEqual(moved.lastAmountCents, risen.amountCents, "the draft must not bring back the old amount")
+        XCTAssertNil(model.subscriptionData.entries[s.seriesKey], "nothing is stored under the old key again")
+    }
+
     @MainActor
     func testSwitchingToTheDemoVaultDropsTheSubscriptionState() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
