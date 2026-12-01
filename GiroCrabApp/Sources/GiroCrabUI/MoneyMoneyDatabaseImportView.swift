@@ -901,17 +901,26 @@ struct MoneyMoneyDatabaseImportView: View {
     /// built-in catalogue is best effort (e.g. Advanzia isn't offered).
     private func connectionOptions(_ b: MoneyMoneyDbBank) -> [MoneyMoneyDbConnectionOption] {
         let live = model.livePsd2Banks
-        guard !live.isEmpty else { return b.connectionOptions }
+        // easybank: Enable Banking has no German one, whatever the live list names (#2256)
+        guard !live.isEmpty, b.connector != .easybank else { return b.connectionOptions }
         var list = b.connectionOptions.filter { $0.via != .enableBanking }
         let catalogue = b.connectionOptions.first { $0.via == .enableBanking }?.psd2Bank
+        let candidates = Self.psd2Candidates(live, bankCode: b.bankCode)
         let hit = catalogue.flatMap { c in
-            live.first { $0.country == c.country && $0.aspsp.caseInsensitiveCompare(c.aspsp) == .orderedSame }
-        } ?? matchPsd2BankByName(bankName: b.name, candidates: live)
+            candidates.first { $0.country == c.country && $0.aspsp.caseInsensitiveCompare(c.aspsp) == .orderedSame }
+        } ?? matchPsd2BankByName(bankName: b.name, candidates: candidates)
         if let x = hit {
             list.append(MoneyMoneyDbConnectionOption(via: .enableBanking, connector: .enableBanking,
                                                      key: "enablebanking:\(x.country):\(x.aspsp)", psd2Bank: x))
         }
         return list
+    }
+
+    /// A German bank code (8 digits) never means a bank of another country with a similar name
+    /// (#2256); the core applies the same rule to its built-in catalogue.
+    static func psd2Candidates(_ live: [Psd2Bank], bankCode: String) -> [Psd2Bank] {
+        guard bankCode.filter(\.isNumber).count == 8 else { return live }
+        return live.filter { $0.country == "DE" }
     }
 
     private func bankBinding(_ b: MoneyMoneyDbBank) -> Binding<String> {

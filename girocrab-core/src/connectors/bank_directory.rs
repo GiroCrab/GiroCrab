@@ -351,6 +351,8 @@ const HANSEATIC_BLZ: &str = "20120700";
 const SCHWAEBISCH_HALL_BLZ: &str = "62220000";
 /// BHW Bausparkasse, no public FinTS: served by its own connector (myBHW portal).
 const BHW_BLZ: &str = "25410200";
+/// German easybank cards (formerly Barclays), no FinTS: served by its own connector.
+const EASYBANK_DE_BLZ: &str = "20130600";
 
 fn own_result(kind: ConnectorKind, name: &str) -> BankSearchResult {
     BankSearchResult {
@@ -427,6 +429,8 @@ pub fn search(
             out.push(fints_result(b));
         } else if blz == "70013000" {
             out.push(own_result(ConnectorKind::Fnz, "FNZ Bank"));
+        } else if blz == EASYBANK_DE_BLZ {
+            out.push(own_result(ConnectorKind::Easybank, "easybank"));
         } else if blz == BHW_BLZ {
             out.push(own_result(ConnectorKind::Bhw, "BHW (Bausparen)"));
         } else if blz == OPEL_DIREKTBANK_BLZ {
@@ -865,6 +869,13 @@ mod tests {
             let r = search(q, vec![], 12);
             let c = r.iter().find(|b| b.blz == "76030080");
             assert!(c.is_some(), "{q}");
+        }
+    }
+
+    #[test]
+    fn german_easybank_bank_code_offers_its_own_login() {
+        for q in ["20130600", "DE36 2013 0600 1234 5678 90"] {
+            assert_eq!(ids(&search(q, vec![], 10)), ["api:easybank"], "{q}");
         }
     }
 
