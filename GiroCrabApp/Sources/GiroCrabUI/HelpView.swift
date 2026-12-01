@@ -155,6 +155,15 @@ enum HelpCatalog {
                 "de": """
                 **Kategorien** sind hierarchisch (Hauptkategorie › Unterkategorie). Neue legst du über *Ablage › Neue Hauptkategorie …* oder direkt im Kategorie-Dialog an. In der Buchungsliste öffnet **C** die schnelle Kategorieauswahl.
 
+                **Rolle in Auswertungen:** Per Rechtsklick auf eine Kategorie › *Rolle in Auswertungen* legst du fest, wie ihre Buchungen in Summen und Diagrammen zählen. Unterkategorien übernehmen die Wahl der Kategorie darüber, solange sie keine eigene bekommen.
+
+                - *Konsum* – zählt als Ausgabe (Standard)
+                - *Investment* – Sparen und Anlegen
+                - *Darlehen* – Zahlungen für Kredite und Darlehen
+                - *Neutral* – weder Einnahme noch Ausgabe, z. B. weitergereichtes Geld oder Kautionen
+
+                *Einkommen* und *Gehalt* lassen sich schon wählen, wirken sich aber noch nicht aus.
+
                 **Regeln** (*Konten › Regeln …*, ⌥⌘K) ordnen Buchungen automatisch zu. Ein Ausdruck kombiniert Felder und Beträge:
 
                 - `name:REWE` – Name des Gegenübers
@@ -176,6 +185,15 @@ enum HelpCatalog {
                 "en": """
                 **Categories** are hierarchical (main category › subcategory). Create new ones via *File › New main category …* or right in the category dialog. In the booking list, **C** opens the quick category picker.
 
+                **Role in analytics:** Right-click a category › *Role in analytics* to choose how its bookings count in totals and charts. Subcategories follow the category above them unless they get a choice of their own.
+
+                - *Spending* – counts as an expense (default)
+                - *Investment* – saving and investing
+                - *Loan* – payments on loans
+                - *Neutral* – neither income nor expense, e.g. money passed on or deposits
+
+                *Income* and *Salary* can already be chosen but have no effect yet.
+
                 **Rules** (*Accounts › Rules …*, ⌥⌘K) assign bookings automatically. An expression combines fields and amounts:
 
                 - `name:REWE` – counterparty name
@@ -194,7 +212,7 @@ enum HelpCatalog {
 
                 **Search:** ⌘F focuses the search field; it understands the same expressions as rules.
                 """],
-            keywords: ["regel", "rule", "kategorie", "category", "vorschlag", "suggestion", "historie", "history", "split", "aufteilen", "anteil", "share", "prozent", "percent", "umbuchung", "transfer", "suche", "search", "name:", "purpose:", "iban", "amount", "betrag", "regex"]),
+            keywords: ["regel", "rule", "kategorie", "category", "vorschlag", "suggestion", "historie", "history", "split", "aufteilen", "anteil", "share", "prozent", "percent", "umbuchung", "transfer", "rolle", "role", "auswertung", "analytics", "neutral", "investment", "darlehen", "loan", "suche", "search", "name:", "purpose:", "iban", "amount", "betrag", "regex"]),
         HelpTopic(
             id: "vault", icon: "lock.shield",
             title: ["de": "Tresor, Datenschutz & iCloud-Sync", "en": "Vault, privacy & iCloud sync"],
