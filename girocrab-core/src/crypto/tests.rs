@@ -263,6 +263,41 @@ fn on_equal_stamps_a_deletion_wins_the_merge() {
     assert!(b.list_crypto_positions(bacc).unwrap().is_empty());
 }
 
+/// A deletion merged in from a device whose clock was ahead carries a stamp
+/// in the future: a position saved afterwards must still be the one shown.
+#[test]
+fn a_saved_position_outranks_a_deletion_stamped_in_the_future() {
+    let (v, _p) = temp_vault();
+    let acc = v.create_crypto_account("Wallet".into()).unwrap();
+    let ahead = now_ms() + 3_600_000;
+    for symbol in ["BTC", "SOL"] {
+        v.save_crypto_position(acc, None, symbol.into(), 1.0, None)
+            .unwrap();
+        v.delete_crypto_position(acc, symbol.into()).unwrap();
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE crypto_positions SET changed_ms = ?1 WHERE symbol = ?2",
+                params![ahead, symbol],
+            )
+            .unwrap();
+    }
+
+    // insert branch: added again
+    v.save_crypto_position(acc, None, "BTC".into(), 2.0, None)
+        .unwrap();
+    // update branch: another position renamed to the deleted ticker
+    v.save_crypto_position(acc, None, "ETH".into(), 3.0, None)
+        .unwrap();
+    v.save_crypto_position(acc, Some("ETH".into()), "SOL".into(), 3.0, None)
+        .unwrap();
+
+    let p = v.list_crypto_positions(acc).unwrap();
+    let shown: Vec<_> = p.iter().map(|p| (p.symbol.as_str(), p.quantity)).collect();
+    assert_eq!(shown, vec![("BTC", 2.0), ("SOL", 3.0)]);
+    assert_eq!(v.list_holdings(acc).unwrap().len(), 2);
+}
+
 #[test]
 fn a_value_beyond_cents_is_refused() {
     let (v, _p) = temp_vault();

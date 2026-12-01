@@ -259,6 +259,7 @@ extension AppModel {
     private func showSelectionWithoutData() {
         showSelection()
         page = nil
+        orderCurrencySummaries = []
         bookings = []
         listBalances = ListBalances()
         history = []
@@ -272,13 +273,16 @@ extension AppModel {
     /// `keepingShown`: the data changed under the same selection (sync, merge), so the old
     /// list stays until the new one arrives instead of showing the placeholder.
     func startSelectionLoad(keepingShown: Bool = false) {
+        // `keepingShown` keeps the shown order summaries too: a failed
+        // background refresh must not blank the tiles (review #1471); the
+        // placeholder path above clears them
         selectionPlaceholderTask?.cancel()
         selectionPlaceholderTask = nil
         selectionLoadTask?.cancel()
         scopeLoadTask?.cancel()
         dropPendingPage()
         guard let vault else { return }
-        if keepingShown { categoriesAwaitRefresh = true }
+        if keepingShown { categoriesAwaitRefresh = true; scopeCategoriesAwaitRefresh = true }
         let ids = selectionAccountIDs
         let month = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: Date())
         var placeholderDelay: Duration?
@@ -317,6 +321,10 @@ extension AppModel {
                 let categoryChart = self.categoryHistoryRequest
                 let sums = self.categorySumFilter
                 let uncategorizedQuery = self.uncategorizedCountFilter(sums)
+                // order evidence for a pure order selection (single account or
+                // a group of only order accounts, #337): per currency, and no
+                // money KPIs for such a view
+                let orderIDs = self.orderSelectionAccountIDs
                 let listHasFlow = filter.listHasFlow || self.kpiFollowsList
                 let loaded = try await Self.offMain {
                     let page = try Perf.interval("listTransactions") { try vault.listTransactions(filter: filter) }
@@ -339,10 +347,11 @@ extension AppModel {
                     let categoryHistory = try categoryChart.map {
                         try vault.categoryHistoryByUnit(categoryId: $0.id, accountIds: $0.accounts, dateFrom: $0.from, dateTo: $0.to, keyLength: $0.keyLength)
                     } ?? []
+                    let orders = try orderIDs.map { try vault.orderSelectionSummary(accountIds: $0, dateFrom: from, dateTo: to) } ?? []
                     let otherCurrencies = try categoryChart.map {
                         try vault.categoryOtherCurrencies(categoryId: $0.id, accountIds: $0.accounts, dateFrom: $0.from, dateTo: $0.to)
                     } ?? []
-                    return (page: page, flow: flow, recurring: recurring, categories: categories, uncategorized: uncategorized, history: history, categoryHistory: categoryHistory, otherCurrencies: otherCurrencies)
+                    return (orders: orders, page: page, flow: flow, recurring: recurring, categories: categories, uncategorized: uncategorized, history: history, categoryHistory: categoryHistory, otherCurrencies: otherCurrencies)
                 }
                 // A newer selection or a synchronous reload cancelled this request.
                 guard !Task.isCancelled else { return }
@@ -351,13 +360,24 @@ extension AppModel {
                 self.showSelection()
                 if self.streamTopPending { self.scrollStreamTop() }
                 let publish = Perf.signposter.beginInterval("publishSelection")
+                // the summaries first: running and day balances read their
+                // currency while the page publishes (review #1471)
+                self.orderCurrencySummaries = loaded.orders
                 self.publish(loaded.page, filter: filter)
-                self.selectionFlow = (loaded.flow.consumptionCents, loaded.flow.investedCents, loaded.flow.incomeCents)
+                // a booking that stays selected keeps its id, so its observer does not ask again: the suggestion
+                // reads the published booking (its category may have changed, also when a search replaced a sync's reload)
+                self.loadCategorySuggestion(keepShown: true)
+                if orderIDs == nil {
+                    self.selectionFlow = (loaded.flow.consumptionCents, loaded.flow.investedCents, loaded.flow.incomeCents)
+                } else {
+                    self.selectionFlow = nil // evidence tiles, not money KPIs
+                }
                 self.recurring = loaded.recurring.series
                 self.recurringHidden = loaded.recurring.ignored
                 self.recurringMonth = loaded.recurring.month
                 // A sync or merge (`keepingShown`) may have filled a category of the booking filter,
-                // also outside the period the category list counts, so it always reloads the set.
+                // also outside the period the category list counts, so it always reloads the set; a
+                // search that replaced its load does so too (`scopeCategoriesAwaitRefresh`).
                 // The set depends on the scope only, not on period or accounts: a plain selection
                 // change (other amounts, same categories) skips the full scan; only a changed set of
                 // categories reloads it. Edits reload it themselves.
@@ -365,11 +385,14 @@ extension AppModel {
                 self.categories = loaded.categories
                 self.uncategorizedFilteredCount = loaded.uncategorized
                 self.categoryTree = Self.buildTree(loaded.categories)
-                if keepingShown || categoriesChanged { self.loadScopeCategories() }
+                if self.scopeCategoriesAwaitRefresh || categoriesChanged { self.loadScopeCategories() }
                 self.history = Self.trimmedHistory(loaded.history, from: from, to: to)
                 self.categoryHistory = loaded.categoryHistory
                 self.categoryOtherCurrencies = loaded.otherCurrencies
                 Perf.signposter.endInterval("publishSelection", publish)
+                // Same selection, changed data (sync, merge): the selected booking's
+                // merchant history and suggestion were loaded from the old rows. Restart
+                // them for the published page, as `reloadBookings()` does.
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 self.failSelectionLoad(error, cycleLoaded: cycleLoaded)

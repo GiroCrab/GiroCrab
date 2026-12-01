@@ -376,9 +376,7 @@ final class RefundLinkTests: XCTestCase {
         manager.undo()
         await model.refundHistoryTask?.value
         XCTAssertNil(model.errorMessage)
-        if #available(macOS 14.4, *) {
-            XCTAssertEqual(manager.undoCount, 0)
-        }
+        XCTAssertEqual(manager.undoCount, 0)
         manager.undo()
         await model.refundHistoryTask?.value
         XCTAssertNil(model.errorMessage)

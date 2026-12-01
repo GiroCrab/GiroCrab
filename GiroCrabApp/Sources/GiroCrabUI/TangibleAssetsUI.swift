@@ -2,9 +2,35 @@ import SwiftUI
 import GiroCrabCore
 
 // Sachwerte / tangible assets (GitHub #87): a depot without a bank connection
-// for gold coins and bars (priced automatically from the daily gold price) and
+// for coins and bars of gold, silver, platinum and palladium (priced automatically
+// from the daily metal price, #2230) and
 // things valued by hand (house, car, art). The core keeps dated quantities and
 // values, so the value chart stays right after a partial sale.
+
+/// The metals the price API values (`PRICE_SYMBOLS` in the core, #2230).
+enum PreciousMetal: String, CaseIterable, Identifiable {
+    case gold = "XAU", silver = "XAG", platinum = "XPT", palladium = "XPD"
+
+    var id: String { rawValue }
+
+    var name: LocalizedStringKey {
+        switch self {
+        case .gold: "Gold"
+        case .silver: "Silber"
+        case .platinum: "Platin"
+        case .palladium: "Palladium"
+        }
+    }
+
+    /// Fineness (‰) of investment coins and bars, which the weight presets assume.
+    var standardPurity: Double {
+        switch self {
+        case .gold: 999.9
+        case .silver: 999
+        case .platinum, .palladium: 999.5
+        }
+    }
+}
 
 /// Sachwerte data the views read; refreshed with the accounts.
 @Observable final class AssetStore {
@@ -131,7 +157,7 @@ struct AssetEditorSheet: View {
     let request: AssetEditorRequest
 
     @State private var name = ""
-    /// "XAU" (gold) or "manual".
+    /// A `PreciousMetal` symbol ("XAU" …) or "manual".
     @State private var source = "manual"
     /// Grams of a denomination, or `customDenomination`.
     @State private var denomination = NumberText.troyOunceGrams
@@ -143,7 +169,7 @@ struct AssetEditorSheet: View {
     @State private var quantityText = "1"
     @State private var priceText = ""
     @State private var priceMode = PriceMode.total
-    /// The text the price field was prefilled with (gold value on the purchase
+    /// The text the price field was prefilled with (metal value on the purchase
     /// date); while unchanged it follows date, weight and quantity and is saved
     /// as "no purchase price".
     @State private var autoPriceText: String?
@@ -164,6 +190,7 @@ struct AssetEditorSheet: View {
     // MARK: validation
 
     private var automatic: Bool { source != "manual" }
+    private var metal: PreciousMetal { PreciousMetal(rawValue: source) ?? .gold }
     private var priceIsAuto: Bool { autoPriceText != nil && priceText == autoPriceText }
     private var quantity: Double? { NumberText.double(quantityText).flatMap { $0 > 0 ? $0 : nil } }
     /// Total paid (the core stores the total); `.some(nil)` = none given.
@@ -188,7 +215,7 @@ struct AssetEditorSheet: View {
     private var startValue: Int64? { pricePerPiece }
     /// (gross grams per piece, fineness ‰)
     private var weight: (grams: Double, purity: Double)? {
-        if denomination != customDenomination { return (denomination, 999.9) }
+        if denomination != customDenomination { return (denomination, metal.standardPurity) }
         guard let w = NumberText.double(weightText), w > 0 else { return nil }
         let p = purityText.trimmingCharacters(in: .whitespaces).isEmpty ? 1000 : NumberText.double(purityText)
         guard let p, p > 0, p <= 1000 else { return nil }
@@ -289,18 +316,17 @@ struct AssetEditorSheet: View {
                     symbolButton
                     TextField("Name", text: $name, prompt: Text(automatic ? "z. B. Goldbarren 100 g" : "z. B. Auto"))
                 }
-                // more price sources (silver, …) are added here later
                 Picker("Typ", selection: $source) {
                     Text("Manuell").tag("manual")
-                    Text("Gold").tag("XAU")
+                    ForEach(PreciousMetal.allCases) { Text($0.name).tag($0.rawValue) }
                 }
             } footer: {
                 FormFooter(automatic
-                    ? "Der Wert folgt dem täglichen Goldpreis (EUR je Feinunze, Frankfurter API). Abgefragt werden nur Metall und Zeitraum."
+                    ? "Der Wert folgt dem täglichen Metallkurs (EUR je Feinunze, Frankfurter API). Abgefragt werden nur Metall und Zeitraum."
                     : "Für Dinge ohne Kurs, z. B. Haus, Auto oder Kunst: Sie tragen den Wert zu Stichtagen selbst ein.")
             }
-            // gold: the denomination first, it sets the price below
-            if automatic { goldSection }
+            // metal: the denomination first, it sets the price below
+            if automatic { metalSection }
             // purchase: date, quantity, then the price (total or per piece)
             Section {
                 DatePicker("Kaufdatum", selection: purchaseDateBinding, in: ...Date(), displayedComponents: .date)
@@ -331,8 +357,8 @@ struct AssetEditorSheet: View {
             } footer: {
                 if automatic {
                     FormFooter(priceIsAuto
-                        ? "Vorbelegt mit dem Goldwert am Kaufdatum. Ohne eigene Angabe gilt dieser Wert."
-                        : "Ohne Kaufpreis gilt der Goldwert am Kaufdatum.")
+                        ? "Vorbelegt mit dem Metallwert am Kaufdatum. Ohne eigene Angabe gilt dieser Wert."
+                        : "Ohne Kaufpreis gilt der Metallwert am Kaufdatum.")
                 }
             }
             if !automatic { manualSection }
@@ -342,14 +368,14 @@ struct AssetEditorSheet: View {
             }
             // values and quantities have their own sheets ("Bewertungen bearbeiten …", "Anzahl bearbeiten …")
             if let item = existing, let missing = item.missingPriceDate, item.setup.priceSource != "manual" {
-                missingPriceSection(missing)
+                missingPriceSection(missing, symbol: item.setup.priceSource)
             }
         }
         .formStyle(.grouped)
     }
 
     @ViewBuilder
-    private var goldSection: some View {
+    private var metalSection: some View {
         Section {
             Picker("Stückelung", selection: $denomination) {
                 // g, oz and kg presets, each block set apart by a divider.
@@ -374,16 +400,16 @@ struct AssetEditorSheet: View {
             }
             if let w = weight {
                 let fine = w.grams * w.purity / 1000
-                LabeledContent("Feingold je Stück") {
+                LabeledContent("Feingewicht je Stück") {
                     Text("\(NumberText.format(fine, digits: 3)) g · \(NumberText.format(fine / NumberText.troyOunceGrams, digits: 4)) oz")
-                        .sensitive(.amounts) // how much gold the user owns
+                        .sensitive(.amounts) // how much metal the user owns
                 }
                 .foregroundStyle(Theme.secondary)
             }
         } footer: {
             FormFooter(denomination == customDenomination
                 ? "Gewicht und Feingehalt, z. B. 585 ‰ für 14 Karat."
-                : "Anlagegold (Münzen und Barren) mit 999,9 ‰ Feingehalt.")
+                : "Anlagemünzen und -barren mit \(NumberText.format(metal.standardPurity, digits: 1)) ‰ Feingehalt.")
         }
     }
 
@@ -399,13 +425,14 @@ struct AssetEditorSheet: View {
         }
     }
 
-    private func missingPriceSection(_ date: String) -> some View {
+    /// `symbol`: the stored item's metal, not the type picker's (the price is saved at once).
+    private func missingPriceSection(_ date: String, symbol: String) -> some View {
         Section {
             HStack {
-                TextField("Goldpreis je Feinunze", text: $missingPriceText, prompt: Text("z. B. \(Money.plain(350_00))"))
+                TextField("Kurs je Feinunze", text: $missingPriceText, prompt: Text("z. B. \(Money.plain(350_00))"))
                 Button("Speichern") {
                     guard let c = Money.parseCents(missingPriceText), c > 0 else { return }
-                    apply { try $0.setAssetPrice(symbol: "XAU", date: date, priceCents: c) }
+                    apply { try $0.setAssetPrice(symbol: symbol, date: date, priceCents: c) }
                     missingPriceText = ""
                 }
                 .disabled(Money.parseCents(missingPriceText).map { $0 <= 0 } ?? true)
@@ -413,7 +440,7 @@ struct AssetEditorSheet: View {
         } header: {
             Label("Kurs am \(DateText.medium(date)) fehlt", systemImage: "exclamationmark.triangle.fill")
         } footer: {
-            FormFooter("Für diesen Tag hat die Kurs-API keinen Goldpreis (die Daten reichen etwa bis 2000 zurück). Ihr Wert gilt bis zum ersten verfügbaren Kurs und wird nie überschrieben.")
+            FormFooter("Für diesen Tag hat die Kurs-API keinen Kurs (die Daten reichen etwa bis 2000 zurück). Ihr Wert gilt bis zum ersten verfügbaren Kurs und wird nie überschrieben.")
         }
     }
 
@@ -458,7 +485,7 @@ struct AssetEditorSheet: View {
         name = s.name
         source = s.priceSource
         if automatic {
-            if s.purityPermille == 999.9, let w = weights.first(where: { abs($0.grams - s.weightGrams) < 0.0005 }) {
+            if s.purityPermille == metal.standardPurity, let w = weights.first(where: { abs($0.grams - s.weightGrams) < 0.0005 }) {
                 denomination = w.grams
             } else {
                 denomination = customDenomination
@@ -478,7 +505,7 @@ struct AssetEditorSheet: View {
         symbol = s.symbol
     }
 
-    /// Gold: an empty (or still prefilled) price field shows the gold value
+    /// Metal: an empty (or still prefilled) price field shows the metal value
     /// on the purchase date – of all pieces or one, as the field label says.
     /// `force` (the user picked another purchase date) replaces an entered
     /// price too: it belonged to the old date.
@@ -496,13 +523,13 @@ struct AssetEditorSheet: View {
     }
 
     /// Switching total ⇄ per piece keeps the amount meaning the same.
-    /// A gold value still prefilled is left to `prefillPrice`.
+    /// A metal value still prefilled is left to `prefillPrice`.
     private func convertPrice(to mode: PriceMode) {
         guard !priceIsAuto, let q = quantity, let c = Money.parseCents(priceText.trimmingCharacters(in: .whitespaces)) else { return }
         priceText = Money.plain(Int64((mode == .total ? Double(c) * q : Double(c) / q).rounded()))
     }
 
-    /// Only a date the user picks refreshes a gold price; `load` sets the
+    /// Only a date the user picks refreshes a metal price; `load` sets the
     /// stored date without touching the stored price.
     private var purchaseDateBinding: Binding<Date> {
         Binding(get: { purchaseDate }, set: { new in
@@ -916,7 +943,7 @@ enum AssetSymbols {
     /// Preselected for items created from now on.
     static let newItemDefault = "diamond.fill"
 
-    /// Without a chosen icon: gold shows a coin, everything else a box.
+    /// Without a chosen icon: a metal shows a coin, everything else a box.
     static func defaultSymbol(source: String) -> String {
         source == "manual" ? "shippingbox.fill" : "seal.fill"
     }

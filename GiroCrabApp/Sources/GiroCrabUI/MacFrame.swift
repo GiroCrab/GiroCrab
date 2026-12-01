@@ -76,19 +76,14 @@ struct FormFit: Equatable {
 
 extension View {
     /// Reports a scrolling form's content and visible height into `fit`.
-    /// Needs macOS 15; before that the sheet keeps its fixed height.
     @ViewBuilder
     func reportsFormFit(_ fit: Binding<FormFit>) -> some View {
         #if os(macOS)
-        if #available(macOS 15, *) {
-            onScrollGeometryChange(for: [CGFloat].self) { g in
-                [g.contentSize.height + g.contentInsets.top + g.contentInsets.bottom, g.containerSize.height]
-            } action: { _, h in
-                fit.wrappedValue.content = h[0]
-                fit.wrappedValue.container = h[1]
-            }
-        } else {
-            self
+        onScrollGeometryChange(for: [CGFloat].self) { g in
+            [g.contentSize.height + g.contentInsets.top + g.contentInsets.bottom, g.containerSize.height]
+        } action: { _, h in
+            fit.wrappedValue.content = h[0]
+            fit.wrappedValue.container = h[1]
         }
         #else
         self

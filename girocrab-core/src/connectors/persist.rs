@@ -129,6 +129,15 @@ const CAMT_ID_PREFIX: &str = "camt:";
 /// current id. Rows whose id the same account delivers in this fetch are
 /// skipped (`fetched` holds `(account id, external id)`; content ids do not
 /// include the account), so two real, identical bookings stay two rows.
+/// Another currency is no match (an empty fetched one does not decide).
+/// Deleted rows are no candidates: the repair step (#2114) leaves the MT940
+/// row of a merged pair deleted, its booking lives on under its camt id, and a
+/// new identical camt booking must not take that row (it would stay hidden).
+/// The MT940 id keeps its deleted row, so an MT940 fetch still skips it.
+/// Users cannot delete bank bookings, and the other deleted MT940 rows
+/// (pending, pre-booked or no-movement entries an older version stored) have
+/// no matching camt booking, so excluding them suppresses nothing that a fetch
+/// would bring back.
 /// The other way round is never a switch: a stored `camt:<AcctSvcrRef>` is the
 /// only copy of the bank reference (the camt export writes it from there), so a
 /// fetched MT940 booking must not rename that row.
@@ -149,11 +158,14 @@ fn switched_source_candidates(
     };
     // Purpose and name differ in form between the two formats, so they are
     // compared normalised here instead of in SQL (`switch_purpose`, `same_party`).
+    // `+external_id`: the GLOB's prefix (`c`) would otherwise range-scan the
+    // `(account_id, external_id)` key, which also holds every `camt:` row.
     let mut candidates = tx.prepare_cached(
         "SELECT id, external_id, counterparty, purpose, counterparty_iban FROM transactions
-          WHERE account_id = ?1 AND external_id GLOB ?2
+          WHERE account_id = ?1 AND +external_id GLOB ?2 AND deleted_ms IS NULL
             AND booking_date = ?3 AND value_date = ?4 AND amount_cents = ?5
-          ORDER BY id",
+            AND (?6 = '' OR upper(currency) = upper(?6))
+          ORDER BY external_id",
     )?;
     let rows = candidates.query_map(
         params![
@@ -161,7 +173,8 @@ fn switched_source_candidates(
             other,
             t.booking_date,
             t.value_date,
-            t.amount_cents
+            t.amount_cents,
+            t.currency
         ],
         |r| {
             Ok((
@@ -195,7 +208,8 @@ fn switched_source_candidates(
             found.push((rank, id, external_id));
         }
     }
-    // Stable: equal ranks keep the id order of the query.
+    // Stable: equal ranks keep the external id order of the query (the same
+    // on every device, unlike row ids).
     found.sort_by_key(|(rank, _, _)| *rank);
     Ok(found
         .into_iter()
@@ -229,15 +243,11 @@ fn iban_conflict(stored: &str, fetched: &str) -> bool {
 }
 
 /// Same counterparty across camt and MT940 (#1715): equal without whitespace,
-/// or the name MT940 cut (`?32`+`?33`) is a prefix of at least 20 characters
-/// of the full one. An empty name never matches.
+/// or the stored MT940 name, which MT940 cuts (`?32`+`?33`), is a prefix of at
+/// least 20 characters of the fetched camt one. Never the other way round: a
+/// shorter camt name is another party. An empty name never matches.
 fn same_party(stored: &str, fetched: &str) -> bool {
-    let (a, b) = (squash(stored), squash(fetched));
-    let (short, long) = if a.len() <= b.len() {
-        (&a, &b)
-    } else {
-        (&b, &a)
-    };
+    let (short, long) = (squash(stored), squash(fetched));
     !short.is_empty()
         && (short == long || (short.chars().count() >= 20 && long.starts_with(short.as_str())))
 }
@@ -346,6 +356,7 @@ mod switch_planning_tests {
             "CREATE TABLE transactions(id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL,
                external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
+               deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -444,6 +455,11 @@ mod switch_planning_tests {
             "Stadtwerke  Musterstadt"
         ));
         assert!(same_party(
+            "Stadtwerke Musterstadt Versorgungs GmbHund Co",
+            "Stadtwerke Musterstadt Versorgungs GmbH und Co KG Nord"
+        ));
+        // Only MT940 cuts names: a shorter camt name is another party.
+        assert!(!same_party(
             "Stadtwerke Musterstadt Versorgungs GmbH und Co KG Nord",
             "Stadtwerke Musterstadt Versorgungs GmbHund Co"
         ));
@@ -583,6 +599,7 @@ mod joint_planning_tests {
             "CREATE TABLE transactions(id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL,
                external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
+               deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -791,6 +808,7 @@ mod source_switch_tests {
             "CREATE TABLE transactions(id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL,
                 external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                 amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
+                deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
                 UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -962,6 +980,9 @@ fn adopt_legacy_content_id(
 
 #[cfg(test)]
 mod legacy_adoption_tests;
+
+mod switch_repair;
+pub(crate) use switch_repair::merge_switched_duplicates;
 
 /// The row stored under a fetched booking's `(account_id, external_id)`,
 /// soft-deleted ones included: the one read that decides whether the booking
@@ -1305,7 +1326,7 @@ pub(crate) fn store_fetch(
                         let keep = data.balances_unknown.contains(&acc.external_ref)
                             || !data.balances_reported.contains(&acc.external_ref)
                                 && acc.balance_cents == 0
-                                && acc.kind == AccountKind::CreditCard
+                                && kept_kind(&tx, id, acc.kind)? == AccountKind::CreditCard
                                 && tx.query_row(
                                     "SELECT balance_cents FROM accounts WHERE id = ?1",
                                     [id],
@@ -1324,7 +1345,8 @@ pub(crate) fn store_fetch(
                         }
                     }
                     // Bank name / owner learned later (e.g. "C24" instead of the
-                    // generic "Bank per PSD2"); never overwrite what is set.
+                    // generic "Bank per PSD2"); never overwrite what is set, nor
+                    // an owner the user cleared (owner_ms > 0, #2164).
                     if bank_name != generic_bank_name {
                         tx.execute(
                             "UPDATE accounts SET bank_name = ?1 WHERE id = ?2 AND bank_name IN (?3, '')",
@@ -1333,7 +1355,7 @@ pub(crate) fn store_fetch(
                     }
                     if !acc.owner.is_empty() {
                         tx.execute(
-                            "UPDATE accounts SET owner = ?1 WHERE id = ?2 AND IFNULL(owner, '') = ''",
+                            "UPDATE accounts SET owner = ?1 WHERE id = ?2 AND IFNULL(owner, '') = '' AND owner_ms = 0",
                             params![acc.owner, id],
                         )?;
                     }
@@ -1371,8 +1393,9 @@ pub(crate) fn store_fetch(
                         let (group, sym, order) = group_for(acc.kind);
                         let gid = Vault::ensure_group(&tx, group, sym, order)?;
                         let changed = tx.execute(
-                            // a symbol the user picked (symbol_ms > 0) stays
-                            "UPDATE accounts SET kind = ?1, sf_symbol = CASE WHEN symbol_ms > 0 THEN sf_symbol ELSE ?2 END, group_id = ?3 WHERE id = ?4 AND kind <> ?1 AND NOT (?1 = 'savings' AND kind IN ('time_deposit', 'building_savings'))",
+                            // a symbol the user picked (symbol_ms > 0) stays, and so
+                            // does a kind the user picked (kind_ms > 0, #2164)
+                            "UPDATE accounts SET kind = ?1, sf_symbol = CASE WHEN symbol_ms > 0 THEN sf_symbol ELSE ?2 END, group_id = ?3 WHERE id = ?4 AND kind <> ?1 AND kind_ms = 0 AND NOT (?1 = 'savings' AND kind IN ('time_deposit', 'building_savings'))",
                             params![acc.kind.as_str(), acc.kind.sf_symbol(), gid, id],
                         )?;
                         if changed > 0 {
@@ -1385,12 +1408,13 @@ pub(crate) fn store_fetch(
                 None => {
                     let (group, sym, order) = group_for(acc.kind);
                     let gid = Vault::ensure_group(&tx, group, sym, order)?;
-                    // Amazon's order account is a proof account: it starts
+                    // Order accounts (Amazon) are proof accounts: they start
                     // outside the overall money totals (#337); the user can
-                    // switch it back on. Stamp 0, so any explicit choice wins
-                    // on sync. Only on creation — a re-fetch never resets a
-                    // stored decision.
-                    let include_in_total = kind != ConnectorKind::AmazonOrders;
+                    // switch each one back on. Stamp 0, so any explicit choice
+                    // wins on sync. Only on creation — a re-fetch never resets
+                    // a stored decision.
+                    let include_in_total =
+                        kind != ConnectorKind::AmazonOrders && acc.kind != AccountKind::Order;
                     tx.execute(
                         "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, owner, iban, account_number, currency, kind,
                                               balance_cents, balance_date, sf_symbol, sort_order, created_ms, include_in_total, total_ms)
@@ -1487,7 +1511,7 @@ pub(crate) fn store_fetch(
                 if stored != 0 {
                     continue;
                 }
-                let is_card = acc.kind == AccountKind::CreditCard
+                let is_card = kept_kind(&tx, id, acc.kind)? == AccountKind::CreditCard
                     || is_amex_name(&acc.name)
                     || is_amex_name(bank_name.as_str());
                 if !is_card {
@@ -2081,9 +2105,17 @@ pub(crate) fn store_fetch(
                 )?;
             }
         }
-        for acc in data.accounts.iter().filter(|a| a.kind == AccountKind::Loan) {
+        // by the kind the account now has: a kind the user picked stays (#2164)
+        for acc in &data.accounts {
             if let Some(id) = account_ids.get(&acc.external_ref) {
-                Vault::derive_initial_balance(&tx, *id)?;
+                let loan: bool = tx.query_row(
+                    "SELECT kind = 'loan' FROM accounts WHERE id = ?1",
+                    [*id],
+                    |r| r.get(0),
+                )?;
+                if loan {
+                    Vault::derive_initial_balance(&tx, *id)?;
+                }
             }
         }
         // Value history of depots (#578), after every balance update above: what this fetch
@@ -2237,6 +2269,7 @@ pub(crate) fn group_for(kind: AccountKind) -> (&'static str, &'static str, i32) 
         AccountKind::Brokerage => ("Depots & ETFs", "chart.pie", 7),
         AccountKind::Loan => ("Darlehen & Kredite", "house", 8),
         AccountKind::BuildingSavings => ("Bausparen", "house.circle", 9),
+        AccountKind::Order => ("Bestellkonten", "shippingbox", 10),
     }
 }
 
@@ -3918,13 +3951,16 @@ fn adopt_unlinked(
             "UPDATE accounts SET connection_id = ?1, external_ref = ?2 WHERE id = ?3",
             params![connection_id, acc.external_ref, id],
         )?;
-        let stored: String =
-            tx.query_row("SELECT kind FROM accounts WHERE id = ?1", [id], |r| {
-                r.get(0)
-            })?;
-        // like in the update of linked accounts in `store_fetch`
-        let kept = acc.kind == AccountKind::Savings
-            && matches!(stored.as_str(), "time_deposit" | "building_savings");
+        let (stored, picked): (String, bool) = tx.query_row(
+            "SELECT kind, kind_ms > 0 FROM accounts WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        // like in the update of linked accounts in `store_fetch`: a kind the
+        // user picked stays (#2164)
+        let kept = picked
+            || (acc.kind == AccountKind::Savings
+                && matches!(stored.as_str(), "time_deposit" | "building_savings"));
         if !kept && stored != acc.kind.as_str() {
             let (group, sym, order) = group_for(acc.kind);
             let gid = Vault::ensure_group(tx, group, sym, order)?;
@@ -3939,6 +3975,21 @@ fn adopt_unlinked(
         }
     }
     Ok(found)
+}
+
+/// The kind a fetched account has after the fetch: the one picked in the app
+/// (`kind_ms > 0`, kept by the fetch, #2164), otherwise the one the bank reports.
+fn kept_kind(
+    conn: &rusqlite::Connection,
+    id: i64,
+    fetched: AccountKind,
+) -> CoreResult<AccountKind> {
+    let picked: Option<String> = conn.query_row(
+        "SELECT CASE WHEN kind_ms > 0 THEN kind END FROM accounts WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    Ok(picked.map_or(fetched, |k| AccountKind::from_str(k.as_str())))
 }
 
 fn is_amex_name(s: &str) -> bool {

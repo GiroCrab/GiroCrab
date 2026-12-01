@@ -182,6 +182,23 @@ struct UserGroupHeader: View {
     var open: Bool = true
     var toggle: () -> Void = {}
 
+    /// A group of only order accounts shows an evidence sum — a positive
+    /// number (order sum after credits), no warning colour, no minus (#337);
+    /// mixed groups warn as before.
+    private var subtreeIsOrderOnly: Bool {
+        let subtree = model.userGroupSubtree(group.uuid).flatMap(\.accounts)
+        return !subtree.isEmpty && subtree.allSatisfy { $0.kind == .order }
+    }
+
+    private func groupSumColor(_ cents: Int64) -> AnyShapeStyle {
+        if subtreeIsOrderOnly { return AnyShapeStyle(Theme.secondary) }
+        return AnyShapeStyle(cents < 0 ? Theme.negative : Theme.secondary)
+    }
+
+    private func groupSumCents(_ cents: Int64) -> Int64 {
+        subtreeIsOrderOnly ? abs(cents) : cents
+    }
+
     var body: some View {
         HStack(spacing: 5) {
             Button(action: toggle) {
@@ -212,12 +229,12 @@ struct UserGroupHeader: View {
                 ? [CurrencyAmount(currency: "EUR", cents: group.balanceCents)] : group.balances
             VStack(alignment: .trailing, spacing: 1) {
                 ForEach(totals, id: \.currency) { total in
-                    Text(Money.format(total.cents, currency: total.currency))
+                    Text(Money.format(groupSumCents(total.cents), currency: total.currency))
                         .sensitive(.amounts)
                         .appFont(.footnote, weight: .semibold) // same size as in SectionHeader (#602)
                         .monospacedDigit()
                         .fixedSize() // the name truncates, never the balance (#343)
-                        .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(total.cents < 0 ? Theme.negative : Theme.secondary))
+                        .foregroundStyle(selected ? AnyShapeStyle(.primary) : groupSumColor(total.cents))
                         .opacity(group.inTotal ? 1 : 0.6)
                 }
             }

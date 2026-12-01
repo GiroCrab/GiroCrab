@@ -164,7 +164,7 @@ struct TangibleAccountDetailView: View {
         }
     }
 
-    /// "Bewertung vom 16.11.2026 · Goldpreis vom 16.11.2026": when the value and the automatic price are from.
+    /// "Bewertung vom 16.11.2026 · Metallkurs vom 16.11.2026": when the value and the automatic price are from.
     @ViewBuilder
     private var statusLine: some View {
         let priceDate = heldItems.filter { $0.setup.priceSource != "manual" }.map(\.valueDate).filter { !$0.isEmpty }.max()
@@ -176,8 +176,8 @@ struct TangibleAccountDetailView: View {
         case let (_, l?): String(localized: "Bewertung vom \(DateText.medium(l))")
         default: account.balanceDate.isEmpty ? nil : String(localized: "Bewertung vom \(DateText.medium(account.balanceDate))")
         }
-        // the price statement is one phrase: it wraps as a whole, never inside "Goldpreis"
-        let parts = [valuation, priceDate.map { String(localized: "Goldpreis vom \(DateText.medium($0))").replacingOccurrences(of: " ", with: "\u{00A0}") }].compactMap { $0 }
+        // the price statement is one phrase: it wraps as a whole, never inside "Metallkurs"
+        let parts = [valuation, priceDate.map { String(localized: "Metallkurs vom \(DateText.medium($0))").replacingOccurrences(of: " ", with: "\u{00A0}") }].compactMap { $0 }
         if !parts.isEmpty {
             // a date stays with its "vom"/"bis" (no-break space): the line wraps between the statements, not inside a date
             Text(parts.map { $0.replacingOccurrences(of: "vom ", with: "vom\u{00A0}").replacingOccurrences(of: "bis ", with: "bis\u{00A0}") }
@@ -215,11 +215,11 @@ struct TangibleAccountDetailView: View {
                 if model.assetStore.refreshing {
                     ProgressView().controlSize(.small)
                 } else {
-                    Label("Goldpreis aktualisieren", systemImage: "arrow.clockwise")
+                    Label("Metallkurse aktualisieren", systemImage: "arrow.clockwise")
                 }
             }
             .buttonStyle(.borderless)
-            .help("Goldpreis jetzt abrufen")
+            .help("Metallkurse jetzt abrufen")
         }
         Button {
             model.openAssetEditor(accountId: account.id)

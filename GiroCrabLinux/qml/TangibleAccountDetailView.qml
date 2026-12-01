@@ -83,7 +83,7 @@ AssetAccountFrame {
                    visible: note !== ""; text: note; font.pixelSize: Theme.caption; color: Theme.secondary
                    wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; Layout.fillWidth: true
                    Sensitive {} },
-            // "Bewertungen vom 16.11.2026 bis … · Goldpreis vom 16.11.2026"
+            // "Bewertungen vom 16.11.2026 bis … · Metallkurs vom 16.11.2026"
             Text {
                 readonly property var parts: {
                     const priceDate = tv.heldItems.filter(i => i.setup.price_source !== "manual").map(i => i.value_date).filter(d => d).sort().pop()
@@ -94,7 +94,7 @@ AssetAccountFrame {
                         : last ? qsTr("Bewertung vom %1").arg(Fmt.medium(last))
                         : tv.account && tv.account.balance_date ? qsTr("Bewertung vom %1").arg(Fmt.medium(tv.account.balance_date)) : null
                     return [valuation ? nb(valuation) : null,
-                            priceDate ? qsTr("Goldpreis vom %1").arg(Fmt.medium(priceDate)).replace(/ /g, "\u00A0") : null].filter(x => x)
+                            priceDate ? qsTr("Metallkurs vom %1").arg(Fmt.medium(priceDate)).replace(/ /g, "\u00A0") : null].filter(x => x)
                 }
                 visible: parts.length > 0
                 text: parts.join(" · ")
@@ -106,9 +106,9 @@ AssetAccountFrame {
         actions: [
             BusyIndicator { visible: AppModel.assetRefreshing && tv.items.some(i => i.setup.price_source !== "manual"); running: visible; implicitWidth: 18; implicitHeight: 18 },
             IconButton { visible: !AppModel.assetRefreshing && tv.items.some(i => i.setup.price_source !== "manual")
-                         text: qsTr("Goldpreis aktualisieren"); symbol: "arrow.clockwise"; symbolSize: 12; font.pixelSize: Theme.caption
+                         text: qsTr("Metallkurse aktualisieren"); symbol: "arrow.clockwise"; symbolSize: 12; font.pixelSize: Theme.caption
                          onClicked: AppModel.refreshAssetPrices(true)
-                         ToolTip.visible: hovered; ToolTip.delay: 600; ToolTip.text: qsTr("Goldpreis jetzt abrufen") },
+                         ToolTip.visible: hovered; ToolTip.delay: 600; ToolTip.text: qsTr("Metallkurse jetzt abrufen") },
             IconButton { text: qsTr("Sachwert hinzufügen"); symbol: "plus"; symbolSize: 12; font.pixelSize: Theme.caption
                          onClicked: AppModel.openAssetEditor(tv.account.id) }
         ]

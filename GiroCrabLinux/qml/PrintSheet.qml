@@ -12,6 +12,8 @@ Sheet {
     sheetWidth: 960
     padding: 0
     property var report: null
+    /// the bookings are on their way (AppModel.printSource loads them off the GUI thread)
+    property bool loading: false
     /// id -> true
     property var selected: ({})
 
@@ -41,11 +43,24 @@ Sheet {
     readonly property var selectedRows: visibleRows.filter(r => !!selected[r.id])
     readonly property var selectionTotals: PrintReport.totals(selectedRows)
 
+    /// Only the answer to the latest opening counts. printSource may answer synchronously
+    /// (locked vault, before the sheet is visible) or after a later opening started.
+    property int loadRequest: 0
     onAboutToShow: {
-        report = AppModel.printSource()
-        const s = {}
-        if (report) for (const r of report.rows) s[r.id] = true
-        selected = s
+        report = null
+        selected = ({})
+        // never a report of hidden data (AppModel.exportAllowed), whatever opened the sheet
+        if (!AppModel.exportAllowed) { loading = false; return }
+        loading = true
+        const request = ++loadRequest
+        AppModel.printSource(r => {
+            if (request !== sheet.loadRequest) return
+            const s = {}
+            if (r) for (const row of r.rows) s[row.id] = true
+            selected = s
+            report = r
+            loading = false
+        })
     }
 
     function setSelected(rows, on) {
@@ -55,7 +70,7 @@ Sheet {
     }
 
     function printSelection() {
-        if (!report || !selectedRows.length) return
+        if (!report || !selectedRows.length || !AppModel.exportAllowed) return
         const r = Object.assign({}, report, { rows: selectedRows })
         const opts = optionValues()
         // close() unloads the sheet (lazy Loader in Main.qml): read everything first and
@@ -77,7 +92,7 @@ Sheet {
             Text { text: qsTr("Drucken"); font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: Theme.text }
             Item { Layout.fillWidth: true }
             Button {
-                text: qsTr("Drucken …"); highlighted: true; enabled: sheet.selectedRows.length > 0; onClicked: sheet.printSelection()
+                text: qsTr("Drucken …"); highlighted: true; enabled: sheet.selectedRows.length > 0 && AppModel.exportAllowed; onClicked: sheet.printSelection()
                 Shortcut { sequences: ["Return", "Enter"]; enabled: sheet.visible && sheet.selectedRows.length > 0; onActivated: sheet.printSelection() }
             }
         }
@@ -158,6 +173,11 @@ Sheet {
                                font.pixelSize: Theme.body; font.weight: Font.DemiBold; color: Theme.text }
                         Text { text: qsTr("Einnahmen %1 · Ausgaben %2").arg(Fmt.money(sheet.selectionTotals.income)).arg(Fmt.money(sheet.selectionTotals.expense))
                                font.pixelSize: Theme.caption; color: Theme.secondary; font.features: { "tnum": 1 }; Sensitive { amounts: true } }
+                        // Linux addition: a long selection says how much paper it is
+                        Text { readonly property int pages: PrintReport.pageEstimate(sheet.selectedRows.length)
+                               visible: pages >= 10
+                               text: qsTr("etwa %1 Seiten").arg(pages.toLocaleString(Fmt.locale, "f", 0))
+                               font.pixelSize: Theme.caption; color: Theme.tertiary; font.features: { "tnum": 1 } }
                     }
                     Item { Layout.fillWidth: true }
                     Button { text: qsTr("Alle auswählen"); enabled: sheet.selectedRows.length < sheet.visibleRows.length; onClicked: sheet.setSelected(sheet.visibleRows, true) }
@@ -165,8 +185,12 @@ Sheet {
                 }
                 Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
                 // ContentUnavailableView
+                BusyIndicator {
+                    visible: sheet.loading; running: visible
+                    Layout.alignment: Qt.AlignCenter; Layout.fillHeight: true
+                }
                 ColumnLayout {
-                    visible: sheet.visibleRows.length === 0
+                    visible: sheet.visibleRows.length === 0 && !sheet.loading
                     Layout.fillWidth: true; Layout.fillHeight: true
                     Item { Layout.fillHeight: true }
                     SFIcon { symbol: "doc.text"; size: 40; Layout.alignment: Qt.AlignHCenter }

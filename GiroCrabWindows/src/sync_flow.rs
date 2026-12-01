@@ -198,12 +198,32 @@ fn looks_like_isin(word: &str) -> bool {
 }
 
 /// Asks for the secret if needed, opens the session with it and drives it to the end.
+/// A run that stops before the bank dialog (cancelled or empty PIN, file import, unsupported
+/// connector, failed session start) still gets its `sync#N` start and final line (#2070).
 pub fn sync_connection<S: Stepper, U: Ui>(
     kind: ConnectorKind,
     bank: &str,
     ui: &U,
     begin: impl FnOnce(String) -> Result<S, String>,
 ) -> Result<SyncSummary, String> {
+    let attempt = crate::log_trace::Attempt::start("sync");
+    attempt.info("step=sync-start");
+    let session = open_session(kind, bank, ui, begin);
+    let (result, cause) = match session {
+        Ok(ref session) => (run_steps(session, ui, &attempt), None),
+        // Setup errors can include the bank name; keep their full text for the caller.
+        Err(e) => (Err(e), Some("setup")),
+    };
+    finish(&attempt, result, cause)
+}
+
+/// Asks for the secret if the connector needs one and opens the session with it.
+fn open_session<S, U: Ui>(
+    kind: ConnectorKind,
+    bank: &str,
+    ui: &U,
+    begin: impl FnOnce(String) -> Result<S, String>,
+) -> Result<S, String> {
     let secret = match auth_for(kind) {
         Auth::Secret => match ui.ask_secret(bank) {
             Some(s) if !s.trim().is_empty() => s,
@@ -225,37 +245,87 @@ pub fn sync_connection<S: Stepper, U: Ui>(
     };
     // Move the PIN out: the core wipes its copy when the session ends, ours is left empty.
     let mut secret = secret;
-    let session = begin(std::mem::take(&mut *secret))?;
-    drive(&session, ui)
+    begin(std::mem::take(&mut *secret))
 }
 
-pub fn drive<S: Stepper, U: Ui>(session: &S, ui: &U) -> Result<SyncSummary, String> {
+/// Schlusszeile eines Abrufs: `info` bei Erfolg, `warn` bei einem Fehler. Das Ergebnis bleibt unverändert.
+fn finish<T>(
+    attempt: &crate::log_trace::Attempt,
+    result: Result<T, String>,
+    cause: Option<&str>,
+) -> Result<T, String> {
+    let done = crate::log_trace::done_line(&result, cause);
+    if result.is_ok() {
+        attempt.info(&done);
+    } else {
+        attempt.warn(&done);
+    }
+    result
+}
+
+/// Führt den Abruf-Dialog bis zum Ende und protokolliert Rückfragen, Polls und die Frist (#2070).
+fn run_steps<S: Stepper, U: Ui>(
+    session: &S,
+    ui: &U,
+    attempt: &crate::log_trace::Attempt,
+) -> Result<SyncSummary, String> {
     let deadline = Instant::now() + DIALOG_TIMEOUT;
+    let mut polls = 0u32;
+    let mut poll = |challenge: &Challenge| {
+        polls += 1;
+        let secs = poll_secs(challenge);
+        attempt.info(&format!("step=poll poll={polls} interval_s={secs}"));
+        wait_and_poll(session, ui, challenge)
+    };
     let mut step = session.start()?;
     loop {
         if Instant::now() > deadline {
+            attempt.warn("step=deadline");
             session.cancel();
             return Err("Zeitüberschreitung: Der Abruf wurde abgebrochen.".into());
         }
         step = match step {
             SyncStep::Finished { summary } => return Ok(summary),
-            SyncStep::StillWaiting { challenge } => wait_and_poll(session, ui, &challenge)?,
-            SyncStep::NeedsChallenge { challenge } => match challenge.kind {
-                ChallengeKind::DecoupledPush | ChallengeKind::Progress => {
-                    wait_and_poll(session, ui, &challenge)?
-                }
-                ChallengeKind::Code | ChallengeKind::ImageCode => submit(session, ui, &challenge)?,
-                ChallengeKind::Redirect => {
-                    let url = challenge.redirect_url.as_deref().unwrap_or_default();
-                    if let Err(e) = safe_https_url(url).and_then(|u| ui.open_url(u)) {
-                        session.cancel();
-                        return Err(format!("Die Bank-Seite konnte nicht geöffnet werden: {e}"));
+            SyncStep::StillWaiting { challenge } => poll(&challenge)?,
+            SyncStep::NeedsChallenge { challenge } => {
+                attempt.info(&format!(
+                    "step=challenge kind={}",
+                    kind_name(&challenge.kind)
+                ));
+                match challenge.kind {
+                    ChallengeKind::DecoupledPush | ChallengeKind::Progress => poll(&challenge)?,
+                    ChallengeKind::Code | ChallengeKind::ImageCode => {
+                        submit(session, ui, &challenge)?
                     }
-                    submit(session, ui, &challenge)?
+                    ChallengeKind::Redirect => {
+                        let url = challenge.redirect_url.as_deref().unwrap_or_default();
+                        if let Err(e) = safe_https_url(url).and_then(|u| ui.open_url(u)) {
+                            session.cancel();
+                            return Err(format!(
+                                "Die Bank-Seite konnte nicht geöffnet werden: {e}"
+                            ));
+                        }
+                        submit(session, ui, &challenge)?
+                    }
                 }
-            },
+            }
         };
     }
+}
+
+/// Name der Rückfrage-Art fürs Protokoll.
+fn kind_name(kind: &ChallengeKind) -> &'static str {
+    match kind {
+        ChallengeKind::Code => "Code",
+        ChallengeKind::ImageCode => "ImageCode",
+        ChallengeKind::DecoupledPush => "DecoupledPush",
+        ChallengeKind::Progress => "Progress",
+        ChallengeKind::Redirect => "Redirect",
+    }
+}
+
+fn poll_secs(challenge: &Challenge) -> u64 {
+    challenge.poll_interval_seconds.clamp(1, 30) as u64
 }
 
 fn wait_and_poll<S: Stepper, U: Ui>(
@@ -263,7 +333,7 @@ fn wait_and_poll<S: Stepper, U: Ui>(
     ui: &U,
     challenge: &Challenge,
 ) -> Result<SyncStep, String> {
-    let interval = Duration::from_secs(challenge.poll_interval_seconds.clamp(1, 30) as u64);
+    let interval = Duration::from_secs(poll_secs(challenge));
     if !ui.wait_push(challenge, interval) {
         session.cancel();
         return Err(CANCELLED.into());
@@ -335,6 +405,10 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::collections::VecDeque;
+
+    fn drive<S: Stepper, U: Ui>(session: &S, ui: &U) -> Result<SyncSummary, String> {
+        run_steps(session, ui, &crate::log_trace::Attempt::start("sync"))
+    }
 
     fn challenge(kind: ChallengeKind, url: Option<&str>) -> Challenge {
         Challenge {
@@ -471,6 +545,28 @@ mod tests {
     }
     fn done() -> Result<SyncStep, String> {
         Ok(SyncStep::Finished { summary: summary() })
+    }
+
+    #[test]
+    fn sync_setup_failures_keep_their_error_text() {
+        let ui = FakeUi::default();
+        let cancelled = sync_connection(
+            ConnectorKind::FinTsGeneric,
+            "Testbank",
+            &ui,
+            |_| -> Result<FakeSession, String> {
+                panic!("cancelling the PIN prompt must not start the session")
+            },
+        );
+        assert_eq!(cancelled.unwrap_err(), CANCELLED);
+
+        let begin_error = sync_connection(ConnectorKind::EnableBanking, "Testbank", &ui, |_| {
+            Err::<FakeSession, _>("Testbank: Sitzung konnte nicht geöffnet werden.".into())
+        });
+        assert_eq!(
+            begin_error.unwrap_err(),
+            "Testbank: Sitzung konnte nicht geöffnet werden."
+        );
     }
 
     #[test]
@@ -618,6 +714,25 @@ mod tests {
         assert_eq!(auth_for(ConnectorKind::EnableBanking), Auth::Browser);
         assert_eq!(auth_for(ConnectorKind::Finpension), Auth::FileImport);
         assert_eq!(auth_for(ConnectorKind::PayPal), Auth::ApiSignature);
+    }
+
+    #[test]
+    fn early_stops_keep_their_message_and_open_no_session() {
+        let ui = FakeUi::default();
+        let out = sync_connection::<FakeSession, _>(ConnectorKind::Finpension, "Fp", &ui, |_| {
+            panic!("file import opens no session")
+        });
+        assert_eq!(
+            out.unwrap_err(),
+            "Fp: Dieser Zugang wird per Exportdatei importiert."
+        );
+
+        let out =
+            sync_connection::<FakeSession, _>(ConnectorKind::EnableBanking, "N26", &ui, |_| {
+                Err("Bank nicht erreichbar".into())
+            });
+        assert_eq!(out.unwrap_err(), "Bank nicht erreichbar");
+        assert_eq!(*ui.asked_pin.borrow(), 0);
     }
 
     #[test]

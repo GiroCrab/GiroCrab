@@ -188,10 +188,21 @@ struct AirPlusWebSheet: View {
                 let snapshot = try await collect()
                 let summary = try await pin.run { try $0.importAirplusSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
                 guard model.isCurrent(pin) else { running = false; return }
-                model.toast = String(localized: "AirPlus: \(summary.accountsUpdated) Konten aktualisiert, \(summary.transactionsImported) neue Buchungen.")
-                close()
+                let done = String(localized: "AirPlus: \(summary.accountsUpdated) Konten aktualisiert, \(summary.transactionsImported) neue Buchungen.")
+                model.logSync(connectionID: connectionId, source: .manual, outcome: .ok, message: done,
+                              imported: Int(summary.transactionsImported))
+                model.toast = done
+                // "Schließen" does not stop a running import: the sheet is gone then, and
+                // closing again would dismiss a login window opened since.
+                if !Task.isCancelled { close() }
             } catch is CancellationError {
-            } catch { notice = Self.message(error) }
+            } catch {
+                let message = Self.message(error)
+                notice = message
+                if model.isCurrent(pin) {
+                    model.logSync(connectionID: connectionId, source: .manual, outcome: .error, message: message)
+                }
+            }
             await pin.checkpoint()
             running = false
             model.reloadAll()

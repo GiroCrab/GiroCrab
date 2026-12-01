@@ -1,4 +1,6 @@
-//! Booking merge: per-field newest edit wins, splits and tags included.
+//! Booking merge: per-field newest edit wins, splits and tags included. The
+//! parts of a booking whose amount is not a synced unit are resolved against
+//! the amount stored on its row (#1471).
 
 use std::collections::{HashMap, HashSet};
 
@@ -48,7 +50,11 @@ fn take_ranked<T: Clone, K: Ord>(
 }
 
 impl BookingFields {
-    /// Joins `o` into `self`; the same result in either order.
+    /// Joins `o` into `self`; the same result in either order. Splits of two
+    /// bookings whose amount is not a synced unit are left alone: whether an
+    /// allocation fits the amount stored on its own row decides its candidacy,
+    /// so the caller resolves them against that amount (#1471) instead of
+    /// ranking the two stamps only.
     fn merge(&mut self, o: &BookingFields) {
         // manual beats none; two manual categories: the lower uuid
         take_ranked(
@@ -99,7 +105,9 @@ impl BookingFields {
                 Clone::clone,
             );
             (self.manual_amount, self.splits) = unit;
-        } else {
+        } else if self.manual_amount.is_some() || o.manual_amount.is_some() {
+            // one manual booking and one statement booking: the parts rank by stamp alone;
+            // the caller checks them against the amount the booking keeps
             take_ranked(
                 &mut self.splits,
                 &mut self.splits_ms,
@@ -145,7 +153,6 @@ fn load_splits(
 struct OtherBooking {
     id: i64,
     account_id: i64,
-    amount_cents: i64,
     external_id: String,
     import_fp: String,
     /// `import_fp`, or one computed from the booking (see `match_fingerprint`)
@@ -158,6 +165,9 @@ struct OtherBooking {
     category_source: String,
     rule_id: Option<i64>,
     fields: BookingFields,
+    /// (amount_cents, amount_ms): corrected imported order/refund amounts
+    /// carry a stamp; ordinary bank amounts keep 0 (#337).
+    amount: (i64, i64),
 }
 
 // includes soft-deleted rows: deleted bookings travel as tombstones
@@ -169,10 +179,10 @@ fn other_bookings_sql() -> String {
         counterparty, purpose, text_ms, splits_ms, deleted_ms,
         end_to_end_id, mandate_id, creditor_id, item_refs, tags_ms,
         external_id LIKE 'manual-%' AND EXISTS(SELECT 1 FROM other.accounts a WHERE a.id=transactions.account_id AND a.connection_id IS NULL AND {offline_kind}),
-        date_ms
+        date_ms, amount_ms
      FROM other.transactions ORDER BY account_id, external_id",
-        offline_kind = crate::offline::OFFLINE_KIND_SQL,
-    )
+    offline_kind = crate::offline::OFFLINE_KIND_SQL,
+)
 }
 
 /// The id both sides keep for one booking known under two ids: the bank's
@@ -202,7 +212,7 @@ fn canonical_external_id<'a>(a: &'a str, b: &'a str) -> &'a str {
 /// payment, and pairing it with the posted booking would delete the booking
 /// (#1134). Transfer bookings of the app (`pending-<e2e>`, marked
 /// `mm-switch-pending-<e2e>`) pair as before, both forms of one transfer alike.
-fn is_hold_id(ext: &str) -> bool {
+pub(super) fn is_hold_id(ext: &str) -> bool {
     ext.starts_with("pending-hold-")
         || ext.starts_with("mm-switch-pending-hold-")
         || (ext.starts_with("switch-stale-") && ext.contains(":pending-hold-"))
@@ -219,7 +229,7 @@ fn is_hold_id(ext: &str) -> bool {
 /// else computed the same way from the booking. So a booking fetched over
 /// the bank's API on one device pairs with the same booking another device
 /// fetched via FinTS after switching (#537).
-fn match_fingerprint(
+pub(super) fn match_fingerprint(
     stored: String,
     date: &str,
     cents: i64,
@@ -262,7 +272,10 @@ pub(crate) fn merge_bookings(
     // (account, import_fp) -> (external_id, id) of local fingerprinted rows
     let mut fp_rows: Vec<((i64, String, bool), (String, i64))> = Vec::new();
     let mut local: HashMap<i64, BookingFields> = HashMap::new();
-    let mut local_amounts: HashMap<i64, i64> = HashMap::new();
+    let mut local_amounts: HashMap<i64, (i64, i64)> = HashMap::new();
+    // refund ids carry the amount as their last segment (#337): the same
+    // captured row under a rising cumulative value — match by the prefix
+    let mut refund_keys: HashMap<(i64, String), i64> = HashMap::new();
     let mut id_map = HashMap::new();
     let mut pending_splits = HashMap::new();
     {
@@ -271,17 +284,22 @@ pub(crate) fn merge_bookings(
             "SELECT id, account_id, external_id, import_fp, category_id, category_source,
                     category_ms, note, note_ms, checked, checked_ms, counterparty, purpose,
                     text_ms, splits_ms, deleted_ms, booking_date, amount_cents, counterparty_iban,
-                    tags_ms, external_id LIKE 'manual-%' AND EXISTS(SELECT 1 FROM main.accounts a WHERE a.id=transactions.account_id AND a.connection_id IS NULL AND {offline_kind}), value_date, date_ms
+                    tags_ms, external_id LIKE 'manual-%' AND EXISTS(SELECT 1 FROM main.accounts a WHERE a.id=transactions.account_id AND a.connection_id IS NULL AND {offline_kind}), value_date, date_ms, amount_ms
              FROM main.transactions ORDER BY id",
             offline_kind = crate::offline::OFFLINE_KIND_SQL,
         ))?;
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
             let id: i64 = r.get(0)?;
-            local_amounts.insert(id, r.get(17)?);
+            local_amounts.insert(id, (r.get(17)?, r.get(23)?));
             let acc: i64 = r.get(1)?;
             let ext: String = r.get(2)?;
             by_key.insert((acc, ext.clone()), id);
+            if ext.starts_with("amazon-refund:")
+                && let Some((prefix, _)) = ext.rsplit_once(':')
+            {
+                refund_keys.insert((acc, format!("{prefix}:")), id);
+            }
             // Mirrored loan payments match by source links, not by similar payment text.
             if !crate::offline::loan_payments::is_payment_key(&ext) {
                 let fp = match_fingerprint(
@@ -333,7 +351,6 @@ pub(crate) fn merge_bookings(
             Ok(OtherBooking {
                 id,
                 account_id: r.get(1)?,
-                amount_cents: r.get(6)?,
                 external_id: r.get(2)?,
                 import_fp: r.get(3)?,
                 match_fp: match_fingerprint(
@@ -374,6 +391,7 @@ pub(crate) fn merge_bookings(
                     deleted_ms: r.get(26)?,
                 },
                 category_source: source,
+                amount: (r.get(6)?, r.get(34)?),
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -432,29 +450,53 @@ pub(crate) fn merge_bookings(
         );
         o.fields.splits = other_splits.remove(&o.id).unwrap_or_default();
         o.fields.tags = other_tags.remove(&o.id).unwrap_or_default();
+        let refund_prefix = || {
+            o.external_id
+                .starts_with("amazon-refund:")
+                .then(|| o.external_id.rsplit_once(':').map(|(p, _)| format!("{p}:")))
+                .flatten()
+        };
         let existing = match by_key.get(&(acc, o.external_id.clone())) {
             Some(&id) => Some((id, false)),
             None if crate::offline::loan_payments::is_payment_key(&o.external_id) => None,
-            None => match by_fp.get_mut(&(acc, o.match_fp.clone(), is_hold_id(&o.external_id))) {
-                Some(bucket) if !bucket.is_empty() => {
-                    let (ext, id) = bucket.remove(0);
-                    let key = canonical_external_id(&ext, &o.external_id).to_string();
-                    let renamed = key != ext;
-                    if renamed {
-                        conn.execute(
-                            "UPDATE transactions SET external_id = ?2 WHERE id = ?1",
-                            params![id, key],
-                        )?;
-                        by_key.remove(&(acc, ext));
-                        by_key.insert((acc, key), id);
+            None => match refund_prefix().and_then(|p| refund_keys.get(&(acc, p))) {
+                // the amount-free identity of the same cumulative refund
+                Some(&id) => Some((id, true)),
+                None => match by_fp.get_mut(&(acc, o.match_fp.clone(), is_hold_id(&o.external_id)))
+                {
+                    Some(bucket) if !bucket.is_empty() => {
+                        let (ext, id) = bucket.remove(0);
+                        let key = canonical_external_id(&ext, &o.external_id).to_string();
+                        let renamed = key != ext;
+                        if renamed {
+                            conn.execute(
+                                "UPDATE transactions SET external_id = ?2 WHERE id = ?1",
+                                params![id, key],
+                            )?;
+                            by_key.remove(&(acc, ext));
+                            by_key.insert((acc, key), id);
+                        }
+                        Some((id, renamed))
                     }
-                    Some((id, renamed))
-                }
-                _ => None,
+                    _ => None,
+                },
             },
         };
         match existing {
             Some((id, renamed)) => {
+                // Only explicitly corrected amounts carry a stamp (#337): the
+                // newer (amount_ms, amount) wins; unstamped bank amounts keep
+                // the existing immutable contract.
+                let previous = local_amounts[&id];
+                let amount_changed =
+                    o.amount.1 > 0 && (o.amount.1, o.amount.0) > (previous.1, previous.0);
+                if amount_changed {
+                    conn.execute(
+                        "UPDATE transactions SET amount_cents=?2, amount_ms=?3 WHERE id=?1",
+                        params![id, o.amount.0, o.amount.1],
+                    )?;
+                    local_amounts.insert(id, o.amount);
+                }
                 id_map.insert(o.id, id);
                 let old = local[&id].clone();
                 let mut m = old.clone();
@@ -467,23 +509,94 @@ pub(crate) fn merge_bookings(
                     m.manual_dates = old.manual_dates.clone();
                     m.dates_ms = old.dates_ms;
                 }
+                // Two bookings whose amount is not a synced unit (manual bookings rank
+                // their parts above). An allocation must sum to the amount STORED on its
+                // own row (#1471): one that does not is no candidate — it
+                // neither outranks a fitting allocation of the other side
+                // nor acts as an explicit clear, and its stamp must not
+                // become a synthetic clear outranking a later fitting
+                // allocation. Fitting allocations and explicit clears rank
+                // by stamp as before; a clear born from a rejection
+                // carries no clock at all — only a real clear or a real
+                // edit stamps one.
+                if old.manual_amount.is_none() && o.fields.manual_amount.is_none() {
+                    let amount = local_amounts[&id].0;
+                    let fits = |s: &[SplitLine]| {
+                        s.is_empty() || s.iter().map(|sp| sp.2).sum::<i64>() == amount
+                    };
+                    match (fits(&old.splits), fits(&o.fields.splits)) {
+                        (true, true) => take_ranked(
+                            &mut m.splits,
+                            &mut m.splits_ms,
+                            &o.fields.splits,
+                            o.fields.splits_ms,
+                            Clone::clone,
+                        ),
+                        // the other side's allocation does not sum to the amount this
+                        // booking keeps (another unstamped amount, an obsolete allocation):
+                        // the local state stays, stamp included
+                        (true, false) => {}
+                        // the local allocation is obsolete: the other side's state
+                        // wins with its own stamp — a fitting allocation, or the
+                        // explicit clear as it was made
+                        (false, true) => {
+                            m.splits = o.fields.splits.clone();
+                            m.splits_ms = o.fields.splits_ms;
+                        }
+                        // nothing fits the stored amount: clear without a clock of
+                        // its own (0) — a rejection must not outrank a fitting
+                        // allocation that an offline peer stamped before the correction
+                        (false, false) => {
+                            m.splits.clear();
+                            m.splits_ms = 0;
+                        }
+                    }
+                }
                 // checked against the amount this booking keeps; a 0-€ booking exists only
-                // through its parts, so an empty vector does not apply to it
-                let kept_amount = m.manual_amount.unwrap_or(local_amounts[&id]);
+                // through its parts, so an empty vector does not apply to it — unless a
+                // stamped correction has just moved the amount to 0: the parts were dropped
+                // with that correction and summed to the previous amount (#1471)
+                let kept_amount = m.manual_amount.unwrap_or(local_amounts[&id].0);
                 if (!m.splits.is_empty()
                     && m.splits
                         .iter()
                         .try_fold(0i128, |sum, p| sum.checked_add(i128::from(p.2)))
                         != Some(i128::from(kept_amount)))
-                    || (m.splits.is_empty() && !old.splits.is_empty() && kept_amount == 0)
+                    || (m.splits.is_empty()
+                        && !old.splits.is_empty()
+                        && kept_amount == 0
+                        && !amount_changed)
                 {
                     m.splits = old.splits.clone();
                     m.splits_ms = old.splits_ms;
                     m.manual_amount = old.manual_amount;
                 }
                 m.deleted_ms = m.deleted_ms.or(acc_deleted);
+                // derived balances count live bookings only (#1471): apply
+                // the booking's live contribution after the merge minus its
+                // live contribution before — a deleted booking contributes
+                // nothing, whatever its amount says
+                if amount_changed {
+                    let before = if old.deleted_ms.is_none() {
+                        previous.0
+                    } else {
+                        0
+                    };
+                    let after = if m.deleted_ms.is_none() {
+                        o.amount.0
+                    } else {
+                        0
+                    };
+                    if after != before {
+                        conn.execute(
+                            "UPDATE accounts SET balance_cents = balance_cents + ?2
+                              WHERE id = ?1 AND balance_derived = 1",
+                            params![acc, after - before],
+                        )?;
+                    }
+                }
                 if m == old {
-                    if renamed {
+                    if renamed || amount_changed {
                         stats.bookings_updated += 1;
                     }
                     continue;
@@ -493,7 +606,7 @@ pub(crate) fn merge_bookings(
                 }
                 write_booking(conn, id, &old, &m, &cat_id, &tag_ids, &mut cleared)?;
                 if let Some(amount) = m.manual_amount {
-                    local_amounts.insert(id, amount);
+                    local_amounts.get_mut(&id).unwrap().0 = amount;
                 }
                 local.insert(id, m);
                 stats.bookings_updated += 1;
@@ -536,19 +649,19 @@ pub(crate) fn merge_bookings(
                 p.extend(o.sepa_refs.iter().cloned());
                 p.push(f.tags_ms.into());
                 p.push(f.dates_ms.into());
+                p.push(o.amount.1.into());
                 conn.execute(
                     "INSERT INTO transactions(account_id, external_id, import_fp,
                         booking_date, value_date, amount_cents, currency, counterparty_iban, booking_text,
                         imported_unix, purpose_code, gvc, salary_flag,
                         category_id, category_source, rule_id, category_ms, note, note_ms, checked, checked_ms,
                         counterparty, purpose, text_ms, splits_ms, deleted_ms,
-                        end_to_end_id, mandate_id, creditor_id, item_refs, tags_ms, date_ms)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32)",
+                        end_to_end_id, mandate_id, creditor_id, item_refs, tags_ms, date_ms, amount_ms)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33)",
                     rusqlite::params_from_iter(p),
                 )?;
                 let id = conn.last_insert_rowid();
                 id_map.insert(o.id, id);
-                local_amounts.insert(id, o.amount_cents);
                 if !f.splits.is_empty() {
                     pending_splits.insert(id, f.splits.clone());
                 }
@@ -556,6 +669,7 @@ pub(crate) fn merge_bookings(
                     tag_ids.write(conn, id, &f.tags)?;
                 }
                 by_key.insert((acc, o.external_id), id);
+                local_amounts.insert(id, o.amount);
                 local.insert(id, o.fields);
                 if local[&id].deleted_ms.is_none() {
                     stats.bookings_added += 1;

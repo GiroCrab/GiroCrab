@@ -2140,3 +2140,381 @@ fn moved_note_over_stamp_zero_preserves_constituents_in_three_way_merge() {
     assert_eq!(note(&a2, "Giro"), "Alpha\nBeta — Details");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn kind_section(v: &Vault, name: &str) -> (String, String, i64) {
+    v.db()
+        .unwrap()
+        .query_row(
+            "SELECT a.kind, g.name, a.kind_ms FROM accounts a JOIN account_groups g ON g.id = a.group_id
+              WHERE a.name = ?1",
+            [name],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+}
+
+/// #2164: kind and owner of an account both devices know sync like the name:
+/// the newer edit wins, a new kind lands in its sidebar section on the other
+/// device too, and a new device gets both with the account.
+#[test]
+fn kind_and_owner_sync_both_ways() {
+    let dir = temp_dir("kind-owner-sync");
+    let key = vec![7u8; 32];
+    let a = open(&dir, "a.db");
+    let b = open(&dir, "b.db");
+    let ia = seed(&a);
+    let ib = seed(&b);
+    a.set_account_kind(ia[2], AccountKind::Savings).unwrap();
+    a.set_account_owner(ia[2], "  Jochen ".into()).unwrap();
+    tick();
+    let st = b.merge_other_vault(a.file_path(), key.clone()).unwrap();
+    assert!(
+        st.groups_updated > 0,
+        "a merge that only brings them reloads the app"
+    );
+    assert_eq!(account(&b, "Visa").kind, AccountKind::Savings);
+    assert_eq!(account(&b, "Visa").owner, "Jochen");
+    let (kind, section, _) = kind_section(&b, "Visa");
+    assert_eq!(kind, "savings");
+    assert_eq!(section, kind_section(&a, "Visa").1);
+
+    // edits of different accounts on both sides survive, the newer edit wins
+    b.set_account_owner(ib[2], "Anna".into()).unwrap();
+    tick();
+    a.set_account_kind(ia[0], AccountKind::Cash).unwrap();
+    tick();
+    sync_both_ways(&a, &b);
+    for v in [&a, &b] {
+        assert_eq!(account(v, "Visa").owner, "Anna");
+        assert_eq!(account(v, "Visa").kind, AccountKind::Savings);
+        assert_eq!(account(v, "Giro").kind, AccountKind::Cash);
+    }
+    assert_eq!(kind_section(&a, "Giro"), kind_section(&b, "Giro"));
+    // merging again changes nothing
+    let st = a.merge_other_vault(b.file_path(), key.clone()).unwrap();
+    assert_eq!(st.groups_updated, 0);
+
+    // clearing the owner is an edit as well
+    a.set_account_owner(ia[2], String::new()).unwrap();
+    tick();
+    sync_both_ways(&a, &b);
+    assert_eq!(account(&b, "Visa").owner, "");
+
+    let c = open(&dir, "c.db");
+    c.merge_other_vault(a.file_path(), key).unwrap();
+    assert_eq!(account(&c, "Giro").kind, AccountKind::Cash);
+    assert_eq!(kind_section(&c, "Giro"), kind_section(&a, "Giro"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #2164: choosing the kind or owner an account already has is no edit, so it
+/// cannot win over a real edit made on another device in the meantime.
+#[test]
+fn the_same_kind_or_owner_again_is_no_edit() {
+    let dir = temp_dir("kind-owner-same");
+    let a = open(&dir, "a.db");
+    let b = open(&dir, "b.db");
+    let ia = seed(&a);
+    let ib = seed(&b);
+    assert!(a.set_account_kind(999, AccountKind::Cash).is_err());
+    assert!(a.set_account_owner(999, "X".into()).is_err());
+    a.set_account_kind(ia[0], AccountKind::Checking).unwrap();
+    a.set_account_owner(ia[0], String::new()).unwrap();
+    assert_eq!(kind_section(&a, "Giro").2, 0);
+    let owner_ms = |v: &Vault| -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT owner_ms FROM accounts WHERE name = 'Giro'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(owner_ms(&a), 0);
+
+    b.set_account_kind(ib[0], AccountKind::Savings).unwrap();
+    b.set_account_owner(ib[0], "Anna".into()).unwrap();
+    tick();
+    a.set_account_kind(ia[0], AccountKind::Checking).unwrap();
+    a.set_account_owner(ia[0], String::new()).unwrap();
+    sync_both_ways(&a, &b);
+    for v in [&a, &b] {
+        assert_eq!(account(v, "Giro").kind, AccountKind::Savings);
+        assert_eq!(account(v, "Giro").owner, "Anna");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #2164: two devices with different values under the same stamp end up with
+/// the same one (the larger value), and further merges change nothing.
+#[test]
+fn kinds_and_owners_with_equal_stamps_converge() {
+    let dir = temp_dir("kind-owner-tie");
+    let a = open(&dir, "a.db");
+    let b = open(&dir, "b.db");
+    seed(&a);
+    seed(&b);
+    for (v, kind, owner) in [(&a, "cash", "Anna"), (&b, "savings", "Jochen")] {
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET kind = ?1, kind_ms = 5000, owner = ?2, owner_ms = 5000
+                  WHERE name = 'Giro'",
+                [kind, owner],
+            )
+            .unwrap();
+    }
+    sync_both_ways(&a, &b);
+    sync_both_ways(&a, &b);
+    for v in [&a, &b] {
+        assert_eq!(account(v, "Giro").kind, AccountKind::Savings);
+        assert_eq!(account(v, "Giro").owner, "Jochen");
+    }
+    let st = a.merge_other_vault(b.file_path(), vec![7u8; 32]).unwrap();
+    assert_eq!(st.groups_updated, 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #2164: the original loan amount syncs like the name: the newer edit wins,
+/// clearing it included; the same amount again is no edit, and an amount one
+/// side derived from its bookings (stamp 0) is no edit either.
+#[test]
+fn original_loan_amount_syncs_both_ways() {
+    let dir = temp_dir("loan-amount-sync");
+    let key = vec![7u8; 32];
+    let a = open(&dir, "a.db");
+    let b = open(&dir, "b.db");
+    let ia = seed(&a);
+    let ib = seed(&b);
+    let amount = |v: &Vault, name: &str| account(v, name).initial_balance_cents;
+    assert!(a.set_account_initial_balance(999, Some(1)).is_err());
+    a.set_account_initial_balance(ia[2], Some(-12_000_00))
+        .unwrap();
+    tick();
+    let st = b.merge_other_vault(a.file_path(), key.clone()).unwrap();
+    assert!(st.groups_updated > 0);
+    assert_eq!(amount(&b, "Visa"), Some(12_000_00));
+
+    b.set_account_initial_balance(ib[2], Some(15_000_00))
+        .unwrap();
+    tick();
+    // the same amount again on the older side is no edit and does not win
+    a.set_account_initial_balance(ia[2], Some(12_000_00))
+        .unwrap();
+    sync_both_ways(&a, &b);
+    for v in [&a, &b] {
+        assert_eq!(amount(v, "Visa"), Some(15_000_00));
+    }
+
+    a.set_account_initial_balance(ia[2], None).unwrap();
+    tick();
+    sync_both_ways(&a, &b);
+    assert_eq!(amount(&b, "Visa"), None);
+
+    // derived from the bookings on one side only (no stamp): no edit, it stays there
+    b.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET initial_balance_cents = 9_000_00 WHERE id = ?1",
+            [ib[0]],
+        )
+        .unwrap();
+    sync_both_ways(&a, &b);
+    assert_eq!(amount(&a, "Giro"), None);
+    assert_eq!(amount(&b, "Giro"), Some(9_000_00));
+    let st = a.merge_other_vault(b.file_path(), key).unwrap();
+    assert_eq!(st.groups_updated, 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #2164 review: values that differ from before the stamps (stamp 0 on both
+/// sides) are no edits: the first merge after the update keeps each device's
+/// own kind, owner and amount instead of picking one by value.
+#[test]
+fn unedited_differences_stay_as_they_are() {
+    let dir = temp_dir("kind-owner-unedited");
+    let a = open(&dir, "a.db");
+    let b = open(&dir, "b.db");
+    seed(&a);
+    seed(&b);
+    a.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET kind = 'cash', owner = 'Anna', initial_balance_cents = 5
+              WHERE name = 'Giro'",
+            [],
+        )
+        .unwrap();
+    sync_both_ways(&a, &b);
+    let giro = account(&a, "Giro");
+    assert_eq!(giro.kind, AccountKind::Cash);
+    assert_eq!(giro.owner, "Anna");
+    assert_eq!(giro.initial_balance_cents, Some(5));
+    let giro = account(&b, "Giro");
+    assert_eq!(giro.kind, AccountKind::Checking);
+    assert_eq!(giro.owner, "");
+    assert_eq!(giro.initial_balance_cents, None);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #2164 review: a new manual loan without an original amount stores the
+/// anchor balance in its place; that is derived, not an edit, and never
+/// replaces an amount entered on another device. Emptying the field in the
+/// editor of an existing loan is an edit: the anchor balance takes the place
+/// of the entered amount, also on the other devices.
+#[test]
+fn a_loan_amount_cleared_in_the_editor_syncs_a_derived_one_does_not() {
+    let dir = temp_dir("loan-anchor-amount");
+    let key = vec![7u8; 32];
+    let a = open(&dir, "a.db");
+    let b = open(&dir, "b.db");
+    let setup = |anchor: i64| crate::loans::LoanSetup {
+        name: "Autokredit".into(),
+        original_cents: None,
+        anchor_date: "2026-01-31".into(),
+        anchor_balance_cents: anchor,
+        interest_rate_ppm: None,
+        match_expr: String::new(),
+    };
+    let amount = |v: &Vault| account(v, "Autokredit").initial_balance_cents;
+    // created on A without an amount: derived, B's entry wins
+    let id = a.create_manual_loan(setup(20_000_00)).unwrap();
+    b.merge_other_vault(a.file_path(), key.clone()).unwrap();
+    let id_b = account(&b, "Autokredit").id;
+    tick();
+    b.set_account_initial_balance(id_b, Some(25_000_00))
+        .unwrap();
+    sync_both_ways(&a, &b);
+    for v in [&a, &b] {
+        assert_eq!(amount(v), Some(25_000_00));
+    }
+    // a new Stand on A keeps it
+    tick();
+    a.set_loan_anchor(id, "2026-06-30".into(), 18_000_00)
+        .unwrap();
+    assert_eq!(amount(&a), Some(25_000_00));
+    // A empties the field in the editor: the anchor balance, on both devices
+    tick();
+    a.update_manual_loan(id, setup(17_000_00)).unwrap();
+    assert_eq!(amount(&a), Some(17_000_00));
+    sync_both_ways(&a, &b);
+    assert_eq!(amount(&b), Some(17_000_00));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #2164 review: a repaid loan saved without an amount stores 0 in its place;
+/// that is no amount for the editor, so later saves of the loan still work,
+/// and the cleared amount keeps its stamp.
+#[test]
+fn a_repaid_loan_without_an_amount_can_still_be_saved() {
+    let dir = temp_dir("loan-zero-amount");
+    let a = open(&dir, "a.db");
+    let setup = |original: Option<i64>, anchor: i64| crate::loans::LoanSetup {
+        name: "Autokredit".into(),
+        original_cents: original,
+        anchor_date: "2026-01-31".into(),
+        anchor_balance_cents: anchor,
+        interest_rate_ppm: None,
+        match_expr: String::new(),
+    };
+    let loan_amount = |v: &Vault, id: i64| {
+        v.list_manual_loans()
+            .unwrap()
+            .into_iter()
+            .find(|l| l.account_id == id)
+            .unwrap()
+            .setup
+            .original_cents
+    };
+    // created from a booking: no amount, anchor 0
+    let id = a.create_manual_loan(setup(None, 0)).unwrap();
+    assert_eq!(loan_amount(&a, id), None);
+    a.set_loan_anchor(id, "2026-02-28".into(), 0).unwrap();
+    // an entered amount, cleared again on a repaid loan
+    a.update_manual_loan(id, setup(Some(20_000_00), 0)).unwrap();
+    tick();
+    a.update_manual_loan(id, setup(None, 0)).unwrap();
+    let ms: i64 = a
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT initial_balance_ms FROM accounts WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(ms > 0);
+    assert_eq!(loan_amount(&a, id), None);
+    a.set_loan_anchor(id, "2026-03-31".into(), 0).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #2164 review: a new Stand alone keeps the original amount and its sync
+/// stamp, so it does not win against a newer amount from another device.
+#[test]
+fn a_new_loan_anchor_keeps_the_original_amount_and_its_stamp() {
+    let dir = temp_dir("loan-anchor-stamp");
+    let a = open(&dir, "a.db");
+    let id = a
+        .create_manual_loan(crate::loans::LoanSetup {
+            name: "Autokredit".into(),
+            original_cents: Some(20_000_00),
+            anchor_date: "2026-01-31".into(),
+            anchor_balance_cents: 18_000_00,
+            interest_rate_ppm: None,
+            match_expr: String::new(),
+        })
+        .unwrap();
+    let stamp = |v: &Vault| -> (Option<i64>, i64) {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT initial_balance_cents, initial_balance_ms FROM accounts WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    let before = stamp(&a);
+    assert_eq!(before.0, Some(20_000_00));
+    tick();
+    a.set_loan_anchor(id, "2026-10-31".into(), 15_000_00)
+        .unwrap();
+    assert_eq!(stamp(&a), before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #2164 review: an edit from a device that has not seen a deletion yet does
+/// not land on the local tombstone (and is no change to reload for).
+#[test]
+fn edits_do_not_reach_a_locally_deleted_account() {
+    let dir = temp_dir("kind-owner-tombstone");
+    let a = open(&dir, "a.db");
+    let b = open(&dir, "b.db");
+    let ia = seed(&a);
+    let ib = seed(&b);
+    tick();
+    b.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET deleted_ms = ?1 WHERE id = ?2",
+            params![crate::dates::now_ms(), ib[2]],
+        )
+        .unwrap();
+    tick();
+    a.set_account_owner(ia[2], "Anna".into()).unwrap();
+    let st = b.merge_other_vault(a.file_path(), vec![7u8; 32]).unwrap();
+    assert_eq!(st.groups_updated, 0);
+    let (owner, owner_ms): (String, i64) = b
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT owner, owner_ms FROM accounts WHERE id = ?1",
+            [ib[2]],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((owner.as_str(), owner_ms), ("", 0));
+    let _ = std::fs::remove_dir_all(dir);
+}

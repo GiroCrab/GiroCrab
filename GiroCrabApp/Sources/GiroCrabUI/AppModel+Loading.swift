@@ -35,9 +35,9 @@ extension AppModel {
         plannedVersion += 1
     }
 
-    /// `reloadAll` for changes nobody asked for in the UI (iCloud merge, scheduled sync): the
-    /// small lookups reload at once, everything that scans the bookings loads in the
-    /// background and replaces the shown data in one go.
+    /// `reloadAll` for changes that come from outside the UI (bank sync, iCloud merge, local
+    /// interface): the small lookups reload at once, everything that scans the bookings loads in
+    /// the background and replaces the shown data in one go.
     func reloadAllInBackground() {
         guard isUnlocked else { return }
         // a sync can change the effective total set: supersede edit snapshots
@@ -52,10 +52,16 @@ extension AppModel {
         reloadTags()
         reloadSettings()
         reloadDashboard()
+        // Cached merchant totals are stale whatever the load's outcome; a scan still
+        // running from before the change must not write back. The selected booking's
+        // history restarts once the selection load has published the new page:
+        // started now, it would read the booking's old row.
+        merchantStatsTask?.cancel()
+        merchantStatsCache = [:]
         // iCloud may bring only a new scheduled transfer: reload an open „Geplant“ page (#1745)
         plannedVersion += 1
-        merchantStatsCache = [:]
-        loadMerchantStats(keepShown: true)
+        // the contracts `refreshRecurring` reads besides the series (a setting, no booking scan)
+        loadSubscriptionData()
         startSelectionLoad(keepingShown: true)
         // merchant settings from another device may leave the merchant filter empty (#1373)
         if merchantFocus != nil { Task { [weak self] in await self?.leaveStaleMerchantFocus() } }
@@ -157,6 +163,7 @@ extension AppModel {
     /// account change (only the amounts differ) must not scan every booking again.
     /// A failed load keeps the list empty (no fallback to every category) and reports the error.
     func loadScopeCategories() {
+        scopeCategoriesAwaitRefresh = false
         scopeCategoryTask?.cancel()
         let scope = scope
         guard scope != .all, let vault else {
@@ -877,10 +884,19 @@ extension AppModel {
     }
 
     /// KPI tiles: same flow rules as the dashboard, but for the selected
-    /// period and account/group (no account selected = all accounts).
+    /// period and account/group (no account selected = all accounts). A pure
+    /// order selection shows order evidence instead (#337): no money KPIs.
     func reloadSelectionKPIs() {
-        guard let vault else { selectionFlow = nil; return }
+        guard let vault else { selectionFlow = nil; orderCurrencySummaries = []; return }
         let (from, to) = periodRange
+        if let ids = orderSelectionAccountIDs {
+            runCore {
+                orderCurrencySummaries = try vault.orderSelectionSummary(accountIds: ids, dateFrom: from, dateTo: to)
+                selectionFlow = nil // evidence tiles, not money KPIs
+            }
+            return
+        }
+        orderCurrencySummaries = []
         let filter = currentFilter
         // The list query already summed the same bookings unless it is narrowed further.
         if let page, filter.listHasFlow || kpiFollowsList {
@@ -1064,6 +1080,65 @@ extension AppModel {
     /// Everyday accounts counted in "Verfügbar" (skips groups excluded from the total): the kinds of
     /// liquidity grade 1 in the wealth view (#1632), card debts included.
     var liquidAccounts: [Account] { allAccounts.filter { $0.inTotal && LiquidityGrade.of($0.kind) == .immediate } }
+    var selectedOrderAccountID: Int64? {
+        guard case .account(let id) = sidebarSelection, account(for: id)?.kind == .order else { return nil }
+        return id
+    }
+
+    /// Accounts of a pure order selection: a single Bestellkonto, or a user
+    /// group / kind section / bank made up solely of order accounts. Such a
+    /// view is an evidence context (#337): order tiles instead of money KPIs
+    /// and no balance chart — although the overall money totals keep these
+    /// accounts out. Mixed selections stay money contexts.
+    var orderSelectionAccountIDs: [Int64]? { orderSelectionAccountIDs(of: sidebarSelection) }
+
+    /// The same test for an explicit selection: the loading path passes the
+    /// requested selection, the display flag the shown one (an interactive
+    /// switch changes the request before the data publishes, #1471).
+    func orderSelectionAccountIDs(of selection: SidebarItem?) -> [Int64]? {
+        let accounts: [Account]?
+        switch selection {
+        case .account(let id):
+            accounts = account(for: id).map { [$0] }
+        case .group(let gid):
+            accounts = groups.first(where: { $0.id == gid })?.accounts
+        case .bank(let key):
+            accounts = bankGroup(for: key)?.accounts
+        case .userGroup(let uuid):
+            accounts = userGroupSubtree(uuid).flatMap(\.accounts)
+        default:
+            return nil
+        }
+        guard let accs = accounts, !accs.isEmpty, accs.allSatisfy({ $0.kind == .order }) else { return nil }
+        return accs.map(\.id)
+    }
+
+    /// The shown selection displays order evidence instead of money KPIs —
+    /// the displayed data, not the requested one, decides (review #1471).
+    var isOrderSelection: Bool { orderSelectionAccountIDs(of: shownSelection) != nil }
+
+    /// The analyses cards show the investment dashboard only for money
+    /// selections: a pure order selection is an evidence context even in the
+    /// investments scope (#337).
+    var showsInvestmentDashboard: Bool { scope == .investments && !isOrderSelection }
+
+    /// Primary-currency evidence of the selection (EUR first, else the entry
+    /// with the largest order value) — what the tiles and the header show.
+    var orderAccountSummary: OrderAccountSummary? {
+        guard let s = orderCurrencySummaries.first else { return nil }
+        return OrderAccountSummary(
+            orderCount: s.orderCount, creditCount: s.creditCount,
+            orderValueCents: s.orderValueCents, creditValueCents: s.creditValueCents)
+    }
+
+    /// Currency of `orderAccountSummary`.
+    var orderSelectionCurrency: String? { orderCurrencySummaries.first?.currency }
+
+    /// Further currencies of the selection (after Gutschriften): shown as a
+    /// note, never added into the primary figures.
+    var orderSelectionExtraCurrencies: [(currency: String, cents: Int64)] {
+        orderCurrencySummaries.dropFirst().map { ($0.currency, $0.orderValueCents - $0.creditValueCents) }
+    }
     var liquidBalance: Int64 { liquidAccounts.reduce(0) { $0 + $1.balanceCents } }
     var newCount: Int { allAccounts.reduce(0) { $0 + Int($1.newCount) } }
     /// Bookings without a category (badge of „Ohne Kategorie“): the number the „Ohne Kategorie“ list shows for the
@@ -1074,7 +1149,8 @@ extension AppModel {
     }
 
     /// The query behind the badge: what the „Ohne Kategorie“ list loads (`currentFilter`, which leaves out detected own
-    /// transfers like the list, #302) for the sidebar's period and `categorySumFilter`, counted in SQL (limit 1).
+    /// transfers like the list, #302) for the sidebar's period and `categorySumFilter`. Leaving out the transfers needs
+    /// each booking's class, so the first count after a write rebuilds them for the whole vault (#2128).
     /// No chosen accounts = all of them, as in the list.
     func uncategorizedCountFilter(_ sums: (accounts: [Int64], checked: Bool?, direction: BookingDirection, amount: AmountFilter)) -> BookingFilter {
         let (from, to) = periodRange
@@ -1139,6 +1215,12 @@ extension AppModel {
     }
 
     var headerBalance: (label: String, cents: Int64)? {
+        // An order selection shows its evidence instead of a balance (#337): the
+        // order value after credits of the primary currency, never signed.
+        if isOrderSelection {
+            guard let summary = orderAccountSummary else { return nil }
+            return (String(localized: "Nach Gutschriften"), summary.orderValueCents - summary.creditValueCents)
+        }
         if let split = headerTotalSplit, let hb = headerBalanceUnsplit { return (hb.label, split.cents) }
         return headerBalanceUnsplit
     }
@@ -1177,16 +1259,27 @@ extension AppModel {
         return String(localized: "Aktualisiert \(relative)")
     }
 
-    /// Last fetch of the account's bank connection (#815). The core stores the time per connection, not per
-    /// account, so accounts of one bank show the same value. `nil` for offline accounts (they are never fetched).
+    /// Last fetch of the account (#815, #1716): the later of the connection's last full sync and the account's
+    /// own single fetch. The core stores the connection's time per connection, so accounts of one bank show the
+    /// same value until one of them is fetched on its own; then that account shows its own time and the tooltip
+    /// says so. `nil` for offline accounts (they are never fetched).
     func lastFetchText(for account: Account) -> (text: String, help: String?)? {
         guard !isOffline(account.id) else { return nil }
-        guard let latest = connections.first(where: { $0.id == account.connectionId })?.lastSyncUnix else {
+        let connection = connections.first(where: { $0.id == account.connectionId })?.lastSyncUnix
+        guard let latest = [connection, account.lastFetchUnix].compactMap({ $0 }).max() else {
             return (String(localized: "Noch nie abgerufen"), nil)
         }
         let relative = Self.relativeSyncText(latest)
-        let exact = Date(timeIntervalSince1970: TimeInterval(latest)).formatted(date: .long, time: .shortened)
-        return (String(localized: "Abgerufen \(relative)"), exact)
+        var help = Date(timeIntervalSince1970: TimeInterval(latest)).formatted(date: .long, time: .shortened)
+        if let own = account.lastFetchUnix, own > (connection ?? .min) {
+            if let connection {
+                let whole = Self.relativeSyncText(connection)
+                help += "\n" + String(localized: "Nur dieses Konto abgerufen. Ganze Verbindung: \(whole)")
+            } else {
+                help += "\n" + String(localized: "Nur dieses Konto abgerufen. Ganze Verbindung noch nie.")
+            }
+        }
+        return (String(localized: "Abgerufen \(relative)"), help)
     }
 
     private static func relativeSyncText(_ unix: Int64) -> String {

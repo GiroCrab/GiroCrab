@@ -265,7 +265,11 @@ QtObject {
     property var selectedBookingID: null
     property var selectedBookingIDs: ({})
     // a newer selection (also a Strg-click) supersedes a pending Strg+A (#1696)
-    onSelectedBookingIDsChanged: { isSelectingAllBookings = false; selectAllAfterReload = false }
+    // the selected bookings beyond the loaded rows are read by id (`requestSelectionBookings`)
+    onSelectedBookingIDsChanged: {
+        isSelectingAllBookings = false; selectAllAfterReload = false
+        selectionReadAttempts = 0; Qt.callLater(requestSelectionBookings)
+    }
     onSelectedBookingIDChanged: {
         isSelectingAllBookings = false; selectAllAfterReload = false
         if (stickyBooking !== null && stickyBooking.id !== selectedBookingID) stickyBooking = null
@@ -392,14 +396,15 @@ QtObject {
             vaultState = "locked"
             unlock()
         } else {
-            openDemo()
+            openDemo(true)   // first start (makeDemoVault): always a fresh demo
         }
     }
 
     /// `openDemoVault()`: throw-away demo vault; the personal vault stays open in the background.
-    function openDemo() {
+    /// `fresh` (makeDemoVault: first start, empty own vault): never GIROCRAB_DEMO_VAULT.
+    function openDemo(fresh) {
         try {
-            core("open_demo")
+            core("open_demo", { fresh: fresh === true })
             vaultSwitched()
             lockPreview = false
             demoActive = true
@@ -439,7 +444,7 @@ QtObject {
                 if (r.account_count === 0 && !r.has_connections) {
                     // Nothing synced yet: show demo bookings so the UI can be judged.
                     defaults.hasRealData = "false"
-                    openDemo()
+                    openDemo(true)
                     toast = qsTr("Ihr Tresor ist noch leer – Sie sehen Demo-Daten")
                 } else {
                     // The key is there: "Buchungen werden geladen …" until the accounts are
@@ -501,6 +506,9 @@ QtObject {
     /// A different vault is in front (or none): answers still on their way belong to the old one.
     function vaultSwitched() {
         vaultGeneration++
+        // a report still waiting to be built holds the previous vault's rows: building it now
+        // would add this vault's daily balances; it is dropped with its notice
+        if (printBuildTimer.running) { printBuildTimer.stop(); printBuildTimer.args = null; printJob = null }
         revealTimer.stop()
         revealTimer.request++
         cancelLoad("revealBooking")
@@ -821,7 +829,8 @@ QtObject {
         ListBalances.reset(p)   // running balances (#577)
         bookings = keepingLingeringRow(p.transactions)
         const sticky = stickyBooking !== null && stickyBooking.id === selectedBookingID
-        if (selectedBookingID !== null && !sticky && !bookings.some(b => b.id === selectedBookingID))
+        if (selectedBookingID !== null && !sticky && !bookings.some(b => b.id === selectedBookingID)
+                && !(listSource && listSource.keeps(selectedBookingID)))
             // „Neue Umsätze“: no booking selected unasked, auto review would check it
             selectedBookingID = bookings.length && sidebarSelection !== "newBookings" ? bookings[0].id : null
         pruneMultiSelection()
@@ -853,7 +862,7 @@ QtObject {
         for (const b of bookings) visible[b.id] = true
         const kept = {}
         let n = 0
-        for (const k of keys) if (visible[k] || Number(k) === selectedBookingID) { kept[k] = true; n++ }
+        for (const k of keys) if (visible[k] || Number(k) === selectedBookingID || (listSource && listSource.keeps(Number(k)))) { kept[k] = true; n++ }
         if (n !== keys.length) selectedBookingIDs = kept
     }
     /// Re-reads one booking from the vault (independent of the list filter).
@@ -1662,10 +1671,19 @@ QtObject {
     readonly property real incomeThisMonth: selectionFlow ? selectionFlow.income : 0
     readonly property int bookingCountLabel: page ? page.total_count : bookings.length
     readonly property var selectedBooking: bookingByID(selectedBookingID)
+    /// The booking list's own model (BookingListModel), set by BookingStreamView while it pages
+    /// through every booking of the filter (all views but „Neue Umsätze“); null otherwise.
+    /// `booking(id)`, `neighbor(id, delta)`, `idsBetween(a, b)` reach every booking of the list,
+    /// not only the first page in `bookings` (`idsBetween` null: the range is selected later);
+    /// `keeps(id)`: the list still holds it after a reload with the same filter (an edit), so
+    /// the selection stays; `selectionStarted()`: a new selection action drops one still
+    /// waiting for its row.
+    property var listSource: null
     /// The listed booking with this id, or the sticky one (see stickyBooking).
     function bookingByID(id) {
         if (id === null || id === undefined) return null
         return bookings.find(b => b.id === id) || (stickyBooking !== null && stickyBooking.id === id ? stickyBooking : null)
+            || (listSource ? listSource.booking(id) : null)
     }
     readonly property var selectedAccount: sidebarSelection.startsWith("account:") ? (accountsByID[Number(sidebarSelection.slice(8))] || null) : null
 
@@ -1777,8 +1795,14 @@ QtObject {
 
     // MARK: selection / editing
     function selectBooking(id, toggle, extend, fromListClick) {
+        if (listSource) listSource.selectionStarted()
         const list = bookings.map(b => b.id)
-        if (extend && selectedBookingID !== null) {
+        if (extend && selectedBookingID !== null && listSource) {
+            // null: rows in between are not loaded yet; the list selects the whole range
+            // once their ids are there, never a part of it
+            const ids = listSource.idsBetween(selectedBookingID, id)
+            if (ids) { selectedBookingIDs = ids; selectedBookingID = id }
+        } else if (extend && selectedBookingID !== null) {
             const a = list.indexOf(selectedBookingID), b = list.indexOf(id)
             const ids = {}
             for (let i = Math.min(a, b); i <= Math.max(a, b); i++) ids[list[i]] = true
@@ -1786,7 +1810,10 @@ QtObject {
             selectedBookingID = id
         } else if (toggle) {
             const ids = Object.assign({}, selectedBookingIDs)
-            if (ids[id]) { delete ids[id]; selectedBookingIDs = ids; if (selectedBookingID === id) selectedBookingID = list.find(x => ids[x]) ?? null }
+            // the new focus: a remaining booking of the first page, else any remaining one (a range
+            // over unloaded rows keeps its other bookings selected)
+            if (ids[id]) { delete ids[id]; selectedBookingIDs = ids
+                           if (selectedBookingID === id) { const k = Object.keys(ids); selectedBookingID = list.find(x => ids[x]) ?? (k.length ? Number(k[0]) : null) } }
             else { ids[id] = true; selectedBookingIDs = ids; selectedBookingID = id }
         } else {
             const ids = {}; ids[id] = true
@@ -1831,6 +1858,8 @@ QtObject {
     /// so count, sum and every action on the selection cover all of them.
     function selectAllBookings() {
         if (sidebarSelection === "documents") return
+        // a range or row target still waiting must not replace the selection when it arrives
+        if (listSource) listSource.selectionStarted()
         // the previous list may still show while the new one loads: never select its rows,
         // select the new one's as soon as it is published
         if (isReloadingList()) { selectAllAfterReload = true; return }
@@ -1900,6 +1929,12 @@ QtObject {
     /// Moves in the order shown (AppModel+Selection.swift › moveSelection, visibleBookings):
     /// „Neue Umsätze“ groups by account and leaves checked bookings out.
     function moveSelection(delta) {
+        if (listSource) {
+            listSource.selectionStarted()
+            const n = listSource.neighbor(selectedBookingID, delta)
+            if (n !== null) { const ids = {}; ids[n] = true; selectedBookingIDs = ids; selectedBookingID = n }
+            return
+        }
         const list = sidebarSelection === "newBookings" ? newBookingSections().flatMap(s => s.bookings) : bookings
         if (!list.length) return
         const i = list.findIndex(b => b.id === selectedBookingID)
@@ -1920,6 +1955,7 @@ QtObject {
     /// Jump to `day` in the booking stream: that day, or the nearest earlier
     /// day with bookings (the balance of a quiet day comes from there).
     function jumpToDay(day) {
+        if (listSource) { scrollToDay(day); return }
         const scroll = () => {
             const target = dayGroups.find(g => g.date <= day) || dayGroups[dayGroups.length - 1]
             if (target) scrollToDay(target.date)
@@ -2021,7 +2057,46 @@ QtObject {
         }
         return null
     }
-    readonly property var selectedBookings: bookings.filter(b => !!selectedBookingIDs[b.id])
+    /// Selected bookings beyond the loaded rows (a range over unloaded pages), read by id from the
+    /// list model (`listSource.requestBookings`); dropped when the list reloads (an edit).
+    property var selectionExtra: ({})
+    /// Every selected booking known so far: the loaded rows, the sticky one and `selectionExtra`.
+    readonly property var selectedBookings: {
+        const byId = {}
+        for (const b of bookings) if (selectedBookingIDs[b.id]) byId[b.id] = b
+        if (stickyBooking !== null && selectedBookingIDs[stickyBooking.id]) byId[stickyBooking.id] = stickyBooking
+        for (const k in selectionExtra) if (selectedBookingIDs[k] && !byId[k]) byId[k] = selectionExtra[k]
+        return Object.keys(byId).map(k => byId[k])
+    }
+    readonly property int selectedCount: Object.keys(selectedBookingIDs).length
+    /// All selected bookings are read: sums, category and tags cover the whole selection.
+    readonly property bool selectionComplete: selectedBookings.length >= selectedCount
+    onBookingsChanged: { selectionExtra = ({}); Qt.callLater(requestSelectionBookings) }
+    /// Reads the selected bookings that no loaded row holds (once per change of the selection).
+    function requestSelectionBookings() {
+        if (!listSource || !listSource.requestBookings || selectedCount < 2) {
+            if (Object.keys(selectionExtra).length) selectionExtra = ({})
+            return
+        }
+        const have = {}
+        for (const b of selectedBookings) have[b.id] = true
+        const missing = Object.keys(selectedBookingIDs).filter(k => !have[k]).map(Number)
+        if (missing.length) listSource.requestBookings(missing)
+    }
+    /// A read that failed is tried again a few times; the selection stays incomplete meanwhile
+    /// (`selectionComplete`), so nothing acts on a part of it.
+    property int selectionReadAttempts: 0
+    property Timer selectionReadTimer: Timer { interval: 600; onTriggered: model.requestSelectionBookings() }
+    function addSelectionBookings(r) {
+        if (r.failed) {
+            if (selectionReadAttempts < 3) { selectionReadAttempts++; selectionReadTimer.restart() }
+            else toast = qsTr("Die Auswahl konnte nicht vollständig gelesen werden.")
+        }
+        const list = r.bookings
+        const x = Object.assign({}, selectionExtra)
+        for (const b of list) if (selectedBookingIDs[b.id]) x[b.id] = b
+        selectionExtra = x
+    }
     readonly property bool isMultiSelection: Object.keys(selectedBookingIDs).length > 1
     readonly property var flowLabels: ({ Consumption: qsTr("Konsum"), Income: qsTr("Einnahme"), Investment: qsTr("Investment"),
                                          Perk: qsTr("Perk"), Transfer: qsTr("Umbuchung"), Loan: qsTr("Darlehen") })
@@ -2946,11 +3021,11 @@ QtObject {
     function assetPrice(symbol, date) {
         try { const p = core("asset_price_on", { symbol: symbol, date: date }); return p ? p.value_cents : null } catch (e) { return null }
     }
-    /// Value of one piece of an item on `date` (gold: price × fine weight).
+    /// Value of one piece of an item on `date` (metal: price × fine weight).
     function assetUnitValue(itemID, date) {
         try { const v = core("asset_unit_value_on", { item_id: itemID, date: date }); return v === undefined ? null : v } catch (e) { return null }
     }
-    /// Fetches missing gold prices (no request without automatic items), off the GUI thread.
+    /// Fetches missing metal prices (no request without automatic items), off the GUI thread.
     /// `userInitiated` shows the outcome; the automatic runs stay quiet.
     function refreshAssetPrices(userInitiated) {
         if (!isUnlocked || assetRefreshing) return
@@ -2959,8 +3034,8 @@ QtObject {
             assetRefreshing = false
             if (r.requested) { reloadAccounts(); reloadHistory() }
             if (!userInitiated) return
-            if (r.error !== null) toast = qsTr("Goldpreis konnte nicht geladen werden: %1").arg(r.error)
-            else if (r.requested) toast = qsTr("Goldpreis aktualisiert")
+            if (r.error !== null) toast = qsTr("Metallkurse konnten nicht geladen werden: %1").arg(r.error)
+            else if (r.requested) toast = qsTr("Metallkurse aktualisiert")
         }, err => {
             assetRefreshing = false
             if (userInitiated) toast = parseCoreError(err).message
@@ -3521,7 +3596,8 @@ QtObject {
         { id: "Checking", text: qsTr("Girokonto") }, { id: "Savings", text: qsTr("Tagesgeld / Sparen") }, { id: "TimeDeposit", text: qsTr("Festgeld") },
         { id: "BuildingSavings", text: qsTr("Bausparen") },
         { id: "CreditCard", text: qsTr("Kreditkarte") }, { id: "PaymentService", text: qsTr("Zahlungsdienst") },
-        { id: "Brokerage", text: qsTr("Depot") }, { id: "Cash", text: qsTr("Bargeld") }, { id: "Loan", text: qsTr("Darlehen") }
+        { id: "Brokerage", text: qsTr("Depot") }, { id: "Cash", text: qsTr("Bargeld") }, { id: "Loan", text: qsTr("Darlehen") },
+        { id: "Order", text: qsTr("Bestellkonto") }
     ]
     function setAccountColor(id, hex) {
         if (run(() => { core("set_account_color", { account_id: id, color_hex: hex }); return true })) { reloadAccounts(); reloadBookings() }
@@ -3977,9 +4053,19 @@ QtObject {
     property var exportSaveRequest: null
     /// Built export files (one per account) waiting for the folder dialog (Main.qml).
     property var exportFolderRequest: null
+    /// AppModel+Loading.swift › exportAllowed (#2100, #2126): bookings may leave the app (export file,
+    /// printout or its PDF) only while privacy mode is off and the vault is open – privacy mode hides
+    /// amounts and personal data on screen, so no file or report may carry them (CWE-200). Checked when
+    /// a dialog opens and again right before a file is handed over or a report is built.
+    readonly property bool exportAllowed: !PrivacyMode.enabled && isUnlocked
+    /// Strg+P, the command palette, the print demo sheet.
+    function openPrintSheet() {
+        if (!exportAllowed) return
+        showPrintSheet = true
+    }
     /// Opens the export dialog; `selection`: use the current multi-/single selection (context menu).
     function openBookingExport(selection) {
-        if (!isUnlocked) return
+        if (!exportAllowed) return
         if (selection) {
             exportBookingIDs = Object.keys(selectedBookingIDs).map(Number)
             if (!exportBookingIDs.length && selectedBookingID !== null) exportBookingIDs = [selectedBookingID]
@@ -4015,28 +4101,38 @@ QtObject {
 
     // Printing (GitHub #53)
 
-    /// Everything the list shows (account, period, search, scope, status) without the list limit.
-    function printSource() {
-        if (!isUnlocked) return null
+    /// Everything the list shows (account, period, search, scope, status) without the list limit,
+    /// handed to `done` (null: nothing to print). Linux: loaded off the GUI thread, a list over
+    /// years held the window for seconds.
+    function printSource(done) {
+        if (!isUnlocked) { done(null); return }
         const filter = currentFilter()
         filter.limit = 0
-        try {
-            const rows = core("list_transactions", { filter: filter }).transactions.map(b => PrintReport.rowFromBooking(b))
-            const accounts = allAccounts.map(a => ({ id: a.id, name: a.name, iban: a.iban, balance_cents: a.balance_cents,
-                                                     balance_date: a.balance_date, currency: a.currency }))
-            // The list's own income/expense filter is named in the printout header.
-            const notes = directionFilter === "Income" ? [PrintReport.directionTitle("income")]
-                        : directionFilter === "Expense" ? [PrintReport.directionTitle("expenses")] : []
-            // and the tag filter (#228), as far as this list applies it
-            const tagNote = TagFilter.noteFor(filter)
-            if (tagNote !== "") notes.push(tagNote)
-            return { title: title, period_label: periodTitle, rows: rows, accounts: accounts, daily_balances: ({}),
-                     generated_at: new Date(), filter_notes: notes }
-        } catch (e) {
-            errorTitle = qsTr("Drucken nicht möglich")
-            errorMessage = e.message
-            return null
-        }
+        const gen = vaultGeneration
+        coreAsync("list_transactions", { filter: filter }, page => {
+            if (gen !== vaultGeneration) { done(null); return }
+            done(printReportOf(page, filter))
+        }, err => {
+            // a failure from a vault that is no longer shown must not raise (or replace) an error
+            if (gen === vaultGeneration) {
+                errorTitle = qsTr("Drucken nicht möglich")
+                errorMessage = parseCoreError(err).message
+            }
+            done(null)
+        })
+    }
+    function printReportOf(page, filter) {
+        const rows = page.transactions.map(b => PrintReport.rowFromBooking(b))
+        const accounts = allAccounts.map(a => ({ id: a.id, name: a.name, iban: a.iban, balance_cents: a.balance_cents,
+                                                 balance_date: a.balance_date, currency: a.currency }))
+        // The list's own income/expense filter is named in the printout header.
+        const notes = directionFilter === "Income" ? [PrintReport.directionTitle("income")]
+                    : directionFilter === "Expense" ? [PrintReport.directionTitle("expenses")] : []
+        // and the tag filter (#228), as far as this list applies it
+        const tagNote = TagFilter.noteFor(filter)
+        if (tagNote !== "") notes.push(tagNote)
+        return { title: title, period_label: periodTitle, rows: rows, accounts: accounts, daily_balances: ({}),
+                 generated_at: new Date(), filter_notes: notes }
     }
 
     /// End-of-day balances since `from` for each account (key = id) and combined (key 0).
@@ -4059,7 +4155,32 @@ QtObject {
     /// lays it out like WebKit on the Mac (Main.qml › WebPrinter.qml renders `printJob`
     /// into a PDF), then finishPrintJob() hands the PDF to the print dialog.
     property var printJob: null   // { html, path, job_name } while the report is rendered
+    /// Linux: the notice of the report on its way is drawn first (`printJob` without html),
+    /// then the report is built (seconds for some thousand bookings).
     function printReport(report, options) {
+        // never a report of hidden data (AppModel.exportAllowed), also when switched on meanwhile
+        if (!exportAllowed) return
+        printJob = { pages: PrintReport.pageEstimate(report.rows.length) }
+        printBuildTimer.args = [report, options]
+        printBuildTimer.restart()
+    }
+    // the arguments go before the build, so the report is not held a second time;
+    // a failed build takes the notice away instead of leaving the placeholder job behind
+    property Timer printBuildTimer: Timer { property var args; interval: 60
+        onTriggered: {
+            const a = args
+            args = null
+            try {
+                model.buildPrintJob(a[0], a[1])
+            } catch (e) {
+                model.printJob = null
+                model.errorTitle = qsTr("Drucken nicht möglich")
+                model.errorMessage = e.message || String(e)
+            }
+        } }
+    function buildPrintJob(report, options) {
+        // it runs after the sheet closed: privacy mode or a lock since then builds no report
+        if (!exportAllowed) { printJob = null; return }
         const r = Object.assign({}, report, { generated_at: new Date() })
         if (options.show_daily_balance && r.rows.length) {
             const earliest = r.rows.map(x => x.date).reduce((a, b) => (a < b ? a : b))
@@ -4070,33 +4191,54 @@ QtObject {
         try {
             assets = core("print_web_assets")
         } catch (e) {
+            printJob = null
             errorTitle = qsTr("Drucken nicht möglich"); errorMessage = e.message
             return null
         }
         if (!assets.pdf_supported) {
+            printJob = null
             errorTitle = qsTr("Drucken nicht möglich")
             errorMessage = qsTr("Zum Drucken fehlt das PDF-Modul von Qt (Paket „qt6-image-formats-plugin-pdf“).")
             return null
         }
         const tmp = decodeURIComponent(String(StandardPaths.writableLocation(StandardPaths.TempLocation)).replace(/^file:\/\//, ""))
         printJob = {
+            pages: PrintReport.pageEstimate(r.rows.length),
             html: PrintReport.html(r, options, "qrc:/qt/qml/GiroCrab/assets/app-icon.png", assets),
             path: tmp + "/girocrab-druck-" + Date.now() + ".pdf",
-            job_name: "GiroCrab – " + r.title + " – " + r.period_label
+            job_name: "GiroCrab – " + r.title + " – " + r.period_label,
+            generation: vaultGeneration
         }
         return "rendering"
     }
     /// WebPrinter.qml is done (or could not be loaded): print dialog, or the reason it failed.
+    /// Removes a rendered report that is not printed; a removal that fails is said (the report would
+    /// stay in the temp folder).
+    function discardPrintPdf(path) {
+        try { core("save_export_file", { from_path: path, discard: true }) }
+        catch (e) { errorTitle = qsTr("Drucken nicht möglich"); errorMessage = parseCoreError(e).message }
+    }
     function finishPrintJob(ok, failure) {
         const job = printJob
         printJob = null
         if (!job) return
+        // rendered for a vault that is no longer shown (locked or switched meanwhile): nothing of it
+        // leaves the app, neither to the printer nor as an export file
+        if (job.generation !== vaultGeneration) {
+            discardPrintPdf(job.path)
+            // a PDF export still waits for its answer: it ends, without a file and without a message
+            if (job.done) job.done(false, null, "")
+            return
+        }
         if (job.done) { job.done(ok, failure, job.path); return }   // PDF export (BookingExport.qml)
         if (!ok) {
             errorTitle = qsTr("Drucken nicht möglich")
             errorMessage = failure || qsTr("Der Bericht konnte nicht gesetzt werden.")
             return
         }
+        // rendering took a moment: privacy mode or a lock since then sends nothing to the printer,
+        // and the rendered PDF goes (AppModel.exportAllowed)
+        if (!exportAllowed) { discardPrintPdf(job.path); return }
         try {
             core("print_pdf", { path: job.path, job_name: job.job_name })
         } catch (e) {
@@ -4266,6 +4408,14 @@ QtObject {
         const all = allAccounts.filter(a => a.kind === "Checking" && a.iban !== "" && a.archived_unix === null && a.id !== source.id)
         const same = a => a.connection_id !== null && a.connection_id === source.connection_id
         return all.filter(same).concat(all.filter(a => !same(a)))
+    }
+    /// AppModel+Transfer.swift › ownTransferTargets(from:): own accounts an Umbuchung may go to,
+    /// shared by the transfer and the standing order form (#547, #1475): any account with an IBAN
+    /// that is not archived and not the sender; a savings account books to its own checking
+    /// accounts only (#582).
+    function ownTransferTargets(source) {
+        if (source && source.kind === "Savings") return internalTransferTargets(source)
+        return allAccounts.filter(a => a.iban !== "" && a.archived_unix === null && (!source || a.id !== source.id))
     }
     /// Checking accounts GiroCrab cannot send from (e.g. C24 via Enable Banking):
     /// the form ends with a GiroCode to scan in the bank's app instead of a TAN.
@@ -4741,17 +4891,21 @@ QtObject {
 
     // Transfer templates (PlanningUI.swift)
     function transferTemplates() { try { return core("list_transfer_templates") } catch (e) { return [] } }
-    function saveTransferTemplate(name) {
-        const d = transferDraft
+    /// Saves the recipient of the open form as a template: the transfer's, or with `standing` the
+    /// standing order's (#1475).
+    function saveTransferTemplate(name, standing) {
+        const d = standing ? Payments.standingDraft : transferDraft
         const c = parseCents(d.amountText)
         const t = { id: 0, name: name, recipient_name: d.name, recipient_iban: d.iban, recipient_bic: d.bic,
                     default_amount_cents: c !== null && c > 0 ? c : null, default_purpose: d.purpose }
         try { core("save_transfer_template", { template: t }) } catch (e) { transferError = e.message }
     }
-    function applyTransferTemplate(t) {
-        fillTransferDraft({ name: t.recipient_name, iban: groupedIBAN(t.recipient_iban), bic: t.recipient_bic,
-                            amountText: t.default_amount_cents !== null ? Fmt.plain(t.default_amount_cents) : "",
-                            purpose: t.default_purpose.slice(0, 140) })
+    function applyTransferTemplate(t, standing) {
+        const p = { name: t.recipient_name, iban: groupedIBAN(t.recipient_iban), bic: t.recipient_bic,
+                    amountText: t.default_amount_cents !== null ? Fmt.plain(t.default_amount_cents) : "",
+                    purpose: t.default_purpose.slice(0, 140) }
+        if (standing) Payments.fillStandingDraft(p)
+        else fillTransferDraft(p)
     }
     function deleteTransferTemplate(id) { try { core("delete_transfer_template", { id: id }) } catch (e) {} }
 
@@ -4764,6 +4918,13 @@ QtObject {
     property string settingsTab: "general"
     /// `--demo-settings banks:edit|add|remove`: sheet the bank settings open on appear.
     property string demoSettingsSheet: ""
+    /// AppVersionDisplay.text: the core version, the app version only when it differs (Sicherheit and
+    /// the line under every settings pane).
+    readonly property string versionText: {
+        const core = coreOrNull("core_version") || ""
+        const app = Qt.application.version
+        return app === "" || app === core ? core : core + " (App " + app + ")"
+    }
     function openSettings(tab) { if (tab) settingsTab = tab; showSettings = true }
     property bool showSyncLog: false
     property bool showHelp: false
@@ -5212,7 +5373,7 @@ QtObject {
         case "print":
             // Print dialog (GitHub #53) on last month's demo bookings.
             period = previousMonthPeriod()
-            showPrintSheet = true
+            openPrintSheet()
             break
         case "transfer": case "transfer-confirm": case "transfer-girocode": case "transfer-clipboard":
             if (transferAccounts.length) sidebarSelection = "account:" + transferAccounts[0].id
@@ -5292,6 +5453,7 @@ QtObject {
         // starts the B2C sign-in (302 to login.schwaebisch-hall.de), SchwaebischHallScripts.loginURL
         case "SchwaebischHall": return "https://www.schwaebisch-hall.de/bin/bshweb/authentication"
         case "EquatePlus": return "https://www.equateplus.com/EquatePlusParticipant2/?login"
+        case "UnionInvestment": return "https://anlegen.meindepot.union-investment.de/dashboard/super"
         case "Fnz": return "https://portal.fnz.de/"
         case "AmazonOrders": return "https://www.amazon.de/gp/css/order-history"
         case "TradeRepublic": return "https://app.traderepublic.com/login"
@@ -5312,6 +5474,8 @@ QtObject {
         case "Quirion": return ["banking.quirion.de"]
         case "SchwaebischHall": return ["www.schwaebisch-hall.de", "login.schwaebisch-hall.de"]
         case "EquatePlus": return ["www.equateplus.com", "www.emea.equateplus.com", "www.na.equateplus.com"]
+        // sign-in (Keycloak) and API run on service.*; the captcha on frcapi.com is a sub-resource
+        case "UnionInvestment": return ["anlegen.meindepot.union-investment.de", "service.meindepot.union-investment.de"]
         case "TradeRepublic": return ["traderepublic.com"]
         // sign-in host included: its cookies are this login's session (kept in the vault)
         case "Advanzia": return ["mein.advanzia.com", "id.advanzia.com"]
@@ -5343,7 +5507,7 @@ QtObject {
     /// under "Erweitert" *and* the credentials are set (PortalUI.swift › usesPortal).
     function usesPortalLogin(c) {
         if (isMagicDemoLogin(c.login_name)) return false
-        if (!isDemo && ["Advanzia", "AmazonOrders", "Fnz", "Quirion", "SchwaebischHall", "EquatePlus"].indexOf(c.connector) >= 0) return true
+        if (!isDemo && ["Advanzia", "AmazonOrders", "Fnz", "Quirion", "SchwaebischHall", "EquatePlus", "UnionInvestment"].indexOf(c.connector) >= 0) return true
         if (isDemo || (c.connector !== "AmericanExpress" && c.connector !== "AmazonVisa")) return false
         const optIn = settingEntry(enableBankingOptInKey(c.connector))
         // the card's own application (#824) or the default one

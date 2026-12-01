@@ -718,6 +718,7 @@ impl FetchResult {
         self.holdings_fetched.retain(|r| keep(r));
         self.balances_unknown.retain(|r| keep(r));
         self.balances_reported.retain(|r| keep(r));
+        self.holds_incomplete.retain(|r| keep(r));
         self.security_transactions.retain(|t| keep(&t.account_ref));
         self.standing_orders.retain(|o| keep(&o.account_ref));
         self.standing_orders_fetched.retain(|r| keep(r));
