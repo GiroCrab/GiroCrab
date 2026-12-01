@@ -76,6 +76,10 @@ private struct VaultBackupPresenter: ViewModifier {
     @Environment(AppModel.self) private var model
     @State private var flow = VaultBackupFlow()
 
+    private var backupAllowed: Bool {
+        model.hasOwnVault && !AppDefaults.store.bool(forKey: PrivacyMode.enabledKey)
+    }
+
     func body(content: Content) -> some View {
         @Bindable var flow = flow
         content
@@ -85,7 +89,9 @@ private struct VaultBackupPresenter: ViewModifier {
                 case .backup:
                     BackupPasswordSheet(restoring: false) { password in
                         Task {
+                            guard backupAllowed else { return }
                             guard let data = await model.makeBackup(password: password) else { return }
+                            guard backupAllowed else { return }
                             flow.document = VaultBackupDocument(data: data)
                             flow.exporting = true
                         }
