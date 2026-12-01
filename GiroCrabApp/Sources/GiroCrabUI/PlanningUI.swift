@@ -740,7 +740,7 @@ struct CashflowCard: View {
                 hoverCard(row, income: income, expense: expense)
             }
         }
-        .sheet(item: $selectedBar) { selection in
+        .capturableSheet(item: $selectedBar) { selection in
             CashflowBookingDetailSheet(selection: selection, accountIds: accountIds,
                                        respectInTotal: model.sidebarSelection?.usesTotalsContext ?? true)
         }
