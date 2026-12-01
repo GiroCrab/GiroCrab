@@ -7520,7 +7520,19 @@ fn category_edits_separate_twins_with_their_own_rule_colour_and_role() {
     assert_eq!(first.counterparties, ["Kaufhaus Muster", "REWE Markt"]);
     assert_eq!(second.counterparties, ["Bäckerei Schmidt"]);
     assert_eq!((first.booking_count, second.booking_count), (2, 1));
-    assert_eq!(second.account_names, ["Girokonto"]);
+    let giro = p.accounts.iter().find(|a| a.name == "Girokonto").unwrap();
+    let in_accounts = |c: &MoneyMoneyDbCategory| -> Vec<(i64, u32)> {
+        c.accounts
+            .iter()
+            .map(|a| (a.mm_id, a.booking_count))
+            .collect()
+    };
+    assert_eq!(in_accounts(first), [(giro.mm_id, 2)]);
+    assert_eq!(in_accounts(second), [(giro.mm_id, 1)]);
+    assert!(
+        p.category_group_paths
+            .contains(&vec!["Wohnen".to_string(), "Nebenkosten".to_string()])
+    );
     assert_eq!(second.first_date.as_deref(), Some("2026-03-06"));
     assert!(first.has_rule && second.has_rule);
 

@@ -270,6 +270,11 @@ pub struct MoneyMoneyDbPreview {
     #[uniffi(default = [])]
     #[cfg_attr(feature = "serde", serde(default))]
     pub categories: Vec<MoneyMoneyDbCategory>,
+    /// Paths of the database's category groups, outermost first, including
+    /// empty ones: where `category_edits` can move a category (#2260).
+    #[uniffi(default = [])]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub category_group_paths: Vec<Vec<String>>,
     /// The database file that was read (inside the folder, if one was given).
     pub database_path: String,
     /// Statements / bank documents (PDF) listed in the database.
@@ -313,10 +318,20 @@ pub struct MoneyMoneyDbCategory {
     pub last_date: Option<String>,
     /// It has an assignment rule the import takes over.
     pub has_rule: bool,
-    /// Accounts with bookings in it, the most bookings first (at most 3).
-    pub account_names: Vec<String>,
+    /// Accounts with bookings in it, the most bookings first. The editor
+    /// sums them per account group (`MoneyMoneyDbAccount::group_name`).
+    pub accounts: Vec<MoneyMoneyDbCategoryAccount>,
     /// The most frequent counterparties of its bookings (at most 3).
     pub counterparties: Vec<String>,
+}
+
+/// Bookings of one category in one account of the database (#2260).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MoneyMoneyDbCategoryAccount {
+    /// `MoneyMoneyDbAccount::mm_id`
+    pub mm_id: i64,
+    pub booking_count: u32,
 }
 
 /// Where one category of the database goes (#2260): its new path, outermost
@@ -3281,17 +3296,11 @@ fn category_items(src: &Source) -> Vec<MoneyMoneyDbCategory> {
         }
     }
     // most first, then by key for a stable order
-    fn top<K: Ord + Copy>(counts: &HashMap<K, u32>) -> Vec<K> {
+    fn ranked<K: Ord + Copy>(counts: &HashMap<K, u32>) -> Vec<(K, u32)> {
         let mut v: Vec<(K, u32)> = counts.iter().map(|(k, n)| (*k, *n)).collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        v.into_iter().take(3).map(|(k, _)| k).collect()
+        v
     }
-    let account_name = |id: i64| {
-        src.accounts
-            .iter()
-            .find(|a| a.id == id)
-            .map(|a| src.account_name(a))
-    };
     src.categories
         .items
         .iter()
@@ -3304,13 +3313,17 @@ fn category_items(src: &Source) -> Vec<MoneyMoneyDbCategory> {
                 first_date: s.first.and_then(unix_to_date),
                 last_date: s.last.and_then(unix_to_date),
                 has_rule: c.rule.is_some(),
-                account_names: top(&s.accounts)
+                accounts: ranked(&s.accounts)
                     .into_iter()
-                    .filter_map(account_name)
+                    .map(|(mm_id, booking_count)| MoneyMoneyDbCategoryAccount {
+                        mm_id,
+                        booking_count,
+                    })
                     .collect(),
-                counterparties: top(&s.counterparties)
+                counterparties: ranked(&s.counterparties)
                     .into_iter()
-                    .map(crate::text::clean_bank_text)
+                    .take(3)
+                    .map(|(name, _)| crate::text::clean_bank_text(name))
                     .collect(),
             }
         })
@@ -3614,6 +3627,7 @@ fn preview(
         replaces_starter_categories: replaces,
         ambiguous_category_paths: ambiguous_category_paths(conn, src, !replaces)?,
         categories: category_items(src),
+        category_group_paths: src.categories.group_paths.clone(),
         transfer_template_count: templates::usable_count(&src.templates),
         // the rule of `import_account`; soft-deleted ones too, the import revives them
         owned_account_ids: conn
