@@ -3,7 +3,7 @@
 
 `docs/ui-screens.tsv` hält je Screen:
   kind       main (Hauptbereich der App), settings (Einstellungs-Tab oder -Sheet)
-  view       Name; die Namen der `MainColumn`-Fälle (AppModelTypes.swift) kommen als `main` vor
+  view       Name der Ansicht, je Art einmalig; bei `main` heißen die Bereiche wie die `MainColumn`-Fälle (AppModelTypes.swift)
   source     Swift-Datei in GiroCrabApp/Sources/GiroCrabUI, in der der Screen lebt
   launch     Startargumente nach `--demo-seed`, z. B. `--view geplant`; `-` = keiner
   platforms  wo der Startweg funktioniert (bei `-`: wo es den Screen gibt)
@@ -65,7 +65,9 @@ def listing(platform, rank, as_json):
         print(json.dumps(out, ensure_ascii=False, indent=1))
     else:
         for o in out:
-            print(f"{o['rank']} {o['kind']:8} {o['view']:24} {o['source']:30} {shlex.join(o['launch'][1:]) if o['launch'] else '-'}")
+            route = shlex.join(o["launch"][1:]) if o["launch"] else "-"
+            test = f"  [{o['test']} auf {','.join(o['test_platforms'])}]" if o["test"] else ""
+            print(f"{o['rank']} {o['kind']:8} {o['view']:24} {','.join(o['platforms']):16} {o['source']:30} {route}{test}")
         print(f"{len(out)} Einträge")
     return 0
 

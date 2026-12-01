@@ -42,10 +42,16 @@ class UiScreensTests(unittest.TestCase):
         _, out = with_table(table, lambda: ui.listing("macos", 3, True))
         self.assertEqual(json.loads(out)[0]["test_platforms"], ["ios", "ipados"])  # der Test läuft nur auf iPhone/iPad
 
-    def test_text_output_counts_entries_and_quotes_arguments(self):
-        _, out = with_table(HEADER + "\nmain\ta\tRootView.swift\t--select 'Muster Konto'\tios\t-\t1\n", lambda: ui.listing("ios", 3, False))
-        self.assertIn("1 Einträge", out)
-        self.assertIn("--select 'Muster Konto'", out)
+    def test_text_output_shows_platforms_route_and_test(self):
+        table = (HEADER + "\nmain\ta\tRootView.swift\t--select 'Muster Konto'\tmacos,ios\t-\t1\n"
+                 "main\tsidebar\tSidebarView.swift\t-\tios,ipados\tNavigationTests/testSidebarOpens\t1\n")
+        _, out = with_table(table, lambda: ui.listing(None, 3, False))
+        lines = out.splitlines()
+        self.assertIn("macos,ios", lines[0])
+        self.assertIn("--select 'Muster Konto'", lines[0])
+        self.assertIn("ios,ipados", lines[1])
+        self.assertTrue(lines[1].endswith("-  [NavigationTests/testSidebarOpens auf ios,ipados]"), lines[1])
+        self.assertEqual(lines[2], "2 Einträge")
 
     def test_a_broken_table_is_an_error_not_an_empty_list(self):
         for text, expected in [("", "Kopfzeile"), (HEADER + "\n", "keine Zeilen"), (HEADER + "\nmain\ta\n", "docs/ui-screens.tsv:2"),
