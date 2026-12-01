@@ -796,7 +796,8 @@ struct ConnectionEditSheet: View {
             if revealed.contains(key) {
                 revealed.remove(key)
             } else {
-                if (values[key] ?? "").isEmpty {
+                // PayPal fields hold this login's set already; the default must not slip in (#1846)
+                if (values[key] ?? "").isEmpty, !isPayPalKey(key) {
                     values[key] = key == Self.ebPemKey ? model.connectionEnableBankingKey(connection.id) : model.revealSetting(key)
                 }
                 revealed.insert(key)

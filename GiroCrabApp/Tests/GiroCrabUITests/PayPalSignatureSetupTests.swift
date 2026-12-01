@@ -83,6 +83,15 @@ final class PayPalSignatureSetupTests: XCTestCase {
         XCTAssertEqual(model.payPalCredentials(eur + 1)["paypal.api_username"], "usd")
     }
 
+    func testTheSetupFormFillsTheLoginsOwnSet() {
+        model.saveSetting(AppModel.payPalOwnKey("paypal.api_signature", connection.id), "sig-own")
+        model.completeSetup(SetupRequest(connection: connection, keys: ["paypal.api_username", "paypal.api_password"]),
+                            values: ["paypal.api_username": "own"])
+        XCTAssertEqual(model.missingSettings(for: connection), ["paypal.api_password"])
+        XCTAssertEqual(model.revealSetting(AppModel.payPalOwnKey("paypal.api_username", connection.id)), "own")
+        XCTAssertEqual(model.revealSetting("paypal.api_username"), "")
+    }
+
     func testPasswordAndSignatureAreEnteredMasked() {
         for key in ["paypal.api_password", "paypal.api_signature"] {
             XCTAssertTrue(AppModel.isSecretSetting(key, model.settingEntry(key)), key)

@@ -414,7 +414,15 @@ extension AppModel {
 
     /// Saves the setup form and continues with the sync.
     func completeSetup(_ request: SetupRequest, values: [String: String]) {
-        for (k, v) in values where !v.trimmingCharacters(in: .whitespaces).isEmpty {
+        let filled = values.filter { !$0.value.trimmingCharacters(in: .whitespaces).isEmpty }
+        let payPal = request.connection.connector == .payPal
+            ? filled.filter { Self.payPalCredentialKeys.contains($0.key) } : [:]
+        if !payPal.isEmpty {
+            // into the login's own set, completed from the set it fetches with (#1846)
+            savePayPalCredentials(payPalCredentials(request.connection.id).merging(payPal) { $1 },
+                                  for: request.connection.id)
+        }
+        for (k, v) in filled where payPal[k] == nil {
             saveSetting(k, v)
         }
         setupRequest = nil
