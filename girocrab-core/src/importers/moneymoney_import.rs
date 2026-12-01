@@ -1560,6 +1560,49 @@ pub(crate) fn merge_rows(
 /// the one closest in date wins; among equally close ones that the bank cannot tell
 /// apart either (see [`same_twin`]), the first is taken – the second bank booking then
 /// finds the other. Anything else stays ambiguous and yields `None`.
+// Scalable's direct feed and MoneyMoney use different trade descriptions.
+fn scalable_trade_twin(bank: &str, imported: &str, bank_name: &str) -> bool {
+    let Some((prefix, quantity)) = bank.rsplit_once(" × ") else {
+        return false;
+    };
+    let Some(isin) = prefix.split_whitespace().last() else {
+        return false;
+    };
+    if isin.len() != 12 || !isin.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+        return false;
+    }
+    let imported = imported.trim();
+    let Some((prefix, unit)) = imported.rsplit_once(char::is_whitespace) else {
+        return false;
+    };
+    if !unit.eq_ignore_ascii_case("Stk") && !unit.eq_ignore_ascii_case("Stk.") {
+        return false;
+    }
+    let Some((security, imported_quantity)) = prefix.trim_end().rsplit_once(char::is_whitespace) else {
+        return false;
+    };
+    let parse = |s: &str| s.replace(',', ".").parse::<f64>().ok();
+    let (Some(a), Some(b)) = (parse(quantity), parse(imported_quantity)) else {
+        return false;
+    };
+    if !a.is_finite() || !b.is_finite() || a <= 0.0 || b <= 0.0 || (a - b).abs() > 0.0000005 {
+        return false;
+    }
+    let security = fold(security);
+    let bank_name = fold(bank_name);
+    security.contains(&fold(isin))
+        || (bank_name.len() >= 12 && security == bank_name)
+}
+
+#[test]
+fn scalable_trade_description_matching() {
+    let bank = "Sparplan · IE00B8GKDB10 × 0.931214";
+    let name = "Vanguard FTSE All-World High Dividend Yield (Dist)";
+    assert!(scalable_trade_twin(bank, "Vanguard FTSE All-World High Dividend Yield (Dist) 0.931214 Stk", name));
+    assert!(!scalable_trade_twin(bank, "Vanguard FTSE All-World High Dividend Yield (Dist) 0.931215 Stk", name));
+    assert!(!scalable_trade_twin(bank, "Vanguard Other Fund 0.931214 Stk", "Vanguard"));
+}
+
 fn find_twin(
     conn: &Connection,
     account_id: i64,
@@ -1590,6 +1633,11 @@ fn find_twin(
     // bank sends "Müller"; the tax lines keep their own normalisation
     let (n_iban, n_name, n_purpose) = (norm(iban), fold(name), fold(purpose));
     let (tax_name, tax_purpose) = (norm(name), norm(purpose));
+    let scalable: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ?1 AND external_ref LIKE 'sc:cash:%')",
+        [account_id],
+        |r| r.get(0),
+    )?;
     let mut hits = Vec::new();
     for row in rows {
         let t = row?;
@@ -1606,7 +1654,7 @@ fn find_twin(
                 || (tax_name.is_empty()
                     && same_tax_line(&tax_purpose, &norm(&t.name), &norm(&t.purpose)))
         };
-        if ok {
+        if ok || (scalable && t.days == 0 && scalable_trade_twin(purpose, &t.purpose, name)) {
             hits.push(t);
         }
     }
