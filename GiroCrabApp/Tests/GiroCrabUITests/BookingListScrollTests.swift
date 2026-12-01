@@ -13,6 +13,10 @@ final class BookingListScrollTests: XCTestCase {
     private var window: NSWindow!
 
     override func setUp() async throws {
+        // The CI screen is 1024×768: the window shrinks to 622 pt of content, and the full header
+        // (chart, KPI tiles) leaves the list about 30 pt, less than a row (#2269). The minimised
+        // header gives it room; scrolling does not depend on the header.
+        UserDefaults.standard.set(true, forKey: ViewLayout.compactHeaderKey)
         model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 800),
                           styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -28,6 +32,7 @@ final class BookingListScrollTests: XCTestCase {
         window.contentView = nil
         window = nil
         model = nil
+        UserDefaults.standard.removeObject(forKey: ViewLayout.compactHeaderKey)
     }
 
     private func wait(for what: String, file: StaticString = #filePath, line: UInt = #line,
@@ -61,15 +66,19 @@ final class BookingListScrollTests: XCTestCase {
         XCTAssertEqual(unchanged, 30, "the list does not stand still", file: file, line: line)
     }
 
-    /// The main column's list is the leftmost one, whatever the window and text size: the inspector
-    /// is to its right. The height leaves out the filter row of the header, which scrolls sideways.
+    /// The main column's list is the leftmost one that scrolls vertically, whatever the window and
+    /// text size: the inspector is to its right, and the filter row of the header only scrolls
+    /// sideways. Not a minimum height: a tall header once left the list below it (#2269).
     private func list() throws -> NSScrollView {
         func scrollViews(_ view: NSView) -> [NSScrollView] {
             (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
         }
         func left(_ view: NSView) -> CGFloat { view.convert(view.bounds, to: nil).minX }
         let candidates = scrollViews(try XCTUnwrap(window.contentView))
-            .filter { !($0.documentView is NSTableView) && $0.frame.height > 60 }
+            .filter { view in
+                guard let document = view.documentView, !(document is NSTableView) else { return false }
+                return document.frame.height > view.contentView.bounds.height
+            }
         return try XCTUnwrap(candidates.min { left($0) < left($1) })
     }
 
