@@ -272,7 +272,7 @@ public protocol BankingPolicyFetcher: Sendable {
 /// Non-synchronised keychain item: survives `brew uninstall --zap`, deleting
 /// Application Support and reinstalling (anti-rollback of `sequence`).
 public struct KeychainBankingPolicyStore: BankingPolicyStore {
-    let service = "de.girocrab.banking-policy"
+    let service = AppVariant.keychainService("de.girocrab.banking-policy")
     let account = "policy"
 
     public init() {}
@@ -522,7 +522,7 @@ public final class BankingPolicy {
     /// Where debug builds keep the policy instead of the keychain item.
     static var debugStoreURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("GiroCrab", isDirectory: true)
+            .appendingPathComponent(AppVariant.folderName, isDirectory: true)
             .appendingPathComponent("banking-policy-debug.json")
     }
 

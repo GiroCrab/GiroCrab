@@ -5,7 +5,9 @@ import Foundation
 /// different folder name; its data is COPIED (never moved or deleted) into
 /// "GiroCrab" once, and only when that folder is still empty.
 enum ICloudFolderMigration {
-    static let folderName = "GiroCrab"
+    /// "GiroCrab"; a test copy next to the official app (`AppVariant`) syncs via "GiroCrab Test",
+    /// so it never writes into the official app's folder.
+    static var folderName: String { AppVariant.folderName }
     /// Name of the former folder. Internal only, never shown in the UI.
     static let legacyFolderName = "moneymoney"
 
@@ -25,10 +27,12 @@ enum ICloudFolderMigration {
     /// Decides the folder inside `cloudDocs` (iCloud Drive root) and migrates if due.
     /// With `create`, a new "GiroCrab" folder is created when neither exists.
     /// `migratedByThisApp`: this app copied the data before (a vault in "GiroCrab" is then its own).
-    static func resolve(cloudDocs: URL, create: Bool = true, migratedByThisApp: Bool = false, fm: FileManager = .default) -> Resolution {
+    /// `migratesLegacy`: a test copy leaves the former folder alone (it belongs to the official app).
+    static func resolve(cloudDocs: URL, create: Bool = true, migratedByThisApp: Bool = false,
+                        migratesLegacy: Bool = !AppVariant.isTest, fm: FileManager = .default) -> Resolution {
         let new = cloudDocs.appendingPathComponent(folderName, isDirectory: true)
         let old = cloudDocs.appendingPathComponent(legacyFolderName, isDirectory: true)
-        guard SyncFolder.containsVault(old) else {
+        guard migratesLegacy, SyncFolder.containsVault(old) else {
             if create { try? fm.createDirectory(at: new, withIntermediateDirectories: true) }
             return Resolution(url: new, conflict: false)
         }

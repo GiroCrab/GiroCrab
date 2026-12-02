@@ -18,7 +18,7 @@ extension AppModel {
 
     nonisolated private static let defaultLocalApiSocketPath: String = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        return base.appendingPathComponent("GiroCrab/local-api/girocrab.sock").path
+        return base.appendingPathComponent(AppVariant.folderName + "/local-api/girocrab.sock").path
     }()
 
     #if os(macOS)
