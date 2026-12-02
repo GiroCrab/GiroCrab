@@ -259,14 +259,16 @@ fn login_form(html: &str, page: &url::Url) -> CoreResult<Login> {
 
 /// The URL's session prefix: the first path segment in parentheses, like
 /// `(e1)`. The SPA repeats it in every request's `X-EOX-Session` header.
-fn session_prefix_of(page: &url::Url) -> String {
+/// A page without such a segment fails the check – an empty header or a
+/// session-less redemption route would silently break the approval (#2307).
+fn session_prefix_of(page: &url::Url) -> CoreResult<String> {
     page.path()
         .trim_start_matches('/')
         .split('/')
         .next()
         .filter(|s| s.starts_with('(') && s.ends_with(')'))
-        .unwrap_or_default()
-        .to_string()
+        .map(str::to_string)
+        .ok_or_else(page_changed)
 }
 
 /// The SPA base the snapshot scripts build from the reached URL: the session
@@ -583,7 +585,14 @@ impl PortalConnector {
         let status = response.status();
         let body = crate::connectors::read_text_limited(response).await?;
         if !status.is_success() {
-            return Ok(None);
+            // The portal refuses the poll with HTTP 400 while this challenge
+            // is not the active one: the caller falls back to the start
+            // challenge and keeps waiting. Every other failure is surfaced
+            // instead of being mistaken for patience (#2307, review).
+            if status.as_u16() == 400 {
+                return Ok(None);
+            }
+            return Err(rejected(status));
         }
         let v = serde_json::from_str::<Value>(&body).map_err(|_| page_changed())?;
         Ok(Some(v))
@@ -609,7 +618,9 @@ impl PortalConnector {
         if !status.is_success() {
             return Err(rejected(status));
         }
-        let _ = crate::connectors::read_text_limited(response).await?;
+        // A failed body read must not undo a redeemed token: the session may
+        // be ready regardless, the overview decides next (#2307, review).
+        let _ = crate::connectors::read_text_limited(response).await;
         // The token redeemed the session: approval polling is done, its
         // challenge is consumed; only the overview decides from here
         // (#2307).
@@ -1153,7 +1164,7 @@ impl BankConnector for PortalConnector {
         let rest_base = rest_base_of(&reached)?;
         self.pdf_base = Some(pdf_base_of(&rest_base));
         self.rest_base = Some(rest_base);
-        self.eox_session = session_prefix_of(&reached);
+        self.eox_session = session_prefix_of(&reached)?;
         self.client = Some(client);
         // The approval push is only sent when the portal's SPA asks for it:
         // after the login it posts this call (no body), which returns the
