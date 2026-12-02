@@ -99,6 +99,9 @@ struct MoneyMoneyDatabaseImportView: View {
     /// Rows selected in the account table (Space toggles their import).
     @State private var tableSelection = Set<Int64>()
     @State private var importCategories = true
+    /// The database's categories with the user's moves and new names (#2260).
+    @State private var categoryTree: MoneyMoneyCategoryTree?
+    @State private var showCategoryTree = false
     /// The search on this Mac for PDFs the statements folder lacks (#2260); it runs in the
     /// background once the accounts step shows.
     @State private var statementSearch = StatementSearch.idle
@@ -155,6 +158,10 @@ struct MoneyMoneyDatabaseImportView: View {
                 password = "demo-passwort"
                 apply(demo)
                 step = .accounts
+                if model.options.demoSheetName == "moneymoney-db:categories" { // screenshots
+                    step = .banks
+                    showCategoryTree = true
+                }
             }
         }
         .onDisappear { password = "" }
@@ -279,7 +286,14 @@ struct MoneyMoneyDatabaseImportView: View {
 
     /// Categories are to be imported, but some paths name no single category.
     private var categoriesAmbiguous: Bool {
-        importCategories && !ambiguousCategoryPaths.isEmpty
+        guard importCategories else { return false }
+        guard let tree = currentCategoryTree else { return !ambiguousCategoryPaths.isEmpty }
+        return !tree.isResolved
+    }
+
+    /// The category tree against the chosen accounts' ambiguous paths.
+    private var currentCategoryTree: MoneyMoneyCategoryTree? {
+        categoryTree?.with(ambiguousPaths: ambiguousCategoryPaths)
     }
 
     /// The tree's ambiguous paths plus those of the chosen accounts' bookings (#2133).
@@ -482,6 +496,9 @@ struct MoneyMoneyDatabaseImportView: View {
     private func dataSection(_ p: MoneyMoneyDbPreview) -> some View {
         Section {
             Toggle("Kategorien und Regeln (\(p.categoryPaths.count))", isOn: $importCategories)
+            if importCategories, let tree = currentCategoryTree {
+                categoryTreeButton(tree)
+            }
             Toggle("Notizen (\(p.notesCount))", isOn: $importNotes)
             let groupCount = Set(p.accounts.map(\.groupName).filter { !$0.isEmpty }).count
             if groupCount > 0 {
@@ -495,7 +512,11 @@ struct MoneyMoneyDatabaseImportView: View {
             Text("Daten").appSectionHeader()
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
-                if categoriesAmbiguous {
+                if let tree = currentCategoryTree, importCategories, !tree.unsolvablePaths.isEmpty {
+                    // ambiguous paths no category of the database is on: the editor cannot solve them
+                    footerText("Nicht eindeutige Kategorien: \(tree.unsolvablePaths.joined(separator: ", ")). Dort haben mehrere Kategorien denselben Namen, auch bei anderer Groß- und Kleinschreibung. Benennen Sie sie in GiroCrab eindeutig um, oder übernehmen Sie die Kategorien nicht.")
+                        .sensitive(.labels)
+                } else if currentCategoryTree == nil, categoriesAmbiguous {
                     // the import refuses them (#1992); category names are labels
                     footerText("Nicht eindeutige Kategorien: \(ambiguousCategoryPaths.joined(separator: ", ")). Dort haben mehrere Kategorien denselben Namen, auch bei anderer Groß- und Kleinschreibung. Benennen Sie sie in GiroCrab oder in dem Programm, das die Datenbank erstellt hat, eindeutig um, oder übernehmen Sie die Kategorien nicht.")
                         .sensitive(.labels)
@@ -504,6 +525,29 @@ struct MoneyMoneyDatabaseImportView: View {
                     footerText("Die Kategorien ersetzen die GiroCrab-Startkategorien – Ihr Tresor enthält noch keine Buchungen.")
                 }
             }
+        }
+    }
+
+    /// Opens the category tree editor; counts the categories and, in red, the conflicts left.
+    private func categoryTreeButton(_ tree: MoneyMoneyCategoryTree) -> some View {
+        let conflicts = tree.conflicts.count
+        return HStack {
+            Button("Kategorien prüfen und ordnen (\(tree.entries.count)) …") { showCategoryTree = true }
+                .sensitive(.amounts)
+            Spacer()
+            if conflicts > 0 {
+                Label("Konflikte: \(conflicts)", systemImage: "exclamationmark.triangle.fill")
+                    .appFont(.callout).foregroundStyle(Theme.negative)
+                    .sensitive(.amounts)
+            } else if !tree.categoryEdits.isEmpty {
+                Text("\(tree.categoryEdits.count) geändert").appFont(.callout).foregroundStyle(Theme.secondary)
+                    .sensitive(.amounts)
+            }
+        }
+        .capturableSheet(isPresented: $showCategoryTree) {
+            MoneyMoneyCategoryTreeEditor(
+                tree: Binding(get: { currentCategoryTree ?? tree }, set: { categoryTree = $0 }),
+                accounts: preview?.accounts ?? [])
         }
     }
 
@@ -1079,6 +1123,10 @@ struct MoneyMoneyDatabaseImportView: View {
             c[a.mmId] = choices[a.mmId]?.refreshed(by: a) ?? Choice.suggested(a)
         }
         choices = c
+        // the tree's edits survive a preview read again (statements folder)
+        categoryTree = p.categories.isEmpty ? nil
+            : categoryTree?.refreshed(categories: p.categories, groupPaths: p.categoryGroupPaths, ambiguousPaths: [])
+                ?? MoneyMoneyCategoryTree(categories: p.categories, groupPaths: p.categoryGroupPaths, ambiguousPaths: [])
     }
 
     // MARK: - Actions
@@ -1100,6 +1148,7 @@ struct MoneyMoneyDatabaseImportView: View {
             statementFiles = []
             preview = nil
             choices = [:]
+            categoryTree = nil
             bankChoice = [:]
             error = nil
         }
@@ -1225,7 +1274,8 @@ struct MoneyMoneyDatabaseImportView: View {
             statementsDir: (statementsURL ?? MoneyMoneyLocations.autoStatementsDirectory(near: url))?.path,
             bankChoices: preview.banks.map { MoneyMoneyDbBankChoice(mmBankId: $0.mmId, connection: chosenOption($0)) },
             importTransferTemplates: importTemplates && preview.transferTemplateCount > 0,
-            extraStatementFiles: statementFiles)
+            extraStatementFiles: statementFiles,
+            categoryEdits: importCategories ? categoryTree?.categoryEdits ?? [] : [])
         let statements = statementsURL
         let pw = password
         progress.value = MoneyMoneyDbImportProgress(fraction: 0, accountIndex: 0, accountCount: 0, accountName: "", bookingsDone: 0, bookingsTotal: 0, documentsDone: 0, documentsTotal: 0)
@@ -1364,7 +1414,7 @@ extension AppModel {
             acc(6, "Reisekasse USD", "Musterbank", "12345678", number: "1000200", currency: "USD", kind: .checking, count: 38,
                 from: "2019-07-10", to: "2025-09-22", balance: 310_75, group: "", bankId: 4),
             acc(7, "C24 Smartkonto", "C24 Bank", "50024024", iban: "DE02500105170137075030", kind: .checking, count: 57,
-                from: "2024-03-01", to: "2026-11-07", balance: 1_840_12, bankId: 5),
+                from: "2024-03-01", to: "2026-11-07", balance: 1_840_12, group: "Ferienwohnung", bankId: 5),
         ]
         func direct(_ via: MoneyMoneyDbConnectionVia, _ kind: ConnectorKind, _ key: String) -> MoneyMoneyDbConnectionOption {
             MoneyMoneyDbConnectionOption(via: via, connector: kind, key: key, psd2Bank: nil)
@@ -1392,11 +1442,32 @@ extension AppModel {
         let categories = ["Gehalt", "Haushalt › Lebensmittel", "Haushalt › Drogerie", "Wohnen › Miete", "Wohnen › Nebenkosten › Strom",
                           "Mobilität › Tanken", "Mobilität › ÖPNV", "Freizeit › Restaurants", "Freizeit › Sport", "Versicherungen",
                           "Steuern", "Reisen", "Abos", "Gesundheit", "Geschenke", "Sparen"]
-        return MoneyMoneyDbPreview(accounts: accounts, banks: banks, categoryPaths: categories,
+        // the database has "Strom" twice (main home and holiday flat) and "Abos" / "ABOS" (#2260)
+        let extra = ["Wohnen › Nebenkosten › Strom", "ABOS"]
+        func cat(_ id: Int, _ path: String) -> MoneyMoneyDbCategory {
+            let twin = id > categories.count
+            let account: Int64 = twin && path.hasPrefix("Wohnen") ? 7 : (id % 3 == 0 ? 2 : 1)
+            let count = UInt32(12 + (id * 37) % 180)
+            let who: [String] = switch path {
+            case "Wohnen › Nebenkosten › Strom": twin ? ["Ostsee Energie GmbH"] : ["Stadtwerke Musterstadt", "Strom Muster AG"]
+            case "Abos": ["Streaming AG", "Zeitungsverlag Muster", "Cloud Speicher GmbH"]
+            case "ABOS": ["Musik Abo GmbH"]
+            case "Gehalt": ["Arbeitgeber GmbH"]
+            default: ["Kaufhaus Muster", "REWE Markt", "Bäckerei Schmidt"]
+            }
+            return MoneyMoneyDbCategory(sourceId: Int64(id), path: path.components(separatedBy: " › "), bookingCount: count,
+                                        firstDate: twin ? "2024-03-15" : "2011-01-03", lastDate: "2026-11-02", hasRule: id % 2 == 0,
+                                        accounts: [MoneyMoneyDbCategoryAccount(mmId: account, bookingCount: count)],
+                                        counterparties: who)
+        }
+        let items = (categories + extra).enumerated().map { cat($0.offset + 1, $0.element) }
+        return MoneyMoneyDbPreview(accounts: accounts, banks: banks, categoryPaths: categories + extra,
                                    totalBookings: accounts.reduce(0) { $0 + $1.bookingCount },
                                    pendingBookings: 5, notesCount: 312, splitParts: 14,
                                    dateRangeStart: "2009-04-01", dateRangeEnd: "2026-11-09", replacesStarterCategories: true,
-                                   ambiguousCategoryPaths: [], databasePath: "Import.sqlite",
+                                   ambiguousCategoryPaths: ["Wohnen › Nebenkosten › Strom", "Abos"], categories: items,
+                                   categoryGroupPaths: [["Haushalt"], ["Wohnen"], ["Wohnen", "Nebenkosten"], ["Mobilität"], ["Freizeit"]],
+                                   databasePath: "Import.sqlite",
                                    statementCount: accounts.reduce(0) { $0 + $1.statementCount }, statementsDir: "Statements",
                                    statementsFound: accounts.reduce(0) { $0 + $1.statementCount }, statementsBytes: 38_400_000, missingStatementFilenames: [],
                                    transferTemplateCount: 4, ownedAccountIds: [], connectedAccountIds: [])

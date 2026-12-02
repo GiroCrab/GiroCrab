@@ -137,6 +137,7 @@ pub(crate) fn options_from(
         bank_choices: vec![],
         import_transfer_templates: true,
         extra_statement_files: vec![],
+        category_edits: vec![],
     }
 }
 
@@ -1063,6 +1064,104 @@ fn adopting_wallets_sharing_an_iban_follows_the_currency() {
             iban,
             "",
             "GBP",
+            AccountKind::Checking,
+            &[]
+        )
+        .unwrap(),
+        None
+    );
+}
+
+/// MoneyMoney import, then a new FinTS login of the same bank (#2283): the
+/// imported account still on the import's own FinTS connection, which never
+/// synced, is taken over by its IBAN instead of a second account.
+#[test]
+fn a_new_fints_login_takes_over_accounts_of_the_unsynced_import_connection() {
+    let v = vault();
+    let import = v
+        .add_fints_connection(
+            "10020030".into(),
+            "https://fints.example".into(),
+            "Testbank".into(),
+            "imported".into(),
+            String::new(),
+        )
+        .unwrap();
+    let new = v
+        .add_fints_connection(
+            "10020030".into(),
+            "https://fints.example".into(),
+            "Testbank".into(),
+            "new".into(),
+            String::new(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, iban, currency)
+         VALUES (?1, (SELECT id FROM account_groups LIMIT 1), 'moneymoney-db:dk1', 'Depotkonto',
+                 'DE00 0000 0000 2000 0000 01', 'EUR')",
+        params![import],
+    )
+    .unwrap();
+    let imported = db.last_insert_rowid();
+    assert_eq!(
+        adopt_account(
+            &db,
+            new,
+            "DE00000000002000000001",
+            "DE00000000002000000001",
+            "0200000001",
+            "EUR",
+            AccountKind::Checking,
+            &[]
+        )
+        .unwrap(),
+        Some(imported)
+    );
+}
+
+/// Two imported accounts with the IBAN of the fetched one, equally near to
+/// this fetch: neither is taken over (#2283).
+#[test]
+fn two_imported_accounts_with_one_iban_are_not_guessed() {
+    let v = vault();
+    let conn = v
+        .add_fints_connection(
+            "10020030".into(),
+            "https://fints.example".into(),
+            "Testbank".into(),
+            "login".into(),
+            String::new(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+        [],
+    )
+    .unwrap();
+    for n in 1..=2 {
+        db.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, iban, currency)
+             VALUES ((SELECT id FROM account_groups LIMIT 1), ?1, 'Konto', 'DE00000000003000000001', 'EUR')",
+            [format!("moneymoney-db:{n}")],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        adopt_account(
+            &db,
+            conn,
+            "DE00000000003000000001",
+            "DE00000000003000000001",
+            "",
+            "EUR",
             AccountKind::Checking,
             &[]
         )
@@ -7487,4 +7586,117 @@ fn extra_statement_files_are_matched_by_name_and_checksum() {
     let r = v.import_moneymoney_database(db, PW.into(), opts).unwrap();
     assert_eq!((r.documents_imported, r.documents_missing), (3, 2));
     assert!(docs(&v).iter().any(|d| d.0 == "Kontoauszug_2026_001.pdf"));
+}
+
+/// Two categories with the same path (#2260): the preview lists each with its
+/// own bookings; moving one of them makes the import possible, and each keeps
+/// its own bookings, rule, colour and role (no lookup by the shared path).
+#[test]
+fn category_edits_separate_twins_with_their_own_rule_colour_and_role() {
+    let path = fake_db_with(
+        false,
+        "ALTER TABLE categories ADD COLUMN showInDiagrams INTEGER DEFAULT 1;
+         UPDATE categories SET rules = 'Lampe', color = '#34c759' WHERE rowid = 4;
+         INSERT INTO categories (rowid, name, type, group_key, sort, rules, color, showInDiagrams)
+           VALUES (7, 'Strom', 1, 3, 2, 'Brötchen', '#ff3b30', 0);  -- Wohnen › Nebenkosten › Strom again
+         UPDATE transactions SET category_key = 7 WHERE rowid = 3;
+         UPDATE transactions SET category_key = 4 WHERE rowid = 2;",
+    );
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    assert_eq!(p.ambiguous_category_paths, ["Wohnen › Nebenkosten › Strom"]);
+    let twins: Vec<&MoneyMoneyDbCategory> = p
+        .categories
+        .iter()
+        .filter(|c| c.path == ["Wohnen", "Nebenkosten", "Strom"])
+        .collect();
+    assert_eq!(twins.len(), 2);
+    let (first, second) = (twins[0], twins[1]);
+    assert_eq!((first.source_id, second.source_id), (4, 7));
+    assert_eq!(first.counterparties, ["Kaufhaus Muster", "REWE Markt"]);
+    assert_eq!(second.counterparties, ["Bäckerei Schmidt"]);
+    assert_eq!((first.booking_count, second.booking_count), (2, 1));
+    let giro = p.accounts.iter().find(|a| a.name == "Girokonto").unwrap();
+    let in_accounts = |c: &MoneyMoneyDbCategory| -> Vec<(i64, u32)> {
+        c.accounts
+            .iter()
+            .map(|a| (a.mm_id, a.booking_count))
+            .collect()
+    };
+    assert_eq!(in_accounts(first), [(giro.mm_id, 2)]);
+    assert_eq!(in_accounts(second), [(giro.mm_id, 1)]);
+    assert!(
+        p.category_group_paths
+            .contains(&vec!["Wohnen".to_string(), "Nebenkosten".to_string()])
+    );
+    assert_eq!(second.first_date.as_deref(), Some("2026-03-06"));
+    assert!(first.has_rule && second.has_rule);
+
+    // the second one moves into a new group; the first keeps its path
+    let mut o = options_from(&p, false);
+    o.category_edits = vec![MoneyMoneyDbCategoryEdit {
+        source_id: 7,
+        path: vec![" Objekt A ".into(), "Strom".into()],
+    }];
+    v.import_moneymoney_database(path, PW.into(), o).unwrap();
+
+    let tx = v.list_transactions(BookingFilter::default()).unwrap();
+    let category_of = |who: &str| {
+        let t = tx.transactions.iter().find(|t| t.counterparty == who);
+        t.map(|t| t.category_path.clone()).unwrap_or_default()
+    };
+    assert_eq!(category_of("Bäckerei Schmidt"), "Objekt A › Strom");
+    assert_eq!(category_of("REWE Markt"), "Wohnen › Nebenkosten › Strom");
+    let db = v.db().unwrap();
+    let strom = |parent: &str| -> (String, Option<String>, String) {
+        db.query_row(
+            "SELECT c.color_hex, c.role, r.pattern FROM categories c
+               JOIN categories p ON p.id = c.parent_id
+               JOIN rules r ON r.category_id = c.id AND r.deleted_ms IS NULL
+              WHERE c.name = 'Strom' AND p.name = ?1 AND c.deleted_ms IS NULL",
+            [parent],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        strom("Nebenkosten"),
+        ("#34C759".into(), None, "Lampe".into())
+    );
+    assert_eq!(
+        strom("Objekt A"),
+        ("#FF3B30".into(), Some("neutral".into()), "Brötchen".into())
+    );
+}
+
+/// A moved category still may not share a path with a group (#1992), and an
+/// empty name is refused; both before anything is stored (#2260).
+#[test]
+fn category_edits_that_stay_ambiguous_or_are_empty_stop_the_import() {
+    let path = fake_db_with(
+        false,
+        "INSERT INTO categories (rowid, name, type, group_key, sort) VALUES (7, 'Strom', 1, 3, 2);",
+    );
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    for (edit, expected) in [
+        (vec!["Haushalt".to_string()], "Kategorien: Haushalt."),
+        (vec!["Wohnen".into(), " ".into()], "leeren Namen"),
+    ] {
+        let mut o = options_from(&p, false);
+        o.category_edits = vec![MoneyMoneyDbCategoryEdit {
+            source_id: 7,
+            path: edit,
+        }];
+        let err = v
+            .import_moneymoney_database(path.clone(), PW.into(), o)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(expected), "{err}");
+        assert!(v.list_accounts().unwrap().is_empty(), "nothing is stored");
+    }
 }
