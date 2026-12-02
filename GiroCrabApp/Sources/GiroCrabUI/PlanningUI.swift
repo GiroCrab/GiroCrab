@@ -308,6 +308,8 @@ enum ChartColorPalette: String, CaseIterable, Identifiable {
 
 struct CashflowCard: View {
     @Environment(AppModel.self) private var model
+    /// On the list's header band the hover plate is dark grey like the balance chart's.
+    @Environment(\.onHeaderBand) private var onBand
     @AppStorage("chartColorPalette") private var paletteRaw = ChartColorPalette.girocrab.rawValue
     @State private var granularity: PeriodGranularity = .month
     @State private var rows: [PeriodCashflow] = []
@@ -342,7 +344,7 @@ struct CashflowCard: View {
     /// Income, expenses and the balance of one period, at the pointer.
     private func hoverCard(_ r: PeriodCashflow, income: String, expense: String) -> some View {
         let net = r.incomeCents - r.expenseCents
-        func line(_ title: String, _ cents: Int64, _ color: Color) -> some View {
+        func line(_ title: String, _ cents: Int64, _ color: BandText) -> some View {
             HStack(spacing: 10) {
                 Text(title).foregroundStyle(BandText.secondary)
                 Spacer(minLength: 0)
@@ -352,15 +354,15 @@ struct CashflowCard: View {
         }
         return VStack(alignment: .leading, spacing: 2) {
             Text(label(r.key)).appFont(.caption, weight: .semibold)
-            line(income, r.incomeCents, Theme.inflow)
-            line(expense, r.expenseCents, Theme.outflow)
-            line(String(localized: "Saldo"), net, net >= 0 ? Theme.inflow : Theme.outflow)
+            line(income, r.incomeCents, .inflow)
+            line(expense, r.expenseCents, BandText(spec: Theme.outflowSpec))
+            line(String(localized: "Saldo"), net, net >= 0 ? .inflow : BandText(spec: Theme.outflowSpec))
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
         .frame(minWidth: 150, alignment: .leading)
         .fixedSize()
         // Transient hover readout: a flat plate, no tile or drop shadow.
-        .background(Theme.systemSurface)
+        .background(onBand ? Theme.bandBarHover : Theme.systemSurface)
     }
 
     var body: some View {
