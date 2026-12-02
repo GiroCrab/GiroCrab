@@ -6273,6 +6273,28 @@
         }
       }
     },
+    "Aufgeteilt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Split"
+          }
+        }
+      }
+    },
+    "Aufgeteilt in %lld Teile" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Split into %lld parts"
+          }
+        }
+      }
+    },
     "Aufklappen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6302,6 +6324,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Remove split"
+          }
+        }
+      }
+    },
+    "Aufteilung bearbeiten …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit split…"
           }
         }
       }
@@ -39652,6 +39685,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "quarterly"
+          }
+        }
+      }
+    },
+    "von %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "of %@"
           }
         }
       }
