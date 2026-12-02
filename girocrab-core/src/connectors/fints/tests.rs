@@ -3074,6 +3074,34 @@ async fn a_skipped_automatic_statement_does_not_report_a_skipped_approval() {
 }
 
 #[tokio::test]
+async fn statements_fetch_says_when_the_bank_offers_none() {
+    // #2280: norisbank lists neither HKEKA nor HKEKP in its BPD: "Kontoauszüge abrufen"
+    // must say so instead of reporting "no new statements"
+    let (url, seen) = mock_bank(vec![SAL_A]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKSAL": [7], "HKCAZ": [1], "HKTAN": [6]}, "tan_required": {}});
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc(
+        "0532013000",
+        "",
+        IBAN_A,
+        "Girokonto",
+        &["HKSAL", "HKCAZ"],
+    )];
+    let ctx = ConnectContext {
+        documents: crate::connectors::Documents::StatementsOnly(IBAN_A.to_string()),
+        ..test_ctx()
+    };
+    let r = c.fetch(&ctx).await.unwrap();
+    assert!(r.documents.is_empty());
+    assert_eq!(
+        r.hints,
+        ["Die Bank bietet für dieses Konto keine elektronischen Kontoauszüge per FinTS an."]
+    );
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(seen.lock().unwrap().is_empty(), "nothing asked of the bank");
+}
+
+#[tokio::test]
 async fn a_failed_fetch_hands_back_the_jobs_it_found_out_about() {
     // #1828: a bank that wants a TAN for every job: nothing is read, the sync fails, and the
     // state with `sca_seen` still has to reach the sync session, or the next sync asks again
