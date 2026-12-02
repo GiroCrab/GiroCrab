@@ -1035,6 +1035,68 @@ impl Vault {
         Ok(())
     }
 
+    /// The parts of the split bookings among `ids`, each with its own flow and stored
+    /// amount, by booking (#1662); other ids have no entry. For callers that sum finished
+    /// bookings themselves (local interface `summary`): from the class cache when it is
+    /// filled, else only these bookings are read again and their parts classified.
+    pub(crate) fn split_part_flows(
+        &self,
+        db: &rusqlite::Connection,
+        ids: &[i64],
+    ) -> Result<HashMap<i64, Vec<(FlowKind, i64)>>, CoreError> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        // the classes cover every live booking of this connection's data
+        if let Some(classes) = self.cached_booking_classes(db) {
+            return Ok(ids
+                .iter()
+                .filter_map(|id| {
+                    let class = classes.get(id).filter(|c| !c.parts.is_empty())?;
+                    Some((*id, class.part_shares(None)?))
+                })
+                .collect());
+        }
+        let mut parts: HashMap<i64, Vec<SplitPart>> = HashMap::new();
+        let mut stmt = db.prepare(&format!(
+            "SELECT transaction_id, uuid, category_id, amount_cents FROM transaction_splits \
+             WHERE transaction_id IN ({}) ORDER BY position, id",
+            sql_int_list(ids)
+        ))?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let amount_cents = r.get(3)?;
+            parts.entry(r.get(0)?).or_default().push(SplitPart {
+                uuid: r.get(1)?,
+                category_id: r.get(2)?,
+                amount_cents,
+                share: amount_cents,
+            });
+        }
+        if parts.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let split: Vec<i64> = parts.keys().copied().collect();
+        let finisher = self.booking_finisher(db)?;
+        let sql = booking_select(
+            "",
+            &format!("t.id IN ({})", sql_int_list(&split)),
+            "t.amount_cents",
+        );
+        let mut stmt = db.prepare(&sql)?;
+        let mut out = HashMap::new();
+        for row in stmt.query_map([], booking_from_row)? {
+            // the parts take the booking before `finish`, like in `visit_bookings`
+            let (_, t) = row?;
+            let flows = parts[&t.id]
+                .iter()
+                .map(|p| (finisher.part_flow(&t, p), p.amount_cents))
+                .collect();
+            out.insert(t.id, flows);
+        }
+        Ok(out)
+    }
+
     /// Every finished booking of `filter`, without tags.
     pub(crate) fn collect_bookings(
         &self,
@@ -1312,28 +1374,52 @@ impl Vault {
 impl Vault {
     /// `(booking id, KPI share)` of every booking `filter` keeps, the parts SQL can't
     /// apply (`keeps`) taken from `booking_classes`; for aggregates over a filter that
-    /// `filters_by_class` (tag totals, #228).
+    /// `filters_by_class` (tag totals, #228). A split booking is kept when one of its
+    /// parts passes, and its share is the sum of those parts (#1662), like in the list.
     pub(crate) fn kept_shares(
         &self,
         db: &rusqlite::Connection,
         filter: &BookingFilter,
     ) -> Result<Vec<(i64, i64)>, CoreError> {
         let classes = self.booking_classes(db)?;
-        let (cte, where_sql, args, share_sql) = self.filter_clauses(db, filter)?;
-        let sql = format!("{cte}SELECT t.id, {share_sql} {BOOKING_FROM_SQL} WHERE {where_sql}");
+        let f = self.filter_sql(db, filter)?;
+        let sql = format!(
+            "{}SELECT t.id, {} {BOOKING_FROM_SQL} WHERE {}",
+            f.cte, f.share_sql, f.where_sql
+        );
+        let split = if f.parts_as_stored {
+            HashMap::new()
+        } else {
+            Self::split_parts(db, &f)?
+        };
         let mut stmt = db.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(args.iter().map(|b| b.as_ref())), |r| {
+        let rows = stmt.query_map(params_from_iter(f.args.iter().map(|b| b.as_ref())), |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
         })?;
         let mut out = Vec::new();
         for row in rows {
             let (id, share) = row?;
             // the classes cover every live booking of this connection's data
-            if classes
-                .get(&id)
-                .is_some_and(|c| keeps(filter, c.flow, &c.merchant))
-            {
-                out.push((id, share));
+            let Some(c) = classes.get(&id) else {
+                continue;
+            };
+            if c.parts.is_empty() {
+                if keeps(filter, c.flow, &c.merchant) {
+                    out.push((id, share));
+                }
+                continue;
+            }
+            let ours =
+                (!f.parts_as_stored).then(|| split.get(&id).map(Vec::as_slice).unwrap_or_default());
+            let kept: Vec<i64> = c
+                .part_shares(ours)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(flow, _)| keeps(filter, *flow, &c.merchant))
+                .map(|(_, share)| share)
+                .collect();
+            if !kept.is_empty() {
+                out.push((id, kept.iter().sum()));
             }
         }
         Ok(out)
@@ -1394,6 +1480,24 @@ impl BookingClass {
             .iter()
             .find(|(u, _, _)| &**u == uuid)
             .map(|(_, flow, _)| *flow)
+    }
+
+    /// The parts of a split booking with their flow and share: the stored amounts, or
+    /// the parts `split_parts` read for a filter that needs them (`parts_as_stored`
+    /// false). `None` when one of them is missing from the class.
+    fn part_shares(&self, split: Option<&[SplitPart]>) -> Option<Vec<(FlowKind, i64)>> {
+        match split {
+            None => Some(
+                self.parts
+                    .iter()
+                    .map(|(_, flow, cents)| (*flow, *cents))
+                    .collect(),
+            ),
+            Some(parts) => parts
+                .iter()
+                .map(|p| self.part_flow(&p.uuid).map(|flow| (flow, p.share)))
+                .collect(),
+        }
     }
 }
 
@@ -1699,21 +1803,10 @@ impl Vault {
                 }
             } else {
                 // a split booking: each part with its own flow, kept when one part passes
-                let parts: Vec<(FlowKind, i64)> = if f.parts_as_stored {
-                    class
-                        .parts
-                        .iter()
-                        .map(|(_, flow, cents)| (*flow, *cents))
-                        .collect()
-                } else {
-                    let mut parts = Vec::new();
-                    for part in split.get(&id).map(Vec::as_slice).unwrap_or_default() {
-                        let Some(flow) = class.part_flow(&part.uuid) else {
-                            return Ok(None);
-                        };
-                        parts.push((flow, part.share));
-                    }
-                    parts
+                let ours = (!f.parts_as_stored)
+                    .then(|| split.get(&id).map(Vec::as_slice).unwrap_or_default());
+                let Some(parts) = class.part_shares(ours) else {
+                    return Ok(None);
                 };
                 let mut any = false;
                 for (flow, share) in parts {
@@ -3173,6 +3266,49 @@ mod list_cache_tests {
         same(&v, paged(all()));
         same(&v, paged(only(lent)));
         same(&v, paged(only(own)));
+    }
+
+    #[test]
+    fn tag_totals_and_the_dashboard_count_the_parts_of_a_split_booking() {
+        let (v, _dir) = demo("split-totals");
+        let b = purchase(&v);
+        let tag = v.create_tag("Geteilt".into(), String::new()).unwrap().id;
+        v.set_booking_tags(b.id, vec![tag]).unwrap();
+        let (own, depot) = (
+            category(&v, "Mein Anteil", None),
+            category(&v, "Depot", Some(CategoryRole::Investment)),
+        );
+        let month = |v: &Vault| {
+            v.investment_dashboard(12)
+                .unwrap()
+                .monthly
+                .into_iter()
+                .find(|m| b.booking_date.starts_with(&m.month))
+                .unwrap()
+        };
+        let before = month(&v);
+        let (half, rest) = split(&v, &b, own, depot);
+        // the dashboard's month: the depot half is invested, not spent
+        let after = month(&v);
+        assert_eq!(before.consumption_cents - after.consumption_cents, -rest);
+        assert_eq!(after.investment_cents - before.investment_cents, -rest);
+        // a tag counts the booking where one of its parts belongs, with those parts only
+        let row = |scope, category_id| {
+            v.tag_totals(BookingFilter {
+                scope,
+                category_id,
+                ..Default::default()
+            })
+            .unwrap()
+            .into_iter()
+            .find(|t| t.tag_id == Some(tag))
+            .map(|t| (t.booking_count, t.sum_cents))
+        };
+        assert_eq!(row(BookingScope::All, None), Some((1, b.amount_cents)));
+        assert_eq!(row(BookingScope::Everyday, None), Some((1, half)));
+        assert_eq!(row(BookingScope::Investments, None), Some((1, rest)));
+        assert_eq!(row(BookingScope::Everyday, Some(depot)), None);
+        assert_eq!(row(BookingScope::Investments, Some(depot)), Some((1, rest)));
     }
 
     #[test]
