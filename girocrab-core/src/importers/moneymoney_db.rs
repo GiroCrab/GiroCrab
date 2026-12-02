@@ -2908,23 +2908,33 @@ pub(crate) fn adopt_account(
     } else {
         // Wallets in several currencies can share one IBAN (Finom EUR/USD):
         // never take over one in another currency, prefer the exact currency.
-        // The import puts a bank without own connector on a PSD2 connection;
-        // as long as that one never synced, a direct connector of the same
-        // bank takes its accounts over instead of adding a second set.
+        // The import puts each bank on a connection of its own; as long as that
+        // one never synced, another connection of the same bank (a new FinTS
+        // login, a direct connector instead of PSD2) takes its accounts over
+        // instead of adding a second set (#2283).
         let currency = currency.trim().to_uppercase();
-        conn.query_row(
+        let mut st = conn.prepare(
             // includes soft-deleted rows
-            "SELECT id FROM accounts WHERE (connection_id IS NULL OR connection_id = ?1
+            "SELECT id, CASE WHEN connection_id = ?1 THEN 0 WHEN connection_id IS NULL THEN 1 ELSE 2 END,
+                    upper(IFNULL(currency, '')) <> ?3
+             FROM accounts WHERE (connection_id IS NULL OR connection_id = ?1
                     OR connection_id IN (SELECT id FROM bank_connections
-                         WHERE id <> ?1 AND connector LIKE 'enablebanking%' AND last_sync_unix IS NULL))
+                         WHERE id <> ?1 AND last_sync_unix IS NULL AND deleted_ms IS NULL))
                AND external_ref LIKE 'moneymoney-db:%' AND upper(replace(iban, ' ', '')) = ?2
                AND (?3 = '' OR upper(IFNULL(currency, '')) IN ('', ?3))
-             ORDER BY CASE WHEN connection_id = ?1 THEN 0 WHEN connection_id IS NULL THEN 1 ELSE 2 END,
-                      (upper(IFNULL(currency, '')) <> ?3), id LIMIT 1",
-            params![connection_id, iban, currency],
-            |r| r.get(0),
-        )
-        .optional()?
+             ORDER BY 2, 3, id",
+        )?;
+        let hits: Vec<(i64, i64, bool)> = st
+            .query_map(params![connection_id, iban, currency], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        // two imported accounts equally near to this fetch: no guess (#2283)
+        match hits.as_slice() {
+            [best, next, ..] if (best.1, best.2) == (next.1, next.2) => None,
+            [best, ..] => Some(best.0),
+            [] => None,
+        }
     };
     if let Some(id) = id {
         // a deleted account that stays deleted keeps its sync key
