@@ -7546,6 +7546,14 @@ fn adopt_account_unlinked_scalable_kinds() {
             params![gid, kind.as_str()],
         ).unwrap();
         let original = db.last_insert_rowid();
+        let state = |db: &rusqlite::Connection| -> (Option<i64>, String) {
+            db.query_row(
+                "SELECT connection_id, external_ref FROM accounts WHERE id = ?1",
+                [original],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
         assert_eq!(
             super::adopt_account(
                 &db,
@@ -7560,10 +7568,14 @@ fn adopt_account_unlinked_scalable_kinds() {
             .unwrap(),
             None
         );
+        // an ambiguous fetch leaves the imported account untouched
+        assert_eq!(state(&db), (None, "moneymoney-db:original".to_string()));
         assert_eq!(
             super::adopt_account(&db, login, reference, "", "", "EUR", kind, &[reference]).unwrap(),
             Some(original)
         );
+        // adopted: now on this login under the fetched reference
+        assert_eq!(state(&db), (Some(login), reference.to_string()));
     }
 }
 

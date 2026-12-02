@@ -2696,18 +2696,7 @@ fn find_connection(
         .map(|(id, _)| id))
 }
 
-/// Called by `store_fetch` when a synced account is not known yet: takes over
-/// an account created by this importer instead of adding a second one. Matched
-/// by IBAN; without one (credit cards, PayPal) by the card number among the
-/// imported accounts of that kind linked to this bank login, else only when
-/// exactly one of them is. `fetched_cards`: the numbers of every card (for a
-/// depot: of every depot) in this fetch, so the fallback never takes a card
-/// another fetched card matches. A depot is matched by its depot number; without
-/// a match it takes the only imported one only when this fetch has no other
-/// depot (#2112).
-/// Without an IBAN the imported accounts of a never-synced login of the same
-/// institution count too (#834: PayPal imported as a direct login, then set up
-/// through Enable Banking), and a different currency never matches.
+/// [`adopt_account_checked`] without the ambiguity flag (tests only).
 #[cfg(test)]
 pub(crate) fn adopt_account(
     conn: &Connection,
@@ -2733,6 +2722,21 @@ pub(crate) fn adopt_account(
     )
 }
 
+/// Called by `store_fetch` when a synced account is not known yet: takes over
+/// an account created by this importer instead of adding a second one. Matched
+/// by IBAN; without one (credit cards, PayPal) by the card number among the
+/// imported accounts of that kind linked to this bank login, else only when
+/// exactly one of them is. `fetched_cards`: the numbers of every card (for a
+/// depot: of every depot) in this fetch, so the fallback never takes a card
+/// another fetched card matches. A depot is matched by its depot number; without
+/// a match it takes the only imported one only when this fetch has no other
+/// depot (#2112).
+/// Without an IBAN the imported accounts of a never-synced login of the same
+/// institution count too (#834: PayPal imported as a direct login, then set up
+/// through Enable Banking), and a different currency never matches.
+/// Scalable (`sc:*`, no IBAN): also imported accounts without a connection;
+/// several candidates or several fetched accounts of that kind set `ambiguous`,
+/// so `store_fetch` skips the `adopt_unlinked` fallback instead of guessing.
 pub(crate) fn adopt_account_checked(
     conn: &Connection,
     connection_id: i64,
@@ -2816,9 +2820,7 @@ pub(crate) fn adopt_account_checked(
         // an IBAN of its own is otherwise never taken over without matching it
         let widen = scalable
             || kind == AccountKind::CreditCard
-            || (kind == AccountKind::Checking
-                && (external_ref == "tr:cash"
-                    || (external_ref.starts_with("sc:cash:") && fetched_cards.len() == 1)));
+            || (kind == AccountKind::Checking && external_ref == "tr:cash");
         // only accounts in the fetched currency ("" = any) are candidates, by card
         // number or not: a card in another currency is never taken over
         let currency = currency.trim().to_uppercase();
@@ -3006,7 +3008,17 @@ pub(crate) fn adopt_account_checked(
 }
 
 /// Replace a deleted Scalable duplicate only when the imported account is
-/// unambiguous across the current login and unused logins of the same bank.
+/// unambiguous across the current login, unused logins of the same bank and
+/// unlinked Scalable imports.
+///
+/// Intended case: the first direct fetch created `sc:*` next to the MoneyMoney
+/// import and the user deleted that duplicate. Only a row deleted on this very
+/// login with exactly the fetched reference qualifies, and only when this fetch
+/// returns a single account of that kind. The deleted row is never revived: it
+/// is moved aside and the live imported row takes its reference. A deliberately
+/// removed account cannot be told apart from such a duplicate (Scalable has no
+/// stable number); the unique live import of the same kind and currency is
+/// therefore taken as the account the user keeps.
 pub(crate) fn adopt_deleted_scalable(
     conn: &Connection,
     connection_id: i64,

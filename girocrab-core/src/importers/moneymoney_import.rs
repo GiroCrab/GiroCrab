@@ -1551,16 +1551,9 @@ pub(crate) fn merge_rows(
     Ok(())
 }
 
-/// Finds the one not-yet-adopted MoneyMoney row (`mm-*`) that is the twin of a bank
-/// booking: same amount, booking date within ±2 days and a matching counterparty
-/// (IBAN, name, or the MoneyMoney name appearing in the bank's name/purpose).
-///
-/// Several candidates (#830, e.g. two equal card payments at comdirect, where the
-/// bank names itself as counterparty) are resolved only when that is safe:
-/// the one closest in date wins; among equally close ones that the bank cannot tell
-/// apart either (see [`same_twin`]), the first is taken – the second bank booking then
-/// finds the other. Anything else stays ambiguous and yields `None`.
-// Scalable's direct feed and MoneyMoney use different trade descriptions.
+/// Scalable's direct feed (`… <ISIN> × <qty>`) and MoneyMoney (`<security> <qty> Stk`)
+/// describe the same trade differently: equal quantity and the ISIN (or the full
+/// security name) make them twins.
 fn scalable_trade_twin(bank: &str, imported: &str, bank_name: &str) -> bool {
     let Some((prefix, quantity)) = bank.rsplit_once(" × ") else {
         return false;
@@ -1619,6 +1612,15 @@ fn scalable_trade_description_matching() {
     ));
 }
 
+/// Finds the one not-yet-adopted MoneyMoney row (`mm-*`) that is the twin of a bank
+/// booking: same amount, booking date within ±2 days and a matching counterparty
+/// (IBAN, name, or the MoneyMoney name appearing in the bank's name/purpose).
+///
+/// Several candidates (#830, e.g. two equal card payments at comdirect, where the
+/// bank names itself as counterparty) are resolved only when that is safe:
+/// the one closest in date wins; among equally close ones that the bank cannot tell
+/// apart either (see [`same_twin`]), the first is taken – the second bank booking then
+/// finds the other. Anything else stays ambiguous and yields `None`.
 fn find_twin(
     conn: &Connection,
     account_id: i64,
