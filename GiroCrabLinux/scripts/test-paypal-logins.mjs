@@ -31,7 +31,7 @@ function model(store, ids) {
         descriptor: () => ({ required_settings: ["paypal.client_id", "paypal.client_secret"] }),
         core(cmd, a) {
             if (cmd !== "set_setting") return store[a.key] || ""
-            if (a.key === s.failing || s.broken) { s.broken = s.breaksAll; throw new Error("write failed") }
+            if ((typeof s.failing === "function" ? s.failing(a) : a.key === s.failing) || s.broken) { s.broken = s.breaksAll; throw new Error("write failed") }
             store[a.key] = a.value
         },
         revealSetting: k => store[k] || "",
@@ -127,4 +127,15 @@ test("a copy cut short without write-back never leaves a REST app alone", () => 
     const own = Object.keys(store).filter(k => k.includes(".conn.") && store[k]);
     assert.ok(!own.includes("paypal.client_id.conn.1"), own.join(","));
     assert.deepEqual(missing(m, 1), ["paypal.api_password", "paypal.api_signature"]);
+});
+
+test("a write-back cut short keeps no REST id without the signature", () => {
+    const store = { ...SIGNATURE, "paypal.client_id": "id", "paypal.client_secret": "secret" };
+    const m = model(store, [1]);
+    // the copy stops at the REST secret, then clearing the REST id fails as well
+    m.failing = a => a.key === "paypal.client_secret.conn.1" || (a.key === "paypal.client_id.conn.1" && a.value === "");
+    assert.equal(vm.runInContext("keepPayPalCredentialsOfExistingLogins()", m), false);
+    assert.equal(store["paypal.api_signature.conn.1"], "s");
+    assert.equal(creds(m, 1)["paypal.api_username"], "u");
+    assert.deepEqual(missing(m, 1), []);
 });

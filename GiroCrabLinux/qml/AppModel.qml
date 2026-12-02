@@ -2175,10 +2175,12 @@ QtObject {
         const write = (k, v) => !!run(() => { core("set_setting", { key: payPalOwnKey(k, connectionId), value: v }); return true })
         const previous = {}
         for (const k of payPalCredentialKeys) previous[k] = revealSetting(payPalOwnKey(k, connectionId))
-        const ok = payPalCredentialKeys.every(k => write(k, (values[k] || "").trim()))
-        // Each write commits on its own; should the write-back fail too, what remains is a signature
-        // prefix (missingSettings asks for the rest) or the full signature of the same set.
-        if (!ok) for (const k of payPalCredentialKeys) write(k, previous[k])
+        const written = []
+        const ok = payPalCredentialKeys.every(k => write(k, (values[k] || "").trim()) && written.push(k))
+        // Each write commits on its own: only what was written goes back, backwards and up to a
+        // failure, so what remains is always a prefix in signature-first order (missingSettings
+        // asks for the rest), never a REST app without the signature written before it.
+        if (!ok) written.reverse().every(k => write(k, previous[k]))
         reloadSettings()
         return ok
     }
