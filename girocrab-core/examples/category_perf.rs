@@ -42,6 +42,29 @@
 //! STEP_DAYS (default 183) is the shift between copies: 7 with COPIES=600 spans ~11.5 years.
 //! PAYPAL=n adds a payment-service account with n uncategorised bookings, half of them
 //! mirroring a bank booking (the transfer pairing in `vault/transfer_pairs.rs`).
+//! SPLITS=n (#1662) splits every n-th booking that pays out more than 2 € into two halves, one
+//! in its category and one in a Neutral one (not timed; one commit per booking, so use 10 or
+//! more). Unset, the numbers stay comparable with the ones above.
+//! Split bookings, before their parts are classified one by one (#1662, 2026-12-01; Linux VM,
+//! 4 virtual cores, release, COPIES=600 STEP_DAYS=7 → 47,479 bookings; median of three runs,
+//! slower than the Mac numbers above). Without SPLITS / SPLITS=10 (3,787 split bookings):
+//!   list_transactions(limit 3000)           185 / 172 ms;  first after a write  779 / 821 ms
+//!   selection_flow (all dates)               70 /  90 ms;  first after a write  682 / 702 ms
+//!   list_transactions(3000, Everyday)       160 / 192 ms;  Investments          133 / 154 ms
+//!   count_transactions(uncategorized)        70 /  84 ms
+//!   cashflow_by_period(month, 12)            58 /  51 ms;  first after a write   52 /  58 ms
+//!   flow_other_currencies (all accounts)    335 / 367 ms
+//!   investment_dashboard(6)                 815 / 873 ms
+//!   local_api summary (three years)         355 / 373 ms
+//!   tag_totals (scope Alltag)                79 /  75 ms
+//!   categories_in_scope(Everyday)          1081 / 1152 ms
+//!   export_bookings_csv (all bookings)      941 / 1013 ms
+//!   list_categories                         141 / 192 ms (already per part: `effective_sql`)
+//! After the parts count one by one (#1662 step 2, same machine and setup), SPLITS=10:
+//!   list_transactions(limit 3000) 172 ms; selection_flow 71; Everyday 170; Investments 141;
+//!   first after a write 939 / 827 ms (every part classified once); cashflow_by_period 91 ms
+//!   (no class cache right after a write: the parts come from SQL); category filter, 300
+//!   rows 144 ms (122). Without SPLITS the numbers stay as above.
 //! COPIES=600 STEP_DAYS=7 PAYPAL=3000 (2026-11-16): category selection, period "all"
 //! ~360 ms (selection_flow 175 ms of it); local_api page 6.5 ms (did not finish in
 //! 10 minutes before the `tx_amount_date` index).
@@ -53,7 +76,8 @@
 //!   `tx_recipients`, 4,207 bookings with an IBAN; the write itself not timed), 0.0 ms while the
 //!   data is unchanged; 10.7 ms after a write when every outgoing booking (36,060) carries an IBAN.
 use girocrab_core::models::{
-    BookingDirection, BookingFilter, BookingScope, MatchKind, Rule, RuleField,
+    BookingDirection, BookingFilter, BookingScope, CategoryRole, MatchKind, Rule, RuleField,
+    TransactionSplitInput,
 };
 use girocrab_core::vault::Vault;
 
@@ -68,6 +92,22 @@ fn time<T>(label: &str, mut f: impl FnMut() -> T) -> f32 {
     ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
     println!("{label:<52} {:>8.1} ms", ms[2]);
     ms[2]
+}
+
+/// The first read after a write rebuilds the caches, which `time` (warm runs) hides: the
+/// median of three rounds of `write` followed by one timed `read`.
+fn time_after_write<T>(label: &str, mut write: impl FnMut(), mut read: impl FnMut() -> T) -> f32 {
+    let mut ms: Vec<f32> = (0..3)
+        .map(|_| {
+            write();
+            let t = std::time::Instant::now();
+            let _ = read();
+            t.elapsed().as_secs_f32() * 1000.0
+        })
+        .collect();
+    ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!("{label:<52} {:>8.1} ms", ms[1]);
+    ms[1]
 }
 
 fn main() {
@@ -163,8 +203,49 @@ fn main() {
         })
         .unwrap();
     let cats = vault.list_categories(None, None).unwrap();
+    // SPLITS=n splits every n-th booking that pays out more than 2 € into two halves (#1662):
+    // one in its category (or the first spending category), one in a Neutral category, so
+    // the parts of one booking count differently.
+    let every = env_usize("SPLITS", 0);
+    let mut split = 0;
+    if every > 0 {
+        let neutral = cats
+            .iter()
+            .find(|c| c.effective_role == CategoryRole::Neutral)
+            .expect("a Neutral category in the demo vault")
+            .id;
+        let spending = cats
+            .iter()
+            .find(|c| c.effective_role == CategoryRole::Consumption)
+            .expect("a spending category in the demo vault")
+            .id;
+        for b in all
+            .transactions
+            .iter()
+            .filter(|b| b.amount_cents < -200)
+            .step_by(every)
+        {
+            let half = b.amount_cents / 2;
+            let part = |category_id, amount_cents| TransactionSplitInput {
+                uuid: None,
+                category_id: Some(category_id),
+                amount_cents,
+                note: String::new(),
+            };
+            vault
+                .set_transaction_splits(
+                    b.id,
+                    vec![
+                        part(b.category_id.unwrap_or(spending), half),
+                        part(neutral, b.amount_cents - half),
+                    ],
+                )
+                .unwrap();
+            split += 1;
+        }
+    }
     println!(
-        "bookings: {}, categories: {}\n",
+        "bookings: {}, split: {split}, categories: {}\n",
         all.transactions.len(),
         cats.len()
     );
@@ -206,6 +287,73 @@ fn main() {
         "{:<52} {:>8.1} ms  (synchronous on the main thread)",
         "sum", total
     );
+    println!();
+    // The totals that split parts change (#1662), first after a write and then warm; `b` ends
+    // on `c1` as before.
+    let all_filter = || BookingFilter {
+        scope: BookingScope::All,
+        ..Default::default()
+    };
+    let scoped = |scope| BookingFilter {
+        scope,
+        limit: 3000,
+        ..Default::default()
+    };
+    // alternates across all rounds and calls, so every write changes the category
+    let on_c1 = std::cell::Cell::new(true);
+    let write = || {
+        on_c1.set(!on_c1.get());
+        let category = if on_c1.get() { c1 } else { c2 };
+        vault
+            .set_transaction_category(b.id, Some(category))
+            .unwrap();
+    };
+    time_after_write(
+        "list_transactions(limit 3000), first after a write",
+        write,
+        || vault.list_transactions(ui_filter()).unwrap(),
+    );
+    time_after_write("selection_flow, first after a write", write, || {
+        vault.selection_flow(vec![], None, None).unwrap()
+    });
+    // cashflow has no cache of its own: only the finisher is rebuilt
+    time_after_write(
+        "cashflow_by_period(month, 12), first after a write",
+        write,
+        || {
+            vault
+                .cashflow_by_period(
+                    girocrab_core::models::PeriodGranularity::Month,
+                    12,
+                    None,
+                    true,
+                )
+                .unwrap()
+        },
+    );
+    vault.set_transaction_category(b.id, Some(c1)).unwrap();
+    time("selection_flow (all dates)", || {
+        vault.selection_flow(vec![], None, None).unwrap()
+    });
+    time("list_transactions(3000, scope Everyday)", || {
+        vault
+            .list_transactions(scoped(BookingScope::Everyday))
+            .unwrap()
+    });
+    time("list_transactions(3000, scope Investments)", || {
+        vault
+            .list_transactions(scoped(BookingScope::Investments))
+            .unwrap()
+    });
+    time("flow_other_currencies (all accounts)", || {
+        vault.flow_other_currencies(all_filter()).unwrap()
+    });
+    time("categories_in_scope(Everyday)", || {
+        vault.categories_in_scope(BookingScope::Everyday).unwrap()
+    });
+    time("export_bookings_csv (all bookings)", || {
+        vault.export_bookings_csv(all_filter()).unwrap()
+    });
     println!();
     time("merchant_stats (total only, one pass)", || {
         vault.merchant_stats(b.merchant.key.clone())
