@@ -11,6 +11,7 @@ import java.security.SecureRandom
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -144,16 +145,49 @@ class NativeVaultRuleWriteTest {
     /**
      * The core refuses a rule with neither a category nor a tag (`InvalidInput`). The editor's
      * `valid` needs `Rule.hasAction`, so the app cannot produce this — the test pins the reason.
+     *
+     * The draft is mapped **before** the call (#2311 review): a broken adapter would otherwise also
+     * "fail" and the test would pass without the core ever validating anything.
      */
     @Test
     fun aRuleWithoutAnActionIsRejectedByTheCore() {
         open { vault ->
             vault.seedDemoData()
-            val thrown = runCatching {
-                vault.saveRule(VaultSnapshotMapper.coreRule(draft(categoryId = null)))
-            }.exceptionOrNull()
+            val coreRule = VaultSnapshotMapper.coreRule(draft(categoryId = null))
 
-            assertTrue("the core has to refuse a rule without a category or tag, got $thrown", thrown != null)
+            val refused = assertThrows(uniffi.girocrab_core.CoreException.InvalidInput::class.java) {
+                vault.saveRule(coreRule)
+            }
+
+            val message = refused.message.orEmpty()
+            assertTrue(
+                "the core's own reason, got: $message",
+                message.contains("Kategorie oder mindestens einen Tag"),
+            )
+        }
+    }
+
+    /**
+     * The core refuses a pattern whose `trim()` is empty for **every** kind — also for regex
+     * (`vault/rules.rs`). The editor's `hasCondition` checks the same thing (#2311 review).
+     */
+    @Test
+    fun aWhitespaceOnlyPatternIsRejectedByTheCore() {
+        open { vault ->
+            vault.seedDemoData()
+            val coreRule = VaultSnapshotMapper.coreRule(
+                draft(categoryId = "1", pattern = "   ").copy(matchKind = MatchKind.Regex),
+            )
+
+            val refused = assertThrows(uniffi.girocrab_core.CoreException.InvalidInput::class.java) {
+                vault.saveRule(coreRule)
+            }
+
+            val message = refused.message.orEmpty()
+            assertTrue(
+                "the core's own reason, got: $message",
+                message.contains("Das Suchmuster ist leer"),
+            )
         }
     }
 
