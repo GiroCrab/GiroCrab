@@ -2157,19 +2157,30 @@ QtObject {
     }
     /// Before the default credentials change for a new PayPal login: every PayPal login still
     /// fetching with the default keeps it as its own set, so the new one does not move it.
+    /// False when a copy failed: that login is left on the default (no partial own set, which
+    /// would replace it) and the default must not change.
     function keepPayPalCredentialsOfExistingLogins() {
         for (const c of connections) {
             if (c.connector !== "PayPal") continue
             const ownSet = payPalCredentialKeys.some(k => revealSetting(payPalOwnKey(k, c.id)).trim() !== "")
-            if (!ownSet) savePayPalCredentials(payPalCredentials(c.id), c.id)
+            if (!ownSet && !savePayPalCredentials(payPalCredentials(c.id), c.id)) {
+                for (const k of payPalCredentialKeys) run(() => core("set_setting", { key: payPalOwnKey(k, c.id), value: "" }))
+                reloadSettings()
+                return false
+            }
         }
+        return true
     }
     /// Stores the login's own PayPal credentials (all of them, so the set is complete); the
-    /// default and the other logins stay as they are.
+    /// default and the other logins stay as they are. False when a write failed (the error is shown).
     function savePayPalCredentials(values, connectionId) {
-        for (const k of payPalCredentialKeys)
-            run(() => core("set_setting", { key: payPalOwnKey(k, connectionId), value: (values[k] || "").trim() }))
+        let ok = true
+        for (const k of payPalCredentialKeys) {
+            ok = !!run(() => { core("set_setting", { key: payPalOwnKey(k, connectionId), value: (values[k] || "").trim() }); return true })
+            if (!ok) break
+        }
         reloadSettings()
+        return ok
     }
     /// PayPal via API signature (classic NVP API, #752): all three are required.
     readonly property var payPalSignatureKeys: ["paypal.api_username", "paypal.api_password", "paypal.api_signature"]
@@ -2698,8 +2709,9 @@ QtObject {
             else run(() => core("set_setting", { key: k, value: values[k] }))
         }
         // into the login's own set, completed from the set it fetches with (#1846)
-        if (Object.keys(payPal).length)
-            savePayPalCredentials(Object.assign(payPalCredentials(request.connection.id), payPal), request.connection.id)
+        // a failed write keeps the setup sheet open with the error instead of syncing
+        if (Object.keys(payPal).length
+            && !savePayPalCredentials(Object.assign(payPalCredentials(request.connection.id), payPal), request.connection.id)) return
         reloadSettings()
         setupRequest = null
         const c = connections.find(x => x.id === request.connection.id) || request.connection

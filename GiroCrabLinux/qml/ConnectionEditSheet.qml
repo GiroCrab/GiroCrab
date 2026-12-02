@@ -176,7 +176,7 @@ Sheet {
             if (!storePin) AppModel.setConnectionPin(connection.id, null)
             else if (pin !== "") AppModel.setConnectionPin(connection.id, pin)
         }
-        saveSettings(keys.concat(advancedKeys, postboxKeys))
+        if (!saveSettings(keys.concat(advancedKeys, postboxKeys))) return false
         if (keys.concat(advancedKeys).some(isEBAppKey)) {
             const id = (values["enablebanking.application_id"] || "").trim()
             const pem = (values["enablebanking.private_key_pem"] || "").trim()
@@ -190,10 +190,11 @@ Sheet {
     }
     /// PayPal REST app / API signature: shown and saved for this login only (#1846).
     function isPayPalKey(key) { return kind === "PayPal" && AppModel.payPalCredentialKeys.indexOf(key) >= 0 }
+    /// False when the PayPal set was not stored: the draft stays unsaved.
     function saveSettings(list) {
         const loaded = JSON.parse(initialValues)
-        if (list.some(isPayPalKey) && AppModel.payPalCredentialKeys.some(k => (values[k] || "") !== (loaded[k] || "")))
-            AppModel.savePayPalCredentials(values, connection.id)
+        if (list.some(isPayPalKey) && AppModel.payPalCredentialKeys.some(k => (values[k] || "") !== (loaded[k] || ""))
+            && !AppModel.savePayPalCredentials(values, connection.id)) return false
         for (const key of list) {
             if (isEBAppKey(key) || isPayPalKey(key)) continue
             const e = AppModel.settingEntry(key)
@@ -201,6 +202,7 @@ Sheet {
             const current = e && e.is_secret ? AppModel.revealSetting(key) : (e ? e.value : "")
             if (v !== current) AppModel.saveSetting(key, v)
         }
+        return true
     }
     /// ConnectionsUI.swift › saveAll(thenSync:): the login's settings and the account selection,
     /// saved together; a fetch only starts after the selection is stored (a switched-off
