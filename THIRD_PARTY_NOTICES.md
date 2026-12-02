@@ -287,7 +287,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `z
 | `phf_generator` | `0.13.1` | `MIT` | [Repo](https://github.com/rust-phf/rust-phf) (Steven Fackler <sfackler@gmail.com>) |
 | `phf_macros` | `0.13.1` | `MIT` | [Repo](https://github.com/rust-phf/rust-phf) (Steven Fackler <sfackler@gmail.com>) |
 | `phf_shared` | `0.13.1` | `MIT` | [Repo](https://github.com/rust-phf/rust-phf) (Steven Fackler <sfackler@gmail.com>) |
-| `pin-project-lite` | `0.2.17` | `Apache-2.0 OR MIT` | [Repo](https://github.com/taiki-e/pin-project-lite) |
+| `pin-project-lite` | `0.2.19` | `Apache-2.0 OR MIT` | [Repo](https://github.com/taiki-e/pin-project-lite) |
 | `pkcs1` | `0.8.0` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/formats) (RustCrypto Developers) |
 | `pkcs8` | `0.11.0` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/formats) (RustCrypto Developers) |
 | `pkg-config` | `0.3.34` | `MIT OR Apache-2.0` | [Repo](https://github.com/rust-lang/pkg-config-rs) (Alex Crichton <alex@alexcrichton.com>) |
