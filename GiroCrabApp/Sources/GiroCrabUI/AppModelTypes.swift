@@ -894,6 +894,8 @@ enum KeyAdoptionState: Equatable {
             return String(localized: "Der gewählte Ordner enthält einen Unterordner „\(name)“ mit Ihrem Tresor. Wählen Sie bitte genau diesen Unterordner aus.")
         case .empty:
             return String(localized: "Der gewählte Ordner enthält keinen GiroCrab-Tresor. Wählen Sie den Ordner, den Ihr anderes Gerät nutzt (meist „GiroCrab“ in iCloud Drive).")
+        case .officialApp:
+            return String(localized: "Diese Testfassung synchronisiert nicht über den Ordner der offiziellen App. Wählen Sie den Ordner „GiroCrab Test“ in iCloud Drive.")
         }
     }
 }

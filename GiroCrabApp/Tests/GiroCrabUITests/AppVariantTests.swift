@@ -26,4 +26,11 @@ final class AppVariantTests: XCTestCase {
         XCTAssertEqual(AppVariant.keychainService("de.girocrab.vault"), "de.girocrab.vault")
         XCTAssertEqual(ICloudFolderMigration.folderName, "GiroCrab", "the official iCloud Drive folder stays")
     }
+
+    @MainActor
+    func testStatementFolderSuggestionStaysOutOfTheOfficialSyncFolder() {
+        let docs = URL(fileURLWithPath: "/iCloud", isDirectory: true)
+        XCTAssertEqual(AppModel.mirrorURL(in: docs, isTest: false).path, "/iCloud/GiroCrab/Kontoauszüge")
+        XCTAssertEqual(AppModel.mirrorURL(in: docs, isTest: true).path, "/iCloud/GiroCrab Test/Kontoauszüge")
+    }
 }
