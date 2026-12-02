@@ -223,7 +223,11 @@ class AppViewModelRuleTest {
         assertNull(vm.state.value.ruleApplied)
     }
 
-    /** A failed apply must not hide the rule: the core already saved it, so the list has to show it. */
+    /**
+     * A failed apply must not hide the rule: the core committed the save on its own, so the reload
+     * still runs and the message says what did not happen. "Speichern" closes the editor before the
+     * write returns, so the id goes to nobody — only the apply failure is reported (`2e23e979`).
+     */
     @Test
     fun aFailedApplyStillShowsTheSavedRule() {
         val vm = AppViewModel()
@@ -233,8 +237,19 @@ class AppViewModelRuleTest {
         vm.saveRule(rule(id = "0", priority = 0))
         await(vm)
 
+        assertEquals(
+            "the save committed first, the apply failed on top of it",
+            listOf(
+                "saveRule(id=0, REWE-Regel, p10, ANY, KEYWORD, c0, t[], REWE)",
+                "applyRule(77, false)",
+            ),
+            vault.calls,
+        )
         assertEquals("the save happened, the reload too", 1, vault.reloads)
-        assertEquals("the editor learns the id so it does not save a second rule", "77", vm.state.value.ruleSavedId)
+        assertNull(
+            "saving closes the editor, so the id has nobody to go to",
+            vm.state.value.ruleSavedId,
+        )
         val error = vm.state.value.error
         assertNotNull("the failed apply is reported", error)
         assertTrue("unexpected message: $error", error!!.contains("Regel anwenden fehlgeschlagen"))
