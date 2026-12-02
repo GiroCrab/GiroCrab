@@ -311,7 +311,7 @@ impl Vault {
             ..Default::default()
         };
         let mut results = Vec::new();
-        self.visit_bookings(&db, &filter, |share, booking| {
+        self.visit_bookings(&db, &filter, |parts, booking| {
             if !allowed
                 .as_ref()
                 .is_none_or(|set| set.contains(&booking.account_id))
@@ -319,11 +319,18 @@ impl Vault {
             {
                 return;
             }
-            let contribution = match (income, kpi_side(booking.flow, share)) {
-                (true, KpiSide::Income) => share,
-                (false, KpiSide::Expense) => -share,
-                _ => return,
-            };
+            let mut contribution = 0i64;
+            for &(flow, amount) in parts {
+                match (income, kpi_side(flow, amount)) {
+                    (true, KpiSide::Income) => {
+                        contribution = contribution.saturating_add(amount);
+                    }
+                    (false, KpiSide::Expense) => {
+                        contribution = contribution.saturating_sub(amount);
+                    }
+                    _ => {}
+                }
+            }
             // Zero-contribution bookings are not useful in the drilldown.
             if contribution != 0 {
                 results.push(CashflowBooking {
@@ -1377,6 +1384,74 @@ mod tests {
         assert!(v.save_transfer_template(t).is_err());
         v.delete_transfer_template(id).unwrap();
         assert!(v.list_transfer_templates().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cashflow_drilldown_handles_mixed_split_roles() {
+        use crate::models::CategoryRole;
+
+        let (v, dir) = vault();
+
+        let income_cat = cat(&v, "Test-Income", None);
+        let expense_cat = cat(&v, "Test-Expense", None);
+        let transfer_cat = cat(&v, "Test-Transfer", None);
+
+        v.set_category_role(income_cat, Some(CategoryRole::Income))
+            .unwrap();
+        v.set_category_role(expense_cat, Some(CategoryRole::Consumption))
+            .unwrap();
+        v.set_category_role(transfer_cat, Some(CategoryRole::Neutral))
+            .unwrap();
+
+        let id = tx(&v, "mixed-split", "2025-02-10", 5_000, None);
+
+        let part = |category, amount| TransactionSplitInput {
+            uuid: None,
+            category_id: Some(category),
+            amount_cents: amount,
+            note: String::new(),
+        };
+
+        v.set_transaction_splits(
+            id,
+            vec![
+                part(income_cat, 20_000),
+                part(expense_cat, -8_000),
+                part(expense_cat, -2_000),
+                part(transfer_cat, -5_000),
+            ],
+        )
+        .unwrap();
+
+        for (granularity, key, month) in [
+            (PeriodGranularity::Month, "2025-02", 2),
+            (PeriodGranularity::Quarter, "2025-Q1", 3),
+            (PeriodGranularity::Year, "2025", 3),
+        ] {
+            let income = v
+                .cashflow_bookings(granularity, key.into(), true, None, false)
+                .unwrap();
+            let expenses = v
+                .cashflow_bookings(granularity, key.into(), false, None, false)
+                .unwrap();
+
+            assert_eq!(income.len(), 1);
+            assert_eq!(expenses.len(), 1);
+
+            assert_eq!(income[0].booking.id, id);
+            assert_eq!(expenses[0].booking.id, id);
+
+            assert_eq!(income[0].contribution_cents, 20_000);
+            assert_eq!(expenses[0].contribution_cents, 10_000);
+
+            let bars = cashflow_for(&v, granularity, 1, &[], 2025, month, false).unwrap();
+
+            assert_eq!(bars[0].key, key);
+            assert_eq!(bars[0].income_cents, income[0].contribution_cents);
+            assert_eq!(bars[0].expense_cents, expenses[0].contribution_cents);
+        }
+
         let _ = std::fs::remove_dir_all(dir);
     }
 
