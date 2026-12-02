@@ -821,10 +821,7 @@ fn apply_category_colors(
         .filter_map(|c| Some((&c.path, c.color.as_ref()?)));
     let group_colors = cats.group_colors.iter().map(|(p, c)| (p, c));
     for (path, color) in group_colors.chain(category_colors) {
-        let key: String = path
-            .iter()
-            .map(|p| format!("\u{1}{}", p.to_lowercase()))
-            .collect();
+        let key = super::moneymoney_import::category_cache_key(path);
         if let Some(id) = cache.get(&key) {
             conn.execute(
                 "UPDATE categories SET color_hex = ?1, color_ms = ?4
@@ -846,13 +843,9 @@ fn apply_category_roles(
     src: &Source,
     cache: &HashMap<String, i64>,
 ) -> CoreResult<()> {
-    let key = |path: &[String]| -> String {
-        path.iter()
-            .map(|p| format!("\u{1}{}", p.to_lowercase()))
-            .collect()
-    };
-    // Keep using the creation cache's keys here: a name containing its path
-    // separator can resolve to the same entry as a group of a different path.
+    // The creation cache's keys: length-prefixed names, so a name containing
+    // the separator cannot resolve to a group of a different path.
+    let key = super::moneymoney_import::category_cache_key;
     let groups: HashSet<String> = src
         .categories
         .paths()
