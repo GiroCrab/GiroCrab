@@ -6,19 +6,13 @@ use super::*;
 use crate::offline::ManualBookingSetup;
 use crate::vault::Vault;
 
-thread_local! {
-    /// The directories of the running test. libtest runs every test on its own thread, so
-    /// they are removed when the test ends (its vaults are dropped by then), also when it
-    /// fails. Most helpers here return only vaults, so the guard cannot live at the call site.
-    static TEST_DIRS: std::cell::RefCell<Vec<crate::test_support::TempDir>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
+/// A fresh directory that is removed when the test ends (`thread_temp_path`), also when
+/// it fails. Most helpers here return only vaults, so a `TempDir` guard cannot live at
+/// the call site: it would remove the directory while the vault is still open.
 fn temp_dir(tag: &str) -> std::path::PathBuf {
-    let dir = crate::test_support::TempDir::new(&format!("sync-{tag}"));
-    let path = dir.path().to_path_buf();
-    TEST_DIRS.with(|dirs| dirs.borrow_mut().push(dir));
-    path
+    let dir = crate::test_support::thread_temp_path(&format!("sync-{tag}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 #[test]

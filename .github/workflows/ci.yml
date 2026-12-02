@@ -244,8 +244,20 @@ jobs:
         uses: taiki-e/install-action@18101caa61cb89118e2ee749786f33c6d1f8a8cb # v2
         with:
           tool: nextest
+      # Tests run with their own TMPDIR and must leave it empty: leaked test vaults filled the
+      # developers' temp directory twice (#1697, then gc-sync-* from sync_merge). Only the empty
+      # parent of test_support::TempDir may stay.
       - if: needs.changes.outputs.rust == 'true'
-        run: cargo nextest run --workspace
+        run: |
+          export TMPDIR="$RUNNER_TEMP/test-tmp"
+          mkdir -p "$TMPDIR"
+          cargo nextest run --workspace
+          left=$(find "$TMPDIR" -mindepth 1 ! -path "$TMPDIR/girocrab-tests" | head -n 50)
+          if [ -n "$left" ]; then
+            echo "::error::Tests left files in TMPDIR (use test_support::TempDir or thread_temp_path):"
+            echo "$left"
+            exit 1
+          fi
 
   # Windows MVP: the core must build and pass its tests on MSVC (Unix-only code such as the
   # local API socket is gated with cfg(unix)). SQLCipher links a vendored OpenSSL, so a cold
