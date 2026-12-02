@@ -60,6 +60,11 @@
 //!   categories_in_scope(Everyday)          1081 / 1152 ms
 //!   export_bookings_csv (all bookings)      941 / 1013 ms
 //!   list_categories                         141 / 192 ms (already per part: `effective_sql`)
+//! After the parts count one by one (#1662 step 2, same machine and setup), SPLITS=10:
+//!   list_transactions(limit 3000) 172 ms; selection_flow 71; Everyday 170; Investments 141;
+//!   first after a write 939 / 827 ms (every part classified once); cashflow_by_period 91 ms
+//!   (no class cache right after a write: the parts come from SQL); category filter, 300
+//!   rows 144 ms (122). Without SPLITS the numbers stay as above.
 //! COPIES=600 STEP_DAYS=7 PAYPAL=3000 (2026-11-16): category selection, period "all"
 //! ~360 ms (selection_flow 175 ms of it); local_api page 6.5 ms (did not finish in
 //! 10 minutes before the `tx_amount_date` index).

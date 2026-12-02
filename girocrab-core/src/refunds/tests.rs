@@ -4489,6 +4489,47 @@ mod stats_netting {
     }
 
     #[test]
+    fn the_kpi_tiles_net_a_refund_on_its_part_only() {
+        let l = ledger();
+        let lent =
+            l.f.v
+                .create_category("Ausgelegt".into(), None, String::new(), String::new())
+                .unwrap();
+        l.f.v
+            .set_category_role(lent, Some(crate::models::CategoryRole::Neutral))
+            .unwrap();
+        let parts = l.f.split(l.original, &[-6_000, -4_000]);
+        raw(
+            &l.f.v,
+            &format!(
+                "UPDATE transaction_splits SET category_id={} WHERE uuid='{}';
+                 UPDATE transaction_splits SET category_id={lent} WHERE uuid='{}'",
+                l.shop, parts[0], parts[1]
+            ),
+        );
+        l.f.unlink(l.refund, "", l.original, "");
+        l.f.link(l.refund, "", l.original, &parts[0]);
+        l.f.v.set_net_refunds_in_stats(true).unwrap();
+        // spent: the shop part minus its refund (#1662); the lent part counts nowhere, the
+        // refund is netted away. `limit` 0 takes the full path, 20 the light one.
+        for limit in [0, 20] {
+            let page =
+                l.f.v
+                    .list_transactions(BookingFilter {
+                        limit,
+                        ..Default::default()
+                    })
+                    .unwrap();
+            assert_eq!(
+                (page.income_cents, page.expense_cents),
+                (0, -3_000),
+                "limit {limit}"
+            );
+            assert_eq!(page.flow.consumption_cents, 3_000, "limit {limit}");
+        }
+    }
+
+    #[test]
     fn split_parts_are_offset_per_part() {
         let l = ledger();
         let other =

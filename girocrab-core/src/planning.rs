@@ -429,7 +429,7 @@ pub(crate) fn cashflow_for(
         ..Default::default()
     };
     let mut acc: HashMap<String, (i64, i64)> = HashMap::new();
-    v.visit_bookings(&db, &filter, |share, b| {
+    v.visit_bookings(&db, &filter, |parts, b| {
         // other currencies are never added to the sums, unless one account is
         // selected (#1049); in a totals context only the effective total set
         // contributes (#337) — a directly requested account is a proof view
@@ -440,8 +440,9 @@ pub(crate) fn cashflow_for(
         {
             return;
         }
-        // the KPI share: the amount, without linked refunds when they are left out
-        let (date, amt) = (&b.booking_date, share);
+        // the KPI shares: the amount, without linked refunds when they are left out;
+        // a split booking's parts each with their own flow (#1662)
+        let date = &b.booking_date;
         // Non-ASCII / malformed dates are skipped instead of panicking on a slice.
         let key = match granularity {
             PeriodGranularity::Month => date.get(..7).map(str::to_string),
@@ -457,11 +458,13 @@ pub(crate) fn cashflow_for(
         };
         let Some(key) = key else { return };
         let e = acc.entry(key).or_default();
-        match kpi_side(b.flow, amt) {
-            KpiSide::Income => e.0 = e.0.saturating_add(amt),
-            // net: refunds reduce the expenses of their period
-            KpiSide::Expense => e.1 = e.1.saturating_sub(amt),
-            KpiSide::Neutral => {}
+        for &(flow, amt) in parts {
+            match kpi_side(flow, amt) {
+                KpiSide::Income => e.0 = e.0.saturating_add(amt),
+                // net: refunds reduce the expenses of their period
+                KpiSide::Expense => e.1 = e.1.saturating_sub(amt),
+                KpiSide::Neutral => {}
+            }
         }
     })?;
     Ok(keys
