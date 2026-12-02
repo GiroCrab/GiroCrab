@@ -12,6 +12,8 @@ fn login_form_parses_portal_markup() {
     // `href` postback, hidden fields, the two credential inputs).
     let html = r#"<html><body>
         <form method="post" action="./login?eox=r" id="aspnetForm" onsubmit="return check()">
+          <input type="hidden" name="__EVENTTARGET" value="" />
+          <input type="hidden" name="__EVENTARGUMENT" value="" />
           <input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="AbCd/123+state==" />
           <input type="hidden" name="__VIEWSTATEGENERATOR" value="C2EE9ABB" />
           <input type="hidden" name="__EVENTVALIDATION" value="/wEdAAValidation==" />
@@ -34,6 +36,9 @@ fn login_form_parses_portal_markup() {
     assert_eq!(
         form.state,
         [
+            // The page's own (empty) event fields exist on the real login page.
+            ("__EVENTTARGET".to_string(), String::new()),
+            ("__EVENTARGUMENT".to_string(), String::new()),
             ("__VIEWSTATE".to_string(), "AbCd/123+state==".to_string()),
             ("__VIEWSTATEGENERATOR".to_string(), "C2EE9ABB".to_string()),
             (
@@ -46,7 +51,24 @@ fn login_form_parses_portal_markup() {
         ]
     );
     let filled = form.filled("U-1", "cat-mouse");
-    assert!(filled.contains(&("__EVENTTARGET".into(), form.submit.clone())));
+    // #2307: the login target must be sent exactly once. The page's own empty
+    // `__EVENTTARGET`/`__EVENTARGUMENT` may not be repeated: ASP.NET joins
+    // duplicate form keys with a comma, the joined value never matches the
+    // login control, the click event never fires and the portal silently
+    // re-renders the login page – a correct login then looks rejected.
+    let targets: Vec<&(String, String)> = filled
+        .iter()
+        .filter(|(n, _)| n == "__EVENTTARGET")
+        .collect();
+    assert_eq!(
+        targets,
+        [&("__EVENTTARGET".to_string(), form.submit.clone())]
+    );
+    let args: Vec<&(String, String)> = filled
+        .iter()
+        .filter(|(n, _)| n == "__EVENTARGUMENT")
+        .collect();
+    assert_eq!(args, [&("__EVENTARGUMENT".to_string(), String::new())]);
     assert!(filled.contains(&("__VIEWSTATEGENERATOR".into(), "C2EE9ABB".into())));
     assert!(filled.contains(&("eox_ContentPane_3$txtPbzZugangsId".into(), "U-1".into())));
     assert!(filled.contains(&("eox_ContentPane_3$txtPbzPin".into(), "cat-mouse".into())));
