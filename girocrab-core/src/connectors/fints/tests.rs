@@ -3967,3 +3967,24 @@ async fn an_empty_card_list_gives_no_requested_start() {
 
     assert!(r.holds_since.is_empty(), "{:?}", r.holds_since);
 }
+
+#[tokio::test]
+async fn a_card_balance_of_zero_is_a_reported_balance() {
+    // a settled card: without this mark storing takes the 0 for "no data" and keeps
+    // the amount that was open before the settlement
+    let (url, _) = mock_bank(vec![
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::Nachricht entgegengenommen.'DIKKU:3:2:3+5232000011112222++C:0,:EUR:20261202:1200'",
+    ]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"DKKKU": [2]}, "tan_required": {}});
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc("5232000011112222", "", "", "Visa", &["DKKKU"])];
+
+    let r = c.fetch(&test_ctx()).await.unwrap();
+
+    assert_eq!(r.accounts[0].kind, AccountKind::CreditCard);
+    assert_eq!(r.accounts[0].balance_cents, 0);
+    assert_eq!(
+        r.balances_reported,
+        vec![r.accounts[0].external_ref.clone()]
+    );
+}

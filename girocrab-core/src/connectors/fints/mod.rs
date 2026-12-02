@@ -972,6 +972,10 @@ impl BankConnector for FinTsConnector {
             if balance.is_none() && kind != AccountKind::CreditCard {
                 result.balances_unknown.push(label.clone());
             }
+            // also a 0: a settled card must not keep the amount it showed before
+            if balance.is_some() {
+                result.balances_reported.push(label.clone());
+            }
             let name = upd
                 .as_ref()
                 .map(|u| u.product.clone())
