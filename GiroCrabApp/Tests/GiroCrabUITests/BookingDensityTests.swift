@@ -182,7 +182,9 @@ final class BookingDensityTests: XCTestCase {
                     .environment(model).listSettingsEnvironment().defaultAppStorage(defaults).appTextSize(size).frame(width: width))
                 let image = try XCTUnwrap(expanded.cgImage)
                 if size == .standard { expandedHeights[width] = image.height }
-                XCTAssertGreaterThanOrEqual(image.height, heights[2], "Compact details also reserve room for the date column")
+                // The Mac's standard/spacious rows carry a wider date-and-category column than
+                // compact's date, so compact details are no longer at least as tall as spacious.
+                XCTAssertGreaterThan(image.height, heights[0], "Compact details grow the selected row")
                 let collapsed = ImageRenderer(content: BookingRow(booking: booking, compactDetailsCollapsed: true)
                     .environment(model).listSettingsEnvironment().defaultAppStorage(defaults).appTextSize(size).frame(width: width))
                 XCTAssertEqual(try XCTUnwrap(collapsed.cgImage).height, heights[0],

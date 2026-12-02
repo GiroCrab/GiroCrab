@@ -5844,6 +5844,17 @@
         }
       }
     },
+    "Anthrazit" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anthracite"
+          }
+        }
+      }
+    },
     "Anwendung für diesen Bankzugang gespeichert. Beim nächsten Abruf ist eine neue Zustimmung nötig." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6126,6 +6137,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Assets"
+          }
+        }
+      }
+    },
+    "Aubergine" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aubergine"
           }
         }
       }
@@ -7794,6 +7816,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Submit to Bank"
+          }
+        }
+      }
+    },
+    "Bei hellen Farben wird die Schrift dunkel." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Light colours get dark text."
           }
         }
       }
@@ -16173,6 +16206,17 @@
         }
       }
     },
+    "Farbe des Kopfbereichs" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Header colour"
+          }
+        }
+      }
+    },
     "Farbe von Abbuchungen in der Buchungsliste: neutral wie der übrige Text, rot wie negative Salden in der Seitenleiste oder kontraststark (orange und blau, auch bei Rot-Grün-Schwäche gut unterscheidbar). Das Vorzeichen bleibt immer sichtbar." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18969,6 +19013,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Light or Dark applies to GiroCrab only; “System” follows the system setting."
+          }
+        }
+      }
+    },
+    "Hellgrau" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Light grey"
           }
         }
       }
@@ -30985,6 +31040,17 @@
         }
       }
     },
+    "Saldo nach dieser Buchung: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Balance after this booking: %@"
+          }
+        }
+      }
+    },
     "Saldo von der Bank" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31091,6 +31157,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Slate"
+          }
+        }
+      }
+    },
+    "Schieferblau" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Slate blue"
           }
         }
       }
@@ -33853,6 +33930,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fuel station"
+          }
+        }
+      }
+    },
+    "Tannengrün" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fir green"
           }
         }
       }
