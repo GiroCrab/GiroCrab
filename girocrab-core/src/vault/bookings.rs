@@ -3226,6 +3226,139 @@ mod list_cache_tests {
     }
 
     #[test]
+    fn a_part_without_category_counts_by_merchant_and_text() {
+        let (v, _dir) = demo("split-empty-part");
+        let b = purchase(&v);
+        let (depot, lent) = (
+            category(&v, "Depot", Some(CategoryRole::Investment)),
+            category(&v, "Ausgelegt", Some(CategoryRole::Neutral)),
+        );
+        // the bank booking itself sits in an investment category
+        v.set_transaction_category(b.id, Some(depot)).unwrap();
+        let all = BookingFilter::default;
+        let before = flow_of(&v, all());
+        let half = b.amount_cents / 2;
+        let part = |category_id, amount_cents| crate::models::TransactionSplitInput {
+            uuid: None,
+            category_id,
+            amount_cents,
+            note: String::new(),
+        };
+        v.set_transaction_splits(
+            b.id,
+            vec![part(None, half), part(Some(lent), b.amount_cents - half)],
+        )
+        .unwrap();
+        // its own category no longer counts; the empty part counts by merchant and text,
+        // like the purchase before it had a category: as spending
+        let after = flow_of(&v, all());
+        assert_eq!(
+            before.invested_cents - after.invested_cents,
+            -b.amount_cents
+        );
+        assert_eq!(after.consumption_cents - before.consumption_cents, -half);
+        same(&v, paged(all()));
+        same(
+            &v,
+            paged(BookingFilter {
+                uncategorized_only: true,
+                ..Default::default()
+            }),
+        );
+    }
+
+    #[test]
+    fn a_loan_link_counts_for_the_whole_booking_not_for_its_parts() {
+        let (v, _dir) = demo("split-loan");
+        let b = purchase(&v);
+        let loan = v
+            .create_manual_loan(crate::loans::LoanSetup {
+                name: "Kredit".into(),
+                original_cents: None,
+                anchor_date: "2026-01-01".into(),
+                anchor_balance_cents: 1_000_00,
+                interest_rate_ppm: None,
+                match_expr: String::new(),
+            })
+            .unwrap();
+        let all = BookingFilter::default;
+        let before = flow_of(&v, all());
+        v.set_booking_loan(b.id, Some(loan)).unwrap();
+        let linked = flow_of(&v, all());
+        assert_eq!(
+            before.consumption_cents - linked.consumption_cents,
+            -b.amount_cents
+        );
+        let (own, lent) = (
+            category(&v, "Mein Anteil", None),
+            category(&v, "Ausgelegt", Some(CategoryRole::Neutral)),
+        );
+        let (half, _) = split(&v, &b, own, lent);
+        // the parts count by their categories; the booking as a whole stays a loan payment
+        assert_eq!(
+            flow_of(&v, all()).consumption_cents - linked.consumption_cents,
+            -half
+        );
+        let shown = v.list_transactions(all()).unwrap().transactions;
+        assert_eq!(
+            shown.iter().find(|t| t.id == b.id).map(|t| t.flow),
+            Some(FlowKind::Loan)
+        );
+        same(&v, paged(all()));
+    }
+
+    #[test]
+    fn a_split_booking_is_left_out_where_none_of_its_parts_belongs() {
+        let (v, _dir) = demo("split-left-out");
+        let b = purchase(&v);
+        let (depot, fund, other) = (
+            category(&v, "Depot", Some(CategoryRole::Investment)),
+            category(&v, "Fonds", Some(CategoryRole::Investment)),
+            category(&v, "Leer", None),
+        );
+        split(&v, &b, depot, fund);
+        // on both paths: the light one (a page up to 5,000) and the full one
+        let listed = |filter: BookingFilter| {
+            let filter = BookingFilter {
+                limit: 5_000,
+                ..filter
+            };
+            let light = v.list_transactions(filter.clone()).unwrap();
+            let full = {
+                let db = v.db().unwrap();
+                v.list_page_full(&db, &filter).unwrap()
+            };
+            let has = |p: &BookingPage| p.transactions.iter().any(|t| t.id == b.id);
+            assert_eq!(has(&light), has(&full), "{filter:?}");
+            has(&light)
+        };
+        let only = |category_id| BookingFilter {
+            category_id: Some(category_id),
+            ..Default::default()
+        };
+        let scoped = |scope| BookingFilter {
+            scope,
+            ..Default::default()
+        };
+        assert!(!listed(only(other)));
+        assert!(listed(only(depot)));
+        assert!(!listed(scoped(BookingScope::Everyday)));
+        assert!(listed(scoped(BookingScope::Investments)));
+        let offered = v.categories_in_scope(BookingScope::Everyday).unwrap();
+        assert!(!offered.contains(&depot) && !offered.contains(&fund));
+        for filter in [
+            only(other),
+            scoped(BookingScope::Everyday),
+            BookingFilter {
+                scope: BookingScope::Everyday,
+                ..only(depot)
+            },
+        ] {
+            same(&v, paged(filter));
+        }
+    }
+
+    #[test]
     fn light_path_matches_the_full_list() {
         let (v, _dir) = demo("list-cache");
         let first_cat = v.list_categories(None, None).unwrap()[3].id;

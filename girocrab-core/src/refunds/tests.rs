@@ -4498,15 +4498,22 @@ mod stats_netting {
         l.f.v
             .set_category_role(lent, Some(crate::models::CategoryRole::Neutral))
             .unwrap();
-        let parts = l.f.split(l.original, &[-6_000, -4_000]);
-        raw(
-            &l.f.v,
-            &format!(
-                "UPDATE transaction_splits SET category_id={} WHERE uuid='{}';
-                 UPDATE transaction_splits SET category_id={lent} WHERE uuid='{}'",
-                l.shop, parts[0], parts[1]
-            ),
-        );
+        let part = |category_id, amount_cents| TransactionSplitInput {
+            uuid: None,
+            category_id: Some(category_id),
+            amount_cents,
+            note: String::new(),
+        };
+        l.f.v
+            .set_transaction_splits(l.original, vec![part(l.shop, -6_000), part(lent, -4_000)])
+            .unwrap();
+        let parts: Vec<String> =
+            l.f.v
+                .list_transaction_splits(l.original)
+                .unwrap()
+                .into_iter()
+                .map(|p| p.uuid)
+                .collect();
         l.f.unlink(l.refund, "", l.original, "");
         l.f.link(l.refund, "", l.original, &parts[0]);
         l.f.v.set_net_refunds_in_stats(true).unwrap();
