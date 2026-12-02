@@ -56,6 +56,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -973,7 +974,7 @@ private fun TransferRunDialogs(
                                 image?.let { bytes ->
                                     android.graphics.BitmapFactory
                                         .decodeByteArray(bytes, 0, bytes.size)
-                                        ?.let { androidx.compose.ui.graphics.asImageBitmap(it) }
+                                        ?.asImageBitmap()
                                 }
                             }
                             if (bitmap != null) {
