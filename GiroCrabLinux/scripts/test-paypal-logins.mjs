@@ -25,13 +25,13 @@ const SIGNATURE = { "paypal.api_username": "u", "paypal.api_password": "p", "pay
 /// ones the core lists (`list_settings`), the per-login keys are only read one by one.
 function model(store, ids) {
     const s = {
-        store, synced: [], settings: [], failing: null, errorMessage: "",
+        store, synced: [], settings: [], failing: null, breaksAll: false, broken: false, errorMessage: "",
         connections: ids.map(id => ({ id, connector: "PayPal", login_name: `login-${id}` })),
         run(f) { try { return f() } catch (e) { s.errorMessage = e.message; return undefined } }, isMagicDemoLogin: () => false, userRequiredKeys: r => r,
         descriptor: () => ({ required_settings: ["paypal.client_id", "paypal.client_secret"] }),
         core(cmd, a) {
             if (cmd !== "set_setting") return store[a.key] || ""
-            if (a.key === s.failing) throw new Error("write failed")
+            if (a.key === s.failing || s.broken) { s.broken = s.breaksAll; throw new Error("write failed") }
             store[a.key] = a.value
         },
         revealSetting: k => store[k] || "",
@@ -116,4 +116,15 @@ test("a retry after a failed write still completes the set from the default", ()
     assert.equal(store["paypal.api_signature.conn.1"], "s");
     assert.deepEqual(missing(m, 1), []);
     assert.deepEqual(m.synced, [1]);
+});
+
+test("a copy cut short without write-back never leaves a REST app alone", () => {
+    const store = { ...SIGNATURE, "paypal.client_id": "id", "paypal.client_secret": "secret" };
+    const m = model(store, [1]);
+    m.failing = "paypal.api_password.conn.1";
+    m.breaksAll = true;  // the write-back fails as well
+    assert.equal(vm.runInContext("keepPayPalCredentialsOfExistingLogins()", m), false);
+    const own = Object.keys(store).filter(k => k.includes(".conn.") && store[k]);
+    assert.ok(!own.includes("paypal.client_id.conn.1"), own.join(","));
+    assert.deepEqual(missing(m, 1), ["paypal.api_password", "paypal.api_signature"]);
 });

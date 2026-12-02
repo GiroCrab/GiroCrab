@@ -2142,8 +2142,9 @@ QtObject {
         return userRequiredKeys(d.required_settings).filter(key => { const e = settingEntry(key); return !(e && e.has_value) })
     }
     /// REST app and API signature of PayPal: stored per login (`<key>.conn.<id>`, #1846), the
-    /// global keys are the default for logins without their own.
-    readonly property var payPalCredentialKeys: ["paypal.client_id", "paypal.client_secret"].concat(payPalSignatureKeys)
+    /// global keys are the default for logins without their own. Signature first: the core prefers
+    /// it, so a write cut short never leaves a REST app alone in a set meant for the signature.
+    readonly property var payPalCredentialKeys: payPalSignatureKeys.concat(["paypal.client_id", "paypal.client_secret"])
     function payPalOwnKey(key, connectionId) { return key + ".conn." + connectionId }
     /// The PayPal credentials a login fetches with: its own set if it has one, else the default
     /// set (same rule as the core's `paypal_logins::overlay`).
@@ -2175,6 +2176,8 @@ QtObject {
         const previous = {}
         for (const k of payPalCredentialKeys) previous[k] = revealSetting(payPalOwnKey(k, connectionId))
         const ok = payPalCredentialKeys.every(k => write(k, (values[k] || "").trim()))
+        // Each write commits on its own; should the write-back fail too, what remains is a signature
+        // prefix (missingSettings asks for the rest) or the full signature of the same set.
         if (!ok) for (const k of payPalCredentialKeys) write(k, previous[k])
         reloadSettings()
         return ok
