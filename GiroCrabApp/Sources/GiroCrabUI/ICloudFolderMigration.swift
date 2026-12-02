@@ -73,7 +73,8 @@ enum ICloudFolderMigration {
     /// iOS: the user picked "iCloud Drive" itself or a parent instead of the sync folder (#456).
     /// An undownloaded folder shows up as a `.<name>.icloud` placeholder and counts too.
     static func vaultSubfolder(in dir: URL, fm: FileManager = .default) -> String? {
-        for name in [folderName, legacyFolderName] {
+        // a test copy never offers the official app's former folder
+        for name in [folderName] + (AppVariant.isTest ? [] : [legacyFolderName]) {
             let sub = dir.appendingPathComponent(name, isDirectory: true)
             if SyncFolder.containsVault(sub) { return name }
         }

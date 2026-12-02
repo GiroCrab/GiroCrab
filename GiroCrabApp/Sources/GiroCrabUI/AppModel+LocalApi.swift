@@ -64,19 +64,27 @@ extension AppModel {
         helper.path.contains("/AppTranslocation/")
     }
 
+    /// The socket the helper must be told about: nil = its default (the official app's);
+    /// a test copy (`AppVariant`) listens in its own folder, so the helper needs the path.
+    nonisolated static var localApiSocketForHelper: String? {
+        AppVariant.isTest ? localApiSocketPath : nil
+    }
+
     /// The entry for an MCP client's configuration (the common `mcpServers`
-    /// form), with the helper's path and `token` (or a placeholder).
-    nonisolated static func localApiClientConfig(helper: URL, token: String?) -> String {
+    /// form), with the helper's path and `token` (or a placeholder); `socket` only
+    /// when it is not the helper's default (a test copy).
+    nonisolated static func localApiClientConfig(helper: URL, token: String?, socket: String? = localApiSocketForHelper) -> String {
         func quoted(_ s: String) -> String {
             let data = try? JSONSerialization.data(withJSONObject: s, options: [.fragmentsAllowed, .withoutEscapingSlashes])
             return data.flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
         }
+        let socketEntry = socket.map { ", \"GIROCRAB_API_SOCKET\": \(quoted($0))" } ?? ""
         return """
         {
           "mcpServers": {
             "girocrab": {
               "command": \(quoted(helper.path)),
-              "env": { "GIROCRAB_API_TOKEN": \(quoted(token ?? "gcapi_…")) }
+              "env": { "GIROCRAB_API_TOKEN": \(quoted(token ?? "gcapi_…"))\(socketEntry) }
             }
           }
         }
@@ -88,7 +96,7 @@ extension AppModel {
     /// the key just created if it is still shown, otherwise without one (then
     /// only reachability is known). Cancelling the task ends the helper.
     func checkLocalApiConnection(helper: URL) async -> LocalApiCheck {
-        let socket = Self.localApiSocketPathOverride
+        let socket = Self.localApiSocketPathOverride ?? Self.localApiSocketForHelper
         guard let output = await Self.runHelperCheck(helper, socket: socket, token: localApiNewToken) else {
             return .noAnswer
         }
