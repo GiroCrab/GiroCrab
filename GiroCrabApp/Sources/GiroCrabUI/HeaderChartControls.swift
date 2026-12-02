@@ -255,7 +255,9 @@ struct AccountExpensePie: View {
         }
     }
 
-    /// A pie cannot draw negative shares. Negative net investments remain in the\n    /// header KPI, but are deliberately excluded from the pie (as are zero values).\n    static func slices(income: Int64, consumption: Int64, invested: Int64) -> [WealthSlice] {
+    /// A pie cannot draw negative shares. Negative net investments remain in the
+    /// header KPI, but are deliberately excluded from the pie (as are zero values).
+    static func slices(income: Int64, consumption: Int64, invested: Int64) -> [WealthSlice] {
         [
             WealthSlice(id: "income", label: String(localized: "Einnahmen"), cents: income, color: Color(red: 0.16, green: 0.59, blue: 0.42)),
             WealthSlice(id: "consumption", label: String(localized: "Konsumausgaben"), cents: consumption, color: Color(red: 0.87, green: 0.47, blue: 0.32)),
