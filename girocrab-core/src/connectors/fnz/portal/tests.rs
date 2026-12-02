@@ -105,6 +105,16 @@ fn rest_base_accounts_for_session_prefix() {
         base.as_str(),
         "https://portal.fnz.de/eo(Session2024)/EOY/EL/26.4.01/finvesto/eox/rest/"
     );
+    // The brand-neutral root tenant the direct login reaches (#2307): the
+    // session path ends in the tenant name instead of a brand path.
+    let base = rest_base_of(&page_url(
+        "/q9(SessionID)/EOY/EL/26.4.01/portal.fnz.de/redirect.aspx",
+    ))
+    .unwrap();
+    assert_eq!(
+        base.as_str(),
+        "https://portal.fnz.de/q9(SessionID)/EOY/EL/26.4.01/portal.fnz.de/eox/rest/"
+    );
     // No `EOY` in the path: the session did not reach the portal app.
     assert!(rest_base_of(&page_url("/abc/finvesto/login")).is_err());
     assert!(rest_base_of(&page_url("/")).is_err());
@@ -177,4 +187,14 @@ fn document_metadata_helpers_match_the_browser_flow() {
     // An impossible date is not imported as a real day.
     no_date["receivedDate"] = json!("2025-13-99");
     assert_eq!(super::super::document_date(&no_date), "");
+}
+
+/// #2307: the direct login enters at the brand-neutral root, the page the
+/// browser window opens too. A fixed brand tenant (`/finvesto`) rejects the
+/// credentials of the other brands ("Zugangsnummer und PIN prüfen").
+#[test]
+fn entry_is_brand_neutral() {
+    let entry = Url::parse(ENTRY).unwrap();
+    assert_eq!(entry.host_str(), Some("portal.fnz.de"));
+    assert_eq!(entry.path(), "/");
 }
