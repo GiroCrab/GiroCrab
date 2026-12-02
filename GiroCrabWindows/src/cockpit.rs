@@ -367,6 +367,8 @@ pub(crate) mod tests {
             refund_cents: 0,
             refunded_cents: 0,
             split_count: 0,
+            shown_cents: None,
+            parts: Vec::new(),
             account_name: "Giro".into(),
             booking_date: date.into(),
             value_date: String::new(),

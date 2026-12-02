@@ -705,6 +705,8 @@ mod tests {
             refund_cents: 0,
             refunded_cents: 0,
             split_count: 0,
+            shown_cents: None,
+            parts: Vec::new(),
             account_name: "Giro".into(),
             booking_date: "2026-11-01".into(),
             value_date: String::new(),
