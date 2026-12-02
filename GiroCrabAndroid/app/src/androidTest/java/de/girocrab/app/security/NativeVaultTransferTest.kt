@@ -52,7 +52,10 @@ class NativeVaultTransferTest {
      */
     @Test
     fun aDemoTransferRunsThroughTheStateMachineAndStoresTheBooking() = runBlocking {
-        open { vault ->
+        // `open` takes a plain lambda; the vault is fetched first so the suspend calls below really
+        // run inside the coroutine.
+        val vault = openVault()
+        try {
             vault.seedDemoData()
             // The demo seed has several accounts; only one of them sits on a bank connection, and
             // that is what `begin_transfer` needs. Take the first one it accepts instead of guessing.
@@ -87,6 +90,8 @@ class NativeVaultTransferTest {
             assertEquals("ausgehend, wie gebucht", -1250L, booking.amountCents)
             assertEquals("DE89370400440532013000", booking.counterpartyIban)
             assertTrue("als Überweisung erkennbar", booking.isTransfer)
+        } finally {
+            vault.close()
         }
     }
 
@@ -120,9 +125,8 @@ class NativeVaultTransferTest {
         executionDate = null,
     )
 
-    private fun <T> open(block: (OwnVault) -> T): T {
-        val vault = opener.open(path, key)
-            ?: throw AssertionError("opener returned no handle (core not linked?)")
-        return vault.use(block)
-    }
+    private fun openVault(): OwnVault =
+        opener.open(path, key) ?: throw AssertionError("opener returned no handle (core not linked?)")
+
+    private fun <T> open(block: (OwnVault) -> T): T = openVault().use(block)
 }
