@@ -596,14 +596,16 @@ impl CategoryRole {
 
     /// Display name of the role, in the core's UI language.
     pub fn label(self) -> &'static str {
-        crate::i18n::tr(match self {
-            Self::Consumption => "Konsum",
-            Self::Income => "Einkommen",
-            Self::Salary => "Gehalt",
-            Self::Investment => "Investment",
-            Self::Loan => "Darlehen",
-            Self::Neutral => "Neutral",
-        })
+        use crate::i18n::tr;
+        // A literal per `tr` call, so the English-coverage test in i18n.rs finds each name.
+        match self {
+            Self::Consumption => tr("Konsum"),
+            Self::Income => tr("Einkommen"),
+            Self::Salary => tr("Gehalt"),
+            Self::Investment => tr("Investment"),
+            Self::Loan => tr("Darlehen"),
+            Self::Neutral => tr("Neutral"),
+        }
     }
 
     /// Whether choosing the role changes how bookings count. `Income` and `Salary`
