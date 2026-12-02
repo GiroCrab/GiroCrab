@@ -112,7 +112,8 @@ Sheet {
         const r = Object.assign({}, revealed)
         if (r[key]) delete r[key]
         else {
-            if (!(values[key] || ""))
+            // PayPal fields hold this login's set already; the default must not slip in (#1846)
+            if (!(values[key] || "") && !isPayPalKey(key))
                 setValue(key, key === "enablebanking.private_key_pem" ? AppModel.connectionEnableBankingKey(connection.id) : AppModel.revealSetting(key))
             r[key] = true
         }
@@ -140,8 +141,9 @@ Sheet {
             v["enablebanking.application_id"] = loadedEBApp.id
             v["enablebanking.private_key_pem"] = pem
         }
+        if (kind === "PayPal") Object.assign(v, AppModel.payPalCredentials(connection.id))
         for (const key of keys.concat(advancedKeys, postboxKeys)) {
-            if (isEBAppKey(key)) continue
+            if (isEBAppKey(key) || isPayPalKey(key)) continue
             const e = AppModel.settingEntry(key)
             v[key] = e && e.is_secret ? AppModel.revealSetting(key) : (e ? e.value : AppModel.revealSetting(key))
         }
@@ -186,9 +188,14 @@ Sheet {
         initialValues = JSON.stringify(values)
         return true
     }
+    /// PayPal REST app / API signature: shown and saved for this login only (#1846).
+    function isPayPalKey(key) { return kind === "PayPal" && AppModel.payPalCredentialKeys.indexOf(key) >= 0 }
     function saveSettings(list) {
+        const loaded = JSON.parse(initialValues)
+        if (list.some(isPayPalKey) && AppModel.payPalCredentialKeys.some(k => (values[k] || "") !== (loaded[k] || "")))
+            AppModel.savePayPalCredentials(values, connection.id)
         for (const key of list) {
-            if (isEBAppKey(key)) continue
+            if (isEBAppKey(key) || isPayPalKey(key)) continue
             const e = AppModel.settingEntry(key)
             const v = values[key] || ""
             const current = e && e.is_secret ? AppModel.revealSetting(key) : (e ? e.value : "")
