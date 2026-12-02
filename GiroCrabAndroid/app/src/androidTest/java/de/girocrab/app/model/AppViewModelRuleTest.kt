@@ -263,7 +263,9 @@ class AppViewModelRuleTest {
             listOf(
                 "saveRule(id=0, REWE-Regel, p10, ANY, KEYWORD, c0, t[], REWE)",
                 "applyRule(77, true)",
-                "saveRule(id=77, REWE-Regel, p10, ANY, KEYWORD, c0, t[], REWE)",
+                // The second draft carries id 77, so its priority is passed through — 0 is a valid
+                // value here, and the rule must not be pushed to the back of the order.
+                "saveRule(id=77, REWE-Regel, p0, ANY, KEYWORD, c0, t[], REWE)",
                 "applyRule(77, true)",
             ),
             vault.calls,
