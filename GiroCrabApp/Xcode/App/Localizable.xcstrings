@@ -1884,6 +1884,17 @@
         }
       }
     },
+    "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld of %lld bookings are split, and their parts have their own categories. Giving them the category “%@” removes their split."
+          }
+        }
+      }
+    },
     "%lld von %lld Dokumenten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6313,6 +6324,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Remove Split"
+          }
+        }
+      }
+    },
+    "Aufteilung entfernen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove split?"
           }
         }
       }
@@ -12431,6 +12453,28 @@
         }
       }
     },
+    "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This booking is split, and its parts have their own categories. Giving it the category “%@” removes the split."
+          }
+        }
+      }
+    },
+    "Die Buchung ist einem Darlehen zugeordnet. Heben Sie die Zuordnung auf, bevor Sie sie aufteilen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This booking is assigned to a loan. Remove the assignment before splitting it."
+          }
+        }
+      }
+    },
     "Die Buchung ist schon aufgeteilt, deshalb wurde „%@“ nicht eingetragen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14577,6 +14621,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show"
+          }
+        }
+      }
+    },
+    "Eine Buchung über 0 € besteht nur aus ihren Teilen und bekommt keine eigene Kategorie." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A booking of 0 € consists only of its parts and gets no category of its own."
           }
         }
       }
@@ -36438,6 +36493,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pending Bookings Skipped"
+          }
+        }
+      }
+    },
+    "Vorgemerkte Buchungen lassen sich erst aufteilen, wenn die Bank sie gebucht hat." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A pending booking can only be split once the bank has booked it."
           }
         }
       }

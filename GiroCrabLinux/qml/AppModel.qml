@@ -575,6 +575,7 @@ QtObject {
         tangibleAccountIDs = ({}); assetItemsByAccount = ({}); selectedAssetItemID = null; selectedAssetHistory = []
         assetEditor = null; assetAction = null
         newCategoryRequest = null   // may carry this vault's booking ids
+        splitCategoryRequest = null  // so may this
     }
 
     // MARK: - App zurücksetzen (AppModel+Reset.swift, #241)
@@ -3153,7 +3154,15 @@ QtObject {
     readonly property var assignableLoans: loans.filter(l => { const a = accountsByID[l.account_id]; return a ? a.archived_unix === null : false })
     function loanLink(b) { return b ? (loanLinks[b.id] || null) : null }
     /// "Darlehen zuordnen" applies: no loan booking, and an outflow or already linked (#429).
-    function loanAssignable(b) { return !!b && b.account_kind !== "Loan" && (b.amount_cents < 0 || loanLink(b) !== null) }
+    function loanAssignable(b) { return !!b && b.account_kind !== "Loan" && !(b.split_count > 0) && (b.amount_cents < 0 || loanLink(b) !== null) }
+    /// Why `b` can't be split, or "" (#1662): the core refuses the same.
+    function splitBlockReason(b) {
+        if (!b) return ""
+        if (b.is_pending) return qsTr("Vorgemerkte Buchungen lassen sich erst aufteilen, wenn die Bank sie gebucht hat.")
+        const link = loanLink(b)
+        if (link && !link.by_rule) return qsTr("Die Buchung ist einem Darlehen zugeordnet. Heben Sie die Zuordnung auf, bevor Sie sie aufteilen.")
+        return ""
+    }
     /// Links (or with `null` unlinks) a booking; undoable via Bearbeiten › Rückgängig.
     function assignLoan(loanId, b) {
         const link = loanLink(b)
@@ -3943,9 +3952,28 @@ QtObject {
     function categoryByID(id) { return id === null || id === undefined ? null : (categories.find(c => c.id === id) || null) }
 
     /// One category for several bookings (multiple selection).
-    function setCategoryFor(list, categoryID) {
+    /// A split booking gets no category of its own (#1662): `setCategoryFor` asks first
+    /// (CategoryDialogs.qml), then replaces the split. { list, categoryID } or null.
+    property var splitCategoryRequest: null
+    function setCategoryFor(list, categoryID, replaceSplits) {
+        if (categoryID !== null && !replaceSplits) {
+            // a booking of 0 € exists only through its parts: it never gets a category of its own
+            const zero = list.filter(b => b.split_count > 0 && b.amount_cents === 0)
+            if (zero.length) {
+                errorMessage = qsTr("Eine Buchung über 0 € besteht nur aus ihren Teilen und bekommt keine eigene Kategorie.")
+                list = list.filter(b => !zero.includes(b))
+            }
+            if (list.some(b => b.split_count > 0)) {
+                splitCategoryRequest = { list: list, categoryID: categoryID }
+                return
+            }
+        }
         if (!list.length) return
-        run(() => { for (const b of list) core("set_transaction_category", { transaction_id: b.id, category_id: categoryID }) })
+        run(() => {
+            for (const b of list)
+                core(categoryID !== null && b.split_count > 0 ? "replace_split_with_category" : "set_transaction_category",
+                     { transaction_id: b.id, category_id: categoryID })
+        })
         reloadAccounts(); reloadCategories(); reloadBookings(); reloadPlanning()
         // rule counts and the investment dashboard (Swift: rulesStale / dashboardStale)
         if (showRuleEditor) reloadRules()
@@ -3956,7 +3984,8 @@ QtObject {
     function createCategory(name, parent, symbol, color, bookingIDs) {
         const id = run(() => core("create_category", { name: name, parent_id: parent, sf_symbol: symbol, color_hex: color }))
         reloadCategories()
-        if (id !== undefined && bookingIDs && bookingIDs.length) setCategoryFor(bookingIDs.map(b => ({ id: b })), id)
+        // the loaded rows, so split bookings get the question (#1662)
+        if (id !== undefined && bookingIDs && bookingIDs.length) setCategoryFor(bookingIDs.map(b => bookingByID(b) || ({ id: b })), id)
     }
     /// Changes one property of a category and keeps the others (the core only
     /// updates a category as a whole).
@@ -4043,6 +4072,8 @@ QtObject {
         try { core("set_transaction_splits", { transaction_id: booking.id, splits: parts }) } catch (e) { return e.message }
         refundLinksRevision++
         reloadBookings(); reloadCategories(); reloadAccounts(); reloadPlanning()
+        // splitting drops a loan link a rule made (#1662)
+        reloadLoans()
         return ""
     }
     /// openSplit(_:percent:) (#1663): opens „Umsatz aufteilen“; `percent` puts that share of the

@@ -2084,6 +2084,7 @@ vault_methods! {
     // bookings
     count_transactions(filter) list_transactions(filter)
     set_transaction_category(transaction_id, category_id)
+    replace_split_with_category(transaction_id, category_id)
     set_transaction_checked(transaction_id, checked)
     set_checked_for_ids(ids, checked)
     update_transaction_note(transaction_id, note)
@@ -3329,6 +3330,27 @@ mod tests {
         assert_eq!(saved["parts"][0]["amount_cents"], amounts[0]);
         assert_eq!(saved["parts"][1]["amount_cents"], amounts[1]);
         assert_eq!(saved["stored_parts_differ"], false);
+        // a split booking gets a category only by giving up its split (#1662)
+        assert!(
+            dispatch_vault(
+                &v,
+                "set_transaction_category",
+                &json!({ "transaction_id": b["id"], "category_id": cat["id"] })
+            )
+            .unwrap()
+            .is_err()
+        );
+        call(
+            "replace_split_with_category",
+            json!({ "transaction_id": b["id"], "category_id": cat["id"] }),
+        );
+        assert_eq!(
+            call(
+                "list_transaction_splits",
+                json!({ "transaction_id": b["id"] })
+            ),
+            json!([])
+        );
         call("delete_category", json!({ "id": cat["id"] }));
         assert_eq!(
             call_json("parse_amount_to_cents", r#"{"text":"1.234,56"}"#),
