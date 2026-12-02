@@ -39,6 +39,59 @@ final class PayPalSignatureSetupTests: XCTestCase {
         XCTAssertEqual(model.missingSettings(for: connection), [])
     }
 
+    // MARK: credentials per login (#1846)
+
+    private func saveSignature(_ user: String, own connectionID: Int64? = nil) {
+        for (key, value) in [("paypal.api_username", user), ("paypal.api_password", "pw-\(user)"),
+                             ("paypal.api_signature", "sig-\(user)")] {
+            model.saveSetting(connectionID.map { AppModel.payPalOwnKey(key, $0) } ?? key, value)
+        }
+    }
+
+    func testALoginsOwnCredentialsWinOverTheDefault() {
+        saveSignature("default")
+        saveSignature("own", own: connection.id)
+        XCTAssertEqual(model.payPalCredentials(connection.id)["paypal.api_username"], "own")
+        XCTAssertEqual(model.payPalCredentials(connection.id + 1)["paypal.api_username"], "default")
+        XCTAssertEqual(model.missingSettings(for: connection), [])
+    }
+
+    func testAnIncompleteOwnSetIsNotFilledFromTheDefault() {
+        saveSignature("default")
+        model.saveSetting(AppModel.payPalOwnKey("paypal.api_signature", connection.id), "sig-own")
+        XCTAssertEqual(model.missingSettings(for: connection), ["paypal.api_username", "paypal.api_password"])
+    }
+
+    func testSavingALoginsCredentialsLeavesTheDefaultAlone() {
+        saveSignature("default")
+        model.savePayPalCredentials(["paypal.api_username": "own", "paypal.api_password": "pw-own",
+                                     "paypal.api_signature": "sig-own"], for: connection.id)
+        XCTAssertEqual(model.revealSetting("paypal.api_username"), "default")
+        XCTAssertEqual(model.revealSetting(AppModel.payPalOwnKey("paypal.api_username", connection.id)), "own")
+    }
+
+    func testExistingLoginsKeepTheirCredentialsWhenAnotherAccountIsAdded() throws {
+        saveSignature("eur")
+        let vault = try XCTUnwrap(model.vault)
+        let eur = try vault.addBankConnection(connector: .payPal, displayName: "EUR", loginName: "demo")
+        model.reloadAccounts()
+        model.keepPayPalCredentialsOfExistingLogins()
+        // the second account's credentials go to the default keys, as the assistant stores them
+        saveSignature("usd")
+        XCTAssertEqual(model.payPalCredentials(eur)["paypal.api_username"], "eur")
+        XCTAssertEqual(model.payPalCredentials(eur)["paypal.api_signature"], "sig-eur")
+        XCTAssertEqual(model.payPalCredentials(eur + 1)["paypal.api_username"], "usd")
+    }
+
+    func testTheSetupFormFillsTheLoginsOwnSet() {
+        model.saveSetting(AppModel.payPalOwnKey("paypal.api_signature", connection.id), "sig-own")
+        model.completeSetup(SetupRequest(connection: connection, keys: ["paypal.api_username", "paypal.api_password"]),
+                            values: ["paypal.api_username": "own"])
+        XCTAssertEqual(model.missingSettings(for: connection), ["paypal.api_password"])
+        XCTAssertEqual(model.revealSetting(AppModel.payPalOwnKey("paypal.api_username", connection.id)), "own")
+        XCTAssertEqual(model.revealSetting("paypal.api_username"), "")
+    }
+
     func testPasswordAndSignatureAreEnteredMasked() {
         for key in ["paypal.api_password", "paypal.api_signature"] {
             XCTAssertTrue(AppModel.isSecretSetting(key, model.settingEntry(key)), key)

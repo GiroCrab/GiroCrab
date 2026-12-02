@@ -193,7 +193,9 @@ fn switched_source_candidates(
     for row in rows {
         let (id, external_id, counterparty, stored_purpose, stored_iban) = row?;
         if fetched.contains(&(account_id, external_id.as_str()))
-            || switch_purpose(&stored_purpose) != purpose
+            || (switch_purpose(&stored_purpose) != purpose
+                && switch_purpose(without_purpose_code(&stored_purpose, &t.purpose_code))
+                    != purpose)
             || iban_conflict(&stored_iban, &t.counterparty_iban)
         {
             continue;
@@ -232,6 +234,18 @@ fn squash(s: &str) -> String {
 /// (`mt940::sepa_purpose`), else the whole purpose.
 fn switch_purpose(purpose: &str) -> String {
     squash(&crate::connectors::fints::mt940::sepa_purpose(purpose))
+}
+
+/// MT940 purpose without the SEPA purpose code in front of it (#2278): Deutsche Bank
+/// writes `OTHR text` into MT940 where camt has `text` and `Purp/Cd` `OTHR`. Only the
+/// code the camt booking names is removed, so a purpose that merely starts with
+/// capitals ("MIETE …") stays as it is.
+fn without_purpose_code<'a>(purpose: &'a str, code: &str) -> &'a str {
+    let text = purpose.trim_start();
+    match text.strip_prefix(code) {
+        Some(rest) if !code.is_empty() && rest.starts_with(char::is_whitespace) => rest,
+        _ => purpose,
+    }
 }
 
 /// Both sides name a counterparty IBAN and they differ (#1715): then the rows
@@ -1245,6 +1259,12 @@ pub(crate) fn store_fetch(
             .map(|a| a.account_number.as_str())
             .collect();
         for acc in &data.accounts {
+            let fetched_scalable: Vec<&str> = data
+                .accounts
+                .iter()
+                .filter(|other| other.kind == acc.kind)
+                .map(|other| other.external_ref.as_str())
+                .collect();
             if blocked_refs.contains(&acc.external_ref) {
                 continue;
             }
@@ -1259,9 +1279,10 @@ pub(crate) fn store_fetch(
             // First sync after a MoneyMoney database import: take over the
             // unconnected imported account with the same IBAN (its bookings are
             // then adopted via the import fingerprint) instead of a second account.
+            let mut ambiguous = false;
             let existing = match existing {
                 Some(id) => Some(id),
-                None => crate::importers::moneymoney_db::adopt_account(
+                None => crate::importers::moneymoney_db::adopt_account_checked(
                     &tx,
                     connection_id,
                     &acc.external_ref,
@@ -1269,17 +1290,21 @@ pub(crate) fn store_fetch(
                     &acc.account_number,
                     &acc.currency,
                     acc.kind,
-                    if acc.kind == AccountKind::Brokerage {
+                    if acc.external_ref.starts_with("sc:") {
+                        &fetched_scalable
+                    } else if acc.kind == AccountKind::Brokerage {
                         &fetched_depots
                     } else {
                         &fetched_cards
                     },
+                    &mut ambiguous,
                 )?,
             };
             // Sub-accounts known from an earlier import/sync without a connection
             // (e.g. comdirect Depot / Tagesgeld): link them to this connection.
             let existing = match existing {
                 Some(id) => Some(id),
+                None if ambiguous => None,
                 None => adopt_unlinked(&tx, connection_id, &bank_name, acc, fetched_depots.len())?,
             };
             // A deleted duplicate of an imported account (created before the
@@ -1294,7 +1319,26 @@ pub(crate) fn store_fetch(
                         |r| r.get::<_, bool>(0),
                     )? =>
                 {
-                    Some(adopt_past_deleted_twin(&tx, connection_id, id, acc)?.unwrap_or(id))
+                    let replacement =
+                        if acc.external_ref.starts_with("sc:") && acc.iban.trim().is_empty() {
+                            let count = data
+                                .accounts
+                                .iter()
+                                .filter(|other| other.kind == acc.kind)
+                                .count();
+                            crate::importers::moneymoney_db::adopt_deleted_scalable(
+                                &tx,
+                                connection_id,
+                                id,
+                                &acc.external_ref,
+                                &acc.currency,
+                                acc.kind,
+                                count,
+                            )?
+                        } else {
+                            adopt_past_deleted_twin(&tx, connection_id, id, acc)?
+                        };
+                    Some(replacement.unwrap_or(id))
                 }
                 other => other,
             };
@@ -2863,6 +2907,10 @@ impl Vault {
             }
             // this login's own Enable Banking application, if it has one (#824)
             crate::vault::enable_banking_apps::overlay(&db, connection_id, &mut settings)?;
+            // this PayPal login's own credentials, if it has them (#1846)
+            if kind == ConnectorKind::PayPal {
+                crate::vault::paypal_logins::overlay(&db, connection_id, &mut settings)?;
+            }
             // PayPal via API signature needs no REST app.
             let nvp = kind == ConnectorKind::PayPal && super::paypal::nvp_configured(&settings);
             if !demo && !nvp {
@@ -3899,7 +3947,7 @@ fn adopt_past_deleted_twin(
     Ok(Some(twin))
 }
 
-/// Links an unconnected stored account to `connection_id` when it matches the
+/// Links an unconnected stored account to `connection_id` when it alone matches the
 /// remote one by account number / IBAN (ignoring spaces and leading zeros) or is
 /// the single unlinked depot of the same bank while the fetch has at most one depot
 /// (`fetched_depots`; several depots are matched by number only, #2112).
@@ -3923,10 +3971,13 @@ fn adopt_unlinked(
     };
     let mut st = tx.prepare(
         // includes soft-deleted rows
-        "SELECT id, IFNULL(iban,''), IFNULL(account_number,''), name, IFNULL(bank_name,'') FROM accounts WHERE connection_id IS NULL",
+        // never one in another currency, as in `adopt_account` (#2283)
+        "SELECT id, IFNULL(iban,''), IFNULL(account_number,''), name, IFNULL(bank_name,'') FROM accounts
+          WHERE connection_id IS NULL
+            AND (?1 = '' OR upper(IFNULL(currency, '')) IN ('', ?1))",
     )?;
     let rows: Vec<(i64, String, String, String, String)> = st
-        .query_map([], |r| {
+        .query_map([acc.currency.trim().to_uppercase()], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })?
         .collect::<Result<_, _>>()?;
@@ -3936,16 +3987,23 @@ fn adopt_unlinked(
         norm(&acc.account_number),
         norm(&acc.external_ref),
     ];
-    let mut found = rows
+    let matches: Vec<i64> = rows
         .iter()
-        .find(|(_, iban, num, _, _)| {
+        .filter(|(_, iban, num, _, _)| {
             [norm(iban), norm(num)]
                 .iter()
                 .any(|f| !f.is_empty() && ours.contains(f))
         })
-        .map(|r| r.0);
+        .map(|r| r.0)
+        .collect();
+    // several stored accounts fit (one IBAN twice, or one number without leading zeros
+    // for a depot and its cash account): no guess, as in `adopt_account` (#2283)
+    let mut found = match matches.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    };
     // several depots in this fetch: the name says nothing about which one it is (#2112)
-    if found.is_none()
+    if matches.is_empty()
         && fetched_depots <= 1
         && (acc.kind == AccountKind::Brokerage || acc.name.to_lowercase().contains("depot"))
     {

@@ -1071,6 +1071,104 @@ fn adopting_wallets_sharing_an_iban_follows_the_currency() {
     );
 }
 
+/// MoneyMoney import, then a new FinTS login of the same bank (#2283): the
+/// imported account still on the import's own FinTS connection, which never
+/// synced, is taken over by its IBAN instead of a second account.
+#[test]
+fn a_new_fints_login_takes_over_accounts_of_the_unsynced_import_connection() {
+    let v = vault();
+    let import = v
+        .add_fints_connection(
+            "10020030".into(),
+            "https://fints.example".into(),
+            "Testbank".into(),
+            "imported".into(),
+            String::new(),
+        )
+        .unwrap();
+    let new = v
+        .add_fints_connection(
+            "10020030".into(),
+            "https://fints.example".into(),
+            "Testbank".into(),
+            "new".into(),
+            String::new(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, iban, currency)
+         VALUES (?1, (SELECT id FROM account_groups LIMIT 1), 'moneymoney-db:dk1', 'Depotkonto',
+                 'DE00 0000 0000 2000 0000 01', 'EUR')",
+        params![import],
+    )
+    .unwrap();
+    let imported = db.last_insert_rowid();
+    assert_eq!(
+        adopt_account(
+            &db,
+            new,
+            "DE00000000002000000001",
+            "DE00000000002000000001",
+            "0200000001",
+            "EUR",
+            AccountKind::Checking,
+            &[]
+        )
+        .unwrap(),
+        Some(imported)
+    );
+}
+
+/// Two imported accounts with the IBAN of the fetched one, equally near to
+/// this fetch: neither is taken over (#2283).
+#[test]
+fn two_imported_accounts_with_one_iban_are_not_guessed() {
+    let v = vault();
+    let conn = v
+        .add_fints_connection(
+            "10020030".into(),
+            "https://fints.example".into(),
+            "Testbank".into(),
+            "login".into(),
+            String::new(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+        [],
+    )
+    .unwrap();
+    for n in 1..=2 {
+        db.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, iban, currency)
+             VALUES ((SELECT id FROM account_groups LIMIT 1), ?1, 'Konto', 'DE00000000003000000001', 'EUR')",
+            [format!("moneymoney-db:{n}")],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        adopt_account(
+            &db,
+            conn,
+            "DE00000000003000000001",
+            "DE00000000003000000001",
+            "",
+            "EUR",
+            AccountKind::Checking,
+            &[]
+        )
+        .unwrap(),
+        None
+    );
+}
+
 /// An imported account parked on a PSD2 connection that never synced is
 /// taken over by a direct connector with the same IBAN; once the PSD2
 /// connection synced, its accounts stay where they are.
@@ -6199,6 +6297,56 @@ fn adopt_account_reuses_imported_trade_republic_checking_account_without_iban() 
     }
 }
 
+#[test]
+fn adopt_account_reuses_imported_scalable_checking_account_without_iban() {
+    let _p_dir = crate::test_support::TempDir::new("girocrab-sc-adopt");
+    let v = Vault::open(
+        _p_dir.join("v.db").to_string_lossy().to_string(),
+        vec![3u8; 32],
+    )
+    .unwrap();
+    let conn_id = v
+        .add_bank_connection(
+            ConnectorKind::ScalableCapital,
+            String::new(),
+            "user@example.org".into(),
+        )
+        .unwrap();
+    {
+        let db = v.db().unwrap();
+        let gid = Vault::ensure_group(&db, "Girokonten", "banknote", 1).unwrap();
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, iban, currency, kind, balance_cents, balance_date, sf_symbol, sort_order, created_ms)
+             VALUES (?1, ?2, 'moneymoney-db:sc-cash-1', 'Verrechnungskonto', 'Scalable Capital', 'DE02100123450000000001', 'EUR', 'checking', 12345, '2026-11-18', 'banknote', 1, 1000)",
+            params![conn_id, gid],
+        )
+        .unwrap();
+        let adopted = super::adopt_account(
+            &db,
+            conn_id,
+            "sc:cash:portfolio",
+            "",
+            "",
+            "EUR",
+            AccountKind::Checking,
+            &["sc:cash:portfolio"],
+        )
+        .unwrap();
+        assert!(
+            adopted.is_some(),
+            "imported Scalable checking account must be adopted"
+        );
+        let ext: String = db
+            .query_row(
+                "SELECT external_ref FROM accounts WHERE id = ?1",
+                params![adopted.unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ext, "sc:cash:portfolio");
+    }
+}
+
 /// Imported depots (no IBAN) with these numbers on a fresh quirion login.
 fn login_with_imported_depots(numbers: &[&str]) -> (Arc<Vault>, i64, Vec<i64>) {
     let v = vault();
@@ -7280,6 +7428,195 @@ fn role_reset_on_the_starter_tree_keeps_it_on_first_import() {
     assert_eq!(stamp(&v), chosen);
 }
 
+#[test]
+fn adopt_account_replaces_deleted_scalable_duplicates() {
+    for (kind, reference) in [
+        (AccountKind::Checking, "sc:cash:portfolio"),
+        (AccountKind::Brokerage, "sc:depot:portfolio"),
+        (AccountKind::Savings, "sc:overnight:account"),
+        (AccountKind::Savings, "sc:fixedterm:account"),
+    ] {
+        let v = vault();
+        let login = v
+            .add_bank_connection(
+                ConnectorKind::ScalableCapital,
+                String::new(),
+                "user@example.org".into(),
+            )
+            .unwrap();
+        let db = v.db().unwrap();
+        let gid = Vault::ensure_group(&db, "Konten", "banknote", 1).unwrap();
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind)
+             VALUES (?1, ?2, 'moneymoney-db:original', 'Original', 'EUR', ?3)",
+            params![login, gid, kind.as_str()],
+        )
+        .unwrap();
+        let original = db.last_insert_rowid();
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, deleted_ms)
+             VALUES (?1, ?2, ?3, 'Duplicate', 'EUR', ?4, 1000)",
+            params![login, gid, reference, kind.as_str()],
+        ).unwrap();
+        let deleted = db.last_insert_rowid();
+        assert_eq!(
+            super::adopt_deleted_scalable(&db, login, deleted, reference, "EUR", kind, 2).unwrap(),
+            None
+        );
+        assert_eq!(
+            super::adopt_deleted_scalable(&db, login, deleted, reference, "EUR", kind, 1).unwrap(),
+            Some(original)
+        );
+        let ext: String = db
+            .query_row(
+                "SELECT external_ref FROM accounts WHERE id = ?1",
+                [original],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ext, reference);
+    }
+}
+
+#[test]
+fn adopt_account_first_fetch_all_scalable_kinds() {
+    for (kind, reference) in [
+        (AccountKind::Checking, "sc:cash:portfolio"),
+        (AccountKind::Brokerage, "sc:depot:portfolio"),
+        (AccountKind::Savings, "sc:overnight:account"),
+        (AccountKind::Savings, "sc:fixedterm:account"),
+    ] {
+        let v = vault();
+        let login = v
+            .add_bank_connection(
+                ConnectorKind::ScalableCapital,
+                String::new(),
+                "user@example.org".into(),
+            )
+            .unwrap();
+        let db = v.db().unwrap();
+        let gid = Vault::ensure_group(&db, "Konten", "banknote", 1).unwrap();
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, iban)
+             VALUES (?1, ?2, 'moneymoney-db:original', 'Original', 'EUR', ?3, 'DE02100123450000000001')",
+            params![login, gid, kind.as_str()],
+        ).unwrap();
+        let original = db.last_insert_rowid();
+        assert_eq!(
+            super::adopt_account(
+                &db,
+                login,
+                reference,
+                "",
+                "",
+                "EUR",
+                kind,
+                &[reference, "other"]
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            super::adopt_account(&db, login, reference, "", "", "EUR", kind, &[reference]).unwrap(),
+            Some(original)
+        );
+    }
+}
+
+#[test]
+fn adopt_account_unlinked_scalable_kinds() {
+    for (kind, reference) in [
+        (AccountKind::Checking, "sc:cash:portfolio"),
+        (AccountKind::Brokerage, "sc:depot:portfolio"),
+        (AccountKind::Savings, "sc:overnight:account"),
+        (AccountKind::Savings, "sc:fixedterm:account"),
+    ] {
+        let v = vault();
+        let login = v
+            .add_bank_connection(
+                ConnectorKind::ScalableCapital,
+                String::new(),
+                "user@example.org".into(),
+            )
+            .unwrap();
+        let db = v.db().unwrap();
+        let gid = Vault::ensure_group(&db, "Konten", "banknote", 1).unwrap();
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, iban, bank_name)
+             VALUES (NULL, ?1, 'moneymoney-db:original', 'Original', 'EUR', ?2, 'DE02100123450000000001', 'Scalable Capital')",
+            params![gid, kind.as_str()],
+        ).unwrap();
+        let original = db.last_insert_rowid();
+        let state = |db: &rusqlite::Connection| -> (Option<i64>, String) {
+            db.query_row(
+                "SELECT connection_id, external_ref FROM accounts WHERE id = ?1",
+                [original],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            super::adopt_account(
+                &db,
+                login,
+                reference,
+                "",
+                "",
+                "EUR",
+                kind,
+                &[reference, "other"]
+            )
+            .unwrap(),
+            None
+        );
+        // an ambiguous fetch leaves the imported account untouched
+        assert_eq!(state(&db), (None, "moneymoney-db:original".to_string()));
+        assert_eq!(
+            super::adopt_account(&db, login, reference, "", "", "EUR", kind, &[reference]).unwrap(),
+            Some(original)
+        );
+        // adopted: now on this login under the fetched reference
+        assert_eq!(state(&db), (Some(login), reference.to_string()));
+    }
+}
+
+#[test]
+fn adopt_account_rejects_ambiguous_unlinked_scalable_accounts() {
+    let v = vault();
+    let login = v
+        .add_bank_connection(
+            ConnectorKind::ScalableCapital,
+            String::new(),
+            "user@example.org".into(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    let gid = Vault::ensure_group(&db, "Konten", "banknote", 1).unwrap();
+    for reference in ["moneymoney-db:first", "moneymoney-db:second"] {
+        db.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, currency, kind, bank_name)
+             VALUES (?1, ?2, 'Original', 'EUR', ?3, 'Scalable Capital')",
+            params![gid, reference, AccountKind::Checking.as_str()],
+        )
+        .unwrap();
+    }
+    let reference = "sc:cash:portfolio";
+    assert_eq!(
+        super::adopt_account(
+            &db,
+            login,
+            reference,
+            "",
+            "",
+            "EUR",
+            AccountKind::Checking,
+            &[reference],
+        )
+        .unwrap(),
+        None
+    );
+}
+
 /// The German easybank cards (bank code of the former issuer, listed as BAWAG)
 /// go to the easybank login, not to the Austrian BAWAG at Enable Banking (#2256).
 #[test]
@@ -7487,4 +7824,248 @@ fn extra_statement_files_are_matched_by_name_and_checksum() {
     let r = v.import_moneymoney_database(db, PW.into(), opts).unwrap();
     assert_eq!((r.documents_imported, r.documents_missing), (3, 2));
     assert!(docs(&v).iter().any(|d| d.0 == "Kontoauszug_2026_001.pdf"));
+}
+
+#[test]
+fn adopt_account_scalable_exact_switch_before_count_guard() {
+    let v = vault();
+    let login = v
+        .add_bank_connection(
+            ConnectorKind::ScalableCapital,
+            String::new(),
+            "user@example.org".into(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    let gid = Vault::ensure_group(&db, "Konten", "banknote", 1).unwrap();
+    let reference = "sc:depot:portfolio";
+    let marked = format!("{}{reference}", crate::vault::connections::SWITCH_MARK);
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind)
+         VALUES (?1, ?2, ?3, 'Depot', 'EUR', 'brokerage')",
+        params![login, gid, marked],
+    )
+    .unwrap();
+    let original = db.last_insert_rowid();
+    assert_eq!(
+        super::adopt_account(
+            &db,
+            login,
+            reference,
+            "",
+            "",
+            "EUR",
+            AccountKind::Brokerage,
+            &[reference, "sc:depot:other"],
+        )
+        .unwrap(),
+        Some(original)
+    );
+}
+
+#[test]
+fn adopt_account_scalable_mixed_candidates_are_ambiguous() {
+    let v = vault();
+    let login = v
+        .add_bank_connection(
+            ConnectorKind::ScalableCapital,
+            String::new(),
+            "user@example.org".into(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    let gid = Vault::ensure_group(&db, "Konten", "banknote", 1).unwrap();
+    for (connection, reference) in [
+        (Some(login), "moneymoney-db:linked"),
+        (None, "moneymoney-db:unlinked"),
+    ] {
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, bank_name)
+             VALUES (?1, ?2, ?3, 'Depot', 'EUR', 'brokerage', 'Scalable Capital')",
+            params![connection, gid, reference],
+        ).unwrap();
+    }
+    let reference = "sc:depot:portfolio";
+    let mut ambiguous = false;
+    assert_eq!(
+        super::adopt_account_checked(
+            &db,
+            login,
+            reference,
+            "",
+            "",
+            "EUR",
+            AccountKind::Brokerage,
+            &[reference],
+            &mut ambiguous,
+        )
+        .unwrap(),
+        None
+    );
+    assert!(ambiguous);
+}
+
+#[test]
+fn adopt_account_scalable_deleted_unlinked_replacement() {
+    let v = vault();
+    let login = v
+        .add_bank_connection(
+            ConnectorKind::ScalableCapital,
+            String::new(),
+            "user@example.org".into(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    let gid = Vault::ensure_group(&db, "Konten", "banknote", 1).unwrap();
+    db.execute(
+        "INSERT INTO accounts(group_id, external_ref, name, currency, kind, bank_name)
+         VALUES (?1, 'moneymoney-db:original', 'Original', 'EUR', 'savings', 'Scalable Capital')",
+        [gid],
+    )
+    .unwrap();
+    let original = db.last_insert_rowid();
+    let reference = "sc:fixedterm:account";
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, deleted_ms)
+         VALUES (?1, ?2, ?3, 'Duplicate', 'EUR', 'savings', 1000)",
+        params![login, gid, reference],
+    ).unwrap();
+    let deleted = db.last_insert_rowid();
+    assert_eq!(
+        super::adopt_deleted_scalable(
+            &db,
+            login,
+            deleted,
+            reference,
+            "EUR",
+            AccountKind::Savings,
+            1,
+        )
+        .unwrap(),
+        Some(original)
+    );
+}
+
+#[test]
+fn adopt_account_scalable_deleted_mixed_candidates_rejected() {
+    let v = vault();
+    let login = v
+        .add_bank_connection(
+            ConnectorKind::ScalableCapital,
+            String::new(),
+            "user@example.org".into(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    let gid = Vault::ensure_group(&db, "Konten", "banknote", 1).unwrap();
+    for (connection, reference) in [
+        (Some(login), "moneymoney-db:linked"),
+        (None, "moneymoney-db:unlinked"),
+    ] {
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, bank_name)
+             VALUES (?1, ?2, ?3, 'Depot', 'EUR', 'brokerage', 'Scalable Capital')",
+            params![connection, gid, reference],
+        ).unwrap();
+    }
+    let reference = "sc:depot:portfolio";
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, deleted_ms)
+         VALUES (?1, ?2, ?3, 'Duplicate', 'EUR', 'brokerage', 1000)",
+        params![login, gid, reference],
+    ).unwrap();
+    let deleted = db.last_insert_rowid();
+    assert_eq!(
+        super::adopt_deleted_scalable(
+            &db,
+            login,
+            deleted,
+            reference,
+            "EUR",
+            AccountKind::Brokerage,
+            1,
+        )
+        .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn adopt_account_scalable_fetch_blocks_ambiguous_fallback() {
+    let v = vault();
+    let login = v
+        .add_bank_connection(
+            ConnectorKind::ScalableCapital,
+            String::new(),
+            "user@example.org".into(),
+        )
+        .unwrap();
+
+    let ids = {
+        let db = v.db().unwrap();
+        let gid = Vault::ensure_group(&db, "Depots", "chart.line.uptrend.xyaxis", 1).unwrap();
+        let mut ids = Vec::new();
+        for (connection, reference) in [
+            (Some(login), "moneymoney-db:linked"),
+            (None, "moneymoney-db:unlinked"),
+        ] {
+            db.execute(
+                "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, bank_name)
+                 VALUES (?1, ?2, ?3, 'Depot', 'EUR', 'brokerage', 'Scalable Capital')",
+                params![connection, gid, reference],
+            ).unwrap();
+            ids.push(db.last_insert_rowid());
+        }
+        ids
+    };
+
+    let reference = "sc:depot:portfolio";
+
+    crate::connectors::store_fetch(
+        &v,
+        ConnectorKind::ScalableCapital,
+        login,
+        crate::connectors::FetchResult {
+            accounts: vec![crate::connectors::RemoteAccount {
+                external_ref: reference.into(),
+                name: "Depot".into(),
+                owner: "Max Mustermann".into(),
+                iban: String::new(),
+                account_number: String::new(),
+                currency: "EUR".into(),
+                kind: AccountKind::Brokerage,
+                balance_cents: 100,
+                balance_date: "2026-11-20".into(),
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let db = v.db().unwrap();
+
+    for (id, expected_connection, expected_ref) in [
+        (ids[0], Some(login), "moneymoney-db:linked"),
+        (ids[1], None, "moneymoney-db:unlinked"),
+    ] {
+        let actual: (Option<i64>, String) = db
+            .query_row(
+                "SELECT connection_id, external_ref FROM accounts WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+
+        assert_eq!(actual, (expected_connection, expected_ref.to_string()));
+    }
+
+    let fetched_id: i64 = db
+        .query_row(
+            "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
+            params![login, reference],
+            |r| r.get(0),
+        )
+        .unwrap();
+
+    assert!(!ids.contains(&fetched_id));
 }

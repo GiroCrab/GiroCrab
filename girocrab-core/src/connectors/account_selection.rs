@@ -115,13 +115,14 @@ pub(super) fn prepare(
             |r| r.get(0),
         )?;
         let mut existing = String::new();
-        // An imported account with this IBAN, parked on a PSD2 connection that
-        // never synced, is not "another connection's account": the fetch takes
+        // An imported account with this IBAN, parked on a connection that never
+        // synced (the import's own, of any connector, #2283), is not "another
+        // connection's account": the fetch takes
         // it over (`moneymoney_db::adopt_account` matches by the same IBAN), so
         // it is not held back for it. Without an IBAN nothing is taken over and
         // the account is held back as before.
         if !already {
-            let mut q = db.prepare("SELECT a.iban,a.account_number,a.bank_name,c.bank_code,c.connector,c.display_name FROM accounts a JOIN bank_connections c ON c.id=a.connection_id WHERE a.connection_id<>?1 AND a.deleted_ms IS NULL AND a.archived_unix IS NULL AND a.access_revoked=0 AND c.deleted_ms IS NULL AND a.currency=?2 AND a.kind=?3 AND NOT (a.external_ref LIKE 'moneymoney-db:%' AND c.connector LIKE 'enablebanking%' AND c.last_sync_unix IS NULL AND ?4 <> '' AND upper(replace(a.iban, ' ', '')) = ?4) ORDER BY c.id,a.id")?;
+            let mut q = db.prepare("SELECT a.iban,a.account_number,a.bank_name,c.bank_code,c.connector,c.display_name FROM accounts a JOIN bank_connections c ON c.id=a.connection_id WHERE a.connection_id<>?1 AND a.deleted_ms IS NULL AND a.archived_unix IS NULL AND a.access_revoked=0 AND c.deleted_ms IS NULL AND a.currency=?2 AND a.kind=?3 AND NOT (a.external_ref LIKE 'moneymoney-db:%' AND c.last_sync_unix IS NULL AND ?4 <> '' AND upper(replace(a.iban, ' ', '')) = ?4) ORDER BY c.id,a.id")?;
             let candidates = q.query_map(
                 params![
                     id,
