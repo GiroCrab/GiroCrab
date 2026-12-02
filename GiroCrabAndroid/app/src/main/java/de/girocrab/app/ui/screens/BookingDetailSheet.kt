@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +65,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.AppViewModel
@@ -156,6 +158,26 @@ fun BookingDetailSheet(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // The root snackbar draws behind this sheet's own window, so a rejected write has to be
+            // shown here as well — otherwise the very case this path is about stays invisible.
+            state.error?.let { message ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(MaterialTheme.shapes.medium)
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        message,
+                        Modifier.weight(1f),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(onClick = { vm.clearError() }) { Text("OK") }
+                }
+            }
             // Header
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(
@@ -461,12 +483,19 @@ private fun TagSection(booking: Booking, state: AppUiState, vm: AppViewModel) {
 @Composable
 private fun NoteField(booking: Booking, onSave: (String) -> Unit) {
     var text by remember(booking.id) { mutableStateOf(booking.note) }
+    // Like the Apple client (`BookingDetailView.save()` on focus loss): the note reaches the core
+    // when the field is left, not per keystroke — a write plus a full reload per character would
+    // fight with the typing. Closing the sheet saves too, so nothing typed is lost.
+    val commit = { if (text != booking.note) onSave(text) }
+    DisposableEffect(booking.id) { onDispose { commit() } }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         SectionLabel("Notiz")
         OutlinedTextField(
             value = text,
-            onValueChange = { text = it; onSave(it) },
-            modifier = Modifier.fillMaxWidth(),
+            onValueChange = { text = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { if (!it.isFocused) commit() },
             minLines = 2,
             placeholder = { Text("Notiz hinzufügen …") },
         )

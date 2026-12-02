@@ -165,8 +165,7 @@ was not chosen in GiroCrab (`role_ms = 0`); a chosen role wins over it.
 - How a role ranks against merchant, account-kind and text signals (a later step of #931).
 - Transfer pairing between own accounts (`transfer_flag`, `transfer_group`; #931).
 - Split bookings: one category per part and its role per part (#1662).
-- The role editor in the front ends.
-- The local API: its `categories` method does not return the role yet.
+- The role editor in the Windows and Android apps.
 - The general rules for sync stamps (`*_ms`), such as whether an import counts as a user
   choice (#1840). This ADR only applies them to `role_ms`.
 

@@ -1202,21 +1202,20 @@ impl sync_flow::Ui for DialogBridge {
     }
 }
 
-/// PayPal's API signature lives in the vault's encrypted settings (`paypal.api_*`).
+/// PayPal's API signature lives in the vault's encrypted settings (`paypal.api_*`, per login
+/// `paypal.api_*.conn.<id>`, #1846).
 impl sync_flow::SignatureStore for Vault {
-    fn stored_keys(&self) -> Result<Vec<String>, String> {
-        let settings = self.list_settings().map_err(|e| e.to_string())?;
-        Ok(settings
-            .into_iter()
-            .filter(|s| s.has_value)
-            .map(|s| s.key)
-            .collect())
-    }
-
     fn store(&self, key: &str, value: &str) -> Result<(), String> {
         // No `e.to_string()`: nothing near the value goes into the error text.
         self.set_setting(key.to_string(), value.to_string())
             .map_err(|_| "Die PayPal-Zugangsdaten konnten nicht gespeichert werden.".to_string())
+    }
+
+    fn value(&self, key: &str) -> Result<Zeroizing<String>, String> {
+        let v = self
+            .get_setting(key.to_string())
+            .map_err(|_| "Die PayPal-Zugangsdaten konnten nicht gelesen werden.".to_string())?;
+        Ok(Zeroizing::new(v.unwrap_or_default()))
     }
 }
 
@@ -1286,7 +1285,15 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
         }
         if sync_flow::auth_for(c.connector) == sync_flow::Auth::ApiSignature {
             // On this worker thread like the sync itself: the vault writes never block the UI.
-            if let Err(e) = sync_flow::ensure_api_signature(&c.display_name, ui, &*vault) {
+            if let Err(e) = sync_flow::ensure_api_signature(
+                &c.display_name,
+                c.id,
+                connections
+                    .iter()
+                    .any(|o| o.connector == c.connector && o.id != c.id),
+                ui,
+                &*vault,
+            ) {
                 problems.push(format!("{}: {e}", c.display_name));
                 continue;
             }
@@ -1545,9 +1552,22 @@ fn add_bank(
                 String::new(),
             )
             .map_err(e)?,
-        (_, Some(kind)) => vault
-            .add_bank_connection(kind, r.name.clone(), login.into())
-            .map_err(e)?,
+        (_, Some(kind)) => {
+            if kind == ConnectorKind::PayPal {
+                // the logins that fetched before keep their credentials (#1846)
+                let fetched: Vec<i64> = vault
+                    .list_bank_connections()
+                    .map_err(e)?
+                    .into_iter()
+                    .filter(|c| c.connector == kind && c.last_sync_unix.is_some())
+                    .map(|c| c.id)
+                    .collect();
+                sync_flow::keep_paypal_sets_of(&fetched, &**vault)?;
+            }
+            vault
+                .add_bank_connection(kind, r.name.clone(), login.into())
+                .map_err(e)?
+        }
         (_, None) => vault
             .add_enable_banking_connection(
                 r.aspsp.clone(),

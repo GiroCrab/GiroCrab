@@ -360,6 +360,55 @@ fn categories_are_the_tree() {
 }
 
 #[test]
+fn categories_carry_their_role() {
+    let (_d, v) = demo();
+    share(&v, &[account_id(&v, "Musterbank Girokonto")], |_| {});
+    let roles = |id: i64| {
+        let cats = ok(&v, "categories", Value::Null);
+        let c = cats
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id)
+            .unwrap()
+            .clone();
+        (c["role"].clone(), c["effective_role"].clone())
+    };
+    let cats = ok(&v, "categories", Value::Null);
+    let child = cats
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["parent_id"].is_i64())
+        .unwrap();
+    let (child, parent) = (
+        child["id"].as_i64().unwrap(),
+        child["parent_id"].as_i64().unwrap(),
+    );
+    // never set: inherits
+    assert_eq!(roles(child).0, Value::Null);
+
+    v.set_category_role(parent, Some(CategoryRole::Neutral))
+        .unwrap();
+    assert_eq!(roles(parent), (json!("neutral"), json!("neutral")));
+    assert_eq!(
+        roles(child),
+        (Value::Null, json!("neutral")),
+        "inherited from above"
+    );
+
+    v.set_category_role(child, Some(CategoryRole::Loan))
+        .unwrap();
+    assert_eq!(roles(child), (json!("loan"), json!("loan")));
+
+    // inherit again (an explicit "inherit" also reads null); the role above counts
+    v.set_category_role(child, None).unwrap();
+    v.set_category_role(parent, Some(CategoryRole::Investment))
+        .unwrap();
+    assert_eq!(roles(child), (Value::Null, json!("investment")));
+}
+
+#[test]
 fn long_numbers_and_payment_method_follow_the_scope() {
     let (_d, v) = demo();
     let giro = account_id(&v, "Musterbank Girokonto");
@@ -637,7 +686,12 @@ fn children_of_deleted_categories_read_as_top_level() {
     for c in cats {
         match c["parent_id"].as_i64() {
             Some(p) => assert!(ids.contains(&p), "dangling parent {p}"),
-            None => assert_eq!(c["depth"], 0),
+            None => {
+                assert_eq!(c["depth"], 0);
+                // the deleted parent's role does not count, as for the bookings' `flow`
+                let own = c["role"].as_str().unwrap_or("consumption");
+                assert_eq!(c["effective_role"], own, "{}", c["path"]);
+            }
         }
     }
 }

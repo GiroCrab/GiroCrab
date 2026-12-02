@@ -994,6 +994,88 @@ async fn failed_hktan_version_retry_is_not_remembered() {
     assert!(!c.st.init_without_hktan);
 }
 
+/// Baader Bank (#2276): smsTAN (930) only in HITANS v6, SealOne (940) only in v7. The init
+/// reply carries the BPD (3076: no SCA needed for the login).
+const BAADER_INIT: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::Nachricht entgegengenommen.'HIRMS:3:2:4+3920::Zugelassene Zwei-Schritt-Verfahren:930:940'HIRMS:4:2:5+3076::Starke Kundenauthentifizierung nicht notwendig.'HIBPA:5:3:3+12+280:70033100+Baader Bank+1'HITANS:6:6:4+1+1+1+N:N:0:930:2:smsTAN:mobileTAN::smsTAN-Verfahren:6:1:mobileTAN:999:N:1:N:0:2:N:J:00:0:N'HITANS:7:7:4+1+1+1+N:N:0:940:2:SealOne:Decoupled::SealOne:::SealOne:999:N:1:N:0:2:N:J:00:0:N::999:0:0'";
+
+#[tokio::test]
+async fn hktan_keeps_the_version_of_the_dialog_init_until_the_dialog_ends() {
+    let (url, seen) = mock_bank_with(vec![BAADER_INIT, ACCEPT], id_and_version);
+    // saved before the HITANS versions were kept: the init goes out in the bank's highest one
+    let mut state = state_with_functions("930", &[("930", "smsTAN"), ("940", "SealOne")]);
+    state["versions"] = serde_json::json!({"HKTAN": [6, 7]});
+    state["tan_required"] = serde_json::json!({"HKSPA": true});
+    let mut c = two_step_connector(&url, state);
+    assert!(matches!(
+        c.open_dialog(&test_ctx()).await.unwrap(),
+        Phase::Ready
+    ));
+    assert_eq!(c.st.tan_function_versions.get("930"), Some(&6), "learned");
+    c.request(
+        &test_ctx(),
+        "HKSPA",
+        syntax::SegmentBuilder::new("HKSPA", 3, 1).build(),
+    )
+    .await
+    .unwrap();
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].contains(&"HKTAN:7".to_string()), "{seen:?}");
+        // the bank answers a dialog that changes the HKTAN version with HTTP 400
+        assert!(seen[1].contains(&"HKTAN:7".to_string()), "{seen:?}");
+    }
+
+    // the learned version applies from the next dialog on
+    let persisted = serde_json::to_value(&c.st).unwrap();
+    let (url2, seen2) = mock_bank_with(vec![ACCEPT], id_and_version);
+    let mut c2 = two_step_connector(&url2, persisted);
+    c2.open_dialog(&test_ctx()).await.unwrap();
+    c2.request(
+        &test_ctx(),
+        "HKSPA",
+        syntax::SegmentBuilder::new("HKSPA", 3, 1).build(),
+    )
+    .await
+    .unwrap();
+    let seen2 = seen2.lock().unwrap();
+    assert_eq!(seen2.len(), 2);
+    assert!(
+        seen2.iter().all(|s| s.contains(&"HKTAN:6".to_string())),
+        "{seen2:?}"
+    );
+}
+
+#[tokio::test]
+async fn init_without_hktan_leaves_the_version_to_what_its_reply_teaches() {
+    let (url, seen) = mock_bank_with(vec![BAADER_INIT, ACCEPT], id_and_version);
+    let mut state = state_with_functions("930", &[("930", "smsTAN"), ("940", "SealOne")]);
+    state["versions"] = serde_json::json!({"HKTAN": [6, 7]});
+    state["tan_required"] = serde_json::json!({"HKSPA": true});
+    state["init_without_hktan"] = true.into();
+    let mut c = two_step_connector(&url, state);
+    assert!(matches!(
+        c.open_dialog(&test_ctx()).await.unwrap(),
+        Phase::Ready
+    ));
+    c.request(
+        &test_ctx(),
+        "HKSPA",
+        syntax::SegmentBuilder::new("HKSPA", 3, 1).build(),
+    )
+    .await
+    .unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(!has_hktan_segment(&seen[0]), "{seen:?}");
+    // the dialog sent no HKTAN before: the first one goes out in the version just learned
+    assert!(seen[1].contains(&"HKTAN:6".to_string()), "{seen:?}");
+}
+
+fn has_hktan_segment(labels: &[String]) -> bool {
+    labels.iter().any(|l| l.starts_with("HKTAN:"))
+}
+
 /// biw Bank (#1876): 906 iTAN-Card has process variant 1 (no HKTAN process 4), 907 variant 2.
 const BIW_HITANS: &str = "HITANS:15:6:4+1+1+1+N:N:1:906:1:CR#3:::iTAN-Card:15:2:TAN:256:N:4:N:0:0:N:N:00:0:N:1:907:2:PPTAN:::flateXSecure:6:2:PPTAN:999:N:1:N:0:0:N:N:00:1:N:9'";
 const BIW_3920: &str = "HIRMS:3:2:3+3920::Zugelassene Zwei-Schritt-Verfahren:906:907'";

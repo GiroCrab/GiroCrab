@@ -50,6 +50,20 @@ class AppViewModelHandleTest {
         override fun previewRule(rule: uniffi.girocrab_core.Rule, limit: Int): List<uniffi.girocrab_core.Booking> =
             notWired("previewRule")
 
+        // #1430: this file is about the handle's lifetime, not about writing; the write calls are
+        // covered by AppViewModelWriteTest and NativeVaultWriteTest. A fake that silently accepted
+        // them would hide a missed re-wiring here.
+        override fun seedDemoData(): Int = notWired("seedDemoData")
+        override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = notWired("setTransactionCategory")
+        override fun updateTransactionNote(bookingId: Long, note: String) = notWired("updateTransactionNote")
+        override fun setTransactionChecked(bookingId: Long, checked: Boolean) = notWired("setTransactionChecked")
+        override fun setBookingTags(bookingId: Long, tagIds: List<Long>) = notWired("setBookingTags")
+        override fun createTag(name: String, colorHex: String) = notWired("createTag")
+        override fun deleteTag(tagId: Long) = notWired("deleteTag")
+        override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long =
+            notWired("createCategory")
+        override fun deleteCategory(categoryId: Long) = notWired("deleteCategory")
+
         private fun notWired(member: String): Nothing = throw UnsupportedOperationException(member)
     }
 

@@ -202,6 +202,8 @@ impl Vault {
         crate::connectors::history::clear(db, connection_id)?;
         // its own Enable Banking application (#824)
         super::enable_banking_apps::forget(db, connection_id)?;
+        // its own PayPal credentials (#1846)
+        super::paypal_logins::forget(db, connection_id)?;
         // the account choice of this login (#346): a re-added login starts fresh,
         // while a live twin with the same login keeps its choice
         let sel = crate::connectors::account_selection::key(db, connection_id)?;

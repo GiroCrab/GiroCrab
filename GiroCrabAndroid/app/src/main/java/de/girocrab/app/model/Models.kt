@@ -175,8 +175,9 @@ data class Rule(
 
 /**
  * A standing order as the core stores it. There is no "next date" field in the core: the dates are
- * [firstDate], [lastDate], [execDay] plus [unit]/[every]. Everything shown as the next run comes
- * from the core via list_planned_payments and is mapped into [nextDate].
+ * [firstDate], [lastDate], [execDay] plus [unit]/[every]. Every execution date shown in the UI comes
+ * from the core's list_planned_payments ([StandingOrderRun]); the order carries no date the app
+ * computed (#1878).
  */
 data class StandingOrder(
     val id: String,
@@ -191,11 +192,13 @@ data class StandingOrder(
     val every: Int,
     /** Day of the month the bank executes on; 0 is clamped to day 1, like the core. */
     val execDay: Int,
+    /** Start of the order's window ([firstDate] is "seit …"). */
     val firstDate: LocalDate,
-    /** Last execution the bank reported; `null` = open-ended. */
+    /**
+     * End of the order's window as the bank reported it ("bis …"), `null` = open-ended. It is a
+     * planned date, so a future value is normal — it is not the last execution that happened.
+     */
     val lastDate: LocalDate?,
-    /** Next execution the core computed for this order inside the snapshot window. */
-    val nextDate: LocalDate? = null,
 ) {
     /** "wöchentlich", "monatlich", "alle 2 Monate", … */
     val rhythm: String
@@ -214,11 +217,13 @@ data class StandingOrder(
 
 /**
  * What the card may claim when the core reported no run for this order (#1429, 3.2b): ended only
- * once the bank's last reported execution lies strictly before today. An order that ran today, or an
- * open one without a run in the window, is not called ended — the card says the window is empty.
+ * once the order's window — the bank's end date — lies strictly before today. An order whose end
+ * date is today or later, or an open one without a run in the window, is not called ended — the
+ * card says the window is empty.
+ * [nextRun] is the core's earliest run for the order from today on, or null when there is none.
  */
-fun StandingOrder.noNextRunNote(today: LocalDate): String? = when {
-    nextDate != null -> null
+fun StandingOrder.noNextRunNote(nextRun: LocalDate?, today: LocalDate): String? = when {
+    nextRun != null -> null
     lastDate != null && lastDate.isBefore(today) -> "keine (beendet)"
     else -> "kein Termin im Zeitfenster"
 }

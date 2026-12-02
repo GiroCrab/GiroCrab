@@ -1525,11 +1525,29 @@ public final class AppModel {
         #endif
     }
 
+    /// (developer) GIROCRAB_DEMO_VAULT=<file>: a ready demo vault (e.g. 30k bookings from
+    /// `OUT=<file> cargo run --release --example category_perf`) opened as is, for profiling.
+    /// nil when unset or empty. A path that does not exist is refused instead of becoming a new,
+    /// empty vault (a typo would measure an empty list, #2148; Linux: dispatch.rs › prepared_demo_vault).
+    static func preparedDemoVaultPath(_ environment: [String: String]) throws -> String? {
+        guard let path = environment["GIROCRAB_DEMO_VAULT"], !path.isEmpty else { return nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: path])
+        }
+        return path
+    }
+
     private func openDemoVault() {
         let url = Self.tempVaultURL(Self.runningUnitTests ? "GiroCrab-Demo-\(UUID().uuidString)" : "GiroCrab-Demo")
-        // (developer) GIROCRAB_DEMO_VAULT=<file>: a ready demo vault (e.g. 30k bookings from
-        // `OUT=<file> cargo run --release --example category_perf`) opened as is, for profiling.
-        let prepared = ProcessInfo.processInfo.environment["GIROCRAB_DEMO_VAULT"].flatMap { $0.isEmpty ? nil : $0 }
+        let prepared: String?
+        do {
+            prepared = try Self.preparedDemoVaultPath(ProcessInfo.processInfo.environment)
+        } catch {
+            // refused before anything is touched: the own vault stays as it was
+            vaultState = .failed(describe(error))
+            return
+        }
         if prepared == nil {
             for suffix in ["", "-wal", "-shm"] {
                 try? FileManager.default.removeItem(atPath: url.path + suffix)
