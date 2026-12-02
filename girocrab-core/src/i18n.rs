@@ -1463,6 +1463,38 @@ fn english(de: &str) -> Option<&'static str> {
         "Volkswagen Bank: Unerwartete Antwort auf die TAN-Abfrage." => {
             "Volkswagen Bank: unexpected answer to the TAN request."
         }
+        // ------------------------------------------------------------ connectors/bwbank.rs
+        "BW-Bank Kartenservice: Unerwartete Antwort (HTTP {0})." => {
+            "BW-Bank card service: Unexpected response (HTTP {0})."
+        }
+        "BW-Bank Kartenservice: Sitzung abgelaufen. Bitte erneut abrufen." => {
+            "BW-Bank card service: Session expired. Please sync again."
+        }
+        "BW-Bank Kartenservice antwortet nicht (HTTP {0}). Bitte später erneut versuchen." => {
+            "BW-Bank card service is not responding (HTTP {0}). Please try again later."
+        }
+        "BW-Bank Kartenservice: {0}" => "BW-Bank card service: {0}",
+        "BW-Bank Kartenservice: Die Umsatzliste wurde nicht vollständig geliefert. Bitte den Abruf erneut starten." => {
+            "BW-Bank card service: The booking list was not delivered completely. Please start the sync again."
+        }
+        "BW-Bank Kartenservice: 16-stellige Kartennummer und PIN (Passwort) erforderlich." => {
+            "BW-Bank card service: 16-digit card number and PIN (password) required."
+        }
+        "BW-Bank Kartenservice: Bitte zuerst auf kso.bw-bank.de eine neue PIN vergeben, dann erneut abrufen." => {
+            "BW-Bank card service: Please set a new PIN on kso.bw-bank.de first, then sync again."
+        }
+        "BW-Bank Kartenservice: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen." => {
+            "BW-Bank card service: Incomplete booking in the response. No data was taken over."
+        }
+        "BW-Bank Kartenservice: Die Umsätze der Karte {0} konnten nicht geladen werden ({1}). Sie lassen sich in den Einstellungen des Zugangs unter „Umsätze“ › „Beim nächsten Abruf“ erneut abrufen." => {
+            "BW-Bank card service: The bookings of card {0} could not be loaded ({1}). They can be fetched again in the login's settings under “Transactions” › “On the next fetch”."
+        }
+        "Kartenservice online (Direkt-Login)" => "Card service online (direct login)",
+        "Kreditkartennummer" => "Credit card number",
+        "PIN (Passwort)" => "PIN (password)",
+        "BW-Bank Kreditkarte über den Kartenservice online: Saldo und gebuchte Umsätze, Anmeldung mit Kreditkartennummer und der PIN des Kartenservice. Partnerkarten landen im Konto ihrer Hauptkarte. Vorgemerkte Umsätze werden noch nicht abgerufen. Wer die Karte im Online-Banking der BW-Bank sieht, nutzt besser den FinTS-Zugang. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich." => {
+            "BW-Bank credit card via the card service online: balance and booked transactions, login with the credit card number and the card service PIN. Partner cards go into the account of their main card. Pending transactions are not fetched yet. If you see the card in BW-Bank's online banking, the FinTS login is the better choice. Unofficial: uses the web app's interface, changes are possible."
+        }
         // ------------------------------------------------------------ connectors/monefit.rs
         "Ayvens Bank (ehemals LeasePlan Bank): Salden und alle Umsätze der Tagesgeldkonten; Anmeldung mit Benutzername, Passwort und SMS-Code. Festgeld wird noch nicht abgerufen. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich." => {
             "Ayvens Bank (formerly LeasePlan Bank): balances and all bookings of the savings accounts; login with user name, password and SMS code. Term deposits are not fetched yet. Unofficial: uses the web app's interface, changes are possible."

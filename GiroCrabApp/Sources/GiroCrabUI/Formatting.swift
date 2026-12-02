@@ -594,6 +594,7 @@ extension ConnectorKind {
         case .goAndGrow: return "Go & Grow"
         case .ayvensBank: return "Ayvens Bank"
         case .airPlus: return "AirPlus"
+        case .bwBankCard: return "BW-Bank Kreditkarte"
         }
     }
 
@@ -640,6 +641,7 @@ extension ConnectorKind {
         case .goAndGrow: return "#2E7D32"
         case .ayvensBank: return "#0F3549"
         case .airPlus: return "#003A70"
+        case .bwBankCard: return "#E30613"
         }
     }
 
@@ -693,6 +695,7 @@ extension ConnectorKind {
         case .goAndGrow: return "GG"
         case .ayvensBank: return "AY"
         case .airPlus: return "AP"
+        case .bwBankCard: return "BW"
         }
     }
 }

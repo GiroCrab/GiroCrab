@@ -223,6 +223,11 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str)> {
             "monefit smartsaver creditstar sparkonto tagesgeld",
         ),
         (
+            ConnectorKind::BwBankCard,
+            "BW-Bank Kreditkarte (Kartenservice online)",
+            "bw-bank bw bank bwbank baden-württembergische bank kreditkarte kartenservice kso",
+        ),
+        (
             ConnectorKind::AyvensBank,
             "Ayvens Bank",
             "ayvens bank leaseplan lease plan sparkonto tagesgeld",
