@@ -723,6 +723,17 @@
         }
       }
     },
+    "%lld / %lld Buchungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld / %lld transactions"
+          }
+        }
+      }
+    },
     "%lld Belege an „%@“ angehängt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4414,6 +4425,17 @@
         }
       }
     },
+    "Alle Kategorien" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All categories"
+          }
+        }
+      }
+    },
     "Alle Konten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4839,6 +4861,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Everyday & Spending"
+          }
+        }
+      }
+    },
+    "Alphabetisch" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alphabetical"
           }
         }
       }
@@ -9833,6 +9866,39 @@
         }
       }
     },
+    "Buchungen nicht verfügbar" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transactions unavailable"
+          }
+        }
+      }
+    },
+    "Buchungen sortieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sort transactions"
+          }
+        }
+      }
+    },
+    "Buchungen werden geladen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading transactions …"
+          }
+        }
+      }
+    },
     "Buchungen zu diesem Mandat" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10253,6 +10319,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cash flow analysis"
+          }
+        }
+      }
+    },
+    "Cashflow-Summe" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cashflow total"
           }
         }
       }
@@ -12394,6 +12471,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The booking is removed from the account and the balance is recalculated. This cannot be undone."
+          }
+        }
+      }
+    },
+    "Die Cashflow-Summe hat sich seit dem Öffnen der Übersicht geändert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The cashflow total has changed since the overview was opened."
           }
         }
       }
@@ -17258,6 +17346,17 @@
         }
       }
     },
+    "Gefilterte Summe" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filtered total"
+          }
+        }
+      }
+    },
     "Gegenpartei" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18719,6 +18818,17 @@
         }
       }
     },
+    "Größter Betrag zuerst" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Largest amount first"
+          }
+        }
+      }
+    },
     "Grün" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19351,6 +19461,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "At most once a week. Depending on the bank, this may need an extra TAN. If a document folder is set, the PDFs are copied there too."
+          }
+        }
+      }
+    },
+    "Höchster Gesamtbetrag" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Highest total amount"
           }
         }
       }
@@ -20902,6 +21023,17 @@
         }
       }
     },
+    "Kategorien sortieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sort categories"
+          }
+        }
+      }
+    },
     "Kategorien und Regeln (%lld)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22157,6 +22289,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Smaller"
+          }
+        }
+      }
+    },
+    "Kleinster Betrag zuerst" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Smallest amount first"
           }
         }
       }
@@ -24561,6 +24704,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Keep my own"
+          }
+        }
+      }
+    },
+    "Meiste Buchungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Most transactions"
           }
         }
       }

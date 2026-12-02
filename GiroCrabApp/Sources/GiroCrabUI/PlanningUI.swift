@@ -329,7 +329,7 @@ private struct CashflowBookingDetailSheet: View {
     @State private var failed = false
 
     private enum CategoryFilter: Hashable {
-        case all, uncategorized, named(String)
+        case all, uncategorized, named(Int64)
     }
 
     private enum BookingSort: String, CaseIterable {
@@ -344,18 +344,50 @@ private struct CashflowBookingDetailSheet: View {
     @State private var categoryFilter: CategoryFilter = .all
     @State private var bookingSort: BookingSort = .newest
 
-    private var categoryGroups: [String: [CashflowBooking]] {
-        Dictionary(grouping: rows) { $0.booking.categoryName }
+    private var categoryGroups: [Int64?: [CashflowBooking]] {
+        Dictionary(grouping: rows) { $0.booking.categoryId }
     }
 
-    private var categories: [String] {
+    private func categoryName(_ id: Int64?) -> String {
+        guard let id else {
+            return String(localized: "Ohne Kategorie")
+        }
+        guard let booking = categoryGroups[id]?.first?.booking else {
+            return String(localized: "Ohne Kategorie")
+        }
+        let name = booking.categoryName
+        let duplicate = categoryGroups.contains { entry in
+            entry.key != id &&
+            entry.value.first?.booking.categoryName == name
+        }
+        return duplicate ? booking.categoryPath : name
+    }
+
+    private func formattedTotal(_ bookings: [CashflowBooking]) -> String {
+        let groups = Dictionary(grouping: bookings) { $0.booking.currency }
+        if groups.isEmpty {
+            let currencies = Set(rows.map { $0.booking.currency })
+            guard currencies.count == 1, let currency = currencies.first else {
+                return "—"
+            }
+            return Money.format(0, currency: currency)
+        }
+        return groups.keys.sorted().map { currency in
+            let cents = (groups[currency] ?? []).reduce(Int64(0)) {
+                $0 + $1.contributionCents
+            }
+            return Money.format(cents, currency: currency)
+        }.joined(separator: " · ")
+    }
+
+    private var categories: [Int64?] {
         let groups = categoryGroups
         return groups.keys.sorted { a, b in
             let lhs = groups[a] ?? []
             let rhs = groups[b] ?? []
             switch categorySort {
             case .alphabetical:
-                if a.isEmpty != b.isEmpty { return a.isEmpty }
+                if (a == nil) != (b == nil) { return a == nil }
             case .amount:
                 let left = lhs.reduce(Int64(0)) { $0 + $1.contributionCents }
                 let right = rhs.reduce(Int64(0)) { $0 + $1.contributionCents }
@@ -363,24 +395,28 @@ private struct CashflowBookingDetailSheet: View {
             case .count:
                 if lhs.count != rhs.count { return lhs.count > rhs.count }
             }
-            let leftName = a.isEmpty ? "Ohne Kategorie" : a
-            let rightName = b.isEmpty ? "Ohne Kategorie" : b
+            let leftName = categoryName(a)
+            let rightName = categoryName(b)
             let order = leftName.localizedStandardCompare(rightName)
-            return order == .orderedSame ? a < b : order == .orderedAscending
+            if order == .orderedSame {
+                if a == nil { return b != nil }
+                if b == nil { return false }
+                return (a ?? 0) < (b ?? 0)
+            }
+            return order == .orderedAscending
         }
     }
 
     private func categoryLabel(_ name: String, bookings: [CashflowBooking]) -> String {
-        let cents = bookings.reduce(Int64(0)) { $0 + $1.contributionCents }
-        return "\(name) (\(bookings.count) · \(Money.format(cents)))"
+        return "\(name) (\(bookings.count) · \(formattedTotal(bookings)))"
     }
 
     private var visibleRows: [CashflowBooking] {
         rows.filter { row in
             switch categoryFilter {
             case .all: return true
-            case .uncategorized: return row.booking.categoryName.isEmpty
-            case .named(let name): return row.booking.categoryName == name
+            case .uncategorized: return row.booking.categoryId == nil
+            case .named(let id): return row.booking.categoryId == id
             }
         }.sorted { a, b in
             switch bookingSort {
@@ -405,6 +441,14 @@ private struct CashflowBookingDetailSheet: View {
         rows.reduce(0) { $0 + $1.contributionCents }
     }
 
+    private var headerTotal: String {
+        let currencies = Set(rows.map { $0.booking.currency })
+        if currencies.count == 1, let currency = currencies.first {
+            return Money.format(selection.expectedCents, currency: currency)
+        }
+        return rows.isEmpty ? "—" : formattedTotal(rows)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
@@ -419,7 +463,7 @@ private struct CashflowBookingDetailSheet: View {
             HStack {
                 Text("Cashflow-Summe")
                 Spacer()
-                Text(verbatim: Money.format(selection.expectedCents))
+                Text(verbatim: headerTotal)
                     .sensitive(.amounts)
                     .appFont(.headline, monospacedDigit: true)
                     .foregroundStyle(selection.income ? Theme.inflow : Theme.outflow)
@@ -433,12 +477,12 @@ private struct CashflowBookingDetailSheet: View {
             } else {
                 HStack {
                     Picker("Kategorie", selection: $categoryFilter) {
-                        Text(verbatim: categoryLabel("Alle Kategorien", bookings: rows))
+                        Text(verbatim: categoryLabel(String(localized: "Alle Kategorien"), bookings: rows))
                             .sensitive(.amounts).tag(CategoryFilter.all)
-                        ForEach(categories, id: \.self) { name in
-                            Text(verbatim: categoryLabel(name.isEmpty ? "Ohne Kategorie" : name, bookings: categoryGroups[name] ?? []))
+                        ForEach(categories, id: \.self) { id in
+                            Text(verbatim: categoryLabel(categoryName(id), bookings: categoryGroups[id] ?? []))
                                 .sensitive(.personal).sensitive(.amounts)
-                                .tag(name.isEmpty ? CategoryFilter.uncategorized : CategoryFilter.named(name))
+                                .tag(id.map { CategoryFilter.named($0) } ?? CategoryFilter.uncategorized)
                         }
                     }
                 }
@@ -461,7 +505,7 @@ private struct CashflowBookingDetailSheet: View {
                     Spacer()
                     Text("Gefilterte Summe")
                         .foregroundStyle(Theme.secondary)
-                    Text(verbatim: Money.format(visibleRows.reduce(Int64(0)) { $0 + $1.contributionCents }))
+                    Text(verbatim: formattedTotal(visibleRows))
                         .sensitive(.amounts)
                         .monospacedDigit()
                 }
