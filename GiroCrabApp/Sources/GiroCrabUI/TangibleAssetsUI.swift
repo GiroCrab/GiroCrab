@@ -85,6 +85,22 @@ enum NumberText {
     static func format(_ value: Double, digits: Int = 4) -> String {
         value.formatted(.number.grouping(.never).precision(.fractionLength(0...digits)))
     }
+
+    /// A price per unit with any number of decimals. Unlike `double`, "30.000" is thirty
+    /// thousand where the decimal separator is a comma (as in amount fields).
+    static func price(_ input: String, locale: Locale = .autoupdatingCurrent) -> Double? {
+        var t = input.filter { !$0.isWhitespace && $0 != "€" }
+        let grouping = locale.decimalSeparator == "," ? "\\." : ","
+        if t.range(of: "^[1-9][0-9]{0,2}(\(grouping)[0-9]{3})+$", options: .regularExpression) != nil {
+            t.removeAll { $0 == "." || $0 == "," }
+        }
+        return double(t)
+    }
+
+    /// The counterpart of `price`: every significant digit, never grouped or in exponent form.
+    static func formatPrice(_ value: Double, locale: Locale = .autoupdatingCurrent) -> String {
+        value.formatted(.number.grouping(.never).precision(.significantDigits(1...15)).locale(locale))
+    }
 }
 
 // MARK: - Sheets

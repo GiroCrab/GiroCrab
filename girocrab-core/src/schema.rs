@@ -101,6 +101,8 @@
 //!   `transactions.amount_ms`.
 //! - 54: `transactions.advanzia_hold_ms` (#2284): signed revision of the latest
 //!   open (positive) or withdrawn (negative) Advanzia reservation state.
+//! - 55: crypto purchase prices unrounded (#1836): `crypto_positions.purchase_price_eur`
+//!   replaces the whole cents of `purchase_price_cents`.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -171,6 +173,7 @@ const STEPS: &[Step] = &[
     Step::Hook(order_accounts), // 52 (#337)
     Step::Hook(booking_amount_stamp), // 53 (#337)
     Step::Hook(advanzia_hold_stamp), // 54 (#2284)
+    Step::Hook(crate::crypto::unrounded_purchase_price), // 55 (#1836)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1397,7 +1400,7 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 54);
+        assert_eq!(SCHEMA_VERSION, 55);
     }
 
     /// #2164: step 49 adds the three account stamps at 0 and leaves the category roles of
