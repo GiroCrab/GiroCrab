@@ -2142,8 +2142,9 @@ QtObject {
         return userRequiredKeys(d.required_settings).filter(key => { const e = settingEntry(key); return !(e && e.has_value) })
     }
     /// REST app and API signature of PayPal: stored per login (`<key>.conn.<id>`, #1846), the
-    /// global keys are the default for logins without their own.
-    readonly property var payPalCredentialKeys: ["paypal.client_id", "paypal.client_secret"].concat(payPalSignatureKeys)
+    /// global keys are the default for logins without their own. Signature first: the core prefers
+    /// it, so a write cut short never leaves a REST app alone in a set meant for the signature.
+    readonly property var payPalCredentialKeys: payPalSignatureKeys.concat(["paypal.client_id", "paypal.client_secret"])
     function payPalOwnKey(key, connectionId) { return key + ".conn." + connectionId }
     /// The PayPal credentials a login fetches with: its own set if it has one, else the default
     /// set (same rule as the core's `paypal_logins::overlay`).
@@ -2157,19 +2158,31 @@ QtObject {
     }
     /// Before the default credentials change for a new PayPal login: every PayPal login still
     /// fetching with the default keeps it as its own set, so the new one does not move it.
+    /// False when a copy failed: that login is left on the default (no partial own set, which
+    /// would replace it) and the default must not change.
     function keepPayPalCredentialsOfExistingLogins() {
         for (const c of connections) {
             if (c.connector !== "PayPal") continue
             const ownSet = payPalCredentialKeys.some(k => revealSetting(payPalOwnKey(k, c.id)).trim() !== "")
-            if (!ownSet) savePayPalCredentials(payPalCredentials(c.id), c.id)
+            if (!ownSet && !savePayPalCredentials(payPalCredentials(c.id), c.id)) return false
         }
+        return true
     }
     /// Stores the login's own PayPal credentials (all of them, so the set is complete); the
-    /// default and the other logins stay as they are.
+    /// default and the other logins stay as they are. False when a write failed (the error is
+    /// shown): the login's previous own set is written back, so no partial set hides the default.
     function savePayPalCredentials(values, connectionId) {
-        for (const k of payPalCredentialKeys)
-            run(() => core("set_setting", { key: payPalOwnKey(k, connectionId), value: (values[k] || "").trim() }))
+        const write = (k, v) => !!run(() => { core("set_setting", { key: payPalOwnKey(k, connectionId), value: v }); return true })
+        const previous = {}
+        for (const k of payPalCredentialKeys) previous[k] = revealSetting(payPalOwnKey(k, connectionId))
+        const written = []
+        const ok = payPalCredentialKeys.every(k => write(k, (values[k] || "").trim()) && written.push(k))
+        // Each write commits on its own: only what was written goes back, backwards and up to a
+        // failure, so what remains is always a prefix in signature-first order (missingSettings
+        // asks for the rest), never a REST app without the signature written before it.
+        if (!ok) written.reverse().every(k => write(k, previous[k]))
         reloadSettings()
+        return ok
     }
     /// PayPal via API signature (classic NVP API, #752): all three are required.
     readonly property var payPalSignatureKeys: ["paypal.api_username", "paypal.api_password", "paypal.api_signature"]
@@ -2698,8 +2711,9 @@ QtObject {
             else run(() => core("set_setting", { key: k, value: values[k] }))
         }
         // into the login's own set, completed from the set it fetches with (#1846)
-        if (Object.keys(payPal).length)
-            savePayPalCredentials(Object.assign(payPalCredentials(request.connection.id), payPal), request.connection.id)
+        // a failed write keeps the setup sheet open with the error instead of syncing
+        if (Object.keys(payPal).length
+            && !savePayPalCredentials(Object.assign(payPalCredentials(request.connection.id), payPal), request.connection.id)) return
         reloadSettings()
         setupRequest = null
         const c = connections.find(x => x.id === request.connection.id) || request.connection

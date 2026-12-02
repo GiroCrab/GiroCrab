@@ -95,7 +95,8 @@ Sheet {
         } else {
             // another PayPal account: the logins already set up keep their credentials (#1846)
             const another = anotherPayPal
-            if (another) AppModel.keepPayPalCredentialsOfExistingLogins()
+            // a failed copy stops here: new default credentials would move that login
+            if (another && !AppModel.keepPayPalCredentialsOfExistingLogins()) return
             for (const k in setupValues) if ((setupValues[k] || "").trim() !== "") AppModel.saveSetting(k, setupValues[k])
             // the new PayPal login fetches with the way just entered, not with the other way's
             // default credentials
