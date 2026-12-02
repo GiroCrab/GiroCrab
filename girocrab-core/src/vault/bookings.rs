@@ -1088,7 +1088,10 @@ impl Vault {
         for row in stmt.query_map([], booking_from_row)? {
             // the parts take the booking before `finish`, like in `visit_bookings`
             let (_, t) = row?;
-            let flows = parts[&t.id]
+            let Some(parts) = parts.get(&t.id) else {
+                continue;
+            };
+            let flows = parts
                 .iter()
                 .map(|p| (finisher.part_flow(&t, p), p.amount_cents))
                 .collect();
@@ -1411,6 +1414,9 @@ impl Vault {
             }
             let ours =
                 (!f.parts_as_stored).then(|| split.get(&id).map(Vec::as_slice).unwrap_or_default());
+            // A part the class lacks can't happen here: classes and parts are read at the same
+            // data stamp. Where it could, the list falls back to the full path instead
+            // (`list_page_cached`); a sum without that fallback leaves the booking out.
             let kept: Vec<i64> = c
                 .part_shares(ours)
                 .unwrap_or_default()
