@@ -136,6 +136,8 @@ pub(crate) fn options_from(
         statements_dir: None,
         bank_choices: vec![],
         import_transfer_templates: true,
+        extra_statement_files: vec![],
+        category_edits: vec![],
     }
 }
 
@@ -4888,7 +4890,7 @@ fn statement_lookup_rejects_symlinks_leaving_the_import_folder() {
         created_ts: None,
         digest,
     };
-    let mut files = StatementFiles::new(folder.join("Statements"));
+    let mut files = StatementFiles::new(Some(folder.join("Statements")), &[], true);
     assert!(files.find(&doc("Bank", "ok.pdf", String::new())).is_some());
     assert!(
         files
@@ -7758,6 +7760,73 @@ fn german_easybank_card_is_recognised_by_its_iban() {
     }
 }
 
+/// Files found elsewhere on the computer (#2260): every file of a listed name
+/// is checked against the checksum, not only the first; names match ignoring
+/// case and Unicode form; what is still missing is listed once per name.
+#[test]
+fn extra_statement_files_are_matched_by_name_and_checksum() {
+    let digest = |t: &str| sha256(&pdf(t));
+    let db = fake_db_with(
+        false,
+        &format!(
+            "INSERT INTO statements (rowid, account_key, name, directory, filename, created_tsp, deleted, digest) VALUES
+               (1, 1, 'Girokonto', 'Musterbank', 'Kontoauszug_2026_001.pdf', 1767225600, 0, '{}'),
+               (2, 1, 'Girokonto', 'Musterbank', 'Steuerbescheinigung_2025.pdf', 1767312000, 0, '{}'),
+               (3, 1, 'Girokonto', 'Musterbank', 'Kreditkartenabrechnung_2026_01.pdf', 1767398400, 0, '{}'),
+               (5, 2, 'Visa-Karte', 'Musterbank', 'Vertragsinformationen.pdf', 1767484800, 0, '{}'),
+               (6, 1, 'Girokonto', 'Musterbank', 'Vertragsübersicht.pdf', 1767225600, 0, '{}');",
+            digest("A"),
+            digest("B"),
+            digest("C"),
+            digest("D"),
+            digest("V")
+        ),
+    );
+    let (wrong, right) = (temp("mm-extra-wrong"), temp("mm-extra-right"));
+    std::fs::create_dir_all(&wrong).unwrap();
+    std::fs::create_dir_all(&right).unwrap();
+    let files = [
+        // same name, other content: skipped for the next candidate
+        (wrong.join("Kontoauszug_2026_001.pdf"), pdf("X")),
+        (right.join("KONTOAUSZUG_2026_001.pdf"), pdf("A")),
+        (right.join("Steuerbescheinigung_2025.pdf"), pdf("B")),
+        // decomposed `ü` (as some sync folders store it) for a listed `ü`
+        (right.join("Vertragsu\u{308}bersicht.pdf"), pdf("V")),
+    ];
+    for (path, bytes) in &files {
+        std::fs::write(path, bytes).unwrap();
+    }
+    let paths: Vec<String> = files
+        .iter()
+        .map(|(p, _)| p.to_string_lossy().into_owned())
+        .collect();
+    let v = vault();
+
+    let before = v
+        .preview_moneymoney_database_with_files(db.clone(), PW.into(), None, vec![], false)
+        .unwrap();
+    assert_eq!((before.statement_count, before.statements_found), (5, 0));
+    assert_eq!(before.missing_statement_filenames.len(), 5);
+
+    let p = v
+        .preview_moneymoney_database_with_files(db.clone(), PW.into(), None, paths.clone(), true)
+        .unwrap();
+    assert_eq!(p.statements_found, 3);
+    assert_eq!(
+        p.missing_statement_filenames,
+        [
+            "Kreditkartenabrechnung_2026_01.pdf",
+            "Vertragsinformationen.pdf"
+        ]
+    );
+
+    let mut opts = options_from(&p, false);
+    opts.extra_statement_files = paths;
+    let r = v.import_moneymoney_database(db, PW.into(), opts).unwrap();
+    assert_eq!((r.documents_imported, r.documents_missing), (3, 2));
+    assert!(docs(&v).iter().any(|d| d.0 == "Kontoauszug_2026_001.pdf"));
+}
+
 #[test]
 fn adopt_account_scalable_exact_switch_before_count_guard() {
     let v = vault();
@@ -8000,4 +8069,117 @@ fn adopt_account_scalable_fetch_blocks_ambiguous_fallback() {
         .unwrap();
 
     assert!(!ids.contains(&fetched_id));
+}
+
+/// Two categories with the same path (#2260): the preview lists each with its
+/// own bookings; moving one of them makes the import possible, and each keeps
+/// its own bookings, rule, colour and role (no lookup by the shared path).
+#[test]
+fn category_edits_separate_twins_with_their_own_rule_colour_and_role() {
+    let path = fake_db_with(
+        false,
+        "ALTER TABLE categories ADD COLUMN showInDiagrams INTEGER DEFAULT 1;
+         UPDATE categories SET rules = 'Lampe', color = '#34c759' WHERE rowid = 4;
+         INSERT INTO categories (rowid, name, type, group_key, sort, rules, color, showInDiagrams)
+           VALUES (7, 'Strom', 1, 3, 2, 'Brötchen', '#ff3b30', 0);  -- Wohnen › Nebenkosten › Strom again
+         UPDATE transactions SET category_key = 7 WHERE rowid = 3;
+         UPDATE transactions SET category_key = 4 WHERE rowid = 2;",
+    );
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    assert_eq!(p.ambiguous_category_paths, ["Wohnen › Nebenkosten › Strom"]);
+    let twins: Vec<&MoneyMoneyDbCategory> = p
+        .categories
+        .iter()
+        .filter(|c| c.path == ["Wohnen", "Nebenkosten", "Strom"])
+        .collect();
+    assert_eq!(twins.len(), 2);
+    let (first, second) = (twins[0], twins[1]);
+    assert_eq!((first.source_id, second.source_id), (4, 7));
+    assert_eq!(first.counterparties, ["Kaufhaus Muster", "REWE Markt"]);
+    assert_eq!(second.counterparties, ["Bäckerei Schmidt"]);
+    assert_eq!((first.booking_count, second.booking_count), (2, 1));
+    let giro = p.accounts.iter().find(|a| a.name == "Girokonto").unwrap();
+    let in_accounts = |c: &MoneyMoneyDbCategory| -> Vec<(i64, u32)> {
+        c.accounts
+            .iter()
+            .map(|a| (a.mm_id, a.booking_count))
+            .collect()
+    };
+    assert_eq!(in_accounts(first), [(giro.mm_id, 2)]);
+    assert_eq!(in_accounts(second), [(giro.mm_id, 1)]);
+    assert!(
+        p.category_group_paths
+            .contains(&vec!["Wohnen".to_string(), "Nebenkosten".to_string()])
+    );
+    assert_eq!(second.first_date.as_deref(), Some("2026-03-06"));
+    assert!(first.has_rule && second.has_rule);
+
+    // the second one moves into a new group; the first keeps its path
+    let mut o = options_from(&p, false);
+    o.category_edits = vec![MoneyMoneyDbCategoryEdit {
+        source_id: 7,
+        path: vec![" Objekt A ".into(), "Strom".into()],
+    }];
+    v.import_moneymoney_database(path, PW.into(), o).unwrap();
+
+    let tx = v.list_transactions(BookingFilter::default()).unwrap();
+    let category_of = |who: &str| {
+        let t = tx.transactions.iter().find(|t| t.counterparty == who);
+        t.map(|t| t.category_path.clone()).unwrap_or_default()
+    };
+    assert_eq!(category_of("Bäckerei Schmidt"), "Objekt A › Strom");
+    assert_eq!(category_of("REWE Markt"), "Wohnen › Nebenkosten › Strom");
+    let db = v.db().unwrap();
+    let strom = |parent: &str| -> (String, Option<String>, String) {
+        db.query_row(
+            "SELECT c.color_hex, c.role, r.pattern FROM categories c
+               JOIN categories p ON p.id = c.parent_id
+               JOIN rules r ON r.category_id = c.id AND r.deleted_ms IS NULL
+              WHERE c.name = 'Strom' AND p.name = ?1 AND c.deleted_ms IS NULL",
+            [parent],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        strom("Nebenkosten"),
+        ("#34C759".into(), None, "Lampe".into())
+    );
+    assert_eq!(
+        strom("Objekt A"),
+        ("#FF3B30".into(), Some("neutral".into()), "Brötchen".into())
+    );
+}
+
+/// A moved category still may not share a path with a group (#1992), and an
+/// empty name is refused; both before anything is stored (#2260).
+#[test]
+fn category_edits_that_stay_ambiguous_or_are_empty_stop_the_import() {
+    let path = fake_db_with(
+        false,
+        "INSERT INTO categories (rowid, name, type, group_key, sort) VALUES (7, 'Strom', 1, 3, 2);",
+    );
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    for (edit, expected) in [
+        (vec!["Haushalt".to_string()], "Kategorien: Haushalt."),
+        (vec!["Wohnen".into(), " ".into()], "leeren Namen"),
+    ] {
+        let mut o = options_from(&p, false);
+        o.category_edits = vec![MoneyMoneyDbCategoryEdit {
+            source_id: 7,
+            path: edit,
+        }];
+        let err = v
+            .import_moneymoney_database(path.clone(), PW.into(), o)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(expected), "{err}");
+        assert!(v.list_accounts().unwrap().is_empty(), "nothing is stored");
+    }
 }

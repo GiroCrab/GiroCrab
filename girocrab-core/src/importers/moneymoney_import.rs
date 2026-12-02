@@ -1101,6 +1101,38 @@ fn case_variant_paths(rows: &[MmRow]) -> Vec<String> {
     out
 }
 
+/// Key of a category path in the creation cache of `find_or_create_category`
+/// (also used to look up colours and roles). Each name carries its length, so
+/// a name containing the separator cannot imitate two names (`New␁One` ≠ `New › One`).
+pub(crate) fn category_cache_key(path: &[String]) -> String {
+    let mut key = String::new();
+    for part in path {
+        push_category_key_part(&mut key, part);
+    }
+    key
+}
+
+/// Appends one path component to a `category_cache_key`: trimmed, lowercased, length-prefixed.
+pub(crate) fn push_category_key_part(key: &mut String, part: &str) {
+    let folded = part.trim().to_lowercase();
+    key.push('\u{1}');
+    key.push_str(&folded.len().to_string());
+    key.push(':');
+    key.push_str(&folded);
+}
+
+#[cfg(test)]
+#[test]
+fn category_cache_key_keeps_names_apart() {
+    let two = ["New".to_string(), "One".to_string()];
+    let one = ["New\u{1}One".to_string()];
+    assert_ne!(category_cache_key(&two), category_cache_key(&one));
+    assert_eq!(
+        category_cache_key(&[" Essen ".to_string()]),
+        category_cache_key(&["essen".to_string()])
+    );
+}
+
 pub(crate) fn find_or_create_category(
     conn: &Connection,
     path: &[String],
@@ -1111,9 +1143,7 @@ pub(crate) fn find_or_create_category(
     let mut key = String::new();
     for part in path {
         let trimmed = part.trim();
-        let folded = trimmed.to_lowercase();
-        key.push('\u{1}');
-        key.push_str(&folded);
+        push_category_key_part(&mut key, trimmed);
         if let Some(id) = cache.get(&key) {
             parent = Some(*id);
             continue;
@@ -1156,7 +1186,7 @@ pub(crate) fn find_or_create_category(
         // bookings (#931); it never overrides a role choice (`role_ms > 0`,
         // including a reset to inherit).
         if matches!(
-            folded.as_str(),
+            trimmed.to_lowercase().as_str(),
             "umbuchung" | "umbuchungen" | "geldtransit" | "transfer" | "transfers"
         ) {
             conn.execute(
