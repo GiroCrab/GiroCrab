@@ -1193,53 +1193,49 @@ impl Vault {
 
     /// Ids of the categories that hold bookings of the booking `scope`, matched like
     /// `category_match_sql`: an unsplit booking by its own category, a split booking only by
-    /// the categories of its parts (its own category then holds none of it). The sidebar shows
-    /// them while the filter is on, so no category is picked blind and ends in "Keine Buchungen".
-    /// Reads every booking once: call it off the main thread, on scope changes and category reloads.
+    /// the categories of its parts in the scope (its own category then holds none of it). The
+    /// sidebar shows them while the filter is on, so no category is picked blind and ends in
+    /// "Keine Buchungen". Reads ids and categories against `booking_classes`, which a list of
+    /// the same vault state shares: call it off the main thread, on scope changes and
+    /// category reloads.
     pub fn categories_in_scope(&self, scope: BookingScope) -> Result<Vec<i64>, CoreError> {
-        let page = self.list_transactions(BookingFilter {
-            scope,
-            ..Default::default()
-        })?;
-        let booking_ids: Vec<i64> = page.transactions.iter().map(|t| t.id).collect();
-        let mut ids: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
-        let mut split: std::collections::HashSet<i64> = std::collections::HashSet::new();
         let db = self.db()?;
-        // a split booking is in the scope when one part is (#1662): only the categories of
-        // those parts lead to bookings of the scope
         let classes = self.booking_classes(&db)?;
-        let in_scope = BookingFilter {
+        let filter = BookingFilter {
             scope,
             ..Default::default()
         };
-        for chunk in booking_ids.chunks(500) {
-            let mut st = db.prepare(&format!(
-                "SELECT sp.transaction_id, sp.category_id, sp.uuid FROM transaction_splits sp
-                  WHERE sp.transaction_id IN ({})",
-                vec!["?"; chunk.len()].join(",")
-            ))?;
-            let rows = st.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, Option<i64>>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?;
-            for row in rows {
-                let (booking, category, uuid) = row?;
-                split.insert(booking);
-                let kept = classes.get(&booking).is_none_or(|c| {
-                    c.part_flow(&uuid)
-                        .is_none_or(|flow| keeps(&in_scope, flow, &c.merchant))
+        let f = self.filter_sql(&db, &filter)?;
+        let split = Self::split_parts(&db, &f)?;
+        let mut ids = std::collections::BTreeSet::new();
+        for (booking, parts) in &split {
+            let class = classes.get(booking);
+            for part in parts {
+                let kept = class.is_none_or(|c| {
+                    c.part_flow(&part.uuid)
+                        .is_none_or(|flow| keeps(&filter, flow, &c.merchant))
                 });
-                if let Some(c) = category.filter(|_| kept) {
+                if let Some(c) = part.category_id.filter(|_| kept) {
                     ids.insert(c);
                 }
             }
         }
-        for t in &page.transactions {
-            if let Some(c) = t.category_id.filter(|_| !split.contains(&t.id)) {
-                ids.insert(c);
+        let sql = format!(
+            "{}SELECT t.id, cat.id {BOOKING_FROM_SQL} WHERE {} AND cat.id IS NOT NULL",
+            f.cte, f.where_sql
+        );
+        let mut stmt = db.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(f.args.iter().map(|b| b.as_ref())), |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (booking, category) = row?;
+            let kept = !split.contains_key(&booking)
+                && classes
+                    .get(&booking)
+                    .is_none_or(|c| keeps(&filter, c.flow, &c.merchant));
+            if kept {
+                ids.insert(category);
             }
         }
         Ok(ids.into_iter().collect())
