@@ -2060,8 +2060,8 @@ fn english(de: &str) -> Option<&'static str> {
         "Für diese Bank können keine Kontoauszüge abgerufen werden." => {
             "Statements cannot be fetched for this bank."
         }
-        "Diese Bank bietet keine elektronischen Kontoauszüge per FinTS an." => {
-            "This bank does not offer electronic statements via FinTS."
+        "Die Bank bietet für dieses Konto keine elektronischen Kontoauszüge per FinTS an." => {
+            "The bank does not offer electronic statements via FinTS for this account."
         }
         "Export fehlgeschlagen: {0}" => "Export failed: {0}",
         "GiroCrab-Belege" => "GiroCrab Receipts",

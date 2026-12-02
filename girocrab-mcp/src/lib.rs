@@ -84,8 +84,12 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "list_categories",
         method: "categories",
-        description: "The category tree: id, parent_id, name, full path (\"Housing › Rent\") \
-            and depth. Bookings refer to categories by id.",
+        description: "The category tree: id, parent_id, name, full path (\"Housing › Rent\"), \
+            depth and the role in analytics (consumption, income, salary, investment, loan, \
+            neutral): role as set on the category (null = the one above applies; consumption \
+            at the top), effective_role = the role that counts. Not the same values as a \
+            booking's flow (bookings of a neutral category read transfer). Bookings refer \
+            to categories by id.",
         schema: no_arguments,
         writes: false,
     },

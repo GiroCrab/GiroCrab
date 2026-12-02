@@ -560,9 +560,9 @@ private fun TotalCell(label: String, cents: Long, masked: Boolean, modifier: Mod
 @Composable
 private fun StandingOrdersTab(state: AppUiState, today: LocalDate, masked: Boolean) {
     // Checked against today, not taken from the snapshot: one loaded before midnight still carries
-    // yesterday's run as the order's next date.
+    // yesterday's run as the order's next execution.
     val nextRuns = nextStandingOrderRuns(state.data.standingOrderRuns, today)
-    fun nextOf(o: StandingOrder): LocalDate? = nextRuns[o.id] ?: o.nextDate?.takeUnless { it < today }
+    fun nextOf(o: StandingOrder): LocalDate? = nextRuns[o.id]
     val orders = state.data.standingOrders.sortedBy { nextOf(it) ?: LocalDate.MAX }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (orders.isEmpty()) item { Text("Keine Daueraufträge vorhanden.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -577,10 +577,14 @@ private fun StandingOrdersTab(state: AppUiState, today: LocalDate, masked: Boole
                     Text(if (masked) "••••" else formatIban(o.iban), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (o.purpose.isNotBlank() && !masked) Text(o.purpose, style = MaterialTheme.typography.bodySmall)
                     val next = nextOf(o)
-                    val note = o.copy(nextDate = next).noNextRunNote(today)
+                    val note = o.noNextRunNote(next, today)
+                    // "seit" is the start of the order, "bis" its end as the bank reported it (which
+                    // may lie in the future); the next execution is the core's.
+                    val end = o.lastDate?.format(dateFmt)
                     Text(
-                        "${o.rhythm} · seit ${o.firstDate.format(dateFmt)} · " +
-                            "nächste Ausführung ${next?.format(dateFmt) ?: note}" +
+                        "${o.rhythm} · seit ${o.firstDate.format(dateFmt)}" +
+                            (end?.let { " · bis $it" } ?: "") +
+                            " · nächste Ausführung ${next?.format(dateFmt) ?: note}" +
                             // The account name is data like the recipient: hidden while the app is masked.
                             acc?.takeUnless { masked }?.let { " · ${it.name}" }.orEmpty(),
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline,

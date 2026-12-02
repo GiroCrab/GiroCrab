@@ -173,7 +173,7 @@ documented by the bank, may change at any time):
 | Typed TAN | `GET …/authorizationmethod/interim?qrValidation=true` (QR code if the bank sends one; none seen so far), then `POST /web-sec-service/api/auth/2ndphase` `{"authenticationToken": "<TAN>"}` |
 | Session check | `GET /web-sec-service/api/user/sessiontime` (`sessionTrustLevel: STRONG`) |
 | Owners and accounts | `GET /web-sec-service/api/user/info` (`crmCustomerNo`), `GET /web-sec-service/api/user/accounts` (`backendOwnerNumber`, accounts `KTO`/`DEP`) |
-| Document list | `GET /web-document-service/api/users/{crm}/documents/account-documents/v1` per clearing account (`pageSize` 10–50) |
+| Document list | `GET /web-document-service/api/users/{crm}/documents/account-documents/v1` per clearing account (`pageSize` 10–50), once with `docTypeId=0` (all documents) and once with `docTypeId=70` (cost statements) |
 | Download | `GET …/documents/downloads/v1?backendOwnerNumber=…&documents={docId}` (without `redirectOnError`, so errors are JSON) |
 | Logout | `POST /web-sec-service/api/logout` |
 
@@ -191,6 +191,12 @@ Findings that shape the code:
   owner's depot by document type (or ISIN/WKN). Owner-level documents (`accountno` 0:
   tax certificates, terms) go to the owner's clearing account; they are listed for every
   owner and stored once.
+- The cost statements of trades (Kostenausweise, `docTypeId` 70) are not part of "all
+  documents" (`docTypeId` 0): the portal shows them in a tab of their own, which
+  requests the same list with `docTypeId=70` (`onlinearchive.bundle.js`, `isCostDocMode`).
+  GiroCrab lists them separately, always from the start (so cost statements left out by
+  earlier fetches arrive too; known ones are skipped before downloading), and sends them
+  to the depot. If that list fails, the other documents still come.
 - The approval starts like the bank's page: in the app for method `sp`. As on the page,
   the dialog offers "Manuell mit TAN bestätigen" (TAN from the SecurePlus generator or
   the app) and back "Mit Consorsbank App bestätigen". The links send the words `TAN` /

@@ -1070,6 +1070,104 @@ fn adopting_wallets_sharing_an_iban_follows_the_currency() {
     );
 }
 
+/// MoneyMoney import, then a new FinTS login of the same bank (#2283): the
+/// imported account still on the import's own FinTS connection, which never
+/// synced, is taken over by its IBAN instead of a second account.
+#[test]
+fn a_new_fints_login_takes_over_accounts_of_the_unsynced_import_connection() {
+    let v = vault();
+    let import = v
+        .add_fints_connection(
+            "10020030".into(),
+            "https://fints.example".into(),
+            "Testbank".into(),
+            "imported".into(),
+            String::new(),
+        )
+        .unwrap();
+    let new = v
+        .add_fints_connection(
+            "10020030".into(),
+            "https://fints.example".into(),
+            "Testbank".into(),
+            "new".into(),
+            String::new(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, iban, currency)
+         VALUES (?1, (SELECT id FROM account_groups LIMIT 1), 'moneymoney-db:dk1', 'Depotkonto',
+                 'DE00 0000 0000 2000 0000 01', 'EUR')",
+        params![import],
+    )
+    .unwrap();
+    let imported = db.last_insert_rowid();
+    assert_eq!(
+        adopt_account(
+            &db,
+            new,
+            "DE00000000002000000001",
+            "DE00000000002000000001",
+            "0200000001",
+            "EUR",
+            AccountKind::Checking,
+            &[]
+        )
+        .unwrap(),
+        Some(imported)
+    );
+}
+
+/// Two imported accounts with the IBAN of the fetched one, equally near to
+/// this fetch: neither is taken over (#2283).
+#[test]
+fn two_imported_accounts_with_one_iban_are_not_guessed() {
+    let v = vault();
+    let conn = v
+        .add_fints_connection(
+            "10020030".into(),
+            "https://fints.example".into(),
+            "Testbank".into(),
+            "login".into(),
+            String::new(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+        [],
+    )
+    .unwrap();
+    for n in 1..=2 {
+        db.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, iban, currency)
+             VALUES ((SELECT id FROM account_groups LIMIT 1), ?1, 'Konto', 'DE00000000003000000001', 'EUR')",
+            [format!("moneymoney-db:{n}")],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        adopt_account(
+            &db,
+            conn,
+            "DE00000000003000000001",
+            "DE00000000003000000001",
+            "",
+            "EUR",
+            AccountKind::Checking,
+            &[]
+        )
+        .unwrap(),
+        None
+    );
+}
+
 /// An imported account parked on a PSD2 connection that never synced is
 /// taken over by a direct connector with the same IBAN; once the PSD2
 /// connection synced, its accounts stay where they are.

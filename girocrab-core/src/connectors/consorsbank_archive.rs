@@ -18,7 +18,8 @@
 //!
 //! Only the clearing account (`KTO`) has a document list. Depot documents are
 //! in it with the clearing account's number; [`assign`] sends them to the
-//! owner's depot.
+//! owner's depot. The cost statements of trades (Kostenausweise, `docTypeId`
+//! 70) are not in the "all documents" list; they are listed separately.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -60,6 +61,14 @@ const PAGE_SIZE: usize = 50;
 /// Upper bound of list pages per account (10,000 documents), in case the
 /// bank sends full pages without a `totalSize`.
 const MAX_PAGES: usize = 200;
+/// `docTypeId` of the cost statements (Kostenausweise). The portal shows them
+/// in a tab of their own, and "all documents" (`0`) leaves them out.
+const COST_DOC_TYPE: &str = "70";
+/// `dateFrom` of a full listing (the archive goes back to 2007 at most).
+const FIRST_DATE: &str = "2000-01-01";
+/// The document lists fetched per clearing account: all documents, then the
+/// cost statements.
+const DOC_TYPES: &[&str] = &["0", COST_DOC_TYPE];
 
 /// Is there another list page after `page` (1-based) with `n` documents?
 /// A short page ends the list; without `totalSize` full pages go on (up to
@@ -134,7 +143,7 @@ fn has_number(account: &RemoteAccount, number: &str) -> bool {
 }
 
 /// Words of `docSubtypeDesc` (upper case) that make a document a securities
-/// document: it goes to the owner's depot.
+/// document: it goes to the owner's depot. Cost statements always are one.
 const SECURITIES_WORDS: &[&str] = &[
     "WERTPAPIER",
     "DEPOT",
@@ -154,6 +163,9 @@ const SECURITIES_WORDS: &[&str] = &[
 ];
 
 fn is_securities(entry: &Value) -> bool {
+    if entry["cost"] == json!(true) {
+        return true; // cost statements are about trades
+    }
     let has = |k: &str| entry[k].as_str().is_some_and(|s| !s.trim().is_empty());
     let subtype = entry["subtype"].as_str().unwrap_or_default().to_uppercase();
     has("isin") || has("wkn") || SECURITIES_WORDS.iter().any(|w| subtype.contains(w))
@@ -247,7 +259,14 @@ fn stub(entry: &Value) -> Option<RemoteDocument> {
         } else {
             title
         },
-        doc_type: doc_type(subtype).into(),
+        // a cost statement is not the trade's settlement, even when its
+        // subtype names the trade
+        doc_type: if entry["cost"] == json!(true) {
+            "postbox"
+        } else {
+            doc_type(subtype)
+        }
+        .into(),
         mime_type: "application/pdf".into(),
         file_name: file.trim().replace(['/', '\\'], "-"),
         bytes: Vec::new(),
@@ -590,16 +609,12 @@ impl ConsorsbankArchive {
                 message: format!("consorsbank archive: accounts HTTP {status}"),
             });
         }
-        let from = if since.is_empty() {
-            "2000-01-01"
-        } else {
-            since
-        };
+        let from = if since.is_empty() { FIRST_DATE } else { since };
         let to = crate::dates::today_iso();
         let path = format!("/web-document-service/api/users/{crm}/documents/account-documents/v1");
         let mut out = Vec::new();
         let mut seen = HashSet::new();
-        let (mut listed, mut known) = (0usize, 0usize);
+        let (mut listed, mut known, mut costs) = (0usize, 0usize, 0usize);
         for owner in accounts["ownerAccounts"].as_array().into_iter().flatten() {
             let Some(owner_no) = owner["backendOwnerNumber"].as_str() else {
                 continue;
@@ -615,55 +630,83 @@ impl ConsorsbankArchive {
             };
             let depots = of_type("DEP");
             for kto in of_type("KTO") {
-                for page in 1.. {
-                    let (status, list) = self
-                        .get_json(
-                            &path,
-                            &[
-                                ("pageSize", PAGE_SIZE.to_string()),
-                                ("pageNo", page.to_string()),
-                                ("backendOwnerNumber", owner_no.to_string()),
-                                ("accounts", kto.clone()),
-                                ("sortCriteria", "D".into()),
-                                ("sortDirection", "D".into()),
-                                ("dateFrom", from.to_string()),
-                                ("dateTo", to.clone()),
-                                ("docTypeId", "0".into()),
-                            ],
-                        )
-                        .await?;
-                    if status != 200 {
-                        return Err(CoreError::Protocol {
-                            message: format!(
-                                "consorsbank archive: list HTTP {status} {}",
-                                bank_message(&list)
-                            ),
-                        });
-                    }
-                    let n = list["documents"].as_array().map_or(0, Vec::len);
-                    for mut e in entries(&list, owner_no, &kto, &depots) {
-                        listed += 1;
-                        // the download needs the customer number validated above
-                        e["crm"] = json!(crm);
-                        let id = e["id"].as_str().unwrap_or_default().to_string();
-                        if !seen.insert(id.clone()) {
-                            continue; // owner-level documents are listed for every owner
+                for &doc_type in DOC_TYPES {
+                    // the cost statements always from the start: older fetches
+                    // left them out, and known ones are skipped before downloading
+                    let from = if doc_type == COST_DOC_TYPE {
+                        FIRST_DATE
+                    } else {
+                        from
+                    };
+                    for page in 1.. {
+                        let answer = self
+                            .get_json(
+                                &path,
+                                &[
+                                    ("pageSize", PAGE_SIZE.to_string()),
+                                    ("pageNo", page.to_string()),
+                                    ("backendOwnerNumber", owner_no.to_string()),
+                                    ("accounts", kto.clone()),
+                                    ("sortCriteria", "D".into()),
+                                    ("sortDirection", "D".into()),
+                                    ("dateFrom", from.to_string()),
+                                    ("dateTo", to.clone()),
+                                    ("docTypeId", doc_type.into()),
+                                ],
+                            )
+                            .await;
+                        // the cost statements are an extra: when their list fails
+                        // (request error or HTTP status), the other documents still come
+                        let optional = doc_type == COST_DOC_TYPE;
+                        let (status, list) = match answer {
+                            Ok(answer) => answer,
+                            Err(_) if optional => {
+                                // no error text: it may carry the URL with the customer number
+                                Self::log(&format!("list {doc_type} request failed"));
+                                break;
+                            }
+                            Err(e) => return Err(e),
+                        };
+                        if status != 200 {
+                            let reason = format!("HTTP {status} {}", bank_message(&list));
+                            if optional {
+                                Self::log(&format!("list {doc_type} {reason}"));
+                                break;
+                            }
+                            return Err(CoreError::Protocol {
+                                message: format!("consorsbank archive: list {doc_type} {reason}"),
+                            });
                         }
-                        if self.known.contains(&id) {
-                            known += 1;
-                        } else {
-                            out.push(e);
+                        let n = list["documents"].as_array().map_or(0, Vec::len);
+                        for mut e in entries(&list, owner_no, &kto, &depots) {
+                            listed += 1;
+                            // the download needs the customer number validated above
+                            e["crm"] = json!(crm);
+                            if doc_type == COST_DOC_TYPE {
+                                e["cost"] = json!(true);
+                                costs += 1;
+                            }
+                            let id = e["id"].as_str().unwrap_or_default().to_string();
+                            if !seen.insert(id.clone()) {
+                                continue; // owner-level documents are listed for every owner
+                            }
+                            if self.known.contains(&id) {
+                                known += 1;
+                            } else {
+                                out.push(e);
+                            }
                         }
-                    }
-                    let total = list["totalSize"].as_u64().map(|t| t as usize);
-                    if !more_pages(page, n, total) {
-                        break;
+                        let total = list["totalSize"].as_u64().map(|t| t as usize);
+                        if !more_pages(page, n, total) {
+                            break;
+                        }
                     }
                 }
             }
         }
         Self::log(&format!(
-            "{listed} listed since '{from}', {} distinct, {known} already stored, {} to download",
+            "{listed} listed since '{from}', {} distinct, {costs} cost statements, \
+             {known} already stored, {} to download",
             seen.len(),
             out.len()
         ));
@@ -1070,6 +1113,31 @@ mod tests {
         assert_eq!(d.file_name, "KAUF_1_dat20261102_id1736554284.pdf");
         assert_eq!(d.date, "2026-11-02");
         assert!(d.bytes.is_empty());
+    }
+
+    #[test]
+    fn cost_statements_go_to_the_depot_and_are_not_settlements() {
+        let kto = account(AccountKind::Checking, "111111111", "");
+        let dep = account(AccountKind::Brokerage, "222222222", "");
+        let all = [&kto, &dep];
+        // the bank's subtype of a cost statement, no ISIN: only the list says it
+        let mut cost = entry("KASSAHANDEL", "111111111", "111111111", &["222222222"]);
+        assert_eq!(
+            assign(&cost, &all).map(|a| a.kind),
+            Some(AccountKind::Checking)
+        );
+        cost["cost"] = json!(true);
+        assert_eq!(
+            assign(&cost, &all).map(|a| a.kind),
+            Some(AccountKind::Brokerage)
+        );
+        // a subtype that names the trade does not make it the settlement
+        cost["subtype"] = json!("KOSTENAUSWEIS KAUF");
+        cost["fileName"] = json!("KOSTENAUSWEIS_1_dat20261102_id1736554285.pdf");
+        cost["id"] = json!("1736554285");
+        let d = stub(&cost).unwrap();
+        assert_eq!(d.doc_type, "postbox");
+        assert_eq!(d.title, "Kostenausweis Kauf");
     }
 
     #[test]

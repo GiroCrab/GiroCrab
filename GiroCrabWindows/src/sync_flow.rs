@@ -70,6 +70,90 @@ pub const API_SIGNATURE_KEYS: [&str; 3] = [
 const API_SIGNATURE_LABELS: [&str; 3] = ["API-Benutzername", "API-Passwort", "Signatur"];
 const PAYPAL_REST_KEYS: [&str; 2] = ["paypal.client_id", "paypal.client_secret"];
 
+/// Settings key of `key` in a login's own PayPal set (`girocrab_core::vault::paypal_logins`, #1846).
+fn own_key(key: &str, connection_id: i64) -> String {
+    format!("{key}.conn.{connection_id}")
+}
+
+/// Signature first: a copy cut short (and not rolled back) then leaves either part of the signature,
+/// which the sync check asks to complete, or the whole signature, which wins over a REST app. It
+/// never leaves a REST app alone that would silently replace the signature.
+fn paypal_keys() -> impl Iterator<Item = &'static str> + Clone {
+    API_SIGNATURE_KEYS.into_iter().chain(PAYPAL_REST_KEYS)
+}
+
+/// The login's own PayPal keys that hold a value, by their global names.
+fn own_keys(stored: &[String], connection_id: i64) -> Vec<String> {
+    paypal_keys()
+        .filter(|k| stored.contains(&own_key(k, connection_id)))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The PayPal keys a login fetches with, by their global names: its own set once it holds a
+/// value (it then replaces the whole default set, like the core's sync does), else the default.
+fn effective_keys(stored: &[String], connection_id: i64) -> Vec<String> {
+    let own = own_keys(stored, connection_id);
+    if !own.is_empty() {
+        return own;
+    }
+    paypal_keys()
+        .filter(|k| stored.iter().any(|s| s == k))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The PayPal keys that hold a value: the default set and the own sets of `logins`, by their stored
+/// names. Read key by key: the settings list holds only the default keys.
+fn stored_keys<T: SignatureStore + ?Sized>(
+    store: &T,
+    logins: &[i64],
+) -> Result<Vec<String>, String> {
+    let names = paypal_keys().map(str::to_string).chain(
+        logins
+            .iter()
+            .flat_map(|&id| paypal_keys().map(move |k| own_key(k, id))),
+    );
+    let mut out = Vec::new();
+    for name in names {
+        if !store.value(&name)?.trim().is_empty() {
+            out.push(name);
+        }
+    }
+    Ok(out)
+}
+
+/// Before another PayPal login is added: every login that already fetched with the default set gets
+/// that set as its own, so the new login's credentials can never change what it fetches (#1846).
+/// `fetched`: the PayPal logins that synced before (a login never synced is asked for its own set).
+pub fn keep_paypal_sets_of<T: SignatureStore + ?Sized>(
+    fetched: &[i64],
+    store: &T,
+) -> Result<(), String> {
+    let stored = stored_keys(store, fetched)?;
+    for &id in fetched {
+        if !own_keys(&stored, id).is_empty() {
+            continue;
+        }
+        let mut copied: Vec<String> = Vec::new();
+        for key in paypal_keys().filter(|k| stored.iter().any(|s| s == k)) {
+            let target = own_key(key, id);
+            let done = store
+                .value(key)
+                .and_then(|value| store.store(&target, value.trim()));
+            if let Err(e) = done {
+                // no partial own set: it would replace the whole default set on the next sync
+                for key in &copied {
+                    let _ = store.store(key, "");
+                }
+                return Err(e);
+            }
+            copied.push(target);
+        }
+    }
+    Ok(())
+}
+
 /// PayPal API credentials. No `Debug`: the values must never reach a log or an error text.
 pub struct ApiSignature {
     pub username: Zeroizing<String>,
@@ -95,9 +179,10 @@ impl ApiSignature {
 
 /// Where the API signature is kept (production: the vault's encrypted settings).
 pub trait SignatureStore {
-    /// Keys of the settings that hold a value.
-    fn stored_keys(&self) -> Result<Vec<String>, String>;
+    /// Stores a value; an empty one removes the setting.
     fn store(&self, key: &str, value: &str) -> Result<(), String>;
+    /// The stored value ("" when unset).
+    fn value(&self, key: &str) -> Result<Zeroizing<String>, String>;
 }
 
 /// Like the Mac app's `missingSettings`: once one signature field is set, all three are needed;
@@ -108,14 +193,21 @@ pub fn needs_api_signature(stored: &[String]) -> bool {
     set < API_SIGNATURE_KEYS.len() && (set > 0 || !PAYPAL_REST_KEYS.into_iter().all(has))
 }
 
-/// Makes sure the API signature is stored before a PayPal sync: asks once when a field is
-/// missing, rejects empty fields (an empty value would delete the stored one), then saves all three.
+/// Makes sure the login's API signature is stored before a PayPal sync: asks once when a field
+/// is missing, rejects empty fields (an empty value would delete the stored one), then saves all
+/// three as the login's own set, so a second PayPal login never overwrites the first (#1846).
+/// `other_logins`: more PayPal logins exist, so the default set may be another login's and a login
+/// without its own set is asked for its own.
 pub fn ensure_api_signature<U: Ui, T: SignatureStore + ?Sized>(
     bank: &str,
+    connection_id: i64,
+    other_logins: bool,
     ui: &U,
     store: &T,
 ) -> Result<(), String> {
-    if !needs_api_signature(&store.stored_keys()?) {
+    let stored = stored_keys(store, &[connection_id])?;
+    let shared_default = other_logins && own_keys(&stored, connection_id).is_empty();
+    if !shared_default && !needs_api_signature(&effective_keys(&stored, connection_id)) {
         return Ok(());
     }
     let sig = ui
@@ -123,7 +215,7 @@ pub fn ensure_api_signature<U: Ui, T: SignatureStore + ?Sized>(
         .ok_or_else(|| CANCELLED.to_string())?;
     sig.validate()?;
     for (key, value) in API_SIGNATURE_KEYS.into_iter().zip(sig.values()) {
-        store.store(key, value.trim())?;
+        store.store(&own_key(key, connection_id), value.trim())?;
     }
     Ok(())
 }
@@ -403,7 +495,7 @@ pub fn open_in_browser(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
 
     fn drive<S: Stepper, U: Ui>(session: &S, ui: &U) -> Result<SyncSummary, String> {
@@ -522,19 +614,35 @@ mod tests {
     #[derive(Default)]
     struct FakeStore {
         values: RefCell<Vec<(String, String)>>,
+        /// Fails writing a non-empty value once this many writes went through.
+        fail_after: Cell<Option<usize>>,
+        /// Removing a value fails too (the rollback after a failed copy).
+        fail_removal: Cell<bool>,
     }
     impl SignatureStore for FakeStore {
-        fn stored_keys(&self) -> Result<Vec<String>, String> {
-            Ok(self
-                .values
-                .borrow()
-                .iter()
-                .map(|(k, _)| k.clone())
-                .collect())
-        }
         fn store(&self, key: &str, value: &str) -> Result<(), String> {
+            if value.is_empty() && self.fail_removal.get() {
+                return Err("Entfernen fehlgeschlagen".into());
+            }
+            if !value.is_empty()
+                && let Some(n) = self.fail_after.get()
+            {
+                if n == 0 {
+                    return Err("Speichern fehlgeschlagen".into());
+                }
+                self.fail_after.set(Some(n - 1));
+            }
             self.values.borrow_mut().push((key.into(), value.into()));
             Ok(())
+        }
+        fn value(&self, key: &str) -> Result<Zeroizing<String>, String> {
+            let values = self.values.borrow();
+            let v = values
+                .iter()
+                .rev()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone());
+            Ok(Zeroizing::new(v.unwrap_or_default()))
         }
     }
 
@@ -742,7 +850,7 @@ mod tests {
             ..Default::default()
         };
         let store = FakeStore::default();
-        let err = ensure_api_signature("PayPal", &ui, &store).unwrap_err();
+        let err = ensure_api_signature("PayPal", 7, false, &ui, &store).unwrap_err();
         assert!(err.contains("API-Passwort"), "{err}");
         assert!(!err.contains("nutzer-123") && !err.contains("sig-geheim-456"));
         assert!(store.values.borrow().is_empty());
@@ -753,7 +861,7 @@ mod tests {
         let ui = FakeUi::default();
         let store = FakeStore::default();
         assert_eq!(
-            ensure_api_signature("PayPal", &ui, &store).unwrap_err(),
+            ensure_api_signature("PayPal", 7, false, &ui, &store).unwrap_err(),
             CANCELLED
         );
         assert!(store.values.borrow().is_empty());
@@ -766,11 +874,14 @@ mod tests {
             ..Default::default()
         };
         let store = FakeStore::default();
-        ensure_api_signature("PayPal", &ui, &store).unwrap();
-        ensure_api_signature("PayPal", &ui, &store).unwrap();
+        ensure_api_signature("PayPal", 7, false, &ui, &store).unwrap();
+        ensure_api_signature("PayPal", 7, false, &ui, &store).unwrap();
         assert_eq!(*ui.asked_signature.borrow(), 1);
         let stored = store.values.borrow().clone();
-        assert_eq!(stored[0], ("paypal.api_username".into(), "nutzer".into()));
+        assert_eq!(
+            stored[0],
+            ("paypal.api_username.conn.7".into(), "nutzer".into())
+        );
         assert_eq!(stored.len(), 3);
 
         let session = FakeSession::with(vec![done()]);
@@ -780,6 +891,137 @@ mod tests {
         });
         assert_eq!(out.unwrap().transactions_imported, 3);
         assert_eq!(*ui.asked_pin.borrow(), 0);
+    }
+
+    #[test]
+    fn each_paypal_login_keeps_its_own_signature() {
+        let store = FakeStore::default();
+        // the default set from before #1846 serves a login without its own set
+        for key in API_SIGNATURE_KEYS {
+            store.store(key, "default").unwrap();
+        }
+        let ui = FakeUi {
+            signature: Some(["usd", "pw-usd", "sig-usd"]),
+            ..Default::default()
+        };
+        ensure_api_signature("PayPal EUR", 7, false, &ui, &store).unwrap();
+        assert_eq!(
+            *ui.asked_signature.borrow(),
+            0,
+            "the default set is complete"
+        );
+
+        // a login with its own, incomplete set is asked and the default stays as it was
+        store
+            .store(&own_key("paypal.api_signature", 8), "alt")
+            .unwrap();
+        ensure_api_signature("PayPal USD", 8, true, &ui, &store).unwrap();
+        assert_eq!(*ui.asked_signature.borrow(), 1);
+        let stored = store.values.borrow().clone();
+        assert!(stored.contains(&("paypal.api_username.conn.8".into(), "usd".into())));
+        assert_eq!(
+            stored.iter().filter(|(k, _)| !k.contains(".conn.")).count(),
+            3
+        );
+        assert!(stored.iter().all(|(k, _)| !k.ends_with(".conn.7")));
+    }
+
+    #[test]
+    fn a_second_paypal_login_is_asked_and_the_first_keeps_its_set() {
+        let store = FakeStore::default();
+        for key in API_SIGNATURE_KEYS {
+            store.store(key, &format!("eur-{key}")).unwrap();
+        }
+        // the add dialog: the existing login takes the default set as its own
+        keep_paypal_sets_of(&[7], &store).unwrap();
+        let ui = FakeUi {
+            signature: Some(["usd", "pw-usd", "sig-usd"]),
+            ..Default::default()
+        };
+        // the new login has no own set while another login exists: asked
+        ensure_api_signature("PayPal USD", 8, true, &ui, &store).unwrap();
+        // the first login is not asked again
+        ensure_api_signature("PayPal EUR", 7, true, &ui, &store).unwrap();
+        assert_eq!(*ui.asked_signature.borrow(), 1);
+        let v = |k: &str| store.value(k).unwrap().to_string();
+        assert_eq!(
+            v(&own_key("paypal.api_username", 7)),
+            "eur-paypal.api_username"
+        );
+        assert_eq!(v(&own_key("paypal.api_username", 8)), "usd");
+        assert_eq!(v("paypal.api_username"), "eur-paypal.api_username");
+    }
+
+    #[test]
+    fn a_login_added_but_never_synced_keeps_being_asked() {
+        let store = FakeStore::default();
+        for key in API_SIGNATURE_KEYS {
+            store.store(key, "eur").unwrap();
+        }
+        // login 7 fetched before, login 8 was added but never synced; a third one is added
+        keep_paypal_sets_of(&[7], &store).unwrap();
+        let ui = FakeUi {
+            signature: Some(["usd", "pw-usd", "sig-usd"]),
+            ..Default::default()
+        };
+        ensure_api_signature("PayPal USD", 8, true, &ui, &store).unwrap();
+        assert_eq!(*ui.asked_signature.borrow(), 1, "8 must not get 7's set");
+        assert_eq!(
+            store
+                .value(&own_key("paypal.api_username", 8))
+                .unwrap()
+                .as_str(),
+            "usd"
+        );
+    }
+
+    #[test]
+    fn a_failed_copy_leaves_no_partial_own_set() {
+        let store = FakeStore::default();
+        for key in API_SIGNATURE_KEYS {
+            store.store(key, "eur").unwrap();
+        }
+        store.fail_after.set(Some(1));
+        assert!(keep_paypal_sets_of(&[7], &store).is_err());
+        assert!(own_keys(&stored_keys(&store, &[7]).unwrap(), 7).is_empty());
+        // a retry copies the whole set
+        store.fail_after.set(None);
+        keep_paypal_sets_of(&[7], &store).unwrap();
+        assert_eq!(own_keys(&stored_keys(&store, &[7]).unwrap(), 7).len(), 3);
+    }
+
+    #[test]
+    fn a_copy_cut_short_without_rollback_never_leaves_a_rest_app_alone() {
+        // whichever write fails, and the rollback with it: the login is asked or keeps the signature
+        for written in 1..5 {
+            let store = FakeStore::default();
+            for key in PAYPAL_REST_KEYS.into_iter().chain(API_SIGNATURE_KEYS) {
+                store.store(key, "default").unwrap();
+            }
+            store.fail_after.set(Some(written));
+            store.fail_removal.set(true);
+            assert!(keep_paypal_sets_of(&[7], &store).is_err());
+            let own = own_keys(&stored_keys(&store, &[7]).unwrap(), 7);
+            let signature_complete = API_SIGNATURE_KEYS
+                .iter()
+                .all(|k| own.iter().any(|o| o == k));
+            let asked =
+                needs_api_signature(&effective_keys(&stored_keys(&store, &[7]).unwrap(), 7));
+            assert!(signature_complete || asked, "{written}: {own:?}");
+        }
+    }
+
+    #[test]
+    fn an_own_set_replaces_the_default_when_checking() {
+        let keys = |k: &[&str]| k.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let own = own_key("paypal.api_signature", 3);
+        // a complete default REST app does not make an own signature set complete
+        assert!(needs_api_signature(&effective_keys(
+            &keys(&["paypal.client_id", "paypal.client_secret", &own]),
+            3
+        )));
+        // another login's own set does not count for this one
+        assert!(needs_api_signature(&effective_keys(&keys(&[&own]), 4)));
     }
 
     #[test]

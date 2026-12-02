@@ -34,6 +34,7 @@ public struct GiroCrabScenes: Scene {
         GiroCrabTips.configure(options)
         #if os(macOS)
         MacAutoLock.install(for: model)
+        MenuAppearanceFollowsWindow.install()
         #endif
         return model
     }
@@ -304,6 +305,7 @@ struct SplashView: View {
 }
 
 struct LockView: View {
+    @State private var showKeySheet = false
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var scheme
     var error: String?
@@ -381,6 +383,11 @@ struct LockView: View {
                 if let error {
                     Text(error).appFont(.callout).foregroundStyle(Theme.charge).multilineTextAlignment(.center)
                         .textSelection(.enabled)
+                    if model.isMissingKeyRecoveryAllowed {
+                        Button("Schlüssel einfügen …", systemImage: "square.and.pencil") { showKeySheet = true }
+                            .buttonStyle(.bordered)
+                            .tint(.white)
+                    }
                 }
                 if waitingLong && model.vaultState == .unlocking {
                     Label(waitingHint, systemImage: "exclamationmark.bubble")
@@ -410,6 +417,9 @@ struct LockView: View {
         }
         // Theme colours on the dark backdrop resolve to their dark variants.
         .environment(\.colorScheme, brand ? .dark : scheme)
+        .capturableSheet(isPresented: $showKeySheet) {
+            KeyPasteSheet().environment(model)
+        }
         .task {
             if model.vaultState == .locked && error == nil && !model.demoDismissedLock { model.unlock() }
         }
@@ -462,6 +472,11 @@ struct LockView: View {
             }
             if let error {
                 Text(error).appFont(.callout).foregroundStyle(Theme.negative).multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+                if model.isMissingKeyRecoveryAllowed {
+                    Button("Schlüssel einfügen …", systemImage: "square.and.pencil") { showKeySheet = true }
+                        .buttonStyle(.bordered)
+                }
             }
             if model.lockPreview && !AppModel.vaultMayHoldRealData && model.vaultState != .unlocking {
                 Button("Zurück zur Demo") { model.endLockPreview() }

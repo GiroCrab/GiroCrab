@@ -41,7 +41,11 @@ enum AirPlusScripts {
         if (r && trusted(r.url) && new URL(r.url).pathname.endsWith('/' + listName) && typeof body === 'string') {
           this.addEventListener('load', () => {
             if (this.status >= 200 && this.status < 300) {
-              try { captured = {url: r.url, headers: r.headers, body: JSON.parse(body)}; } catch {}
+              try {
+                const sent = JSON.parse(body);
+                // asked before the card was loaded: nothing to replay (#2244)
+                if (sent?.Card?.CardFinancialAccountId) captured = {url: r.url, headers: r.headers, body: sent};
+              } catch {}
             }
           }, {once: true});
         }
@@ -109,6 +113,45 @@ enum AirPlusScripts {
     })();
     """#
 
+    /// The page a stale session ends on; loading the portal again leads to the sign-in form.
+    static let loggedOut = #"""
+    !!document.body && document.body.textContent.includes('You have been logged out successfully')
+    """#
+
+    /// The card's "Transaktionen" tab, which makes the portal load the booking list. Only an
+    /// element labelled exactly like that counts. True if it is there (and was clicked).
+    static func transactionsTab(click: Bool) -> String {
+        #"""
+        (() => {
+          if (location.origin !== 'https://businesstravelportal.airplus.com') return false;
+          const labelled = e => ['transaktionen', 'transactions'].includes((e.textContent || '').trim().toLowerCase())
+            && e.getClientRects().length > 0;
+          const find = selector => Array.from(document.querySelectorAll(selector)).find(labelled);
+          const tab = find('button, a, label, [role="tab"], [role="button"]')
+            || find('body *:not(:has(*)):not(h1):not(h2):not(h3):not(h4)');
+          if (!tab) return false;
+          if (CLICK) tab.click();
+          return true;
+        })()
+        """#.replacingOccurrences(of: "CLICK", with: click ? "true" : "false")
+    }
+
+    /// When to click that tab. The page shows it before the card is loaded, and a click made
+    /// then is lost (the page returns to the first tab): wait, and try again a few times.
+    struct TabClicks {
+        private(set) var clicks = 0
+        private var polls = 0
+
+        /// Called once a second while the booking list is not there yet.
+        mutating func isDue(tabVisible: Bool) -> Bool {
+            polls = tabVisible ? polls + 1 : 0
+            guard clicks < 3, polls >= (clicks == 0 ? 3 : 6) else { return false }
+            clicks += 1
+            polls = 0
+            return true
+        }
+    }
+
     static let probe = #"""
     location.origin === 'https://businesstravelportal.airplus.com' && !!window.__gcAirPlus?.ready()
     """#
@@ -127,6 +170,20 @@ struct AirPlusWebSheet: View {
     @State private var progress = ""
     @State private var notice: String?
     @State private var task: Task<Void, Never>?
+    /// Stored login was filled in (or none is stored).
+    @State private var loginFilled = false
+    @State private var missingTries = 0
+    /// The fetch starts by itself once per window; afterwards the user steers (#2244).
+    @State private var autoFetched = false
+    /// Limited per window and sign-in, so a page that stays put cannot loop.
+    @State private var leftLoggedOutPage = false
+    @State private var tabClicks = AirPlusScripts.TabClicks()
+
+    /// The stored login is only typed into the form on AirPlus' sign-in host.
+    nonisolated static let signInHost = "sso.service.airplus.com"
+    static func isSignInPage(_ url: URL?) -> Bool {
+        url?.scheme?.lowercased() == "https" && url?.host?.lowercased() == signInHost
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -137,7 +194,7 @@ struct AirPlusWebSheet: View {
                     else if let notice { Text(notice).appFont(.caption).foregroundStyle(Theme.warning) }
                     else { Text(ready
                         ? String(localized: "Umsatzübersicht erkannt – die Umsätze können abgerufen werden.")
-                        : String(localized: "Melden Sie sich bei AirPlus an, bestätigen Sie die TAN und öffnen Sie die Umsatzübersicht Ihrer Karte.")).appFont(.caption) }
+                        : String(localized: "Melden Sie sich bei AirPlus an, bestätigen Sie die TAN und öffnen Sie die Umsatzübersicht Ihrer Karte. Der Abruf startet dann von selbst.")).appFont(.caption) }
                 }
                 Spacer()
                 if running || browser.loading { ProgressView().controlSize(.small) }
@@ -147,7 +204,10 @@ struct AirPlusWebSheet: View {
             Divider()
             HStack {
                 Button("Schließen", role: .cancel) { task?.cancel(); close() }.keyboardShortcut(.cancelAction)
-                Button("Neu anmelden") { browser.webView.load(URLRequest(url: URL(string: AirPlusScripts.origin + "/")!)) }
+                Button("Neu anmelden") {
+                    tabClicks = .init()
+                    signInAgain()
+                }
                     .disabled(running)
                 Spacer()
                 Button("Umsätze abrufen") { start() }.buttonStyle(.borderedProminent).disabled(!ready || running)
@@ -157,14 +217,37 @@ struct AirPlusWebSheet: View {
         .task {
             browser.webView.uiDelegate = uiDelegate
             while !Task.isCancelled {
-                let seen = (try? await browser.webView.evaluateJavaScript(AirPlusScripts.probe)) as? Bool ?? false
+                if !running, !leftLoggedOutPage, !browser.loading, browser.onPortal, await holds(AirPlusScripts.loggedOut) {
+                    leftLoggedOutPage = true
+                    signInAgain()
+                }
+                // The user submits the form and confirms the TAN themselves.
+                if !running, !loginFilled, !browser.loading, Self.isSignInPage(browser.currentURL) {
+                    loginFilled = await PortalWebSheet.fillStoredLogin(connection, model: model, browser: browser,
+                                                                       missingTries: $missingTries)
+                }
+                let seen = await holds(AirPlusScripts.probe)
                 let ok = browser.onPortal && seen
                 if ready != ok { ready = ok }
+                if ok, !autoFetched, !running { start() }
+                if !ok, !autoFetched, !running, !browser.loading, browser.onPortal,
+                   tabClicks.isDue(tabVisible: await holds(AirPlusScripts.transactionsTab(click: false))) {
+                    _ = await holds(AirPlusScripts.transactionsTab(click: true))
+                }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
         .onDisappear { task?.cancel(); browser.teardown() }
         .interactiveDismissDisabled(running)
+    }
+
+    private func holds(_ script: String) async -> Bool {
+        (try? await browser.webView.evaluateJavaScript(script)) as? Bool ?? false
+    }
+
+    private func signInAgain() {
+        loginFilled = false
+        browser.webView.load(URLRequest(url: URL(string: AirPlusScripts.origin + "/")!))
     }
 
     private func collect() async throws -> String {
@@ -178,6 +261,8 @@ struct AirPlusWebSheet: View {
     }
 
     private func start() {
+        // also set by the button: a failed manual fetch is not repeated by itself
+        autoFetched = true
         running = true
         notice = nil
         task = Task {

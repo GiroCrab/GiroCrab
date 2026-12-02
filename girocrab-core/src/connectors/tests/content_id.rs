@@ -158,6 +158,62 @@ fn switching_from_mt940_to_camt_does_not_duplicate_booking() {
     assert_eq!(stored[0], "camt:REF1");
 }
 
+/// Deutsche Bank: the MT940 purpose starts with the SEPA purpose code that camt
+/// carries in `Purp/Cd` (#2278).
+fn loan_payment(purpose: &str, code: &str, external_id: &str) -> RemoteTransaction {
+    RemoteTransaction {
+        purpose: purpose.into(),
+        purpose_code: code.into(),
+        external_id: external_id.into(),
+        ..tx("2026-11-30", -120_000, "Deutsche Bank")
+    }
+}
+
+#[test]
+fn switching_to_camt_ignores_the_purpose_code_in_front_of_the_mt940_purpose() {
+    let (v, conn) = setup();
+    let mut mt940 = loan_payment("OTHR Baufinanzierung, Leistungen zum 30.11.2026", "", "");
+    mt940.external_id = ContentIds::default().next(&mt940);
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![mt940])).unwrap();
+    let camt = loan_payment(
+        "Baufinanzierung, Leistungen zum 30.11.2026",
+        "OTHR",
+        "camt:REF1",
+    );
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![camt])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v), ["camt:REF1"]);
+}
+
+#[test]
+fn switching_to_camt_keeps_a_purpose_that_starts_with_another_code() {
+    let (v, conn) = setup();
+    let mut mt940 = loan_payment("OTHR Baufinanzierung, Leistungen zum 30.11.2026", "", "");
+    mt940.external_id = ContentIds::default().next(&mt940);
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![mt940])).unwrap();
+    // only the code the camt booking names is removed
+    let camt = loan_payment(
+        "Baufinanzierung, Leistungen zum 30.11.2026",
+        "PENS",
+        "camt:REF1",
+    );
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![camt])).unwrap();
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
+#[test]
+fn switching_to_camt_matches_when_both_purposes_start_with_the_code() {
+    let (v, conn) = setup();
+    let mut mt940 = loan_payment("OTHR Rechnung 42", "", "");
+    mt940.external_id = ContentIds::default().next(&mt940);
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![mt940])).unwrap();
+    let camt = loan_payment("OTHR Rechnung 42", "OTHR", "camt:REF1");
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![camt])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v), ["camt:REF1"]);
+}
+
 #[test]
 fn deleted_legacy_booking_stays_deleted_when_adopted() {
     let (v, conn) = setup();
