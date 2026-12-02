@@ -58,7 +58,7 @@ class NativeVaultRuleWriteTest {
 
         open { vault ->
             val rule = vault.snapshot().rules.single { it.id == id.toString() }
-            assertEquals("Regeltest", rule.name)
+            assertEquals("Testregel", rule.name)
             assertEquals("REWE", rule.pattern)
             assertEquals("priority 0 is a valid value and has to survive", 0, rule.priority)
             assertEquals(RuleField.Counterparty, rule.field)
@@ -73,7 +73,9 @@ class NativeVaultRuleWriteTest {
     fun thePrioritySurvives() {
         val id = open { vault ->
             vault.seedDemoData()
-            vault.saveRule(VaultSnapshotMapper.coreRule(draft(priority = 42)))
+            // The core refuses a rule without a category or tag, so it needs an action.
+            val categoryId = vault.createCategory("Prioritaetstest", null, "", "#444444")
+            vault.saveRule(VaultSnapshotMapper.coreRule(draft(categoryId.toString(), priority = 42)))
         }
 
         open { vault ->
@@ -107,7 +109,8 @@ class NativeVaultRuleWriteTest {
     fun deletingARuleTakesItOutOfTheVault() {
         val id = open { vault ->
             vault.seedDemoData()
-            val id = vault.saveRule(VaultSnapshotMapper.coreRule(draft(categoryId = null)))
+            val categoryId = vault.createCategory("Loeschtest", null, "", "#555555")
+            val id = vault.saveRule(VaultSnapshotMapper.coreRule(draft(categoryId.toString())))
             assertTrue("the rule exists before it is deleted", vault.snapshot().rules.any { it.id == id.toString() })
             vault.deleteRule(id)
             id
@@ -135,6 +138,22 @@ class NativeVaultRuleWriteTest {
                 rows.size,
                 VaultSnapshotMapper.previewRows(rows).size,
             )
+        }
+    }
+
+    /**
+     * The core refuses a rule with neither a category nor a tag (`InvalidInput`). The editor's
+     * `valid` needs `Rule.hasAction`, so the app cannot produce this — the test pins the reason.
+     */
+    @Test
+    fun aRuleWithoutAnActionIsRejectedByTheCore() {
+        open { vault ->
+            vault.seedDemoData()
+            val thrown = runCatching {
+                vault.saveRule(VaultSnapshotMapper.coreRule(draft(categoryId = null)))
+            }.exceptionOrNull()
+
+            assertTrue("the core has to refuse a rule without a category or tag, got $thrown", thrown != null)
         }
     }
 
