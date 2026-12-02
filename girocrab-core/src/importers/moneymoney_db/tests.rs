@@ -8069,6 +8069,8 @@ fn adopt_account_scalable_fetch_blocks_ambiguous_fallback() {
         .unwrap();
 
     assert!(!ids.contains(&fetched_id));
+}
+
 /// Two categories with the same path (#2260): the preview lists each with its
 /// own bookings; moving one of them makes the import possible, and each keeps
 /// its own bookings, rule, colour and role (no lookup by the shared path).
