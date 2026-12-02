@@ -110,6 +110,11 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     /** The preview call in flight; a newer keystroke drops it instead of racing it (#1880). */
     private var previewJob: Job? = null
     /**
+     * Bumped whenever the editor closes ([clearRulePreview]). An apply that finishes after that
+     * must not hand its id to the next editor, which would then overwrite that rule (#2309 review).
+     */
+    private var ruleEditorSession = 0
+    /**
      * One write and its reload at a time. Two overlapping runs would interleave the commit and the
      * snapshot, and the older snapshot could then land last and undo the newer write on screen.
      */
@@ -501,12 +506,14 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         lastWrite = viewModelScope.launch {
             var savedId: Long? = null
             var applyFailure: Throwable? = null
-            val ok = runWrite("Regel speichern", vault) { v ->
+            runWrite("Regel speichern", vault) { v ->
                 val id = v.saveRule(VaultSnapshotMapper.coreRule(draft))
                 savedId = id
                 applyFailure = applyQuietly(v, id, onlyUncategorized = false)
             }
-            if (ok) publishSavedRule(savedId, applyFailure)
+            // "Speichern" closes the editor before this finishes, so the id has nobody to go to —
+            // handing it on would make the next editor edit this rule. Only a failed apply is said.
+            if (savedId != null && isCurrent(vault)) reportApplyFailure(applyFailure)
         }
     }
 
@@ -541,6 +548,7 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
             return
         }
         val draft = withNextPriorityIfNew(rule)
+        val session = ruleEditorSession
         lastWrite = viewModelScope.launch {
             var savedId: Long? = null
             var changed = 0
@@ -557,10 +565,15 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
                     e
                 }
             }
-            if (ok) {
-                publishSavedRule(savedId, applyFailure)
-                if (applyFailure == null) _state.update { it.copy(ruleApplied = changed) }
-            }
+            // The core committed the save even when the reload behind it failed (`ok` false): the
+            // editor still needs the id, or the next apply would create the rule a second time.
+            val id = savedId
+            if (id == null || !isCurrent(vault)) return@launch
+            reportApplyFailure(applyFailure)
+            // The editor was closed meanwhile: the next one must not adopt this rule.
+            if (session != ruleEditorSession) return@launch
+            _state.update { it.copy(ruleSavedId = id.toString()) }
+            if (ok && applyFailure == null) _state.update { it.copy(ruleApplied = changed) }
         }
     }
 
@@ -604,6 +617,7 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     fun clearRulePreview() {
         previewJob?.cancel()
         previewJob = null
+        ruleEditorSession++
         _state.update {
             it.copy(
                 rulePreview = emptyList(),
@@ -629,11 +643,13 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
             e
         }
 
-    /** Hands the core id to the editor and reports a failed apply next to the saved rule. */
-    private fun publishSavedRule(savedId: Long?, applyFailure: Throwable?) {
-        _state.update { it.copy(ruleSavedId = savedId?.toString() ?: it.ruleSavedId) }
+    /** The saved rule stays; the message says that only the apply did not happen. */
+    private fun reportApplyFailure(applyFailure: Throwable?) {
         applyFailure?.let { e -> _state.update { it.copy(error = errorText("Regel anwenden", e)) } }
     }
+
+    /** Same check as [runWrite]: a lock or a second adoption meanwhile makes the result nobody's. */
+    private fun isCurrent(vault: OwnVault) = !cleared && ownVault === vault
 
     private fun withNextPriorityIfNew(rule: Rule): Rule =
         if (rule.id.isNotBlank() && rule.id != "0") rule
