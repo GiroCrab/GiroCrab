@@ -100,6 +100,9 @@ pub enum ConnectorKind {
     /// AirPlus Corporate Card (#1143): booked card bookings via the business travel portal,
     /// authenticated inside the embedded browser (SMS TAN).
     AirPlus,
+    /// BW-Bank credit cards via "Kartenservice online", the card portal's JSON API
+    /// (card number + PIN, unofficial; #2084).
+    BwBankCard,
 }
 
 impl ConnectorKind {
@@ -145,6 +148,7 @@ impl ConnectorKind {
             ConnectorKind::GoAndGrow => "goandgrow",
             ConnectorKind::AirPlus => "airplus",
             ConnectorKind::AyvensBank => "ayvens",
+            ConnectorKind::BwBankCard => "bwbank",
         }
     }
     pub fn from_str(s: &str) -> Option<Self> {
@@ -219,6 +223,7 @@ impl ConnectorKind {
             ConnectorKind::GoAndGrow,
             ConnectorKind::AirPlus,
             ConnectorKind::AyvensBank,
+            ConnectorKind::BwBankCard,
         ]
     }
 }

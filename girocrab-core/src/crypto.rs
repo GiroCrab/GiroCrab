@@ -20,7 +20,7 @@ use crate::dates::{now_ms, today_iso};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
 use crate::models::{AccountKind, Holding};
-use crate::schema::has_table;
+use crate::schema::{has_column, has_table};
 use crate::vault::Vault;
 
 /// Schema step 46.
@@ -45,6 +45,18 @@ CREATE TABLE IF NOT EXISTS crypto_prices (
 
 const EXTERNAL_REF_PREFIX: &str = "crypto-";
 const MAX_NAME_CHARS: usize = 100;
+/// Schema step 55: the purchase price per unit in EUR, unrounded like the
+/// market price (tiny prices). `purchase_price_cents` is no longer read.
+pub(crate) fn unrounded_purchase_price(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "crypto_positions", "purchase_price_eur")? {
+        conn.execute_batch(
+            "ALTER TABLE crypto_positions ADD COLUMN purchase_price_eur REAL;
+             UPDATE crypto_positions SET purchase_price_eur = purchase_price_cents / 100.0;",
+        )?;
+    }
+    Ok(())
+}
+
 /// More than any coin supply a person holds; keeps quantity × price in range.
 const MAX_QUANTITY: f64 = 1e12;
 /// The largest value of one position (10 trillion EUR). Far below `i64::MAX`, so
@@ -66,8 +78,8 @@ fn valid_price(eur: f64) -> bool {
 pub struct CryptoPosition {
     pub symbol: String,
     pub quantity: f64,
-    /// Per unit in EUR cents; `None` = unknown.
-    pub purchase_price_cents: Option<i64>,
+    /// EUR per unit, unrounded; `None` = unknown.
+    pub purchase_price_eur: Option<f64>,
     /// EUR per unit; `None` = no usable price: never fetched, or one the
     /// position cannot be valued with (beyond [`MAX_VALUE_CENTS`]).
     pub price_eur: Option<f64>,
@@ -191,7 +203,7 @@ fn too_large() -> CoreError {
 
 fn load(conn: &Connection, account_id: i64) -> CoreResult<Vec<CryptoPosition>> {
     let mut st = conn.prepare(&format!(
-        "SELECT p.symbol, p.quantity, p.purchase_price_cents, c.price_eur, c.fetched_ms
+        "SELECT p.symbol, p.quantity, p.purchase_price_eur, c.price_eur, c.fetched_ms
            FROM crypto_positions p LEFT JOIN crypto_prices c ON c.symbol = p.symbol
           WHERE p.account_id = ?1 AND p.deleted_ms IS NULL AND {NEWEST_OF_TICKER} ORDER BY p.symbol"
     ))?;
@@ -199,7 +211,7 @@ fn load(conn: &Connection, account_id: i64) -> CoreResult<Vec<CryptoPosition>> {
         Ok(CryptoPosition {
             symbol: r.get(0)?,
             quantity: r.get(1)?,
-            purchase_price_cents: r.get(2)?,
+            purchase_price_eur: r.get(2)?,
             price_eur: r.get(3)?,
             price_fetched_ms: r.get(4)?,
             value_cents: 0,
@@ -253,12 +265,25 @@ pub(crate) fn materialize(
     let holdings: Vec<Holding> = positions
         .iter()
         .map(|p| {
+            // the gain comes from the unrounded purchase price: the cents per unit
+            // below are only what a column can show
+            let cost = p
+                .purchase_price_eur
+                .filter(|_| p.price_eur.is_some())
+                .map(|e| value_cents(p.quantity, e))
+                .transpose()?;
             Ok(Holding {
                 wkn: p.symbol.clone(),
                 name: p.symbol.clone(),
                 quantity: p.quantity,
                 current_price_cents: p.price_eur.map_or(Ok(0), |e| value_cents(1.0, e))?,
-                purchase_price_cents: p.purchase_price_cents.unwrap_or(0),
+                // a price per unit beyond the cent range (kept from before step 55) shows
+                // as unknown instead of failing the whole account
+                purchase_price_cents: p
+                    .purchase_price_eur
+                    .and_then(|e| value_cents(1.0, e).ok())
+                    .unwrap_or(0),
+                profit_loss_purchase_cents: cost.map(|c| p.value_cents - c),
                 value_cents: p.value_cents,
                 ..Default::default()
             })
@@ -267,9 +292,11 @@ pub(crate) fn materialize(
     conn.execute("DELETE FROM holdings WHERE account_id = ?1", [account_id])?;
     for h in &holdings {
         conn.execute(
-            "INSERT INTO holdings(account_id, isin, wkn, name, quantity, current_price_cents, purchase_price_cents, value_cents)
-             VALUES (?1, '', ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![account_id, h.wkn, h.name, h.quantity, h.current_price_cents, h.purchase_price_cents, h.value_cents],
+            "INSERT INTO holdings(account_id, isin, wkn, name, quantity, current_price_cents, purchase_price_cents, value_cents,
+                    profit_loss_purchase_cents)
+             VALUES (?1, '', ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![account_id, h.wkn, h.name, h.quantity, h.current_price_cents, h.purchase_price_cents, h.value_cents,
+                h.profit_loss_purchase_cents],
         )?;
         conn.execute(
             "INSERT INTO holding_classifications(holding_id, direct_crypto) VALUES (?1, 1)",
@@ -344,23 +371,29 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
         .prepare("SELECT id, account_id FROM other.crypto_positions")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
+    // a vault from before step 55 has whole cents only
+    let theirs = if has_column(conn, "other", "crypto_positions", "purchase_price_eur")? {
+        "purchase_price_eur"
+    } else {
+        "purchase_price_cents / 100.0"
+    };
     let mut touched: HashSet<i64> = HashSet::new();
     for (oid, oacc) in rows {
         let Some(acc) = acc_map.get(&oacc) else {
             continue;
         };
         let n = conn.execute(
-            "INSERT INTO crypto_positions(uuid, account_id, symbol, quantity, purchase_price_cents, changed_ms, deleted_ms)
-             SELECT uuid, ?2, symbol, quantity, purchase_price_cents, changed_ms, deleted_ms
+            &format!("INSERT INTO crypto_positions(uuid, account_id, symbol, quantity, purchase_price_eur, changed_ms, deleted_ms)
+             SELECT uuid, ?2, symbol, quantity, {theirs}, changed_ms, deleted_ms
                FROM other.crypto_positions WHERE id = ?1
              ON CONFLICT(uuid) DO UPDATE SET symbol = excluded.symbol, quantity = excluded.quantity,
-                    purchase_price_cents = excluded.purchase_price_cents,
+                    purchase_price_eur = excluded.purchase_price_eur,
                     changed_ms = excluded.changed_ms, deleted_ms = excluded.deleted_ms
               WHERE excluded.changed_ms > crypto_positions.changed_ms
                  OR (excluded.changed_ms = crypto_positions.changed_ms
-                     AND (excluded.deleted_ms IS NOT NULL, excluded.quantity, IFNULL(excluded.purchase_price_cents, -1), excluded.symbol)
+                     AND (excluded.deleted_ms IS NOT NULL, excluded.quantity, IFNULL(excluded.purchase_price_eur, -1), excluded.symbol)
                        > (crypto_positions.deleted_ms IS NOT NULL, crypto_positions.quantity,
-                          IFNULL(crypto_positions.purchase_price_cents, -1), crypto_positions.symbol))",
+                          IFNULL(crypto_positions.purchase_price_eur, -1), crypto_positions.symbol))"),
             params![oid, acc],
         )?;
         if n > 0 {
@@ -455,7 +488,7 @@ impl Vault {
         previous_symbol: Option<String>,
         symbol: String,
         quantity: f64,
-        purchase_price_cents: Option<i64>,
+        purchase_price_eur: Option<f64>,
     ) -> Result<(), CoreError> {
         let symbol = normalize_symbol(&symbol)?;
         if !quantity.is_finite() || quantity <= 0.0 {
@@ -466,16 +499,19 @@ impl Vault {
         if quantity > MAX_QUANTITY {
             return Err(too_large());
         }
-        if purchase_price_cents.is_some_and(|c| c < 0) {
+        if purchase_price_eur.is_some_and(|e| e < 0.0) {
             return Err(CoreError::invalid(tr(
                 "Der Einstandskurs darf nicht negativ sein.",
             )));
         }
         // 0 means unknown, as everywhere for depot positions (`holdings.purchase_price_cents`)
-        let purchase_price_cents = purchase_price_cents.filter(|c| *c > 0);
+        if purchase_price_eur.is_some_and(|e| !e.is_finite() || e > MAX_PRICE_EUR) {
+            return Err(too_large());
+        }
+        let purchase_price_eur = purchase_price_eur.filter(|e| *e > 0.0);
         // the cost of the position stays within the value limit: the depot adds up gains and costs
-        if let Some(c) = purchase_price_cents {
-            value_cents(quantity, c as f64 / 100.0)?;
+        if let Some(e) = purchase_price_eur {
+            value_cents(quantity, e)?;
         }
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
@@ -528,18 +564,18 @@ impl Vault {
         // when a deletion from a device whose clock was ahead carries a later stamp
         match previous {
             Some(id) => tx.execute(
-                "UPDATE crypto_positions SET symbol = ?1, quantity = ?2, purchase_price_cents = ?3,
+                "UPDATE crypto_positions SET symbol = ?1, quantity = ?2, purchase_price_eur = ?3,
                         changed_ms = MAX(?4, changed_ms + 1,
                             (SELECT IFNULL(MAX(o.changed_ms), 0) + 1 FROM crypto_positions o
                               WHERE o.account_id = crypto_positions.account_id AND o.symbol = ?1))
                   WHERE id = ?5",
-                params![symbol, quantity, purchase_price_cents, now_ms(), id],
+                params![symbol, quantity, purchase_price_eur, now_ms(), id],
             )?,
             None => tx.execute(
-                "INSERT INTO crypto_positions(uuid, account_id, symbol, quantity, purchase_price_cents, changed_ms)
+                "INSERT INTO crypto_positions(uuid, account_id, symbol, quantity, purchase_price_eur, changed_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, MAX(?6, (SELECT IFNULL(MAX(changed_ms), 0) + 1
                      FROM crypto_positions WHERE account_id = ?2 AND symbol = ?3)))",
-                params![uuid::Uuid::new_v4().to_string(), account_id, symbol, quantity, purchase_price_cents, now_ms()],
+                params![uuid::Uuid::new_v4().to_string(), account_id, symbol, quantity, purchase_price_eur, now_ms()],
             )?,
         };
         materialize(&tx, account_id, None)?;
