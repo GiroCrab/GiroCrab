@@ -1170,3 +1170,41 @@ fn amount_edit_reevaluates_a_rule_category_but_keeps_a_manual_one() {
     v.save_manual_booking(account, Some(id), s).unwrap();
     assert_eq!(category(), Some(cat));
 }
+
+/// The editor of a manual booking keeps the split rules (#1662): a payment linked to a loan
+/// by hand is not split there either.
+#[test]
+fn a_manual_booking_linked_to_a_loan_is_not_split() {
+    let v = vault("offline-split-loan");
+    let acc = v
+        .create_offline_account("Kasse".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    let id = v
+        .save_manual_booking(acc, None, setup("2026-11-02", -40_00, "Autohaus"))
+        .unwrap();
+    let loan = v
+        .create_manual_loan(crate::loans::LoanSetup {
+            name: "Kredit".into(),
+            original_cents: None,
+            anchor_date: "2026-01-01".into(),
+            anchor_balance_cents: 1_000_00,
+            interest_rate_ppm: None,
+            match_expr: String::new(),
+        })
+        .unwrap();
+    v.set_booking_loan(id, Some(loan)).unwrap();
+    let part = |amount_cents| TransactionSplitInput {
+        uuid: None,
+        category_id: None,
+        amount_cents,
+        note: String::new(),
+    };
+    let saved = v.save_manual_booking_with_splits(
+        acc,
+        Some(id),
+        setup("2026-11-02", -40_00, "Autohaus"),
+        Some(vec![part(-15_00), part(-25_00)]),
+    );
+    assert!(saved.is_err());
+    assert!(v.list_transaction_splits(id).unwrap().is_empty());
+}

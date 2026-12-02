@@ -525,7 +525,8 @@ fn editing_a_booking_stamps_only_that_field() {
         edit(&v);
         let after = stamps(&v);
         for i in 0..5 {
-            if i == idx {
+            // splitting also takes the booking's own category, set by the first edit (#1662)
+            if i == idx || (idx == 4 && i == 0) {
                 assert!(
                     after[i] > 0 && after[i] >= before[i],
                     "{} not stamped",
@@ -2183,8 +2184,15 @@ fn independently_created_same_name_category_trees_survive_sync() {
             params![f, food],
         )
         .unwrap();
+        // the split on a booking of its own: a split booking keeps no category (#1662)
         db.execute(
-            "INSERT INTO transaction_splits(transaction_id, category_id, amount_cents, uuid, position) VALUES (1, ?1, -5, ?2, 0)",
+            "INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents, purpose)
+             VALUES (2, 1, ?1, '2026-01-02', -5, ?1)",
+            params![bio],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO transaction_splits(transaction_id, category_id, amount_cents, uuid, position) VALUES (2, ?1, -5, ?2, 0)",
             params![c, bio],
         )
         .unwrap();

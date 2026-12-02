@@ -451,6 +451,10 @@ impl Vault {
             }
         };
         if let Some(parts) = &splits {
+            // the same rules as `set_transaction_splits` (#1662)
+            if !parts.is_empty() {
+                crate::planning::check_splittable(&tx, id)?;
+            }
             crate::planning::store_splits(&tx, id, parts)?;
         }
         // amount and parts sync as one unit (`splits_ms`), the date on its own (`date_ms`)

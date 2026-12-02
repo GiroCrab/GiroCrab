@@ -8,7 +8,7 @@ use rusqlite::{ToSql, params, params_from_iter};
 use super::Vault;
 use super::cache::DataStamp;
 use crate::error::CoreError;
-use crate::i18n::trf;
+use crate::i18n::{tr, trf};
 use crate::iban::normalize_iban;
 use crate::merchants::{
     FlowKind, MerchantResolver, MerchantRules, classify_by_kind, clean_purpose, payment_method,
@@ -1070,6 +1070,24 @@ impl Vault {
     }
 }
 
+/// Writes a category the user chose (`None` = uncategorised) for one booking.
+pub(crate) fn write_manual_category(
+    conn: &rusqlite::Connection,
+    transaction_id: i64,
+    category_id: Option<i64>,
+) -> Result<(), CoreError> {
+    let n = conn.execute(
+        "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END, category_ms = ?3 WHERE id = ?2",
+        params![category_id, transaction_id, crate::dates::now_ms()],
+    )?;
+    if n == 0 {
+        return Err(CoreError::NotFound {
+            what: trf("Buchung {0}", &[&transaction_id]),
+        });
+    }
+    Ok(())
+}
+
 /// `filter` has parts SQL can't apply: they need each booking's flow or merchant.
 pub(crate) fn filters_by_class(filter: &BookingFilter) -> bool {
     filter.scope != BookingScope::All || filter.merchant_key.is_some() || filter.uncategorized_only
@@ -1852,23 +1870,28 @@ fn totals_set(
 
 #[uniffi::export]
 impl Vault {
-    /// Manual categorisation (wins over rules). `None` = uncategorised.
+    /// Manual categorisation (wins over rules). `None` = uncategorised. A split booking gets
+    /// no category of its own (#1662): its parts carry them, so this is refused; the apps ask
+    /// and call `replace_split_with_category`.
     pub fn set_transaction_category(
         &self,
         transaction_id: i64,
         category_id: Option<i64>,
     ) -> Result<(), CoreError> {
         let db = self.db()?;
-        let n = db.execute(
-            "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END, category_ms = ?3 WHERE id = ?2",
-            params![category_id, transaction_id, crate::dates::now_ms()],
-        )?;
-        if n == 0 {
-            return Err(CoreError::NotFound {
-                what: trf("Buchung {0}", &[&transaction_id]),
-            });
+        if category_id.is_some() {
+            let split: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)",
+                [transaction_id],
+                |r| r.get(0),
+            )?;
+            if split {
+                return Err(CoreError::invalid(tr(
+                    "Die Buchung ist aufgeteilt; ihre Teile haben eigene Kategorien. Entfernen Sie die Aufteilung, um ihr eine Kategorie zu geben.",
+                )));
+            }
         }
-        Ok(())
+        write_manual_category(&db, transaction_id, category_id)
     }
 
     /// Booking day of one booking ("2026-11-09"); `None` if it does not exist.
@@ -3267,44 +3290,188 @@ mod list_cache_tests {
         );
     }
 
+    /// A loan of 1,000 € with `match_expr`.
+    fn loan(v: &Vault, match_expr: &str) -> i64 {
+        v.create_manual_loan(crate::loans::LoanSetup {
+            name: "Kredit".into(),
+            original_cents: None,
+            anchor_date: "2026-01-01".into(),
+            anchor_balance_cents: 1_000_00,
+            interest_rate_ppm: None,
+            match_expr: match_expr.into(),
+        })
+        .unwrap()
+    }
+
+    fn linked(v: &Vault, id: i64) -> Option<bool> {
+        v.list_loan_links()
+            .unwrap()
+            .into_iter()
+            .find(|l| l.transaction_id == id)
+            .map(|l| l.by_rule)
+    }
+
     #[test]
-    fn a_loan_link_counts_for_the_whole_booking_not_for_its_parts() {
+    fn a_split_booking_and_a_loan_link_exclude_each_other() {
         let (v, _dir) = demo("split-loan");
         let b = purchase(&v);
-        let loan = v
-            .create_manual_loan(crate::loans::LoanSetup {
-                name: "Kredit".into(),
-                original_cents: None,
-                anchor_date: "2026-01-01".into(),
-                anchor_balance_cents: 1_000_00,
-                interest_rate_ppm: None,
-                match_expr: String::new(),
-            })
-            .unwrap();
-        let all = BookingFilter::default;
-        let before = flow_of(&v, all());
-        v.set_booking_loan(b.id, Some(loan)).unwrap();
-        let linked = flow_of(&v, all());
-        assert_eq!(
-            before.consumption_cents - linked.consumption_cents,
-            -b.amount_cents
-        );
         let (own, lent) = (
             category(&v, "Mein Anteil", None),
             category(&v, "Ausgelegt", Some(CategoryRole::Neutral)),
         );
-        let (half, _) = split(&v, &b, own, lent);
-        // the parts count by their categories; the booking as a whole stays a loan payment
-        assert_eq!(
-            flow_of(&v, all()).consumption_cents - linked.consumption_cents,
-            -half
+        // linked by hand: one whole loan payment, which can't be split until it is unlinked
+        let by_hand = loan(&v, "");
+        v.set_booking_loan(b.id, Some(by_hand)).unwrap();
+        let parts = |a, b2| {
+            let part = |category_id, amount_cents| TransactionSplitInput {
+                uuid: None,
+                category_id: Some(category_id),
+                amount_cents,
+                note: String::new(),
+            };
+            vec![
+                part(a, b.amount_cents / 2),
+                part(b2, b.amount_cents - b.amount_cents / 2),
+            ]
+        };
+        assert!(v.set_transaction_splits(b.id, parts(own, lent)).is_err());
+        v.set_booking_loan(b.id, None).unwrap();
+        split(&v, &b, own, lent);
+        // and a split booking is linked to no loan, by hand or by an expression
+        assert!(v.set_booking_loan(b.id, Some(by_hand)).is_err());
+        v.update_transaction_text(b.id, b.counterparty.clone(), "Rate KR-4711".into())
+            .unwrap();
+        loan(&v, "KR-4711");
+        v.apply_rules(false).unwrap();
+        assert_eq!(linked(&v, b.id), None);
+        // once the split is gone, the expression links it again
+        v.set_transaction_splits(b.id, vec![]).unwrap();
+        v.apply_rules(false).unwrap();
+        assert_eq!(linked(&v, b.id), Some(true));
+        // splitting drops that link: the parts count by their categories
+        split(&v, &b, own, lent);
+        assert_eq!(linked(&v, b.id), None);
+        same(&v, paged(BookingFilter::default()));
+    }
+
+    #[test]
+    fn a_split_booking_has_no_category_of_its_own() {
+        let (v, _dir) = demo("split-category");
+        let b = purchase(&v);
+        let (own, lent) = (
+            category(&v, "Mein Anteil", None),
+            category(&v, "Ausgelegt", Some(CategoryRole::Neutral)),
         );
-        let shown = v.list_transactions(all()).unwrap().transactions;
-        assert_eq!(
-            shown.iter().find(|t| t.id == b.id).map(|t| t.flow),
-            Some(FlowKind::Loan)
+        v.set_transaction_category(b.id, Some(own)).unwrap();
+        let row = |v: &Vault| {
+            v.list_transactions(BookingFilter::default())
+                .unwrap()
+                .transactions
+                .into_iter()
+                .find(|t| t.id == b.id)
+                .unwrap()
+        };
+        // splitting takes the booking's own category: the parts carry them
+        split(&v, &b, own, lent);
+        assert_eq!(row(&v).category_id, None);
+        assert_eq!(row(&v).category_source, CategorySource::None);
+        // a category for the whole booking only replaces the split, in one step
+        assert!(v.set_transaction_category(b.id, Some(own)).is_err());
+        v.set_transaction_category(b.id, None).unwrap();
+        v.replace_split_with_category(b.id, Some(lent)).unwrap();
+        assert!(v.list_transaction_splits(b.id).unwrap().is_empty());
+        assert_eq!(row(&v).category_id, Some(lent));
+        assert_eq!(row(&v).category_source, CategorySource::Manual);
+    }
+
+    #[test]
+    fn a_pending_booking_is_not_split() {
+        let (v, _dir) = demo("split-pending");
+        let b = purchase(&v);
+        let part = |amount_cents| TransactionSplitInput {
+            uuid: None,
+            category_id: None,
+            amount_cents,
+            note: String::new(),
+        };
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET external_id = 'pending-e2e-1' WHERE id = ?1",
+                [b.id],
+            )
+            .unwrap();
+        let half = b.amount_cents / 2;
+        assert!(
+            v.set_transaction_splits(b.id, vec![part(half), part(b.amount_cents - half)])
+                .is_err()
         );
-        same(&v, paged(all()));
+    }
+
+    #[test]
+    fn older_split_bookings_lose_their_category_and_loan_link() {
+        let (v, _dir) = demo("split-repair");
+        let b = purchase(&v);
+        let (own, lent) = (
+            category(&v, "Mein Anteil", None),
+            category(&v, "Ausgelegt", Some(CategoryRole::Neutral)),
+        );
+        let by_hand = loan(&v, "");
+        v.set_booking_loan(b.id, Some(by_hand)).unwrap();
+        // what an older version or another device's merge could leave: a manual category and
+        // a manual loan link next to a split
+        {
+            let db = v.db().unwrap();
+            let half = b.amount_cents / 2;
+            for (pos, (cat, cents)) in [(own, half), (lent, b.amount_cents - half)]
+                .into_iter()
+                .enumerate()
+            {
+                db.execute(
+                    "INSERT INTO transaction_splits(transaction_id, category_id, amount_cents, uuid, position)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![b.id, cat, cents, format!("part-{pos}"), pos as i64],
+                )
+                .unwrap();
+            }
+            db.execute(
+                "UPDATE transactions SET category_id = ?2, category_source = 'manual', category_ms = 100, splits_ms = 500
+                  WHERE id = ?1",
+                params![b.id, own],
+            )
+            .unwrap();
+            crate::planning::enforce_split_rules(&db).unwrap();
+            // the cleared category takes the split's stamp: an older copy can't win a later merge
+            let stamp: i64 = db
+                .query_row(
+                    "SELECT category_ms FROM transactions WHERE id = ?1",
+                    [b.id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(stamp, 500);
+        }
+        let t = v
+            .list_transactions(BookingFilter::default())
+            .unwrap()
+            .transactions
+            .into_iter()
+            .find(|t| t.id == b.id)
+            .unwrap();
+        assert_eq!(t.category_id, None);
+        assert_ne!(t.flow, FlowKind::Loan);
+        assert_eq!(linked(&v, b.id), None);
+        // the link by hand became an exclusion: no expression of that loan links it again
+        let source: String = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT source FROM loan_links WHERE transaction_id = ?1",
+                [b.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(source, "excluded");
     }
 
     #[test]

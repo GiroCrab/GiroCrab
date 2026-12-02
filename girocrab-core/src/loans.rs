@@ -260,7 +260,8 @@ fn candidates(conn: &Connection, unlinked_only: bool) -> CoreResult<Vec<(RuleRow
         "SELECT {}, CASE WHEN l.source = 'excluded' THEN l.loan_account_id END
            FROM transactions t JOIN accounts a ON a.id = t.account_id
            LEFT JOIN loan_links l ON l.transaction_id = t.id
-          WHERE a.kind != 'loan' AND a.deleted_ms IS NULL AND t.deleted_ms IS NULL {}",
+          WHERE a.kind != 'loan' AND a.deleted_ms IS NULL AND t.deleted_ms IS NULL
+            AND NOT EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id = t.id) {}",
         RuleRow::COLUMNS,
         if unlinked_only {
             "AND (l.transaction_id IS NULL OR l.source = 'excluded')"
@@ -738,6 +739,17 @@ impl Vault {
         match loan_account_id {
             Some(loan) => {
                 require_setup(&tx, loan)?;
+                // a split booking counts by its parts, not as one loan payment (#1662)
+                let split: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)",
+                    [transaction_id],
+                    |r| r.get(0),
+                )?;
+                if split {
+                    return Err(CoreError::invalid(tr(
+                        "Aufgeteilte Buchungen lassen sich keinem Darlehen zuordnen. Entfernen Sie zuerst die Aufteilung.",
+                    )));
+                }
                 tx.execute(
                     "INSERT OR REPLACE INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, 'manual')",
                     params![transaction_id, loan],

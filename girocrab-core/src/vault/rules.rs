@@ -100,6 +100,8 @@ impl Vault {
         let set = Self::rule_set(conn)?;
         let changed = Self::categorise_by_rules(conn, &set, only_uncategorised, None)?;
         let tagged = crate::tags::tag_by_rules(conn, &set, !only_uncategorised, None)?;
+        // what an import or a manual booking wrote next to a split (#1662)
+        crate::planning::enforce_split_rules(conn)?;
         // manual loans (#36): link new bookings by expression, refresh balances
         crate::loans::apply_loan_rules(conn)?;
         // opening balances (#212): balance = opening + bookings since
@@ -113,6 +115,7 @@ impl Vault {
         let set = Self::rule_set(conn)?;
         let changed = Self::categorise_by_rules(conn, &set, true, Some(ids))?;
         crate::tags::tag_by_rules(conn, &set, false, Some(ids))?;
+        crate::planning::enforce_split_rules(conn)?;
         Ok(changed.len() as u32)
     }
 
