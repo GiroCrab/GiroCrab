@@ -646,6 +646,8 @@ struct DayCardRow: View {
             Divider()
             Button("Andere Aufteilung …") { model.openSplit(b) }
         }
+        // pending bookings and loan payments linked by hand can't be split (#1662)
+        .disabled(model.splitBlockReason(for: b) != nil)
         RefundLinkMenu(model: model, booking: b)
         LoanAssignMenu(model: model, booking: b, hidesWhenUnavailable: true)
         OfflineBookingMenu(model: model, booking: b)

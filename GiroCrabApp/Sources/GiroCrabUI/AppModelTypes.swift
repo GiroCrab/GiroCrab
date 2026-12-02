@@ -946,3 +946,11 @@ extension HistoryRange {
         [("90", "90 Tage"), ("365", "1 Jahr"), ("730", "2 Jahre"), ("max", "Maximum")]
     }
 }
+
+/// A category for bookings of which some are split (#1662): a split booking gets no category of
+/// its own, so the app asks before the split is replaced (`AppModel.confirmSplitCategory`).
+struct SplitCategoryRequest {
+    let bookings: [Booking]
+    let categoryID: Int64?
+    var splitCount: Int { bookings.filter { $0.splitCount > 0 }.count }
+}

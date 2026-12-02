@@ -978,6 +978,8 @@ public final class AppModel {
     var transferUnknown: TransferUnknownNotice?
     /// The user cancelled, but the bank did not confirm it (re-check or retry).
     var transferCancelNotice: UnconfirmedTransferCancel?
+    /// Split bookings that are to get a category (#1662): RootView asks before their split goes.
+    var splitCategoryRequest: SplitCategoryRequest?
     /// The booking whose SplitSheet is open; closing it drops the preset share.
     var splitBooking: Booking? { didSet { if splitBooking == nil { splitPresetPercent = nil } } }
     /// Share of the booking the sheet puts into the second part (#1663, row menu `SplitMath.shares`).
@@ -2119,6 +2121,7 @@ public final class AppModel {
     /// Cancels every task, drops the vault and clears what it loaded (shared by `lock()` and the app reset).
     func releaseVaultState() {
         newCategoryRequest = nil
+        splitCategoryRequest = nil
         scheduledBankSyncPaused = false
         reportPick = nil
         // before the reset deletes the keychain items: no upload may recreate them (#962)
