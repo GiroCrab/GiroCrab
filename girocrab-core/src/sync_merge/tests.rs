@@ -6,14 +6,35 @@ use super::*;
 use crate::offline::ManualBookingSetup;
 use crate::vault::Vault;
 
+thread_local! {
+    /// The directories of the running test. libtest runs every test on its own thread, so
+    /// they are removed when the test ends (its vaults are dropped by then), also when it
+    /// fails. Most helpers here return only vaults, so the guard cannot live at the call site.
+    static TEST_DIRS: std::cell::RefCell<Vec<crate::test_support::TempDir>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn temp_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "gc-sync-{tag}-{}-{}",
-        std::process::id(),
-        Uuid::new_v4()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    let dir = crate::test_support::TempDir::new(&format!("sync-{tag}"));
+    let path = dir.path().to_path_buf();
+    TEST_DIRS.with(|dirs| dirs.borrow_mut().push(dir));
+    path
+}
+
+#[test]
+fn temp_dirs_are_removed_when_the_test_thread_ends() {
+    let (dir, file) = std::thread::spawn(|| {
+        let dir = temp_dir("cleanup");
+        let v = open(&dir, "a.db");
+        v.seed_starter_categories().unwrap();
+        let file = dir.join("a.db");
+        assert!(file.exists());
+        (dir, file)
+    })
+    .join()
+    .unwrap();
+    assert!(!file.exists());
+    assert!(!dir.exists());
 }
 
 fn open(dir: &std::path::Path, file: &str) -> Arc<Vault> {
