@@ -3318,6 +3318,60 @@ mod list_cache_tests {
     }
 
     #[test]
+    fn the_dashboard_months_leave_out_parts_in_other_currencies() {
+        let (v, _dir) = demo("split-usd");
+        // a dollar cash account with one payment on the day of a recent euro purchase
+        let date = purchase(&v).booking_date;
+        let usd = v
+            .create_offline_account(
+                "Dollar".into(),
+                crate::models::AccountKind::Cash,
+                "USD".into(),
+                0,
+            )
+            .unwrap();
+        let id = v
+            .save_manual_booking(
+                usd,
+                None,
+                crate::offline::ManualBookingSetup {
+                    booking_date: date,
+                    amount_cents: -30_00,
+                    counterparty: "Diner".into(),
+                    purpose: String::new(),
+                    category_id: None,
+                    note: String::new(),
+                },
+            )
+            .unwrap();
+        let b = v
+            .list_transactions(BookingFilter::default())
+            .unwrap()
+            .transactions
+            .into_iter()
+            .find(|b| b.id == id)
+            .unwrap();
+        assert_eq!(b.currency, "USD");
+        let month = |v: &Vault| {
+            v.investment_dashboard(120)
+                .unwrap()
+                .monthly
+                .into_iter()
+                .find(|m| b.booking_date.starts_with(&m.month))
+                .map(|m| (m.consumption_cents, m.investment_cents, m.income_cents))
+                .unwrap()
+        };
+        let before = month(&v);
+        let (own, depot) = (
+            category(&v, "Mein Anteil", None),
+            category(&v, "Depot", Some(CategoryRole::Investment)),
+        );
+        split(&v, &b, own, depot);
+        // dollars never enter the euro fields, whole or in parts (#569)
+        assert_eq!(month(&v), before);
+    }
+
+    #[test]
     fn a_scope_keeps_a_split_booking_with_its_matching_parts() {
         let (v, _dir) = demo("split-scope");
         let b = purchase(&v);

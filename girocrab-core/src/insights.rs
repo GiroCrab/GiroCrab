@@ -166,6 +166,11 @@ impl Vault {
             })
             .collect();
         for (b, parts) in all.iter().zip(&flows) {
+            // euro only, like the KPI tiles over all accounts: amounts in other currencies are
+            // never added to these fields (#569)
+            if !crate::planning::counts_in_sums(0, &b.currency) {
+                continue;
+            }
             if let Some(mf) = monthly.get_mut(&month_key(&b.booking_date)) {
                 for &(flow, amount) in parts {
                     match flow {
