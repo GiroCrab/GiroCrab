@@ -253,7 +253,8 @@ impl Vault {
                   WHERE id = ?1 AND category_id IS NOT NULL",
                 params![transaction_id, crate::dates::now_ms()],
             )?;
-            enforce_split_rules(&tx)?;
+            // only this booking changed: its loan link, not every split booking's
+            enforce_split_rules_for(&tx, transaction_id)?;
         }
         tx.commit()?;
         Ok(())
@@ -834,19 +835,38 @@ pub(crate) fn check_splittable(
 }
 
 /// A booking has either its own category or a split, and a split booking no loan link
-/// (#1662). Repairs what device merges, imports and older versions left: a split booking
+/// (#1662). Repairs what device merges, imports and older versions left (called after those,
+/// not after every rules run: a fetch creates neither parts nor categories on split bookings,
+/// and the sweep reads every split booking, ~90 ms on 3,800 of them): a split booking
 /// loses its own category, a link a rule made is dropped (rules skip split bookings, and link
 /// it again once the split is gone), one made by hand becomes an exclusion. The parts decide.
 /// No clock: every device derives the same after a merge. The cleared category takes the
 /// split's stamp, so an older copy of it from another device can't come back once the split
 /// is removed again.
 pub(crate) fn enforce_split_rules(conn: &rusqlite::Connection) -> Result<(), CoreError> {
-    const SPLIT: &str = "(SELECT transaction_id FROM transaction_splits)";
+    enforce_split_rules_on(conn, "(SELECT transaction_id FROM transaction_splits)")
+}
+
+/// `enforce_split_rules` for one booking, after a write that could break the rules for it only.
+pub(crate) fn enforce_split_rules_for(
+    conn: &rusqlite::Connection,
+    transaction_id: i64,
+) -> Result<(), CoreError> {
+    enforce_split_rules_on(
+        conn,
+        &format!(
+            "(SELECT transaction_id FROM transaction_splits WHERE transaction_id = {transaction_id})"
+        ),
+    )
+}
+
+/// `enforce_split_rules` for the bookings `split` selects (SQL that yields booking ids).
+fn enforce_split_rules_on(conn: &rusqlite::Connection, split: &str) -> Result<(), CoreError> {
     conn.execute(
         &format!(
             "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none',
                     category_ms = MAX(category_ms, splits_ms)
-              WHERE category_id IS NOT NULL AND id IN {SPLIT}"
+              WHERE category_id IS NOT NULL AND id IN {split}"
         ),
         [],
     )?;
@@ -855,12 +875,12 @@ pub(crate) fn enforce_split_rules(conn: &rusqlite::Connection) -> Result<(), Cor
         return Ok(());
     }
     let dropped = conn.execute(
-        &format!("DELETE FROM loan_links WHERE source = 'rule' AND transaction_id IN {SPLIT}"),
+        &format!("DELETE FROM loan_links WHERE source = 'rule' AND transaction_id IN {split}"),
         [],
     )?;
     let excluded = conn.execute(
         &format!(
-            "UPDATE loan_links SET source = 'excluded' WHERE source = 'manual' AND transaction_id IN {SPLIT}"
+            "UPDATE loan_links SET source = 'excluded' WHERE source = 'manual' AND transaction_id IN {split}"
         ),
         [],
     )?;

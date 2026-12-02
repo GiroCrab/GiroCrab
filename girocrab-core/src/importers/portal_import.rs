@@ -1846,6 +1846,8 @@ impl Vault {
                 n += resolve_holds(&tx, a, kind == ConnectorKind::AmericanExpress)?;
             }
         }
+        // a hold's category handed to a booking that is split (#1662)
+        crate::planning::enforce_split_rules(&tx)?;
         tx.commit()?;
         if n > 0 {
             crate::depot_debug::log(&format!("portal import: settled {n} pending charge(s)"));
@@ -1879,6 +1881,8 @@ impl Vault {
             } else {
                 0
             };
+            // a hold's category or a manual one next to the merged parts (#1662)
+            crate::planning::enforce_split_rules(&tx)?;
             tx.commit()?;
             if n > 0 {
                 crate::depot_debug::log(&format!("portal import: settled {n} pending charge(s)"));

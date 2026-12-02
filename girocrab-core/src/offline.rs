@@ -457,6 +457,8 @@ impl Vault {
             }
             crate::planning::store_splits(&tx, id, parts)?;
         }
+        // a category chosen together with the parts (#1662)
+        crate::planning::enforce_split_rules_for(&tx, id)?;
         // amount and parts sync as one unit (`splits_ms`), the date on its own (`date_ms`)
         if amount_changed {
             tx.execute(

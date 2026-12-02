@@ -1208,3 +1208,45 @@ fn a_manual_booking_linked_to_a_loan_is_not_split() {
     assert!(saved.is_err());
     assert!(v.list_transaction_splits(id).unwrap().is_empty());
 }
+
+/// A category and parts saved together: the parts carry the categories (#1662).
+#[test]
+fn a_manual_booking_saved_with_parts_keeps_no_category_of_its_own() {
+    let v = vault("offline-split-category");
+    let acc = v
+        .create_offline_account("Kasse".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    let cat: i64 = {
+        let db = v.db().unwrap();
+        db.execute("INSERT INTO categories(name) VALUES ('Reisen')", [])
+            .unwrap();
+        db.last_insert_rowid()
+    };
+    let mut s = setup("2026-11-02", -40_00, "Laden");
+    s.category_id = Some(cat);
+    let part = |category_id, amount_cents| TransactionSplitInput {
+        uuid: None,
+        category_id,
+        amount_cents,
+        note: String::new(),
+    };
+    let id = v
+        .save_manual_booking_with_splits(
+            acc,
+            None,
+            s,
+            Some(vec![part(Some(cat), -15_00), part(None, -25_00)]),
+        )
+        .unwrap();
+    let own: Option<i64> = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT category_id FROM transactions WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(own, None);
+    assert_eq!(v.list_transaction_splits(id).unwrap().len(), 2);
+}
