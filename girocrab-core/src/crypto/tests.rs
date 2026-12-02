@@ -56,7 +56,7 @@ fn positions_show_as_depot_holdings_with_balance_and_history() {
 
     price(&v, "BTC", 80_000.0);
     price(&v, "SHIB", 0.000_012_34);
-    v.save_crypto_position(acc, None, "btc".into(), 0.5, Some(30_000_00))
+    v.save_crypto_position(acc, None, "btc".into(), 0.5, Some(30_000.0))
         .unwrap();
     v.save_crypto_position(acc, None, " shib".into(), 10_000_000.0, None)
         .unwrap();
@@ -114,13 +114,13 @@ fn invalid_input_is_rejected() {
     v.save_crypto_position(acc, None, "BTC".into(), 1.0, None)
         .unwrap();
     for (symbol, quantity, purchase) in [
-        ("", 1.0, None),                // no ticker
-        ("BTC-EUR", 1.0, None),         // not a plain ticker
-        ("ETH", 0.0, None),             // no quantity
-        ("ETH", f64::NAN, None),        // not a number
-        ("ETH", 1.0, Some(-1)),         // negative purchase price
-        ("btc", 2.0, None),             // already held
-        ("ETH", 1e12, Some(5_000_000)), // cost beyond the value limit
+        ("", 1.0, None),               // no ticker
+        ("BTC-EUR", 1.0, None),        // not a plain ticker
+        ("ETH", 0.0, None),            // no quantity
+        ("ETH", f64::NAN, None),       // not a number
+        ("ETH", 1.0, Some(-0.01)),     // negative purchase price
+        ("btc", 2.0, None),            // already held
+        ("ETH", 1e12, Some(50_000.0)), // cost beyond the value limit
     ] {
         assert!(
             v.save_crypto_position(acc, None, symbol.into(), quantity, purchase)
@@ -677,10 +677,10 @@ fn a_held_position_without_a_value_is_not_closed_and_zero_cost_means_unknown() {
     let acc = v.create_crypto_account("Wallet".into()).unwrap();
     price(&v, "BTC", 80_000.0);
     price(&v, "ETH", 3_000.0);
-    v.save_crypto_position(acc, None, "BTC".into(), 1.0, Some(0))
+    v.save_crypto_position(acc, None, "BTC".into(), 1.0, Some(0.0))
         .unwrap();
     assert_eq!(
-        v.list_crypto_positions(acc).unwrap()[0].purchase_price_cents,
+        v.list_crypto_positions(acc).unwrap()[0].purchase_price_eur,
         None
     );
     // BTC's price no longer gives a value in cents; then ETH is edited
@@ -754,7 +754,7 @@ fn cash_words_are_no_tickers_and_an_unchanged_quantity_may_stay() {
     v.save_crypto_position(acc, None, "BTC".into(), 1e9, None)
         .unwrap();
     price(&v, "BTC", 1e7);
-    v.save_crypto_position(acc, Some("BTC".into()), "BTC".into(), 1e9, Some(100))
+    v.save_crypto_position(acc, Some("BTC".into()), "BTC".into(), 1e9, Some(1.0))
         .unwrap();
     assert!(
         v.save_crypto_position(acc, Some("BTC".into()), "BTC".into(), 2e9, None)
@@ -823,4 +823,29 @@ fn a_merge_removing_the_last_position_records_nothing_of_its_own() {
             .unwrap()
     };
     assert_eq!(count(&b), count(&a));
+}
+
+#[test]
+fn a_purchase_price_below_a_cent_gives_the_gain() {
+    let (v, _p) = temp_vault();
+    let acc = v.create_crypto_account("Wallet".into()).unwrap();
+    price(&v, "SHIB", 0.000_02);
+    v.save_crypto_position(acc, None, "SHIB".into(), 10_000_000.0, Some(0.000_012_34))
+        .unwrap();
+    let p = &v.list_crypto_positions(acc).unwrap()[0];
+    assert_eq!(p.purchase_price_eur, Some(0.000_012_34));
+    // 200.00 € now, bought for 123.40 €
+    let h = &v.list_holdings(acc).unwrap()[0];
+    assert_eq!(h.profit_loss_purchase_cents, Some(76_60));
+}
+
+#[test]
+fn a_cost_below_half_a_cent_still_gives_the_gain() {
+    let (v, _p) = temp_vault();
+    let acc = v.create_crypto_account("Wallet".into()).unwrap();
+    price(&v, "SHIB", 0.01);
+    v.save_crypto_position(acc, None, "SHIB".into(), 1.0, Some(0.000_012_34))
+        .unwrap();
+    let h = &v.list_holdings(acc).unwrap()[0];
+    assert_eq!(h.profit_loss_purchase_cents, Some(1));
 }
