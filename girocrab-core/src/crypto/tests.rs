@@ -838,3 +838,14 @@ fn a_purchase_price_below_a_cent_gives_the_gain() {
     let h = &v.list_holdings(acc).unwrap()[0];
     assert_eq!(h.profit_loss_purchase_cents, Some(76_60));
 }
+
+#[test]
+fn a_cost_below_half_a_cent_still_gives_the_gain() {
+    let (v, _p) = temp_vault();
+    let acc = v.create_crypto_account("Wallet".into()).unwrap();
+    price(&v, "SHIB", 0.01);
+    v.save_crypto_position(acc, None, "SHIB".into(), 1.0, Some(0.000_012_34))
+        .unwrap();
+    let h = &v.list_holdings(acc).unwrap()[0];
+    assert_eq!(h.profit_loss_purchase_cents, Some(1));
+}

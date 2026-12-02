@@ -271,16 +271,18 @@ pub(crate) fn materialize(
                 .purchase_price_eur
                 .filter(|_| p.price_eur.is_some())
                 .map(|e| value_cents(p.quantity, e))
-                .transpose()?
-                .filter(|c| *c > 0);
+                .transpose()?;
             Ok(Holding {
                 wkn: p.symbol.clone(),
                 name: p.symbol.clone(),
                 quantity: p.quantity,
                 current_price_cents: p.price_eur.map_or(Ok(0), |e| value_cents(1.0, e))?,
+                // a price per unit beyond the cent range (kept from before step 55) shows
+                // as unknown instead of failing the whole account
                 purchase_price_cents: p
                     .purchase_price_eur
-                    .map_or(Ok(0), |e| value_cents(1.0, e))?,
+                    .and_then(|e| value_cents(1.0, e).ok())
+                    .unwrap_or(0),
                 profit_loss_purchase_cents: cost.map(|c| p.value_cents - c),
                 value_cents: p.value_cents,
                 ..Default::default()
