@@ -2163,22 +2163,19 @@ QtObject {
         for (const c of connections) {
             if (c.connector !== "PayPal") continue
             const ownSet = payPalCredentialKeys.some(k => revealSetting(payPalOwnKey(k, c.id)).trim() !== "")
-            if (!ownSet && !savePayPalCredentials(payPalCredentials(c.id), c.id)) {
-                for (const k of payPalCredentialKeys) run(() => core("set_setting", { key: payPalOwnKey(k, c.id), value: "" }))
-                reloadSettings()
-                return false
-            }
+            if (!ownSet && !savePayPalCredentials(payPalCredentials(c.id), c.id)) return false
         }
         return true
     }
     /// Stores the login's own PayPal credentials (all of them, so the set is complete); the
-    /// default and the other logins stay as they are. False when a write failed (the error is shown).
+    /// default and the other logins stay as they are. False when a write failed (the error is
+    /// shown): the login's previous own set is written back, so no partial set hides the default.
     function savePayPalCredentials(values, connectionId) {
-        let ok = true
-        for (const k of payPalCredentialKeys) {
-            ok = !!run(() => { core("set_setting", { key: payPalOwnKey(k, connectionId), value: (values[k] || "").trim() }); return true })
-            if (!ok) break
-        }
+        const write = (k, v) => !!run(() => { core("set_setting", { key: payPalOwnKey(k, connectionId), value: v }); return true })
+        const previous = {}
+        for (const k of payPalCredentialKeys) previous[k] = revealSetting(payPalOwnKey(k, connectionId))
+        const ok = payPalCredentialKeys.every(k => write(k, (values[k] || "").trim()))
+        if (!ok) for (const k of payPalCredentialKeys) write(k, previous[k])
         reloadSettings()
         return ok
     }

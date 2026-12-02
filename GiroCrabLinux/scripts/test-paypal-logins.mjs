@@ -104,3 +104,16 @@ test("a failed write in the setup form does not sync", () => {
     vm.runInContext(`completeSetup({ connection: connections[0] }, { "paypal.api_username": "own-user" })`, m);
     assert.deepEqual(m.synced, []);
 });
+
+test("a retry after a failed write still completes the set from the default", () => {
+    const store = { "paypal.api_username": "u", "paypal.api_signature": "s" };
+    const m = model(store, [1]);
+    m.failing = "paypal.api_password.conn.1";
+    vm.runInContext(`completeSetup({ connection: connections[0] }, { "paypal.api_password": "p" })`, m);
+    assert.equal(Object.keys(store).filter(k => k.includes(".conn.") && store[k]).length, 0);
+    m.failing = null;
+    vm.runInContext(`completeSetup({ connection: connections[0] }, { "paypal.api_password": "p" })`, m);
+    assert.equal(store["paypal.api_signature.conn.1"], "s");
+    assert.deepEqual(missing(m, 1), []);
+    assert.deepEqual(m.synced, [1]);
+});
