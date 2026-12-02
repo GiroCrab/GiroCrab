@@ -255,8 +255,8 @@ class NativeVaultOpener {
                 ?: throw IllegalStateException("listCategories did not return a list")
             val tags = callNoArgs("listTags") as? List<CoreTag>
                 ?: throw IllegalStateException("listTags did not return a list")
-            // Core rules. The app applies them for preview and apply too, so the mapper has to
-            // keep the fields its matcher reads (range, accounts, case sensitivity).
+            // Core rules. Matching, preview and applying are the core's too (#1880); the mapper
+            // only keeps the shape, so nothing the vault holds is lost on the way in or out.
             val rules = callNoArgs("listRules") as? List<CoreRule>
                 ?: throw IllegalStateException("listRules did not return a list")
             // The core asks per account here; the flat list is assembled on this side.

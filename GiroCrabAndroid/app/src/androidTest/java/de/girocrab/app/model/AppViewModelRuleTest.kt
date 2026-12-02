@@ -1,0 +1,251 @@
+package de.girocrab.app.model
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import de.girocrab.app.security.OwnVault
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.Rule as CoreRule
+
+/**
+ * The rule editor goes through the core (#1880): `save_rule` → `apply_rule` → reload, `delete_rule`
+ * and `preview_rule` the same way, exactly the three steps the Apple client takes after an edit
+ * (`AppModel+Editing.swift`). Nothing is matched in Kotlin any more, so the tests here check the
+ * calls and what the reload shows — not the matching itself, which the core owns.
+ */
+@RunWith(AndroidJUnit4::class)
+class AppViewModelRuleTest {
+
+    /** Records every rule call with the fields the app mapped, and answers like the vault would. */
+    private class RuleVault(
+        private val savedId: Long = 77L,
+        private val appliedCount: Int = 3,
+        private val reloaded: (String) -> VaultSnapshot = { VaultSnapshot() },
+        private val failOn: String? = null,
+    ) : OwnVault {
+        val calls = mutableListOf<String>()
+        var reloads = 0
+            private set
+        private var stored = VaultSnapshot()
+
+        override val accountCount: Int get() = 0
+        override val accountNames: List<String> get() = emptyList()
+        override fun writeBackup(destPath: String, password: String) = Unit
+        override fun restoreBackup(backupPath: String, password: String) = Unit
+        override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
+        override fun checkpoint() = Unit
+        override fun close() = Unit
+        override fun seedDemoData(): Int = 0
+
+        override fun snapshot(): VaultSnapshot {
+            reloads++
+            return stored
+        }
+
+        private fun record(call: String) {
+            calls += call
+            if (failOn != null && call.startsWith(failOn)) throw IllegalStateException("Regelfehler im Test")
+            stored = reloaded(call)
+        }
+
+        override fun saveRule(rule: CoreRule): Long {
+            record("saveRule(id=${rule.id}, ${rule.name}, p${rule.priority}, ${rule.field}, ${rule.matchKind}, " +
+                "c${rule.categoryId}, t${rule.tagIds}, ${rule.pattern})")
+            return savedId
+        }
+
+        override fun deleteRule(ruleId: Long) = record("deleteRule($ruleId)")
+        override fun applyRules(onlyUncategorized: Boolean): Int {
+            record("applyRules($onlyUncategorized)")
+            return appliedCount
+        }
+
+        override fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int {
+            record("applyRule($ruleId, $onlyUncategorized)")
+            return appliedCount
+        }
+
+        override fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking> {
+            record("previewRule(${rule.pattern}, $limit)")
+            return emptyList()
+        }
+
+        // Not part of this test: the write path of #1430 has its own.
+        override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = notWired()
+        override fun updateTransactionNote(bookingId: Long, note: String) = notWired()
+        override fun setTransactionChecked(bookingId: Long, checked: Boolean) = notWired()
+        override fun setBookingTags(bookingId: Long, tagIds: List<Long>) = notWired()
+        override fun createTag(name: String, colorHex: String) = notWired()
+        override fun deleteTag(tagId: Long) = notWired()
+        override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long = notWired()
+        override fun deleteCategory(categoryId: Long) = notWired()
+
+        private fun notWired(): Nothing = throw UnsupportedOperationException("not part of this test")
+    }
+
+    @Test
+    fun aNewRuleIsSavedAndAppliedInOneGo() {
+        val vm = AppViewModel()
+        val vault = RuleVault()
+        vm.adoptOwnVault(VaultSnapshot(rules = listOf(rule(id = "5", priority = 30))), vault)
+
+        vm.saveRule(rule(id = "0", priority = 0))
+        await(vm)
+
+        assertEquals(
+            "save first, then apply the id the core returned, then reload",
+            listOf(
+                "saveRule(id=0, REWE-Regel, p40, ANY, KEYWORD, c0, t[], REWE)",
+                "applyRule(77, false)",
+            ),
+            vault.calls,
+        )
+        assertEquals("one reload after the write", 1, vault.reloads)
+        assertNull(vm.state.value.error)
+        assertFalse(vm.state.value.saving)
+    }
+
+    /** An edit must not move the rule to the back of the evaluation order. */
+    @Test
+    fun editingKeepsTheStoredPriority() {
+        val vm = AppViewModel()
+        val vault = RuleVault()
+        vm.adoptOwnVault(VaultSnapshot(rules = listOf(rule(id = "42", priority = 5))), vault)
+
+        vm.saveRule(rule(id = "42", priority = 5))
+        await(vm)
+
+        assertTrue("unexpected call: ${vault.calls}", vault.calls.first().startsWith("saveRule(id=42, "))
+        assertTrue("priority 5 is passed through, got ${vault.calls}", vault.calls.first().contains("p5,"))
+    }
+
+    @Test
+    fun applyingToUncategorizedSavesFirstAndReportsTheCount() {
+        val vm = AppViewModel()
+        val vault = RuleVault(appliedCount = 4)
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.applyRuleToUncategorized(rule(id = "9", priority = 10))
+        await(vm)
+
+        assertEquals(
+            listOf(
+                "saveRule(id=9, REWE-Regel, p10, ANY, KEYWORD, c0, t[], REWE)",
+                "applyRule(77, true)",
+            ),
+            vault.calls,
+        )
+        assertEquals("the core's count reaches the editor", 4, vm.state.value.ruleApplied)
+    }
+
+    @Test
+    fun deletingARuleGoesThroughTheCore() {
+        val vm = AppViewModel()
+        val vault = RuleVault()
+        vm.adoptOwnVault(VaultSnapshot(rules = listOf(rule(id = "42", priority = 5))), vault)
+
+        vm.deleteRule("42")
+        await(vm)
+
+        assertEquals(listOf("deleteRule(42)"), vault.calls)
+        assertEquals("the list comes from the reload, not from the local edit", 1, vault.reloads)
+    }
+
+    @Test
+    fun thePreviewIsTheCoresAnswer() {
+        val vm = AppViewModel()
+        val vault = RuleVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.previewRule(rule())
+        awaitPreview(vm)
+
+        assertEquals(
+            "the core answers the draft, not a Kotlin matcher, and gets the editor's limit",
+            listOf("previewRule(REWE, ${AppViewModel.PREVIEW_LIMIT})"),
+            vault.calls,
+        )
+        assertFalse("the preview finishes", vm.state.value.rulePreviewLoading)
+        assertNull(vm.state.value.error)
+    }
+
+    @Test
+    fun aFailedSaveIsReported() {
+        val vm = AppViewModel()
+        val vault = RuleVault(failOn = "saveRule")
+        vm.adoptOwnVault(VaultSnapshot(rules = listOf(rule(id = "42", priority = 5))), vault)
+
+        vm.saveRule(rule(id = "42", priority = 5))
+        await(vm)
+
+        val error = vm.state.value.error
+        assertNotNull("a rejected rule write must not stay silent", error)
+        assertTrue("unexpected message: $error", error!!.contains("Regel speichern fehlgeschlagen"))
+        assertTrue("the core's reason is part of it: $error", error.contains("Regelfehler im Test"))
+        assertEquals("nothing was applied", 1, vault.calls.size)
+        assertEquals("and nothing was reloaded", 0, vault.reloads)
+    }
+
+    /** Without a handle (the demo snapshot) rules stay in memory, as before. */
+    @Test
+    fun withoutAHandleTheRuleStaysLocal() {
+        val vm = AppViewModel()
+        vm.adoptOwnVault(VaultSnapshot(), vault = null)
+
+        vm.saveRule(rule(id = "0", priority = 0))
+        await(vm)
+
+        val stored = vm.state.value.data.rules.single()
+        assertEquals("a demo rule gets a local id", "r_", stored.id.take(2))
+        assertEquals("and keeps what the editor entered", "REWE", stored.pattern)
+        assertNull(vm.state.value.error)
+    }
+
+    /** The editor's apply button needs a core; the demo has none. */
+    @Test
+    fun applyingWithoutAHandleSaysSo() {
+        val vm = AppViewModel()
+        vm.adoptOwnVault(VaultSnapshot(), vault = null)
+
+        vm.applyRuleToUncategorized(rule())
+
+        assertEquals(
+            "Regeln anwenden braucht den eigenen Tresor",
+            vm.state.value.error,
+        )
+        assertNull(vm.state.value.ruleApplied)
+    }
+
+    private fun rule(id: String = "0", priority: Int = 0) = Rule(
+        id = id,
+        name = "REWE-Regel",
+        field = RuleField.Any,
+        matchKind = MatchKind.Keyword,
+        pattern = "REWE",
+        categoryId = null,
+        priority = priority,
+    )
+
+    private fun await(vm: AppViewModel, timeoutMs: Long = 5_000) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (vm.lastWrite?.isCompleted != false) return
+            Thread.sleep(10)
+        }
+        throw AssertionError("the write did not finish within $timeoutMs ms")
+    }
+
+    private fun awaitPreview(vm: AppViewModel, timeoutMs: Long = 5_000) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (!vm.state.value.rulePreviewLoading) return
+            Thread.sleep(10)
+        }
+        throw AssertionError("the preview did not finish within $timeoutMs ms")
+    }
+}

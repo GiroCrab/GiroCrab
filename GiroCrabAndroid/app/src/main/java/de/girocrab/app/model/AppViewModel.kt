@@ -43,6 +43,14 @@ data class AppUiState(
     /** #789: false = GiroCrab's built-in FinTS registration (no product ID asked). */
     val useOwnFintsId: Boolean = false,
     val fintsProductId: String = "",
+    /**
+     * The rule draft's matches as the core reports them (`preview_rule`, at most
+     * [AppViewModel.PREVIEW_LIMIT]). Empty in demo, which has no core to ask (#1880).
+     */
+    val rulePreview: List<Booking> = emptyList(),
+    val rulePreviewLoading: Boolean = false,
+    /** What the last `apply_rule` from the editor changed; null until one ran. */
+    val ruleApplied: Int? = null,
 ) {
     val demoActive get() = vaultState == VaultState.Demo
     val isUnlocked get() = vaultState != VaultState.Locked
@@ -89,6 +97,8 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     /** The last write queued through the core; tests wait on it instead of guessing at timing. */
     var lastWrite: Job? = null
         private set
+    /** The preview call in flight; a newer keystroke drops it instead of racing it (#1880). */
+    private var previewJob: Job? = null
     /**
      * One write and its reload at a time. Two overlapping runs would interleave the commit and the
      * snapshot, and the older snapshot could then land last and undo the newer write on screen.
@@ -456,10 +466,98 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         },
     ) { v -> v.deleteCategory(coreId(categoryId)) }
 
-    fun upsertRule(rule: Rule) = editData { d ->
-        val exists = d.rules.any { it.id == rule.id }
-        d.copy(rules = if (exists) d.rules.map { if (it.id == rule.id) rule else it } else d.rules + rule)
+    /**
+     * Saves a rule through the core and applies it — the two steps the Apple client takes in
+     * `saveRule` (`AppModel+Editing.swift`): `save_rule`, then `apply_rule` with the id the core
+     * returned, then one reload. A new rule ("0") gets the next free priority (highest + 10); an
+     * edited one keeps the priority the vault stored, otherwise it would move to the back of the
+     * evaluation order.
+     */
+    fun saveRule(rule: Rule) {
+        val draft = withNextPriorityIfNew(rule)
+        writeThrough(
+            "Regel speichern",
+            local = { d ->
+                // Demo: no core, so the draft gets a local id and stays in memory as before.
+                val stored = if (draft.id == "0") draft.copy(id = "r_${System.nanoTime()}") else draft
+                val exists = d.rules.any { it.id == stored.id }
+                d.copy(rules = if (exists) d.rules.map { if (it.id == stored.id) stored else it } else d.rules + stored)
+            },
+        ) { v ->
+            val id = v.saveRule(VaultSnapshotMapper.coreRule(draft))
+            v.applyRule(id, onlyUncategorized = false)
+        }
     }
+
+    fun deleteRule(ruleId: String) = writeThrough(
+        "Regel löschen",
+        local = { d -> d.copy(rules = d.rules.filterNot { it.id == ruleId }) },
+    ) { v -> v.deleteRule(coreId(ruleId)) }
+
+    /** Applies every enabled rule to the whole vault (core: `apply_rules`), then reloads. */
+    fun applyRules() = writeThrough("Regeln anwenden", local = { it }) { v -> v.applyRules(false) }
+
+    /**
+     * Saves the draft and applies it to uncategorised bookings only — the editor's own button
+     * (core: `apply_rule`, `only_uncategorized = true`). Saving first is what gives an unsaved
+     * draft the id the core applies; the count lands in [AppUiState.ruleApplied].
+     */
+    fun applyRuleToUncategorized(rule: Rule) {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(error = "Regeln anwenden braucht den eigenen Tresor") }
+            return
+        }
+        val draft = withNextPriorityIfNew(rule)
+        lastWrite = viewModelScope.launch {
+            var changed = 0
+            val ok = runWrite("Regel anwenden", vault) { v ->
+                val id = v.saveRule(VaultSnapshotMapper.coreRule(draft))
+                changed = v.applyRule(id, onlyUncategorized = true)
+            }
+            if (ok) _state.update { it.copy(ruleApplied = changed) }
+        }
+    }
+
+    /**
+     * The draft's matches as the core sees them. There is no matching in Kotlin any more: a second
+     * engine would slowly disagree with the vault, and the core can answer exactly (#1880).
+     * Keystrokes arrive faster than the core answers, so the previous call is dropped.
+     */
+    fun previewRule(rule: Rule) {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(rulePreview = emptyList(), rulePreviewLoading = false) }
+            return
+        }
+        previewJob?.cancel()
+        _state.update { it.copy(rulePreviewLoading = true) }
+        previewJob = viewModelScope.launch {
+            // Inside the write lock: a preview must not read the vault while a write is reloading it.
+            val rows = withContext(Dispatchers.IO) {
+                writeLock.withLock {
+                    try {
+                        VaultSnapshotMapper.previewRows(vault.previewRule(VaultSnapshotMapper.coreRule(rule), PREVIEW_LIMIT))
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        _state.update { it.copy(error = errorText("Vorschau", e), rulePreviewLoading = false) }
+                        emptyList()
+                    }
+                }
+            }
+            if (cleared || ownVault !== vault) return@launch
+            _state.update { it.copy(rulePreview = rows, rulePreviewLoading = false) }
+        }
+    }
+
+    /** Closing the editor drops its preview and the last apply count. */
+    fun clearRulePreview() =
+        _state.update { it.copy(rulePreview = emptyList(), rulePreviewLoading = false, ruleApplied = null) }
+
+    private fun withNextPriorityIfNew(rule: Rule): Rule =
+        if (rule.id.isNotBlank() && rule.id != "0") rule
+        else rule.copy(id = "0", priority = (_state.value.data.rules.maxOfOrNull { it.priority } ?: 0) + 10)
 
     /** Demo only: a real loan is written through the core (Stufe 2, #1430). */
     fun upsertLoan(loan: ManualLoan) = editData { d ->
@@ -474,36 +572,6 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     }
 
     fun deleteAsset(id: String) = editData { d -> d.copy(assets = d.assets.filterNot { it.id == id }) }
-
-    fun deleteRule(ruleId: String) = editData { d -> d.copy(rules = d.rules.filterNot { it.id == ruleId }) }
-
-    /**
-     * Applies enabled rules: a category only to uncategorized bookings (never overrides manual
-     * categories), tags from every matching rule. Returns count changed.
-     */
-    fun applyRules(): Int {
-        var changed = 0
-        editData { d ->
-            val active = d.rules.filter { it.enabled }
-            d.copy(bookings = d.bookings.map { b ->
-                applyRulesTo(active, b).also { if (it !== b) changed++ }
-            })
-        }
-        return changed
-    }
-
-    /** Scoped apply (#759): only this rule, only uncategorized bookings in the current scope. Returns count. */
-    fun applyRuleToUncategorized(rule: Rule): Int {
-        var changed = 0
-        val scoped = _state.value.scopedAccountIds
-        editData { d ->
-            d.copy(bookings = d.bookings.map { b ->
-                if (b.categoryId != null || b.accountId !in scoped) return@map b
-                applyRulesTo(listOf(rule), b).also { if (it !== b) changed++ }
-            })
-        }
-        return changed
-    }
 
     // ---- Settings ----
 
@@ -549,20 +617,10 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
 
     companion object {
         /**
-         * The core's split (`RuleSet::categorise` / `tags_for`): the category comes from the first
-         * matching rule that sets one, and only for an uncategorized booking; tag-only rules never
-         * categorise. Tags are the union of every matching rule. Returns [b] itself when nothing changes.
+         * How many bookings the editor's preview asks the core for. The editor shows the first few;
+         * the count is what the user reads, and nobody scrolls 10 000 rows in a dialog (#1880).
          */
-        fun applyRulesTo(rules: List<Rule>, b: Booking): Booking {
-            val matching = rules.filter { it.matches(b) }
-            val tags = b.tagIds + matching.flatMap { it.tagIds }
-            val category = if (b.categoryId == null) matching.firstOrNull { it.categoryId != null }?.categoryId else null
-            return when {
-                category != null -> b.copy(categoryId = category, categoryByRule = true, tagIds = tags)
-                tags != b.tagIds -> b.copy(tagIds = tags)
-                else -> b
-            }
-        }
+        const val PREVIEW_LIMIT = 200
 
         fun filterBookings(s: AppUiState): List<Booking> {
             val ids = s.scopedAccountIds
