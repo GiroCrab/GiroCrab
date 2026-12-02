@@ -234,6 +234,9 @@ fun RuleEditorDialog(
     onPreview: (Rule) -> Unit,
 ) {
     var name by remember { mutableStateOf(initial?.name ?: "Neue Regel") }
+    // "0" until the core gives the draft an id; the effect below adopts it after a save or apply.
+    var id by remember { mutableStateOf(initial?.id ?: "0") }
+    var priority by remember { mutableStateOf(initial?.priority ?: 0) }
     var field by remember { mutableStateOf(initial?.field ?: RuleField.Counterparty) }
     var kind by remember { mutableStateOf(initial?.matchKind ?: MatchKind.Keyword) }
     var pattern by remember { mutableStateOf(initial?.pattern.orEmpty()) }
@@ -242,10 +245,17 @@ fun RuleEditorDialog(
     var minText by remember { mutableStateOf(initial?.minCents?.let { "%.2f".format(it / 100.0) }.orEmpty()) }
     var maxText by remember { mutableStateOf(initial?.maxCents?.let { "%.2f".format(it / 100.0) }.orEmpty()) }
 
-    // The draft has the core's shape; "0" is its "not saved yet", and the ViewModel assigns the
-    // next priority. Nothing here is evaluated locally — preview and apply ask the core (#1880).
+    // A new rule is id 0 in the core's own convention; the ViewModel gives it the next priority.
+    // Once the core has saved the draft, its id (and the priority it stored) replace both — a
+    // second apply or a save then edits that rule instead of creating a duplicate (#2309 review).
+    LaunchedEffect(state.ruleSavedId) {
+        state.ruleSavedId?.let { saved ->
+            id = saved
+            state.data.rules.firstOrNull { it.id == saved }?.let { priority = it.priority }
+        }
+    }
     val rule = Rule(
-        id = initial?.id ?: "0",
+        id = id,
         name = name.trim(),
         field = field,
         matchKind = kind,
@@ -259,7 +269,7 @@ fun RuleEditorDialog(
         // Keep what the dialog does not edit, or saving would widen the rule to all accounts.
         caseSensitive = initial?.caseSensitive ?: false,
         accountIds = initial?.accountIds ?: emptySet(),
-        priority = initial?.priority ?: 0,
+        priority = priority,
         matchCount = initial?.matchCount ?: 0,
     )
     // The demo snapshot has no core to ask, so it can neither preview nor apply.
@@ -330,6 +340,12 @@ fun RuleEditorDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     state.rulePreviewLoading -> Text("Vorschau läuft …", style = MaterialTheme.typography.bodySmall)
+                    state.rulePreviewError != null -> Text(
+                        // A half-typed regex is not an app failure: say it here, not in a snackbar.
+                        state.rulePreviewError!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
                     else -> Text(
                         "Vorschau: ${state.rulePreview.size} Treffer (höchstens ${de.girocrab.app.model.AppViewModel.PREVIEW_LIMIT})",
                         style = MaterialTheme.typography.titleSmall,
@@ -345,7 +361,10 @@ fun RuleEditorDialog(
                 OutlinedButton(
                     enabled = valid && hasCore,
                     onClick = { onApplyUncategorized(rule) },
-                ) { Text("Auf unkategorisierte Treffer anwenden") }
+                ) {
+                    // `apply_rule` has no account parameter in the core, so this really is every account.
+                    Text("Auf unkategorisierte Treffer anwenden (alle Konten)")
+                }
                 // A tag-only rule changes tags but sets no category, so "updated" covers both.
                 state.ruleApplied?.let { Text("$it Buchungen aktualisiert.", style = MaterialTheme.typography.bodySmall) }
             }

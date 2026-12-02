@@ -51,6 +51,16 @@ data class AppUiState(
     val rulePreviewLoading: Boolean = false,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
+    /**
+     * The core id of the rule the editor last saved. The editor adopts it, so a second apply or a
+     * save edits that rule instead of creating a second one (#2309 review).
+     */
+    val ruleSavedId: String? = null,
+    /**
+     * Why the preview has no answer (an unfinished regex, a rule the core refuses). Kept apart from
+     * [error]: the preview runs on every keystroke, and a half-typed pattern is not an app failure.
+     */
+    val rulePreviewError: String? = null,
 ) {
     val demoActive get() = vaultState == VaultState.Demo
     val isUnlocked get() = vaultState != VaultState.Locked
@@ -472,20 +482,31 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
      * returned, then one reload. A new rule ("0") gets the next free priority (highest + 10); an
      * edited one keeps the priority the vault stored, otherwise it would move to the back of the
      * evaluation order.
+     *
+     * The core commits the save on its own, so a failing apply must not hide the rule: the reload
+     * still runs and the message says what did not happen (#2309 review).
      */
     fun saveRule(rule: Rule) {
-        val draft = withNextPriorityIfNew(rule)
-        writeThrough(
-            "Regel speichern",
-            local = { d ->
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            val draft = withNextPriorityIfNew(rule)
+            editData { d ->
                 // Demo: no core, so the draft gets a local id and stays in memory as before.
                 val stored = if (draft.id == "0") draft.copy(id = "r_${System.nanoTime()}") else draft
-                val exists = d.rules.any { it.id == stored.id }
-                d.copy(rules = if (exists) d.rules.map { if (it.id == stored.id) stored else it } else d.rules + stored)
-            },
-        ) { v ->
-            val id = v.saveRule(VaultSnapshotMapper.coreRule(draft))
-            v.applyRule(id, onlyUncategorized = false)
+                d.copy(rules = upsert(d.rules, stored))
+            }
+            return
+        }
+        val draft = withNextPriorityIfNew(rule)
+        lastWrite = viewModelScope.launch {
+            var savedId: Long? = null
+            var applyFailure: Throwable? = null
+            val ok = runWrite("Regel speichern", vault) { v ->
+                val id = v.saveRule(VaultSnapshotMapper.coreRule(draft))
+                savedId = id
+                applyFailure = applyQuietly(v, id, onlyUncategorized = false)
+            }
+            if (ok) publishSavedRule(savedId, applyFailure)
         }
     }
 
@@ -494,13 +515,24 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         local = { d -> d.copy(rules = d.rules.filterNot { it.id == ruleId }) },
     ) { v -> v.deleteRule(coreId(ruleId)) }
 
-    /** Applies every enabled rule to the whole vault (core: `apply_rules`), then reloads. */
-    fun applyRules() = writeThrough("Regeln anwenden", local = { it }) { v -> v.applyRules(false) }
+    /**
+     * Applies every enabled rule to the whole vault (core: `apply_rules`), then reloads. The core
+     * has no account scope here, so this really is every account.
+     */
+    fun applyRules() {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(error = "Regeln anwenden braucht den eigenen Tresor") }
+            return
+        }
+        queueWrite("Regeln anwenden") { v -> v.applyRules(false) }
+    }
 
     /**
      * Saves the draft and applies it to uncategorised bookings only — the editor's own button
      * (core: `apply_rule`, `only_uncategorized = true`). Saving first is what gives an unsaved
-     * draft the id the core applies; the count lands in [AppUiState.ruleApplied].
+     * draft the id the core applies; that id goes back to the editor through
+     * [AppUiState.ruleSavedId], so a second apply edits the same rule (#2309 review).
      */
     fun applyRuleToUncategorized(rule: Rule) {
         val vault = ownVault
@@ -510,12 +542,25 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         }
         val draft = withNextPriorityIfNew(rule)
         lastWrite = viewModelScope.launch {
+            var savedId: Long? = null
             var changed = 0
+            var applyFailure: Throwable? = null
             val ok = runWrite("Regel anwenden", vault) { v ->
                 val id = v.saveRule(VaultSnapshotMapper.coreRule(draft))
-                changed = v.applyRule(id, onlyUncategorized = true)
+                savedId = id
+                applyFailure = try {
+                    changed = v.applyRule(id, onlyUncategorized = true)
+                    null
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    e
+                }
             }
-            if (ok) _state.update { it.copy(ruleApplied = changed) }
+            if (ok) {
+                publishSavedRule(savedId, applyFailure)
+                if (applyFailure == null) _state.update { it.copy(ruleApplied = changed) }
+            }
         }
     }
 
@@ -531,7 +576,7 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
             return
         }
         previewJob?.cancel()
-        _state.update { it.copy(rulePreviewLoading = true) }
+        _state.update { it.copy(rulePreviewLoading = true, rulePreviewError = null) }
         previewJob = viewModelScope.launch {
             // Inside the write lock: a preview must not read the vault while a write is reloading it.
             val rows = withContext(Dispatchers.IO) {
@@ -541,19 +586,54 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        _state.update { it.copy(error = errorText("Vorschau", e), rulePreviewLoading = false) }
-                        emptyList()
+                        // A half-typed regex is not an app failure: the editor says why, quietly.
+                        _state.update {
+                            it.copy(rulePreviewError = errorText("Vorschau", e), rulePreviewLoading = false)
+                        }
+                        null
                     }
                 }
             }
+            if (rows == null) return@launch
             if (cleared || ownVault !== vault) return@launch
-            _state.update { it.copy(rulePreview = rows, rulePreviewLoading = false) }
+            _state.update { it.copy(rulePreview = rows, rulePreviewLoading = false, rulePreviewError = null) }
         }
     }
 
-    /** Closing the editor drops its preview and the last apply count. */
-    fun clearRulePreview() =
-        _state.update { it.copy(rulePreview = emptyList(), rulePreviewLoading = false, ruleApplied = null) }
+    /** Closing the editor drops its preview, the last apply count and the saved id. */
+    fun clearRulePreview() {
+        previewJob?.cancel()
+        previewJob = null
+        _state.update {
+            it.copy(
+                rulePreview = emptyList(),
+                rulePreviewLoading = false,
+                rulePreviewError = null,
+                ruleApplied = null,
+                ruleSavedId = null,
+            )
+        }
+    }
+
+    private fun upsert(rules: List<Rule>, rule: Rule): List<Rule> =
+        if (rules.any { it.id == rule.id }) rules.map { if (it.id == rule.id) rule else it } else rules + rule
+
+    /** `apply_rule` after a successful save; its failure is reported, not swallowed. */
+    private fun applyQuietly(vault: OwnVault, id: Long, onlyUncategorized: Boolean): Throwable? =
+        try {
+            vault.applyRule(id, onlyUncategorized = onlyUncategorized)
+            null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e
+        }
+
+    /** Hands the core id to the editor and reports a failed apply next to the saved rule. */
+    private fun publishSavedRule(savedId: Long?, applyFailure: Throwable?) {
+        _state.update { it.copy(ruleSavedId = savedId?.toString() ?: it.ruleSavedId) }
+        applyFailure?.let { e -> _state.update { it.copy(error = errorText("Regel anwenden", e)) } }
+    }
 
     private fun withNextPriorityIfNew(rule: Rule): Rule =
         if (rule.id.isNotBlank() && rule.id != "0") rule

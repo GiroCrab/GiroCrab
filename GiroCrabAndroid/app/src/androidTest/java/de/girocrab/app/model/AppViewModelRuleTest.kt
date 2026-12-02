@@ -27,6 +27,7 @@ class AppViewModelRuleTest {
         private val appliedCount: Int = 3,
         private val reloaded: (String) -> VaultSnapshot = { VaultSnapshot() },
         private val failOn: String? = null,
+        private val previewFails: Boolean = false,
     ) : OwnVault {
         val calls = mutableListOf<String>()
         var reloads = 0
@@ -72,6 +73,7 @@ class AppViewModelRuleTest {
 
         override fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking> {
             record("previewRule(${rule.pattern}, $limit)")
+            if (previewFails) throw IllegalStateException("RegEx nicht fertig")
             return emptyList()
         }
 
@@ -219,6 +221,81 @@ class AppViewModelRuleTest {
             vm.state.value.error,
         )
         assertNull(vm.state.value.ruleApplied)
+    }
+
+    /** A failed apply must not hide the rule: the core already saved it, so the list has to show it. */
+    @Test
+    fun aFailedApplyStillShowsTheSavedRule() {
+        val vm = AppViewModel()
+        val vault = RuleVault(failOn = "applyRule")
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.saveRule(rule(id = "0", priority = 0))
+        await(vm)
+
+        assertEquals("the save happened, the reload too", 1, vault.reloads)
+        assertEquals("the editor learns the id so it does not save a second rule", "77", vm.state.value.ruleSavedId)
+        val error = vm.state.value.error
+        assertNotNull("the failed apply is reported", error)
+        assertTrue("unexpected message: $error", error!!.contains("Regel anwenden fehlgeschlagen"))
+        assertTrue("the core's reason is part of it: $error", error.contains("Regelfehler im Test"))
+    }
+
+    /**
+     * The review on #2309: after "Anwenden" the draft used to keep id 0, so a second click created a
+     * second rule. The editor adopts the id, and the next call edits that rule.
+     */
+    @Test
+    fun aSecondApplyEditsTheSavedRuleInsteadOfAddingOne() {
+        val vm = AppViewModel()
+        val vault = RuleVault(appliedCount = 2)
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.applyRuleToUncategorized(rule(id = "0"))
+        await(vm)
+        assertEquals("the core's id goes back to the editor", "77", vm.state.value.ruleSavedId)
+
+        // What the editor does next: it builds its draft from the adopted id.
+        vm.applyRuleToUncategorized(rule(id = vm.state.value.ruleSavedId!!))
+        await(vm)
+
+        assertEquals(
+            listOf(
+                "saveRule(id=0, REWE-Regel, p10, ANY, KEYWORD, c0, t[], REWE)",
+                "applyRule(77, true)",
+                "saveRule(id=77, REWE-Regel, p10, ANY, KEYWORD, c0, t[], REWE)",
+                "applyRule(77, true)",
+            ),
+            vault.calls,
+        )
+    }
+
+    /** A half-typed regex is not an app failure; the editor says why, the snackbar stays quiet. */
+    @Test
+    fun previewErrorsStayInTheEditor() {
+        val vm = AppViewModel()
+        val vault = RuleVault(previewFails = true)
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.previewRule(rule())
+        awaitPreview(vm)
+
+        assertNull("no global error for a preview", vm.state.value.error)
+        val message = vm.state.value.rulePreviewError
+        assertNotNull("the editor gets the reason", message)
+        assertTrue("unexpected message: $message", message!!.contains("Vorschau fehlgeschlagen"))
+        assertFalse("and no spinner is left", vm.state.value.rulePreviewLoading)
+    }
+
+    /** "Alle anwenden" needs a core; the demo vault has none and has to say so. */
+    @Test
+    fun applyingAllRulesWithoutAHandleSaysSo() {
+        val vm = AppViewModel()
+        vm.adoptOwnVault(VaultSnapshot(), vault = null)
+
+        vm.applyRules()
+
+        assertEquals("Regeln anwenden braucht den eigenen Tresor", vm.state.value.error)
     }
 
     private fun rule(id: String = "0", priority: Int = 0) = Rule(
