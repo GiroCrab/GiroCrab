@@ -62,12 +62,13 @@ class NativeVaultTransferTest {
             } ?: throw AssertionError("kein Demokonto nimmt eine Überweisung an")
 
             val (_, run) = started
-            run.use { session ->
-                var step = session.start()
+            // No `use`: its block is not a coroutine, and `start`/`poll` are suspend.
+            try {
+                var step = run.start()
                 // The demo bank approves on every poll; the core test does the same.
                 var polls = 0
                 while ((step is TransferStep.NeedsChallenge || step is TransferStep.StillWaiting) && polls < 10) {
-                    step = session.poll()
+                    step = run.poll()
                     polls++
                 }
                 val finished = step as? TransferStep.Finished
@@ -76,6 +77,8 @@ class NativeVaultTransferTest {
                     "die Demo-Bank meldet eine Ende-zu-Ende-Kennung, war: ${finished.outcome.endToEndId}",
                     finished.outcome.endToEndId.isNotBlank(),
                 )
+            } finally {
+                run.close()
             }
 
             // The booking is the core's, not the app's: read it back from a fresh snapshot.

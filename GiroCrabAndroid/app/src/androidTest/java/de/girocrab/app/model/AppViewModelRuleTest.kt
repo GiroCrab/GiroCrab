@@ -2,6 +2,8 @@ package de.girocrab.app.model
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.TransferRequest
+import de.girocrab.app.security.TransferRun
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -39,6 +41,9 @@ class AppViewModelRuleTest {
         override fun writeBackup(destPath: String, password: String) = Unit
         override fun restoreBackup(backupPath: String, password: String) = Unit
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
+        override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =
+            throw UnsupportedOperationException("Überweisungen laufen hier nicht über den Kern")
+
         override fun checkpoint() = Unit
         override fun close() = Unit
         override fun seedDemoData(): Int = 0
