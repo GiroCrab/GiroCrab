@@ -1942,48 +1942,13 @@ fn relative_dir(s: &str) -> Option<PathBuf> {
         .then(|| parts.iter().map(|p| p.trim()).collect())
 }
 
-/// A file name for comparing (#2260): lowercase, with the common accented
-/// letters composed (NFC), so a name stored decomposed (`u` + `¨`, as some
-/// file systems and sync folders do) matches the database's `ü`.
+/// A file name for comparing (#2260): lowercase and in Unicode normal form C,
+/// so a name stored decomposed (`u` + `¨`, as some file systems and sync
+/// folders do) matches the database's `ü`.
 fn name_key(name: &str) -> String {
-    const COMPOSED: &[(char, char, char)] = &[
-        ('a', '\u{308}', 'ä'),
-        ('o', '\u{308}', 'ö'),
-        ('u', '\u{308}', 'ü'),
-        ('e', '\u{308}', 'ë'),
-        ('i', '\u{308}', 'ï'),
-        ('a', '\u{301}', 'á'),
-        ('e', '\u{301}', 'é'),
-        ('i', '\u{301}', 'í'),
-        ('o', '\u{301}', 'ó'),
-        ('u', '\u{301}', 'ú'),
-        ('a', '\u{300}', 'à'),
-        ('e', '\u{300}', 'è'),
-        ('o', '\u{300}', 'ò'),
-        ('a', '\u{302}', 'â'),
-        ('e', '\u{302}', 'ê'),
-        ('o', '\u{302}', 'ô'),
-        ('n', '\u{303}', 'ñ'),
-        ('a', '\u{30A}', 'å'),
-        ('c', '\u{327}', 'ç'),
-        ('s', '\u{30C}', 'š'),
-        ('z', '\u{30C}', 'ž'),
-    ];
-    let mut out = String::with_capacity(name.len());
-    for c in name.trim().to_lowercase().chars() {
-        let base = out.chars().next_back();
-        match COMPOSED
-            .iter()
-            .find(|&&(b, m, _)| Some(b) == base && m == c)
-        {
-            Some(&(_, _, x)) => {
-                out.pop();
-                out.push(x);
-            }
-            None => out.push(c),
-        }
-    }
-    out
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
+        .normalize(&name.trim().to_lowercase())
+        .into_owned()
 }
 
 /// Where the PDFs are taken from, and how to find a listed file there: the
@@ -2123,7 +2088,8 @@ impl StatementFiles {
                 return false;
             }
             if d.digest.is_empty() {
-                return true;
+                // no checksum to compare: a file the import would refuse must not hide the next one
+                return std::fs::metadata(f).is_ok_and(|m| m.len() <= MAX_PDF_BYTES);
             }
             let digest = self.extra_digests.entry(f.clone()).or_insert_with(|| {
                 let small = std::fs::metadata(f).is_ok_and(|m| m.len() <= MAX_PDF_BYTES);
