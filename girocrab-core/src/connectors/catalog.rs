@@ -440,6 +440,17 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             required_settings: vec![],
             note: tr("Im IBKR Client Portal unter Performance & Reports → Flex Queries eine Activity Flex Query (XML) mit Kontoinformationen, Offenen Positionen, Cash-Transaktionen und Trades anlegen und unter Flex Web Service Configuration ein Token erzeugen. Nur Lesezugriff.").into(),
         },
+        ConnectorKind::Trading212 => BankDescriptor {
+            kind,
+            name: "Trading 212".into(),
+            protocol: tr("REST-API (API-Schlüssel und Secret)").into(),
+            bank_code: String::new(),
+            sf_symbol: "chart.line.uptrend.xyaxis".into(),
+            login_label: tr("API-Schlüssel").into(),
+            secret_label: tr("API-Secret").into(),
+            required_settings: vec![],
+            note: tr("In der Trading 212 App unter Einstellungen → API einen API-Schlüssel samt Secret erzeugen und hier eintragen. GiroCrab liest Verrechnungskonto, Depot, Trades, Dividenden sowie Ein- und Auszahlungen. Unterstützt werden Live-Konten (Invest und Stocks ISA), keine CFDs. Nur Lesezugriff.").into(),
+        },
         ConnectorKind::Bunq => BankDescriptor {
             kind,
             name: "bunq".into(),
@@ -692,6 +703,20 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         ],
         status: Status::TestingWanted,
         issues: &[],
+    },
+    MatrixEntry {
+        name: "Trading 212",
+        kind: Some(ConnectorKind::Trading212),
+        interface: Interface::RestApi,
+        official: Some(true),
+        capabilities: &[
+            Capability::Transactions,
+            Capability::Balances,
+            Capability::Securities,
+            Capability::SecurityTransactions,
+        ],
+        status: Status::TestingWanted,
+        issues: &[1784],
     },
     MatrixEntry {
         name: "Scalable Capital",
@@ -1170,6 +1195,7 @@ pub fn make_connector_for(kind: ConnectorKind, key: &str, demo: bool) -> Box<dyn
         ConnectorKind::AyvensBank => Box::new(ayvens::AyvensConnector::new()),
         ConnectorKind::BwBankCard => Box::new(bwbank::BwBankCardConnector::new()),
         ConnectorKind::ScalableCapital => Box::new(scalable::ScalableConnector::new()),
+        ConnectorKind::Trading212 => Box::new(trading212::Trading212Connector::new()),
         ConnectorKind::EnableBanking => {
             let (country, aspsp) = ConnectorKind::enable_banking_target(key).unwrap_or(("DE", ""));
             Box::new(enable_banking::EnableBankingConnector::for_aspsp(
@@ -1307,7 +1333,8 @@ mod matrix_tests {
                 "Fnz",
                 "Ibkr",
                 "ScalableCapital",
-                "TradeRepublic"
+                "TradeRepublic",
+                "Trading212"
             ]
         );
         for e in BANK_MATRIX

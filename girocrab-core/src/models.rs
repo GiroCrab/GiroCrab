@@ -19,6 +19,8 @@ pub enum ConnectorKind {
     PayPal,
     /// Trade Republic WebSocket API (+ 2FA code)
     TradeRepublic,
+    /// Trading 212 broker via the public REST API (API key + secret, live only)
+    Trading212,
     /// American Express via Enable Banking PSD2 aggregation
     AmericanExpress,
     /// Amazon Visa via Enable Banking PSD2 aggregation
@@ -114,6 +116,7 @@ impl ConnectorKind {
             ConnectorKind::Comdirect => "comdirect",
             ConnectorKind::PayPal => "paypal",
             ConnectorKind::TradeRepublic => "traderepublic",
+            ConnectorKind::Trading212 => "trading212",
             ConnectorKind::AmericanExpress => "enablebanking:amex",
             ConnectorKind::AmazonVisa => "enablebanking:amazonvisa",
             ConnectorKind::Bunq => "bunq",
@@ -189,6 +192,7 @@ impl ConnectorKind {
             ConnectorKind::Comdirect,
             ConnectorKind::PayPal,
             ConnectorKind::TradeRepublic,
+            ConnectorKind::Trading212,
             ConnectorKind::AmericanExpress,
             ConnectorKind::AmazonVisa,
             ConnectorKind::Bunq,

@@ -61,6 +61,7 @@ pub mod schwaebisch_hall;
 pub mod sharinbox;
 pub mod template;
 pub mod trade_republic;
+pub mod trading212;
 pub mod uberspace;
 pub mod unioninvestment;
 pub mod volkswagen_bank;
