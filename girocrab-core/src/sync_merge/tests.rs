@@ -29,6 +29,18 @@ fn temp_dirs_are_removed_when_the_test_thread_ends() {
     .unwrap();
     assert!(!file.exists());
     assert!(!dir.exists());
+
+    // Also when the test fails: the thread unwinds, closes the vault, then drops its dir.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let failed = std::thread::spawn(move || {
+        let dir = temp_dir("cleanup-panic");
+        let _v = open(&dir, "a.db");
+        tx.send(dir).unwrap();
+        panic!("simulated test failure");
+    })
+    .join();
+    assert!(failed.is_err());
+    assert!(!rx.recv().unwrap().exists());
 }
 
 fn open(dir: &std::path::Path, file: &str) -> Arc<Vault> {
