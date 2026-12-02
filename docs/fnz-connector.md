@@ -14,7 +14,10 @@ own, the way the portal's own login form works and comparable tools do it:
 enter the **Zugangsnummer** and the **PIN** of the portal login (PIN sheet or the
 connection's edit sheet, with "PIN im Tresor speichern"). GiroCrab then
 
-1. opens `https://portal.fnz.de/finvesto`, follows the same-host redirects only,
+1. opens the brand-neutral root `https://portal.fnz.de/` (the same page the
+   browser window below opens; the portal redirects it to its own tenant login,
+   which accepts the credentials of every brand), follows the same-host
+   redirects only,
 2. submits the portal's own login form (Zugangsnummer + PIN),
 3. verifies the session with the read-only overview call below, and reports a
    decoupled **FNZsecure** challenge (poll every 5 s) while the approval is still

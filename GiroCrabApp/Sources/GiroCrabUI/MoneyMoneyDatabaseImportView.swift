@@ -71,6 +71,16 @@ struct MoneyMoneyDatabaseImportView: View {
     }
 
     /// One table row.
+    enum StatementSearch: Equatable {
+        case idle
+        case searching(MoneyMoneyStatementSearch.Progress)
+        /// The core checks the files found against their checksums.
+        case checking
+        /// `added` PDFs more than before the search.
+        case done(added: Int)
+        case cancelled
+    }
+
     struct AccountRow: Identifiable {
         let a: MoneyMoneyDbAccount
         var id: Int64 { a.mmId }
@@ -89,6 +99,19 @@ struct MoneyMoneyDatabaseImportView: View {
     /// Rows selected in the account table (Space toggles their import).
     @State private var tableSelection = Set<Int64>()
     @State private var importCategories = true
+    /// The database's categories with the user's moves and new names (#2260).
+    @State private var categoryTree: MoneyMoneyCategoryTree?
+    @State private var showCategoryTree = false
+    /// The search on this Mac for PDFs the statements folder lacks (#2260); it runs in the
+    /// background once the accounts step shows.
+    @State private var statementSearch = StatementSearch.idle
+    @State private var statementSearchTask: Task<Void, Never>?
+    /// Changes with every new or stopped search, so an older one never writes its result.
+    @State private var statementSearchID = UUID()
+    /// PDFs the search found; the import takes them along (`extraStatementFiles`).
+    @State private var statementFiles: [String] = []
+    /// PDFs the search has found but the check has not confirmed yet; an import started meanwhile takes them along.
+    @State private var foundStatementFiles: [String] = []
     @State private var importNotes = true
     @State private var importGroups = true
     @State private var importTemplates = true
@@ -137,9 +160,16 @@ struct MoneyMoneyDatabaseImportView: View {
                 password = "demo-passwort"
                 apply(demo)
                 step = .accounts
+                if model.options.demoSheetName == "moneymoney-db:categories" { // screenshots
+                    step = .banks
+                    showCategoryTree = true
+                }
             }
         }
-        .onDisappear { password = "" }
+        .onDisappear {
+            password = ""
+            stopStatementSearch()
+        }
     }
 
     // MARK: - Header and footer
@@ -261,7 +291,14 @@ struct MoneyMoneyDatabaseImportView: View {
 
     /// Categories are to be imported, but some paths name no single category.
     private var categoriesAmbiguous: Bool {
-        importCategories && !ambiguousCategoryPaths.isEmpty
+        guard importCategories else { return false }
+        guard let tree = currentCategoryTree else { return !ambiguousCategoryPaths.isEmpty }
+        return !tree.isResolved
+    }
+
+    /// The category tree against the chosen accounts' ambiguous paths.
+    private var currentCategoryTree: MoneyMoneyCategoryTree? {
+        categoryTree?.with(ambiguousPaths: ambiguousCategoryPaths)
     }
 
     /// The tree's ambiguous paths plus those of the chosen accounts' bookings (#2133).
@@ -343,6 +380,7 @@ struct MoneyMoneyDatabaseImportView: View {
                     }
                     .controlSize(.small)
                 }
+                statementSearchRow(p)
                 accountTable(p)
                     .frame(maxHeight: .infinity)
                     // Space switches the selected accounts on or off, like a checkbox
@@ -464,6 +502,9 @@ struct MoneyMoneyDatabaseImportView: View {
     private func dataSection(_ p: MoneyMoneyDbPreview) -> some View {
         Section {
             Toggle("Kategorien und Regeln (\(p.categoryPaths.count))", isOn: $importCategories)
+            if importCategories, let tree = currentCategoryTree {
+                categoryTreeButton(tree)
+            }
             Toggle("Notizen (\(p.notesCount))", isOn: $importNotes)
             let groupCount = Set(p.accounts.map(\.groupName).filter { !$0.isEmpty }).count
             if groupCount > 0 {
@@ -477,7 +518,11 @@ struct MoneyMoneyDatabaseImportView: View {
             Text("Daten").appSectionHeader()
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
-                if categoriesAmbiguous {
+                if let tree = currentCategoryTree, importCategories, !tree.unsolvablePaths.isEmpty {
+                    // ambiguous paths no category of the database is on: the editor cannot solve them
+                    footerText("Nicht eindeutige Kategorien: \(tree.unsolvablePaths.joined(separator: ", ")). Dort haben mehrere Kategorien denselben Namen, auch bei anderer Groß- und Kleinschreibung. Benennen Sie sie in GiroCrab eindeutig um, oder übernehmen Sie die Kategorien nicht.")
+                        .sensitive(.labels)
+                } else if currentCategoryTree == nil, categoriesAmbiguous {
                     // the import refuses them (#1992); category names are labels
                     footerText("Nicht eindeutige Kategorien: \(ambiguousCategoryPaths.joined(separator: ", ")). Dort haben mehrere Kategorien denselben Namen, auch bei anderer Groß- und Kleinschreibung. Benennen Sie sie in GiroCrab oder in dem Programm, das die Datenbank erstellt hat, eindeutig um, oder übernehmen Sie die Kategorien nicht.")
                         .sensitive(.labels)
@@ -486,6 +531,29 @@ struct MoneyMoneyDatabaseImportView: View {
                     footerText("Die Kategorien ersetzen die GiroCrab-Startkategorien – Ihr Tresor enthält noch keine Buchungen.")
                 }
             }
+        }
+    }
+
+    /// Opens the category tree editor; counts the categories and, in red, the conflicts left.
+    private func categoryTreeButton(_ tree: MoneyMoneyCategoryTree) -> some View {
+        let conflicts = tree.conflicts.count
+        return HStack {
+            Button("Kategorien prüfen und ordnen (\(tree.entries.count)) …") { showCategoryTree = true }
+                .sensitive(.amounts)
+            Spacer()
+            if conflicts > 0 {
+                Label("Konflikte: \(conflicts)", systemImage: "exclamationmark.triangle.fill")
+                    .appFont(.callout).foregroundStyle(Theme.negative)
+                    .sensitive(.amounts)
+            } else if !tree.categoryEdits.isEmpty {
+                Text("\(tree.categoryEdits.count) geändert").appFont(.callout).foregroundStyle(Theme.secondary)
+                    .sensitive(.amounts)
+            }
+        }
+        .capturableSheet(isPresented: $showCategoryTree) {
+            MoneyMoneyCategoryTreeEditor(
+                tree: Binding(get: { currentCategoryTree ?? tree }, set: { categoryTree = $0 }),
+                accounts: preview?.accounts ?? [])
         }
     }
 
@@ -505,11 +573,53 @@ struct MoneyMoneyDatabaseImportView: View {
                 }
             }
         }
-        .disabled(p.statementsFound == 0)
+        statementSearchRow(p)
         if p.statementsFound < p.statementCount {
             LabeledContent("Ordner mit Kontoauszügen") {
                 Button(statementsURL == nil ? "Auswählen …" : "Ändern …") { pickStatementsFolder() }
                     .disabled(loading)
+            }
+        }
+    }
+
+    /// Live state of the search for missing PDFs on this Mac (#2260); counts only, no names.
+    @ViewBuilder
+    private func statementSearchRow(_ p: MoneyMoneyDbPreview) -> some View {
+        switch statementSearch {
+        case .idle:
+            EmptyView()
+        case .searching(let progress):
+            LabeledContent {
+                Button("Suche abbrechen") { statementSearchTask?.cancel() }
+            } label: {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Suche fehlende Kontoauszüge auf diesem Mac …")
+                        Text("\(progress.scanned) PDFs geprüft, \(progress.found) von \(p.missingStatementFilenames.count) fehlenden gefunden")
+                            .appFont(.caption, monospacedDigit: true)
+                            .foregroundStyle(Theme.secondary)
+                    }
+                }
+            }
+        case .checking:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Gefundene Dateien werden geprüft …")
+            }
+        case .done(let added):
+            Text(added > 0
+                 ? String(localized: "Auf diesem Mac gesucht: \(added) weitere PDFs gefunden.")
+                 : String(localized: "Auf diesem Mac wurden keine weiteren der fehlenden PDFs gefunden."))
+                .appFont(.caption)
+                .foregroundStyle(Theme.secondary)
+        case .cancelled:
+            LabeledContent {
+                Button("Erneut suchen") { startStatementSearch(p) }
+            } label: {
+                Text("Suche auf diesem Mac abgebrochen.")
+                    .appFont(.caption)
+                    .foregroundStyle(Theme.secondary)
             }
         }
     }
@@ -901,17 +1011,26 @@ struct MoneyMoneyDatabaseImportView: View {
     /// built-in catalogue is best effort (e.g. Advanzia isn't offered).
     private func connectionOptions(_ b: MoneyMoneyDbBank) -> [MoneyMoneyDbConnectionOption] {
         let live = model.livePsd2Banks
-        guard !live.isEmpty else { return b.connectionOptions }
+        // easybank: Enable Banking has no German one, whatever the live list names (#2256)
+        guard !live.isEmpty, b.connector != .easybank else { return b.connectionOptions }
         var list = b.connectionOptions.filter { $0.via != .enableBanking }
         let catalogue = b.connectionOptions.first { $0.via == .enableBanking }?.psd2Bank
+        let candidates = Self.psd2Candidates(live, bankCode: b.bankCode)
         let hit = catalogue.flatMap { c in
-            live.first { $0.country == c.country && $0.aspsp.caseInsensitiveCompare(c.aspsp) == .orderedSame }
-        } ?? matchPsd2BankByName(bankName: b.name, candidates: live)
+            candidates.first { $0.country == c.country && $0.aspsp.caseInsensitiveCompare(c.aspsp) == .orderedSame }
+        } ?? matchPsd2BankByName(bankName: b.name, candidates: candidates)
         if let x = hit {
             list.append(MoneyMoneyDbConnectionOption(via: .enableBanking, connector: .enableBanking,
                                                      key: "enablebanking:\(x.country):\(x.aspsp)", psd2Bank: x))
         }
         return list
+    }
+
+    /// A German bank code (8 digits) never means a bank of another country with a similar name
+    /// (#2256); the core applies the same rule to its built-in catalogue.
+    static func psd2Candidates(_ live: [Psd2Bank], bankCode: String) -> [Psd2Bank] {
+        guard bankCode.filter(\.isNumber).count == 8 else { return live }
+        return live.filter { $0.country == "DE" }
     }
 
     private func bankBinding(_ b: MoneyMoneyDbBank) -> Binding<String> {
@@ -1009,6 +1128,10 @@ struct MoneyMoneyDatabaseImportView: View {
             c[a.mmId] = choices[a.mmId]?.refreshed(by: a) ?? Choice.suggested(a)
         }
         choices = c
+        // the tree's edits survive a preview read again (statements folder)
+        categoryTree = p.categories.isEmpty ? nil
+            : categoryTree?.refreshed(categories: p.categories, groupPaths: p.categoryGroupPaths, ambiguousPaths: [])
+                ?? MoneyMoneyCategoryTree(categories: p.categories, groupPaths: p.categoryGroupPaths, ambiguousPaths: [])
     }
 
     // MARK: - Actions
@@ -1026,8 +1149,12 @@ struct MoneyMoneyDatabaseImportView: View {
         if panel.runModal() == .OK, let url = panel.url {
             fileURL = url
             statementsURL = nil
+            stopStatementSearch()
+            statementFiles = []
+            foundStatementFiles = []
             preview = nil
             choices = [:]
+            categoryTree = nil
             bankChoice = [:]
             error = nil
         }
@@ -1041,35 +1168,90 @@ struct MoneyMoneyDatabaseImportView: View {
         panel.allowsMultipleSelection = false
         panel.message = String(localized: "Ordner mit den gesicherten Kontoauszügen (PDF) auswählen – Unterordner werden mit durchsucht")
         panel.prompt = String(localized: "Auswählen")
+        panel.directoryURL = MoneyMoneyLocations.statementsPickerDirectory(near: fileURL)
         if panel.runModal() == .OK, let url = panel.url {
             statementsURL = url
             loadPreview(stay: true)
         }
     }
 
-    /// Reads the database; `stay` = keep the current step (statements folder changed).
+    /// Reads the database quickly (PDFs only at their place) and goes on right away; the
+    /// search for the missing PDFs follows in the background (#2260).
+    /// `stay` = keep the current step (statements folder changed).
     private func loadPreview(stay: Bool = false) {
-        guard let url = fileURL else { return }
-        let statements = statementsURL
-        let pw = password
+        guard fileURL != nil else { return }
+        stopStatementSearch()
+        guard let pin = model.pinVault() else { return }
         loading = true; error = nil
         Task {
-            let result = await Result(catchingAsync: {
-                try await model.requireVaultOffMain { vault in
-                    try withSecurityScope(url, statements) {
-                        try vault.previewMoneymoneyDatabase(path: url.path, password: pw, statementsDir: statements?.path)
-                    }
-                }
-            })
+            let result = await readPreview(files: statementFiles, scanChecksums: false, pin: pin)
             loading = false
+            guard model.isCurrent(pin) else { return }
             switch result {
             case .success(let p):
                 apply(p)
                 if !stay { go(.accounts) }
+                startStatementSearch(p, pin: pin)
             case .failure(let e):
                 if case CoreError.Authentication(let m) = e { error = m } else { error = describe(e) }
             }
         }
+    }
+
+    private func readPreview(files: [String], scanChecksums: Bool, pin: VaultPin) async -> Result<MoneyMoneyDbPreview, Error> {
+        guard let url = fileURL else { return .failure(CancellationError()) }
+        let statements = statementsURL
+        let pw = password
+        return await Result(catchingAsync: {
+            try await pin.run { vault in
+                try withSecurityScope(url, statements) {
+                    try vault.previewMoneymoneyDatabaseWithFiles(
+                        path: url.path, password: pw,
+                        statementsDir: (statements ?? MoneyMoneyLocations.autoStatementsDirectory(near: url))?.path,
+                        extraStatementFiles: files, scanChecksums: scanChecksums)
+                }
+            }
+        })
+    }
+
+    /// Looks for the PDFs `p` misses on this Mac, then reads the database again with the
+    /// files found and the checksum search in the statements folder (#2260).
+    private func startStatementSearch(_ p: MoneyMoneyDbPreview, pin: VaultPin? = nil) {
+        stopStatementSearch()
+        guard p.statementCount > 0, p.statementsFound < p.statementCount, model.demoDbPreview == nil else { return }
+        guard let pin = pin ?? model.pinVault() else { return }
+        let id = UUID()
+        statementSearchID = id
+        foundStatementFiles = []
+        let before = p.statementsFound
+        statementSearch = .searching(.init())
+        statementSearchTask = Task {
+            let found = await MoneyMoneyStatementSearch.run(missing: p.missingStatementFilenames) { progress in
+                if statementSearchID == id, case .searching = statementSearch { statementSearch = .searching(progress) }
+            }
+            guard statementSearchID == id else { return }
+            guard !Task.isCancelled else { statementSearch = .cancelled; return }
+            statementSearch = .checking
+            let files = Array(Set(statementFiles + found)).sorted()
+            foundStatementFiles = files
+            let result = await readPreview(files: files, scanChecksums: true, pin: pin)
+            guard statementSearchID == id, model.isCurrent(pin) else { return }
+            guard !Task.isCancelled else { statementSearch = .cancelled; return }
+            if case .success(let checked) = result {
+                statementFiles = files
+                apply(checked)
+                statementSearch = .done(added: Int(checked.statementsFound) - Int(before))
+            } else {
+                statementSearch = .done(added: 0)
+            }
+        }
+    }
+
+    private func stopStatementSearch() {
+        statementSearchID = UUID()
+        statementSearchTask?.cancel()
+        statementSearchTask = nil
+        statementSearch = .idle
     }
 
     private func runImport() {
@@ -1077,6 +1259,9 @@ struct MoneyMoneyDatabaseImportView: View {
         error = nil
         // a reloaded preview (statements folder) can leave a target to choose (#1993)
         guard Choice.ready(choices.values) else { go(.accounts); return }
+        // the import looks for the PDFs itself (with the files found so far)
+        let extraFiles = Array(Set(statementFiles + foundStatementFiles)).sorted()
+        stopStatementSearch()
         if model.demoDbPreview != nil {
             // demo: nothing to read – show what the summary looks like
             result = Self.demoResult(preview, statements: importStatements, psd2: plannedPsd2Links)
@@ -1093,10 +1278,12 @@ struct MoneyMoneyDatabaseImportView: View {
             importNotes: importNotes,
             createConnections: createConnections,
             importGroups: importGroups,
-            importStatements: importStatements && preview.statementsFound > 0,
-            statementsDir: statementsURL?.path,
+            importStatements: importStatements,
+            statementsDir: (statementsURL ?? MoneyMoneyLocations.autoStatementsDirectory(near: url))?.path,
             bankChoices: preview.banks.map { MoneyMoneyDbBankChoice(mmBankId: $0.mmId, connection: chosenOption($0)) },
-            importTransferTemplates: importTemplates && preview.transferTemplateCount > 0)
+            importTransferTemplates: importTemplates && preview.transferTemplateCount > 0,
+            extraStatementFiles: extraFiles,
+            categoryEdits: importCategories ? categoryTree?.categoryEdits ?? [] : [])
         let statements = statementsURL
         let pw = password
         progress.value = MoneyMoneyDbImportProgress(fraction: 0, accountIndex: 0, accountCount: 0, accountName: "", bookingsDone: 0, bookingsTotal: 0, documentsDone: 0, documentsTotal: 0)
@@ -1235,7 +1422,7 @@ extension AppModel {
             acc(6, "Reisekasse USD", "Musterbank", "12345678", number: "1000200", currency: "USD", kind: .checking, count: 38,
                 from: "2019-07-10", to: "2025-09-22", balance: 310_75, group: "", bankId: 4),
             acc(7, "C24 Smartkonto", "C24 Bank", "50024024", iban: "DE02500105170137075030", kind: .checking, count: 57,
-                from: "2024-03-01", to: "2026-11-07", balance: 1_840_12, bankId: 5),
+                from: "2024-03-01", to: "2026-11-07", balance: 1_840_12, group: "Ferienwohnung", bankId: 5),
         ]
         func direct(_ via: MoneyMoneyDbConnectionVia, _ kind: ConnectorKind, _ key: String) -> MoneyMoneyDbConnectionOption {
             MoneyMoneyDbConnectionOption(via: via, connector: kind, key: key, psd2Bank: nil)
@@ -1263,13 +1450,34 @@ extension AppModel {
         let categories = ["Gehalt", "Haushalt › Lebensmittel", "Haushalt › Drogerie", "Wohnen › Miete", "Wohnen › Nebenkosten › Strom",
                           "Mobilität › Tanken", "Mobilität › ÖPNV", "Freizeit › Restaurants", "Freizeit › Sport", "Versicherungen",
                           "Steuern", "Reisen", "Abos", "Gesundheit", "Geschenke", "Sparen"]
-        return MoneyMoneyDbPreview(accounts: accounts, banks: banks, categoryPaths: categories,
+        // the database has "Strom" twice (main home and holiday flat) and "Abos" / "ABOS" (#2260)
+        let extra = ["Wohnen › Nebenkosten › Strom", "ABOS"]
+        func cat(_ id: Int, _ path: String) -> MoneyMoneyDbCategory {
+            let twin = id > categories.count
+            let account: Int64 = twin && path.hasPrefix("Wohnen") ? 7 : (id % 3 == 0 ? 2 : 1)
+            let count = UInt32(12 + (id * 37) % 180)
+            let who: [String] = switch path {
+            case "Wohnen › Nebenkosten › Strom": twin ? ["Ostsee Energie GmbH"] : ["Stadtwerke Musterstadt", "Strom Muster AG"]
+            case "Abos": ["Streaming AG", "Zeitungsverlag Muster", "Cloud Speicher GmbH"]
+            case "ABOS": ["Musik Abo GmbH"]
+            case "Gehalt": ["Arbeitgeber GmbH"]
+            default: ["Kaufhaus Muster", "REWE Markt", "Bäckerei Schmidt"]
+            }
+            return MoneyMoneyDbCategory(sourceId: Int64(id), path: path.components(separatedBy: " › "), bookingCount: count,
+                                        firstDate: twin ? "2024-03-15" : "2011-01-03", lastDate: "2026-11-02", hasRule: id % 2 == 0,
+                                        accounts: [MoneyMoneyDbCategoryAccount(mmId: account, bookingCount: count)],
+                                        counterparties: who)
+        }
+        let items = (categories + extra).enumerated().map { cat($0.offset + 1, $0.element) }
+        return MoneyMoneyDbPreview(accounts: accounts, banks: banks, categoryPaths: categories + extra,
                                    totalBookings: accounts.reduce(0) { $0 + $1.bookingCount },
                                    pendingBookings: 5, notesCount: 312, splitParts: 14,
                                    dateRangeStart: "2009-04-01", dateRangeEnd: "2026-11-09", replacesStarterCategories: true,
-                                   ambiguousCategoryPaths: [], databasePath: "Import.sqlite",
+                                   ambiguousCategoryPaths: ["Wohnen › Nebenkosten › Strom", "Abos"], categories: items,
+                                   categoryGroupPaths: [["Haushalt"], ["Wohnen"], ["Wohnen", "Nebenkosten"], ["Mobilität"], ["Freizeit"]],
+                                   databasePath: "Import.sqlite",
                                    statementCount: accounts.reduce(0) { $0 + $1.statementCount }, statementsDir: "Statements",
-                                   statementsFound: accounts.reduce(0) { $0 + $1.statementCount }, statementsBytes: 38_400_000,
+                                   statementsFound: accounts.reduce(0) { $0 + $1.statementCount }, statementsBytes: 38_400_000, missingStatementFilenames: [],
                                    transferTemplateCount: 4, ownedAccountIds: [], connectedAccountIds: [])
     }
 }

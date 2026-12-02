@@ -11,9 +11,9 @@ brew trust girocrab/tap                             # newer Homebrew versions
 brew install --cask girocrab/tap/girocrab
 ```
 
-The required macOS version is the one of the released app (v0.9.0: macOS 14). From the first release
-that needs macOS 15, `depends_on macos:` has to be raised in the tap by hand: until then its audit
-stops the update.
+The required macOS version is the one of the released app (since v0.9.1: macOS 15). When a release
+needs a newer macOS, `depends_on macos:` has to be raised in the tap by hand, in the same commit as
+the new version (the audit rejects a minimum that does not match the app): until then the update stops.
 
 ## Switching from the old tap address
 

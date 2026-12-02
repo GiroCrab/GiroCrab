@@ -164,6 +164,11 @@ struct AddBankSheet: View {
         guard let s = selected, !isGenericPsd2 else { return [] }
         let kind = s.connector ?? (s.mode == .finTs ? .finTsGeneric : .enableBanking)
         guard let d = bankCatalog().first(where: { $0.kind == kind }) else { return [] }
+        // Another PayPal account: it needs credentials of its own, the stored ones belong to the
+        // logins already set up (#1846).
+        if kind == .payPal, model.connections.contains(where: { $0.connector == .payPal }) {
+            return payPalSignature ? AppModel.payPalSignatureKeys : model.userRequiredKeys(for: d)
+        }
         // PayPal via API signature (classic NVP API) needs all three fields and no REST app.
         if kind == .payPal, payPalSignature || model.payPalUsesSignature {
             return model.missingPayPalSignatureKeys
@@ -200,8 +205,19 @@ struct AddBankSheet: View {
         case .access:
             if missingSettings.isEmpty { submit.action() } else { step = .setup }
         case .setup:
+            // another PayPal account: the logins already set up keep their credentials (#1846)
+            let anotherPayPal = isPayPal && model.connections.contains(where: { $0.connector == .payPal })
+            if anotherPayPal { model.keepPayPalCredentialsOfExistingLogins() }
             for (k, v) in setupValues where !v.trimmingCharacters(in: .whitespaces).isEmpty {
                 model.saveSetting(k, v)
+            }
+            // the new PayPal login fetches with the way just entered, not with the other way's
+            // default credentials
+            if anotherPayPal {
+                let entered = Set(missingSettings)
+                for k in AppModel.payPalCredentialKeys where !entered.contains(k) && model.settingEntry(k)?.hasValue == true {
+                    model.saveSetting(k, "")
+                }
             }
             if selected?.id == Self.rah10Bank.id { step = .access } else { submit.action() }
         }

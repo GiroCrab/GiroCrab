@@ -30,8 +30,11 @@ use crate::documents::RemoteDocument;
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
 
-/// FNZ entry point; redirects to the login of the chosen brand.
-const ENTRY: &str = "https://portal.fnz.de/finvesto";
+/// Brand-neutral entry point, the same the browser window opens: the portal
+/// redirects it to its own tenant login (`/(session)/portal.fnz.de/login`),
+/// which accepts the credentials of every brand (FNZ Bank / ebase / finvesto).
+/// A fixed brand path like `/finvesto` rejects credentials of the other brands.
+const ENTRY: &str = "https://portal.fnz.de/";
 
 /// Portal release the validated requests run against; the portal scripts send
 /// the same value. If FNZ ships a new release and drops the old one, the
@@ -251,10 +254,12 @@ fn login_form(html: &str, page: &url::Url) -> CoreResult<Login> {
 fn rest_base_of(page: &url::Url) -> CoreResult<url::Url> {
     let mut path = page.path().trim_end_matches('/').to_string();
     // A trailing file name (`redirect.aspx`) or the login route: the SPA paths
-    // the snapshot scripts see never end in either.
+    // the snapshot scripts see never end in either. The file rule must not
+    // match every dot: the brand-neutral root tenant's own segment
+    // (`portal.fnz.de`, #2307) contains dots but is kept.
     while let Some(pos) = path.rfind('/') {
         let last = &path[pos + 1..];
-        if last.contains('.') || last == "login" {
+        if last.ends_with(".aspx") || last == "login" {
             path.truncate(pos);
         } else {
             break;

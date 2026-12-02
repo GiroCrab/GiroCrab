@@ -34,11 +34,13 @@ final class PortalFillLoginTests: XCTestCase {
         if !presetPassword.isEmpty {
             _ = try await browser.webView.evaluateJavaScript("document.getElementById('pw').value = '\(presetPassword)'")
         }
-        let result = await browser.fillLogin(user: user, password: "fiktiv-pw")
+        let result = await browser.fillLogin(user: user, password: "fiktiv-pw", onlyHost: onlyHost)
         let u = try await browser.webView.evaluateJavaScript("document.getElementById('user').value") as? String ?? ""
         let p = try await browser.webView.evaluateJavaScript("document.getElementById('pw').value") as? String ?? ""
         return (result, u, p)
     }
+
+    private var onlyHost: String?
 
     /// A password the user typed before the autofill ran (empty: none).
     private var presetPassword = ""
@@ -64,6 +66,22 @@ final class PortalFillLoginTests: XCTestCase {
         XCTAssertTrue(ok)
         XCTAssertEqual(user, "anderer")
         XCTAssertEqual(pw, "")
+    }
+
+    // the page changed to another allowed host while the vault was read (#2244)
+    func testAnotherHostThanTheRequiredOneGetsNothing() async throws {
+        onlyHost = "sso.portal.example"
+        let (ok, user, pw) = try await fill(existingUser: "")
+        XCTAssertFalse(ok)
+        XCTAssertEqual(user, "")
+        XCTAssertEqual(pw, "")
+    }
+
+    func testTheRequiredHostIsFilled() async throws {
+        onlyHost = "portal.example"
+        let (ok, _, pw) = try await fill(existingUser: "")
+        XCTAssertTrue(ok)
+        XCTAssertEqual(pw, "fiktiv-pw")
     }
 
     func testTypedPasswordIsNotOverwritten() async throws {

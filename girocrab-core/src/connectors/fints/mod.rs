@@ -312,6 +312,9 @@ pub struct FinTsConnector {
     /// it was only asked, skipped or refused): a later reply without SCA (a further page,
     /// another job) says nothing about the next sync (#1828).
     sca_in_dialog: bool,
+    /// HKTAN version of an init that carried HKTAN: the whole dialog keeps it, a version
+    /// learned from the init reply's BPD applies from the next dialog on (#2276).
+    dialog_hktan_version: Option<u32>,
     /// The user skipped the TAN for this account's bookings (#1828): the late HKSAL is not sent either.
     tan_skipped: bool,
     /// An approval the bank demanded was left out (`SCA_NOT_ASKED`) or waited
@@ -419,6 +422,7 @@ impl FinTsConnector {
             sca_seen_changed: false,
             sca_asked: HashSet::new(),
             sca_approved: HashSet::new(),
+            dialog_hktan_version: None,
             stored: FinTsState::default(),
             order_submitted: false,
             result: TransferResult::default(),
@@ -609,9 +613,14 @@ impl BankConnector for FinTsConnector {
             let tx = self.statement_tx();
             let upd_allows = upd.as_ref().map(|u| u.allows(tx.unwrap_or("HKEKA")));
             self.log_statement_support(upd_allows);
-            // Not an error (#449): the app reports "no new statements" with a hint.
+            // Not an error (#449), but said as it is (#2280): "no new statements" would
+            // suggest that later fetches might bring some.
             let Some(tx) = tx.filter(|_| upd_allows.unwrap_or(true)) else {
                 crate::depot_debug::log("statements: no PDF statements offered for this account");
+                result.hints.push(
+                    tr("Die Bank bietet für dieses Konto keine elektronischen Kontoauszüge per FinTS an.")
+                        .into(),
+                );
                 return Ok(result);
             };
             result.documents = match self.statements_pdf(ctx, acc, wanted).await {
@@ -675,6 +684,8 @@ impl BankConnector for FinTsConnector {
             // Holdings asked for and not read, or none offered: no other figure (HKSAL, the
             // closing balance of the bookings) stands in for the value of a depot (#1743).
             let mut depot_value_unknown = false;
+            // the 0 set here for a debit card (#967) is not the bank's figure
+            let mut debit_card = false;
 
             // --- Balance (HKSAL), only if the account allows it
             let hksal = self.bank_supports("HKSAL") && allowed("HKSAL");
@@ -814,6 +825,7 @@ impl BankConnector for FinTsConnector {
                 }
                 // a debit card adds nothing to the overview and the totals (#967)
                 balance = accounts::card_balance(kind, balance);
+                debit_card = kind == AccountKind::Checking;
             } else {
                 let can_camt = self.bank_supports("HKCAZ")
                     && allowed("HKCAZ")
@@ -962,6 +974,10 @@ impl BankConnector for FinTsConnector {
             // becoming 0. Cards without one get theirs derived when storing.
             if balance.is_none() && kind != AccountKind::CreditCard {
                 result.balances_unknown.push(label.clone());
+            }
+            // also a 0: a settled card must not keep the amount it showed before
+            if balance.is_some() && !debit_card {
+                result.balances_reported.push(label.clone());
             }
             let name = upd
                 .as_ref()

@@ -68,10 +68,17 @@ private struct SubscriptionDetailView: View {
             actions.flatSection(vertical: 10)
         }
         .onChange(of: draft) { old, new in
+            // taken over from the model (see below): nothing to save
+            guard pending || new != item.details else { return }
             // text is saved after a pause, switches and pickers at once
             scheduleSave(delay: Self.saveDelay(old: old, new: new))
         }
         .onChange(of: manual) { _, _ in scheduleSave(delay: 400) }
+        .onChange(of: item.details) { _, stored in
+            // the entry changed in the model (an edit saved for it after a move, a reconcile): take it over while
+            // nothing waits to be saved, so the next edit does not store an older draft over it
+            if !pending, draft != stored { draft = stored }
+        }
         .onAppear {
             // an older cancellation without an end: fix the assumed end (the next payment) so it stops moving
             if draft.cancelled, draft.contractEnd == nil, let due = item.nextDue { draft.contractEnd = due }

@@ -64,7 +64,7 @@ Schlüsselprüfung beantwortet.
 |---|---|---|
 | `info` | – | Version, Anzahl geteilter Konten, geteilte Felder, `allows_edits`, letzter Abruf |
 | `accounts` | – | geteilte Konten mit Saldo, Art, Währung, letztem Abruf |
-| `categories` | – | Kategorienbaum (`id`, `parent_id`, `name`, `path`, `depth`) |
+| `categories` | – | Kategorienbaum (`id`, `parent_id`, `name`, `path`, `depth`, `role`, `effective_role`) |
 | `tags` | – | Tags (`id`, `name`, `booking_count`: nur Buchungen geteilter Konten) |
 | `transactions` | `account_ids`, `date_from`, `date_to`, `category_id`, `include_subcategories`, `uncategorized_only`, `direction` (`income`/`expense`/`all`), `search`, `cursor`, `limit` (1–500, Standard 100; größere Werte werden auf 500 begrenzt) | Buchungen, neueste zuerst, mit `next_cursor` |
 | `summary` | `date_from`, `date_to` (höchstens drei Jahre), `account_ids` | Einnahmen/Ausgaben je Währung, Netto-Summen je Kategorie |
@@ -77,6 +77,13 @@ Verwendungszweck und Kontonummern geteilt sind, weil sie auch diese Felder durch
 
 Jede Buchung nennt `category_source`: `none`, `rule` (von einer Regel gesetzt, die sie wieder ändern
 kann) oder `manual` (vom Nutzer gesetzt), dazu ihre `tags` als Namen.
+
+Jede Kategorie nennt ihre Rolle in Auswertungen ([ADR 0003](adr/0003-category-roles.md)): `consumption`,
+`income`, `salary`, `investment`, `loan` oder `neutral`. `role` ist die an der Kategorie gesetzte Rolle,
+`null`, wenn sie die Rolle der Kategorie darüber übernimmt; `effective_role` ist die Rolle, die gilt (ohne
+Rolle bis zur obersten Ebene `consumption`). Die Werte sind nicht dieselben wie `flow` einer Buchung
+(Buchungen einer `neutral`-Kategorie haben zum Beispiel `transfer`), und `flow` richtet sich auch nach
+Händler, Kontoart und Buchungstext.
 
 ## Änderungen
 

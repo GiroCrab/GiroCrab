@@ -409,7 +409,7 @@ class VaultSnapshotMapperTest {
         assertEquals("vierteljährlich", o.rhythm)
     }
 
-    /** 3.2b: the next run is what the core reported, not a date the app computed. */
+    /** 3.2b: the executions are the ones the core reported, not dates the app computed. */
     @Test
     fun standingOrderRunComesFromTheCore() {
         val order = coreStandingOrder()
@@ -429,7 +429,6 @@ class VaultSnapshotMapperTest {
                 coreStandingRun(order.id, "2026-11-01"),
             ),
         )
-        assertEquals(LocalDate.of(2026, 11, 1), mapped.standingOrders.single().nextDate)
         assertEquals(
             listOf(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 12, 1)),
             mapped.standingOrderRuns.map { it.date },
@@ -437,9 +436,9 @@ class VaultSnapshotMapperTest {
         assertEquals(order.id.toString(), mapped.standingOrderRuns.first().orderId)
     }
 
-    /** An order the core reports no execution for keeps null instead of an invented date. */
+    /** An order the core reports no execution for gets no invented date — it has no runs at all. */
     @Test
-    fun standingOrderWithoutRunHasNoNextDate() {
+    fun standingOrderWithoutRunHasNoRuns() {
         val mapped = VaultSnapshotMapper.map(
             groups = emptyList(),
             accounts = emptyList(),
@@ -452,7 +451,6 @@ class VaultSnapshotMapperTest {
             assets = emptyList(),
             standingOrders = listOf(coreStandingOrder()),
         )
-        assertNull(mapped.standingOrders.single().nextDate)
         assertTrue(mapped.standingOrderRuns.isEmpty())
     }
 

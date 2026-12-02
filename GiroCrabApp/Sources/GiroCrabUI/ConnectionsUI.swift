@@ -160,6 +160,10 @@ struct ConnectionEditSheet: View {
     private static let ebIDKey = "enablebanking.application_id"
     private static let ebPemKey = "enablebanking.private_key_pem"
     private func isEBAppKey(_ key: String) -> Bool { key == Self.ebIDKey || key == Self.ebPemKey }
+    /// PayPal REST app / API signature: shown and saved for this login only (#1846).
+    private func isPayPalKey(_ key: String) -> Bool {
+        connection.connector == .payPal && AppModel.payPalCredentialKeys.contains(key)
+    }
     @State private var values: [String: String] = [:]
     /// Enable Banking application of this login as loaded (#824): saved per login, only when changed.
     @State private var loadedEBApp: (id: String, pem: String) = ("", "")
@@ -224,7 +228,7 @@ struct ConnectionEditSheet: View {
         case .bunq: return ["bunq.environment"]
         case .bitcoinCore: return ["bitcoin_core.datadir", "bitcoin_core.rpc_url"]
         case .enableBanking: return ["enablebanking.application_id", "enablebanking.private_key_pem", "enablebanking.redirect_url"]
-        case .scalableCapital, .amazonOrders, .fnz, .ibkr, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank: return []
+        case .scalableCapital, .amazonOrders, .fnz, .ibkr, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard: return []
         }
     }
 
@@ -302,11 +306,11 @@ struct ConnectionEditSheet: View {
     }
     @State private var showAdvanced = false
 
-    private var usesPin: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .comdirect, .tradeRepublic, .bunq, .ibkr, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank, .fnz].contains(connection.connector) }
+    private var usesPin: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .comdirect, .tradeRepublic, .bunq, .ibkr, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank, .fnz, .bwBankCard].contains(connection.connector) }
     /// Logins whose stored secret is a password, not a PIN.
     private var usesPassword: Bool { [.easybank, .alteLeipziger, .uberspace, .fordMoney, .opelDirektbank, .hanseaticBank, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank].contains(connection.connector) }
     private var isTR: Bool { connection.connector == .tradeRepublic }
-    /// Amex, Amazon Visa and Schwäbisch Hall: portal credentials are kept as vault
+    /// Amex, Amazon Visa, Schwäbisch Hall and AirPlus: portal credentials are kept as vault
     /// secrets and filled into the login form of the portal window.
     private var savesPortalLogin: Bool { AppModel.supportsStoredPortalLogin(connection.connector) }
     @State private var storePortalLogin = false
@@ -342,6 +346,7 @@ struct ConnectionEditSheet: View {
                     TextField(descriptor?.loginLabel ?? String(localized: "Benutzerkennung"), text: $login)
                         .disabled(isRah10)
                         .autocorrectionDisabled()
+                        .sensitive() // login names and card numbers
                     if isTR && !login.isEmpty {
                         LabeledContent("Gespeichert als") { Text(normalizePhoneNumber(input: login)).sensitive() }
                     }
@@ -460,7 +465,7 @@ struct ConnectionEditSheet: View {
                 // Browser-only portals keep their session cookies in the app's web
                 // store: offer to remove them like for the card portals above. For
                 // Edenred this revokes the remembered sign-in (SSO on edenred.io too).
-                if [.schwaebischHall, .edenred].contains(connection.connector) {
+                if [.schwaebischHall, .edenred, .airPlus].contains(connection.connector) {
                     Section {
                         Button {
                             guard save() else { return }
@@ -468,10 +473,10 @@ struct ConnectionEditSheet: View {
                             model.webLoginConnection = model.connections.first { $0.id == connection.id } ?? connection
                         } label: { Label("Anmelden & Abrufen", systemImage: "safari") }
                             .buttonStyle(.borderedProminent)
-                        if connection.connector == .schwaebischHall && savesPortalLogin {
+                        if savesPortalLogin {
                             Toggle("Anmeldedaten im Tresor speichern", isOn: $storePortalLogin)
                             if storePortalLogin {
-                                TextField("Benutzername", text: $portalUser)
+                                TextField(connection.connector == .airPlus ? "E-Mail" : "Benutzername", text: $portalUser)
                                     .autocorrectionDisabled()
                                     .textContentType(.username)
                                 SecureField(status?.hasPin == true ? "Gespeichertes Passwort (leer = unverändert)" : "Passwort", text: $pin)
@@ -481,7 +486,9 @@ struct ConnectionEditSheet: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        Button("Web-Sitzung (Cookies) löschen …", role: .destructive) { confirmClear = .portal }
+                        if connection.connector != .airPlus {
+                            Button("Web-Sitzung (Cookies) löschen …", role: .destructive) { confirmClear = .portal }
+                        }
                     } header: { Text("Direkt-Login (Web-Session)").appSectionHeader() }
                 }
                 if isComdirect {
@@ -792,7 +799,8 @@ struct ConnectionEditSheet: View {
             if revealed.contains(key) {
                 revealed.remove(key)
             } else {
-                if (values[key] ?? "").isEmpty {
+                // PayPal fields hold this login's set already; the default must not slip in (#1846)
+                if (values[key] ?? "").isEmpty, !isPayPalKey(key) {
                     values[key] = key == Self.ebPemKey ? model.connectionEnableBankingKey(connection.id) : model.revealSetting(key)
                 }
                 revealed.insert(key)
@@ -936,7 +944,10 @@ struct ConnectionEditSheet: View {
             values[Self.ebIDKey] = id
             values[Self.ebPemKey] = pem
         }
-        for key in keys + advancedKeys + postboxKeys where !isEBAppKey(key) {
+        if connection.connector == .payPal {
+            for (key, value) in model.payPalCredentials(connection.id) { values[key] = value }
+        }
+        for key in keys + advancedKeys + postboxKeys where !isEBAppKey(key) && !isPayPalKey(key) {
             let e = model.settingEntry(key)
             if e?.isSecret == true {
                 values[key] = model.revealSetting(key)
@@ -949,7 +960,11 @@ struct ConnectionEditSheet: View {
     }
 
     private func saveSettings(_ keys: [String]) {
-        for key in keys where !isEBAppKey(key) {
+        if keys.contains(where: isPayPalKey),
+           AppModel.payPalCredentialKeys.contains(where: { (values[$0] ?? "") != (initialValues[$0] ?? "") }) {
+            model.savePayPalCredentials(values, for: connection.id)
+        }
+        for key in keys where !isEBAppKey(key) && !isPayPalKey(key) {
             let v = values[key] ?? ""
             let current = (model.settingEntry(key)?.isSecret ?? false) ? model.revealSetting(key) : (model.settingEntry(key)?.value ?? "")
             if v != current {

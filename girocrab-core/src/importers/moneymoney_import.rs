@@ -1101,6 +1101,38 @@ fn case_variant_paths(rows: &[MmRow]) -> Vec<String> {
     out
 }
 
+/// Key of a category path in the creation cache of `find_or_create_category`
+/// (also used to look up colours and roles). Each name carries its length, so
+/// a name containing the separator cannot imitate two names (`New␁One` ≠ `New › One`).
+pub(crate) fn category_cache_key(path: &[String]) -> String {
+    let mut key = String::new();
+    for part in path {
+        push_category_key_part(&mut key, part);
+    }
+    key
+}
+
+/// Appends one path component to a `category_cache_key`: trimmed, lowercased, length-prefixed.
+pub(crate) fn push_category_key_part(key: &mut String, part: &str) {
+    let folded = part.trim().to_lowercase();
+    key.push('\u{1}');
+    key.push_str(&folded.len().to_string());
+    key.push(':');
+    key.push_str(&folded);
+}
+
+#[cfg(test)]
+#[test]
+fn category_cache_key_keeps_names_apart() {
+    let two = ["New".to_string(), "One".to_string()];
+    let one = ["New\u{1}One".to_string()];
+    assert_ne!(category_cache_key(&two), category_cache_key(&one));
+    assert_eq!(
+        category_cache_key(&[" Essen ".to_string()]),
+        category_cache_key(&["essen".to_string()])
+    );
+}
+
 pub(crate) fn find_or_create_category(
     conn: &Connection,
     path: &[String],
@@ -1111,9 +1143,7 @@ pub(crate) fn find_or_create_category(
     let mut key = String::new();
     for part in path {
         let trimmed = part.trim();
-        let folded = trimmed.to_lowercase();
-        key.push('\u{1}');
-        key.push_str(&folded);
+        push_category_key_part(&mut key, trimmed);
         if let Some(id) = cache.get(&key) {
             parent = Some(*id);
             continue;
@@ -1156,7 +1186,7 @@ pub(crate) fn find_or_create_category(
         // bookings (#931); it never overrides a role choice (`role_ms > 0`,
         // including a reset to inherit).
         if matches!(
-            folded.as_str(),
+            trimmed.to_lowercase().as_str(),
             "umbuchung" | "umbuchungen" | "geldtransit" | "transfer" | "transfers"
         ) {
             conn.execute(
@@ -1551,6 +1581,67 @@ pub(crate) fn merge_rows(
     Ok(())
 }
 
+/// Scalable's direct feed (`… <ISIN> × <qty>`) and MoneyMoney (`<security> <qty> Stk`)
+/// describe the same trade differently: equal quantity and the ISIN (or the full
+/// security name) make them twins.
+fn scalable_trade_twin(bank: &str, imported: &str, bank_name: &str) -> bool {
+    let Some((prefix, quantity)) = bank.rsplit_once(" × ") else {
+        return false;
+    };
+    let Some(isin) = prefix.split_whitespace().last() else {
+        return false;
+    };
+    if isin.len() != 12
+        || !isin
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    {
+        return false;
+    }
+    let imported = imported.trim();
+    let Some((prefix, unit)) = imported.rsplit_once(char::is_whitespace) else {
+        return false;
+    };
+    if !unit.eq_ignore_ascii_case("Stk") && !unit.eq_ignore_ascii_case("Stk.") {
+        return false;
+    }
+    let Some((security, imported_quantity)) = prefix.trim_end().rsplit_once(char::is_whitespace)
+    else {
+        return false;
+    };
+    let parse = |s: &str| s.replace(',', ".").parse::<f64>().ok();
+    let (Some(a), Some(b)) = (parse(quantity), parse(imported_quantity)) else {
+        return false;
+    };
+    if !a.is_finite() || !b.is_finite() || a <= 0.0 || b <= 0.0 || (a - b).abs() > 0.0000005 {
+        return false;
+    }
+    let security = fold(security);
+    let bank_name = fold(bank_name);
+    security.contains(&fold(isin)) || (bank_name.len() >= 12 && security == bank_name)
+}
+
+#[test]
+fn scalable_trade_description_matching() {
+    let bank = "Sparplan · IE00B8GKDB10 × 0.931214";
+    let name = "Vanguard FTSE All-World High Dividend Yield (Dist)";
+    assert!(scalable_trade_twin(
+        bank,
+        "Vanguard FTSE All-World High Dividend Yield (Dist) 0.931214 Stk",
+        name
+    ));
+    assert!(!scalable_trade_twin(
+        bank,
+        "Vanguard FTSE All-World High Dividend Yield (Dist) 0.931215 Stk",
+        name
+    ));
+    assert!(!scalable_trade_twin(
+        bank,
+        "Vanguard Other Fund 0.931214 Stk",
+        "Vanguard"
+    ));
+}
+
 /// Finds the one not-yet-adopted MoneyMoney row (`mm-*`) that is the twin of a bank
 /// booking: same amount, booking date within ±2 days and a matching counterparty
 /// (IBAN, name, or the MoneyMoney name appearing in the bank's name/purpose).
@@ -1590,6 +1681,11 @@ fn find_twin(
     // bank sends "Müller"; the tax lines keep their own normalisation
     let (n_iban, n_name, n_purpose) = (norm(iban), fold(name), fold(purpose));
     let (tax_name, tax_purpose) = (norm(name), norm(purpose));
+    let scalable: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ?1 AND external_ref LIKE 'sc:cash:%')",
+        [account_id],
+        |r| r.get(0),
+    )?;
     let mut hits = Vec::new();
     for row in rows {
         let t = row?;
@@ -1606,7 +1702,7 @@ fn find_twin(
                 || (tax_name.is_empty()
                     && same_tax_line(&tax_purpose, &norm(&t.name), &norm(&t.purpose)))
         };
-        if ok {
+        if ok || (scalable && t.days == 0 && scalable_trade_twin(purpose, &t.purpose, name)) {
             hits.push(t);
         }
     }
@@ -2787,6 +2883,107 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         v.import_moneymoney_data(csv.into_bytes(), "t.csv".into(), None, true, true)
             .unwrap()
             .account_id
+    }
+
+    #[test]
+    fn scalable_trade_adoption_and_duplicate_repair_preserve_category() {
+        for repair in [false, true] {
+            let (_dir, v) = vault();
+            let acc = mm_acct(
+                &v,
+                "23.11.2026;Vanguard;Vanguard FTSE All-World High Dividend Yield (Dist) 0,931214 Stk;-75,00;ETF-Sparpläne;Originalnotiz\n",
+            );
+            let db = v.db().unwrap();
+            db.execute(
+                "UPDATE accounts SET external_ref = 'sc:cash:test' WHERE id = ?1",
+                [acc],
+            )
+            .unwrap();
+            let original: (i64, i64, String) = db
+                .query_row(
+                    "SELECT id, category_id, note FROM transactions WHERE account_id = ?1",
+                    [acc],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            let name = "Vanguard FTSE All-World High Dividend Yield (Dist)";
+            let purpose = "Sparplan · IE00B8GKDB10 × 0.931214";
+            // Force the new fallback: the generic name matcher must not match.
+            db.execute(
+                "UPDATE transactions SET counterparty = 'Brokerabrechnung' WHERE id = ?1",
+                [original.0],
+            )
+            .unwrap();
+            if repair {
+                db.execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                     VALUES (?1, 'sc:trade', '2026-11-23', -7500, ?2, ?3)",
+                    params![acc, name, purpose],
+                )
+                .unwrap();
+                assert!(
+                    merge_synced_twin(
+                        &db,
+                        db.last_insert_rowid(),
+                        "2026-11-23",
+                        -7500,
+                        "",
+                        name,
+                        purpose,
+                    )
+                    .unwrap()
+                );
+            } else {
+                assert!(
+                    adopt_import(
+                        &db,
+                        acc,
+                        "sc:trade",
+                        "2026-11-23",
+                        -7500,
+                        "",
+                        name,
+                        purpose,
+                        "Sparplan ausgeführt",
+                    )
+                    .unwrap()
+                );
+            }
+            let live: (i64, i64, String, String) = db
+                .query_row(
+                    "SELECT id, category_id, note, external_id FROM transactions
+                     WHERE account_id = ?1 AND deleted_ms IS NULL",
+                    [acc],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                live,
+                (original.0, original.1, original.2, "sc:trade".into())
+            );
+            let count: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL",
+                    [acc],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1);
+            assert!(
+                !adopt_import(
+                    &db,
+                    acc,
+                    "sc:trade",
+                    "2026-11-23",
+                    -7500,
+                    "",
+                    name,
+                    purpose,
+                    "",
+                )
+                .unwrap()
+            );
+        }
     }
 
     fn ext_ids(db: &Connection, acc: i64) -> Vec<String> {

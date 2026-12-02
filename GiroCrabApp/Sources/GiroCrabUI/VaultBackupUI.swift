@@ -42,50 +42,79 @@ struct VaultBackupDocument: FileDocument {
 
 /// Einstellungen › Sicherheit: save the own vault with a password, or replace
 /// it with such a backup.
+enum VaultBackupStep: Identifiable {
+    case backup
+    case restore(URL)
+    var id: String { if case .restore(let url) = self { url.path } else { "backup" } }
+}
+
+/// State of the backup flow. It lives above the Form (see
+/// `vaultBackupPresenter()`), so the Section only sets it.
+@MainActor @Observable final class VaultBackupFlow {
+    var step: VaultBackupStep?
+    var document: VaultBackupDocument?
+    var exporting = false
+    var importing = false
+}
+
 struct VaultBackupSection: View {
-    @Environment(AppModel.self) private var model
-    private enum Step: Identifiable {
-        case backup
-        case restore(URL)
-        var id: String { if case .restore(let url) = self { url.path } else { "backup" } }
-    }
-    @State private var step: Step?
-    @State private var document: VaultBackupDocument?
-    @State private var exporting = false
-    @State private var importing = false
+    @Environment(VaultBackupFlow.self) private var flow
 
     var body: some View {
         Section {
-            Button("Tresor sichern …", systemImage: "externaldrive.badge.plus") { step = .backup }
-            Button("Tresor wiederherstellen …", systemImage: "clock.arrow.circlepath") { importing = true }
+            Button("Tresor sichern …", systemImage: "externaldrive.badge.plus") { flow.step = .backup }
+            Button("Tresor wiederherstellen …", systemImage: "clock.arrow.circlepath") { flow.importing = true }
             Text("Die Sicherung enthält alle Konten, Buchungen, Kategorien, Regeln und Einstellungen des Tresors, verschlüsselt mit einem Passwort Ihrer Wahl. Sie lässt sich auf jedem Gerät wiederherstellen, auch ohne diesen Schlüsselbund – aber nicht ohne das Passwort.")
                 .appFont(.callout).foregroundStyle(.secondary)
         } header: { Text("Sicherung").appSectionHeader() }
-        .capturableSheet(item: $step) { step in
-            switch step {
-            case .backup:
-                BackupPasswordSheet(restoring: false) { password in
-                    Task {
-                        guard let data = await model.makeBackup(password: password) else { return }
-                        document = VaultBackupDocument(data: data)
-                        exporting = true
+    }
+}
+
+/// Presents the backup sheet and file dialogs from the stable Form, not from
+/// a Section that iOS distributes across its rows (it closed the sheet at once, #2267).
+private struct VaultBackupPresenter: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @State private var flow = VaultBackupFlow()
+
+    private var backupAllowed: Bool {
+        model.hasOwnVault && !AppDefaults.store.bool(forKey: PrivacyMode.enabledKey)
+    }
+
+    func body(content: Content) -> some View {
+        @Bindable var flow = flow
+        content
+            .environment(flow)
+            .capturableSheet(item: $flow.step) { step in
+                switch step {
+                case .backup:
+                    BackupPasswordSheet(restoring: false) { password in
+                        Task {
+                            guard backupAllowed else { return }
+                            guard let data = await model.makeBackup(password: password) else { return }
+                            guard backupAllowed else { return }
+                            flow.document = VaultBackupDocument(data: data)
+                            flow.exporting = true
+                        }
+                    }
+                case .restore(let url):
+                    BackupPasswordSheet(restoring: true) { password in
+                        Task { _ = await model.restoreBackup(from: url, password: password) }
                     }
                 }
-            case .restore(let url):
-                BackupPasswordSheet(restoring: true) { password in
-                    Task { _ = await model.restoreBackup(from: url, password: password) }
-                }
             }
-        }
-        .fileExporter(isPresented: $exporting, document: document, contentType: VaultBackup.contentType,
-                      defaultFilename: VaultBackup.fileName()) { result in
-            if case .success = result { model.toast = String(localized: "Sicherung gespeichert") }
-            document = nil
-        }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [VaultBackup.contentType, .data]) { result in
-            if case .success(let url) = result { step = .restore(url) }
-        }
+            .fileExporter(isPresented: $flow.exporting, document: flow.document, contentType: VaultBackup.contentType,
+                          defaultFilename: VaultBackup.fileName()) { result in
+                if case .success = result { model.toast = String(localized: "Sicherung gespeichert") }
+                flow.document = nil
+            }
+            .fileImporter(isPresented: $flow.importing, allowedContentTypes: [VaultBackup.contentType, .data]) { result in
+                if case .success(let url) = result { flow.step = .restore(url) }
+            }
     }
+}
+
+extension View {
+    func vaultBackupPresenter() -> some View { modifier(VaultBackupPresenter()) }
 }
 
 /// Asks for the backup password: twice when saving, once (with a warning)

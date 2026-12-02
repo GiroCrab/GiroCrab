@@ -44,23 +44,22 @@ class StandingOrderRhythmTest {
     /** A run inside the window needs no note; the card prints the date. */
     @Test
     fun aReportedRunNeedsNoNote() {
-        val o = order().copy(nextDate = LocalDate.parse("2026-12-01"))
-        assertNull(o.noNextRunNote(LocalDate.parse("2026-11-26")))
+        assertNull(order().noNextRunNote(LocalDate.parse("2026-12-01"), LocalDate.parse("2026-11-26")))
     }
 
-    /** Only a bank-reported last execution strictly before today makes an order ended. */
+    /** Only an end date strictly before today makes an order ended. */
     @Test
     fun onlyAReportedLastExecutionBeforeTodayMeansEnded() {
         val today = LocalDate.parse("2026-11-26")
-        assertEquals("keine (beendet)", order().copy(lastDate = LocalDate.parse("2026-06-01")).noNextRunNote(today))
-        // Ran today or announced for the future: the card does not claim the order has ended.
-        assertEquals("kein Termin im Zeitfenster", order().copy(lastDate = today).noNextRunNote(today))
-        assertEquals("kein Termin im Zeitfenster", order().copy(lastDate = today.plusDays(1)).noNextRunNote(today))
+        assertEquals("keine (beendet)", order().copy(lastDate = LocalDate.parse("2026-06-01")).noNextRunNote(null, today))
+        // The window ends today or later: the card does not claim the order has ended.
+        assertEquals("kein Termin im Zeitfenster", order().copy(lastDate = today).noNextRunNote(null, today))
+        assertEquals("kein Termin im Zeitfenster", order().copy(lastDate = today.plusDays(1)).noNextRunNote(null, today))
     }
 
     /** An open order without a run in the 400-day window is not ended. */
     @Test
     fun anOpenOrderWithoutRunIsNotCalledEnded() {
-        assertEquals("kein Termin im Zeitfenster", order().noNextRunNote(LocalDate.parse("2026-11-26")))
+        assertEquals("kein Termin im Zeitfenster", order().noNextRunNote(null, LocalDate.parse("2026-11-26")))
     }
 }

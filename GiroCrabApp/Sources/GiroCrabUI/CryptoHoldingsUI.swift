@@ -24,12 +24,9 @@ struct CryptoPositionRequest: Identifiable {
     let accountId: Int64
     var previousSymbol: String?
     var quantity: Double = 0
-    /// Per unit in EUR cents.
-    var purchaseCents: Int64?
 
     static func edit(accountId: Int64, _ p: DepotPosition) -> CryptoPositionRequest {
-        CryptoPositionRequest(accountId: accountId, previousSymbol: p.holding.wkn, quantity: p.holding.quantity,
-                              purchaseCents: p.holding.purchasePriceCents > 0 ? p.holding.purchasePriceCents : nil)
+        CryptoPositionRequest(accountId: accountId, previousSymbol: p.holding.wkn, quantity: p.holding.quantity)
     }
 }
 
@@ -164,6 +161,8 @@ struct CryptoPositionSheet: View {
     /// The quantity as prefilled: unchanged, the stored (unrounded) quantity is saved.
     @State private var prefilledQuantity = ""
     @State private var purchaseText = ""
+    /// The stored purchase price and how it was prefilled: unchanged, the stored one is saved.
+    @State private var stored: (text: String, price: Double)?
     @State private var busy = false
     @State private var error: String?
     /// The vault the sheet was opened for: a save never reaches another one.
@@ -175,11 +174,12 @@ struct CryptoPositionSheet: View {
         return NumberText.double(quantityText).flatMap { $0 > 0 ? $0 : nil }
     }
     /// `.some(nil)` = no purchase price; nil = not a valid amount.
-    private var purchase: Int64?? {
+    private var purchase: Double?? {
         let t = purchaseText.trimmingCharacters(in: .whitespaces)
         if t.isEmpty { return .some(nil) }
-        guard let c = Money.parseCents(t), c >= 0 else { return nil }
-        return .some(c)
+        if let stored, t == stored.text { return .some(stored.price) }
+        guard let price = NumberText.price(t), price >= 0 else { return nil }
+        return .some(price)
     }
     private var valid: Bool { !ticker.isEmpty && quantity != nil && purchase != nil }
 
@@ -195,8 +195,9 @@ struct CryptoPositionSheet: View {
                     .sensitive(.amounts)
                     .onSubmit(save)
             }
-            // save() works with the values it started with: no edits while it runs
-            .disabled(busy)
+            // save() works with the values it started with: no edits while it runs, and none
+            // before the stored purchase price is filled in
+            .disabled(busy || pin == nil)
             if !quantityText.isEmpty, quantity == nil {
                 Text("Bitte eine Stückzahl größer als 0 eingeben.").foregroundStyle(Theme.negative).appFont(.caption)
             }
@@ -221,9 +222,28 @@ struct CryptoPositionSheet: View {
                 quantityText = NumberText.format(request.quantity, digits: 8)
                 prefilledQuantity = quantityText
             }
-            if let c = request.purchaseCents { purchaseText = Money.plain(c) }
-            pin = model.pinVault()
         }
+        .task { await prefill() }
+    }
+
+    /// The depot row holds the purchase price in whole cents only: the unrounded one is read here.
+    /// `pin` is set afterwards, so a save can't run before (and drop it).
+    private func prefill() async {
+        guard let opened = model.pinVault() else { return }
+        if let previous = request.previousSymbol {
+            do {
+                let accountId = request.accountId
+                let positions = try await opened.run { try $0.listCryptoPositions(accountId: accountId) }
+                if let price = positions.first(where: { $0.symbol == previous })?.purchasePriceEur {
+                    purchaseText = NumberText.formatPrice(price)
+                    stored = (purchaseText, price)
+                }
+            } catch {
+                self.error = describe(error)
+                return
+            }
+        }
+        pin = opened
     }
 
     private func save() {
@@ -249,7 +269,7 @@ struct CryptoPositionSheet: View {
             do {
                 try await pin.run {
                     try $0.saveCryptoPosition(accountId: r.accountId, previousSymbol: r.previousSymbol, symbol: ticker,
-                                              quantity: quantity, purchasePriceCents: purchase)
+                                              quantity: quantity, purchasePriceEur: purchase)
                 }
                 busy = false
                 guard model.isCurrent(pin) else {

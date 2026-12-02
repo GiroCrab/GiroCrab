@@ -281,9 +281,16 @@ impl FinTsConnector {
         self.negotiated(tx).is_some()
     }
 
+    /// HKTAN version of the open dialog (fixed at its init, #2276); outside a dialog the
+    /// learned one.
+    pub(super) fn hktan_version(&self) -> u32 {
+        self.dialog_hktan_version
+            .unwrap_or_else(|| self.learned_hktan_version())
+    }
+
     /// HKTAN version for the chosen two-step function: the HITANS version that describes it,
     /// else the highest both sides support (#1641).
-    pub(super) fn hktan_version(&self) -> u32 {
+    pub(super) fn learned_hktan_version(&self) -> u32 {
         self.st
             .tan_function_versions
             .get(&self.st.sec_func)

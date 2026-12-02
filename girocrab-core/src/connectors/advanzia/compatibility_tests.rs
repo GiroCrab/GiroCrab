@@ -136,7 +136,7 @@ fn old_postings_keep_their_ids_edits_splits_and_documents_without_duplicates() {
     assert_eq!(db.execute("INSERT OR IGNORE INTO transactions(account_id,external_id,booking_date,amount_cents) VALUES (?1,?2,'2026-11-12',-2098)",params![account,compatibility::legacy_id(false,"new")]).unwrap(),0);
 }
 #[test]
-fn old_holds_are_pending_and_settle_once_with_their_metadata() {
+fn old_holds_keep_their_ids_and_are_removed_without_transferring_edits() {
     let (v, id, _dir) = setup();
     let account = legacy(&v, id);
     let hold = old_row(&v, account, true, "hold");
@@ -163,7 +163,7 @@ fn old_holds_are_pending_and_settle_once_with_their_metadata() {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!(edits, ("invented note".into(), 1));
+    assert_eq!(edits, (String::new(), 0));
     drop(db);
     import(&v, id, None, vec![pending("hold"), posted("post")]).unwrap();
     assert_eq!(rows(&v).len(), 2);
@@ -330,51 +330,46 @@ fn multiple_bound_legacy_accounts_cannot_be_silently_combined() {
     assert!(rows(&v).is_empty());
 }
 #[test]
-fn partial_history_keeps_old_holds_and_splits_prevent_automatic_settlement() {
+fn a_released_legacy_hold_is_hidden_even_with_a_split_or_tag() {
     let (v, id, _dir) = setup();
     let account = legacy(&v, id);
     let hold = old_row(&v, account, true, "hold");
-    v.db()
-        .unwrap()
-        .execute(
-            "INSERT INTO transaction_splits(transaction_id,amount_cents,uuid,position) VALUES (?1,-2098,'part-1',0)",
-            [hold],
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO transaction_splits(transaction_id,amount_cents,uuid,position) VALUES (?1,-2098,'part-1',0)",
+        [hold],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO tags(uuid,name,sort_order,updated_ms) VALUES ('fictional-tag','Fictional tag',0,1)",
+        [],
+    )
+    .unwrap();
+    let tag = db.last_insert_rowid();
+    drop(db);
+    v.set_booking_tags(hold, vec![tag]).unwrap();
+
+    import(&v, id, Some(account), vec![pending("hold")]).unwrap();
+    assert_eq!(v.advanzia_open_holds(id).unwrap()[0].id, hold);
+    import(&v, id, None, vec![posted("purchase")]).unwrap();
+    assert!(v.advanzia_open_holds(id).unwrap().is_empty());
+
+    let db = v.db().unwrap();
+    let (stored_split, stored_tag, posted_tag): (bool, bool, bool) = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id=?1),
+                    EXISTS(SELECT 1 FROM transaction_tags WHERE transaction_id=?1),
+                    EXISTS(SELECT 1 FROM transaction_tags x JOIN transactions t ON t.id=x.transaction_id WHERE t.account_id=?2 AND t.deleted_ms IS NULL)",
+            params![hold, account],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
-    import(&v, id, Some(account), vec![r#"{"transactions":[]}"#.into()]).unwrap();
-    assert_eq!(v.advanzia_open_holds(id).unwrap().len(), 1);
-    import(&v, id, None, vec![posted("new")]).unwrap();
-    assert!(rows(&v).iter().all(|r| r.3.is_none()));
-    assert!(v.discard_advanzia_hold(id, hold).is_err());
-}
+    assert_eq!((stored_split, stored_tag, posted_tag), (true, true, false));
+    drop(db);
 
-#[test]
-fn settlement_preserves_tags_on_the_posted_booking() {
-    let (v, id, _dir) = setup();
-    let account = legacy(&v, id);
-    let hold = old_row(&v, account, true, "tagged-hold");
-    let tag = {
-        let db = v.db().unwrap();
-        db.execute("INSERT INTO tags(uuid,name,sort_order,updated_ms) VALUES ('fictional-tag','Fictional tag',0,1)", []).unwrap();
-        db.last_insert_rowid()
-    };
-    v.set_booking_tags(hold, vec![tag]).unwrap();
-    import(&v, id, Some(account), vec![posted("posted-with-tag")]).unwrap();
-    let db = v.db().unwrap();
-    let moved: (i64, i64) = db.query_row(
-        "SELECT x.tag_id,t.tags_ms FROM transactions t JOIN transaction_tags x ON x.transaction_id=t.id WHERE t.account_id=?1 AND t.deleted_ms IS NULL",
-        [account], |r| Ok((r.get(0)?,r.get(1)?)),
-    ).unwrap();
-    assert_eq!(moved.0, tag);
-    assert!(moved.1 > 1);
-    assert!(
-        db.query_row(
-            "SELECT deleted_ms IS NOT NULL FROM transactions WHERE id=?1",
-            [hold],
-            |r| r.get::<_, bool>(0)
-        )
-        .unwrap()
-    );
+    import(&v, id, None, vec![pending("hold")]).unwrap();
+    assert_eq!(v.advanzia_open_holds(id).unwrap()[0].id, hold);
+    assert_eq!(rows(&v).len(), 2);
 }
 
 #[test]

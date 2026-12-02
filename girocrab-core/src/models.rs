@@ -100,6 +100,9 @@ pub enum ConnectorKind {
     /// AirPlus Corporate Card (#1143): booked card bookings via the business travel portal,
     /// authenticated inside the embedded browser (SMS TAN).
     AirPlus,
+    /// BW-Bank credit cards via "Kartenservice online", the card portal's JSON API
+    /// (card number + PIN, unofficial; #2084).
+    BwBankCard,
 }
 
 impl ConnectorKind {
@@ -145,6 +148,7 @@ impl ConnectorKind {
             ConnectorKind::GoAndGrow => "goandgrow",
             ConnectorKind::AirPlus => "airplus",
             ConnectorKind::AyvensBank => "ayvens",
+            ConnectorKind::BwBankCard => "bwbank",
         }
     }
     pub fn from_str(s: &str) -> Option<Self> {
@@ -219,6 +223,7 @@ impl ConnectorKind {
             ConnectorKind::GoAndGrow,
             ConnectorKind::AirPlus,
             ConnectorKind::AyvensBank,
+            ConnectorKind::BwBankCard,
         ]
     }
 }
@@ -628,14 +633,24 @@ pub struct CategoryRoleChoice {
 /// `inherited_role` (`Category.inherited_role`): "inherit" first, then every role. A role
 /// without effect yet (`Income`, `Salary`) says so in its label (ADR 0003). Every front end
 /// shows this list as it is.
+///
+/// "Inherit" names where the role comes from: the parent category (`has_parent`, i.e.
+/// `Category.parent_id` is set), else the default. Not "Erben": in German that reads as
+/// inheriting money.
 pub fn category_role_choices(
     role: Option<CategoryRole>,
     inherited_role: CategoryRole,
+    has_parent: bool,
 ) -> Vec<CategoryRoleChoice> {
     use CategoryRole::*;
+    let inherited = inherited_role.label();
     let inherit = CategoryRoleChoice {
         role: None,
-        label: crate::i18n::trf("Erben (aktuell: {0})", &[&inherited_role.label()]),
+        label: if has_parent {
+            crate::i18n::trf("Wie übergeordnete Kategorie (aktuell: {0})", &[&inherited])
+        } else {
+            crate::i18n::trf("Standard ({0})", &[&inherited])
+        },
         selected: role.is_none(),
     };
     let roles = [Consumption, Income, Salary, Investment, Loan, Neutral]

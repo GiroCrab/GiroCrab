@@ -245,7 +245,7 @@ struct SidebarView: View {
                     Button("Neue Kontengruppe …", systemImage: "folder.badge.plus") { model.groupDialog = .create() }
                     Divider()
                     Button("Neue Kategorie …", systemImage: "tag") { model.newCategoryRequest = NewCategoryRequest(parent: selectedCategoryID) }
-                    Button("Neue Kategoriengruppe …", systemImage: "tag.circle") { model.newCategoryRequest = NewCategoryRequest(parent: nil) }
+                    Button("Neue Hauptkategorie", systemImage: "tag.circle") { model.newCategoryRequest = NewCategoryRequest(parent: nil) }
                 } label: {
                     Image(systemName: "plus").frame(width: 24, height: 18).contentShape(Rectangle())
                 }
@@ -665,6 +665,19 @@ struct SidebarView: View {
         Button("Neue Unterkategorie …", systemImage: "plus") { model.newCategoryRequest = NewCategoryRequest(parent: category.id) }
         if showBudgets {
             Button("Monatsbudget festlegen …", systemImage: "gauge.with.dots.needle.67percent") { budgetCategory = IDBox(id: category.id) }
+        }
+        // the core builds and localizes the entries (#931): shown as they are
+        Menu("Rolle in Auswertungen", systemImage: "chart.pie") {
+            ForEach(categoryRoleChoices(
+                role: category.role, inheritedRole: category.inheritedRole, hasParent: category.parentId != nil
+            ), id: \.label) { choice in
+                Toggle(isOn: Binding(
+                    get: { choice.selected },
+                    set: { _ in model.setCategoryRole(category.id, choice.role) }
+                )) {
+                    Text(verbatim: choice.label)
+                }
+            }
         }
         Divider()
         Button("Kategorie löschen …", systemImage: "trash", role: .destructive) { dialog = .deleteCategory(category) }
