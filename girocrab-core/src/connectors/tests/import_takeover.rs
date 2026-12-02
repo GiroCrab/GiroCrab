@@ -356,3 +356,89 @@ fn a_deleted_duplicate_stays_deleted_outside_the_psd2_case() {
     drop(v);
     std::fs::remove_file(path).ok();
 }
+
+/// Two imported accounts without a connection share the fetched IBAN: the first
+/// sync takes over neither, also not through the fallback for unlinked accounts
+/// (#2283), and adds the fetched account on its own.
+#[test]
+fn the_first_sync_does_not_guess_between_two_imported_accounts_with_one_iban() {
+    let (v, path) = vault("girocrab-takeover-tie");
+    let a = imported(&v, None, "moneymoney-db:1", CARD_IBAN, "checking");
+    let b = imported(&v, None, "moneymoney-db:2", CARD_IBAN, "checking");
+    let conn = v
+        .add_bank_connection(ConnectorKind::FordMoney, String::new(), "login".into())
+        .unwrap();
+    let fetch = FetchResult {
+        accounts: vec![remote("fordmoney:1", CARD_IBAN, AccountKind::Checking)],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FordMoney, conn, fetch).unwrap();
+    let accounts = live(&v);
+    assert!(accounts.iter().any(|(id, c, _)| *id == a && *c == -1));
+    assert!(accounts.iter().any(|(id, c, _)| *id == b && *c == -1));
+    assert_eq!(accounts.len(), 3, "{accounts:?}");
+    drop(v);
+    std::fs::remove_file(path).ok();
+}
+
+/// MoneyMoney import, then a new FinTS login of the same bank (#2283): the
+/// imported account on the import's own FinTS connection, which never synced,
+/// is neither held back for the user's choice nor duplicated.
+#[test]
+fn a_new_fints_login_takes_over_the_account_of_the_unsynced_import_connection() {
+    let (v, path) = vault("girocrab-takeover-fints");
+    let fints = |login: &str| {
+        v.add_fints_connection(
+            "10020030".into(),
+            "https://fints.example".into(),
+            "Testbank".into(),
+            login.into(),
+            String::new(),
+        )
+        .unwrap()
+    };
+    let import = fints("imported");
+    let account = imported(
+        &v,
+        Some(import),
+        "moneymoney-db:1",
+        SAVINGS_IBAN,
+        "checking",
+    );
+    let new = fints("new");
+    let fetch = FetchResult {
+        accounts: vec![remote(SAVINGS_IBAN, SAVINGS_IBAN, AccountKind::Checking)],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, new, fetch).unwrap();
+    assert_eq!(live(&v), vec![(account, new, "Imported".to_string())]);
+    drop(v);
+    std::fs::remove_file(path).ok();
+}
+
+/// The fallback for unlinked accounts never takes one in another currency.
+#[test]
+fn an_unlinked_account_in_another_currency_is_not_taken_over() {
+    let (v, path) = vault("girocrab-takeover-currency");
+    let usd = imported(&v, None, "moneymoney-db:1", CARD_IBAN, "checking");
+    v.db()
+        .unwrap()
+        .execute("UPDATE accounts SET currency = 'USD' WHERE id = ?1", [usd])
+        .unwrap();
+    let conn = v
+        .add_bank_connection(ConnectorKind::FordMoney, String::new(), "login".into())
+        .unwrap();
+    let fetch = FetchResult {
+        accounts: vec![remote("fordmoney:1", CARD_IBAN, AccountKind::Checking)],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FordMoney, conn, fetch).unwrap();
+    let accounts = live(&v);
+    assert!(
+        accounts.iter().any(|(id, c, _)| *id == usd && *c == -1),
+        "{accounts:?}"
+    );
+    assert_eq!(accounts.len(), 2, "{accounts:?}");
+    drop(v);
+    std::fs::remove_file(path).ok();
+}

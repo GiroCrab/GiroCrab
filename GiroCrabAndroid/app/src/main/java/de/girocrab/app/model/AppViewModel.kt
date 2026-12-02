@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 enum class VaultState { Locked, Demo, Own }
@@ -23,6 +25,8 @@ data class AppUiState(
     /** True once the own vault may contain real data; demo must then never overwrite it. */
     val vaultMayHoldRealData: Boolean = false,
     val loading: Boolean = false,
+    /** A write through the core plus the reload behind it is running (#1430). */
+    val saving: Boolean = false,
     val privacyMode: Boolean = false,
     /**
      * #1428 (2.5): the app left the foreground. The vault stays open and the data stays loaded —
@@ -81,6 +85,15 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     private var pendingBackgroundLock = false
     /** Set in [onCleared]; a late import result must never resurrect a dead owner. */
     private var cleared = false
+
+    /** The last write queued through the core; tests wait on it instead of guessing at timing. */
+    var lastWrite: Job? = null
+        private set
+    /**
+     * One write and its reload at a time. Two overlapping runs would interleave the commit and the
+     * snapshot, and the older snapshot could then land last and undo the newer write on screen.
+     */
+    private val writeLock = Mutex()
 
     init { bootstrap() }
 
@@ -255,13 +268,120 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     private fun editBooking(id: String, f: (Booking) -> Booking) =
         editData { d -> d.copy(bookings = d.bookings.map { if (it.id == id) f(it) else it }) }
 
-    fun setCategory(bookingId: String, categoryId: String?) =
-        editBooking(bookingId) { it.copy(categoryId = categoryId, categoryByRule = false) }
+    /**
+     * Writes through the core and reloads the snapshot afterwards: the core is the truth, and the
+     * reload is what the reference client does after every edit (`AppModel+Editing.swift`,
+     * `reloadAll`). Nothing is applied optimistically — a failed write leaves the visible data
+     * exactly as the vault stores it and reports the message, so the UI never shows a value the
+     * vault does not have (#1430).
+     *
+     * A demo snapshot has no handle; [local] then stays the only truth, as before.
+     */
+    private fun writeThrough(
+        what: String,
+        local: (VaultSnapshot) -> VaultSnapshot,
+        write: (OwnVault) -> Unit,
+    ) {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            editData(local)
+            return
+        }
+        queueWrite(what, write)
+    }
 
-    fun toggleTag(bookingId: String, tagId: String) =
-        editBooking(bookingId) { it.copy(tagIds = if (tagId in it.tagIds) it.tagIds - tagId else it.tagIds + tagId) }
+    /** Queues one core write plus its reload; the next one waits for it. */
+    private fun queueWrite(what: String, write: (OwnVault) -> Unit) {
+        val vault = ownVault ?: return
+        lastWrite = viewModelScope.launch { runWrite(what, vault, write) }
+    }
 
-    fun toggleBookingChecked(id: String) = editBooking(id) { it.copy(checked = !it.checked) }
+    /**
+     * Runs [write] on the IO thread and replaces the snapshot with what the core reports
+     * afterwards. The handle is pinned for the duration: if another vault was adopted meanwhile
+     * (import after an unlock) or the app locked, the result belongs to nobody and is dropped —
+     * the same `pinVault`/`isCurrent` shape the Apple client uses.
+     */
+    private suspend fun runWrite(what: String, vault: OwnVault, write: (OwnVault) -> Unit): Boolean =
+        writeLock.withLock {
+            _state.update { it.copy(saving = true, error = null) }
+            try {
+                val outcome: Result<VaultSnapshot> = withContext(Dispatchers.IO) {
+                    try {
+                        write(vault)
+                        Result.success(vault.snapshot())
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
+                // A lock or a second adoption happened meanwhile: this snapshot belongs to nobody.
+                if (cleared || ownVault !== vault) return@withLock false
+                outcome.fold(
+                    onSuccess = { snapshot ->
+                        ownSnapshot = snapshot
+                        // The demo may have replaced the screen while the write ran (`showDemo`):
+                        // own data must not land under the demo banner.
+                        _state.update { if (it.vaultState == VaultState.Own) it.copy(data = snapshot) else it }
+                        true
+                    },
+                    onFailure = { e ->
+                        _state.update { it.copy(error = errorText(what, e)) }
+                        false
+                    },
+                )
+            } finally {
+                // The flag is cleared while the lock is still held, so the next write's `true` cannot
+                // be overwritten by this one — and a cancelled write does not leave it stuck on.
+                if (!cleared) _state.update { it.copy(saving = false) }
+            }
+        }
+
+    /** Core ids are numeric; a demo id here would write to the wrong row, so it fails loudly. */
+    private fun coreId(id: String): Long =
+        id.toLongOrNull() ?: throw IllegalStateException("„$id“ ist keine Kern-Id")
+
+    private fun errorText(what: String, e: Throwable): String =
+        "$what fehlgeschlagen: " + (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
+
+    fun setCategory(bookingId: String, categoryId: String?) = writeThrough(
+        "Kategorie speichern",
+        local = { d ->
+            d.copy(
+                bookings = d.bookings.map {
+                    if (it.id == bookingId) it.copy(categoryId = categoryId, categoryByRule = false) else it
+                },
+            )
+        },
+    ) { v -> v.setTransactionCategory(coreId(bookingId), categoryId?.let(::coreId)) }
+
+    /**
+     * The tag set is replaced as a whole in the core, so it is computed inside the write — under
+     * the lock, after the previous write's reload. Two quick taps therefore both count; reading the
+     * still-displayed state would let the second write drop the first tag.
+     */
+    fun toggleTag(bookingId: String, tagId: String) = writeThrough(
+        "Tag speichern",
+        local = { d ->
+            d.copy(bookings = d.bookings.map { if (it.id == bookingId) it.copy(tagIds = flipped(it.tagIds, tagId)) else it })
+        },
+    ) { v -> v.setBookingTags(coreId(bookingId), flipped(storedTags(bookingId), tagId).map(::coreId)) }
+
+    /** Same reason as [toggleTag]: the flip has to see what the vault holds, not what is drawn. */
+    fun toggleBookingChecked(id: String) = writeThrough(
+        "Häkchen speichern",
+        local = { d -> d.copy(bookings = d.bookings.map { if (it.id == id) it.copy(checked = !it.checked) else it }) },
+    ) { v -> v.setTransactionChecked(coreId(id), !storedChecked(id)) }
+
+    private fun flipped(tags: Set<String>, tagId: String): Set<String> =
+        if (tagId in tags) tags - tagId else tags + tagId
+
+    private fun storedTags(bookingId: String): Set<String> =
+        _state.value.data.bookings.firstOrNull { it.id == bookingId }?.tagIds ?: emptySet()
+
+    private fun storedChecked(id: String): Boolean =
+        _state.value.data.bookings.firstOrNull { it.id == id }?.checked ?: true
 
     /** Books a SEPA transfer as an outgoing booking and reduces the account balance (Demo/Own). */
     fun submitTransfer(draft: SepaTransferDraft) {
@@ -280,35 +400,61 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         }
     }
 
-    fun setNote(bookingId: String, note: String) = editBooking(bookingId) { it.copy(note = note) }
+    /**
+     * The note comes from the sheet's field, which saves when it is left (`NoteField`, like the
+     * Apple client). It therefore goes straight to the core — no debounce, so nothing typed can be
+     * lost by a lock inside a pause.
+     */
+    fun setNote(bookingId: String, note: String) = writeThrough(
+        "Notiz speichern",
+        local = { d -> d.copy(bookings = d.bookings.map { if (it.id == bookingId) it.copy(note = note) else it }) },
+    ) { v -> v.updateTransactionNote(coreId(bookingId), note) }
 
     fun setSplits(bookingId: String, splits: List<SplitPart>) = editBooking(bookingId) { it.copy(splits = splits) }
 
     fun addTag(name: String, colorHex: Long = 0xFF1976D2) {
         if (name.isBlank()) return
-        editData { it.copy(tags = it.tags + Tag("t_${System.nanoTime()}", name.trim(), colorHex)) }
+        writeThrough(
+            "Tag anlegen",
+            local = { it.copy(tags = it.tags + Tag("t_${System.nanoTime()}", name.trim(), colorHex)) },
+        ) { v -> v.createTag(name.trim(), VaultSnapshotMapper.hex(colorHex)) }
     }
 
-    fun deleteTag(tagId: String) = editData { d ->
-        d.copy(
-            tags = d.tags.filterNot { it.id == tagId },
-            bookings = d.bookings.map { it.copy(tagIds = it.tagIds - tagId) },
-            rules = d.rules.map { it.copy(tagIds = it.tagIds - tagId) },
-        )
-    }
+    fun deleteTag(tagId: String) = writeThrough(
+        "Tag löschen",
+        local = { d ->
+            d.copy(
+                tags = d.tags.filterNot { it.id == tagId },
+                bookings = d.bookings.map { it.copy(tagIds = it.tagIds - tagId) },
+                rules = d.rules.map { it.copy(tagIds = it.tagIds - tagId) },
+            )
+        },
+    ) { v -> v.deleteTag(coreId(tagId)) }
 
     fun addCategory(name: String, colorHex: Long = 0xFF607D8B, parentId: String? = null) {
         if (name.isBlank()) return
-        editData { it.copy(categories = it.categories + Category("c_${System.nanoTime()}", name.trim(), parentId, colorHex)) }
+        writeThrough(
+            "Kategorie anlegen",
+            local = {
+                it.copy(categories = it.categories + Category("c_${System.nanoTime()}", name.trim(), parentId, colorHex))
+            },
+        ) { v ->
+            // The Android card draws no SF symbol; the core stores its own default for an empty one.
+            v.createCategory(name.trim(), parentId?.let(::coreId), "", VaultSnapshotMapper.hex(colorHex))
+        }
     }
 
-    fun deleteCategory(categoryId: String) = editData { d ->
-        d.copy(
-            categories = d.categories.filterNot { it.id == categoryId }.map { if (it.parentId == categoryId) it.copy(parentId = null) else it },
-            bookings = d.bookings.map { if (it.categoryId == categoryId) it.copy(categoryId = null) else it },
-            rules = d.rules.filterNot { it.categoryId == categoryId },
-        )
-    }
+    fun deleteCategory(categoryId: String) = writeThrough(
+        "Kategorie löschen",
+        local = { d ->
+            d.copy(
+                categories = d.categories.filterNot { it.id == categoryId }
+                    .map { if (it.parentId == categoryId) it.copy(parentId = null) else it },
+                bookings = d.bookings.map { if (it.categoryId == categoryId) it.copy(categoryId = null) else it },
+                rules = d.rules.filterNot { it.categoryId == categoryId },
+            )
+        },
+    ) { v -> v.deleteCategory(coreId(categoryId)) }
 
     fun upsertRule(rule: Rule) = editData { d ->
         val exists = d.rules.any { it.id == rule.id }
