@@ -684,6 +684,8 @@ impl BankConnector for FinTsConnector {
             // Holdings asked for and not read, or none offered: no other figure (HKSAL, the
             // closing balance of the bookings) stands in for the value of a depot (#1743).
             let mut depot_value_unknown = false;
+            // the 0 set here for a debit card (#967) is not the bank's figure
+            let mut debit_card = false;
 
             // --- Balance (HKSAL), only if the account allows it
             let hksal = self.bank_supports("HKSAL") && allowed("HKSAL");
@@ -823,6 +825,7 @@ impl BankConnector for FinTsConnector {
                 }
                 // a debit card adds nothing to the overview and the totals (#967)
                 balance = accounts::card_balance(kind, balance);
+                debit_card = kind == AccountKind::Checking;
             } else {
                 let can_camt = self.bank_supports("HKCAZ")
                     && allowed("HKCAZ")
@@ -973,7 +976,7 @@ impl BankConnector for FinTsConnector {
                 result.balances_unknown.push(label.clone());
             }
             // also a 0: a settled card must not keep the amount it showed before
-            if balance.is_some() {
+            if balance.is_some() && !debit_card {
                 result.balances_reported.push(label.clone());
             }
             let name = upd

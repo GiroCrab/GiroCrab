@@ -3988,3 +3988,25 @@ async fn a_card_balance_of_zero_is_a_reported_balance() {
         vec![r.accounts[0].external_ref.clone()]
     );
 }
+
+#[tokio::test]
+async fn the_zero_of_a_debit_card_is_not_a_reported_balance() {
+    // the connector sets it itself: a debit card the user keeps as a credit card
+    // must not lose its stored amount to it
+    let (url, _) = mock_bank(vec![ACCEPT]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"DKKKU": [2]}, "tan_required": {}});
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc(
+        "5232000011112222",
+        "",
+        "",
+        "Visa Debit",
+        &["DKKKU"],
+    )];
+
+    let r = c.fetch(&test_ctx()).await.unwrap();
+
+    assert_eq!(r.accounts[0].kind, AccountKind::Checking);
+    assert_eq!(r.accounts[0].balance_cents, 0);
+    assert!(r.balances_reported.is_empty());
+}
