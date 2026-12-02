@@ -219,6 +219,109 @@ class AppViewModelTransferTest {
         )
     }
 
+    /**
+     * #2311 review: `transferBusy` is false while a code or the name check waits for the user, but the
+     * run is open. A second start would replace its handle and leave the bank's order unreachable.
+     */
+    @Test
+    fun anOpenRunBlocksASecondStart() {
+        val vm = AppViewModel()
+        val vault = TransferVault(
+            steps = listOf(
+                TransferStep.NeedsChallenge(challenge(ChallengeKind.CODE)),
+                TransferStep.Finished(TransferOutcome(instant = false, endToEndId = "GC1", recordError = null)),
+            ),
+        )
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+
+        vm.startTransfer(draft())
+        await(vm)
+        assertFalse("waiting for the code is not busy", vm.state.value.transferBusy)
+
+        vm.startTransfer(draft())
+        await(vm)
+
+        assertEquals("only the first run reached the core", 1, vault.begins.size)
+        assertEquals("Es läuft bereits eine Überweisung.", vm.state.value.error)
+
+        // The open run stays reachable: the same session still takes the code.
+        vm.submitTransferCode("123456")
+        await(vm)
+        assertEquals("the code went to the running session", listOf("123456"), vault.codes)
+        assertEquals("Überweisung freigegeben und vorgemerkt", vm.state.value.transferDone)
+    }
+
+    /**
+     * #2311 review: the deadline must not fire before the last poll. The core's final poll is where an
+     * approval turns into Finished — expiring first told the user to restart a transfer the bank had
+     * already taken.
+     */
+    @Test
+    fun theLastPollCountsEvenAfterTheLocalDeadline() {
+        val vm = AppViewModel()
+        val vault = TransferVault(
+            steps = listOf(
+                TransferStep.NeedsChallenge(challenge(ChallengeKind.PUSH, expiresSeconds = 0)),
+                TransferStep.Finished(TransferOutcome(instant = false, endToEndId = "GC2", recordError = null)),
+            ),
+        )
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+
+        vm.startTransfer(draft())
+        await(vm, timeoutMs = 15_000)
+
+        assertEquals("polled once, as the last word", 1, vault.polls)
+        assertNull("no expiry message although the deadline had passed", vm.state.value.error)
+        assertEquals("Überweisung freigegeben und vorgemerkt", vm.state.value.transferDone)
+    }
+
+    /**
+     * #2311 review: "sent, but not booked" must survive the reload behind the transfer — it used to sit
+     * in `error`, and the reload cleared it, so a payment without a booking looked like a clean one.
+     */
+    @Test
+    fun aSentButUnbookedTransferKeepsItsNoticeAcrossTheReload() {
+        val vm = AppViewModel()
+        val vault = TransferVault(
+            steps = listOf(
+                TransferStep.Finished(
+                    TransferOutcome(instant = false, endToEndId = "GC3", recordError = "Tresor gesperrt"),
+                ),
+            ),
+        )
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+
+        vm.startTransfer(draft())
+        await(vm)
+
+        assertEquals("the reload ran", 1, vault.reloads)
+        assertNull("the success line would hide the missing booking", vm.state.value.transferDone)
+        val notice = vm.state.value.transferSentNotBooked
+        assertNotNull("the missing booking is still shown after the reload", notice)
+        assertTrue("unexpected notice: $notice", notice!!.contains("Gesendet, aber nicht gebucht: Tresor gesperrt"))
+    }
+
+    /** #2311 review: a lock drops the session instead of leaving it open behind a closed vault. */
+    @Test
+    fun aLockRetiresTheOpenTransfer() {
+        val vm = AppViewModel()
+        val vault = TransferVault(steps = listOf(TransferStep.NeedsChallenge(challenge(ChallengeKind.CODE))))
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+
+        vm.startTransfer(draft())
+        await(vm)
+        assertNotNull("the bank waits for the code", vm.state.value.transferChallenge)
+
+        vm.lock()
+
+        assertEquals("the session was closed with the vault", 1, vault.closes)
+        assertNull("and nothing of it is left in the state", vm.state.value.transferChallenge)
+
+        // A late code belongs to nobody: without an open run there is nothing to send to.
+        vm.submitTransferCode("999999")
+        assertEquals("no code reached the core", emptyList<String>(), vault.codes)
+    }
+
     // ---- fixtures --------------------------------------------------------------------------
 
     private fun snapshotWithAccount() = VaultSnapshot(
@@ -248,14 +351,18 @@ class AppViewModelTransferTest {
         executionDate = null,
     )
 
-    private fun challenge(kind: ChallengeKind, pollSeconds: UInt = 1u) = TransferChallenge(
+    private fun challenge(
+        kind: ChallengeKind,
+        pollSeconds: UInt = 1u,
+        expiresSeconds: Int? = null,
+    ) = TransferChallenge(
         kind = kind,
         title = if (kind == ChallengeKind.PUSH) "Freigabe in der App" else "TAN eingeben",
         message = "Die Bank erwartet eine Freigabe.",
         methodName = "pushTAN",
         redirectUrl = null,
         image = null,
-        expiresInSeconds = null,
+        expiresInSeconds = expiresSeconds,
         pollIntervalSeconds = pollSeconds.toInt(),
     )
 
@@ -276,6 +383,7 @@ class AppViewModelTransferTest {
         var polls = 0
         var confirms = 0
         var cancelCalls = 0
+        var closes = 0
         private var index = 0
 
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun {
@@ -312,7 +420,9 @@ class AppViewModelTransferTest {
                 cancelCalls++
                 return cancels.getOrElse(cancelCalls - 1) { TransferCancel.Cancelled }
             }
-            override fun close() = Unit
+            override fun close() {
+                closes++
+            }
         }
 
         // --- everything the transfer path does not use ---------------------------------------

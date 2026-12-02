@@ -84,6 +84,11 @@ data class AppUiState(
     val transferUnknown: TransferUnknown? = null,
     /** A cancellation the bank did not confirm; `cancel` again re-checks before anything is resent. */
     val transferCancelNotice: TransferCancel? = null,
+    /**
+     * The bank took the order but the core could not store the booking. Own field instead of
+     * [error]: the reload after the transfer clears the error line, and this one has to stay (#2311).
+     */
+    val transferSentNotBooked: String? = null,
     /** One line about the last finished transfer. */
     val transferDone: String? = null,
 ) {
@@ -243,6 +248,10 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     }
 
     fun lock() {
+        // A running transfer belongs to the vault that is about to be closed: drop the session with
+        // it, and let no late answer of it land in the fresh state (#2311 review). Closing is not a
+        // cancellation — the bank is told nothing here.
+        retireTransfer()
         // Order matters: the handle has to go before the state, because closing fails when the
         // core no longer answers and the lock must not depend on it. The vault file is replaced by
         // "Wiederherstellen" right after this call — an open handle would still hold it.
@@ -289,6 +298,7 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     /** The activity is gone for good; the session handle must not outlive it. */
     override fun onCleared() {
         cleared = true
+        retireTransfer()
         closeOwnVault()
         super.onCleared()
     }
@@ -458,6 +468,12 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
 
     private var activeTransfer: TransferRun? = null
 
+    /**
+     * Counts up on every start, on a lock and on teardown. A late answer of an older run therefore
+     * finds no open run and writes nothing into the fresh state (#2311 review).
+     */
+    private var transferGeneration = 0
+
     /** Der laufende Überweisungslauf; die Tests warten darauf wie auf [lastWrite]. */
     var lastTransfer: Job? = null
 
@@ -475,7 +491,10 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
             }
             return
         }
-        if (_state.value.transferBusy) {
+        // `transferBusy` alone is too little (#2311 review): after an unconfirmed cancel, or while a
+        // code or the name check waits for the user, the run is open without the app being busy. A
+        // second start would replace its handle and leave the bank's order unreachable.
+        if (_state.value.transferBusy || activeTransfer != null) {
             _state.update { it.copy(error = "Es läuft bereits eine Überweisung.") }
             return
         }
@@ -504,18 +523,22 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
                 transferPayee = null,
                 transferInstantDeclined = null,
                 transferUnknown = null,
-                transferCancelNotice = null,
+                transferSentNotBooked = null,
             )
         }
+        val generation = ++transferGeneration
         lastTransfer = viewModelScope.launch {
             try {
                 val run = withContext(Dispatchers.IO) { vault.beginTransfer(request, pin, demo = false) }
                 activeTransfer = run
-                driveTransfer(run, run.start(), vault)
+                // The earlier "cancel not confirmed" notice only ends when this run really began: a
+                // refused start leaves it standing (#2311 review).
+                _state.update { it.copy(transferCancelNotice = null) }
+                driveTransfer(run, run.start(), vault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                failTransfer(e)
+                if (generation == transferGeneration) failTransfer(e)
             }
         }
     }
@@ -525,13 +548,14 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         val run = activeTransfer ?: return
         if (code.isBlank()) return
         _state.update { it.copy(transferBusy = true, error = null) }
+        val generation = transferGeneration
         lastTransfer = viewModelScope.launch {
             try {
-                driveTransfer(run, run.submitCode(code), ownVault)
+                driveTransfer(run, run.submitCode(code), ownVault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                failTransfer(e)
+                if (generation == transferGeneration) failTransfer(e)
             }
         }
     }
@@ -540,13 +564,14 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     fun confirmTransferPayee() {
         val run = activeTransfer ?: return
         _state.update { it.copy(transferBusy = true, transferPayee = null) }
+        val generation = transferGeneration
         lastTransfer = viewModelScope.launch {
             try {
-                driveTransfer(run, run.confirmPayee(), ownVault)
+                driveTransfer(run, run.confirmPayee(), ownVault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                failTransfer(e)
+                if (generation == transferGeneration) failTransfer(e)
             }
         }
     }
@@ -558,6 +583,7 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     fun cancelTransfer() {
         val run = activeTransfer ?: return
         _state.update { it.copy(transferBusy = true) }
+        val generation = transferGeneration
         lastTransfer = viewModelScope.launch {
             try {
                 when (val outcome = run.cancel()) {
@@ -580,7 +606,7 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                failTransfer(e)
+                if (generation == transferGeneration) failTransfer(e)
             }
         }
     }
@@ -593,6 +619,7 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
             transferInstantDeclined = null,
             transferCancelNotice = null,
             transferUnknown = null,
+            transferSentNotBooked = null,
             transferDone = null,
         )
     }
@@ -601,9 +628,17 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
      * Walks the core's state machine until it reaches something the user has to see. Polling steps
      * (push approval, longer downloads) wait for the bank instead of asking the user to do anything.
      */
-    private suspend fun driveTransfer(run: TransferRun, first: TransferStep, vault: OwnVault?) {
+    private suspend fun driveTransfer(
+        run: TransferRun,
+        first: TransferStep,
+        vault: OwnVault?,
+        generation: Int,
+    ) {
         var step = first
         while (true) {
+            // The vault was locked or the ViewModel torn down meanwhile: this run belongs to nobody
+            // any more and must not paint its steps into the fresh state (#2311 review).
+            if (generation != transferGeneration) return
             when (val current = step) {
                 is TransferStep.NeedsChallenge -> {
                     _state.update { it.copy(transferChallenge = current.challenge, transferPayee = null) }
@@ -655,32 +690,38 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         val expiresAt = challenge.expiresInSeconds?.let { System.currentTimeMillis() + it * 1_000L }
         while (true) {
             delay(interval)
+            // Ask before looking at the clock (#2311 review): the core's last poll is where an
+            // approval becomes Finished, InstantDeclined or OutcomeUnknown. Expiring before it would
+            // tell the user to start again although the bank may have taken the order.
+            val step = run.poll()
+            if (step !is TransferStep.StillWaiting) return step
             if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
                 // Not a success and not a failure of the app: the bank stopped waiting.
                 throw IllegalStateException("Die Freigabe ist abgelaufen. Bitte die Überweisung neu starten.")
             }
-            val step = run.poll()
-            if (step !is TransferStep.StillWaiting) return step
             _state.update { it.copy(transferChallenge = step.challenge) }
         }
     }
 
     private suspend fun finishTransfer(outcome: TransferOutcome, vault: OwnVault?) {
         closeTransfer()
+        val booked = outcome.recordError == null
         _state.update {
             it.copy(
                 transferBusy = false,
                 transferChallenge = null,
                 transferPayee = null,
                 transferCancelNotice = null,
-                transferDone = if (outcome.instant) {
-                    "Echtzeitüberweisung freigegeben und vorgemerkt"
-                } else {
-                    "Überweisung freigegeben und vorgemerkt"
+                // A booked transfer gets the success line; an unbooked one must not look like it.
+                transferDone = when {
+                    !booked -> null
+                    outcome.instant -> "Echtzeitüberweisung freigegeben und vorgemerkt"
+                    else -> "Überweisung freigegeben und vorgemerkt"
                 },
                 // The order went out but storing it failed: no booking exists, and it must not be sent
-                // again — the core says so in `record_error`.
-                error = outcome.recordError?.let { reason -> "Gesendet, aber nicht gebucht: $reason" },
+                // again — the core says so in `record_error`. Own field, because the reload below
+                // clears `error` (#2311 review).
+                transferSentNotBooked = outcome.recordError?.let { reason -> "Gesendet, aber nicht gebucht: $reason" },
             )
         }
         if (vault != null) runWrite("Überweisung laden", vault) { }
@@ -696,6 +737,18 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     private fun closeTransfer() {
         runCatching { activeTransfer?.close() }
         activeTransfer = null
+    }
+
+    /**
+     * Gives up the running session without asking the bank anything: a lock or a dead ViewModel must
+     * not report a cancellation it never received (#2311 review). The generation bump makes every
+     * late answer of that run write nothing, and the cancelled job stops the polling loop.
+     */
+    private fun retireTransfer() {
+        transferGeneration++
+        lastTransfer?.cancel()
+        lastTransfer = null
+        closeTransfer()
     }
 
     /**

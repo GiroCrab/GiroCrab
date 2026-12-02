@@ -49,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -384,7 +385,14 @@ fun PaymentsScreen(
     var mode by rememberSaveable { mutableStateOf(0) }
     var showTransfer by rememberSaveable { mutableStateOf(false) }
     var prefill by remember { mutableStateOf<EpcPayload?>(null) }
+    // The draft outlives the sheet (#2311 review): a refused start or a declined instant transfer
+    // closes it, and the user has to retype a 27-character IBAN otherwise. Cleared on success.
+    var retained by remember { mutableStateOf<SepaTransferDraft?>(null) }
     val masked = state.privacyMode
+
+    LaunchedEffect(state.transferDone) {
+        if (state.transferDone != null) retained = null
+    }
 
     Scaffold(
         modifier = modifier,
@@ -435,9 +443,10 @@ fun PaymentsScreen(
         TransferSheet(
             state = state,
             prefill = prefill,
+            initial = retained,
             today = today,
             onDismiss = { showTransfer = false },
-            onSubmit = { draft, pin -> onSubmitTransfer(draft, pin); showTransfer = false },
+            onSubmit = { draft, pin -> retained = draft; onSubmitTransfer(draft, pin); showTransfer = false },
             onScanQr = onScanQr?.let { scan -> { scan { raw -> parsePaymentInput(raw)?.let { prefill = it } } } },
             onPaste = { onPasteClipboard()?.let { raw -> parsePaymentInput(raw)?.let { prefill = it } } },
         )
@@ -773,6 +782,7 @@ private fun AccountDropdown(accounts: List<Account>, selectedId: String?, allowA
 private fun TransferSheet(
     state: AppUiState,
     prefill: EpcPayload?,
+    initial: SepaTransferDraft?,
     today: LocalDate,
     onDismiss: () -> Unit,
     onSubmit: (SepaTransferDraft, String) -> Unit,
@@ -781,13 +791,18 @@ private fun TransferSheet(
 ) {
     val payable = state.data.accounts.filter { it.iban != null && it.kind in setOf(AccountKind.Giro, AccountKind.CreditCard, AccountKind.Savings) }
     val known = remember(state.data) { knownRecipients(state) }
-    var accountId by remember { mutableStateOf(payable.firstOrNull()?.id) }
-    var recipient by remember(prefill) { mutableStateOf(prefill?.name.orEmpty()) }
-    var iban by remember(prefill) { mutableStateOf(prefill?.iban?.let(::formatIban).orEmpty()) }
-    var amount by remember(prefill) { mutableStateOf(prefill?.amountCents?.let { "%d,%02d".format(it / 100, it % 100) }.orEmpty()) }
-    var purpose by remember(prefill) { mutableStateOf(prefill?.purpose.orEmpty()) }
-    var instant by remember { mutableStateOf(false) }
-    var date by remember { mutableStateOf<LocalDate?>(null) }
+    var accountId by remember(initial) { mutableStateOf(initial?.accountId ?: payable.firstOrNull()?.id) }
+    var recipient by remember(prefill, initial) { mutableStateOf(prefill?.name ?: initial?.recipient.orEmpty()) }
+    var iban by remember(prefill, initial) {
+        mutableStateOf(prefill?.iban?.let(::formatIban) ?: initial?.iban?.let(::formatIban).orEmpty())
+    }
+    var amount by remember(prefill, initial) {
+        val cents = prefill?.amountCents ?: initial?.amountCents
+        mutableStateOf(cents?.let { "%d,%02d".format(it / 100, it % 100) }.orEmpty())
+    }
+    var purpose by remember(prefill, initial) { mutableStateOf(prefill?.purpose ?: initial?.purpose.orEmpty()) }
+    var instant by remember(initial) { mutableStateOf(initial?.instant == true) }
+    var date by remember(initial) { mutableStateOf(initial?.executionDate) }
     var pickDate by remember { mutableStateOf(false) }
     var suggestOpen by remember { mutableStateOf(false) }
     // Going out to the bank needs the PIN; empty means "use the one stored in the vault".
@@ -951,7 +966,7 @@ private fun TransferRunDialogs(
                 }
 
                 if (payee != null) {
-                    PayeeCheckBody(payee)
+                    PayeeCheckBody(payee, masked = state.privacyMode)
                 } else if (challenge != null) {
                     if (challenge.methodName.isNotBlank()) {
                         Text(challenge.methodName, style = MaterialTheme.typography.labelLarge)
@@ -1052,6 +1067,20 @@ private fun TransferRunDialogs(
         )
     }
 
+    state.transferSentNotBooked?.let { line ->
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Gesendet, aber nicht gebucht") },
+            text = {
+                Text(
+                    line + "\n\nDer Auftrag liegt bei der Bank, in der App fehlt die Buchung. Bitte das " +
+                        "Konto prüfen und die Überweisung nicht erneut senden — sonst geht sie zweimal raus.",
+                )
+            },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("Verstanden") } },
+        )
+    }
+
     state.transferUnknown?.let { unknown ->
         AlertDialog(
             onDismissRequest = onDismiss,
@@ -1111,7 +1140,7 @@ private fun describeCancel(notice: de.girocrab.app.security.TransferCancel): Str
 }
 
 @Composable
-private fun PayeeCheckBody(check: de.girocrab.app.security.PayeeCheck) {
+private fun PayeeCheckBody(check: de.girocrab.app.security.PayeeCheck, masked: Boolean) {
     val headline = when (check.result) {
         de.girocrab.app.security.PayeeMatch.MATCH -> "Der Name passt zum Konto."
         de.girocrab.app.security.PayeeMatch.CLOSE_MATCH -> "Der Name passt nur ungefähr."
@@ -1119,12 +1148,19 @@ private fun PayeeCheckBody(check: de.girocrab.app.security.PayeeCheck) {
         de.girocrab.app.security.PayeeMatch.NOT_POSSIBLE -> "Der Name konnte nicht geprüft werden."
     }
     Text(headline, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-    if (check.bankName != null) Text("Bei der Bank hinterlegt: ${check.bankName}")
+    // Privacy mode covers this dialog too (#2311 review, CWE-359): it names the account holder and
+    // shows the full IBAN, which is exactly what the rest of the app hides.
+    if (check.bankName != null) {
+        Text("Bei der Bank hinterlegt: ${if (masked) "••••••" else check.bankName}")
+    }
     check.reason?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     check.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-    Text(formatIban(check.iban), style = MaterialTheme.typography.bodySmall)
     Text(
-        "Eingegeben: ${check.enteredName}",
+        if (masked) "•••• •••• ${check.iban.takeLast(4)}" else formatIban(check.iban),
+        style = MaterialTheme.typography.bodySmall,
+    )
+    Text(
+        "Eingegeben: ${if (masked) "••••••" else check.enteredName}",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
