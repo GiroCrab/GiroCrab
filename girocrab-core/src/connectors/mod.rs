@@ -28,6 +28,7 @@ pub mod bitcoin;
 pub mod bitcoin_core;
 pub mod broker_documents;
 pub mod bunq;
+pub mod bwbank;
 pub mod comdirect;
 pub(crate) mod comdirect_postbox;
 pub(crate) mod consorsbank_archive;

@@ -40,4 +40,22 @@ final class HeaderPieSlicesTests: XCTestCase {
         XCTAssertEqual(HeaderPieSlices.fold(parts, limit: 6).count, 6)
         XCTAssertEqual(slices.reduce(0) { $0 + $1.cents }, 2100)
     }
+
+    @MainActor
+    func testFinancialOverviewUsesExactKPIAmounts() {
+        let slices = AccountExpensePie.slices(income: 5719219, consumption: 3096626, invested: 2542903)
+        XCTAssertEqual(slices.map(\.id), ["income", "consumption", "invested"])
+        XCTAssertEqual(slices.map(\.cents), [5719219, 3096626, 2542903])
+    }
+
+    @MainActor
+    func testFinancialOverviewOmitsNonpositiveSlices() {
+        let slices = AccountExpensePie.slices(income: 100, consumption: 0, invested: -50)
+        // Net investment can be negative when sales exceed purchases. The KPI keeps
+        // that signed value; the pie deliberately shows positive shares only.
+        XCTAssertEqual(slices.map(\.id), ["income"])
+        XCTAssertEqual(slices.map(\.cents), [100])
+        XCTAssertFalse(slices.contains { $0.id == "invested" })
+        XCTAssertTrue(AccountExpensePie.slices(income: 0, consumption: 0, invested: 0).isEmpty)
+    }
 }
