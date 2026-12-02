@@ -4942,6 +4942,10 @@ pub(crate) mod tests;
 #[cfg(test)]
 mod statement_tests;
 
+// Needs `name_key` / `StatementFiles`: apart from `statement_tests.rs`, which must build at base.
+#[cfg(test)]
+mod lookup_tests;
+
 // Outside `tests.rs`: this test needs the per-account field, the ones there run
 // against the code before it too (`docs/fix-proof.md`).
 #[cfg(test)]
