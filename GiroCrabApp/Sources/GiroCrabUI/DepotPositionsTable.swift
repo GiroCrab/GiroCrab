@@ -236,7 +236,8 @@ struct DepotPositionsTable<RowMenu: View>: View {
             }
             .appFont(.callout, monospacedDigit: true)
             .foregroundStyle(DepotFormat.tint(g.cents))
-            .help(g.reported ? String(localized: "Unrealisierte GuV laut Bank") : String(localized: "Aus dem Einstandskurs berechnet"))
+            // hand-kept positions have no bank: the core computed their gain
+            .help(g.reported && ownPositionEdit == nil ? String(localized: "Unrealisierte GuV laut Bank") : String(localized: "Aus dem Einstandskurs berechnet"))
         } else {
             Text("–").appFont(.callout).foregroundStyle(Theme.tertiary)
                 .help("Kein Einstandskurs geliefert")

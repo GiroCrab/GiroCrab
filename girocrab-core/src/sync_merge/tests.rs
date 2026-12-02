@@ -6,14 +6,41 @@ use super::*;
 use crate::offline::ManualBookingSetup;
 use crate::vault::Vault;
 
+/// A fresh directory that is removed when the test ends (`thread_temp_path`), also when
+/// it fails. Most helpers here return only vaults, so a `TempDir` guard cannot live at
+/// the call site: it would remove the directory while the vault is still open.
 fn temp_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "gc-sync-{tag}-{}-{}",
-        std::process::id(),
-        Uuid::new_v4()
-    ));
+    let dir = crate::test_support::thread_temp_path(&format!("sync-{tag}"));
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+#[test]
+fn temp_dirs_are_removed_when_the_test_thread_ends() {
+    let (dir, file) = std::thread::spawn(|| {
+        let dir = temp_dir("cleanup");
+        let v = open(&dir, "a.db");
+        v.seed_starter_categories().unwrap();
+        let file = dir.join("a.db");
+        assert!(file.exists());
+        (dir, file)
+    })
+    .join()
+    .unwrap();
+    assert!(!file.exists());
+    assert!(!dir.exists());
+
+    // Also when the test fails: the thread unwinds, closes the vault, then drops its dir.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let failed = std::thread::spawn(move || {
+        let dir = temp_dir("cleanup-panic");
+        let _v = open(&dir, "a.db");
+        tx.send(dir).unwrap();
+        panic!("simulated test failure");
+    })
+    .join();
+    assert!(failed.is_err());
+    assert!(!rx.recv().unwrap().exists());
 }
 
 fn open(dir: &std::path::Path, file: &str) -> Arc<Vault> {

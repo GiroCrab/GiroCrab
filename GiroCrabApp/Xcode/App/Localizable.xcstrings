@@ -1694,6 +1694,17 @@
         }
       }
     },
+    "%lld geändert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld changed"
+          }
+        }
+      }
+    },
     "%lld in Fremdwährung nicht enthalten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5844,6 +5855,17 @@
         }
       }
     },
+    "Anthrazit" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anthracite"
+          }
+        }
+      }
+    },
     "Anwendung für diesen Bankzugang gespeichert. Beim nächsten Abruf ist eine neue Zustimmung nötig." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6126,6 +6148,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Assets"
+          }
+        }
+      }
+    },
+    "Aubergine" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aubergine"
           }
         }
       }
@@ -7794,6 +7827,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Submit to Bank"
+          }
+        }
+      }
+    },
+    "Bei hellen Farben wird die Schrift dunkel." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Light colours get dark text."
           }
         }
       }
@@ -9851,6 +9895,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Transactions this rule categorized will be uncategorized again. This can’t be undone."
+          }
+        }
+      }
+    },
+    "Buchungen: %u" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bookings: %u"
           }
         }
       }
@@ -14603,6 +14658,17 @@
         }
       }
     },
+    "Eine andere Kategorie oder Gruppe hat denselben Pfad." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Another category or group has the same path."
+          }
+        }
+      }
+    },
     "Eine ausgewählte Buchung gilt nach dieser Zeit als geprüft – wie eine gelesene E-Mail. Bei Mehrfachauswahl nie." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16169,6 +16235,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Colour"
+          }
+        }
+      }
+    },
+    "Farbe des Kopfbereichs" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Header colour"
           }
         }
       }
@@ -18488,6 +18565,17 @@
         }
       }
     },
+    "Gruppe / Objekt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Group / object"
+          }
+        }
+      }
+    },
     "Gruppe ausklappen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18973,6 +19061,17 @@
         }
       }
     },
+    "Hellgrau" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Light grey"
+          }
+        }
+      }
+    },
     "Herz" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19340,6 +19439,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Merchant Recognition"
+          }
+        }
+      }
+    },
+    "Häufig: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Frequent: %@"
           }
         }
       }
@@ -20913,6 +21023,39 @@
         }
       }
     },
+    "Kategorien mit demselben Namen in derselben Gruppe lassen sich nicht übernehmen. Verschieben oder benennen Sie sie um; Buchungen, Regel und Farbe gehen mit." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Categories with the same name in the same group cannot be imported. Move or rename them; bookings, rule and colour go with them."
+          }
+        }
+      }
+    },
+    "Kategorien prüfen und ordnen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check and arrange categories"
+          }
+        }
+      }
+    },
+    "Kategorien prüfen und ordnen (%lld) …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check and arrange categories (%lld) …"
+          }
+        }
+      }
+    },
     "Kategorien und Regeln (%lld)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21650,6 +21793,17 @@
         }
       }
     },
+    "Keine Konflikte" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No conflicts"
+          }
+        }
+      }
+    },
     "Keine Konten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22234,6 +22388,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Complete history, categories and notes – without duplicates on later fetches."
+          }
+        }
+      }
+    },
+    "Konflikt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conflict"
+          }
+        }
+      }
+    },
+    "Konflikte: %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conflicts: %lld"
           }
         }
       }
@@ -25681,6 +25857,17 @@
         }
       }
     },
+    "Name der Gruppe" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Group name"
+          }
+        }
+      }
+    },
     "Name der Vorlage" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -26780,6 +26967,17 @@
         }
       }
     },
+    "Nicht eindeutige Kategorien: %@. Dort haben mehrere Kategorien denselben Namen, auch bei anderer Groß- und Kleinschreibung. Benennen Sie sie in GiroCrab eindeutig um, oder übernehmen Sie die Kategorien nicht." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ambiguous categories: %@. Several categories there have the same name, also with different capitalisation. Give them unique names in GiroCrab, or do not import the categories."
+          }
+        }
+      }
+    },
     "Nicht eindeutige Kategorien: %@. Dort haben mehrere Kategorien denselben Namen, auch bei anderer Groß- und Kleinschreibung. Benennen Sie sie in GiroCrab oder in dem Programm, das die Datenbank erstellt hat, eindeutig um, oder übernehmen Sie die Kategorien nicht." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27638,6 +27836,17 @@
         }
       }
     },
+    "Nur Konflikte" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conflicts only"
+          }
+        }
+      }
+    },
     "Nur Symbol" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28014,6 +28223,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Top Level"
+          }
+        }
+      }
+    },
+    "Objekte (Kontogruppen)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Objects (account groups)"
           }
         }
       }
@@ -30985,6 +31205,17 @@
         }
       }
     },
+    "Saldo nach dieser Buchung: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Balance after this booking: %@"
+          }
+        }
+      }
+    },
     "Saldo von der Bank" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31091,6 +31322,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Slate"
+          }
+        }
+      }
+    },
+    "Schieferblau" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Slate blue"
           }
         }
       }
@@ -33857,6 +34099,17 @@
         }
       }
     },
+    "Tannengrün" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fir green"
+          }
+        }
+      }
+    },
     "Tastatur" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35007,6 +35260,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Save as…"
+          }
+        }
+      }
+    },
+    "Untergruppen mit „›“ trennen, etwa „Haus › Garten“." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Separate subgroups with “›”, e.g. “House › Garden”."
           }
         }
       }
@@ -39092,6 +39356,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "manual"
+          }
+        }
+      }
+    },
+    "mit Regel" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "with rule"
           }
         }
       }

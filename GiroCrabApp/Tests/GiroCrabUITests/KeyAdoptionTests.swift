@@ -70,4 +70,61 @@ final class KeyAdoptionTests: XCTestCase {
         model.adoptSyncKey(String(repeating: "ab", count: 32))
         guard case .failed = model.keyAdoption else { return XCTFail("expected .failed") }
     }
+
+    func test_paste_recovers_existing_vault_after_missing_key_error() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: [], environment: [:]))
+        guard !model.demoActive, !model.hasOwnVault else { throw XCTSkip("needs a locked, non-demo model") }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("recover-\(UUID().uuidString).girocrab")
+        defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + s) } }
+
+        let key = Data(repeating: 0xAB, count: 32)
+        do {
+            let seeded = try Vault.open(path: url.path, key: key)
+            _ = try seeded.seedDemoData()
+        }
+
+        var storedKey: Data?
+        model.recoveryVaultURLOverride = url
+        model.storeRecoveredKeyHandler = { storedKey = $0 }
+        model.vaultState = .failed(VaultKeyManager.KeyError.keyMissing.localizedDescription)
+        XCTAssertTrue(model.isMissingKeyRecoveryAllowed)
+
+        model.adoptSyncKey(key.base64EncodedString())
+        for _ in 0..<50 where model.keyAdoption == .working {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        XCTAssertEqual(model.keyAdoption, .done)
+        XCTAssertEqual(storedKey, key)
+        XCTAssertEqual(model.vaultState, .open)
+        XCTAssertTrue(model.hasOwnVault)
+        model.stopAutoSync()
+        CloudSyncManager.shared.stopAutoSync()
+    }
+
+    func test_paste_with_wrong_key_keeps_missing_key_recovery_open() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: [], environment: [:]))
+        guard !model.demoActive, !model.hasOwnVault else { throw XCTSkip("needs a locked, non-demo model") }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("recover-wrong-\(UUID().uuidString).girocrab")
+        defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + s) } }
+
+        do {
+            let seeded = try Vault.open(path: url.path, key: Data(repeating: 0x11, count: 32))
+            _ = try seeded.seedDemoData()
+        }
+
+        var storedKey: Data?
+        model.recoveryVaultURLOverride = url
+        model.storeRecoveredKeyHandler = { storedKey = $0 }
+        model.vaultState = .failed(VaultKeyManager.KeyError.keyMissing.localizedDescription)
+
+        model.adoptSyncKey(Data(repeating: 0x22, count: 32).base64EncodedString())
+        for _ in 0..<50 where model.keyAdoption == .working {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        guard case .failed = model.keyAdoption else { return XCTFail("expected .failed, got \(model.keyAdoption)") }
+        XCTAssertNil(storedKey)
+        XCTAssertFalse(model.hasOwnVault)
+    }
 }

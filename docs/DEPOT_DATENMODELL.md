@@ -20,7 +20,8 @@ Sachwerte (`kind` mit `assets::is_tangible`) haben ein eigenes Modell: `asset_it
 
 Crypto-Bestände (#1836, Schritt 46, `girocrab-core/src/crypto.rs`) sind Depots ohne Bankzugang
 (`external_ref = 'crypto-<uuid>'`). Ihre Positionen führt der Nutzer in `crypto_positions` (Kürzel, Stückzahl,
-Einstandskurs pro Stück in EUR; Abgleich zwischen Geräten über `uuid`, die neueste Änderung gewinnt), den
+Einstandskurs pro Stück in EUR, seit Schritt 55 ungerundet in `purchase_price_eur`; der Gewinn/Verlust steht in
+`holdings.profit_loss_purchase_cents`; Abgleich zwischen Geräten über `uuid`, die neueste Änderung gewinnt), den
 zuletzt abgerufenen EUR-Kurs je Kürzel in `crypto_prices`. Nach jeder Änderung durch den Nutzer und jedem
 Kursabruf schreibt `crypto::materialize` sie wie ein Abruf in `holdings` (ISIN leer, Kürzel als WKN,
 `direct_crypto = 1`), in den Saldo und in `depot_observations`; ein Kursabruf verzeichnet nur Kürzel mit neuem

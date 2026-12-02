@@ -54,9 +54,18 @@ private struct ReportDialogContent: ViewModifier {
     /// Privacy mode applies to dialogs too: this modifier replaces the environment of what it wraps.
     @AppStorage(PrivacyMode.enabledKey) private var privacyEnabled = false
     @AppStorage(PrivacyMode.scopeKey) private var privacyScope = PrivacyMode.defaultScope
+    /// Opened from the list's header band: back to the scheme around it (`HeaderBandStyle`).
+    @Environment(\.schemeOutsideHeaderBand) private var outsideBand
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.onHeaderBand) private var onBand
+    @Environment(\.headerBandTone) private var bandTone
 
     func body(content: Content) -> some View {
         content
+            .environment(\.colorScheme, outsideBand ?? scheme)
+            .environment(\.onHeaderBand, outsideBand == nil ? onBand : false)
+            .environment(\.schemeOutsideHeaderBand, nil)
+            .environment(\.headerBandTone, outsideBand == nil ? bandTone : nil)
             .background(ReportWindowTracker(role: .dialog))
             .environment(\.reportRedaction, ReportRedactionState.shared.current
                 .union(LaunchOptions.current.redaction)

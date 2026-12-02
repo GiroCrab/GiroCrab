@@ -1259,6 +1259,12 @@ pub(crate) fn store_fetch(
             .map(|a| a.account_number.as_str())
             .collect();
         for acc in &data.accounts {
+            let fetched_scalable: Vec<&str> = data
+                .accounts
+                .iter()
+                .filter(|other| other.kind == acc.kind)
+                .map(|other| other.external_ref.as_str())
+                .collect();
             if blocked_refs.contains(&acc.external_ref) {
                 continue;
             }
@@ -1273,9 +1279,10 @@ pub(crate) fn store_fetch(
             // First sync after a MoneyMoney database import: take over the
             // unconnected imported account with the same IBAN (its bookings are
             // then adopted via the import fingerprint) instead of a second account.
+            let mut ambiguous = false;
             let existing = match existing {
                 Some(id) => Some(id),
-                None => crate::importers::moneymoney_db::adopt_account(
+                None => crate::importers::moneymoney_db::adopt_account_checked(
                     &tx,
                     connection_id,
                     &acc.external_ref,
@@ -1283,17 +1290,21 @@ pub(crate) fn store_fetch(
                     &acc.account_number,
                     &acc.currency,
                     acc.kind,
-                    if acc.kind == AccountKind::Brokerage {
+                    if acc.external_ref.starts_with("sc:") {
+                        &fetched_scalable
+                    } else if acc.kind == AccountKind::Brokerage {
                         &fetched_depots
                     } else {
                         &fetched_cards
                     },
+                    &mut ambiguous,
                 )?,
             };
             // Sub-accounts known from an earlier import/sync without a connection
             // (e.g. comdirect Depot / Tagesgeld): link them to this connection.
             let existing = match existing {
                 Some(id) => Some(id),
+                None if ambiguous => None,
                 None => adopt_unlinked(&tx, connection_id, &bank_name, acc, fetched_depots.len())?,
             };
             // A deleted duplicate of an imported account (created before the
@@ -1308,7 +1319,26 @@ pub(crate) fn store_fetch(
                         |r| r.get::<_, bool>(0),
                     )? =>
                 {
-                    Some(adopt_past_deleted_twin(&tx, connection_id, id, acc)?.unwrap_or(id))
+                    let replacement =
+                        if acc.external_ref.starts_with("sc:") && acc.iban.trim().is_empty() {
+                            let count = data
+                                .accounts
+                                .iter()
+                                .filter(|other| other.kind == acc.kind)
+                                .count();
+                            crate::importers::moneymoney_db::adopt_deleted_scalable(
+                                &tx,
+                                connection_id,
+                                id,
+                                &acc.external_ref,
+                                &acc.currency,
+                                acc.kind,
+                                count,
+                            )?
+                        } else {
+                            adopt_past_deleted_twin(&tx, connection_id, id, acc)?
+                        };
+                    Some(replacement.unwrap_or(id))
                 }
                 other => other,
             };

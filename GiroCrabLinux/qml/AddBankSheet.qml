@@ -15,6 +15,8 @@ Sheet {
     /// PayPal: set up the classic API signature (personal accounts) instead of a REST app.
     property bool payPalSignature: true
     readonly property bool isPayPal: selected !== null && selected.connector === "PayPal"
+    /// A PayPal login exists already: the new one gets credentials of its own (#1846).
+    readonly property bool anotherPayPal: isPayPal && AppModel.connections.some(c => c.connector === "PayPal")
     /// BankSetupSheet.enableBankingKeys: shown together in EnableBankingSetupSection
     readonly property var ebKeys: ["enablebanking.application_id", "enablebanking.private_key_pem", "enablebanking.redirect_url"]
     property var popular: []
@@ -70,6 +72,9 @@ Sheet {
         const kind = selected.connector || (selected.mode === "FinTs" ? "FinTsGeneric" : "EnableBanking")
         const d = AppModel.descriptor(kind)
         if (!d) return []
+        // Another PayPal account: it needs credentials of its own, the stored ones belong to the
+        // logins already set up (#1846).
+        if (kind === "PayPal" && anotherPayPal) return payPalSignature ? AppModel.payPalSignatureKeys : AppModel.userRequiredKeys(d.required_settings)
         // PayPal via API signature (classic NVP API) needs all three fields and no REST app.
         if (kind === "PayPal" && (payPalSignature || AppModel.payPalUsesSignature())) return AppModel.missingPayPalSignatureKeys()
         // AddBankAssistant.swift › missingSettings: the FinTS product ID is never asked for (#842/#865)
@@ -88,7 +93,20 @@ Sheet {
         } else if (step === "access") {
             if (missingSettings.length === 0) commit(); else step = "setup"
         } else {
+            // another PayPal account: the logins already set up keep their credentials (#1846)
+            const another = anotherPayPal
+            // a failed copy stops here: new default credentials would move that login
+            if (another && !AppModel.keepPayPalCredentialsOfExistingLogins()) return
             for (const k in setupValues) if ((setupValues[k] || "").trim() !== "") AppModel.saveSetting(k, setupValues[k])
+            // the new PayPal login fetches with the way just entered, not with the other way's
+            // default credentials
+            if (another) {
+                const entered = missingSettings
+                for (const k of AppModel.payPalCredentialKeys) {
+                    const e = AppModel.settingEntry(k)
+                    if (entered.indexOf(k) < 0 && e && e.has_value) AppModel.saveSetting(k, "")
+                }
+            }
             if (isRah10) step = "access"; else commit()
         }
     }

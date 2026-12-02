@@ -3074,6 +3074,34 @@ async fn a_skipped_automatic_statement_does_not_report_a_skipped_approval() {
 }
 
 #[tokio::test]
+async fn statements_fetch_says_when_the_bank_offers_none() {
+    // #2280: norisbank lists neither HKEKA nor HKEKP in its BPD: "Kontoauszüge abrufen"
+    // must say so instead of reporting "no new statements"
+    let (url, seen) = mock_bank(vec![SAL_A]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKSAL": [7], "HKCAZ": [1], "HKTAN": [6]}, "tan_required": {}});
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc(
+        "0532013000",
+        "",
+        IBAN_A,
+        "Girokonto",
+        &["HKSAL", "HKCAZ"],
+    )];
+    let ctx = ConnectContext {
+        documents: crate::connectors::Documents::StatementsOnly(IBAN_A.to_string()),
+        ..test_ctx()
+    };
+    let r = c.fetch(&ctx).await.unwrap();
+    assert!(r.documents.is_empty());
+    assert_eq!(
+        r.hints,
+        ["Die Bank bietet für dieses Konto keine elektronischen Kontoauszüge per FinTS an."]
+    );
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(seen.lock().unwrap().is_empty(), "nothing asked of the bank");
+}
+
+#[tokio::test]
 async fn a_failed_fetch_hands_back_the_jobs_it_found_out_about() {
     // #1828: a bank that wants a TAN for every job: nothing is read, the sync fails, and the
     // state with `sca_seen` still has to reach the sync session, or the next sync asks again
@@ -3938,4 +3966,47 @@ async fn an_empty_card_list_gives_no_requested_start() {
     let r = c.fetch(&test_ctx()).await.unwrap();
 
     assert!(r.holds_since.is_empty(), "{:?}", r.holds_since);
+}
+
+#[tokio::test]
+async fn a_card_balance_of_zero_is_a_reported_balance() {
+    // a settled card: without this mark storing takes the 0 for "no data" and keeps
+    // the amount that was open before the settlement
+    let (url, _) = mock_bank(vec![
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::Nachricht entgegengenommen.'DIKKU:3:2:3+5232000011112222++C:0,:EUR:20261202:1200'",
+    ]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"DKKKU": [2]}, "tan_required": {}});
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc("5232000011112222", "", "", "Visa", &["DKKKU"])];
+
+    let r = c.fetch(&test_ctx()).await.unwrap();
+
+    assert_eq!(r.accounts[0].kind, AccountKind::CreditCard);
+    assert_eq!(r.accounts[0].balance_cents, 0);
+    assert_eq!(
+        r.balances_reported,
+        vec![r.accounts[0].external_ref.clone()]
+    );
+}
+
+#[tokio::test]
+async fn the_zero_of_a_debit_card_is_not_a_reported_balance() {
+    // the connector sets it itself: a debit card the user keeps as a credit card
+    // must not lose its stored amount to it
+    let (url, _) = mock_bank(vec![ACCEPT]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"DKKKU": [2]}, "tan_required": {}});
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc(
+        "5232000011112222",
+        "",
+        "",
+        "Visa Debit",
+        &["DKKKU"],
+    )];
+
+    let r = c.fetch(&test_ctx()).await.unwrap();
+
+    assert_eq!(r.accounts[0].kind, AccountKind::Checking);
+    assert_eq!(r.accounts[0].balance_cents, 0);
+    assert!(r.balances_reported.is_empty());
 }
