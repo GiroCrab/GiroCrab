@@ -3,9 +3,19 @@ package de.girocrab.app.model
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.ChallengeKind
+import de.girocrab.app.security.PayeeCheck
+import de.girocrab.app.security.TransferCancel
+import de.girocrab.app.security.TransferChallenge
+import de.girocrab.app.security.TransferOutcome
+import de.girocrab.app.security.TransferRequest
+import de.girocrab.app.security.TransferRun
+import de.girocrab.app.security.TransferStep
+import de.girocrab.app.security.TransferUnknown
 import de.girocrab.app.ui.screens.SepaTransferDraft
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -61,6 +71,21 @@ data class AppUiState(
      * [error]: the preview runs on every keystroke, and a half-typed pattern is not an app failure.
      */
     val rulePreviewError: String? = null,
+
+    /** A transfer is running: bank roundtrip, TAN wait or polling. */
+    val transferBusy: Boolean = false,
+    /** The bank wants a code, a push approval or a redirect before the order goes out. */
+    val transferChallenge: TransferChallenge? = null,
+    /** Name check (Verification of Payee): the recipient did not confirm. */
+    val transferPayee: PayeeCheck? = null,
+    /** SEPA Instant was declined; nothing was sent and the draft stays in the form. */
+    val transferInstantDeclined: String? = null,
+    /** The order may have been executed and the result is unknown — never resend it. */
+    val transferUnknown: TransferUnknown? = null,
+    /** A cancellation the bank did not confirm; `cancel` again re-checks before anything is resent. */
+    val transferCancelNotice: TransferCancel? = null,
+    /** One line about the last finished transfer. */
+    val transferDone: String? = null,
 ) {
     val demoActive get() = vaultState == VaultState.Demo
     val isUnlocked get() = vaultState != VaultState.Locked
@@ -423,6 +448,254 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
                 accounts = d.accounts.map { if (it.id == draft.accountId) it.copy(balanceCents = it.balanceCents + amount) else it },
             )
         }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // SEPA-Überweisung über den Kern (#1430). Der Kern führt die Zustandsmaschine
+    // (`begin_transfer` → `start` → `submit_code`/`poll`/`confirm_payee`), prüft die Eingaben
+    // selbst und bucht am Ende; die App zeigt nur die Schritte und lädt neu.
+    // ---------------------------------------------------------------------------------------
+
+    private var activeTransfer: TransferRun? = null
+
+    /** Der laufende Überweisungslauf; die Tests warten darauf wie auf [lastWrite]. */
+    var lastTransfer: Job? = null
+
+    /**
+     * Starts a transfer. Without a vault (demo) the booking is only marked locally, as before — the
+     * demo has no core and therefore no bank. The core validates the request itself; its message is
+     * what the user sees when something is wrong with IBAN, amount or purpose.
+     */
+    fun startTransfer(draft: SepaTransferDraft, pin: String = "") {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            submitTransfer(draft)
+            _state.update {
+                it.copy(transferDone = "Demo-Tresor: Überweisung nur vorgemerkt — es wurde nichts gesendet.")
+            }
+            return
+        }
+        if (_state.value.transferBusy) {
+            _state.update { it.copy(error = "Es läuft bereits eine Überweisung.") }
+            return
+        }
+        val accountId = draft.accountId.toLongOrNull()
+        if (accountId == null) {
+            _state.update { it.copy(error = "Diese Überweisung braucht ein Konto aus dem Tresor.") }
+            return
+        }
+        val request = TransferRequest(
+            accountId = accountId,
+            recipientName = draft.recipient.trim(),
+            recipientIban = draft.iban.filter { !it.isWhitespace() },
+            // The BIC is optional since IBAN-only SEPA; the core derives it when the bank can.
+            recipientBic = null,
+            amountCents = draft.amountCents,
+            purpose = draft.purpose.trim(),
+            instant = draft.instant,
+            executionDate = draft.executionDate?.toString(),
+        )
+        _state.update {
+            it.copy(
+                transferBusy = true,
+                error = null,
+                transferDone = null,
+                transferChallenge = null,
+                transferPayee = null,
+                transferInstantDeclined = null,
+                transferUnknown = null,
+                transferCancelNotice = null,
+            )
+        }
+        lastTransfer = viewModelScope.launch {
+            try {
+                val run = withContext(Dispatchers.IO) { vault.beginTransfer(request, pin, demo = false) }
+                activeTransfer = run
+                driveTransfer(run, run.start(), vault)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failTransfer(e)
+            }
+        }
+    }
+
+    /** The TAN (or the pasted redirect result) the user typed. */
+    fun submitTransferCode(code: String) {
+        val run = activeTransfer ?: return
+        if (code.isBlank()) return
+        _state.update { it.copy(transferBusy = true, error = null) }
+        lastTransfer = viewModelScope.launch {
+            try {
+                driveTransfer(run, run.submitCode(code), ownVault)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failTransfer(e)
+            }
+        }
+    }
+
+    /** Name check said "no match": send anyway (the bank then asks for the approval). */
+    fun confirmTransferPayee() {
+        val run = activeTransfer ?: return
+        _state.update { it.copy(transferBusy = true, transferPayee = null) }
+        lastTransfer = viewModelScope.launch {
+            try {
+                driveTransfer(run, run.confirmPayee(), ownVault)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failTransfer(e)
+            }
+        }
+    }
+
+    /**
+     * Cancels the running transfer. Only a confirmed cancellation means nothing was sent; every other
+     * answer only says "retry" — the core re-checks with the bank before it would resend anything.
+     */
+    fun cancelTransfer() {
+        val run = activeTransfer ?: return
+        _state.update { it.copy(transferBusy = true) }
+        lastTransfer = viewModelScope.launch {
+            try {
+                when (val outcome = run.cancel()) {
+                    is TransferCancel.Cancelled -> {
+                        closeTransfer()
+                        _state.update {
+                            it.copy(
+                                transferBusy = false,
+                                transferChallenge = null,
+                                transferPayee = null,
+                                transferCancelNotice = null,
+                                transferDone = "Überweisung abgebrochen — es wurde nichts gesendet.",
+                            )
+                        }
+                    }
+                    else -> _state.update {
+                        it.copy(transferBusy = false, transferCancelNotice = outcome, transferChallenge = null)
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failTransfer(e)
+            }
+        }
+    }
+
+    /** Closes the sheet without touching a running session (the transfer keeps its own state). */
+    fun dismissTransfer() = _state.update {
+        it.copy(
+            transferChallenge = null,
+            transferPayee = null,
+            transferInstantDeclined = null,
+            transferCancelNotice = null,
+            transferUnknown = null,
+            transferDone = null,
+        )
+    }
+
+    /**
+     * Walks the core's state machine until it reaches something the user has to see. Polling steps
+     * (push approval, longer downloads) wait for the bank instead of asking the user to do anything.
+     */
+    private suspend fun driveTransfer(run: TransferRun, first: TransferStep, vault: OwnVault?) {
+        var step = first
+        while (true) {
+            when (val current = step) {
+                is TransferStep.NeedsChallenge -> {
+                    _state.update { it.copy(transferChallenge = current.challenge, transferPayee = null) }
+                    if (current.challenge.kind != ChallengeKind.PUSH && current.challenge.kind != ChallengeKind.PROGRESS) {
+                        _state.update { it.copy(transferBusy = false) }
+                        return
+                    }
+                    step = pollUntilAnswered(run, current.challenge)
+                }
+                is TransferStep.StillWaiting -> step = pollUntilAnswered(run, current.challenge)
+                is TransferStep.NeedsPayeeConfirmation -> {
+                    _state.update {
+                        it.copy(transferBusy = false, transferChallenge = null, transferPayee = current.check)
+                    }
+                    return
+                }
+                is TransferStep.Finished -> {
+                    finishTransfer(current.outcome, vault)
+                    return
+                }
+                is TransferStep.InstantDeclined -> {
+                    // Nothing was sent: the draft stays, the form can offer a normal transfer.
+                    closeTransfer()
+                    _state.update {
+                        it.copy(transferBusy = false, transferChallenge = null, transferInstantDeclined = current.reason)
+                    }
+                    return
+                }
+                is TransferStep.OutcomeUnknown -> {
+                    closeTransfer()
+                    _state.update {
+                        it.copy(
+                            transferBusy = false,
+                            transferChallenge = null,
+                            transferUnknown = TransferUnknown(current.reason, current.endToEndId),
+                        )
+                    }
+                    // The core stored a booking marked "Status unklar" unless that write failed too.
+                    if (vault != null) runWrite("Überweisung laden", vault) { }
+                    return
+                }
+            }
+        }
+    }
+
+    /** Waits the interval the bank asked for, then polls until the answer is not "still waiting". */
+    private suspend fun pollUntilAnswered(run: TransferRun, challenge: TransferChallenge): TransferStep {
+        val interval = challenge.pollIntervalSeconds.coerceIn(1, 30) * 1_000L
+        val expiresAt = challenge.expiresInSeconds?.let { System.currentTimeMillis() + it * 1_000L }
+        while (true) {
+            delay(interval)
+            if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
+                // Not a success and not a failure of the app: the bank stopped waiting.
+                throw IllegalStateException("Die Freigabe ist abgelaufen. Bitte die Überweisung neu starten.")
+            }
+            val step = run.poll()
+            if (step !is TransferStep.StillWaiting) return step
+            _state.update { it.copy(transferChallenge = step.challenge) }
+        }
+    }
+
+    private suspend fun finishTransfer(outcome: TransferOutcome, vault: OwnVault?) {
+        closeTransfer()
+        _state.update {
+            it.copy(
+                transferBusy = false,
+                transferChallenge = null,
+                transferPayee = null,
+                transferCancelNotice = null,
+                transferDone = if (outcome.instant) {
+                    "Echtzeitüberweisung freigegeben und vorgemerkt"
+                } else {
+                    "Überweisung freigegeben und vorgemerkt"
+                },
+                // The order went out but storing it failed: no booking exists, and it must not be sent
+                // again — the core says so in `record_error`.
+                error = outcome.recordError?.let { reason -> "Gesendet, aber nicht gebucht: $reason" },
+            )
+        }
+        if (vault != null) runWrite("Überweisung laden", vault) { }
+    }
+
+    private fun failTransfer(e: Throwable) {
+        closeTransfer()
+        _state.update {
+            it.copy(transferBusy = false, transferChallenge = null, transferPayee = null, error = errorText("Überweisung", e))
+        }
+    }
+
+    private fun closeTransfer() {
+        runCatching { activeTransfer?.close() }
+        activeTransfer = null
     }
 
     /**

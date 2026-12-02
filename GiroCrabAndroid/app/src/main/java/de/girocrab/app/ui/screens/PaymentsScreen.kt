@@ -369,7 +369,11 @@ private val TABS = listOf("Geplante Zahlungen", "Daueraufträge", "Lastschriften
 @Composable
 fun PaymentsScreen(
     state: AppUiState,
-    onSubmitTransfer: (SepaTransferDraft) -> Unit,
+    onSubmitTransfer: (SepaTransferDraft, String) -> Unit,
+    onSubmitTransferCode: (String) -> Unit = {},
+    onConfirmTransferPayee: () -> Unit = {},
+    onCancelTransfer: () -> Unit = {},
+    onDismissTransfer: () -> Unit = {},
     onScanQr: (((String) -> Unit) -> Unit)? = null,
     onPasteClipboard: () -> String? = { null },
     modifier: Modifier = Modifier,
@@ -432,11 +436,21 @@ fun PaymentsScreen(
             prefill = prefill,
             today = today,
             onDismiss = { showTransfer = false },
-            onSubmit = { onSubmitTransfer(it); showTransfer = false },
+            onSubmit = { draft, pin -> onSubmitTransfer(draft, pin); showTransfer = false },
             onScanQr = onScanQr?.let { scan -> { scan { raw -> parsePaymentInput(raw)?.let { prefill = it } } } },
             onPaste = { onPasteClipboard()?.let { raw -> parsePaymentInput(raw)?.let { prefill = it } } },
         )
     }
+
+    // The core's state machine drives the sheet: TAN/code, push approval, name check, and the two
+    // endings that must not be mistaken for success (instant declined, outcome unknown).
+    TransferRunDialogs(
+        state = state,
+        onSubmitCode = onSubmitTransferCode,
+        onConfirmPayee = onConfirmTransferPayee,
+        onCancel = onCancelTransfer,
+        onDismiss = onDismissTransfer,
+    )
 }
 
 /** Demo hint: nothing is sent to a bank while the demo vault is active. */
@@ -760,7 +774,7 @@ private fun TransferSheet(
     prefill: EpcPayload?,
     today: LocalDate,
     onDismiss: () -> Unit,
-    onSubmit: (SepaTransferDraft) -> Unit,
+    onSubmit: (SepaTransferDraft, String) -> Unit,
     onScanQr: (() -> Unit)?,
     onPaste: () -> Unit,
 ) {
@@ -775,6 +789,8 @@ private fun TransferSheet(
     var date by remember { mutableStateOf<LocalDate?>(null) }
     var pickDate by remember { mutableStateOf(false) }
     var suggestOpen by remember { mutableStateOf(false) }
+    // Going out to the bank needs the PIN; empty means "use the one stored in the vault".
+    var pin by remember { mutableStateOf("") }
 
     val cents = parseCents(amount)
     val ibanOk = isValidIban(iban)
@@ -844,11 +860,30 @@ private fun TransferSheet(
                 if (date != null) TextButton(onClick = { date = null }) { Text("Zurücksetzen") }
             }
 
+            // Without a bank there is no PIN to ask for; the demo books locally, as it always did.
+            if (!state.demoActive) {
+                OutlinedTextField(
+                    pin,
+                    { pin = it },
+                    label = { Text("Banking-PIN") },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Password),
+                    supportingText = { Text("Leer lassen, wenn die PIN im Tresor gespeichert ist") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
             Row(Modifier.fillMaxWidth().padding(bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                 TextButton(onClick = onDismiss) { Text("Abbrechen") }
                 Button(
                     enabled = canSend,
-                    onClick = { onSubmit(SepaTransferDraft(accountId!!, recipient.trim(), iban.filter { !it.isWhitespace() }, cents!!, purpose.trim(), instant, date)) },
+                    onClick = {
+                        onSubmit(
+                            SepaTransferDraft(accountId!!, recipient.trim(), iban.filter { !it.isWhitespace() }, cents!!, purpose.trim(), instant, date),
+                            pin,
+                        )
+                    },
                 ) { Text(if (state.demoActive) "Testen" else "Weiter zur Freigabe") }
             }
         }
@@ -871,6 +906,227 @@ private fun TransferSheet(
             text = { DatePicker(state = st, showModeToggle = false) },
         )
     }
+}
+
+// ---------------------------------------------------------------------------
+// The bank's side: TAN / push / redirect / name check and the two dim endings
+// ---------------------------------------------------------------------------
+
+/**
+ * What the bank wants before the order goes out, and what it answered. The ViewModel owns the state
+ * machine (`TransferStep`); this only shows the current step and reports the user's input. Closing the
+ * sheet is not offered while a session is open: the bank still waits, and a stray tap would look like
+ * "nothing happened" while the order is live.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TransferRunDialogs(
+    state: AppUiState,
+    onSubmitCode: (String) -> Unit,
+    onConfirmPayee: () -> Unit,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val challenge = state.transferChallenge
+    val payee = state.transferPayee
+
+    if (challenge != null || payee != null) {
+        var code by remember(challenge) { mutableStateOf("") }
+        val uri = androidx.compose.ui.platform.LocalUriHandler.current
+        ModalBottomSheet(
+            onDismissRequest = { },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    challenge?.title?.takeIf { it.isNotBlank() } ?: "Empfänger prüfen",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                if (state.transferBusy) {
+                    androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+
+                if (payee != null) {
+                    PayeeCheckBody(payee)
+                } else if (challenge != null) {
+                    if (challenge.methodName.isNotBlank()) {
+                        Text(challenge.methodName, style = MaterialTheme.typography.labelLarge)
+                    }
+                    if (challenge.message.isNotBlank()) Text(challenge.message)
+
+                    when (challenge.kind) {
+                        de.girocrab.app.security.ChallengeKind.PUSH,
+                        de.girocrab.app.security.ChallengeKind.PROGRESS -> Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp))
+                            Text("Warten auf die Freigabe in der Bank …")
+                        }
+
+                        de.girocrab.app.security.ChallengeKind.IMAGE_CODE -> {
+                            val image = challenge.image
+                            val bitmap = remember(image) {
+                                image?.let { bytes ->
+                                    android.graphics.BitmapFactory
+                                        .decodeByteArray(bytes, 0, bytes.size)
+                                        ?.let { androidx.compose.ui.graphics.asImageBitmap(it) }
+                                }
+                            }
+                            if (bitmap != null) {
+                                androidx.compose.foundation.Image(
+                                    bitmap = bitmap,
+                                    contentDescription = "photoTAN-Code",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                )
+                            }
+                        }
+
+                        de.girocrab.app.security.ChallengeKind.REDIRECT -> challenge.redirectUrl?.let { url ->
+                            OutlinedButton(onClick = { runCatching { uri.openUri(url) } }) {
+                                Text("Bei der Bank öffnen")
+                            }
+                        }
+
+                        de.girocrab.app.security.ChallengeKind.CODE -> Unit
+                    }
+
+                    val needsCode = challenge.kind == de.girocrab.app.security.ChallengeKind.CODE ||
+                        challenge.kind == de.girocrab.app.security.ChallengeKind.IMAGE_CODE ||
+                        challenge.kind == de.girocrab.app.security.ChallengeKind.REDIRECT
+                    if (needsCode) {
+                        OutlinedTextField(
+                            code,
+                            { code = it },
+                            label = {
+                                Text(
+                                    if (challenge.kind == de.girocrab.app.security.ChallengeKind.REDIRECT) {
+                                        "Ergebnis der Bank einfügen"
+                                    } else {
+                                        "TAN"
+                                    },
+                                )
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (challenge.expiresInSeconds != null) {
+                        Text(
+                            "Gültig noch ${challenge.expiresInSeconds} Sekunden",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                ) {
+                    TextButton(onClick = onCancel, enabled = !state.transferBusy) { Text("Abbrechen") }
+                    when {
+                        payee != null -> Button(onClick = onConfirmPayee, enabled = !state.transferBusy) {
+                            Text("Trotzdem senden")
+                        }
+                        needsCodeOf(challenge) -> Button(
+                            onClick = { onSubmitCode(code) },
+                            enabled = code.isNotBlank() && !state.transferBusy,
+                        ) { Text("Freigeben") }
+                    }
+                }
+            }
+        }
+    }
+
+    state.transferDone?.let { line ->
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
+            text = { Text(line) },
+        )
+    }
+
+    state.transferUnknown?.let { unknown ->
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Status unklar") },
+            text = {
+                Text(
+                    unknown.reason + "\n\nDie Überweisung kann ausgeführt worden sein. Bitte das Konto prüfen und " +
+                        "nicht erneut senden." +
+                        if (unknown.endToEndId.isNotBlank()) "\n\nEnde-zu-Ende-Kennung: ${unknown.endToEndId}" else "",
+                )
+            },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("Verstanden") } },
+        )
+    }
+
+    state.transferInstantDeclined?.let { reason ->
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Echtzeitüberweisung nicht möglich") },
+            text = {
+                Text(
+                    reason + "\n\nEs wurde nichts gesendet. Die Überweisung lässt sich ohne „Echtzeit“ erneut starten.",
+                )
+            },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
+        )
+    }
+
+    state.transferCancelNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Abbruch nicht bestätigt") },
+            text = {
+                Text(
+                    describeCancel(notice) + "\n\nDie Bank hat den Auftrag nicht als storniert gemeldet. „Erneut prüfen“ " +
+                        "fragt nach, bevor irgendetwas gesendet wird.",
+                )
+            },
+            confirmButton = { TextButton(onClick = onCancel) { Text("Erneut prüfen") } },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Später") } },
+        )
+    }
+}
+
+private fun needsCodeOf(challenge: de.girocrab.app.security.TransferChallenge?): Boolean =
+    challenge != null && (
+        challenge.kind == de.girocrab.app.security.ChallengeKind.CODE ||
+            challenge.kind == de.girocrab.app.security.ChallengeKind.IMAGE_CODE ||
+            challenge.kind == de.girocrab.app.security.ChallengeKind.REDIRECT
+        )
+
+private fun describeCancel(notice: de.girocrab.app.security.TransferCancel): String = when (notice) {
+    is de.girocrab.app.security.TransferCancel.Cancelled -> "Abgebrochen."
+    is de.girocrab.app.security.TransferCancel.Pending -> "Die Bank hat den Abbruch angenommen, zeigt den Auftrag aber noch offen: ${notice.reason}"
+    is de.girocrab.app.security.TransferCancel.Unknown -> "Keine Antwort auf den Abbruch: ${notice.reason}"
+    is de.girocrab.app.security.TransferCancel.Failed -> "Die Bank hat den Abbruch abgelehnt: ${notice.reason}"
+}
+
+@Composable
+private fun PayeeCheckBody(check: de.girocrab.app.security.PayeeCheck) {
+    val headline = when (check.result) {
+        de.girocrab.app.security.PayeeMatch.MATCH -> "Der Name passt zum Konto."
+        de.girocrab.app.security.PayeeMatch.CLOSE_MATCH -> "Der Name passt nur ungefähr."
+        de.girocrab.app.security.PayeeMatch.NO_MATCH -> "Der Name passt nicht zum Konto."
+        de.girocrab.app.security.PayeeMatch.NOT_POSSIBLE -> "Der Name konnte nicht geprüft werden."
+    }
+    Text(headline, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+    if (check.bankName != null) Text("Bei der Bank hinterlegt: ${check.bankName}")
+    check.reason?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    check.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    Text(formatIban(check.iban), style = MaterialTheme.typography.bodySmall)
+    Text(
+        "Eingegeben: ${check.enteredName}",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable
