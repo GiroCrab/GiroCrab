@@ -67,10 +67,10 @@ struct BookingStreamView: View {
                         Color.clear.frame(height: 0).id(Self.topID)
                         #endif
                         if emptyVault {
-                            EmptyVaultCard()
+                            EmptyVaultCard().macStreamInset()
                         }
                         if !emptyVault && model.scope != .investments {
-                            MerchantLogoTipView()
+                            MerchantLogoTipView().macStreamInset()
                         }
                         StreamAnalysisCards(isOverview: isOverview, isNewBookings: isNewBookings, hasAccounts: !model.allAccounts.isEmpty && !model.isOrderSelection)
                         if model.isLoadingSelection {
@@ -92,7 +92,7 @@ struct BookingStreamView: View {
                         // One lazy element per header and per booking (not per day):
                         // rows are nearly equally high, so the scroll bar stays steady.
                         if isNewBookings {
-                            NewBookingsCards()
+                            NewBookingsCards().macStreamInset()
                         } else {
                             ForEach(model.streamItems.filter { item in
                                 if density == .compact, case .header = item { return false }
@@ -119,8 +119,8 @@ struct BookingStreamView: View {
                         // target of `streamEndRequest`: the very end, below the last row
                         Color.clear.frame(height: 0).id(Self.endID)
                     }
-                    .padding(.horizontal, 16)
                     #if os(iOS)
+                    .padding(.horizontal, 16)
                     .padding(.top, 4)
                     #endif
                     .padding(.bottom, 14)
@@ -258,7 +258,12 @@ struct BookingStreamView: View {
             }
             return .handled
         }
-        .searchable(text: $model.searchText, placement: .toolbar, prompt: textScale > 1 ? "Händler, Zweck, IBAN …" : "Händler, Zweck, IBAN / Kontonummer, Betrag")
+        #if os(macOS)
+        // own capsule field: `.searchable` draws AppKit's square search bezel (`ToolbarSearchField`)
+        .toolbar { ToolbarItem(placement: .primaryAction) { ToolbarSearchField(text: $model.searchText) } }
+        #else
+        .searchable(text: $model.searchText, placement: .toolbar, prompt: "Händler, Zweck, IBAN …")
+        #endif
         #if os(iOS)
         .modifier(MainToolbar())
         #endif
@@ -350,7 +355,7 @@ private struct StreamAnalysisCards: View {
     var body: some View {
         let cards = ViewLayout.cards(statistics: showStatistics, budgets: showBudgets)
         if model.showsInvestmentDashboard {
-            InvestmentDashboardView()
+            InvestmentDashboardView().macStreamInset()
         } else if cards.any, !isNewBookings, hasAccounts, isOverview || showAnalytics {
             // Overview: always; single account: only when toggled on.
             #if os(iOS)
@@ -382,10 +387,32 @@ private struct StreamAnalysisCards: View {
                 }
             }
             .padding(.bottom, 8)
-            // continues the header band above it: one calm block, then the list
-            .headerBand(horizontalBleed: 16, topBleed: 2 * ViewLayout.cardGap)
+            // continues the header band above it: one flat block from edge to edge, then the list
+            .headerBand(topBleed: 2 * ViewLayout.cardGap)
+            .overlay(alignment: .bottom) { Divider() }
             #endif
         }
+    }
+}
+
+extension ViewLayout {
+    /// Side inset inside the stream's rows: on the Mac the list runs edge to edge (sidebar
+    /// line to inspector splitter), so the rows carry the header's 16 pt themselves.
+    #if os(macOS)
+    static let streamRowInset: CGFloat = 16
+    #else
+    static let streamRowInset: CGFloat = 12
+    #endif
+}
+
+private extension View {
+    /// Mac: the cards in the edge-to-edge stream keep the 16 pt inset of the header above.
+    func macStreamInset() -> some View {
+        #if os(macOS)
+        padding(.horizontal, 16)
+        #else
+        self
+        #endif
     }
 }
 
@@ -503,7 +530,7 @@ struct DayHeader: View {
                         .help("Kontostand am Ende des Tages")
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, ViewLayout.streamRowInset)
             .padding(.vertical, density == .compact ? 3 : 6)
             .background(marked ? AnyShapeStyle(Theme.accent.opacity(0.12)) : AnyShapeStyle(Theme.dayBand))
             Divider()
@@ -626,7 +653,7 @@ struct DayCardRow: View {
                     #endif
             if !isLast || density == .compact {
                 Divider()
-                    .padding(.leading, density == .compact ? 12 : 0)
+                    .padding(.leading, density == .compact ? ViewLayout.streamRowInset : 0)
             }
         }
         .modifier(DayCardSegment())
@@ -857,7 +884,6 @@ struct BookingRow: View {
         false
         #endif
     }
-    private var ledgerColumnWidth: CGFloat { 136 * textScale }
     /// Running balance beside the amount: on the Mac only compact rows (the other densities show
     /// the day's balance in the header and this one in the amount's tooltip); iOS keeps it.
     private var showsRowBalance: Bool {
@@ -868,7 +894,7 @@ struct BookingRow: View {
         #endif
     }
     private var detailInset: CGFloat {
-        36 * textScale + 12 + (density == .compact ? 80 * textScale + 4 : 0) + (isLedger ? ledgerColumnWidth + 12 : 0)
+        36 * textScale + 12 + (density == .compact ? 80 * textScale + 4 : 0)
     }
     private var isSingleLine: Bool { density == .compact && !showsDetails }
 
@@ -899,20 +925,6 @@ struct BookingRow: View {
                     .fixedSize()
                     .bookingNoteOccupied()
                     .frame(width: 80 * textScale, alignment: .leading)
-            }
-            if isLedger {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(DateText.medium(booking.bookingDate))
-                        .appFont(.callout, monospacedDigit: true)
-                        .foregroundStyle(Theme.secondary)
-                        .lineLimit(1)
-                        .fixedSize()
-                    if showsCategoryChip {
-                        BookingCategoryLabel(booking: booking, asTag: true)
-                    }
-                }
-                .bookingNoteOccupied()
-                .frame(width: ledgerColumnWidth, alignment: .leading)
             }
             MerchantSignet(merchant: booking.merchant, categorySymbol: booking.categorySymbol, size: isSingleLine ? 26 : 36, showNewDot: !booking.checked)
                 .opacity(booking.isPending ? 0.7 : 1)
@@ -953,13 +965,22 @@ struct BookingRow: View {
                     }
                     RefundLinkMarker(booking: booking)
                     if isLedger && !showsDetails {
-                        metaItems
+                        // first line: name, status icons, account, then the tags as quiet pills
+                        accountChip
+                        if showsCategoryChip, booking.categoryName.isEmpty {
+                            BookingSuggestionHint(booking: booking)
+                        }
+                        ViewThatFits(in: .horizontal) {
+                            BookingTagPills(tags: booking.tags)
+                            Color.clear.frame(width: 0, height: 0)
+                        }
+                        .layoutPriority(-1)
                     }
                     if isSingleLine && showsCategoryChip {
                         // Keep the name and amount first. Show the category only
                         // when its complete label fits; the purpose yields first.
                         ViewThatFits(in: .horizontal) {
-                            BookingCategoryLabel(booking: booking).fixedSize()
+                            BookingCategoryLabel(booking: booking, asTag: true).fixedSize()
                             Color.clear.frame(width: 0, height: 0)
                         }
                         .layoutPriority(-1)
@@ -967,7 +988,7 @@ struct BookingRow: View {
                     if isSingleLine, !booking.tags.isEmpty {
                         // like the category: only when the markers fit, the purpose yields first
                         ViewThatFits(in: .horizontal) {
-                            BookingTagMarkers(tags: booking.tags)
+                            BookingTagPills(tags: booking.tags)
                             Color.clear.frame(width: 0, height: 0)
                         }
                         .layoutPriority(-1)
@@ -986,8 +1007,21 @@ struct BookingRow: View {
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .clipped()
                 }
-                if isLedger, amazonRef == nil, !visiblePurpose.isEmpty {
-                    BookingRowText(visiblePurpose, wraps: showsDetails, onSingleClick: onTextSingleClick)
+                if isLedger, !showsDetails {
+                    // second line: one line of purpose (the inspector shows the rest), else what
+                    // identifies the booking instead (order items, counter account, payment method)
+                    HStack(spacing: 6) {
+                        if amazonRef == nil, !visiblePurpose.isEmpty {
+                            BookingRowText(visiblePurpose, onSingleClick: onTextSingleClick)
+                        } else {
+                            secondaryMeta
+                        }
+                    }
+                    .bookingNoteOccupied()
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    .clipped()
+                } else if isLedger, amazonRef == nil, !visiblePurpose.isEmpty {
+                    BookingRowText(visiblePurpose, wraps: true, onSingleClick: onTextSingleClick)
                         .fixedSize(horizontal: false, vertical: true)
                         .bookingNoteOccupied()
                 }
@@ -1068,6 +1102,20 @@ struct BookingRow: View {
                         .help("Saldo nach dieser Buchung")
                         .accessibilityLabel(Text(verbatim: "\(String(localized: "Saldo")): \(redaction.masking(balance.text, .amounts))"))
                 }
+                if isLedger {
+                    // below the amount: date and the category pill (a click opens the category picker)
+                    HStack(spacing: 6) {
+                        Text(DateText.medium(booking.bookingDate))
+                            .appFont(.caption, monospacedDigit: true)
+                            .foregroundStyle(Theme.secondary)
+                            .lineLimit(1)
+                            .fixedSize()
+                        if showsCategoryChip {
+                            BookingCategoryLabel(booking: booking, asTag: true)
+                                .fixedSize()
+                        }
+                    }
+                }
             }
             .bookingNoteOccupied()
         }
@@ -1112,7 +1160,7 @@ struct BookingRow: View {
         #else
         .frame(minHeight: 40, alignment: .top)
         #endif
-        .padding(.horizontal, 12)
+        .padding(.horizontal, ViewLayout.streamRowInset)
         .padding(.vertical, effectiveDensity.verticalPadding * textScale)
         .background {
             ZStack {
@@ -1131,32 +1179,41 @@ struct BookingRow: View {
         .onChange(of: booking.id) { amazonExpanded = false }
     }
 
-    /// Account, category (outside the ledger column), tags and payment method or Amazon items.
+    /// Account, category, tags and payment method or Amazon items (rows outside the Mac ledger layout).
     @ViewBuilder
     private var metaItems: some View {
+        accountChip
+        // category with the sidebar's icon and colour, then the payment method
+        if showsCategoryChip {
+            BookingCategoryLabel(booking: booking)
+                .layoutPriority(1)
+        }
+        BookingTagMarkers(tags: booking.tags)
+        secondaryMeta
+    }
+
+    @ViewBuilder
+    private var accountChip: some View {
         #if !os(iOS)
         if model.showsAccountMarkers {
             AccountChip(label: model.accountShortLabel(booking.accountId), color: model.accountColor(booking.accountId),
                         symbol: model.accountSymbol(booking.accountId), compact: compactChip)
         }
         #endif
-        // category with the sidebar's icon and colour, then the payment method
-        if showsCategoryChip && !isLedger {
-            BookingCategoryLabel(booking: booking)
-                .layoutPriority(1)
-        }
-        if isLedger, showsCategoryChip, booking.categoryName.isEmpty {
-            BookingSuggestionHint(booking: booking)
-        }
-        BookingTagMarkers(tags: booking.tags)
+    }
+
+    /// Order items, compact purpose, counter account or payment method.
+    @ViewBuilder
+    private var secondaryMeta: some View {
         if let ref = amazonRef {
             // Amazon order: what was ordered beats the "Bestellung" kind label.
             // Refunds show the refunded order's items (joined via the order code).
             let refundSource = ref.isRefund ? model.amazonRefundSource(booking) : nil
             // Refund rows start flush like every other row ("· item…");
             // the ↩ marker goes at the end of the item text.
-            let itemsText = refundSource.map { "· \($0.items)  ↩" }
-                ?? (ref.items.isEmpty ? nil : "· \(ref.items)")
+            let lead = isLedger ? "" : "· "
+            let itemsText = refundSource.map { "\(lead)\($0.items)  ↩" }
+                ?? (ref.items.isEmpty ? nil : "\(lead)\(ref.items)")
             if let itemsText {
                 BookingRowText(itemsText, onSingleClick: onTextSingleClick)
                     .layoutPriority(-1)
@@ -1203,14 +1260,14 @@ struct BookingRow: View {
             BookingRowText(density.purpose(for: booking), onSingleClick: onTextSingleClick)
                 .layoutPriority(-1)
         } else if let counter = model.counterAccount(for: booking) {
-            Text("· ⇄ \(counter.name)")
+            Text(verbatim: "\(isLedger ? "" : "· ")⇄ \(counter.name)")
                 .sensitive()
                 .appFont(.callout)
                 .foregroundStyle(Theme.secondary)
                 .lineLimit(1)
                 .layoutPriority(-1)
         } else if !booking.paymentMethod.isEmpty {
-            Text("· \(booking.paymentMethod)")
+            Text(verbatim: "\(isLedger ? "" : "· ")\(booking.paymentMethod)")
                 .appFont(.callout)
                 .foregroundStyle(Theme.secondary)
                 .lineLimit(1)
@@ -1312,10 +1369,24 @@ private extension LabeledContentStyle where Self == InlineSumStyle {
 /// Compact booking rows also observe the active selection to expand their details.
 private struct RowSelectionBackground: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var scheme
     let id: Booking.ID
 
     var body: some View {
-        model.selectedBookingIDs.contains(id) ? Theme.selection : Color.clear
+        if model.selectedBookingIDs.contains(id) {
+            #if os(macOS)
+            // A clear accent: the tint stays light enough that every row text keeps 4.5:1
+            // (secondary text on it: about 5.6:1 light, 5.3:1 dark); the solid bar carries the emphasis.
+            ZStack(alignment: .leading) {
+                Rectangle().fill(Theme.accent.opacity(scheme == .dark ? 0.26 : 0.15))
+                Rectangle().fill(Theme.accent).frame(width: 3)
+            }
+            #else
+            Theme.selection
+            #endif
+        } else {
+            Color.clear
+        }
     }
 }
 
@@ -1384,8 +1455,7 @@ enum SelectionScrollAnchor {
 struct BookingCategoryLabel: View {
     let booking: Booking
     var showsPath = false
-    /// The list's left column (Mac, standard and spacious): a filled tag in the category
-    /// colour with white capitals; without a category an outlined tag in the warning colour.
+    /// Booking rows on the Mac: a quiet rounded pill (`tag(none:)`) instead of the inline label.
     var asTag = false
     @Environment(AppModel.self) private var model
     @Environment(\.reportRedaction) private var redaction
@@ -1430,28 +1500,34 @@ struct BookingCategoryLabel: View {
         }
     }
 
+    /// Quiet rounded pill: a dot in the category colour on a light tint of it; without a
+    /// category only a thin outline in the warning colour.
     private func tag(none: Bool) -> some View {
         let name = none ? model.uncategorizedLabel : booking.categoryName
-        let fill = Color(hex: ReadableColor.tagFill(hex: booking.categoryColorHex.isEmpty ? "#64748B" : booking.categoryColorHex))
-        return Text(name.uppercased())
-            .sensitive(.labels)
-            .appFont(.caption2, weight: .bold)
-            .tracking(0.4)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .foregroundStyle(none ? Theme.warning : .white)
-            .padding(.leading, 6)
-            .padding(.trailing, 11)
-            .padding(.vertical, 2)
-            .background {
-                if none {
-                    CategoryTagShape().strokeBorderCompat(Theme.warning, dash: [3, 2])
-                } else {
-                    CategoryTagShape().fill(fill)
-                }
+        let tint = Color(hex: booking.categoryColorHex.isEmpty ? "#64748B" : booking.categoryColorHex)
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        return HStack(spacing: 4) {
+            if !none {
+                Circle().fill(tint).frame(width: 6, height: 6).accessibilityHidden(true)
             }
-            // the tag is cut to the column: the tooltip names the whole category (path)
-            .help(redaction.masking(showsPath || booking.categoryPath.isEmpty ? name : booking.categoryPath, .labels))
+            Text(name)
+                .sensitive(.labels)
+                .appFont(.caption, weight: .medium)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .foregroundStyle(none ? Theme.warning : Theme.secondary)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 1)
+        .background {
+            if none {
+                shape.strokeBorder(Theme.warning.opacity(0.7), lineWidth: 1)
+            } else {
+                shape.fill(tint.opacity(0.14))
+            }
+        }
+        // the pill may be cut: the tooltip names the whole category (path)
+        .help(redaction.masking(showsPath || booking.categoryPath.isEmpty ? name : booking.categoryPath, .labels))
     }
 
     private func label(none: Bool) -> some View {
@@ -1469,24 +1545,36 @@ struct BookingCategoryLabel: View {
     }
 }
 
-/// A label tag: a rectangle whose right edge ends in a point.
-struct CategoryTagShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let tip = min(rect.height * 0.4, rect.width / 3)
-        var p = Path()
-        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX - tip, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
-        p.addLine(to: CGPoint(x: rect.maxX - tip, y: rect.maxY))
-        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        p.closeSubpath()
-        return p
-    }
-}
+/// Tags of a booking row as quiet "#name" pills (6 pt radius); up to two, then „+n“.
+private struct BookingTagPills: View {
+    let tags: [BookingTag]
+    @Environment(\.textScale) private var textScale
+    /// A tooltip can't carry `.sensitive()`: no names in it while a bug report is taken.
+    @Environment(\.reportRedaction) private var redaction
 
-private extension CategoryTagShape {
-    func strokeBorderCompat(_ color: Color, dash: [CGFloat]) -> some View {
-        stroke(color, style: StrokeStyle(lineWidth: 1, dash: dash)).padding(0.5)
+    var body: some View {
+        if !tags.isEmpty {
+            HStack(spacing: 4) {
+                ForEach(tags.prefix(2), id: \.id) { t in
+                    let tint = t.colorHex.isEmpty ? Theme.secondary : Color(hex: t.colorHex)
+                    Text(verbatim: "#\(t.name)")
+                        .appFont(.caption2, weight: .medium)
+                        .lineLimit(1).truncationMode(.tail)
+                        .frame(maxWidth: 110 * textScale, alignment: .leading)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(tint.opacity(0.14)))
+                        .help(redaction.contains(.personal) ? "" : t.name)
+                }
+                if tags.count > 2 {
+                    TagOverflowBadge(tags: tags)
+                }
+            }
+            .foregroundStyle(Theme.secondary)
+            .fixedSize()
+            .sensitive()
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(Text("Tags: \(tags.map(\.name).joined(separator: ", "))"))
+        }
     }
 }
 

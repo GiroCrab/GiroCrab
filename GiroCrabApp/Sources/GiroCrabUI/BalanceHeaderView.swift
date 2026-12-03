@@ -60,6 +60,7 @@ enum CompactAccountLine {
 
 struct StreamHeaderCard: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.textScale) private var textScale
     @Environment(\.reportRedaction) private var redaction
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -374,6 +375,8 @@ struct StreamHeaderCard: View {
     #else
     private var kpis: some View {
         ViewThatFits(in: .horizontal) {
+            // Larger text (×1.15/×1.3): straight to 2×2, four columns would cut titles and amounts.
+            if textScale <= 1.0 {
             HStack(spacing: 0) {
                 consumptionKPI()
                 kpiDivider
@@ -382,6 +385,7 @@ struct StreamHeaderCard: View {
                 incomeKPI()
                 kpiDivider
                 fixedCostsKPI()
+            }
             }
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 4) {
                 GridRow {
@@ -482,7 +486,7 @@ struct StreamHeaderCard: View {
     }
 
     /// The period menu (also above Sachwerte charts).
-    private var periodMenu: some View { PeriodMenuButton() }
+    private var periodMenu: some View { PeriodMenuButton().filterPill(active: model.period == .custom) }
 
     /// Category views: only the bookings of the chosen accounts (GitHub #406).
     private var categoryAccountMenu: some View {
@@ -515,6 +519,7 @@ struct StreamHeaderCard: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
+        .filterPill(active: !model.categoryAccountIDs.isEmpty)
         .help("Nur Buchungen ausgewählter Konten anzeigen")
     }
 
@@ -584,7 +589,8 @@ struct StreamHeaderCard: View {
                     }
                     Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                 }
-                .appFont(.body)
+                // system size like the menu pills beside it (menus do not follow the text size setting)
+                .font(.app(.body))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1).fixedSize(horizontal: true, vertical: false)
             }
@@ -604,6 +610,7 @@ struct StreamHeaderCard: View {
             }
         }
         .fixedSize()
+        .filterPill(active: filter.isActive)
     }
 
     /// The natural-language reading of the typed search phrase (`AppModel.naturalSearch`): what the
@@ -679,11 +686,13 @@ struct StreamHeaderCard: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
+                .filterPill(active: model.statusFilter != .all || model.directionFilter != .all || (model.showsSubcategoryFilter && !model.includeSubcategories))
                 .help("Buchungen filtern")
                 #if os(macOS)
                 // tag filter (#228); the iOS layout follows later
                 if model.showsTagFilter {
                     TagFilterButton { tagButtonFrame = $0 }
+                        .filterPill(active: model.tagFilter.isActive)
                 }
                 #endif
                 if model.showsAccountFilter && model.accountFilterCandidates.count > 1 {
@@ -751,6 +760,27 @@ struct StreamHeaderCard: View {
     }
 }
 
+/// A filter control of the header row as a pill: a 1-pt capsule outline, filled and drawn in the
+/// accent colour while the filter narrows the list.
+private struct FilterPill: ViewModifier {
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .tint(active ? Theme.accent : nil)
+            .background(Capsule().fill(active ? Theme.accent.opacity(0.14) : Color.clear))
+            .overlay(Capsule().strokeBorder(active ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(BandText.tertiary.opacity(0.5)), lineWidth: 1))
+            .contentShape(Capsule())
+            .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+private extension View {
+    func filterPill(active: Bool) -> some View { modifier(FilterPill(active: active)) }
+}
+
 /// The period menu of the stream header and the depot view. A depot has no pay cycle, so it hides
 /// "since last salary" there and names the period it really uses.
 struct PeriodMenuButton: View {
@@ -807,7 +837,9 @@ struct KPI: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 3) {
                 Text(title).appFont(.caption, weight: .medium).foregroundStyle(BandText.secondary)
-                    .lineLimit(1).minimumScaleFactor(0.85)
+                    .lineLimit(1)
+                    // header: its full width counts, so `ViewThatFits` reflows instead of cutting it
+                    .fixedSize(horizontal: keepsAmountsVisible, vertical: false)
                 if disclosure {
                     Image(systemName: "chevron.right")
                         .appFont(.caption2, weight: .bold).imageScale(.small)

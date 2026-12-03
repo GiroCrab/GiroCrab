@@ -19740,6 +19740,17 @@
         }
       }
     },
+    "Händler, Zweck, IBAN …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Merchant, purpose, IBAN …"
+          }
+        }
+      }
+    },
     "Händler, Zweck, IBAN, Betrag" : {
       "extractionState" : "manual",
       "localizations" : {
