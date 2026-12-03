@@ -416,3 +416,139 @@ fn vault_without_loan_tables_is_migrated() {
     assert!(v.list_loan_links().unwrap().is_empty());
     drop(v);
 }
+
+#[test]
+fn loan_rules_preview_and_manual_links_skip_other_currencies() {
+    let (v, p) = temp_vault();
+    seed(&v);
+    let usd = v
+        .create_offline_account("Dollar".into(), AccountKind::Checking, "USD".into(), 0)
+        .unwrap();
+    let usd_tx = v
+        .save_manual_booking(
+            usd,
+            None,
+            crate::offline::ManualBookingSetup {
+                booking_date: "2026-09-01".into(),
+                amount_cents: -500_00,
+                counterparty: "Autobank".into(),
+                purpose: "Rate USD".into(),
+                category_id: None,
+                note: String::new(),
+            },
+        )
+        .unwrap();
+
+    // A booking with a blank currency on a USD account resolves to USD and must not link to a EUR loan.
+    let blank_on_usd: i64 = {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, currency, counterparty, purpose)
+             VALUES (?1, 'blank-cur-usd', '2026-09-02', -50000, '', 'Autobank', 'Rate blank')",
+            [usd],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+
+    let s = setup("2026-08-01", 8_400_00, None, "Autobank");
+    let preview = v.preview_manual_loan(None, s.clone(), 20).unwrap();
+    assert_eq!(preview.status.remaining_cents, 7_800_00);
+    assert!(
+        preview
+            .matches
+            .iter()
+            .all(|b| b.id != usd_tx && b.id != blank_on_usd)
+    );
+
+    let loan = v.create_manual_loan(s).unwrap();
+    assert_eq!(balance(&v, loan).0, -7_800_00);
+    assert!(
+        v.list_loan_links()
+            .unwrap()
+            .iter()
+            .all(|l| l.transaction_id != usd_tx && l.transaction_id != blank_on_usd)
+    );
+    assert!(
+        v.set_booking_loan(usd_tx, Some(loan)).is_err(),
+        "manual cross-currency link must be rejected"
+    );
+    assert!(
+        v.set_booking_loan(blank_on_usd, Some(loan)).is_err(),
+        "blank currency on a USD account resolves to USD and must be rejected for a EUR loan"
+    );
+
+    // Pre-existing mismatched link rows (from before #2335) are ignored immediately by
+    // `list_loan_links` and `link_map`, removed explicitly by `unlink_mismatched_currency_links`,
+    // and also repaired (including stale balance) on vault open (`Vault::repair`).
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, 'rule')",
+            rusqlite::params![usd_tx, loan],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, 'rule')",
+            rusqlite::params![blank_on_usd, loan],
+        )
+        .unwrap();
+        let links = link_map(&db).unwrap();
+        assert!(!links.contains_key(&usd_tx));
+        assert!(!links.contains_key(&blank_on_usd));
+    }
+    assert!(
+        v.list_loan_links()
+            .unwrap()
+            .iter()
+            .all(|l| l.transaction_id != usd_tx && l.transaction_id != blank_on_usd)
+    );
+    {
+        let db = v.db().unwrap();
+        assert_eq!(unlink_mismatched_currency_links(&db).unwrap(), 2);
+        assert_eq!(unlink_mismatched_currency_links(&db).unwrap(), 0);
+        let remaining: i64 = db
+            .query_row(
+                "SELECT count(*) FROM loan_links WHERE transaction_id IN (?1, ?2)",
+                rusqlite::params![usd_tx, blank_on_usd],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0, "mismatched loan link rows removed");
+    }
+    // Re-insert a stale mismatched link AND seed the old corrupted balance (-7_300_00) before
+    // closing, to verify Vault::open repairs both the link and the stored balance atomically.
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, 'manual')",
+            rusqlite::params![usd_tx, loan],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE accounts SET balance_cents = -730000 WHERE id = ?1",
+            [loan],
+        )
+        .unwrap();
+    }
+    assert_eq!(balance(&v, loan).0, -7_300_00);
+    drop(v);
+    let v = Vault::open(p.to_string_lossy().to_string(), vec![7u8; 32]).unwrap();
+    let remaining: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM loan_links WHERE transaction_id = ?1",
+            [usd_tx],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0, "Vault::open repairs mismatched loan links");
+    assert_eq!(
+        balance(&v, loan).0,
+        -7_800_00,
+        "Vault::open refreshes the stale loan balance after removing mismatched links"
+    );
+    drop(v);
+    let _ = std::fs::remove_file(p);
+}
