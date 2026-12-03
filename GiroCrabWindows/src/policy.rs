@@ -3,13 +3,13 @@
 //! (`banking_gate`). The file can only restrict. A bundle whose signature does not verify blocks
 //! all banks (fail closed). Online refresh (as on Linux/macOS) is not part of the MVP.
 
-use base64::Engine as _;
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::Deserialize;
 
 pub const DISTRIBUTION: &str = "windows";
 /// `BankingPolicy.publicKeys` (raw 32-byte Ed25519 keys, base64).
 const PUBLIC_KEYS: &[&str] = &["sy8puSCv1QXXl0hU5cYaPaaShIltXDIXiKLRXLuNW+A="];
+/// Optional ML-DSA-65 public keys (raw 1952 bytes, base64); enforced once populated.
+const PQ_PUBLIC_KEYS: &[&str] = &[];
 const BUNDLED_JSON: &[u8] = include_bytes!("../../policy/banking-policy.json");
 const BUNDLED_SIG: &[u8] = include_bytes!("../../policy/banking-policy.json.sig");
 
@@ -41,16 +41,13 @@ impl Block {
 }
 
 pub(crate) fn verify(json: &[u8], sig: &[u8]) -> bool {
-    let Ok(sig) = <[u8; 64]>::try_from(sig) else {
-        return false;
-    };
-    let sig = Signature::from_bytes(&sig);
-    PUBLIC_KEYS
-        .iter()
-        .filter_map(|k| base64::engine::general_purpose::STANDARD.decode(k).ok())
-        .filter_map(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
-        .filter_map(|b| VerifyingKey::from_bytes(&b).ok())
-        .any(|k| k.verify(json, &sig).is_ok())
+    girocrab_core::policy_signature::verify_hybrid_policy(
+        json,
+        sig,
+        PUBLIC_KEYS,
+        None,
+        PQ_PUBLIC_KEYS,
+    )
 }
 
 /// Numeric dotted comparison; anything after the first `-` is ignored.

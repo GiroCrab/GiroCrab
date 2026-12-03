@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -30,6 +30,8 @@ const FRESHNESS: Duration = Duration::from_secs(15 * 60);
 const BUNDLED_GRACE: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 /// `BankingPolicy.publicKeys` (raw 32-byte Ed25519 keys, base64).
 pub(crate) const PUBLIC_KEYS: &[&str] = &["sy8puSCv1QXXl0hU5cYaPaaShIltXDIXiKLRXLuNW+A="];
+/// Optional ML-DSA-65 public keys (raw 1952 bytes, base64); enforced once populated.
+pub(crate) const PQ_PUBLIC_KEYS: &[&str] = &[];
 const BUNDLED_JSON: &[u8] = include_bytes!("../../policy/banking-policy.json");
 const BUNDLED_SIG: &[u8] = include_bytes!("../../policy/banking-policy.json.sig");
 
@@ -119,11 +121,13 @@ fn channel(version: &str) -> &'static str {
 }
 
 pub fn verify(json: &[u8], sig: &[u8]) -> bool {
-    let Ok(sig) = <[u8; 64]>::try_from(sig) else {
-        return false;
-    };
-    let sig = Signature::from_bytes(&sig);
-    keys().iter().any(|k| k.verify(json, &sig).is_ok())
+    girocrab_core::policy_signature::verify_hybrid_policy(
+        json,
+        sig,
+        PUBLIC_KEYS,
+        None,
+        PQ_PUBLIC_KEYS,
+    )
 }
 
 fn parse(json: &[u8]) -> Result<Document, String> {
