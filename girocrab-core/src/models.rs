@@ -1441,6 +1441,18 @@ pub enum PeriodGranularity {
     Year,
 }
 
+/// A booking and its *effective contribution* to a cashflow bar.
+///
+/// The contribution uses the same net-refund share, account eligibility,
+/// currency selection and flow classification as `cashflow_by_period`.
+/// Expense contributions are positive for spending and negative for refunds.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CashflowBooking {
+    pub booking: Booking,
+    pub contribution_cents: i64,
+}
+
 /// Income vs. expenses of one period ("2025-03", "2025-Q1", "2025").
 #[derive(Debug, Clone, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
