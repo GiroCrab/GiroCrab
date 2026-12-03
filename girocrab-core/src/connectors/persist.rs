@@ -4074,14 +4074,18 @@ fn is_amex_name(s: &str) -> bool {
     l.contains("amex") || l.contains("american express")
 }
 
-/// `open_card_balance` of an account's live bookings; `None` without bookings.
+/// `open_card_balance` of an account's live bookings in the account's own currency;
+/// `None` without matching bookings.
 pub(crate) fn card_open_balance(
     conn: &rusqlite::Connection,
     account_id: i64,
 ) -> CoreResult<Option<i64>> {
     let mut st = conn.prepare_cached(
-        "SELECT booking_date, amount_cents, counterparty || ' ' || purpose || ' ' || booking_text
-         FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL ORDER BY booking_date, id",
+        "SELECT t.booking_date, t.amount_cents, t.counterparty || ' ' || t.purpose || ' ' || t.booking_text
+         FROM transactions t JOIN accounts a ON a.id = t.account_id
+         WHERE t.account_id = ?1 AND t.deleted_ms IS NULL
+           AND (t.currency = '' OR upper(t.currency) = upper(a.currency))
+         ORDER BY t.booking_date, t.id",
     )?;
     let rows: Vec<(String, i64, String)> = st
         .query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
