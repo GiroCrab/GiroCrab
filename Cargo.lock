@@ -893,6 +893,8 @@ dependencies = [
  "rsa",
  "rusqlite",
  "rust_decimal",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sha1",

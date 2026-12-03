@@ -1843,7 +1843,7 @@ impl BankConnector for TradeRepublicConnector {
             h.insert("Origin", HeaderValue::from_static(APP_ORIGIN));
             h.insert("User-Agent", HeaderValue::from_static(BROWSER_UA));
         }
-        let (mut ws, _) = tokio_tungstenite::connect_async(req).await.map_err(|e| {
+        let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(req, None, false, super::http::ws_connector()?).await.map_err(|e| {
             let detail = match &e {
                 tokio_tungstenite::tungstenite::Error::Http(resp) => format!(
                     "HTTP {} {}",

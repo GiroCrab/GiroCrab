@@ -70,6 +70,7 @@ pub use account_selection::ConnectionAccountChoice;
 mod catalog;
 pub(crate) mod history;
 mod html;
+pub(crate) mod http;
 mod paging;
 mod persist;
 mod sync_session;
@@ -97,10 +98,12 @@ pub(crate) const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_1
 /// Client builder with [`USER_AGENT`], a 15 s connection timeout and a separate
 /// timeout for the whole request.
 pub(crate) fn client_builder(timeout: Duration) -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
-        .user_agent(USER_AGENT)
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(timeout)
+    http::configure_reqwest(
+        reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(timeout),
+    )
 }
 
 pub(crate) fn http_client() -> CoreResult<reqwest::Client> {
