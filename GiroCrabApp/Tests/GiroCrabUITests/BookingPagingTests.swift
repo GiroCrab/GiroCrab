@@ -73,6 +73,34 @@ final class BookingPagingTests: XCTestCase {
         XCTAssertFalse(model.isLoadingMoreBookings, "nothing left to load")
     }
 
+    /// A row near the end of the loaded rows starts the next page before the footer comes into
+    /// view, so scrolling on does not stop at the page boundary (#2372).
+    func testARowNearTheEndFetchesTheNextPage() async throws {
+        loadFirstPage(of: 20)
+        let loaded = model.bookings.count
+        // a page of 7: the last third of it, 2 rows, starts the next one
+        model.bookingRowAppeared(loaded - 4)
+        XCTAssertFalse(model.isLoadingMoreBookings, "not near the end yet")
+        model.bookingRowAppeared(loaded - 2)
+        XCTAssertTrue(model.isLoadingMoreBookings)
+        try await awaitCount(above: loaded)
+        XCTAssertTrue(model.hasMoreBookings, "one page, not the rest")
+    }
+
+    /// Scrolled to the very end by a jump (scroll bar): the whole rest loads at once and the
+    /// stream is asked to stay at its end (#2372).
+    func testReachingTheEndLoadsTheRestAndStaysThere() async throws {
+        let all = try allMatching()
+        loadFirstPage(of: 20)
+        let loaded = model.bookings.count
+        let request = model.streamEndRequest
+        model.loadRestOfStream()
+        try await awaitCount(above: loaded)
+        XCTAssertFalse(model.hasMoreBookings)
+        XCTAssertEqual(model.bookings.map(\.id), all.map(\.id))
+        XCTAssertEqual(model.streamEndRequest, request &+ 1)
+    }
+
     func testAnEditReloadsWhatIsOnScreen() async throws {
         loadFirstPage(of: 20)
         let first = model.bookings.count

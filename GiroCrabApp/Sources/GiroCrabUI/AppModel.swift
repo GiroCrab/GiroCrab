@@ -278,6 +278,9 @@ public final class AppModel {
     /// Bumped when the booking stream should scroll back to its top for a new selection
     /// (`requestStreamTop`).
     var streamTopRequest = 0
+    /// Bumped when the booking stream should scroll to its end: the rest of the list arrived
+    /// after a jump to the end (`loadRestOfStream`, #2372).
+    var streamEndRequest = 0
     /// A background selection load still has to bring the stream to the top when it publishes.
     @ObservationIgnored var streamTopPending = false
     /// Set while a vault is adopted: `reloadAll()` follows at once, so the selection's own
