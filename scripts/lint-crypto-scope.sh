@@ -34,16 +34,51 @@ patterns = {
     for crate in allow
 }
 
+use_re = re.compile(r"\buse\b\s*([\w#:{},*\s]+);")
+use_token_re = re.compile(r"(?:r#)?\w+|::|[{},*]")
+extern_re = re.compile(r"\bextern\s+crate\s+(?:r#)?(" + "|".join(allow) + r")\b")
+
+
+def crate_imports(code):
+    # Check the original name at the declaration, before it becomes an alias.
+    for match in extern_re.finditer(code):
+        yield match.start(1), match[1]
+    for match in use_re.finditer(code):
+        # A bare group inherits its parent's root. A group after a path
+        # segment (e.g. crate::crypto::{...}) contains members, not crates.
+        roots = [True]
+        at_root = True
+        for token in use_token_re.finditer(code, *match.span(1)):
+            name = token[0]
+            if name == "{":
+                roots.append(at_root)
+            elif name == "}":
+                if len(roots) == 1:
+                    break
+                roots.pop()
+                at_root = False
+            elif name == ",":
+                at_root = roots[-1]
+            elif at_root and name != "::":
+                name = name.removeprefix("r#")
+                if name in allow:
+                    yield token.start(), name
+                at_root = False
+
+
 violations = []
 for path in sorted(pathlib.Path("girocrab-core/src").rglob("*.rs")):
     rel = path.as_posix()
     if test_re.search(rel):
         continue
-    for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        code = raw.split("//", 1)[0]
+    lines = path.read_text(encoding="utf-8").splitlines()
+    code_lines = [line.split("//", 1)[0] for line in lines]
+    code = "\n".join(code_lines)
+    matches = {(code.count("\n", 0, pos) + 1, crate) for pos, crate in crate_imports(code)}
+    for lineno, line in enumerate(code_lines, 1):
         for crate, pat in patterns.items():
-            if pat.search(code) and rel not in allow[crate]:
-                violations.append(f"{rel}:{lineno}: `{crate}` used outside allowed connector scope: {raw.strip()}")
+            if rel not in allow[crate] and ((lineno, crate) in matches or pat.search(line)):
+                violations.append(f"{rel}:{lineno}: `{crate}` used outside allowed connector scope: {lines[lineno - 1].strip()}")
 
 if violations:
     print("lint-crypto-scope: legacy crypto primitive used outside its isolated connector scope:", file=sys.stderr)
