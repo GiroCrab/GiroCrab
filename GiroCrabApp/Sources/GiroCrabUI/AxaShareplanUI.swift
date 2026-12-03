@@ -202,7 +202,7 @@ struct AxaShareplanWebSheet: View {
         return string
     }
 
-    private mutating func start() {
+    private func start() {
         running = true
         notice = nil
         task = Task {
