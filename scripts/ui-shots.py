@@ -6,11 +6,12 @@
       iphone, ipad:  [--device NAME|UDID] [--app PFAD zu GiroCrab.app, sonst wird gebaut] [--wait 40]
 
   python3 -I scripts/ui-shots.py index [DIR ...] [--out index.html]
-  python3 -I scripts/ui-shots.py serve [--port 8765] [--dir DIR] [--bin PFAD] [--device NAME] [--app PFAD]
+  python3 -I scripts/ui-shots.py serve [--port 8765] [--open] [--dir DIR] [--bin PFAD] [--device NAME] [--app PFAD]
   python3 -I scripts/ui-shots.py compare VORHER NACHHER [--out compare.html] [--all]
 
 `--arg` hängt Startargumente an jede Zeile an (z. B. `--arg=--surface-style --arg=neutral`) und steht im Manifest.
-`serve` zeigt die Seite unter http://127.0.0.1:PORT/ (nur lokal) und startet über Knöpfe auf der Seite die Läufe für macOS,
+`serve` zeigt die Seite unter http://127.0.0.1:PORT/ (nur lokal; `--open` öffnet sie im Browser; per Doppelklick auf
+`scripts/ui-shots.command` startet alles in einem Schritt) und startet über Knöpfe auf der Seite die Läufe für macOS,
 iPhone und iPad mit Fortschrittsanzeige; `--bin`, `--device` und `--app` gelten für diese Läufe. Es läuft höchstens ein
 Lauf, die Seite kann ihn abbrechen (wie Strg-C). Anfragen mit fremdem Host oder Origin werden abgewiesen.
 `index` schreibt eine HTML-Seite mit allen Bildern der Ordner (Standard: `build/ui-shots/*`), nach Rang sortiert, hell
@@ -606,7 +607,7 @@ def compare(before, after, out, show_all):
     return 0
 
 
-def serve(port, passthrough, root=None):
+def serve(port, passthrough, root=None, open_page=False):
     root = os.path.abspath(root or os.path.join(ROOT, "build/ui-shots"))
     os.makedirs(root, exist_ok=True)
     job = {"running": False, "platform": "", "done": 0, "total": 0, "line": "", "exit": None, "tail": [], "took": {}}
@@ -700,9 +701,17 @@ def serve(port, passthrough, root=None):
             threading.Thread(target=runner, args=(platforms, only), daemon=True).start()
             return self.reply(200, dict(job))
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    try:
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError as e:  # läuft schon ein Server (z. B. zweiter Doppelklick): die vorhandene Seite öffnen
+        print(f"Port {port} ist belegt ({e.strerror}); läuft schon ein Server? Dann ist die Seite unter http://127.0.0.1:{port}/ erreichbar.", file=sys.stderr)
+        if open_page and port:
+            subprocess.run(["open", f"http://127.0.0.1:{port}/"], check=False)
+        return 1
     print(f"http://127.0.0.1:{server.server_port}/", flush=True)
     rebuild()
+    if open_page:
+        subprocess.run(["open", f"http://127.0.0.1:{server.server_port}/"], check=False)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -717,12 +726,13 @@ def main():
         ap = argparse.ArgumentParser(prog="ui-shots.py serve")
         ap.add_argument("--port", type=int, default=8765)
         ap.add_argument("--dir", help="Ordner für Bilder und Seite (Standard: build/ui-shots)")
+        ap.add_argument("--open", action="store_true", help="die Seite im Standardbrowser öffnen (macOS)")
         ap.add_argument("--bin")
         ap.add_argument("--device")
         ap.add_argument("--app")
         a = ap.parse_args(sys.argv[2:])
         extra = [x for k, v in (("--bin", a.bin), ("--device", a.device), ("--app", a.app)) if v for x in (k, v)]
-        sys.exit(serve(a.port, extra, a.dir))
+        sys.exit(serve(a.port, extra, a.dir, a.open))
     if len(sys.argv) > 1 and sys.argv[1] in ("index", "compare"):
         ap = argparse.ArgumentParser(prog=f"ui-shots.py {sys.argv[1]}")
         if sys.argv[1] == "index":

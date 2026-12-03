@@ -419,6 +419,54 @@ class ServeTests(Base):
             self.assertEqual(self.call("/api/run?" + q, "POST", h)[0], 404, q)
 
 
+class OpenTests(Base):
+    def start(self, *args, port="0"):
+        script(os.path.join(self.d, "bin/open"), '#!/bin/sh\necho "$@" >> "$OPENLOG"\n')
+        self.openlog = os.path.join(self.d, "open.log")
+        e = {**os.environ, "OPENLOG": self.openlog, "PATH": os.path.join(self.d, "bin") + os.pathsep + os.environ["PATH"]}
+        return subprocess.Popen([sys.executable, "-I", SCRIPT, "serve", "--port", port, "--dir", os.path.join(self.d, "s"), *args],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=e)
+
+    def opened(self):
+        for _ in range(100):
+            if os.path.exists(self.openlog):
+                with open(self.openlog) as f:
+                    return f.read().split()
+            time.sleep(0.05)
+        return []
+
+    def test_open_flag_opens_the_page_in_the_browser(self):
+        p = self.start("--open")
+        self.addCleanup(lambda: (p.terminate(), p.wait(), p.stdout.close(), p.stderr.close()))
+        url = p.stdout.readline().strip()
+        self.assertEqual(self.opened(), [url])
+
+    def test_without_the_flag_nothing_is_opened(self):
+        p = self.start()
+        self.addCleanup(lambda: (p.terminate(), p.wait(), p.stdout.close(), p.stderr.close()))
+        p.stdout.readline()
+        time.sleep(0.5)
+        self.assertFalse(os.path.exists(self.openlog))
+
+    def test_a_second_start_opens_the_running_server(self):
+        first = self.start()
+        self.addCleanup(lambda: (first.terminate(), first.wait(), first.stdout.close(), first.stderr.close()))
+        port = first.stdout.readline().strip().rsplit(":", 1)[1].rstrip("/")
+        second = self.start("--open", port=port)
+        self.addCleanup(lambda: (second.stdout.close(), second.stderr.close()))
+        self.assertEqual(second.wait(timeout=20), 1)
+        self.assertIn("belegt", second.stderr.read())
+        self.assertEqual(self.opened(), [f"http://127.0.0.1:{port}/"])
+
+    def test_the_click_script_is_executable_and_starts_the_server_with_open(self):
+        path = os.path.join(ROOT, "scripts/ui-shots.command")
+        self.assertTrue(os.access(path, os.X_OK))
+        with open(path) as f:
+            text = f.read()
+        self.assertIn("serve --open", text)
+        self.assertEqual(subprocess.run(["bash", "-n", path]).returncode, 0)
+
+
 class IosTests(Base):
     def iphone(self, *args, env=None):
         return self.shots("iphone", "--app", self.d, "--only", "main-planned", *args, env=env)
