@@ -65,6 +65,9 @@
 //!   first after a write 939 / 827 ms (every part classified once); cashflow_by_period 91 ms
 //!   (no class cache right after a write: the parts come from SQL); category filter, 300
 //!   rows 144 ms (122). Without SPLITS the numbers stay as above.
+//! categories_in_scope(Everyday) reads ids and categories against the class cache instead of
+//!   finishing every booking (same setup): 74 / 129 ms without SPLITS / SPLITS=10 (1124 / 1127).
+//!   Right after a write it builds that cache, which the next list then reuses.
 //! Tag totals, dashboard and local API summary per part (#1662 step 3, same setup, SPLITS=10):
 //!   investment_dashboard(6) 878 ms (881); tag_totals (scope Alltag) 79 ms (87); local_api
 //!   summary (three years) 476 ms right after a write (374: the parts of the ~1,000 split bookings
