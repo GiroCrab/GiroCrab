@@ -1654,8 +1654,8 @@ fn pending_batch_booking_is_replaced_by_the_banks_booking_whatever_its_iban() {
         v.db()
             .unwrap()
             .query_row(
-                "SELECT count(*) FROM transactions WHERE external_id LIKE 'pending-%' AND deleted_ms IS NULL",
-                [],
+                "SELECT count(*) FROM transactions WHERE account_id = ?1 AND external_id LIKE 'pending-%' AND deleted_ms IS NULL",
+                [account_id],
                 |r| r.get(0),
             )
             .unwrap()

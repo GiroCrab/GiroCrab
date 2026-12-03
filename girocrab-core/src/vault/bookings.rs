@@ -2512,7 +2512,9 @@ mod paging_tests {
         let open: Vec<_> = all
             .transactions
             .iter()
-            .filter(|b| b.category_id.is_none() && b.flow != FlowKind::Transfer)
+            .filter(|b| {
+                b.category_id.is_none() && b.split_count == 0 && b.flow != FlowKind::Transfer
+            })
             .collect();
         let unc = BookingFilter {
             uncategorized_only: true,
@@ -3252,7 +3254,7 @@ mod list_cache_tests {
         id
     }
 
-    /// The newest EUR purchase over 10 € that counts as spending and is not split yet.
+    /// The newest booked EUR purchase over 10 € that counts as spending and is not split yet.
     fn purchase(v: &Vault) -> Booking {
         v.list_transactions(BookingFilter::default())
             .unwrap()
@@ -3263,6 +3265,7 @@ mod list_cache_tests {
                     && b.flow == FlowKind::Consumption
                     && b.currency == "EUR"
                     && b.split_count == 0
+                    && !b.is_pending
             })
             .unwrap()
     }
