@@ -12,8 +12,7 @@ const PUBLIC_KEYS: &[&str] = &["sy8puSCv1QXXl0hU5cYaPaaShIltXDIXiKLRXLuNW+A="];
 const PQ_PUBLIC_KEYS: &[&str] = &[];
 const BUNDLED_JSON: &[u8] = include_bytes!("../../policy/banking-policy.json");
 const BUNDLED_SIG: &[u8] = include_bytes!("../../policy/banking-policy.json.sig");
-/// Bundled `.mldsa65.sig` bytes once PQ signing is enabled on `main`.
-const BUNDLED_PQ_SIG: Option<&[u8]> = None;
+const BUNDLED_PQ_SIG: &[u8] = include_bytes!("../../policy/banking-policy.json.mldsa65.sig");
 
 #[derive(Debug, Deserialize)]
 struct Rule {
@@ -42,16 +41,12 @@ impl Block {
     }
 }
 
-pub(crate) fn verify(json: &[u8], sig: &[u8]) -> bool {
-    verify_with_pq(json, sig, None)
-}
-
-pub(crate) fn verify_with_pq(json: &[u8], sig: &[u8], pq_sig: Option<&[u8]>) -> bool {
+pub(crate) fn verify(json: &[u8], sig: &[u8], pq_sig: &[u8]) -> bool {
     girocrab_core::policy_signature::verify_hybrid_policy(
         json,
         sig,
         PUBLIC_KEYS,
-        pq_sig,
+        (!pq_sig.is_empty()).then_some(pq_sig),
         PQ_PUBLIC_KEYS,
     )
 }
@@ -88,8 +83,8 @@ fn channel(version: &str) -> &'static str {
 }
 
 /// Block for `version` according to a signed document; `None` = document invalid.
-fn evaluate(json: &[u8], sig: &[u8], pq_sig: Option<&[u8]>, version: &str) -> Option<Block> {
-    if !verify_with_pq(json, sig, pq_sig) {
+fn evaluate(json: &[u8], sig: &[u8], pq_sig: &[u8], version: &str) -> Option<Block> {
+    if !verify(json, sig, pq_sig) {
         return None;
     }
     let doc: Document = serde_json::from_slice(json)

@@ -34,7 +34,17 @@ pub(crate) const PUBLIC_KEYS: &[&str] = &["sy8puSCv1QXXl0hU5cYaPaaShIltXDIXiKLRX
 pub(crate) const PQ_PUBLIC_KEYS: &[&str] = &[];
 const BUNDLED_JSON: &[u8] = include_bytes!("../../policy/banking-policy.json");
 const BUNDLED_SIG: &[u8] = include_bytes!("../../policy/banking-policy.json.sig");
-const BUNDLED_PQ_SIG: Option<&[u8]> = None;
+const BUNDLED_PQ_SIG: Option<&[u8]> =
+    match include_bytes!("../../policy/banking-policy.json.mldsa65.sig") as &[u8] {
+        [] => None,
+        sig => Some(sig),
+    };
+
+struct FetchedPolicy {
+    json: Vec<u8>,
+    signature: Vec<u8>,
+    pq_signature: Option<Vec<u8>>,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 struct RawRule {
@@ -70,7 +80,7 @@ pub struct Gate {
 struct Stored {
     json: String,
     signature: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pq_signature: Option<String>,
     verified_online: bool,
 }
@@ -123,11 +133,7 @@ fn channel(version: &str) -> &'static str {
     }
 }
 
-pub fn verify(json: &[u8], sig: &[u8]) -> bool {
-    verify_with_pq(json, sig, None)
-}
-
-pub fn verify_with_pq(json: &[u8], sig: &[u8], pq_sig: Option<&[u8]>) -> bool {
+fn verify(json: &[u8], sig: &[u8], pq_sig: Option<&[u8]>) -> bool {
     girocrab_core::policy_signature::verify_hybrid_policy(
         json,
         sig,
@@ -145,8 +151,8 @@ fn parse(json: &[u8]) -> Result<Document, String> {
     Ok(d)
 }
 
-fn verified(json: &[u8], sig: &[u8]) -> Option<Document> {
-    if verify(json, sig) {
+fn verified(json: &[u8], sig: &[u8], pq_sig: Option<&[u8]>) -> Option<Document> {
+    if verify(json, sig, pq_sig) {
         parse(json).ok()
     } else {
         None
@@ -270,11 +276,12 @@ fn load_stored() -> Option<Stored> {
     serde_json::from_slice(&std::fs::read(store_path()).ok()?).ok()
 }
 
-fn save_stored(json: &[u8], sig: &[u8], online: bool) {
+fn save_stored(json: &[u8], sig: &[u8], pq_sig: Option<&[u8]>, online: bool) {
     let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
     let s = Stored {
         json: b64(json),
         signature: b64(sig),
+        pq_signature: pq_sig.map(b64),
         verified_online: online,
     };
     let p = store_path();
@@ -297,11 +304,13 @@ fn load_local(st: &mut State) {
             .decode(s)
             .unwrap_or_default()
     };
-    let mut doc = stored
-        .as_ref()
-        .and_then(|s| verified(&decode(&s.json), &decode(&s.signature)));
-    let was_online = stored.as_ref().is_some_and(|s| s.verified_online);
-    if let Some(b) = verified(BUNDLED_JSON, BUNDLED_SIG)
+    let mut doc = stored.as_ref().and_then(|s| {
+        let pq_sig = s.pq_signature.as_deref().map(decode);
+        verified(&decode(&s.json), &decode(&s.signature), pq_sig.as_deref())
+    });
+    // An old cache may have passed Ed25519 verification before PQ activation.
+    let was_online = doc.is_some() && stored.as_ref().is_some_and(|s| s.verified_online);
+    if let Some(b) = verified(BUNDLED_JSON, BUNDLED_SIG, BUNDLED_PQ_SIG)
         && doc.as_ref().is_none_or(|d| b.sequence > d.sequence)
     {
         save_stored(BUNDLED_JSON, BUNDLED_SIG, BUNDLED_PQ_SIG, was_online);
@@ -312,7 +321,7 @@ fn load_local(st: &mut State) {
 }
 
 fn relies_on_bundled() -> bool {
-    verified(BUNDLED_JSON, BUNDLED_SIG).is_some()
+    verified(BUNDLED_JSON, BUNDLED_SIG, BUNDLED_PQ_SIG).is_some()
         && SystemTime::now() < build_time() + BUNDLED_GRACE
 }
 
@@ -470,7 +479,7 @@ pub fn detail(g: &Gate) -> String {
     t
 }
 
-fn fetch() -> Result<(Vec<u8>, Vec<u8>, Option<Vec<u8>>), String> {
+fn fetch() -> Result<FetchedPolicy, String> {
     crate::sessions::RUNTIME.block_on(async {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
@@ -496,17 +505,23 @@ fn fetch() -> Result<(Vec<u8>, Vec<u8>, Option<Vec<u8>>), String> {
         let url = std::env::var("GIROCRAB_BANKING_POLICY_URL").unwrap_or_else(|_| URL.to_string());
         #[cfg(not(debug_assertions))]
         let url = URL.to_string();
-        if PQ_PUBLIC_KEYS.is_empty() {
-            let (j, s) = tokio::join!(get(url.clone()), get(format!("{url}.sig")));
-            Ok((j?, s?, None))
-        } else {
-            let (j, s, pq) = tokio::join!(
-                get(url.clone()),
-                get(format!("{url}.sig")),
-                get(format!("{url}.mldsa65.sig")),
-            );
-            Ok((j?, s?, Some(pq?)))
-        }
+        let get_pq_signature = async {
+            if PQ_PUBLIC_KEYS.is_empty() {
+                Ok(None)
+            } else {
+                get(format!("{url}.mldsa65.sig")).await.map(Some)
+            }
+        };
+        let (json, signature, pq_signature) = tokio::try_join!(
+            get(url.clone()),
+            get(format!("{url}.sig")),
+            get_pq_signature
+        )?;
+        Ok(FetchedPolicy {
+            json,
+            signature,
+            pq_signature,
+        })
     })
 }
 
@@ -530,8 +545,12 @@ pub fn refresh(force: bool) -> Value {
     let mut st = STATE.lock().unwrap();
     match result {
         Err(e) => st.last_failure = Some(e),
-        Ok((json, sig, pq_sig)) => {
-            if !verify_with_pq(&json, &sig, pq_sig.as_deref()) {
+        Ok(FetchedPolicy {
+            json,
+            signature,
+            pq_signature,
+        }) => {
+            if !verify(&json, &signature, pq_signature.as_deref()) {
                 st.last_failure = Some(tr("Ungültige Signatur"));
             } else {
                 match parse(&json) {
@@ -556,7 +575,7 @@ pub fn refresh(force: bool) -> Value {
                         )
                     }
                     Ok(doc) => {
-                        save_stored(&json, &sig, pq_sig.as_deref(), true);
+                        save_stored(&json, &signature, pq_signature.as_deref(), true);
                         st.document = Some(doc);
                         st.verified_online = true;
                         st.last_check = Some(SystemTime::now());
@@ -607,12 +626,21 @@ mod tests {
     #[test]
     fn bundled_policy_verifies() {
         assert!(
-            verify(BUNDLED_JSON, BUNDLED_SIG),
+            verify(BUNDLED_JSON, BUNDLED_SIG, BUNDLED_PQ_SIG),
             "repo policy must carry a valid signature"
         );
         let mut tampered = BUNDLED_JSON.to_vec();
         tampered[0] ^= 1;
-        assert!(!verify(&tampered, BUNDLED_SIG));
+        assert!(!verify(&tampered, BUNDLED_SIG, BUNDLED_PQ_SIG));
+    }
+
+    #[test]
+    fn reads_cache_written_before_pq_signatures() {
+        let cache: Stored =
+            serde_json::from_str(r#"{"json":"e30=","signature":"c2ln","verified_online":true}"#)
+                .unwrap();
+        assert!(cache.verified_online);
+        assert!(cache.pq_signature.is_none());
     }
 
     #[test]
