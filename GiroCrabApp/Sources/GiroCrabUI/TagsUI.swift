@@ -154,18 +154,10 @@ struct TagEntryField: View {
     var body: some View {
         let intent = self.intent
         VStack(alignment: .leading, spacing: 6) {
-            TextField("Tag hinzufügen …", text: $draft)
-                .textFieldStyle(.roundedBorder)
-                .appFont(.callout)
-                .focused(focused)
+            // coloured edge only when something needs a look: orange already set or a
+            // look-alike exists, red too long
+            PillSearchField(placeholder: "Tag hinzufügen …", text: $draft, focused: focused, edge: edgeColor(intent))
                 .sensitive()
-                // coloured edge only when something needs a look: orange already set or a
-                // look-alike exists, red too long
-                .overlay {
-                    if let edge = edgeColor(intent) {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(edge, lineWidth: 1.5)
-                    }
-                }
                 .onSubmit { submit(intent) }
                 .onKeyPress(.escape) {
                     draft = ""

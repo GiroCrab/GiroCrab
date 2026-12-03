@@ -3,8 +3,12 @@ import XCTest
 
 /// Account rows of the sidebar: spacious (bank below the name) or compact (one line, #884).
 final class SidebarDensityTests: XCTestCase {
-    func testSpaciousIsTheDefault() {
+    func testDefaultDependsOnPlatform() {
+        #if os(macOS)
+        XCTAssertEqual(SidebarDensity.defaultValue, .compact)
+        #else
         XCTAssertEqual(SidebarDensity.defaultValue, .spacious)
+        #endif
         XCTAssertEqual(SidebarDensity.defaultsKey, "sidebarDensity")
     }
 
