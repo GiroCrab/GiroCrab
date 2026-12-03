@@ -1077,7 +1077,8 @@ pub(crate) fn write_manual_category(
     category_id: Option<i64>,
 ) -> Result<(), CoreError> {
     let n = conn.execute(
-        "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END, category_ms = ?3 WHERE id = ?2",
+        // never behind the stamp a split or another device's clock left (#1662)
+        "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END, category_ms = MAX(category_ms + 1, ?3) WHERE id = ?2",
         params![category_id, transaction_id, crate::dates::now_ms()],
     )?;
     if n == 0 {
@@ -3450,6 +3451,21 @@ mod list_cache_tests {
                 )
                 .unwrap();
             assert_eq!(stamp, 500);
+            // a category stamped after the split: past its own stamp, so a tie can't bring it back
+            db.execute(
+                "UPDATE transactions SET category_id = ?2, category_source = 'manual', category_ms = 600 WHERE id = ?1",
+                params![b.id, own],
+            )
+            .unwrap();
+            crate::planning::enforce_split_rules(&db).unwrap();
+            let stamp: i64 = db
+                .query_row(
+                    "SELECT category_ms FROM transactions WHERE id = ?1",
+                    [b.id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(stamp, 601);
         }
         let t = v
             .list_transactions(BookingFilter::default())

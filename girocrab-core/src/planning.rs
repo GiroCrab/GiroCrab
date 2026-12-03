@@ -840,9 +840,10 @@ pub(crate) fn check_splittable(
 /// and the sweep reads every split booking, ~90 ms on 3,800 of them): a split booking
 /// loses its own category, a link a rule made is dropped (rules skip split bookings, and link
 /// it again once the split is gone), one made by hand becomes an exclusion. The parts decide.
-/// No clock: every device derives the same after a merge. The cleared category takes the
-/// split's stamp, so an older copy of it from another device can't come back once the split
-/// is removed again.
+/// No clock: every device derives the same after a merge. The cleared category is stamped
+/// past both its old stamp and the split's (a tie would let "has a category" win the merge),
+/// so an older copy of it from another device can't come back once the split is removed. The
+/// WHERE clause makes that happen once per booking.
 pub(crate) fn enforce_split_rules(conn: &rusqlite::Connection) -> Result<(), CoreError> {
     enforce_split_rules_on(conn, "(SELECT transaction_id FROM transaction_splits)")
 }
@@ -865,7 +866,7 @@ fn enforce_split_rules_on(conn: &rusqlite::Connection, split: &str) -> Result<()
     conn.execute(
         &format!(
             "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none',
-                    category_ms = MAX(category_ms, splits_ms)
+                    category_ms = MAX(category_ms + 1, splits_ms)
               WHERE category_id IS NOT NULL AND id IN {split}"
         ),
         [],
