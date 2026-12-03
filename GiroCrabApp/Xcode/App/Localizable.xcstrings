@@ -21155,17 +21155,6 @@
         }
       }
     },
-    "Kategorien sortieren" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sort categories"
-          }
-        }
-      }
-    },
     "Kategorien prüfen und ordnen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21184,6 +21173,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Check and arrange categories (%lld) …"
+          }
+        }
+      }
+    },
+    "Kategorien sortieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sort categories"
           }
         }
       }
