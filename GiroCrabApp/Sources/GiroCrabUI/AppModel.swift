@@ -1518,7 +1518,7 @@ public final class AppModel {
             // `<name>-<pid>.girocrab` plus its `-wal` / `-shm` sidecars.
             guard let dash = file.firstIndex(of: "-"),
                   let marker = file.range(of: ".girocrab"),
-                  ["", "-wal", "-shm"].contains(String(file[marker.upperBound...]))
+                  ["", "-wal", "-shm", ".lock"].contains(String(file[marker.upperBound...]))
             else { continue }
             let rest = file[file.index(after: dash)..<marker.lowerBound]
             guard let pid = Int32(rest.split(separator: "-").last ?? "") else { continue }
@@ -1529,8 +1529,10 @@ public final class AppModel {
     }()
 
     nonisolated private static func makeDemoVault() throws -> Vault {
-        let url = Self.tempVaultURL(runningUnitTests ? "GiroCrab-Demo-\(UUID().uuidString)" : "GiroCrab-Demo")
-        for suffix in ["", "-wal", "-shm"] {
+        // Unique temp file per demo open so an in-flight background task holding
+        // a previous demo `Vault` cannot block reopening via the advisory vault lock.
+        let url = Self.tempVaultURL("GiroCrab-Demo-\(UUID().uuidString)", unitTests: true)
+        for suffix in ["", "-wal", "-shm", ".lock"] {
             try? FileManager.default.removeItem(atPath: url.path + suffix)
         }
         // Throw-away demo key (the demo vault holds only fictitious data).
@@ -1575,7 +1577,7 @@ public final class AppModel {
     }
 
     private func openDemoVault() {
-        let url = Self.tempVaultURL(Self.runningUnitTests ? "GiroCrab-Demo-\(UUID().uuidString)" : "GiroCrab-Demo")
+        let url = Self.tempVaultURL("GiroCrab-Demo-\(UUID().uuidString)", unitTests: true)
         let prepared: String?
         do {
             prepared = try Self.preparedDemoVaultPath(ProcessInfo.processInfo.environment)
@@ -1585,7 +1587,7 @@ public final class AppModel {
             return
         }
         if prepared == nil {
-            for suffix in ["", "-wal", "-shm"] {
+            for suffix in ["", "-wal", "-shm", ".lock"] {
                 try? FileManager.default.removeItem(atPath: url.path + suffix)
             }
         }

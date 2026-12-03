@@ -212,10 +212,15 @@ fn import_key(a: &Value) -> R {
     };
     // Open vault whose key went missing from the keyring meanwhile: without the
     // previous key there is nothing to roll back to, so no rekey – the pasted
-    // key must be the one that opens the vault, and is then just stored.
+    // key must match the open vault, and is then just stored.
     let Ok(previous) = crate::vault_key::unlock(false) else {
-        let _ = own.checkpoint();
-        return restore_key(&key);
+        if !own.matches_key(&key) {
+            return Err(crate::i18n::tr(
+                "Der Schlüssel passt nicht zu diesem Tresor.",
+            ));
+        }
+        crate::vault_key::store(&key)?;
+        return ok(());
     };
     own.rekey(key.to_vec()).map_err(|e| e.to_string())?;
     if let Err(e) = crate::vault_key::store(&key) {
@@ -1719,6 +1724,11 @@ fn fresh_demo_path(setting: Option<&str>) -> std::path::PathBuf {
     }
 }
 
+/// Monotonic suffix so each throw-away demo open gets its own temp file and
+/// never collides on the advisory vault lock with a background worker still
+/// holding an `Arc<Vault>` to the previous demo.
+static DEMO_OPEN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// `AppModel.makeDemoVault`: throw-away vault in the temp dir with fixed key.
 fn open_demo(fresh: bool) -> R {
     // a missing prepared vault is refused before anything is stopped: the own vault stays as it was
@@ -1727,9 +1737,15 @@ fn open_demo(fresh: bool) -> R {
     // the socket never serves the demo (AppModel+LocalApi.swift › localApiTarget)
     crate::local_api::stop();
     remove_quicklook_files();
-    let path = fresh_demo_path(setting.as_deref());
+    let base = fresh_demo_path(setting.as_deref());
+    let seq = DEMO_OPEN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stem = base
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("GiroCrab-Demo");
+    let path = base.with_file_name(format!("{stem}-{}-{seq}.girocrab", std::process::id()));
     if prepared.is_none() {
-        for suffix in ["", "-wal", "-shm"] {
+        for suffix in ["", "-wal", "-shm", ".lock"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
     }

@@ -225,6 +225,9 @@ pub struct Vault {
     /// Bumped when the data is replaced without moving the change count (`cache::DataStamp`).
     data_generation: AtomicU64,
     _open: OpenVault,
+    /// Advisory lock on `<path>.lock` (flock on Unix, LockFileEx on Windows),
+    /// declared after `conn` so SQLite closes before the lock is released.
+    _lock: Option<std::fs::File>,
 }
 
 /// Vaults alive in this process (the app's own plus peer copies a merge opens).
@@ -471,6 +474,62 @@ impl Vault {
     pub fn path(&self) -> &str {
         &self.path
     }
+
+    /// Constant-time check against the open vault's master key (e.g. verifying a pasted key
+    /// when the keyring entry vanished while this vault is already open).
+    pub fn matches_key(&self, candidate: &[u8]) -> bool {
+        let current = self.kept_key();
+        if current.len() != candidate.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for (a, b) in current.iter().zip(candidate.iter()) {
+            diff |= a ^ b;
+        }
+        diff == 0
+    }
+
+    /// `<path>.lock` next to the vault file. Left on disk on close: removing a lock file
+    /// another process may be opening would race, and the kernel releases the lock on exit/crash.
+    fn lock_path(path: &str) -> std::path::PathBuf {
+        let mut name = std::ffi::OsString::from(path);
+        name.push(".lock");
+        std::path::PathBuf::from(name)
+    }
+
+    /// Acquires a non-blocking exclusive advisory lock on `<path>.lock` so two GiroCrab
+    /// instances on the same machine cannot open the same vault file simultaneously.
+    fn acquire_lock(path: &str) -> CoreResult<Option<std::fs::File>> {
+        if path.is_empty()
+            || path == ":memory:"
+            || (path.starts_with("file:") && path.contains("mode=memory"))
+        {
+            return Ok(None);
+        }
+        let lp = Self::lock_path(path);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let file = opts.open(&lp).map_err(|e| CoreError::Database {
+            message: format!("{}: {e}", lp.display()),
+        })?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => Err(CoreError::Database {
+                message: crate::i18n::tr(
+                    "Dieser Tresor ist bereits in einer anderen GiroCrab-Instanz geöffnet.",
+                )
+                .to_string(),
+            }),
+            Err(std::fs::TryLockError::Error(e)) => Err(CoreError::Database {
+                message: format!("{}: {e}", lp.display()),
+            }),
+        }
+    }
 }
 
 #[uniffi::export]
@@ -480,6 +539,7 @@ impl Vault {
     #[uniffi::constructor]
     pub fn open(path: String, key: Vec<u8>) -> Result<Arc<Self>, CoreError> {
         let key = Zeroizing::new(key);
+        let lock = Self::acquire_lock(&path)?;
         // Default (SQLCipher 4 settings) first; if the key check fails, retry with
         // explicit compatibility modes for vaults written by older SQLCipher builds.
         // SQLCipher wants cipher_compatibility after the key, so it is set second.
@@ -561,6 +621,7 @@ impl Vault {
             merchant_rules: Mutex::new(crate::merchants::MerchantRules::builtin().clone()),
             data_generation: AtomicU64::new(0),
             _open: OpenVault::new(),
+            _lock: lock,
         }))
     }
 
@@ -828,18 +889,83 @@ mod stamp_tests {
     fn data_stamp_moves_on_commits_of_another_connection() {
         let dir = crate::test_support::TempDir::new("gc-stamp");
         let path: String = dir.join("v.db").to_string_lossy().into();
-        let a = Vault::open(path.clone(), vec![5u8; 32]).unwrap();
-        let b = Vault::open(path, vec![5u8; 32]).unwrap();
+        let key = vec![5u8; 32];
+        let a = Vault::open(path.clone(), key.clone()).unwrap();
+        let b = Connection::open(&path).unwrap();
+        Vault::apply_key(&b, &key).unwrap();
         let stamp = |v: &Vault| {
             let db = v.db().unwrap();
             v.data_stamp(&db)
         };
         let before = stamp(&a);
         assert_eq!(before, stamp(&a));
-        b.db()
-            .unwrap()
-            .execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+        b.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
             .unwrap();
         assert_ne!(before, stamp(&a));
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use crate::i18n::{Lang, with_language};
+
+    #[test]
+    fn second_open_is_refused_while_vault_is_open_and_allowed_after_drop() {
+        let dir = crate::test_support::TempDir::new("gc-vault-lock");
+        let path: String = dir.join("own.girocrab").to_string_lossy().into();
+        let key = vec![7u8; 32];
+
+        let first = Vault::open(path.clone(), key.clone()).unwrap();
+        let err = match Vault::open(path.clone(), key.clone()) {
+            Ok(_) => panic!("second open must fail while locked"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(err, CoreError::Database { ref message } if message.contains("anderen GiroCrab-Instanz")),
+            "unexpected error: {err:?}"
+        );
+
+        let err_en = with_language(Lang::En, || Vault::open(path.clone(), key.clone()).err());
+        assert!(
+            matches!(err_en, Some(CoreError::Database { ref message }) if message.contains("another GiroCrab instance")),
+            "unexpected English error: {err_en:?}"
+        );
+
+        drop(first);
+        let reopened = Vault::open(path, key).unwrap();
+        assert!(reopened.matches_key(&[7u8; 32]));
+        assert!(!reopened.matches_key(&[8u8; 32]));
+        assert!(!reopened.matches_key(&[7u8; 16]));
+    }
+
+    #[test]
+    fn failed_open_releases_lock() {
+        let dir = crate::test_support::TempDir::new("gc-vault-lock-fail");
+        let path: String = dir.join("own.girocrab").to_string_lossy().into();
+        let good = vec![7u8; 32];
+        let bad = vec![9u8; 32];
+
+        drop(Vault::open(path.clone(), good.clone()).unwrap());
+        assert!(matches!(
+            Vault::open(path.clone(), bad),
+            Err(CoreError::WrongKey)
+        ));
+        assert!(Vault::open(path, good).is_ok());
+    }
+
+    #[test]
+    fn distinct_vaults_do_not_block_each_other() {
+        let dir = crate::test_support::TempDir::new("gc-vault-lock-two");
+        let a = Vault::open(
+            dir.join("a.girocrab").to_string_lossy().into(),
+            vec![7u8; 32],
+        );
+        let b = Vault::open(
+            dir.join("b.girocrab").to_string_lossy().into(),
+            vec![7u8; 32],
+        );
+        assert!(a.is_ok());
+        assert!(b.is_ok());
     }
 }
