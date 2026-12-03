@@ -723,6 +723,17 @@
         }
       }
     },
+    "%lld / %lld Buchungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld / %lld transactions"
+          }
+        }
+      }
+    },
     "%lld Belege an „%@“ angehängt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1690,6 +1701,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld faulty"
+          }
+        }
+      }
+    },
+    "%lld geändert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld changed"
           }
         }
       }
@@ -4414,6 +4436,17 @@
         }
       }
     },
+    "Alle Kategorien" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All categories"
+          }
+        }
+      }
+    },
     "Alle Konten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4839,6 +4872,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Everyday & Spending"
+          }
+        }
+      }
+    },
+    "Alphabetisch" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alphabetical"
           }
         }
       }
@@ -5844,6 +5888,17 @@
         }
       }
     },
+    "Anthrazit" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anthracite"
+          }
+        }
+      }
+    },
     "Anwendung für diesen Bankzugang gespeichert. Beim nächsten Abruf ist eine neue Zustimmung nötig." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6130,6 +6185,17 @@
         }
       }
     },
+    "Aubergine" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aubergine"
+          }
+        }
+      }
+    },
     "Auch möglich: Kontoauszüge als CAMT.053 (XML) oder MT940 (.sta / .mt940)." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6240,6 +6306,28 @@
         }
       }
     },
+    "Aufgeteilt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Split"
+          }
+        }
+      }
+    },
+    "Aufgeteilt in %lld Teile" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Split into %lld parts"
+          }
+        }
+      }
+    },
     "Aufklappen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6269,6 +6357,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Remove split"
+          }
+        }
+      }
+    },
+    "Aufteilung bearbeiten …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit split…"
           }
         }
       }
@@ -7794,6 +7893,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Submit to Bank"
+          }
+        }
+      }
+    },
+    "Bei hellen Farben wird die Schrift dunkel." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Light colours get dark text."
           }
         }
       }
@@ -9833,6 +9943,39 @@
         }
       }
     },
+    "Buchungen nicht verfügbar" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transactions unavailable"
+          }
+        }
+      }
+    },
+    "Buchungen sortieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sort transactions"
+          }
+        }
+      }
+    },
+    "Buchungen werden geladen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading transactions …"
+          }
+        }
+      }
+    },
     "Buchungen zu diesem Mandat" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9851,6 +9994,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Transactions this rule categorized will be uncategorized again. This can’t be undone."
+          }
+        }
+      }
+    },
+    "Buchungen: %u" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bookings: %u"
           }
         }
       }
@@ -10253,6 +10407,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cash flow analysis"
+          }
+        }
+      }
+    },
+    "Cashflow-Summe" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cashflow total"
           }
         }
       }
@@ -12398,6 +12563,17 @@
         }
       }
     },
+    "Die Cashflow-Summe hat sich seit dem Öffnen der Übersicht geändert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The cashflow total has changed since the overview was opened."
+          }
+        }
+      }
+    },
     "Die Datei enthält keine Regeln oder Tags." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13910,6 +14086,17 @@
         }
       }
     },
+    "E-Mail" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Email"
+          }
+        }
+      }
+    },
     "EM = Einmalmandat (eine einzelne Lastschrift), AM = Dauermandat (wiederkehrende Lastschriften)." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14588,6 +14775,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A payment on"
+          }
+        }
+      }
+    },
+    "Eine andere Kategorie oder Gruppe hat denselben Pfad." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Another category or group has the same path."
           }
         }
       }
@@ -16162,6 +16360,17 @@
         }
       }
     },
+    "Farbe des Kopfbereichs" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Header colour"
+          }
+        }
+      }
+    },
     "Farbe von Abbuchungen in der Buchungsliste: neutral wie der übrige Text, rot wie negative Salden in der Seitenleiste oder kontraststark (orange und blau, auch bei Rot-Grün-Schwäche gut unterscheidbar). Das Vorzeichen bleibt immer sichtbar." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17254,6 +17463,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Print Filtered Transactions… (⌘P)"
+          }
+        }
+      }
+    },
+    "Gefilterte Summe" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filtered total"
           }
         }
       }
@@ -18477,6 +18697,17 @@
         }
       }
     },
+    "Gruppe / Objekt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Group / object"
+          }
+        }
+      }
+    },
     "Gruppe ausklappen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18715,6 +18946,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Largest position"
+          }
+        }
+      }
+    },
+    "Größter Betrag zuerst" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Largest amount first"
           }
         }
       }
@@ -18958,6 +19200,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Light or Dark applies to GiroCrab only; “System” follows the system setting."
+          }
+        }
+      }
+    },
+    "Hellgrau" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Light grey"
           }
         }
       }
@@ -19333,6 +19586,17 @@
         }
       }
     },
+    "Häufig: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Frequent: %@"
+          }
+        }
+      }
+    },
     "Höchstens %lld Zeichen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19351,6 +19615,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "At most once a week. Depending on the bank, this may need an extra TAN. If a document folder is set, the PDFs are copied there too."
+          }
+        }
+      }
+    },
+    "Höchster Gesamtbetrag" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Highest total amount"
           }
         }
       }
@@ -20902,6 +21177,50 @@
         }
       }
     },
+    "Kategorien mit demselben Namen in derselben Gruppe lassen sich nicht übernehmen. Verschieben oder benennen Sie sie um; Buchungen, Regel und Farbe gehen mit." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Categories with the same name in the same group cannot be imported. Move or rename them; bookings, rule and colour go with them."
+          }
+        }
+      }
+    },
+    "Kategorien prüfen und ordnen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check and arrange categories"
+          }
+        }
+      }
+    },
+    "Kategorien prüfen und ordnen (%lld) …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check and arrange categories (%lld) …"
+          }
+        }
+      }
+    },
+    "Kategorien sortieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sort categories"
+          }
+        }
+      }
+    },
     "Kategorien und Regeln (%lld)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21639,6 +21958,17 @@
         }
       }
     },
+    "Keine Konflikte" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No conflicts"
+          }
+        }
+      }
+    },
     "Keine Konten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22161,6 +22491,17 @@
         }
       }
     },
+    "Kleinster Betrag zuerst" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Smallest amount first"
+          }
+        }
+      }
+    },
     "Klick auf ein Konto zeigt seine Buchungen mit diesem Tag." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22223,6 +22564,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Complete history, categories and notes – without duplicates on later fetches."
+          }
+        }
+      }
+    },
+    "Konflikt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conflict"
+          }
+        }
+      }
+    },
+    "Konflikte: %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conflicts: %lld"
           }
         }
       }
@@ -24565,6 +24928,17 @@
         }
       }
     },
+    "Meiste Buchungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Most transactions"
+          }
+        }
+      }
+    },
     "Meiste Buchungen zuerst" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24576,13 +24950,13 @@
         }
       }
     },
-    "Melden Sie sich bei AirPlus an, bestätigen Sie die TAN und öffnen Sie die Umsatzübersicht Ihrer Karte." : {
+    "Melden Sie sich bei AirPlus an, bestätigen Sie die TAN und öffnen Sie die Umsatzübersicht Ihrer Karte. Der Abruf startet dann von selbst." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sign in to AirPlus, confirm the TAN and open the transaction overview of your card."
+            "value" : "Sign in to AirPlus, confirm the TAN and open the transaction overview of your card. The download then starts by itself."
           }
         }
       }
@@ -25666,6 +26040,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Name"
+          }
+        }
+      }
+    },
+    "Name der Gruppe" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Group name"
           }
         }
       }
@@ -26769,6 +27154,17 @@
         }
       }
     },
+    "Nicht eindeutige Kategorien: %@. Dort haben mehrere Kategorien denselben Namen, auch bei anderer Groß- und Kleinschreibung. Benennen Sie sie in GiroCrab eindeutig um, oder übernehmen Sie die Kategorien nicht." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ambiguous categories: %@. Several categories there have the same name, also with different capitalisation. Give them unique names in GiroCrab, or do not import the categories."
+          }
+        }
+      }
+    },
     "Nicht eindeutige Kategorien: %@. Dort haben mehrere Kategorien denselben Namen, auch bei anderer Groß- und Kleinschreibung. Benennen Sie sie in GiroCrab oder in dem Programm, das die Datenbank erstellt hat, eindeutig um, oder übernehmen Sie die Kategorien nicht." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27627,6 +28023,17 @@
         }
       }
     },
+    "Nur Konflikte" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conflicts only"
+          }
+        }
+      }
+    },
     "Nur Symbol" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28003,6 +28410,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Top Level"
+          }
+        }
+      }
+    },
+    "Objekte (Kontogruppen)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Objects (account groups)"
           }
         }
       }
@@ -30535,6 +30953,17 @@
         }
       }
     },
+    "Rolle in Auswertungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Role in analytics"
+          }
+        }
+      }
+    },
     "Roller" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30963,6 +31392,17 @@
         }
       }
     },
+    "Saldo nach dieser Buchung: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Balance after this booking: %@"
+          }
+        }
+      }
+    },
     "Saldo von der Bank" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31069,6 +31509,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Slate"
+          }
+        }
+      }
+    },
+    "Schieferblau" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Slate blue"
           }
         }
       }
@@ -33835,6 +34286,17 @@
         }
       }
     },
+    "Tannengrün" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fir green"
+          }
+        }
+      }
+    },
     "Tastatur" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34985,6 +35447,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Save as…"
+          }
+        }
+      }
+    },
+    "Untergruppen mit „›“ trennen, etwa „Haus › Garten“." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Separate subgroups with “›”, e.g. “House › Garden”."
           }
         }
       }
@@ -39074,6 +39547,17 @@
         }
       }
     },
+    "mit Regel" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "with rule"
+          }
+        }
+      }
+    },
     "monatlich" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39355,6 +39839,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "quarterly"
+          }
+        }
+      }
+    },
+    "von %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "of %@"
           }
         }
       }

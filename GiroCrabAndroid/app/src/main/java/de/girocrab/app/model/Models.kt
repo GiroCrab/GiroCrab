@@ -74,17 +74,29 @@ data class Category(
 
 data class Tag(val id: String, val name: String, val colorHex: Long = 0xFF1976D2)
 
-enum class RuleField { Counterparty, Purpose, BookingText, Iban, Amount, Any }
+/**
+ * What a rule looks at — exactly the core's `RuleField` (`models.rs`). There is no amount field:
+ * amounts are only the signed range below.
+ */
+enum class RuleField { Any, Counterparty, Purpose, BookingText, Iban }
 
 /**
- * Match kinds of a rule. [Keyword] is the core's keyword list ("REWE|EDEKA|ALDI", also comma or one
- * per line), [Expression] its own search language — the app evaluates every kind except
- * [Expression], which only the core can evaluate.
+ * How a rule matches — exactly the core's `MatchKind`. [Keyword] is its keyword list
+ * ("REWE|EDEKA|ALDI", also comma or one per line), [Expression] its own search language. None of
+ * them is evaluated here: matching, preview and applying are the core's (`preview_rule`,
+ * `apply_rules`), because a second engine in Kotlin would slowly disagree with it (#1880).
  */
-enum class MatchKind { Contains, Equals, StartsWith, Regex, Keyword, Expression }
+enum class MatchKind { Keyword, Regex, Expression }
 
+/**
+ * A rule in the shape the core stores it (`girocrab_core::Rule`), field for field — no second rule
+ * form in the client, the way `Rule` *is* the core type in the Apple client. `id` "0" means "not
+ * saved yet"; every other value is the core's id. Saving maps it back one to one
+ * ([VaultSnapshotMapper.coreRule]).
+ */
 data class Rule(
     val id: String,
+    val name: String,
     val field: RuleField,
     val matchKind: MatchKind,
     val pattern: String,
@@ -98,85 +110,27 @@ data class Rule(
     val caseSensitive: Boolean = false,
     /** Empty means every account, as in the core. */
     val accountIds: Set<String> = emptySet(),
+    /** Lower number runs first; the core keeps this across edits. */
+    val priority: Int = 0,
+    /** How many bookings the rule categorised — filled by `list_rules`, 0 for a fresh rule. */
+    val matchCount: Int = 0,
 ) {
-    private fun haystacks(b: Booking): List<String> = when (field) {
-        RuleField.Counterparty -> listOf(b.counterparty)
-        RuleField.Purpose -> listOf(b.purpose)
-        RuleField.BookingText -> listOf(b.bookingText)
-        RuleField.Amount -> listOf((b.amountCents / 100.0).toString())
-        // The core matches counterparty, purpose and booking text separately.
-        RuleField.Any -> listOf(b.counterparty, b.purpose, b.bookingText)
-        RuleField.Iban -> listOf(b.counterpartyIban.filterNot { it.isWhitespace() })
-    }
+    /** An action is a category or at least one tag; the core has tag-only rules (#580). */
+    val hasAction: Boolean get() = categoryId != null || tagIds.isNotEmpty()
 
     /**
-     * No pattern at all. A regex keeps its whitespace like the core (`" "` matches a literal
-     * space); only the string match kinds treat a blank pattern as missing.
+     * A regex keeps its whitespace like the core (`" "` matches a literal space); the keyword list
+     * treats a blank pattern as missing, and an empty list never matches there.
      */
-    private val hasNoPattern: Boolean
-        get() = if (matchKind == MatchKind.Regex) pattern.isEmpty() else pattern.isBlank()
-
-    /**
-     * The pattern compiled once per rule. The core uses Rust's regex syntax; its named groups
-     * `(?P<name>…)` are written `(?<name>…)` in Java. Null when Java still rejects the pattern.
-     */
-    private val compiledRegex: kotlin.text.Regex? by lazy {
-        if (matchKind != MatchKind.Regex || pattern.isEmpty()) return@lazy null
-        runCatching {
-            Regex(
-                pattern.replace("(?P<", "(?<"),
-                if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE),
-            )
-        }.getOrNull()
-    }
-
-    /**
-     * False when the app cannot evaluate this rule (an [MatchKind.Expression] or a regex Java does
-     * not accept). Its non-matches here say nothing about the core, so the UI has to say so.
-     */
-    val evaluableHere: Boolean
-        get() = when (matchKind) {
-            MatchKind.Expression -> false
-            MatchKind.Regex -> pattern.isEmpty() || compiledRegex != null
-            else -> true
-        }
-
-    fun matches(b: Booking): Boolean {
-        val hasRange = minCents != null || maxCents != null
-        if (!enabled || (hasNoPattern && !hasRange)) return false
-        if (accountIds.isNotEmpty() && b.accountId !in accountIds) return false
-        // Signed, not |amount|: a core rule with a negative range has to match here too.
-        if (minCents != null && b.amountCents < minCents) return false
-        if (maxCents != null && b.amountCents > maxCents) return false
-        // An empty keyword list never matches in the core ("$^"), not even with an amount range.
-        if (hasNoPattern) return matchKind != MatchKind.Keyword && matchKind != MatchKind.Expression
-        val fields = haystacks(b)
-        return when (matchKind) {
-            MatchKind.Contains -> fields.any { it.contains(pattern, ignoreCase = !caseSensitive) }
-            MatchKind.Equals -> fields.any { it.equals(pattern, ignoreCase = !caseSensitive) }
-            MatchKind.StartsWith -> fields.any { it.startsWith(pattern, ignoreCase = !caseSensitive) }
-            // Unsupported patterns are reported through [evaluableHere], not hidden here.
-            MatchKind.Regex -> compiledRegex?.let { r -> fields.any { r.containsMatchIn(it) } } ?: false
-            // One keyword per line or separated by | or ,; empty terms are dropped, as in the core.
-            MatchKind.Keyword -> {
-                val words = pattern.split('|', ',', '\n', '\r')
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                words.isNotEmpty() &&
-                    fields.any { f -> words.any { w -> f.contains(w, ignoreCase = !caseSensitive) } }
-            }
-            // The core's search language (AND/OR/NOT, field prefixes, amount comparisons). The app
-            // cannot evaluate it; the editor does not offer it either, so this only guards rules
-            // that came from a vault.
-            MatchKind.Expression -> false
-        }
-    }
+    val hasCondition: Boolean
+        get() = if (matchKind == MatchKind.Regex) pattern.isNotEmpty() else pattern.isNotBlank()
 }
 
 /**
  * A standing order as the core stores it. There is no "next date" field in the core: the dates are
- * [firstDate], [lastDate], [execDay] plus [unit]/[every]. Everything shown as the next run comes
- * from the core via list_planned_payments and is mapped into [nextDate].
+ * [firstDate], [lastDate], [execDay] plus [unit]/[every]. Every execution date shown in the UI comes
+ * from the core's list_planned_payments ([StandingOrderRun]); the order carries no date the app
+ * computed (#1878).
  */
 data class StandingOrder(
     val id: String,
@@ -191,11 +145,13 @@ data class StandingOrder(
     val every: Int,
     /** Day of the month the bank executes on; 0 is clamped to day 1, like the core. */
     val execDay: Int,
+    /** Start of the order's window ([firstDate] is "seit …"). */
     val firstDate: LocalDate,
-    /** Last execution the bank reported; `null` = open-ended. */
+    /**
+     * End of the order's window as the bank reported it ("bis …"), `null` = open-ended. It is a
+     * planned date, so a future value is normal — it is not the last execution that happened.
+     */
     val lastDate: LocalDate?,
-    /** Next execution the core computed for this order inside the snapshot window. */
-    val nextDate: LocalDate? = null,
 ) {
     /** "wöchentlich", "monatlich", "alle 2 Monate", … */
     val rhythm: String
@@ -214,11 +170,13 @@ data class StandingOrder(
 
 /**
  * What the card may claim when the core reported no run for this order (#1429, 3.2b): ended only
- * once the bank's last reported execution lies strictly before today. An order that ran today, or an
- * open one without a run in the window, is not called ended — the card says the window is empty.
+ * once the order's window — the bank's end date — lies strictly before today. An order whose end
+ * date is today or later, or an open one without a run in the window, is not called ended — the
+ * card says the window is empty.
+ * [nextRun] is the core's earliest run for the order from today on, or null when there is none.
  */
-fun StandingOrder.noNextRunNote(today: LocalDate): String? = when {
-    nextDate != null -> null
+fun StandingOrder.noNextRunNote(nextRun: LocalDate?, today: LocalDate): String? = when {
+    nextRun != null -> null
     lastDate != null && lastDate.isBefore(today) -> "keine (beendet)"
     else -> "kein Termin im Zeitfenster"
 }

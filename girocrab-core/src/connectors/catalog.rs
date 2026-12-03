@@ -246,6 +246,17 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             required_settings: vec![],
             note: tr("Monefit SmartSaver: Saldo und alle Umsätze des Sparkontos. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich. Eine Anmeldung mit zweitem Faktor wird noch nicht unterstützt.").into(),
         },
+        ConnectorKind::BwBankCard => BankDescriptor {
+            kind,
+            name: "BW-Bank Kreditkarte".into(),
+            protocol: tr("Kartenservice online (Direkt-Login)").into(),
+            bank_code: String::new(),
+            sf_symbol: "creditcard".into(),
+            login_label: tr("Kreditkartennummer").into(),
+            secret_label: tr("PIN (Passwort)").into(),
+            required_settings: vec![],
+            note: tr("BW-Bank Kreditkarte über den Kartenservice online: Saldo und gebuchte Umsätze, Anmeldung mit Kreditkartennummer und der PIN des Kartenservice. Partnerkarten landen im Konto ihrer Hauptkarte. Vorgemerkte Umsätze werden noch nicht abgerufen. Wer die Karte im Online-Banking der BW-Bank sieht, nutzt besser den FinTS-Zugang. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich.").into(),
+        },
         ConnectorKind::AyvensBank => BankDescriptor {
             kind,
             name: "Ayvens Bank".into(),
@@ -370,14 +381,14 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
         ConnectorKind::Fnz => BankDescriptor {
             kind,
             name: "FNZ Bank".into(),
-            protocol: tr("Direkt-Login (Zugangsnummer + PIN)").into(),
+            protocol: tr("Direkt-Login (Zugangs-ID + PIN)").into(),
             bank_code: "70013000".into(),
             sf_symbol: "building.columns".into(),
-            login_label: tr("Zugangsnummer").into(),
+            login_label: tr("Zugangs-ID").into(),
             secret_label: tr("PIN").into(),
             required_settings: vec![],
             note: tr(
-                "FNZ Bank / ebase / finvesto: Kontosalden, Fondspositionen, Konto- und Depotumsätze sowie PDF-Postkorb einschließlich Archiv. Direkt-Login mit Zugangsnummer und PIN; wird „PIN im Tresor speichern“ abgewählt, gilt die PIN nur für diesen Abruf. Danach die Freigabe in der FNZsecure-App. Ohne Zugangsdaten öffnet sich das Browserfenster.",
+                "FNZ Bank / ebase / finvesto: Kontosalden, Fondspositionen, Konto- und Depotumsätze sowie PDF-Postkorb einschließlich Archiv. Direkt-Login mit Zugangs-ID und PIN; wird „PIN im Tresor speichern“ abgewählt, gilt die PIN nur für diesen Abruf. Danach die Freigabe in der FNZsecure-App. Ohne Zugangsdaten öffnet sich das Browserfenster.",
             )
             .into(),
         },
@@ -853,6 +864,15 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         issues: &[],
     },
     MatrixEntry {
+        name: "BW-Bank Kreditkarte (Kartenservice online)",
+        kind: Some(ConnectorKind::BwBankCard),
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[Capability::Transactions, Capability::Balances],
+        status: Status::TestingWanted,
+        issues: &[2084],
+    },
+    MatrixEntry {
         name: "Go & Grow",
         kind: Some(ConnectorKind::GoAndGrow),
         interface: Interface::WebPortal,
@@ -1148,6 +1168,7 @@ pub fn make_connector_for(kind: ConnectorKind, key: &str, demo: bool) -> Box<dyn
         ConnectorKind::Monefit => Box::new(monefit::MonefitConnector::new()),
         ConnectorKind::GoAndGrow => Box::new(goandgrow::GoAndGrowConnector::new()),
         ConnectorKind::AyvensBank => Box::new(ayvens::AyvensConnector::new()),
+        ConnectorKind::BwBankCard => Box::new(bwbank::BwBankCardConnector::new()),
         ConnectorKind::ScalableCapital => Box::new(scalable::ScalableConnector::new()),
         ConnectorKind::EnableBanking => {
             let (country, aspsp) = ConnectorKind::enable_banking_target(key).unwrap_or(("DE", ""));

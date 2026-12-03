@@ -1202,21 +1202,20 @@ impl sync_flow::Ui for DialogBridge {
     }
 }
 
-/// PayPal's API signature lives in the vault's encrypted settings (`paypal.api_*`).
+/// PayPal's API signature lives in the vault's encrypted settings (`paypal.api_*`, per login
+/// `paypal.api_*.conn.<id>`, #1846).
 impl sync_flow::SignatureStore for Vault {
-    fn stored_keys(&self) -> Result<Vec<String>, String> {
-        let settings = self.list_settings().map_err(|e| e.to_string())?;
-        Ok(settings
-            .into_iter()
-            .filter(|s| s.has_value)
-            .map(|s| s.key)
-            .collect())
-    }
-
     fn store(&self, key: &str, value: &str) -> Result<(), String> {
         // No `e.to_string()`: nothing near the value goes into the error text.
         self.set_setting(key.to_string(), value.to_string())
             .map_err(|_| "Die PayPal-Zugangsdaten konnten nicht gespeichert werden.".to_string())
+    }
+
+    fn value(&self, key: &str) -> Result<Zeroizing<String>, String> {
+        let v = self
+            .get_setting(key.to_string())
+            .map_err(|_| "Die PayPal-Zugangsdaten konnten nicht gelesen werden.".to_string())?;
+        Ok(Zeroizing::new(v.unwrap_or_default()))
     }
 }
 
@@ -1257,7 +1256,7 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
         return Ok("Keine Bankverbindung eingerichtet.".into());
     }
     let rt = tokio_runtime()?;
-    let (mut done, mut imported, mut problems) = (0u32, 0u32, vec![]);
+    let (mut done, mut imported, mut partial, mut problems) = (0u32, 0u32, 0u32, vec![]);
     for c in connections.iter().filter(|c| !c.all_accounts_archived) {
         if policy::apply(VERSION).all {
             return Err(
@@ -1286,7 +1285,15 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
         }
         if sync_flow::auth_for(c.connector) == sync_flow::Auth::ApiSignature {
             // On this worker thread like the sync itself: the vault writes never block the UI.
-            if let Err(e) = sync_flow::ensure_api_signature(&c.display_name, ui, &*vault) {
+            if let Err(e) = sync_flow::ensure_api_signature(
+                &c.display_name,
+                c.id,
+                connections
+                    .iter()
+                    .any(|o| o.connector == c.connector && o.id != c.id),
+                ui,
+                &*vault,
+            ) {
                 problems.push(format!("{}: {e}", c.display_name));
                 continue;
             }
@@ -1306,6 +1313,9 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
             Ok(s) => {
                 done += 1;
                 imported += s.transactions_imported;
+                if !s.warnings.is_empty() {
+                    partial += 1;
+                }
                 let _ = vault.log_sync(
                     Some(c.id),
                     SyncLogSource::Manual,
@@ -1338,11 +1348,52 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
         }
     }
     ui.hide();
-    let mut msg = format!("{done} Verbindung(en) abgerufen, {imported} neue Umsätze.");
-    if !problems.is_empty() {
-        msg.push_str(&format!(" Probleme: {}", problems.join(" · ")));
+    Ok(sync_summary::text(done, imported, partial, &problems))
+}
+
+/// Closing note of a manual sync (#2215).
+mod sync_summary {
+    /// `partial` = connections the bank answered with warnings: they count as fetched,
+    /// but the note must not read like a complete fetch (also not with 0 new bookings).
+    pub fn text(done: u32, imported: u32, partial: u32, problems: &[String]) -> String {
+        let mut msg = format!("{done} Verbindung(en) abgerufen, {imported} neue Umsätze.");
+        if partial > 0 {
+            msg.push_str(&format!(
+                " Nicht alles abgerufen: {partial} Verbindung(en) nur teilweise – Details im Abruf-Protokoll."
+            ));
+        }
+        if !problems.is_empty() {
+            msg.push_str(&format!(" Probleme: {}", problems.join(" · ")));
+        }
+        msg
     }
-    Ok(msg)
+
+    #[cfg(test)]
+    mod tests {
+        use super::text;
+
+        #[test]
+        fn partial_without_new_bookings_is_flagged() {
+            let msg = text(1, 0, 1, &[]);
+            assert!(msg.contains("Nicht alles abgerufen"), "{msg}");
+            assert!(msg.contains("Abruf-Protokoll"), "{msg}");
+        }
+
+        #[test]
+        fn partial_among_several_connections_is_counted() {
+            let msg = text(3, 12, 2, &["Testbank: Fehler".to_string()]);
+            assert!(msg.contains("2 Verbindung(en) nur teilweise"), "{msg}");
+            assert!(msg.contains("Probleme: Testbank: Fehler"), "{msg}");
+        }
+
+        #[test]
+        fn complete_fetch_keeps_the_normal_summary() {
+            assert_eq!(
+                text(2, 5, 0, &[]),
+                "2 Verbindung(en) abgerufen, 5 neue Umsätze."
+            );
+        }
+    }
 }
 
 /// Simulated sync (no network): runs the demo bank to its end.
@@ -1501,9 +1552,22 @@ fn add_bank(
                 String::new(),
             )
             .map_err(e)?,
-        (_, Some(kind)) => vault
-            .add_bank_connection(kind, r.name.clone(), login.into())
-            .map_err(e)?,
+        (_, Some(kind)) => {
+            if kind == ConnectorKind::PayPal {
+                // the logins that fetched before keep their credentials (#1846)
+                let fetched: Vec<i64> = vault
+                    .list_bank_connections()
+                    .map_err(e)?
+                    .into_iter()
+                    .filter(|c| c.connector == kind && c.last_sync_unix.is_some())
+                    .map(|c| c.id)
+                    .collect();
+                sync_flow::keep_paypal_sets_of(&fetched, &**vault)?;
+            }
+            vault
+                .add_bank_connection(kind, r.name.clone(), login.into())
+                .map_err(e)?
+        }
         (_, None) => vault
             .add_enable_banking_connection(
                 r.aspsp.clone(),
@@ -1945,6 +2009,8 @@ fn import_file(
                 statements_dir: None,
                 bank_choices: vec![],
                 import_transfer_templates: true,
+                extra_statement_files: vec![],
+                category_edits: vec![],
             };
             let r = vault
                 .import_moneymoney_database(location, pw.to_string(), options)

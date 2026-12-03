@@ -65,6 +65,73 @@ interface OwnVault : AutoCloseable {
      * the database was busy — the caller must not copy the file after a silent failure.
      */
     fun checkpoint()
+
+    // ---- Regeln (#1880, Teil 2) ----
+    //
+    // Signaturen wie im Kern (`vault/rules.rs`), Typen wie im Kern: die App hält eine Regel als
+    // `CoreRule`, genau wie der Apple-Client (dort ist `Rule` der Kerntyp). Damit entfällt der
+    // Kotlin-Nachbau des Matchers samt seiner Abweichungen.
+
+    /** Legt eine Regel an (`id == 0`) oder ändert sie und gibt ihre Id zurück (`Vault::save_rule`). */
+    fun saveRule(rule: CoreRule): Long
+
+    /** Löscht eine Regel und nimmt ihre Kategorisierung zurück (`Vault::delete_rule`). */
+    fun deleteRule(ruleId: Long)
+
+    /**
+     * Wendet alle Regeln an. `onlyUncategorized = false` bewertet auch Buchungen neu, die eine Regel
+     * vorher gesetzt hat — nie eine manuell gesetzte Kategorie. Gibt die Zahl der geänderten
+     * Buchungen zurück (`Vault::apply_rules`).
+     */
+    fun applyRules(onlyUncategorized: Boolean): Int
+
+    /** Wendet genau eine Regel an — die Aktion aus dem Regel-Editor (#759, `Vault::apply_rule`). */
+    fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int
+
+    /** Bis zu [limit] der neuesten Buchungen, die die (noch ungespeicherte) Regel trifft. */
+    fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking>
+
+    // ---- Schreibzugriffe (#1430) ----
+    //
+    // Jede Änderung geht an den Kern; die App hält danach keinen eigenen Stand mehr. Die Signaturen
+    // folgen `vault/bookings.rs`, `tags.rs` und `vault/categories.rs`, damit ein umbenannter
+    // Parameter oder ein anderer Typ in `NativeVaultWriteTest` auffällt, statt erst im UI.
+
+    /**
+     * Füllt einen leeren Tresor mit den fiktiven Demodaten des Kerns und liefert die Zahl der
+     * angelegten Buchungen (`Vault::seed_demo_data`); auf einem Tresor mit Daten ein No-op.
+     *
+     * Der Apple-Client öffnet seine Demo so (`--demo-seed`), und die Schreib-Tests brauchen
+     * Buchungen, auf die sie schreiben können — ohne Sicherungsdatei und ohne Import.
+     */
+    fun seedDemoData(): Int
+
+    /** Setzt die Kategorie einer Buchung (`Vault::set_transaction_category`); `null` = ohne. */
+    fun setTransactionCategory(bookingId: Long, categoryId: Long?)
+
+    /** Freitext-Notiz einer Buchung; leerer Text löscht sie (`Vault::update_transaction_note`). */
+    fun updateTransactionNote(bookingId: Long, note: String)
+
+    /** Geprüft-Häkchen einer Buchung (`Vault::set_transaction_checked`). */
+    fun setTransactionChecked(bookingId: Long, checked: Boolean)
+
+    /** Ersetzt die Tags einer Buchung vollständig (`Vault::set_booking_tags`). */
+    fun setBookingTags(bookingId: Long, tagIds: List<Long>)
+
+    /**
+     * Legt einen Tag an (`Vault::create_tag`). Ein bereits vorhandener Name — in beliebiger
+     * Schreibweise — liefert den bestehenden Tag, statt einen zweiten anzulegen.
+     */
+    fun createTag(name: String, colorHex: String)
+
+    /** Löscht einen Tag; er verschwindet von allen Buchungen, die Buchungen bleiben. */
+    fun deleteTag(tagId: Long)
+
+    /** Legt eine Kategorie an und gibt ihre Id zurück (`Vault::create_category`). */
+    fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long
+
+    /** Löscht eine Kategorie samt Unterkategorien; ihre Buchungen werden unkategorisiert. */
+    fun deleteCategory(categoryId: Long)
 }
 
 /**
@@ -188,8 +255,8 @@ class NativeVaultOpener {
                 ?: throw IllegalStateException("listCategories did not return a list")
             val tags = callNoArgs("listTags") as? List<CoreTag>
                 ?: throw IllegalStateException("listTags did not return a list")
-            // Core rules. The app applies them for preview and apply too, so the mapper has to
-            // keep the fields its matcher reads (range, accounts, case sensitivity).
+            // Core rules. Matching, preview and applying are the core's too (#1880); the mapper
+            // only keeps the shape, so nothing the vault holds is lost on the way in or out.
             val rules = callNoArgs("listRules") as? List<CoreRule>
                 ?: throw IllegalStateException("listRules did not return a list")
             // The core asks per account here; the flat list is assembled on this side.
@@ -249,6 +316,86 @@ class NativeVaultOpener {
         /** `Vault::checkpoint` — a busy checkpoint comes back as a `CoreError` and is rethrown. */
         override fun checkpoint() {
             callNoArgs("checkpoint")
+        }
+
+        override fun saveRule(rule: CoreRule): Long {
+            val raw = callWith("saveRule", rule)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("saveRule did not return an id")
+        }
+
+        override fun deleteRule(ruleId: Long) {
+            callWith("deleteRule", ruleId)
+        }
+
+        override fun applyRules(onlyUncategorized: Boolean): Int =
+            count(callWith("applyRules", onlyUncategorized), "applyRules")
+
+        override fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int =
+            count(callWith("applyRule", ruleId, onlyUncategorized), "applyRule")
+
+        @Suppress("UNCHECKED_CAST")
+        override fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking> =
+            // `limit` is an `Int` on purpose: a `u32` parameter turns the JVM method into a mangled
+            // `previewRule-<hash>` with a plain `int`, and reflection refuses a boxed `UInt`.
+            callWith("previewRule", rule, limit) as? List<CoreBooking>
+                ?: throw IllegalStateException("previewRule did not return a list")
+
+        /**
+         * The core returns `u32`; on the JVM that is a mangled method with a plain `int` return, so
+         * the value arrives as an `Integer`. The `UInt` branch stays as a guard in case a binding
+         * generation boxes it — without it such a result would look like "no count at all".
+         */
+        private fun count(raw: Any?, function: String): Int = when (raw) {
+            is UInt -> raw.toInt()
+            is Number -> raw.toInt()
+            else -> throw IllegalStateException("$function did not return a count")
+        }
+
+        // ---- Schreibzugriffe (#1430) ----
+        //
+        // Argumente werden unboxed übergeben, wie UniFFI sie erzeugt: `Option<i64>` ist `Long?`
+        // (also `null` für "keine"), `Vec<i64>` eine `List<Long>`, `bool` ein `Boolean`.
+
+        override fun seedDemoData(): Int = count(callWith("seedDemoData"), "seedDemoData")
+
+        override fun setTransactionCategory(bookingId: Long, categoryId: Long?) {
+            callWith("setTransactionCategory", bookingId, categoryId)
+        }
+
+        override fun updateTransactionNote(bookingId: Long, note: String) {
+            callWith("updateTransactionNote", bookingId, note)
+        }
+
+        override fun setTransactionChecked(bookingId: Long, checked: Boolean) {
+            callWith("setTransactionChecked", bookingId, checked)
+        }
+
+        override fun setBookingTags(bookingId: Long, tagIds: List<Long>) {
+            callWith("setBookingTags", bookingId, tagIds)
+        }
+
+        override fun createTag(name: String, colorHex: String) {
+            callWith("createTag", name, colorHex)
+        }
+
+        override fun deleteTag(tagId: Long) {
+            callWith("deleteTag", tagId)
+        }
+
+        override fun createCategory(
+            name: String,
+            parentId: Long?,
+            sfSymbol: String,
+            colorHex: String,
+        ): Long {
+            val raw = callWith("createCategory", name, parentId, sfSymbol, colorHex)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("createCategory did not return an id")
+        }
+
+        override fun deleteCategory(categoryId: Long) {
+            callWith("deleteCategory", categoryId)
         }
 
         private fun callNoArgs(name: String): Any? = callWith(name)

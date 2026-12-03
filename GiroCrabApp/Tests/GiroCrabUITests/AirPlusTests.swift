@@ -15,6 +15,76 @@ final class AirPlusTests: XCTestCase {
         XCTAssertEqual(ConnectorKind.airPlus.portalURL?.host, "businesstravelportal.airplus.com")
     }
 
+    /// The stored login (#2244) is only typed on the sign-in host, never elsewhere.
+    @MainActor
+    func testStoredLoginIsOnlyFilledOnTheSignInHost() {
+        XCTAssertTrue(AirPlusWebSheet.isSignInPage(URL(string: "https://sso.service.airplus.com/login")))
+        for other in ["http://sso.service.airplus.com/login", "https://businesstravelportal.airplus.com/",
+                      "https://sso.service.airplus.com.evil.example/", "https://example.com/sso.service.airplus.com"] {
+            XCTAssertFalse(AirPlusWebSheet.isSignInPage(URL(string: other)), other)
+        }
+        XCTAssertFalse(AirPlusWebSheet.isSignInPage(nil))
+    }
+
+    /// Fake page: `tags` are the labels of its clickable elements.
+    private func openTransactions(origin: String = AirPlusScripts.origin, labels: String) -> (Bool, String) {
+        let context = JSContext()!
+        context.evaluateScript("""
+        var location = {origin: '\(origin)'};
+        var clicked = [];
+        var elements = \(labels).map(function(t) { return {textContent: t,
+          getClientRects: function() { return [1]; }, click: function() { clicked.push(t.trim()); }}; });
+        var document = {querySelectorAll: function() { return elements; }};
+        """)
+        let done = context.evaluateScript(AirPlusScripts.transactionsTab(click: true)).toBool()
+        return (done, context.evaluateScript("clicked.join(',')").toString())
+    }
+
+    func testOpensOnlyTheTransactionsTab() {
+        let (done, clicked) = openTransactions(labels: "['Lock Card', 'Autorisierungen', ' Transaktionen ']")
+        XCTAssertTrue(done)
+        XCTAssertEqual(clicked, "Transaktionen")
+    }
+
+    func testClicksNothingWithoutTheTabOrOutsideThePortal() {
+        let without = openTransactions(labels: "['Lock Card', 'Transaktionen exportieren']")
+        XCTAssertFalse(without.0)
+        XCTAssertEqual(without.1, "")
+        let foreign = openTransactions(origin: "https://example.com", labels: "['Transaktionen']")
+        XCTAssertFalse(foreign.0)
+        XCTAssertEqual(foreign.1, "")
+    }
+
+    func testTheTabIsClickedOnlyAfterItHasBeenThereAWhileAndAtMostThreeTimes() {
+        var clicks = AirPlusScripts.TabClicks()
+        let due = (1...40).map { _ in clicks.isDue(tabVisible: true) }
+        XCTAssertEqual(due.enumerated().filter(\.element).map(\.offset), [2, 8, 14])
+        var vanishing = AirPlusScripts.TabClicks()
+        XCTAssertEqual([true, true, false, true, true].map { vanishing.isDue(tabVisible: $0) },
+            [false, false, false, false, false])
+    }
+
+    func testARequestWithoutACardDoesNotCountAsBookingList() {
+        let context = makeContext()
+        context.evaluateScript("""
+        var x = new XMLHttpRequest();
+        x.open('POST', '/call/directive/VbExampleDirective/GetAccountCardTransactionListTransaction');
+        x.send(JSON.stringify({PageIndex: 1, PageSize: 5}));
+        x.listeners.forEach(function(f) { f(); });
+        """)
+        XCTAssertEqual(context.evaluateScript("window.__gcAirPlus.ready()").toBool(), false)
+        portalLoadsBookingList(context)
+        XCTAssertEqual(context.evaluateScript("window.__gcAirPlus.ready()").toBool(), true)
+    }
+
+    func testRecognizesTheLoggedOutPage() {
+        let context = JSContext()!
+        context.evaluateScript("var document = {body: {textContent: 'Log out You have been logged out successfully. Login'}};")
+        XCTAssertTrue(context.evaluateScript(AirPlusScripts.loggedOut).toBool())
+        context.evaluateScript("document.body.textContent = 'Autorisierungen Transaktionen';")
+        XCTAssertFalse(context.evaluateScript(AirPlusScripts.loggedOut).toBool())
+    }
+
     func testScriptNeverTouchesCookiesOrStorage() {
         for forbidden in ["document.cookie", "localStorage", "sessionStorage", "postMessage"] {
             XCTAssertFalse(AirPlusScripts.hook.contains(forbidden), forbidden)

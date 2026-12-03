@@ -1632,13 +1632,13 @@ fn inherited_role_is_the_parent_effective_role() {
 }
 
 /// The picker offers "inherit" and all six roles; `Income` and `Salary` say that they
-/// have no effect yet (ADR 0003).
+/// have no effect yet (ADR 0003). "Inherit" names the parent, or the default on a main category.
 #[test]
 fn role_choices_offer_inherit_and_every_role() {
     use crate::models::category_role_choices;
     use CategoryRole::*;
     let entries = |role, inherited| {
-        category_role_choices(role, inherited)
+        category_role_choices(role, inherited, true)
             .into_iter()
             .map(|c| (c.role, c.label, c.selected))
             .collect::<Vec<_>>()
@@ -1647,7 +1647,11 @@ fn role_choices_offer_inherit_and_every_role() {
         assert_eq!(
             entries(None, Investment),
             [
-                (None, "Erben (aktuell: Investment)".to_string(), true),
+                (
+                    None,
+                    "Wie übergeordnete Kategorie (aktuell: Investment)".to_string(),
+                    true
+                ),
                 (Some(Consumption), "Konsum".into(), false),
                 (Some(Income), "Einkommen (noch ohne Wirkung)".into(), false),
                 (Some(Salary), "Gehalt (noch ohne Wirkung)".into(), false),
@@ -1660,18 +1664,24 @@ fn role_choices_offer_inherit_and_every_role() {
             let picked = entries(Some(role), Income);
             assert_eq!(picked.len(), 7);
             assert!(picked.iter().all(|e| e.2 == (e.0 == Some(role))));
-            assert_eq!(picked[0].1, "Erben (aktuell: Einkommen)");
+            assert_eq!(
+                picked[0].1,
+                "Wie übergeordnete Kategorie (aktuell: Einkommen)"
+            );
         }
+        let main = category_role_choices(None, Consumption, false);
+        assert_eq!(main[0].label, "Standard (Konsum)");
+        assert!(main[0].selected);
     });
     with_language(Lang::En, || {
-        let labels: Vec<String> = category_role_choices(None, Salary)
+        let labels: Vec<String> = category_role_choices(None, Salary, true)
             .into_iter()
             .map(|c| c.label)
             .collect();
         assert_eq!(
             labels,
             [
-                "Inherit (currently: Salary)",
+                "Same as parent category (currently: Salary)",
                 "Spending",
                 "Income (no effect yet)",
                 "Salary (no effect yet)",
@@ -1679,6 +1689,10 @@ fn role_choices_offer_inherit_and_every_role() {
                 "Loan",
                 "Neutral",
             ]
+        );
+        assert_eq!(
+            category_role_choices(None, Consumption, false)[0].label,
+            "Default (Spending)"
         );
     });
 }
@@ -1695,7 +1709,11 @@ fn seeded_salary_category_shows_its_role_in_the_picker() {
         .into_iter()
         .find(|c| c.role == Some(CategoryRole::Salary))
         .expect("the starter tree seeds a salary category");
-    let choices = crate::models::category_role_choices(salary.role, salary.inherited_role);
+    let choices = crate::models::category_role_choices(
+        salary.role,
+        salary.inherited_role,
+        salary.parent_id.is_some(),
+    );
     let selected: Vec<_> = choices.iter().filter(|c| c.selected).collect();
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].role, Some(CategoryRole::Salary));

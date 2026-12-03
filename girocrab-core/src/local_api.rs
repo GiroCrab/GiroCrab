@@ -36,7 +36,9 @@ use serde_json::{Value, json};
 
 use crate::error::CoreError;
 use crate::merchants::FlowKind;
-use crate::models::{Booking, BookingDirection, BookingFilter, CategorySource, KpiSide, kpi_side};
+use crate::models::{
+    Booking, BookingDirection, BookingFilter, CategoryRole, CategorySource, KpiSide, kpi_side,
+};
 use crate::vault::Vault;
 
 /// Version of the request/response format; a breaking change bumps it.
@@ -132,6 +134,13 @@ pub struct ApiCategory {
     /// Full path, segments joined with ` › `.
     pub path: String,
     pub depth: u32,
+    /// The role set on the category (`consumption`, `income`, `salary`, `investment`,
+    /// `loan`, `neutral`); `null` = it takes the role of the category above (ADR 0003).
+    pub role: Option<&'static str>,
+    /// The role that applies: `role`, else the nearest one above, else `consumption`.
+    /// Not a `flow` value (bookings of a `neutral` category read `transfer`), and `flow`
+    /// also follows merchant, account kind and booking text.
+    pub effective_role: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -533,24 +542,18 @@ impl Vault {
         })
     }
 
-    /// The category tree. Category names are no account data and are shared whole.
+    /// The category tree with each category's role (#931). Category names are no account
+    /// data and are shared whole.
     fn api_categories(&self) -> ApiResult<Vec<ApiCategory>> {
         let db = self.db()?;
-        let paths = Vault::category_paths(&db)?;
-        let mut stmt = db
-            .prepare("SELECT id, parent_id FROM categories WHERE deleted_ms IS NULL")
-            .map_err(CoreError::from)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))
-            })
-            .map_err(CoreError::from)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(CoreError::from)?;
+        // live categories with their explicit role (`role_winners` applied)
+        let rows = Vault::category_rows(&db)?;
+        let paths = Vault::category_paths_from_rows(&rows);
+        let effective = Vault::category_roles(&db)?;
         // A deleted parent is not listed: the child reads as top level.
         let parents: HashMap<i64, Option<i64>> = rows
             .iter()
-            .map(|&(id, p)| (id, p.filter(|p| paths.contains_key(p))))
+            .map(|r| (r.0, r.1.filter(|p| paths.contains_key(p))))
             .collect();
         // Steps up the parent chain (a name may contain " › " itself); bounded
         // against a broken, cyclic tree.
@@ -564,7 +567,8 @@ impl Vault {
         };
         let mut out: Vec<ApiCategory> = rows
             .iter()
-            .filter_map(|&(id, _)| {
+            .filter_map(|r| {
+                let id = r.0;
                 let (name, path, _, _) = paths.get(&id)?;
                 Some(ApiCategory {
                     id,
@@ -572,6 +576,11 @@ impl Vault {
                     name: name.clone(),
                     depth: depth(id),
                     path: path.clone(),
+                    role: r.7.map(CategoryRole::as_str),
+                    effective_role: effective
+                        .get(&id)
+                        .map_or(CategoryRole::Consumption, |&(r, _)| r)
+                        .as_str(),
                 })
             })
             .collect();
@@ -652,14 +661,18 @@ impl Vault {
         let shared = shared_account_ids(&db, scope)?;
         let accounts = requested_accounts(&shared, &p.account_ids)?;
         // Totals: the enriched bookings (flow decides the KPI side), like the
-        // app's tiles and `cashflow_by_period`.
+        // app's tiles and `cashflow_by_period`; a split booking counts each part
+        // with its own flow (#1662).
         let filter = BookingFilter {
             date_from: Some(from.clone()),
             date_to: Some(to.clone()),
             ..Default::default()
         };
+        let bookings = self.booking_page_after(&db, &filter, &accounts, &shared, None, 0)?;
+        let ids: Vec<i64> = bookings.iter().map(|t| t.id).collect();
+        let parts = self.split_part_flows(&db, &ids)?;
         let mut totals: BTreeMap<String, ApiCurrencyTotals> = BTreeMap::new();
-        for t in self.booking_page_after(&db, &filter, &accounts, &shared, None, 0)? {
+        for t in bookings {
             let e = totals
                 .entry(t.currency.clone())
                 .or_insert_with(|| ApiCurrencyTotals {
@@ -669,10 +682,13 @@ impl Vault {
                     booking_count: 0,
                 });
             e.booking_count += 1;
-            match kpi_side(t.flow, t.amount_cents) {
-                KpiSide::Income => e.income_cents += t.amount_cents,
-                KpiSide::Expense => e.expense_cents -= t.amount_cents,
-                KpiSide::Neutral => {}
+            let whole = [(t.flow, t.amount_cents)];
+            for &(flow, cents) in parts.get(&t.id).map_or(&whole[..], Vec::as_slice) {
+                match kpi_side(flow, cents) {
+                    KpiSide::Income => e.income_cents += cents,
+                    KpiSide::Expense => e.expense_cents -= cents,
+                    KpiSide::Neutral => {}
+                }
             }
         }
         // Per category: one split-aware SQL sum over the same bookings; a deleted

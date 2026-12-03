@@ -40,6 +40,31 @@ class AppViewModelHandleTest {
             closed = true
             if ("close" in failOn) throw IllegalStateException("handle already gone")
         }
+
+        // Rules are not part of these tests; a fake that silently "saved" one would make a broken
+        // wiring look fine, so every rule call fails loudly here.
+        override fun saveRule(rule: uniffi.girocrab_core.Rule): Long = notWired("saveRule")
+        override fun deleteRule(ruleId: Long) = notWired("deleteRule")
+        override fun applyRules(onlyUncategorized: Boolean): Int = notWired("applyRules")
+        override fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int = notWired("applyRule")
+        override fun previewRule(rule: uniffi.girocrab_core.Rule, limit: Int): List<uniffi.girocrab_core.Booking> =
+            notWired("previewRule")
+
+        // #1430: this file is about the handle's lifetime, not about writing; the write calls are
+        // covered by AppViewModelWriteTest and NativeVaultWriteTest. A fake that silently accepted
+        // them would hide a missed re-wiring here.
+        override fun seedDemoData(): Int = notWired("seedDemoData")
+        override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = notWired("setTransactionCategory")
+        override fun updateTransactionNote(bookingId: Long, note: String) = notWired("updateTransactionNote")
+        override fun setTransactionChecked(bookingId: Long, checked: Boolean) = notWired("setTransactionChecked")
+        override fun setBookingTags(bookingId: Long, tagIds: List<Long>) = notWired("setBookingTags")
+        override fun createTag(name: String, colorHex: String) = notWired("createTag")
+        override fun deleteTag(tagId: Long) = notWired("deleteTag")
+        override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long =
+            notWired("createCategory")
+        override fun deleteCategory(categoryId: Long) = notWired("deleteCategory")
+
+        private fun notWired(member: String): Nothing = throw UnsupportedOperationException(member)
     }
 
     @Test

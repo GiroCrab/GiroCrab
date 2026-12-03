@@ -371,6 +371,8 @@ fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
             )?;
             // and its own Enable Banking application (#824)
             super::enable_banking_apps::merge_into(conn, keep, id)?;
+            // and its own PayPal credentials (#1846)
+            super::paypal_logins::merge_into(conn, keep, id)?;
             conn.execute("DELETE FROM bank_connections WHERE id = ?1", [id])?;
             removed += 1;
         } else {

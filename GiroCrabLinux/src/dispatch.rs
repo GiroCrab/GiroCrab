@@ -576,6 +576,12 @@ fn call(method: &str, a: &Value) -> R {
             ok(girocrab_core::fints_builtin_product_id_available())
         }
         "account_color_palette" => ok(girocrab_core::user_groups::account_color_palette()),
+        // sidebar category menu › „Rolle in Auswertungen“ (#931): the core's list, shown as it is
+        "category_role_choices" => ok(girocrab_core::category_role_choices(
+            arg(a, "role")?,
+            arg(a, "inherited_role")?,
+            arg(a, "has_parent")?,
+        )),
         // --- account groups / AccountCopyMenu ---
         "bic_for_iban" => ok(girocrab_core::connectors::fints_directory::bic_for_iban(
             arg(a, "iban")?,
@@ -3267,6 +3273,26 @@ mod tests {
             json!({ "category_id": cat["id"], "role": null }),
         );
         assert_eq!(role_of("role"), Value::Null);
+        // „Rolle in Auswertungen“: "inherit" first, then every role; the current setting is selected.
+        let choices = |a: Value| super::call("category_role_choices", &a).unwrap();
+        let inherit = |has_parent| {
+            choices(
+                json!({ "role": null, "inherited_role": "Consumption", "has_parent": has_parent }),
+            )
+        };
+        assert_eq!(inherit(true)[0]["selected"], json!(true));
+        // a sub-category takes its parent's role, a main category the default: two different labels
+        assert_ne!(inherit(true)[0]["label"], inherit(false)[0]["label"]);
+        let choices = choices(
+            json!({ "role": "Neutral", "inherited_role": role_of("inherited_role"),
+            "has_parent": false }),
+        );
+        let choices = choices.as_array().unwrap();
+        assert_eq!(choices.len(), 7);
+        assert_eq!(choices[0]["role"], Value::Null);
+        let selected: Vec<_> = choices.iter().filter(|c| c["selected"] == true).collect();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0]["role"], json!("Neutral"));
         call(
             "update_category",
             json!({ "id": cat["id"], "name": "Umbenannt", "parent_id": null,

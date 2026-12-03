@@ -469,6 +469,21 @@ extension AppModel {
         return categories.filter { !isOwnOrBelow($0) }
     }
 
+    /// "Rolle in Auswertungen" of a category (#931): its role, nil = inherit from the parent. The role
+    /// decides how the bookings of the category and of the sub-categories that inherit it
+    /// count (flow badges, KPIs, cash flow, recurring payments, dashboard), so the categories
+    /// reload at once and everything scanning the bookings follows in the background.
+    /// Choosing the entry that is already checked changes nothing: a new stamp would turn a role
+    /// nobody chose into a choice, which imports and updates then leave alone (ADR 0003).
+    func setCategoryRole(_ id: Int64, _ role: CategoryRole?) {
+        guard let vault, categories.first(where: { $0.id == id })?.role != role else { return }
+        do { try vault.setCategoryRole(categoryId: id, role: role) } catch { errorMessage = describe(error); return }
+        reloadCategories()
+        invalidateTotals()
+        reloadDashboard()
+        startSelectionLoad(keepingShown: true)
+    }
+
     /// "Hauptkategorie › Unterkategorie" for a category id (nil = top level).
     func categoryPath(_ id: Int64?) -> String? {
         id.flatMap { id in categories.first { $0.id == id }?.path }

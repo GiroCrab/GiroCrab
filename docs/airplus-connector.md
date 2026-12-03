@@ -8,8 +8,17 @@
 Design page for `AirPlusUI.swift` and `girocrab-core/src/connectors/airplus.rs` (#1143).
 
 Sign in through **Add bank → AirPlus Corporate Card**. Login (OpenID Connect) and the SMS TAN
-happen in the embedded browser. Then open the booking overview of your card in the portal and
-choose **Umsätze abrufen**.
+happen in the embedded browser. A page saying the session was logged out is reloaded once to
+reach the sign-in form. On the card page the **Transaktionen** tab is clicked after a short wait (at most three times,
+as a click made before the card is loaded is lost); once the
+booking list is recognized, the fetch starts by itself, once per window. The window closes on success and
+stays open on an error; **Umsätze abrufen** tries again. With several cards the one opened first
+is fetched; reopen the window for another one.
+
+Optionally, email and password can be saved in the vault (connection dialog, **Anmeldedaten im
+Tresor speichern**). They are filled into empty fields of the form on `sso.service.airplus.com`
+without submitting it; login and TAN stay with the user. Nothing is filled in privacy mode or
+while a bug report is captured.
 
 ## What is imported
 

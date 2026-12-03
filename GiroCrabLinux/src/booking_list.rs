@@ -1009,7 +1009,11 @@ impl qobject::BookingListModel {
         let (Some(id), Some(date)) = (v["id"].as_i64(), v["booking_date"].as_str()) else {
             return;
         };
-        let cents = v["amount_cents"].as_i64().unwrap_or(0);
+        // a split booking under a category or a scope: the parts that belong there (#1662)
+        let cents = v["shown_cents"]
+            .as_i64()
+            .or(v["amount_cents"].as_i64())
+            .unwrap_or(0);
         let booking = Row {
             id,
             date: date.to_string(),
@@ -1264,7 +1268,8 @@ fn fetch(vault: &Vault, filter: &str, offset: i32, limit: i32) -> Result<Fetched
             id: t.id,
             json: serde_json::to_string(t).unwrap_or_default(),
             date: t.booking_date.clone(),
-            cents: t.amount_cents,
+            // a split booking under a category or a scope: the parts that belong there (#1662)
+            cents: t.shown_cents.unwrap_or(t.amount_cents),
         })
         .collect();
     let v = serde_json::to_value(&p).unwrap_or_default();

@@ -2571,6 +2571,278 @@ fn window_start(catchup_since: Option<&str>, since: &str) -> String {
         .to_string()
 }
 
+/// Prefix of synthetic Saveback credit bookings derived from Trade Republic
+/// Saveback investment executions (#2336).
+pub(crate) const SAVEBACK_CREDIT_PREFIX: &str = "tr:saveback-credit:";
+
+/// True if a stored cash booking is a Trade Republic Saveback investment
+/// execution (negative cash movement whose purpose/booking text marks the
+/// monthly Saveback buy, not a card payment whose subtitle lists the 1 %
+/// Saveback earned on that purchase).
+pub(crate) fn is_saveback_investment_booking(
+    amount_cents: i64,
+    purpose: &str,
+    booking_text: &str,
+) -> bool {
+    if amount_cents >= 0 {
+        return false;
+    }
+    let p = purpose.trim();
+    let bt = booking_text.trim();
+    p.eq_ignore_ascii_case("saveback")
+        || (p.is_empty()
+            && (bt.eq_ignore_ascii_case("saveback")
+                || bt.eq_ignore_ascii_case("benefits_saveback_execution")))
+}
+
+fn is_existing_saveback_offset(
+    external_id: &str,
+    counterparty: &str,
+    purpose: &str,
+    booking_text: &str,
+    note: &str,
+) -> bool {
+    // Each purchase's own synthetic credit is checked by exact external_id;
+    // never let one purchase's synthetic credit suppress a different purchase.
+    if external_id.starts_with(SAVEBACK_CREDIT_PREFIX) {
+        return false;
+    }
+    let combined = format!("{counterparty} {purpose} {booking_text} {note}").to_lowercase();
+    combined.contains("saveback")
+        || ((external_id.starts_with("mm-") || external_id.starts_with("manual"))
+            && (combined.contains("cashback")
+                || combined.contains("perk")
+                || combined.contains("vorteil")))
+}
+
+/// Global one-to-one bipartite assignment of existing non-synthetic offsets so
+/// an earlier purchase with multiple candidates does not starve a later one
+/// whose window only covers one of them.
+fn augment_saveback_offset(
+    purchase_idx: usize,
+    candidates: &[Vec<i64>],
+    assigned_offset: &mut std::collections::HashMap<i64, usize>,
+    visited: &mut std::collections::HashSet<i64>,
+) -> bool {
+    for &offset_id in &candidates[purchase_idx] {
+        if !visited.insert(offset_id) {
+            continue;
+        }
+        let can_take = match assigned_offset.get(&offset_id).copied() {
+            None => true,
+            Some(prev) => augment_saveback_offset(prev, candidates, assigned_offset, visited),
+        };
+        if can_take {
+            assigned_offset.insert(offset_id, purchase_idx);
+            return true;
+        }
+    }
+    false
+}
+
+fn saveback_offset_window(booking_date: &str) -> (String, String) {
+    use jiff::ToSpan;
+    let Ok(day) = jiff::civil::Date::strptime("%Y-%m-%d", booking_date) else {
+        return (booking_date.to_string(), booking_date.to_string());
+    };
+    let min = day
+        .checked_sub(4.days())
+        .map(crate::dates::iso)
+        .unwrap_or_else(|_| booking_date.to_string());
+    let max = day
+        .checked_add(2.days())
+        .map(crate::dates::iso)
+        .unwrap_or_else(|_| booking_date.to_string());
+    (min, max)
+}
+
+/// Ensures every active Trade Republic Saveback investment execution on
+/// `cash_account_id` has a matching positive Saveback credit booking (#2336).
+///
+/// Trade Republic's `timelineTransactions` API only reports the negative
+/// investment purchase, omitting the monthly Saveback credit (`BENEFITS_SAVEBACK`).
+/// Without the offsetting credit, backwards balance reconstruction drifts by
+/// the Saveback amount every month.
+///
+/// Runs retroactively across all stored bookings on the cash account while
+/// skipping any execution that already has:
+/// - a synthetic credit row (`tr:saveback-credit:<id>`, active or soft-deleted), or
+/// - an existing active positive offset with the same amount and currency in
+///   `[booking_date - 4d, booking_date + 2d]` (e.g. an imported `mm-…` credit,
+///   a manual adjustment, or a booking mentioning Saveback).
+pub(crate) fn ensure_saveback_credits(
+    tx: &rusqlite::Connection,
+    cash_account_id: i64,
+) -> CoreResult<u32> {
+    use rusqlite::{OptionalExtension, params};
+    use std::collections::HashSet;
+
+    struct Purchase {
+        external_id: String,
+        booking_date: String,
+        value_date: String,
+        amount_cents: i64,
+        currency: String,
+        checked: i64,
+    }
+
+    let mut stmt = tx.prepare(
+        "SELECT external_id, booking_date, value_date, amount_cents, currency,
+                purpose, booking_text, checked
+           FROM transactions
+          WHERE account_id = ?1
+            AND deleted_ms IS NULL
+            AND amount_cents < 0
+            AND external_id NOT LIKE 'tr:saveback-credit:%'
+          ORDER BY booking_date, id",
+    )?;
+    let purchases: Vec<Purchase> = stmt
+        .query_map([cash_account_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, i64>(7)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|(ext_id, _, _, amount, _, purpose, booking_text, _)| {
+            !ext_id.is_empty() && is_saveback_investment_booking(*amount, purpose, booking_text)
+        })
+        .map(
+            |(external_id, booking_date, value_date, amount_cents, currency, _, _, checked)| {
+                Purchase {
+                    external_id,
+                    booking_date,
+                    value_date,
+                    amount_cents,
+                    currency,
+                    checked,
+                }
+            },
+        )
+        .collect();
+    drop(stmt);
+
+    if purchases.is_empty() {
+        return Ok(0);
+    }
+
+    let mut exists_stmt = tx
+        .prepare("SELECT 1 FROM transactions WHERE account_id = ?1 AND external_id = ?2 LIMIT 1")?;
+    let mut offset_stmt = tx.prepare(
+        "SELECT id, external_id, counterparty, purpose, booking_text, note
+           FROM transactions
+          WHERE account_id = ?1
+            AND deleted_ms IS NULL
+            AND amount_cents = ?2
+            AND booking_date >= ?3
+            AND booking_date <= ?4
+            AND (?5 = '' OR currency = '' OR upper(currency) = upper(?5))
+          ORDER BY abs(julianday(booking_date) - julianday(?6)), id",
+    )?;
+    let mut ins_stmt = tx.prepare(
+        "INSERT INTO transactions(
+             account_id, external_id, booking_date, value_date, amount_cents, currency,
+             counterparty, counterparty_iban, purpose, booking_text,
+             checked, checked_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'Trade Republic', '', 'Saveback', 'Saveback', ?7, ?8)",
+    )?;
+
+    let now_ms = crate::dates::now_ms();
+    let mut pending: Vec<(Purchase, i64, String)> = Vec::new();
+    let mut candidate_lists: Vec<Vec<i64>> = Vec::new();
+
+    // Phase 1: filter out purchases that already have their own synthetic credit
+    // (active or soft-deleted) and collect non-synthetic offset candidates.
+    for p in purchases {
+        let Some(credit_cents) = p.amount_cents.checked_neg() else {
+            continue;
+        };
+        let credit_ext_id = format!("{SAVEBACK_CREDIT_PREFIX}{}", p.external_id);
+        let already_exists: bool = exists_stmt
+            .query_row(params![cash_account_id, credit_ext_id], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if already_exists {
+            continue;
+        }
+        let (min_date, max_date) = saveback_offset_window(&p.booking_date);
+        let eligible: Vec<i64> = offset_stmt
+            .query_map(
+                params![
+                    cash_account_id,
+                    credit_cents,
+                    min_date,
+                    max_date,
+                    p.currency,
+                    p.booking_date
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                    ))
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|(_, ext_id, counterparty, purpose, booking_text, note)| {
+                is_existing_saveback_offset(ext_id, counterparty, purpose, booking_text, note)
+            })
+            .map(|(id, ..)| id)
+            .collect();
+        pending.push((p, credit_cents, credit_ext_id));
+        candidate_lists.push(eligible);
+    }
+
+    // Phase 2: plan a global one-to-one assignment of existing non-synthetic
+    // offsets across all pending purchases before inserting anything.
+    let mut assigned_offset: std::collections::HashMap<i64, usize> =
+        std::collections::HashMap::new();
+    for idx in 0..pending.len() {
+        let mut visited = HashSet::new();
+        augment_saveback_offset(idx, &candidate_lists, &mut assigned_offset, &mut visited);
+    }
+    let matched_purchases: HashSet<usize> = assigned_offset.values().copied().collect();
+
+    // Phase 3: insert a synthetic credit only for purchases left unassigned.
+    let mut added = 0u32;
+    for (idx, (p, credit_cents, credit_ext_id)) in pending.into_iter().enumerate() {
+        if matched_purchases.contains(&idx) {
+            continue;
+        }
+        let value_date = if p.value_date.is_empty() {
+            &p.booking_date
+        } else {
+            &p.value_date
+        };
+        let checked_ms = if p.checked != 0 { now_ms } else { 0 };
+        ins_stmt.execute(params![
+            cash_account_id,
+            credit_ext_id,
+            p.booking_date,
+            value_date,
+            credit_cents,
+            p.currency,
+            p.checked,
+            checked_ms,
+        ])?;
+        added += 1;
+    }
+
+    Ok(added)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -3883,5 +4155,468 @@ mod tests {
             document_inflow("Kosteninformation – Apple", "Hinweise zu den Kosten"),
             None
         );
+    }
+
+    #[test]
+    fn saveback_investment_detection_distinguishes_executions_from_card_payments() {
+        assert!(is_saveback_investment_booking(-547, "Saveback", "Saveback"));
+        assert!(is_saveback_investment_booking(
+            -1500,
+            "  saveback ",
+            "MSC999000"
+        ));
+        assert!(is_saveback_investment_booking(
+            -452,
+            "",
+            "benefits_saveback_execution"
+        ));
+        // Card payments carry earned Saveback in the subtitle and must never match
+        assert!(!is_saveback_investment_booking(
+            -1285,
+            "Saveback · 1%: 0,12 €",
+            "Saveback · 1%: 0,12 €"
+        ));
+        assert!(!is_saveback_investment_booking(
+            -1000,
+            "Saveback: 0,10 €",
+            "MSC999000"
+        ));
+        // Positive bookings or regular purchases must never match
+        assert!(!is_saveback_investment_booking(547, "Saveback", "Saveback"));
+        assert!(!is_saveback_investment_booking(0, "Saveback", "Saveback"));
+        assert!(!is_saveback_investment_booking(
+            -5000, "Sparplan", "Sparplan"
+        ));
+    }
+
+    #[test]
+    fn store_fetch_creates_saveback_credit_and_is_idempotent() {
+        use super::super::store_fetch;
+        use crate::{FlowKind, models::ConnectorKind, vault::Vault};
+
+        let dir = crate::test_support::TempDir::new("girocrab-tr-saveback-credit");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().into_owned(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let kind = ConnectorKind::TradeRepublic;
+        let conn = v
+            .add_bank_connection(kind, String::new(), "login".into())
+            .unwrap();
+        let cash = || RemoteAccount {
+            external_ref: "tr:cash".into(),
+            name: "Verrechnungskonto".into(),
+            kind: AccountKind::Checking,
+            currency: "EUR".into(),
+            owner: String::new(),
+            iban: String::new(),
+            account_number: String::new(),
+            balance_cents: 1000,
+            balance_date: "2026-12-02".into(),
+        };
+        let fetch = || FetchResult {
+            accounts: vec![cash()],
+            transactions: vec![
+                RemoteTransaction {
+                    account_ref: "tr:cash".into(),
+                    external_id: "sb-buy-1".into(),
+                    booking_date: "2026-12-02".into(),
+                    value_date: "2026-12-02".into(),
+                    amount_cents: -547,
+                    currency: "EUR".into(),
+                    counterparty: "Global Equity ETF".into(),
+                    purpose: "Saveback".into(),
+                    booking_text: "Saveback".into(),
+                    ..Default::default()
+                },
+                RemoteTransaction {
+                    account_ref: "tr:cash".into(),
+                    external_id: "card-1".into(),
+                    booking_date: "2026-12-01".into(),
+                    value_date: "2026-12-01".into(),
+                    amount_cents: -2500,
+                    currency: "EUR".into(),
+                    counterparty: "Bakery".into(),
+                    purpose: "Saveback · 1%: 0,25 €".into(),
+                    booking_text: "Saveback · 1%: 0,25 €".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let first = store_fetch(&v, kind, conn, fetch()).unwrap();
+        assert_eq!(first.transactions_imported, 3); // buy + card + synthetic Saveback credit
+
+        // Second sync is completely idempotent
+        let second = store_fetch(&v, kind, conn, fetch()).unwrap();
+        assert_eq!(second.transactions_imported, 0);
+
+        let rows: Vec<(String, i64, String, String)> = {
+            let db = v.db().unwrap();
+            let mut stmt = db
+                .prepare(
+                    "SELECT external_id, amount_cents, counterparty, purpose
+                       FROM transactions
+                      WHERE deleted_ms IS NULL
+                      ORDER BY external_id",
+                )
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "card-1".into(),
+                    -2500,
+                    "Bakery".into(),
+                    "Saveback · 1%: 0,25 €".into()
+                ),
+                (
+                    "sb-buy-1".into(),
+                    -547,
+                    "Global Equity ETF".into(),
+                    "Saveback".into()
+                ),
+                (
+                    "tr:saveback-credit:sb-buy-1".into(),
+                    547,
+                    "Trade Republic".into(),
+                    "Saveback".into()
+                ),
+            ]
+        );
+
+        // Synthetic credit classifies as Perk (Saveback) through the normal persistence + listing path
+        let page = v
+            .list_transactions(crate::models::BookingFilter::default())
+            .unwrap();
+        let credit = page
+            .transactions
+            .iter()
+            .find(|b| b.amount_cents == 547 && b.counterparty == "Trade Republic")
+            .expect("synthetic Saveback credit listed");
+        assert_eq!(credit.flow, FlowKind::Perk);
+
+        // Soft-deleting the synthetic credit keeps it deleted on future syncs
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET deleted_ms = 1 WHERE external_id = 'tr:saveback-credit:sb-buy-1'",
+                [],
+            )
+            .unwrap();
+        let third = store_fetch(&v, kind, conn, fetch()).unwrap();
+        assert_eq!(third.transactions_imported, 0);
+    }
+
+    #[test]
+    fn ensure_saveback_credits_backfills_retroactively_and_skips_existing_offsets() {
+        use super::super::store_fetch;
+        use crate::{models::ConnectorKind, vault::Vault};
+
+        let dir = crate::test_support::TempDir::new("girocrab-tr-saveback-backfill");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().into_owned(),
+            vec![9u8; 32],
+        )
+        .unwrap();
+        let kind = ConnectorKind::TradeRepublic;
+        let conn = v
+            .add_bank_connection(kind, String::new(), "login".into())
+            .unwrap();
+        let cash = || RemoteAccount {
+            external_ref: "tr:cash".into(),
+            name: "Verrechnungskonto".into(),
+            kind: AccountKind::Checking,
+            currency: "EUR".into(),
+            owner: String::new(),
+            iban: String::new(),
+            account_number: String::new(),
+            balance_cents: 500,
+            balance_date: "2026-12-02".into(),
+        };
+
+        // Initial empty sync creates the tr:cash account
+        store_fetch(
+            &v,
+            kind,
+            conn,
+            FetchResult {
+                accounts: vec![cash()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cash_id: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM accounts WHERE external_ref = 'tr:cash'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        // Seed historical purchases (older than sync window):
+        // 1) 2026-08-03: already has an imported mm- credit (on 2026-08-01 over a weekend) -> skip
+        // 2) 2026-09-02: already has a manual adjustment booking -> skip
+        // 3) 2026-10-02: has an unrelated incoming transfer of same amount -> STILL create credit
+        // 4) 2026-11-02: no credit at all, purchase checked=1 -> create credit with checked=1
+        {
+            let db = v.db().unwrap();
+            let ins = "INSERT INTO transactions(
+                    account_id, external_id, booking_date, value_date, amount_cents, currency,
+                    counterparty, purpose, booking_text, checked
+                ) VALUES (?1, ?2, ?3, ?3, ?4, 'EUR', ?5, ?6, ?7, ?8)";
+            db.execute(
+                ins,
+                rusqlite::params![
+                    cash_id,
+                    "old-sb-aug",
+                    "2026-08-03",
+                    -740,
+                    "Global ETF",
+                    "Saveback",
+                    "MSC999000",
+                    1
+                ],
+            )
+            .unwrap();
+            db.execute(
+                ins,
+                rusqlite::params![
+                    cash_id,
+                    "mm-aug-credit",
+                    "2026-08-01",
+                    740,
+                    "Trade Republic",
+                    "Saveback",
+                    "MSC999000",
+                    1
+                ],
+            )
+            .unwrap();
+            db.execute(
+                ins,
+                rusqlite::params![
+                    cash_id,
+                    "old-sb-sep",
+                    "2026-09-02",
+                    -364,
+                    "Global ETF",
+                    "Saveback",
+                    "Saveback",
+                    1
+                ],
+            )
+            .unwrap();
+            db.execute(
+                ins,
+                rusqlite::params![
+                    cash_id,
+                    "manual:sep-fix",
+                    "2026-09-02",
+                    364,
+                    "Trade Republic",
+                    "Saveback-Korrektur",
+                    "Korrektur",
+                    1
+                ],
+            )
+            .unwrap();
+            db.execute(
+                ins,
+                rusqlite::params![
+                    cash_id,
+                    "old-sb-oct",
+                    "2026-10-02",
+                    -1500,
+                    "Global ETF",
+                    "Saveback",
+                    "Saveback",
+                    1
+                ],
+            )
+            .unwrap();
+            db.execute(
+                ins,
+                rusqlite::params![
+                    cash_id,
+                    "manual:unrelated-deposit",
+                    "2026-10-02",
+                    1500,
+                    "Alex Example",
+                    "Einzahlung",
+                    "Korrektur",
+                    0
+                ],
+            )
+            .unwrap();
+            db.execute(
+                ins,
+                rusqlite::params![
+                    cash_id,
+                    "old-sb-nov",
+                    "2026-11-02",
+                    -169,
+                    "Global ETF",
+                    "Saveback",
+                    "Saveback",
+                    1
+                ],
+            )
+            .unwrap();
+        }
+
+        // Next sync (even with no new remote transactions) backfills Oct + Nov only
+        let summary = store_fetch(
+            &v,
+            kind,
+            conn,
+            FetchResult {
+                accounts: vec![cash()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(summary.transactions_imported, 2);
+
+        let credits: Vec<(String, String, i64, i64)> = {
+            let db = v.db().unwrap();
+            let mut stmt = db
+                .prepare(
+                    "SELECT external_id, booking_date, amount_cents, checked
+                       FROM transactions
+                      WHERE account_id = ?1 AND external_id LIKE 'tr:saveback-credit:%'
+                      ORDER BY booking_date",
+                )
+                .unwrap();
+            stmt.query_map([cash_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+        };
+        assert_eq!(
+            credits,
+            vec![
+                (
+                    "tr:saveback-credit:old-sb-oct".into(),
+                    "2026-10-02".into(),
+                    1500,
+                    1
+                ),
+                (
+                    "tr:saveback-credit:old-sb-nov".into(),
+                    "2026-11-02".into(),
+                    169,
+                    1
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn two_same_amount_saveback_purchases_each_get_own_credit_and_stay_idempotent() {
+        use super::super::store_fetch;
+        use crate::{models::ConnectorKind, vault::Vault};
+
+        assert!(!is_existing_saveback_offset(
+            "tr:saveback-credit:sb-1",
+            "Trade Republic",
+            "Saveback",
+            "Saveback",
+            ""
+        ));
+
+        let dir = crate::test_support::TempDir::new("girocrab-tr-saveback-same-amount");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().into_owned(),
+            vec![11u8; 32],
+        )
+        .unwrap();
+        let kind = ConnectorKind::TradeRepublic;
+        let conn = v
+            .add_bank_connection(kind, String::new(), "login".into())
+            .unwrap();
+        let cash = || RemoteAccount {
+            external_ref: "tr:cash".into(),
+            name: "Verrechnungskonto".into(),
+            kind: AccountKind::Checking,
+            currency: "EUR".into(),
+            owner: String::new(),
+            iban: String::new(),
+            account_number: String::new(),
+            balance_cents: 0,
+            balance_date: "2026-12-03".into(),
+        };
+        let fetch = || FetchResult {
+            accounts: vec![cash()],
+            transactions: vec![
+                RemoteTransaction {
+                    account_ref: "tr:cash".into(),
+                    external_id: "sb-same-1".into(),
+                    booking_date: "2026-12-02".into(),
+                    value_date: "2026-12-02".into(),
+                    amount_cents: -500,
+                    currency: "EUR".into(),
+                    counterparty: "Global Equity ETF".into(),
+                    purpose: "Saveback".into(),
+                    booking_text: "Saveback".into(),
+                    ..Default::default()
+                },
+                RemoteTransaction {
+                    account_ref: "tr:cash".into(),
+                    external_id: "sb-same-2".into(),
+                    booking_date: "2026-12-03".into(),
+                    value_date: "2026-12-03".into(),
+                    amount_cents: -500,
+                    currency: "EUR".into(),
+                    counterparty: "Global Equity ETF".into(),
+                    purpose: "Saveback".into(),
+                    booking_text: "Saveback".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        // Both purchases must receive their own synthetic credit (first must not suppress second)
+        let first = store_fetch(&v, kind, conn, fetch()).unwrap();
+        assert_eq!(first.transactions_imported, 4);
+
+        let credits: Vec<(String, i64)> = {
+            let db = v.db().unwrap();
+            let mut stmt = db
+                .prepare(
+                    "SELECT external_id, amount_cents
+                       FROM transactions
+                      WHERE external_id LIKE 'tr:saveback-credit:%'
+                      ORDER BY external_id",
+                )
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        assert_eq!(
+            credits,
+            vec![
+                ("tr:saveback-credit:sb-same-1".into(), 500),
+                ("tr:saveback-credit:sb-same-2".into(), 500),
+            ]
+        );
+
+        // Second sync remains idempotent
+        let second = store_fetch(&v, kind, conn, fetch()).unwrap();
+        assert_eq!(second.transactions_imported, 0);
     }
 }

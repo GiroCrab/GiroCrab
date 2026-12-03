@@ -12,18 +12,6 @@ use crate::merchants::{FlowKind, MerchantRules};
 use crate::models::*;
 use crate::vault::{LIVE_BOOKINGS_SQL, Vault, sql_int_list};
 
-fn all_bookings(
-    v: &Vault,
-    db: &rusqlite::Connection,
-    scope: BookingScope,
-) -> Result<Vec<Booking>, CoreError> {
-    let filter = BookingFilter {
-        scope,
-        ..Default::default()
-    };
-    v.collect_bookings(db, &filter)
-}
-
 fn month_key(date: &str) -> String {
     date.chars().take(7).collect()
 }
@@ -142,25 +130,24 @@ impl Vault {
         // the cashflow card. The booking list itself is never narrowed by this.
         // One guard for both reads, so a merge committing in between cannot mix
         // old amounts with new eligibility.
-        let (all, merchants, netted): (Vec<Booking>, _, HashMap<i64, i64>) = {
+        // Each booking with what it adds to the monthly flows: its flow and KPI share, for a
+        // split booking each part with its own (#1662); linked refunds netted when the user
+        // chose so (#714), within the totals set like the tiles and the cashflow card.
+        let (all, merchants, flows): (Vec<Booking>, _, Vec<Vec<(FlowKind, i64)>>) = {
             let db = self.db()?;
             let allowed = crate::user_groups::total_account_ids(&db)?;
-            let all = all_bookings(self, &db, BookingScope::All)?
-                .into_iter()
-                .filter(|b| allowed.contains(&b.account_id))
-                .collect();
-            // linked refunds netted in the monthly flows when the user chose so (#714): the
-            // KPI share of the totals set, like the tiles and the cashflow card
-            let netted = if self.refund_offsets_ready(&db)? {
-                let filter = BookingFilter {
-                    respect_in_total: true,
-                    ..Default::default()
-                };
-                self.kept_shares(&db, &filter)?.into_iter().collect()
-            } else {
-                HashMap::new()
+            let filter = BookingFilter {
+                respect_in_total: true,
+                ..Default::default()
             };
-            (all, self.merchant_rules(&db)?, netted)
+            let (mut all, mut flows) = (Vec::new(), Vec::new());
+            self.visit_bookings(&db, &filter, |parts, b| {
+                if allowed.contains(&b.account_id) {
+                    flows.push(parts.to_vec());
+                    all.push(b);
+                }
+            })?;
+            (all, self.merchant_rules(&db)?, flows)
         };
 
         // Monthly flows
@@ -178,20 +165,28 @@ impl Vault {
                 )
             })
             .collect();
-        for b in &all {
+        for (b, parts) in all.iter().zip(&flows) {
+            // euro only, like the KPI tiles over all accounts: amounts in other currencies are
+            // never added to these fields (#569)
+            if !crate::planning::counts_in_sums(0, &b.currency) {
+                continue;
+            }
             if let Some(mf) = monthly.get_mut(&month_key(&b.booking_date)) {
-                let amount = netted.get(&b.id).copied().unwrap_or(b.amount_cents);
-                match b.flow {
-                    FlowKind::Consumption => mf.consumption_cents += -amount,
-                    FlowKind::Investment => mf.investment_cents += -amount,
-                    FlowKind::Perk if amount < 0 => mf.investment_cents += -amount,
-                    FlowKind::Income => mf.income_cents += amount,
-                    _ => {}
+                for &(flow, amount) in parts {
+                    match flow {
+                        FlowKind::Consumption => mf.consumption_cents += -amount,
+                        FlowKind::Investment => mf.investment_cents += -amount,
+                        FlowKind::Perk if amount < 0 => mf.investment_cents += -amount,
+                        FlowKind::Income => mf.income_cents += amount,
+                        _ => {}
+                    }
                 }
             }
         }
 
-        // Savings plans: investment outflows that look like plan executions
+        // Savings plans: investment outflows whose text names a plan execution, like the depot
+        // grid. Repeated one-off buys of a security are no plan (#1811). The grid is in euro and
+        // converts nothing: bookings in other currencies stay out of it (#569).
         let mut plans: HashMap<String, (crate::merchants::MerchantInfo, Vec<&Booking>)> =
             HashMap::new();
         let (mut sb_earned, mut sb_count, mut ru_inv, mut ru_count, mut perks_month) =
@@ -218,6 +213,11 @@ impl Vault {
             if b.flow == FlowKind::Investment
                 && b.amount_cents < 0
                 && b.booking_date.as_str() >= first_month.as_str()
+                && (b.currency.is_empty() || b.currency.eq_ignore_ascii_case("EUR"))
+                && is_savings_plan_text(&format!(
+                    "{} {} {}",
+                    b.counterparty, b.purpose, b.booking_text
+                ))
             {
                 // One plan per security of the bundled table: the user's merchant
                 // changes (#1373) rename a plan but never join or split one. The plan
@@ -240,7 +240,6 @@ impl Vault {
         let today = crate::dates::today();
         let mut out_plans: Vec<SavingsPlan> = plans
             .into_values()
-            .filter(|(_, v)| v.len() >= 2 || v.iter().any(|b| lower_contains(b, &["sparplan"])))
             .map(|(m, v)| {
                 let latest = v.iter().max_by_key(|b| b.booking_date.clone()).unwrap();
                 let mut per_month: HashMap<String, i64> = HashMap::new();
@@ -1341,5 +1340,100 @@ mod depot_plan_tests {
             last_day_of_month("2026-12"),
             crate::dates::ymd(2026, 12, 31)
         );
+    }
+}
+
+#[cfg(test)]
+mod dashboard_plan_tests {
+    use super::*;
+
+    #[test]
+    fn only_savings_plan_executions_make_a_plan() {
+        // #1811: a broker's one-off buys of the same stock showed up as a savings plan, and a
+        // one-off extra buy of an ETF became the plan's monthly rate
+        let dir = crate::test_support::TempDir::new("girocrab-plan-buys");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![6u8; 32]).unwrap();
+        let today = crate::dates::today();
+        let book = |days: i64, counterparty: &str, purpose: &str, text: &str, cents: i64| {
+            let db = v.db().unwrap();
+            db.execute(
+                "INSERT OR IGNORE INTO account_groups(name) VALUES ('G')",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO accounts(group_id, external_ref, name) \
+                 SELECT (SELECT id FROM account_groups WHERE name = 'G'), 'broker', 'Broker' \
+                  WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE external_ref = 'broker')",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, \
+                 counterparty, purpose, booking_text) \
+                 VALUES ((SELECT id FROM accounts WHERE external_ref = 'broker'), \
+                 lower(hex(randomblob(8))), ?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    (today - crate::dates::days(days)).to_string(),
+                    cents,
+                    counterparty,
+                    purpose,
+                    text
+                ],
+            )
+            .unwrap();
+        };
+        for days in [10, 70] {
+            book(
+                days,
+                "NVIDIA Corp.",
+                "Kauf · US67066G1040 × 2",
+                "Wertpapierkauf",
+                -300_00,
+            );
+            book(
+                days,
+                "Core MSCI World USD (Acc)",
+                "Sparplan · IE00B4L5Y983 × 1",
+                "Sparplan ausgeführt",
+                -100_00,
+            );
+        }
+        book(
+            5,
+            "Core MSCI World USD (Acc)",
+            "Kauf · IE00B4L5Y983 × 5",
+            "Wertpapierkauf",
+            -500_00,
+        );
+        let d = v.investment_dashboard(6).unwrap();
+        let plans: Vec<(i64, i64)> = d
+            .plans
+            .iter()
+            .map(|p| (p.monthly_cents, p.total_invested_cents))
+            .collect();
+        assert_eq!(plans, vec![(100_00, 200_00)]);
+        assert_eq!(d.total_monthly_cents, 100_00);
+        // the buys still count as investment in the monthly flows
+        let invested: i64 = d.monthly.iter().map(|m| m.investment_cents).sum();
+        assert_eq!(invested, 1_300_00);
+        // a plan in another currency stays out: the grid is in euro and converts nothing (#569)
+        book(
+            10,
+            "Apple Inc.",
+            "Sparplan · US0378331005 × 1",
+            "Sparplan ausgeführt",
+            -50_00,
+        );
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET currency = 'USD' WHERE counterparty = 'Apple Inc.'",
+                [],
+            )
+            .unwrap();
+        let d = v.investment_dashboard(6).unwrap();
+        assert_eq!(d.plans.len(), 1);
+        assert_eq!(d.total_monthly_cents, 100_00);
     }
 }

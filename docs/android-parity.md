@@ -23,12 +23,18 @@ lesend — und zeigt acht Compose-Oberflächen (sieben Screens plus Buchungsdeta
 - **Datenabbildung.** `VaultSnapshotMapper` übersetzt Gruppen, Konten, Buchungen, Kategorien, Tags,
   Holdings und Sachwerte in die App-Modelle. Buchungen kommen als eine Seite à 1.000; eine längere
   Liste zeigt sichtbar „erste X von Y".
-- **Offen.** Schreibpfade (Stufe 2, #1430): Eigene Bearbeitungen im `Own`-Zustand liegen nur im
-  Snapshot und überleben keinen harten Lock. Dazu 3.2b (Regeln, Daueraufträge, Mandate, Kredite), die Ankündigungen aus der
-  signierten Policy-Datei, 3.3 Cursor-Paging, 3.4 Analysesummen und das Lesen des Snapshots außerhalb des
-  Main-Threads.
+- **Schreibpfade (#1430, Stufe 2).** Bearbeitungen im `Own`-Zustand gehen über den Kern: Kategorie,
+  Notiz, Geprüft-Häkchen, Tags einer Buchung sowie Tag- und Kategorieverwaltung
+  (`OwnVault.setTransactionCategory` usw.). Danach liest die App den Snapshot neu — sie zeigt nie
+  einen Wert, den der Tresor nicht hat; ein abgelehnter Schreibzugriff erscheint als Meldung, und
+  die Notiz geht beim Verlassen des Feldes an den Kern (wie im Apple-Client), nicht pro Tastendruck.
+  Die Demo-Sicherung (`core.demoSnapshot()`) bleibt der einzige Pfad ohne Kern-Handle.
+- **Offen.** Überweisungen über die Kern-Zustandsmaschine, Splits, manuelle
+  Buchungen/Loans/Sachwerte (nur Demo), dazu 3.2b (Daueraufträge, Mandate, Kredite),
+  die Ankündigungen aus der signierten Policy-Datei, 3.3 Cursor-Paging,
+  3.4 Analysesummen und das Lesen des Snapshots außerhalb des Main-Threads.
 - **Alpha.** Debug-APK als CI-Artefakt; die Release-APK baut derselbe Job nur als
-  R8-Smoke-Test und lädt sie nicht hoch. 58 instrumentierte Tests im Job `android-instrumented`. Das Alpha-Label fällt nach Stufe 2.
+  R8-Smoke-Test und lädt sie nicht hoch. Instrumentierte Tests im Job `android-instrumented`. Das Alpha-Label fällt nach Stufe 2.
 
 ## Ist-Stand im Einzelnen
 
@@ -62,8 +68,13 @@ Tresordatei wird nie überschrieben.
 `AppViewModel` — wie `ownVault` im Apple-Client. `lock()` und das Ende des ViewModels schließen ihn,
 der Hintergrundwechsel nicht; eine zweite Übernahme (Import nach dem Entsperren) schließt den
 vorherigen Handle. Damit sind `applyRules`, `saveRule`, `previewRule` und seitenweises
-`listTransactions` am Kern erreichbar — die Regel-Anwendung im Client ist bis zum Umbau der
-Aufrufstellen noch die Kotlin-Fassung aus #1867. Weil der Handle offen bleibt, läuft vor dem
+`listTransactions` am Kern erreichbar — und seit Teil 2 auch `save_rule`, `apply_rules`,
+`apply_rule`, `preview_rule` und `delete_rule` in den Typen des Kerns (`CoreRule`). Seit Teil 3
+(#1880) benutzt auch der Regel-Editor diese Aufrufe: Speichern ist `save_rule` + `apply_rule` +
+Reload, Löschen `delete_rule` + Reload, die Vorschau ist `preview_rule` (höchstens 200 Treffer) —
+einen Matcher in Kotlin gibt es nicht mehr, ebenso wenig die Optionen, die der Kern nicht kennt
+(`RuleField.Amount`, `Contains`/`Equals`/`StartsWith`). Weil der Handle
+offen bleibt, läuft vor dem
 Datei-Export ein `Vault::checkpoint()`: ohne ihn fehlten der Kopie die Frames, die noch im WAL
 stehen. Der Schlüssel bleibt damit so lange im Speicher wie die Sitzung — `Zeroizing` wischt beim
 Schließen, `mlock` gibt es nicht.
@@ -79,7 +90,13 @@ Vermögen sie nicht doppelt zählt. `includeInTotal`, Notizen, Tags, `documentCo
 werden übernommen. Kategorisierung, Regelanwendung, Saldenhistorie und Suche bleiben im Kern — der
 Mapper entscheidet nichts über Geld.
 
-**Schreibpfade.** Keine. Die Oberfläche mutiert weiterhin nur den Snapshot im Speicher.
+**Schreibpfade.** Buchungsfelder (Kategorie, Notiz, Geprüft-Häkchen, Tags), Tags, Kategorien und
+Regeln gehen über den Kern und werden nach jedem Schreibzugriff neu gelesen; ein Fehlschlag
+erscheint als Meldung (Snackbar, im Detailblatt als Banner über dem Inhalt). Überweisungen, Splits,
+manuelle Buchungen und Einstellungen mutieren weiterhin nur den Snapshot im Speicher — und **der
+nächste Schreibzugriff auf den Kern ersetzt den Snapshot**, solche Änderungen verschwinden also
+sichtbar beim nächsten über den Kern gespeicherten Edit. Sie sind bis zur Umstellung (unten, Stufe 2)
+nur zum Ausprobieren im eigenen Tresor geeignet.
 
 ## Stufenplan
 
@@ -90,10 +107,10 @@ Vier Stufen statt „Android wie macOS" als ein Ziel. Jede Stufe ist für sich b
 NDK/UniFFI in der CI, CI-Gate gegen APKs ohne `.so`, Keystore-umhüllter Tresorschlüssel,
 `openOwnVault()` über die Bindings, Mapper auf `VaultSnapshot`, Import der Desktop-Sicherung.
 
-**Stufe 2 — Schreibpfade.** *Offen (#1430).* Überweisungen über die Kern-Zustandsmaschine statt
-Snapshot-Mutation, Kategorien/Regeln/Notizen/Einstellungen über die Kern-API, sichtbare Bank- und
-TAN-Fehler, Reload-Disziplin nach jeder Mutation, und Persistenz eigener Bearbeitungen über einen
-harten Lock hinweg. Ergebnis: die Alpha-Kennzeichnung fällt.
+**Stufe 2 — Schreibpfade.** *In Arbeit (#1430).* Buchungsfelder, Tag-/Kategorieverwaltung und
+Regeln gehen über die Kern-API und werden nach jedem Schreibzugriff neu gelesen (Reload-Disziplin,
+sichtbare Fehler). Offen: Überweisungen über die Kern-Zustandsmaschine statt Snapshot-Mutation,
+Splits und die Einstellungen. Ergebnis: die Alpha-Kennzeichnung fällt.
 
 **Stufe 3 — Konten.** *Offen.*
 Bankzugänge über die bestehenden Konnektoren in `girocrab-core/src/connectors/` (FinTS, comdirect,
@@ -177,7 +194,8 @@ Die 23 Aufgaben standen mit Belegkriterium in vier übernehmbaren Blöcken; Stan
 - **Stufe 1a — native Schicht** (5 Aufgaben): erledigt. → Issue #1427
 - **Stufe 1b — Tresor und Schlüssel** (6 Aufgaben): erledigt. → Issue #1428
 - **Stufe 1c — Datenabbildung** (5 Aufgaben): erledigt bis auf 3.2b, 3.3 und 3.4. → Issue #1429
-- **Stufe 2 — Schreibpfade** (4 Aufgaben): offen. → Issue #1430
+- **Stufe 2 — Schreibpfade** (4 Aufgaben): in Arbeit — Buchungsfelder, Tag-/Kategorieverwaltung und
+  Regeln laufen über den Kern. Offen: Überweisungen, Splits, Einstellungen. → Issue #1430
 - **Abschluss Stufe 1/2:** `SECURITY.md` nennt Android jetzt mit Schlüsselablage und Import; der
   Alpha-Hinweis im README fällt nach Stufe 2; diese Seite wird bei Abschluss von Stufe 2 erneut auf den
   dann aktuellen Stand gezogen.

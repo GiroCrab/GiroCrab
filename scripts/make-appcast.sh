@@ -158,7 +158,11 @@ echo "$ENCLOSURE_SIG" | grep -q 'sparkle:edSignature=' \
   || { echo "error: sign_update produced no signature" >&2; exit 1; }
 
 PUBDATE="$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')"
-NOTES_MD="$(sed 's/]]>/]]]]><![CDATA[>/g' "$NOTES")"
+NOTES_MD="$(
+  sed -e '/<!-- Release notes generated using configuration/d' \
+      -e 's/]]>/]]]]><![CDATA[>/g' "$NOTES" \
+  | awk 'NF { found=1 } found'
+)"
 
 ITEM="$(mktemp)"; trap 'rm -f "$ITEM"' EXIT
 cat > "$ITEM" <<XML

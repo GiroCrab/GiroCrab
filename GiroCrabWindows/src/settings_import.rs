@@ -11,8 +11,8 @@ use girocrab_core::importers::amazon_orders::{
     Capture, bookings, is_asin, parse_date, price_cents,
 };
 use girocrab_core::importers::moneymoney_db::{
-    MoneyMoneyDbAccount, MoneyMoneyDbAccountChoice, MoneyMoneyDbImportProgress,
-    MoneyMoneyDbImportResult,
+    MoneyMoneyDbAccount, MoneyMoneyDbAccountCheck, MoneyMoneyDbAccountChoice,
+    MoneyMoneyDbImportProgress, MoneyMoneyDbImportResult,
 };
 use girocrab_core::importers::moneymoney_import::{
     MmRow, fingerprint, parse_camt_statement, parse_csv_export, parse_export,
@@ -205,7 +205,7 @@ pub fn db_left_out_text(count: usize) -> String {
 }
 
 pub fn db_result_text(r: &MoneyMoneyDbImportResult) -> String {
-    format!(
+    let line = format!(
         "Datenimport: {} neue Umsätze, {} Duplikate, {} ergänzt, {} Konten neu, {} zusammengeführt, {} Kategorien angelegt.",
         r.bookings_new,
         r.bookings_duplicates,
@@ -213,6 +213,27 @@ pub fn db_result_text(r: &MoneyMoneyDbImportResult) -> String {
         r.accounts_created,
         r.accounts_merged,
         r.categories_created
+    );
+    line + &db_checks_text(&r.account_checks)
+}
+
+/// Warning for the accounts whose check after the import failed (`ok == false`, #2216).
+/// The core already treats a difference to a balance kept by the bank as fine, so only
+/// `ok` decides. Empty when every check passed.
+fn db_checks_text(checks: &[MoneyMoneyDbAccountCheck]) -> String {
+    let bad: Vec<&str> = checks
+        .iter()
+        .filter(|c| !c.ok)
+        .map(|c| c.name.as_str())
+        .collect();
+    if bad.is_empty() {
+        return String::new();
+    }
+    format!(
+        " Achtung: {} von {} Konten weichen von den importierten Daten ab: {}.",
+        bad.len(),
+        checks.len(),
+        bad.join(", ")
     )
 }
 
@@ -978,5 +999,56 @@ mod tests {
         assert!(!text.contains("Wallet"));
         assert!(db_left_out_text(2).starts_with(" 2 Konten"));
         assert_eq!(db_left_out_text(0), "");
+    }
+
+    fn db_check(name: &str, ok: bool, balance_from_bank: bool) -> MoneyMoneyDbAccountCheck {
+        MoneyMoneyDbAccountCheck {
+            mm_id: 1,
+            account_id: 1,
+            name: name.into(),
+            currency: "EUR".into(),
+            mm_bookings: 3,
+            found_bookings: 3,
+            deleted_bookings: 0,
+            other_bookings: 0,
+            mm_balance_cents: 1000,
+            mm_balance_shown: true,
+            girocrab_balance_cents: if balance_from_bank { 2000 } else { 1000 },
+            balance_from_bank,
+            ok,
+        }
+    }
+
+    #[test]
+    fn a_failed_account_check_is_named_in_the_result() {
+        // #2216: one good, one failed check
+        let r = MoneyMoneyDbImportResult {
+            account_checks: vec![
+                db_check("Girokonto Test", true, false),
+                db_check("Tagesgeld Test", false, false),
+            ],
+            ..Default::default()
+        };
+        let text = db_result_text(&r);
+        assert!(text.starts_with("Datenimport:"));
+        assert!(text.contains("1 von 2 Konten weichen"));
+        assert!(text.contains("Tagesgeld Test"));
+        assert!(!text.contains("Girokonto Test"));
+    }
+
+    #[test]
+    fn only_passing_account_checks_show_the_plain_summary() {
+        // a balance kept by the bank differs by design: `ok` is true, no warning
+        let r = MoneyMoneyDbImportResult {
+            account_checks: vec![
+                db_check("Girokonto Test", true, false),
+                db_check("Bankkonto Test", true, true),
+            ],
+            ..Default::default()
+        };
+        let text = db_result_text(&r);
+        assert!(!text.contains("Achtung"));
+        assert!(!text.contains("weichen"));
+        assert_eq!(text, db_result_text(&MoneyMoneyDbImportResult::default()));
     }
 }

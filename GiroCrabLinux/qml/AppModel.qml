@@ -2131,8 +2131,58 @@ QtObject {
         if (isMagicDemoLogin(c.login_name)) return []
         const d = descriptor(c.connector)
         if (!d) return []
-        if (c.connector === "PayPal" && payPalUsesSignature()) return missingPayPalSignatureKeys()
+        if (c.connector === "PayPal") {
+            // this login's own credentials, else the default ones (#1846), as the core reads them
+            const creds = payPalCredentials(c.id)
+            const has = key => (creds[key] || "").trim() !== ""
+            if (payPalSignatureKeys.some(has)) return payPalSignatureKeys.filter(k => !has(k))
+            return userRequiredKeys(d.required_settings).filter(key => payPalCredentialKeys.indexOf(key) >= 0
+                ? !has(key) : !(settingEntry(key) && settingEntry(key).has_value))
+        }
         return userRequiredKeys(d.required_settings).filter(key => { const e = settingEntry(key); return !(e && e.has_value) })
+    }
+    /// REST app and API signature of PayPal: stored per login (`<key>.conn.<id>`, #1846), the
+    /// global keys are the default for logins without their own. Signature first: the core prefers
+    /// it, so a write cut short never leaves a REST app alone in a set meant for the signature.
+    readonly property var payPalCredentialKeys: payPalSignatureKeys.concat(["paypal.client_id", "paypal.client_secret"])
+    function payPalOwnKey(key, connectionId) { return key + ".conn." + connectionId }
+    /// The PayPal credentials a login fetches with: its own set if it has one, else the default
+    /// set (same rule as the core's `paypal_logins::overlay`).
+    function payPalCredentials(connectionId) {
+        const own = {}
+        for (const k of payPalCredentialKeys) own[k] = revealSetting(payPalOwnKey(k, connectionId))
+        if (payPalCredentialKeys.some(k => own[k].trim() !== "")) return own
+        const shared = {}
+        for (const k of payPalCredentialKeys) { const e = settingEntry(k); shared[k] = e && e.has_value ? revealSetting(k) : "" }
+        return shared
+    }
+    /// Before the default credentials change for a new PayPal login: every PayPal login still
+    /// fetching with the default keeps it as its own set, so the new one does not move it.
+    /// False when a copy failed: that login is left on the default (no partial own set, which
+    /// would replace it) and the default must not change.
+    function keepPayPalCredentialsOfExistingLogins() {
+        for (const c of connections) {
+            if (c.connector !== "PayPal") continue
+            const ownSet = payPalCredentialKeys.some(k => revealSetting(payPalOwnKey(k, c.id)).trim() !== "")
+            if (!ownSet && !savePayPalCredentials(payPalCredentials(c.id), c.id)) return false
+        }
+        return true
+    }
+    /// Stores the login's own PayPal credentials (all of them, so the set is complete); the
+    /// default and the other logins stay as they are. False when a write failed (the error is
+    /// shown): the login's previous own set is written back, so no partial set hides the default.
+    function savePayPalCredentials(values, connectionId) {
+        const write = (k, v) => !!run(() => { core("set_setting", { key: payPalOwnKey(k, connectionId), value: v }); return true })
+        const previous = {}
+        for (const k of payPalCredentialKeys) previous[k] = revealSetting(payPalOwnKey(k, connectionId))
+        const written = []
+        const ok = payPalCredentialKeys.every(k => write(k, (values[k] || "").trim()) && written.push(k))
+        // Each write commits on its own: only what was written goes back, backwards and up to a
+        // failure, so what remains is always a prefix in signature-first order (missingSettings
+        // asks for the rest), never a REST app without the signature written before it.
+        if (!ok) written.reverse().every(k => write(k, previous[k]))
+        reloadSettings()
+        return ok
     }
     /// PayPal via API signature (classic NVP API, #752): all three are required.
     readonly property var payPalSignatureKeys: ["paypal.api_username", "paypal.api_password", "paypal.api_signature"]
@@ -2501,6 +2551,8 @@ QtObject {
                 postboxConnectionID = null
                 documentsVersion++
                 toast = qsTr("%1: %2 neue Kontoauszüge").arg(connection.display_name).arg(n)
+                // the core says when the bank offers none for the account (#2280)
+                if (n === 0 && s.hints.length > 0) toast += " · " + s.hints.join(" / ")
                 // a skipped order („TAN auslassen“) leaves the fetch incomplete: say so, as syncNotice does
                 if (s.warnings.length > 0) toast += " · " + qsTr("Nicht alles abgerufen, Details im Abruf-Protokoll")
             } else if (postboxConnectionID === connection.id) {
@@ -2652,7 +2704,16 @@ QtObject {
     }
     /// "Speichern & abrufen" in the setup sheet.
     function completeSetup(request, values) {
-        for (const k in values) if ((values[k] || "").trim() !== "") run(() => core("set_setting", { key: k, value: values[k] }))
+        const payPal = {}
+        for (const k in values) {
+            if ((values[k] || "").trim() === "") continue
+            if (request.connection.connector === "PayPal" && payPalCredentialKeys.indexOf(k) >= 0) payPal[k] = values[k]
+            else run(() => core("set_setting", { key: k, value: values[k] }))
+        }
+        // into the login's own set, completed from the set it fetches with (#1846)
+        // a failed write keeps the setup sheet open with the error instead of syncing
+        if (Object.keys(payPal).length
+            && !savePayPalCredentials(Object.assign(payPalCredentials(request.connection.id), payPal), request.connection.id)) return
         reloadSettings()
         setupRequest = null
         const c = connections.find(x => x.id === request.connection.id) || request.connection
@@ -3921,6 +3982,26 @@ QtObject {
     function moveCategory(id, parent) {
         editCategory(id, c => { c.parent_id = parent })
         if (parent !== null) SidebarModel.expandCategoryPath(parent) // keep it in view, also inside a folded main category (#633)
+    }
+    /// „Rolle in Auswertungen“ (#931): the role a category counts as; null = inherit from its parent.
+    /// The role changes how its bookings count, so every figure reloads.
+    /// The entry already checked changes nothing: a new stamp would turn a role nobody chose
+    /// into a choice, which imports and updates then leave alone (ADR 0003).
+    function setCategoryRole(id, role) {
+        const cur = categoryByID(id)
+        if (!cur || (cur.role ?? null) === (role ?? null)) return
+        if (!run(() => { core("set_category_role", { category_id: id, role: role }); return true })) return
+        // categories reload off the GUI thread: patch the local copy at once, so the menu opened
+        // again and „Duplizieren“ see the new role before the reload arrives (as in editCategory)
+        categories = categories.map(x => x.id === id ? Object.assign({}, x, { role: role }) : x)
+        reloadAll()
+    }
+    function categoryRoleChoices(c) {
+        const cur = categoryByID(c.id) || c
+        return coreOrNull("category_role_choices", {
+            role: cur.role ?? null, inherited_role: cur.inherited_role,
+            has_parent: cur.parent_id !== null && cur.parent_id !== undefined
+        }) || []
     }
     function setCategorySymbol(id, symbol) { editCategory(id, c => { c.sf_symbol = symbol }) }
     function setCategoryColor(id, hex) { editCategory(id, c => { c.color_hex = hex }) }

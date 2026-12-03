@@ -531,18 +531,27 @@ fn english(de: &str) -> Option<&'static str> {
         "quirion: Depotpositionen, Liquiditätskonto, Verrechnungskonto und gebuchte Umsätze. Anmeldung im Browserfenster. Interne Portal-API; Änderungen sind möglich." => {
             "quirion: securities positions, liquidity account, clearing account and booked transactions. Sign in in the browser window. Internal portal API; subject to change."
         }
-        "FNZ Bank / ebase / finvesto: Kontosalden, Fondspositionen, Konto- und Depotumsätze sowie PDF-Postkorb einschließlich Archiv. Direkt-Login mit Zugangsnummer und PIN; wird „PIN im Tresor speichern“ abgewählt, gilt die PIN nur für diesen Abruf. Danach die Freigabe in der FNZsecure-App. Ohne Zugangsdaten öffnet sich das Browserfenster." => {
-            "FNZ Bank / ebase / finvesto: account balances, fund positions, cash and depot transactions, and PDF mailbox including the archive. Direct login with access number and PIN; if \"save the PIN in the vault\" is switched off, the PIN is used for this fetch only. Then approve with FNZsecure. Without credentials the browser window opens."
+        "FNZ Bank / ebase / finvesto: Kontosalden, Fondspositionen, Konto- und Depotumsätze sowie PDF-Postkorb einschließlich Archiv. Direkt-Login mit Zugangs-ID und PIN; wird „PIN im Tresor speichern“ abgewählt, gilt die PIN nur für diesen Abruf. Danach die Freigabe in der FNZsecure-App. Ohne Zugangsdaten öffnet sich das Browserfenster." => {
+            "FNZ Bank / ebase / finvesto: account balances, fund positions, cash and depot transactions, and PDF mailbox including the archive. Direct login with access ID and PIN; if \"save the PIN in the vault\" is switched off, the PIN is used for this fetch only. Then approve with FNZsecure. Without credentials the browser window opens."
         }
-        "Direkt-Login (Zugangsnummer + PIN)" => "Direct login (access number + PIN)",
+        "Direkt-Login (Zugangs-ID + PIN)" => "Direct login (access ID + PIN)",
         "FNZ: Die Anmeldung hat unerwartet geantwortet. Wahrscheinlich wurde die Portal-Schnittstelle geändert; bitte GiroCrab aktualisieren." => {
             "FNZ: The sign-in answered unexpectedly. The portal interface has most likely changed; please update GiroCrab."
         }
-        "FNZ: Anmeldung fehlgeschlagen. Bitte Zugangsnummer und PIN prüfen." => {
-            "FNZ: Sign-in failed. Please check the access number and PIN."
+        "FNZ: Anmeldung fehlgeschlagen. Bitte Zugangs-ID und PIN prüfen." => {
+            "FNZ: Sign-in failed. Please check the access ID and PIN."
         }
         "FNZ: Die Anmeldung ist nicht mehr gültig. Bitte den Abruf erneut starten." => {
             "FNZ: The session is no longer valid. Please start the fetch again."
+        }
+        "FNZ: Die Freigabe konnte nicht gestartet werden. Bitte den Abruf erneut versuchen." => {
+            "FNZ: The approval could not be started. Please try the fetch again."
+        }
+        "FNZ: Die Freigabe hat unerwartet geantwortet. Bitte den Abruf erneut starten." => {
+            "FNZ: The approval answered unexpectedly. Please start the fetch again."
+        }
+        "FNZ: Die Freigabe wurde bestätigt, aber der Anmeldeschritt fehlt. Bitte den Abruf erneut starten." => {
+            "FNZ: The approval was confirmed, but the sign-in step is missing. Please start the fetch again."
         }
         "FNZ: Unerwartete Weiterleitung. Der Abruf wurde abgebrochen." => {
             "FNZ: Unexpected redirect. The fetch was aborted."
@@ -672,6 +681,7 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "comdirect REST-API (OAuth2 + Session-TAN)" => "comdirect REST API (OAuth2 + session TAN)",
         "Zugangsnummer" => "Access number",
+        "Zugangs-ID" => "Access ID",
         "Session-TAN per photoTAN-Push, photoTAN-Grafik oder mobileTAN." => {
             "Session TAN via photoTAN push, photoTAN image or mobileTAN."
         }
@@ -1463,6 +1473,38 @@ fn english(de: &str) -> Option<&'static str> {
         "Volkswagen Bank: Unerwartete Antwort auf die TAN-Abfrage." => {
             "Volkswagen Bank: unexpected answer to the TAN request."
         }
+        // ------------------------------------------------------------ connectors/bwbank.rs
+        "BW-Bank Kartenservice: Unerwartete Antwort (HTTP {0})." => {
+            "BW-Bank card service: Unexpected response (HTTP {0})."
+        }
+        "BW-Bank Kartenservice: Sitzung abgelaufen. Bitte erneut abrufen." => {
+            "BW-Bank card service: Session expired. Please sync again."
+        }
+        "BW-Bank Kartenservice antwortet nicht (HTTP {0}). Bitte später erneut versuchen." => {
+            "BW-Bank card service is not responding (HTTP {0}). Please try again later."
+        }
+        "BW-Bank Kartenservice: {0}" => "BW-Bank card service: {0}",
+        "BW-Bank Kartenservice: Die Umsatzliste wurde nicht vollständig geliefert. Bitte den Abruf erneut starten." => {
+            "BW-Bank card service: The booking list was not delivered completely. Please start the sync again."
+        }
+        "BW-Bank Kartenservice: 16-stellige Kartennummer und PIN (Passwort) erforderlich." => {
+            "BW-Bank card service: 16-digit card number and PIN (password) required."
+        }
+        "BW-Bank Kartenservice: Bitte zuerst auf kso.bw-bank.de eine neue PIN vergeben, dann erneut abrufen." => {
+            "BW-Bank card service: Please set a new PIN on kso.bw-bank.de first, then sync again."
+        }
+        "BW-Bank Kartenservice: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen." => {
+            "BW-Bank card service: Incomplete booking in the response. No data was taken over."
+        }
+        "BW-Bank Kartenservice: Die Umsätze der Karte {0} konnten nicht geladen werden ({1}). Sie lassen sich in den Einstellungen des Zugangs unter „Umsätze“ › „Beim nächsten Abruf“ erneut abrufen." => {
+            "BW-Bank card service: The bookings of card {0} could not be loaded ({1}). They can be fetched again in the login's settings under “Transactions” › “On the next fetch”."
+        }
+        "Kartenservice online (Direkt-Login)" => "Card service online (direct login)",
+        "Kreditkartennummer" => "Credit card number",
+        "PIN (Passwort)" => "PIN (password)",
+        "BW-Bank Kreditkarte über den Kartenservice online: Saldo und gebuchte Umsätze, Anmeldung mit Kreditkartennummer und der PIN des Kartenservice. Partnerkarten landen im Konto ihrer Hauptkarte. Vorgemerkte Umsätze werden noch nicht abgerufen. Wer die Karte im Online-Banking der BW-Bank sieht, nutzt besser den FinTS-Zugang. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich." => {
+            "BW-Bank credit card via the card service online: balance and booked transactions, login with the credit card number and the card service PIN. Partner cards go into the account of their main card. Pending transactions are not fetched yet. If you see the card in BW-Bank's online banking, the FinTS login is the better choice. Unofficial: uses the web app's interface, changes are possible."
+        }
         // ------------------------------------------------------------ connectors/monefit.rs
         "Ayvens Bank (ehemals LeasePlan Bank): Salden und alle Umsätze der Tagesgeldkonten; Anmeldung mit Benutzername, Passwort und SMS-Code. Festgeld wird noch nicht abgerufen. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich." => {
             "Ayvens Bank (formerly LeasePlan Bank): balances and all bookings of the savings accounts; login with user name, password and SMS code. Term deposits are not fetched yet. Unofficial: uses the web app's interface, changes are possible."
@@ -2060,8 +2102,8 @@ fn english(de: &str) -> Option<&'static str> {
         "Für diese Bank können keine Kontoauszüge abgerufen werden." => {
             "Statements cannot be fetched for this bank."
         }
-        "Diese Bank bietet keine elektronischen Kontoauszüge per FinTS an." => {
-            "This bank does not offer electronic statements via FinTS."
+        "Die Bank bietet für dieses Konto keine elektronischen Kontoauszüge per FinTS an." => {
+            "The bank does not offer electronic statements via FinTS for this account."
         }
         "Export fehlgeschlagen: {0}" => "Export failed: {0}",
         "GiroCrab-Belege" => "GiroCrab Receipts",
@@ -2090,6 +2132,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Kein gültiger Anteil: „{0}“" => "Not a valid share: “{0}”",
         // ------------------------------------------------------------ vault.rs
         "Ungültiger Monat." => "Invalid month.",
+        "Ungültiger Cashflow-Zeitraum." => "Invalid cash flow period.",
         "Das Budget muss größer als 0 sein." => "The budget must be greater than 0.",
         "Kategorie {0}" => "Category {0}",
         "Eine Splitbuchung braucht mindestens zwei Teilbeträge ungleich 0." => {
@@ -2144,6 +2187,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Suchausdruck ist leer." => "The search expression is empty.",
         "Das Feld „{0}“ wird nicht unterstützt." => "The field “{0}” isn't supported.",
         "{0} (nur für bestimmte Konten)" => "{0} (specific accounts only)",
+        "Eine geänderte Kategorie hat einen leeren Namen oder fehlt in der Datenbank. Es wurde nichts importiert." => {
+            "A changed category has an empty name or is missing from the database. Nothing was imported."
+        }
         "Nicht eindeutige Kategorien: {0}. Dort haben mehrere Kategorien denselben Namen, auch bei anderer Groß- und Kleinschreibung. Benennen Sie sie in GiroCrab oder in dem Programm, das die Datenbank erstellt hat, eindeutig um, oder übernehmen Sie die Kategorien nicht. Es wurde nichts importiert." => {
             "Ambiguous categories: {0}. Several categories there have the same name, also with different capitalization. Give them distinct names in GiroCrab or in the program that created the database, or don't import the categories. Nothing was imported."
         }
@@ -2470,7 +2516,8 @@ fn english(de: &str) -> Option<&'static str> {
         "Investment" => "Investment",
         "Darlehen" => "Loan",
         "Neutral" => "Neutral",
-        "Erben (aktuell: {0})" => "Inherit (currently: {0})",
+        "Wie übergeordnete Kategorie (aktuell: {0})" => "Same as parent category (currently: {0})",
+        "Standard ({0})" => "Default ({0})",
         "{0} (noch ohne Wirkung)" => "{0} (no effect yet)",
         _ => return None,
     })

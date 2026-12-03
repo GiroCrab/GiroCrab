@@ -57,7 +57,7 @@ Sheet {
         || (kind === "FinTsGeneric" && ["20041111", "20041133", "20041144", "20041155"].indexOf(connection.bank_code) >= 0)
     /// Consorsbank via FinTS: documents from the Online-Archiv as well (#1024).
     readonly property bool isConsorsbankFinTS: kind === "FinTsGeneric" && connection.bank_code === "76030080"
-    readonly property bool usesPin: ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "Comdirect", "TradeRepublic", "Bunq", "Ibkr", "Easybank", "AlteLeipziger", "VolkswagenBank", "Uberspace", "Ffb", "FordMoney", "OpelDirektbank", "Bhw", "Kontist", "Monefit", "GoAndGrow", "AyvensBank"].indexOf(kind) >= 0
+    readonly property bool usesPin: ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "Comdirect", "TradeRepublic", "Bunq", "Ibkr", "Easybank", "AlteLeipziger", "VolkswagenBank", "Uberspace", "Ffb", "FordMoney", "OpelDirektbank", "Bhw", "Kontist", "Monefit", "GoAndGrow", "AyvensBank", "BwBankCard"].indexOf(kind) >= 0
     /// ConnectionsUI.swift › ConnectionEditSheet: these portals take a password, not a PIN
     readonly property bool usesPassword: ["Easybank", "AlteLeipziger", "Uberspace", "FordMoney", "OpelDirektbank", "Bhw", "Kontist", "Monefit", "GoAndGrow", "AyvensBank"].indexOf(kind) >= 0
     /// AppModel+Rah.swift › usesRah10 (#460): the secret is the key file's password, the login is fixed.
@@ -112,7 +112,8 @@ Sheet {
         const r = Object.assign({}, revealed)
         if (r[key]) delete r[key]
         else {
-            if (!(values[key] || ""))
+            // PayPal fields hold this login's set already; the default must not slip in (#1846)
+            if (!(values[key] || "") && !isPayPalKey(key))
                 setValue(key, key === "enablebanking.private_key_pem" ? AppModel.connectionEnableBankingKey(connection.id) : AppModel.revealSetting(key))
             r[key] = true
         }
@@ -140,8 +141,9 @@ Sheet {
             v["enablebanking.application_id"] = loadedEBApp.id
             v["enablebanking.private_key_pem"] = pem
         }
+        if (kind === "PayPal") Object.assign(v, AppModel.payPalCredentials(connection.id))
         for (const key of keys.concat(advancedKeys, postboxKeys)) {
-            if (isEBAppKey(key)) continue
+            if (isEBAppKey(key) || isPayPalKey(key)) continue
             const e = AppModel.settingEntry(key)
             v[key] = e && e.is_secret ? AppModel.revealSetting(key) : (e ? e.value : AppModel.revealSetting(key))
         }
@@ -174,7 +176,7 @@ Sheet {
             if (!storePin) AppModel.setConnectionPin(connection.id, null)
             else if (pin !== "") AppModel.setConnectionPin(connection.id, pin)
         }
-        saveSettings(keys.concat(advancedKeys, postboxKeys))
+        if (!saveSettings(keys.concat(advancedKeys, postboxKeys))) return false
         if (keys.concat(advancedKeys).some(isEBAppKey)) {
             const id = (values["enablebanking.application_id"] || "").trim()
             const pem = (values["enablebanking.private_key_pem"] || "").trim()
@@ -186,14 +188,21 @@ Sheet {
         initialValues = JSON.stringify(values)
         return true
     }
+    /// PayPal REST app / API signature: shown and saved for this login only (#1846).
+    function isPayPalKey(key) { return kind === "PayPal" && AppModel.payPalCredentialKeys.indexOf(key) >= 0 }
+    /// False when the PayPal set was not stored: the draft stays unsaved.
     function saveSettings(list) {
+        const loaded = JSON.parse(initialValues)
+        if (list.some(isPayPalKey) && AppModel.payPalCredentialKeys.some(k => (values[k] || "") !== (loaded[k] || ""))
+            && !AppModel.savePayPalCredentials(values, connection.id)) return false
         for (const key of list) {
-            if (isEBAppKey(key)) continue
+            if (isEBAppKey(key) || isPayPalKey(key)) continue
             const e = AppModel.settingEntry(key)
             const v = values[key] || ""
             const current = e && e.is_secret ? AppModel.revealSetting(key) : (e ? e.value : "")
             if (v !== current) AppModel.saveSetting(key, v)
         }
+        return true
     }
     /// ConnectionsUI.swift › saveAll(thenSync:): the login's settings and the account selection,
     /// saved together; a fetch only starts after the selection is stored (a switched-off
