@@ -13,7 +13,7 @@
 #   scripts/banking-policy.sh clear [--bump N] [--dry-run DIR]
 #       publish an empty policy (lifts every block)
 #   scripts/banking-policy.sh verify [DIR]
-#       check the published files (or DIR/banking-policy.json + .sig)
+#       check the published files (or the policy and configured signatures in DIR)
 #   scripts/banking-policy.sh fetch DIR
 #       (notarize.sh) current published, verified policy and configured signatures
 #       into DIR as the bundled floor. Fails if nothing is published.
@@ -119,25 +119,43 @@ download_current() {
 
 # ML-DSA-65 keys compiled into the app (comma-separated; empty = Ed25519 only).
 pq_keys_csv() {
-  awk '/pqPublicKeys: \[String\] = \[/{on=1; next} on && /^[[:space:]]*\]/{exit} on' "$SWIFT_FILE" \
-    | sed -n 's/^[[:space:]]*"\([^"]*\)".*/\1/p' | paste -sd, -
+  awk '
+    !on && match($0, /^[^/]*pqPublicKeys: \[String\] = \[/) {
+      on = 1
+      $0 = substr($0, RSTART + RLENGTH)
+    }
+    on {
+      while (match($0, /"[^"]*"|\]|\/\//)) {
+        token = substr($0, RSTART, RLENGTH)
+        if (token == "]") exit
+        if (token == "//") break
+        print substr(token, 2, length(token) - 2)
+        $0 = substr($0, RSTART + RLENGTH)
+      }
+    }
+  ' "$SWIFT_FILE" | paste -sd, -
 }
 
-# The release floor must satisfy the same hybrid requirement as the app.
-fetch_pq_sidecar() {  # <dir>
-  local keys sidecar="banking-policy.json.mldsa65.sig"
-  keys="$(pq_keys_csv)"
-  [ -n "$keys" ] || return 0
+download_pq_sidecar() {  # <dir> <keys csv>
+  local sidecar="banking-policy.json.mldsa65.sig"
+  [ -n "$2" ] || return 0
   if [ -n "${BANKING_POLICY_SOURCE_DIR:-}" ]; then
     cp "$BANKING_POLICY_SOURCE_DIR/$sidecar" "$1/$sidecar" || die "$BANKING_POLICY_SOURCE_DIR: $sidecar missing"
   else
     curl -fsSL -o "$1/$sidecar" "$BASE_URL/$sidecar" || die "$sidecar unavailable"
   fi
+}
+
+# The policy must satisfy the same hybrid requirement as the app.
+verify_pq_sidecar() {  # <dir> <keys csv>
+  [ -n "$2" ] || return 0
+  local sidecar="$1/banking-policy.json.mldsa65.sig"
+  [ -f "$sidecar" ] || die "missing signature: $sidecar"
   (
     source scripts/rust-toolchain.sh
     "$CARGO" run --quiet --locked -p girocrab-core --example policy_pqc_tool -- \
-      verify "$keys" "$1/banking-policy.json" "$1/$sidecar"
-  ) >/dev/null || die "could not verify signature: $1/$sidecar"
+      verify "$2" "$1/banking-policy.json" "$sidecar"
+  ) >/dev/null || die "could not verify signature: $sidecar"
 }
 
 verify_pair() {  # <dir>
@@ -387,6 +405,9 @@ PY
     dir="${1:-}"
     if [ -z "$dir" ]; then dir="$(mktemp -d)"; download_current "$dir" || die "nothing published at $BASE_URL"; fi
     verify_pair "$dir"
+    pq_keys="$(pq_keys_csv)"
+    if [ -z "${1:-}" ]; then download_pq_sidecar "$dir" "$pq_keys"; fi
+    verify_pq_sidecar "$dir" "$pq_keys"
     echo "ok: sequence $(json_get "$dir/banking-policy.json" 'd["sequence"]'), $(json_get "$dir/banking-policy.json" 'len(d["rules"])') rule(s)"
     ;;
   fetch)
@@ -398,7 +419,9 @@ PY
     download_current "$dir" \
       || die "nothing published at $BASE_URL – commit $POLICY_PATH/ (created by keygen) to $BRANCH first"
     verify_pair "$dir"
-    fetch_pq_sidecar "$dir"
+    pq_keys="$(pq_keys_csv)"
+    download_pq_sidecar "$dir" "$pq_keys"
+    verify_pq_sidecar "$dir" "$pq_keys"
     echo "==> Banking policy: sequence $(json_get "$dir/banking-policy.json" 'd["sequence"]') verified"
     ;;
   rotate-key)

@@ -121,8 +121,8 @@ struct StreamHeaderCard: View {
                         .sensitive(.amounts)
                         .appFont(.caption, monospacedDigit: true)
                         .foregroundStyle(BandText.secondary)
-                        .lineLimit(stacked ? nil : 1)
-                        .fixedSize(horizontal: false, vertical: stacked)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if showLastFetch, let a = account, let fetch = model.lastFetchText(for: a) {
                     Text(fetch.text)
@@ -242,6 +242,7 @@ struct StreamHeaderCard: View {
                 Spacer()
                 if !stackBalance, let balance {
                     balanceSummary(balance, stacked: false)
+                        .layoutPriority(!compactHeader && account?.creditLimitCents != nil ? 1 : 0)
                 }
             }
 
