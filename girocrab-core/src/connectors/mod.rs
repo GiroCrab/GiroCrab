@@ -56,6 +56,7 @@ pub mod opel;
 pub mod paypal;
 pub mod paypal_nvp;
 pub mod quirion;
+pub mod raisin;
 pub mod scalable;
 pub mod schwaebisch_hall;
 pub mod sharinbox;

@@ -25148,6 +25148,17 @@
         }
       }
     },
+    "Melden Sie sich bei Raisin an (E-Mail, Passwort und SMS-Code)." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in to Raisin (e-mail, password and SMS code)."
+          }
+        }
+      }
+    },
     "Melden Sie sich bei Sharinbox an (E-Mail, Passwort und Authenticator-App)." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30518,6 +30529,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "REWE | EDEKA | ALDI"
+          }
+        }
+      }
+    },
+    "Raisin: %u Konten aktualisiert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Raisin: %u accounts updated."
+          }
+        }
+      }
+    },
+    "Raisin: Die Portalantwort konnte nicht gelesen werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Raisin: The portal response could not be read."
           }
         }
       }

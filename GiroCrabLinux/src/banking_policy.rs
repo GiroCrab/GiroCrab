@@ -398,6 +398,7 @@ pub fn display_name(id: &str) -> String {
         "unioninvestment" => "Union Investment",
         "airplus" => "AirPlus",
         "berghauscie" => "Berghaus & Cie (Weindepot)",
+        "raisin" => "Raisin / WeltSparen",
         "uberspace" => "Uberspace",
         "bitcoincore" => "Bitcoin Core",
         "schwaebischhall" => "Schwäbisch Hall",

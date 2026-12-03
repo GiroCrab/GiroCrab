@@ -48,6 +48,8 @@ pub enum ConnectorKind {
     UnionInvestment,
     /// Berghaus & Cie wine investment portal, authenticated inside the embedded browser.
     BerghausCie,
+    /// Raisin / WeltSparen portal (call and fixed-term deposits, investments), authenticated inside the embedded browser.
+    Raisin,
     /// easybank (formerly Barclays Deutschland) credit cards and statements, see #209.
     Easybank,
     /// Alte Leipziger (Bauspar) via the fin4u customer portal API
@@ -127,6 +129,7 @@ impl ConnectorKind {
             ConnectorKind::AxaShareplan => "axashareplan",
             ConnectorKind::UnionInvestment => "unioninvestment",
             ConnectorKind::BerghausCie => "berghauscie",
+            ConnectorKind::Raisin => "raisin",
             ConnectorKind::Easybank => "easybank",
             ConnectorKind::AlteLeipziger => "fin4u",
             ConnectorKind::VolkswagenBank => "volkswagenbank",
@@ -202,6 +205,7 @@ impl ConnectorKind {
             ConnectorKind::AxaShareplan,
             ConnectorKind::UnionInvestment,
             ConnectorKind::BerghausCie,
+            ConnectorKind::Raisin,
             ConnectorKind::Easybank,
             ConnectorKind::AlteLeipziger,
             ConnectorKind::VolkswagenBank,
