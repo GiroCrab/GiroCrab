@@ -1518,7 +1518,7 @@ public final class AppModel {
             // `<name>-<pid>.girocrab` plus its `-wal` / `-shm` sidecars.
             guard let dash = file.firstIndex(of: "-"),
                   let marker = file.range(of: ".girocrab"),
-                  ["", "-wal", "-shm"].contains(String(file[marker.upperBound...]))
+                  ["", "-wal", "-shm", ".lock"].contains(String(file[marker.upperBound...]))
             else { continue }
             let rest = file[file.index(after: dash)..<marker.lowerBound]
             guard let pid = Int32(rest.split(separator: "-").last ?? "") else { continue }
@@ -1529,8 +1529,10 @@ public final class AppModel {
     }()
 
     nonisolated private static func makeDemoVault() throws -> Vault {
-        let url = Self.tempVaultURL(runningUnitTests ? "GiroCrab-Demo-\(UUID().uuidString)" : "GiroCrab-Demo")
-        for suffix in ["", "-wal", "-shm"] {
+        // Unique temp file per demo open so an in-flight background task holding
+        // a previous demo `Vault` cannot block reopening via the advisory vault lock.
+        let url = Self.tempVaultURL("GiroCrab-Demo-\(UUID().uuidString)", unitTests: true)
+        for suffix in ["", "-wal", "-shm", ".lock"] {
             try? FileManager.default.removeItem(atPath: url.path + suffix)
         }
         // Throw-away demo key (the demo vault holds only fictitious data).
@@ -1575,7 +1577,7 @@ public final class AppModel {
     }
 
     private func openDemoVault() {
-        let url = Self.tempVaultURL(Self.runningUnitTests ? "GiroCrab-Demo-\(UUID().uuidString)" : "GiroCrab-Demo")
+        let url = Self.tempVaultURL("GiroCrab-Demo-\(UUID().uuidString)", unitTests: true)
         let prepared: String?
         do {
             prepared = try Self.preparedDemoVaultPath(ProcessInfo.processInfo.environment)
@@ -1585,15 +1587,22 @@ public final class AppModel {
             return
         }
         if prepared == nil {
-            for suffix in ["", "-wal", "-shm"] {
+            for suffix in ["", "-wal", "-shm", ".lock"] {
                 try? FileManager.default.removeItem(atPath: url.path + suffix)
             }
         }
         // Throw-away demo key (the demo vault holds only fictitious data).
         let key = Data((0..<32).map { UInt8(($0 * 7 + 3) & 0xFF) })
         do {
-            let v = try Vault.open(path: prepared ?? url.path, key: key)
-            if prepared == nil { _ = try v.seedDemoData() }
+            let v: Vault
+            if let prepared, demoActive, let current = vault,
+               URL(fileURLWithPath: current.filePath()).resolvingSymlinksInPath()
+                == URL(fileURLWithPath: prepared).resolvingSymlinksInPath() {
+                v = current
+            } else {
+                v = try Vault.open(path: prepared ?? url.path, key: key)
+                if prepared == nil { _ = try v.seedDemoData() }
+            }
             demoIsEmptyVaultFallback = false
             resetSubscriptionState()
             cancelPsd2Enrollment()
@@ -1681,6 +1690,26 @@ public final class AppModel {
         return base.appendingPathComponent(VaultKeyManager.keychainBypassed ? "tresor-dev.girocrab" : "tresor.girocrab")
     }
 
+    /// In-flight backup/restore task holding an `ownVault` reference, awaited before
+    /// `unlock()` opens the vault file again so the exclusive lock is released first.
+    @ObservationIgnored private var pendingBackupTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingBackupID = 0
+
+    func trackBackupWork<T: Sendable>(_ body: @escaping @MainActor () async throws -> T) async throws -> T {
+        let previous = pendingBackupTask
+        pendingBackupID &+= 1
+        let id = pendingBackupID
+        let job = Task<Result<T, Error>, Never> { @MainActor [weak self] in
+            await previous?.value
+            let result: Result<T, Error>
+            do { result = .success(try await body()) } catch { result = .failure(error) }
+            if let self, self.pendingBackupID == id { self.pendingBackupTask = nil }
+            return result
+        }
+        pendingBackupTask = Task { _ = await job.value }
+        return try await job.value.get()
+    }
+
     func unlock() {
         guard vaultState != .unlocking else { return }
         demoDismissedLock = false
@@ -1688,6 +1717,10 @@ public final class AppModel {
         vaultState = .unlocking
         Task {
             do {
+                // Wait for any lock-time cloud flush or backup/restore still holding the
+                // previous `Vault` handle before opening the locked file again.
+                await CloudSyncManager.shared.waitForPendingFlush()
+                while let backup = self.pendingBackupTask { await backup.value }
                 // A new key only while no vault file exists: with a file, a missing
                 // key (e.g. iCloud Keychain not synced yet) is an error, never a
                 // fresh key that would shadow the real one.

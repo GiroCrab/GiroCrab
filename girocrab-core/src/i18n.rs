@@ -2520,6 +2520,12 @@ fn english(de: &str) -> Option<&'static str> {
         "Eine andere GiroCrab-Instanz verwendet diesen Socket bereits." => {
             "Another GiroCrab instance already uses this socket."
         }
+        "Dieser Tresor ist bereits in einer anderen GiroCrab-Instanz geöffnet." => {
+            "This vault is already open in another GiroCrab instance."
+        }
+        "Der Tresor wird gerade noch von einem laufenden Hintergrundvorgang verwendet. Bitte kurz warten und erneut versuchen." => {
+            "The vault is still in use by a running background task. Please wait a moment and try again."
+        }
         "Am Socket-Pfad liegt bereits eine andere Datei." => {
             "Another file already exists at the socket path."
         }
