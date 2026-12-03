@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import CoreServices
 import SwiftUI
 
 /// `--screenshot <file.png>`: waits ~120 frames (2 s at 60 Hz), renders the
@@ -11,6 +12,25 @@ public enum WindowScreenshot {
     @MainActor
     public static func scheduleIfRequested(_ options: LaunchOptions = .current) {
         guard let path = options.screenshotPath else { return }
+        DispatchQueue.main.async {
+            // A hidden helper window must not count: only a window of the app's own size does.
+            guard !NSApp.windows.contains(where: {
+                $0.contentView != nil && $0.frame.width > 400 && $0.identifier?.rawValue.localizedCaseInsensitiveContains("settings") != true
+            }) else { return }
+            // Route the CLI launch to the main WindowGroup through its external-event match.
+            // The main view ignores this non-payment URL after SwiftUI opens the scene.
+            let event = NSAppleEventDescriptor(
+                eventClass: AEEventClass(kInternetEventClass), eventID: AEEventID(kAEGetURL),
+                targetDescriptor: NSAppleEventDescriptor(processIdentifier: ProcessInfo.processInfo.processIdentifier),
+                returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+            )
+            event.setParam(NSAppleEventDescriptor(string: "https://\(PaymentLink.scheme).invalid/"), forKeyword: AEKeyword(keyDirectObject))
+            do {
+                _ = try event.sendEvent(options: .noReply, timeout: 1)
+            } catch {
+                FileHandle.standardError.write(Data("screenshot: could not request the main window: \(error)\n".utf8))
+            }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
             capture(to: path, attempt: 0)
         }
@@ -21,14 +41,17 @@ public enum WindowScreenshot {
         // --demo-settings: capture the Settings window instead of the main window
         // (`groups` is the group editor, a sheet of the main window: captured below).
         let wantsSettings = LaunchOptions.current.demoSettings.map { !$0.hasPrefix("groups") } ?? false
-        let candidates = NSApp.windows.filter { $0.isVisible && $0.contentView != nil && $0.frame.width > 300 && !$0.isSheet }
-        let settingsWindow = candidates.first { $0.identifier?.rawValue.localizedCaseInsensitiveContains("settings") == true }
-        if wantsSettings && settingsWindow == nil && attempt < 20 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { capture(to: path, attempt: attempt + 1) }
-            return
+        let nativeCapture = ProcessInfo.processInfo.environment["GIROCRAB_SCREENSHOT_NATIVE"] == "1"
+        let candidates = NSApp.windows.filter { window in
+            guard (window.isVisible || window.isMiniaturized), window.contentView != nil,
+                  window.frame.width > 300, !window.isSheet else { return false }
+            let isSettings = window.identifier?.rawValue.localizedCaseInsensitiveContains("settings") == true
+            return wantsSettings ? isSettings : !isSettings && window.frame.width > 400
         }
-        guard let window = wantsSettings ? settingsWindow : candidates.first(where: { $0.frame.width > 400 && $0 != settingsWindow }),
-              let content = window.contentView else {
+        let candidate = candidates.first(where: \.isVisible) ?? candidates.first
+        // The view can draw while minimized. The native capture needs an onscreen window.
+        if nativeCapture, let candidate, candidate.isMiniaturized { candidate.deminiaturize(nil) }
+        guard let window = candidate, !nativeCapture || window.isVisible, let content = window.contentView else {
             if attempt < 20 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { capture(to: path, attempt: attempt + 1) }
             } else {
@@ -69,7 +92,7 @@ public enum WindowScreenshot {
         let target = window.attachedSheet?.attachedSheet ?? window.attachedSheet ?? window
         // GIROCRAB_SCREENSHOT_NATIVE=1: activate the app and let `screencapture`
         // grab the real window, so default buttons and focus look as on screen.
-        if ProcessInfo.processInfo.environment["GIROCRAB_SCREENSHOT_NATIVE"] == "1" {
+        if nativeCapture {
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             if let title = LaunchOptions.current.demoMenu {

@@ -159,6 +159,10 @@ public final class AnnouncementCenter {
         didSet { defaults.set(isEnabled, forKey: Self.enabledKey) }
     }
 
+    /// `--screenshot` (UI inventory, README shots): no announcement in the picture and no request.
+    /// The switch in Settings stays as the user set it.
+    nonisolated static var hiddenForScreenshot: Bool { LaunchOptions.current.screenshotPath != nil }
+
     public init(
         publicKeys: [String],
         fetcher: BankingPolicyFetcher?,
@@ -208,7 +212,7 @@ public final class AnnouncementCenter {
 
     /// Everything that applies to this build, dismissed or not (Hilfe › Mitteilungen).
     public var all: [Announcement] {
-        guard isEnabled, let document else { return [] }
+        guard isEnabled, !Self.hiddenForScreenshot, let document else { return [] }
         return document.applicable(now: now(), distribution: distribution, version: version)
     }
 
@@ -238,7 +242,7 @@ public final class AnnouncementCenter {
     /// check is fresh). Failures stay silent: announcements are optional and
     /// must never show an error.
     public func refresh(force: Bool = false) async {
-        guard isEnabled, !keys.isEmpty, let fetcher else { return }
+        guard isEnabled, !Self.hiddenForScreenshot, !keys.isEmpty, let fetcher else { return }
         if !force, let last = defaults.object(forKey: Self.lastCheckKey) as? Date,
            now().timeIntervalSince(last) < Self.freshness { return }
         if let inFlight { await inFlight.value; return }
