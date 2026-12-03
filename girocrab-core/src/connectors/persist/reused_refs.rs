@@ -5,6 +5,8 @@
 //! stored by an earlier fetch. Stored under the same id, the second booking
 //! would be taken for the first and dropped without a word.
 
+use std::collections::VecDeque;
+
 use rusqlite::{Connection, params};
 
 use super::*;
@@ -52,6 +54,8 @@ impl Content {
 /// [`ContentIds`], so the next fetch computes the same id and finds it stored.
 /// A booking the bank delivers again under its reference keeps it; one it
 /// repeats within the fetch (on a second page) gets the same content id again.
+/// A booking the parser of another document already gave a content id (the
+/// reference came twice there) takes that id, so it is stored once.
 pub(super) fn separate_reused_camt_refs(
     tx: &Connection,
     connection_id: i64,
@@ -75,6 +79,19 @@ pub(super) fn separate_reused_camt_refs(
     let mut first: HashMap<(String, String), Content> = HashMap::new();
     let mut occurrences: HashMap<String, ContentIds> = HashMap::new();
     let mut allocated: HashMap<(String, String, String), String> = HashMap::new();
+    // content ids of the fetch per account and content, each taken once
+    let mut parsed: HashMap<(String, String), VecDeque<String>> = HashMap::new();
+    for t in transactions.iter() {
+        if !t.external_id.starts_with(CAMT_ID_PREFIX) {
+            let ids = parsed
+                .entry((t.account_ref.clone(), t.content_key()))
+                .or_default();
+            if !ids.contains(&t.external_id) {
+                ids.push_back(t.external_id.clone());
+            }
+        }
+    }
+    let mut separated: HashMap<(String, String, String), String> = HashMap::new();
     for t in transactions.iter_mut() {
         // Every booking counts, so an id is the same whichever of them got the
         // reference; a delivery repeated on a second page counts once.
@@ -90,7 +107,7 @@ pub(super) fn separate_reused_camt_refs(
                     .entry(t.account_ref.clone())
                     .or_default()
                     .next(t);
-                allocated.insert(delivery, id.clone());
+                allocated.insert(delivery.clone(), id.clone());
                 id
             }
         };
@@ -132,7 +149,15 @@ pub(super) fn separate_reused_camt_refs(
             }
         };
         if other {
-            t.external_id = content_id;
+            t.external_id = separated
+                .entry(delivery)
+                .or_insert_with_key(|(account_ref, _, content)| {
+                    parsed
+                        .get_mut(&(account_ref.clone(), content.clone()))
+                        .and_then(VecDeque::pop_front)
+                        .unwrap_or(content_id)
+                })
+                .clone();
         }
     }
     Ok(())

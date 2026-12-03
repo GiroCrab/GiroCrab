@@ -557,6 +557,21 @@ fn reference_in_two_camt_documents_keeps_both_bookings() {
 }
 
 #[test]
+fn booking_with_its_reference_in_two_documents_stays_one() {
+    let (v, conn) = setup();
+    // document 1 holds both fees, its parser gave the second a content id;
+    // document 2 repeats the second fee under the reference
+    let mut separated = card_fee("2222");
+    separated.external_id = separated.content_id(0);
+    let txs = vec![card_fee("1111"), separated, card_fee("2222")];
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(txs.clone())).unwrap();
+    assert_eq!(s.transactions_imported, 2);
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(txs)).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
+#[test]
 fn reference_of_a_stored_booking_keeps_the_new_one() {
     let (v, conn) = setup();
     let rent = |date: &str, cents| RemoteTransaction {
