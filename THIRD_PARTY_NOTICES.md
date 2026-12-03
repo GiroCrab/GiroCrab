@@ -9,6 +9,7 @@ The macOS user interface uses only native Apple system frameworks (`SwiftUI`, `A
 |---|---|---|---|
 | **`aes`** | `0.9.4` | `MIT OR Apache-2.0` | [https://github.com/RustCrypto/block-ciphers](https://github.com/RustCrypto/block-ciphers) |
 | **`async-trait`** | `0.1.92` | `MIT OR Apache-2.0` | [https://github.com/dtolnay/async-trait](https://github.com/dtolnay/async-trait) |
+| **`aws-lc-rs`** | `1.19.0` | `ISC AND (Apache-2.0 OR ISC)` | [https://github.com/aws/aws-lc-rs](https://github.com/aws/aws-lc-rs) |
 | **`base64`** | `0.22.1` | `MIT OR Apache-2.0` | [https://github.com/marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) |
 | **`base64`** | `0.23.1` | `MIT OR Apache-2.0` | [https://github.com/marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) |
 | **`cbc`** | `0.2.1` | `MIT OR Apache-2.0` | [https://github.com/RustCrypto/block-modes](https://github.com/RustCrypto/block-modes) |

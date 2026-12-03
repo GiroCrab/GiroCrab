@@ -2049,6 +2049,7 @@ version = "0.9.1"
 dependencies = [
  "aes",
  "async-trait",
+ "aws-lc-rs",
  "base64",
  "cbc",
  "crypto-primes",
@@ -2095,7 +2096,6 @@ version = "0.8.7"
 dependencies = [
  "base64",
  "clipboard-win",
- "ed25519-dalek",
  "girocrab-core",
  "image",
  "keyring",
