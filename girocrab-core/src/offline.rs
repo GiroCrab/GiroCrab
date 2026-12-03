@@ -457,6 +457,10 @@ impl Vault {
                 crate::planning::check_splittable(&tx, id)?;
             }
             crate::planning::store_splits(&tx, id, parts)?;
+            if parts.is_empty() {
+                // a loan link the split took away comes back
+                crate::loans::apply_loan_rules_for(&tx, id)?;
+            }
         }
         // a category chosen together with the parts (#1662)
         crate::planning::enforce_split_rules_for(&tx, id)?;

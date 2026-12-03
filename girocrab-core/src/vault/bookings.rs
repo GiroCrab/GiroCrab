@@ -3578,13 +3578,17 @@ mod list_cache_tests {
         loan(&v, "KR-4711");
         v.apply_rules(false).unwrap();
         assert_eq!(linked(&v, b.id), None);
-        // once the split is gone, the expression links it again
+        // once the split is gone, the expression links it again at once, not only with the next
+        // rules run (CodeRabbit #2374)
         v.set_transaction_splits(b.id, vec![]).unwrap();
-        v.apply_rules(false).unwrap();
         assert_eq!(linked(&v, b.id), Some(true));
         // splitting drops that link: the parts count by their categories
         split(&v, &b, own, lent);
         assert_eq!(linked(&v, b.id), None);
+        // … and replacing the split with a category brings it back too
+        v.replace_split_with_category(b.id, Some(own)).unwrap();
+        assert_eq!(linked(&v, b.id), Some(true));
+        split(&v, &b, own, lent);
         same(&v, paged(BookingFilter::default()));
     }
 
@@ -3616,6 +3620,24 @@ mod list_cache_tests {
         assert!(v.list_transaction_splits(b.id).unwrap().is_empty());
         assert_eq!(row(&v).category_id, Some(lent));
         assert_eq!(row(&v).category_source, CategorySource::Manual);
+    }
+
+    /// CodeRabbit #2374: replacing a split with a deleted category is refused and keeps the parts.
+    #[test]
+    fn a_split_is_not_replaced_with_a_deleted_category() {
+        let (v, _dir) = demo("split-deleted-category");
+        let b = purchase(&v);
+        let (own, lent) = (
+            category(&v, "Mein Anteil", None),
+            category(&v, "Ausgelegt", Some(CategoryRole::Neutral)),
+        );
+        split(&v, &b, own, lent);
+        let gone = category(&v, "Weg", None);
+        v.delete_category(gone).unwrap();
+        assert!(v.replace_split_with_category(b.id, Some(gone)).is_err());
+        assert_eq!(v.list_transaction_splits(b.id).unwrap().len(), 2);
+        v.replace_split_with_category(b.id, Some(own)).unwrap();
+        assert!(v.list_transaction_splits(b.id).unwrap().is_empty());
     }
 
     #[test]

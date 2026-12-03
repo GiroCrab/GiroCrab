@@ -249,6 +249,9 @@ impl Vault {
             // the parts carry the categories now: the booking keeps no category and no loan
             // link of its own (#1662); only this booking changed, not every split booking
             enforce_split_rules_for(&tx, transaction_id)?;
+        } else {
+            // a loan link the split took away comes back
+            crate::loans::apply_loan_rules_for(&tx, transaction_id)?;
         }
         tx.commit()?;
         Ok(())
@@ -269,8 +272,14 @@ impl Vault {
             )));
         }
         let tx = db.transaction()?;
+        // checked before the parts go: a failed check leaves the split as it was
+        if let Some(category) = category_id {
+            ensure_live_category(&tx, category)?;
+        }
         store_splits(&tx, transaction_id, &[])?;
         crate::vault::bookings::write_manual_category(&tx, transaction_id, category_id)?;
+        // a loan link the split took away comes back (#1662)
+        crate::loans::apply_loan_rules_for(&tx, transaction_id)?;
         tx.commit()?;
         Ok(())
     }
@@ -793,19 +802,8 @@ pub(crate) fn store_splits(
     id: i64,
     lines: &[TransactionSplitInput],
 ) -> Result<(), CoreError> {
-    // a part never names a deleted category: its row stays, so the foreign key alone lets it
-    // pass (CodeRabbit #1855)
     for category in lines.iter().filter_map(|l| l.category_id) {
-        let live: bool = conn
-            .prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM categories WHERE id = ?1 AND deleted_ms IS NULL)",
-            )?
-            .query_row([category], |r| r.get(0))?;
-        if !live {
-            return Err(CoreError::NotFound {
-                what: trf("Kategorie {0}", &[&category]),
-            });
-        }
+        ensure_live_category(conn, category)?;
     }
     let existing = conn
         .prepare_cached("SELECT uuid FROM transaction_splits WHERE transaction_id=?1")?
@@ -996,6 +994,23 @@ pub(crate) fn enforce_split_rules_on(
         crate::loans::refresh_all(conn)?;
     }
     Ok(())
+}
+
+/// A part or a booking never gets a deleted category: its row stays, so the foreign key alone
+/// lets it pass (CodeRabbit #1855).
+fn ensure_live_category(conn: &rusqlite::Connection, category: i64) -> Result<(), CoreError> {
+    let live: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM categories WHERE id = ?1 AND deleted_ms IS NULL)",
+        )?
+        .query_row([category], |r| r.get(0))?;
+    if live {
+        Ok(())
+    } else {
+        Err(CoreError::NotFound {
+            what: trf("Kategorie {0}", &[&category]),
+        })
+    }
 }
 
 /// A booking turned into a split booking by an import keeps no category of its
