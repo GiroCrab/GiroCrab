@@ -187,6 +187,8 @@ jobs:
         run: scripts/lint-vault-access.sh
       - name: AppModel internals only in AppModel*.swift
         run: scripts/lint-appmodel-internals.sh
+      - name: Every main area (MainColumn) is in the UI screen table
+        run: scripts/lint-ui-screens.sh
       - name: Text styles via .appFont (scale with the text size)
         run: scripts/lint-fonts.sh
       - name: No macOS-only APIs outside #if os(macOS) (iOS build)
