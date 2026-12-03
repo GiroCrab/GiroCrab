@@ -1,0 +1,126 @@
+//! ML-DSA-65 (FIPS 204) helper for `scripts/banking-policy.sh` and
+//! `scripts/announcements.sh`.
+//!
+//! Commands:
+//!   keygen             -> prints `<base64-pkcs8-privkey> <base64-raw-pubkey>`
+//!   pubkey <b64-priv>  -> prints `<base64-raw-pubkey>`
+//!   sign   <b64-priv> <in.json> <out.mldsa65.sig>
+//!   verify <b64-pub[,pub...]> <in.json> <in.mldsa65.sig>
+//!   validkeys <b64-pub>...
+
+use std::env;
+use std::fs;
+use std::process::ExitCode;
+
+use aws_lc_rs::signature::{
+    KeyPair as _, ML_DSA_65, ML_DSA_65_SIGNING, PqdsaKeyPair, UnparsedPublicKey,
+};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+
+const ML_DSA_65_PUBKEY_LEN: usize = 1952;
+const ML_DSA_65_SIG_LEN: usize = 3309;
+
+fn die(msg: &str) -> ExitCode {
+    eprintln!("policy_pqc_tool: {msg}");
+    ExitCode::from(1)
+}
+
+fn load_kp(b64_pkcs8: &str) -> Result<PqdsaKeyPair, String> {
+    let der = STANDARD
+        .decode(b64_pkcs8.trim())
+        .map_err(|e| format!("invalid base64 private key: {e}"))?;
+    PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING, &der)
+        .map_err(|e| format!("invalid ML-DSA-65 PKCS#8 key: {e}"))
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    match (args.first().map(String::as_str), args.len()) {
+        (Some("keygen"), 1) => {
+            let Ok(kp) = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING) else {
+                return die("ML-DSA-65 key generation failed");
+            };
+            let Ok(pkcs8) = kp.to_pkcs8v1() else {
+                return die("ML-DSA-65 PKCS#8 export failed");
+            };
+            let priv_b64 = STANDARD.encode(pkcs8.as_ref());
+            let pub_b64 = STANDARD.encode(kp.public_key().as_ref());
+            println!("{priv_b64} {pub_b64}");
+            ExitCode::SUCCESS
+        }
+        (Some("pubkey"), 2) => match load_kp(&args[1]) {
+            Ok(kp) => {
+                println!("{}", STANDARD.encode(kp.public_key().as_ref()));
+                ExitCode::SUCCESS
+            }
+            Err(e) => die(&e),
+        },
+        (Some("sign"), 4) => {
+            let kp = match load_kp(&args[1]) {
+                Ok(k) => k,
+                Err(e) => return die(&e),
+            };
+            let Ok(payload) = fs::read(&args[2]) else {
+                return die(&format!("cannot read {}", args[2]));
+            };
+            let mut sig = vec![0u8; ML_DSA_65_SIG_LEN];
+            let Ok(len) = kp.sign(&payload, &mut sig) else {
+                return die("ML-DSA-65 signing failed");
+            };
+            sig.truncate(len);
+            if UnparsedPublicKey::new(&ML_DSA_65, kp.public_key().as_ref())
+                .verify(&payload, &sig)
+                .is_err()
+            {
+                return die("ML-DSA-65 self-verification failed");
+            }
+            if let Err(e) = fs::write(&args[3], &sig) {
+                return die(&format!("cannot write {}: {e}", args[3]));
+            }
+            ExitCode::SUCCESS
+        }
+        (Some("verify"), 4) => {
+            let keys: Vec<Vec<u8>> = args[1]
+                .split(',')
+                .filter_map(|k| STANDARD.decode(k.trim()).ok())
+                .filter(|b| b.len() == ML_DSA_65_PUBKEY_LEN)
+                .collect();
+            if keys.is_empty() {
+                return die("no valid ML-DSA-65 public key given");
+            }
+            let Ok(payload) = fs::read(&args[2]) else {
+                return die(&format!("cannot read {}", args[2]));
+            };
+            let Ok(sig) = fs::read(&args[3]) else {
+                return die(&format!("cannot read {}", args[3]));
+            };
+            if sig.len() != ML_DSA_65_SIG_LEN {
+                return die("INVALID ML-DSA-65 signature length");
+            }
+            let ok = keys.iter().any(|k| {
+                UnparsedPublicKey::new(&ML_DSA_65, k)
+                    .verify(&payload, &sig)
+                    .is_ok()
+            });
+            if !ok {
+                return die(&format!("INVALID ML-DSA-65 signature for {}", args[2]));
+            }
+            println!("ok");
+            ExitCode::SUCCESS
+        }
+        (Some("validkeys"), _) => {
+            for k in args.iter().skip(1) {
+                if let Ok(b) = STANDARD.decode(k.trim())
+                    && b.len() == ML_DSA_65_PUBKEY_LEN
+                {
+                    println!("{}", k.trim());
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        _ => die(
+            "usage: keygen | pubkey <b64-priv> | sign <b64-priv> <json> <sig> | verify <keys> <json> <sig> | validkeys <key...>",
+        ),
+    }
+}
