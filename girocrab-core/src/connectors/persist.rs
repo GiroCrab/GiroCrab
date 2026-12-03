@@ -997,6 +997,7 @@ mod legacy_adoption_tests;
 
 mod switch_repair;
 pub(crate) use switch_repair::merge_switched_duplicates;
+mod reused_refs;
 
 /// The row stored under a fetched booking's `(account_id, external_id)`,
 /// soft-deleted ones included: the one read that decides whether the booking
@@ -1222,6 +1223,8 @@ pub(crate) fn store_fetch(
                 params![connection_id, old, new],
             )?;
         }
+        // after the account renames: the lookup goes by the new ref (#2343)
+        reused_refs::separate_reused_camt_refs(&tx, connection_id, &mut data.transactions)?;
         for (r, old_name, new_name) in &data.name_updates {
             if new_name.trim().is_empty() || old_name == new_name {
                 continue;

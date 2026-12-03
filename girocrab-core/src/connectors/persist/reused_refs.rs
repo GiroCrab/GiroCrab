@@ -1,0 +1,131 @@
+//! A camt bank reference (`AcctSvcrRef`) that the bank gives to more than one
+//! booking (#2343). The camt parser keeps such a reference as id only on its
+//! first occurrence within one document (#445). The same reference can still
+//! come back in another document of the same fetch, or belong to a booking
+//! stored by an earlier fetch. Stored under the same id, the second booking
+//! would be taken for the first and dropped without a word.
+
+use rusqlite::{Connection, params};
+
+use super::*;
+
+/// The fields that tell two bookings under one reference apart. The purpose
+/// is compared as the switch between MT940 and camt compares it
+/// ([`switch_purpose`]): no whitespace, no case, the text after `SVWZ+`.
+struct Content {
+    booking_date: String,
+    amount_cents: i64,
+    purpose: String,
+    /// The purpose is clean text. A stored one with mojibake is healed by the
+    /// next fetch ([`refresh_existing`]), so it does not count as other text.
+    clean: bool,
+}
+
+impl Content {
+    fn of(booking_date: &str, amount_cents: i64, purpose: &str) -> Self {
+        Self {
+            booking_date: booking_date.to_string(),
+            amount_cents,
+            purpose: switch_purpose(purpose),
+            clean: crate::text::is_clean(purpose),
+        }
+    }
+
+    /// Another booking: a different day or amount, or a purpose that neither
+    /// contains the other. A purpose an older version stored shorter (without
+    /// the SEPA tags, say) still counts as the same booking.
+    fn differs(&self, other: &Self) -> bool {
+        let text_differs = self.clean
+            && other.clean
+            && !self.purpose.contains(&other.purpose)
+            && !other.purpose.contains(&self.purpose);
+        self.booking_date != other.booking_date
+            || self.amount_cents != other.amount_cents
+            || text_differs
+    }
+}
+
+/// Gives every fetched `camt:` booking whose reference already names another
+/// booking its content id instead: another booking earlier in this fetch, or a
+/// stored one (soft-deleted rows included, they keep their id). The content id
+/// counts identical bookings of the account in fetch order, like
+/// [`ContentIds`], so the next fetch computes the same id and finds it stored.
+/// A booking the bank delivers again under its reference keeps it; one it
+/// repeats within the fetch (on a second page) gets the same content id again.
+pub(super) fn separate_reused_camt_refs(
+    tx: &Connection,
+    connection_id: i64,
+    transactions: &mut [RemoteTransaction],
+) -> CoreResult<()> {
+    if !transactions
+        .iter()
+        .any(|t| t.external_id.starts_with(CAMT_ID_PREFIX))
+    {
+        return Ok(());
+    }
+    let mut account = tx.prepare_cached(
+        // includes soft-deleted accounts, like the account lookup of `store_fetch`
+        "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
+    )?;
+    let mut stored = tx.prepare_cached(
+        "SELECT booking_date, amount_cents, purpose FROM transactions
+          WHERE account_id = ?1 AND external_id = ?2",
+    )?;
+    let mut account_ids: HashMap<String, Option<i64>> = HashMap::new();
+    let mut first: HashMap<(String, String), Content> = HashMap::new();
+    let mut occurrences: HashMap<String, ContentIds> = HashMap::new();
+    let mut separated: HashMap<(String, String, String), String> = HashMap::new();
+    for t in transactions.iter_mut() {
+        // every booking counts, so an id is the same whichever of them got the reference
+        let content_id = occurrences
+            .entry(t.account_ref.clone())
+            .or_default()
+            .next(t);
+        if !t.external_id.starts_with(CAMT_ID_PREFIX) {
+            continue;
+        }
+        let fetched = Content::of(&t.booking_date, t.amount_cents, &t.purpose);
+        let key = (t.account_ref.clone(), t.external_id.clone());
+        let other = match first.get(&key) {
+            Some(earlier) => fetched.differs(earlier),
+            None => {
+                let account_id = match account_ids.get(&t.account_ref) {
+                    Some(id) => *id,
+                    None => {
+                        let id = account
+                            .query_row(params![connection_id, t.account_ref], |r| r.get(0))
+                            .optional()?;
+                        account_ids.insert(t.account_ref.clone(), id);
+                        id
+                    }
+                };
+                let row = match account_id {
+                    Some(id) => stored
+                        .query_row(params![id, t.external_id], |r| {
+                            Ok(Content::of(
+                                &r.get::<_, String>(0)?,
+                                r.get(1)?,
+                                &r.get::<_, String>(2)?,
+                            ))
+                        })
+                        .optional()?,
+                    None => None,
+                };
+                let other = row.is_some_and(|row| fetched.differs(&row));
+                if !other {
+                    first.insert(key, fetched);
+                }
+                other
+            }
+        };
+        if other {
+            let repeat = (
+                t.account_ref.clone(),
+                t.external_id.clone(),
+                t.content_key(),
+            );
+            t.external_id = separated.entry(repeat).or_insert(content_id).clone();
+        }
+    }
+    Ok(())
+}
