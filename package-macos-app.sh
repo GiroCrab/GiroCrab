@@ -146,6 +146,9 @@ POLICY_DIR="${GIROCRAB_BANKING_POLICY_DIR:-build/banking-policy}"
 if [[ -f "$POLICY_DIR/banking-policy.json" && -f "$POLICY_DIR/banking-policy.json.sig" ]]; then
   echo "==> Bundling banking policy (floor)"
   cp "$POLICY_DIR/banking-policy.json" "$POLICY_DIR/banking-policy.json.sig" "$APP/Contents/Resources/"
+  if [[ -f "$POLICY_DIR/banking-policy.json.mldsa65.sig" ]]; then
+    cp "$POLICY_DIR/banking-policy.json.mldsa65.sig" "$APP/Contents/Resources/"
+  fi
 fi
 
 # UI translations: the SwiftUI code looks strings up in Bundle.main (this bundle).
