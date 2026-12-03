@@ -407,7 +407,7 @@ fn fill_empty_periods(
         } else {
             1
         };
-        Some((year, month))
+        (1..=12).contains(&month).then_some((year, month))
     };
     let (Some((mut y, mut m)), Some(last)) = (parse(&start), parse(&end)) else {
         return rows;

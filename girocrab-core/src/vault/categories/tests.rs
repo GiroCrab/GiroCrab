@@ -44,6 +44,15 @@ fn empty_months_between_bookings_count_as_zero_across_a_year_end() {
 }
 
 #[test]
+fn invalid_month_bounds_leave_rows_unchanged() {
+    for (from, to) in [(Some("2025-00-01"), None), (None, Some("2025-13-31"))] {
+        let rows = vec![sum("2025-02", -100), sum("2025-04", 40)];
+        let out = fill_empty_periods(rows, 7, from, to);
+        assert_eq!(periods(&out), [("2025-02", -100), ("2025-04", 40)]);
+    }
+}
+
+#[test]
 fn days_and_empty_results_stay_sparse() {
     let days = vec![sum("2025-01-01", 1), sum("2025-01-09", 2)];
     assert_eq!(fill_empty_periods(days.clone(), 10, None, None).len(), 2);
