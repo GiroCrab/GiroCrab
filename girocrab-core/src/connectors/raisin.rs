@@ -1,7 +1,7 @@
 //! Raisin / WeltSparen portal: the clearing account, the call/fixed-term deposits at the partner
-//! banks and the investment portfolios, as balances. The data are read inside the embedded
-//! browser; only the selected fields cross the bridge. The portal is the only interface (no
-//! FinTS/PSD2), see `docs/raisin-connector.md`.
+//! banks and the investment portfolios, with balances, booked transactions and holdings.
+//! Data are read in the embedded browser; only selected fields cross the bridge. The portal
+//! is the only interface (no FinTS/PSD2), see `docs/raisin-connector.md`.
 use std::{collections::HashSet, sync::Arc};
 
 use serde_json::Value;
@@ -11,6 +11,7 @@ use crate::{
     error::{CoreError, CoreResult},
     i18n::{tr, trf},
     models::{AccountKind, ConnectorKind, Holding},
+    sync_log::{SyncLogOutcome, SyncLogSource},
     vault::Vault,
 };
 
@@ -89,12 +90,9 @@ fn deposit_balance(kind: &str, v: &Value) -> CoreResult<Option<i64>> {
 }
 
 /// Booked bookings of the clearing account. The amount carries its sign; the portal's
-/// placeholders ("-" purpose, `NOTPROVIDED`) are read as empty.
-fn clearing_bookings(
-    item: &Value,
-    account_ref: &str,
-    currency: &str,
-) -> CoreResult<Vec<RemoteTransaction>> {
+/// placeholders ("-" purpose, `NOTPROVIDED`) are read as empty. The browser maps the
+/// portal's `currencyCode` to the snapshot's `currency` field.
+fn clearing_bookings(item: &Value, account_ref: &str) -> CoreResult<Vec<RemoteTransaction>> {
     let mut out = Vec::new();
     for t in item["transactions"].as_array().into_iter().flatten() {
         if text(t, "status")? != "BOOKED" {
@@ -113,7 +111,7 @@ fn clearing_bookings(
             value_date: optional(t, "valueDate").map_or(Ok(booking.clone()), date)?,
             booking_date: booking,
             amount_cents: money(t, "amount")?.ok_or_else(invalid)?,
-            currency: currency.into(),
+            currency: currency(t)?,
             counterparty: clean("counterparty", ""),
             counterparty_iban: optional(t, "counterpartyIban")
                 .map(crate::iban::normalize_iban)
@@ -128,11 +126,7 @@ fn clearing_bookings(
 
 /// Booked bookings of a deposit. The portal delivers the amount unsigned; the type gives the
 /// direction, an unknown type is an error rather than a guess.
-fn deposit_bookings(
-    item: &Value,
-    account_ref: &str,
-    currency: &str,
-) -> CoreResult<Vec<RemoteTransaction>> {
+fn deposit_bookings(item: &Value, account_ref: &str) -> CoreResult<Vec<RemoteTransaction>> {
     let mut out = Vec::new();
     for t in item["transactions"].as_array().into_iter().flatten() {
         if text(t, "state")? != "BOOKED" {
@@ -150,7 +144,7 @@ fn deposit_bookings(
             booking_date: day.clone(),
             value_date: day,
             amount_cents: sign * money(t, "amount")?.ok_or_else(invalid)?.abs(),
-            currency: currency.into(),
+            currency: currency(t)?,
             booking_text: text(t, "type")?.into(),
             ..Default::default()
         });
@@ -210,14 +204,16 @@ fn portfolio(
     item: &Value,
     depot_ref: &str,
     value: Option<i64>,
-) -> CoreResult<Option<(Vec<RemoteHolding>, i64, i64)>> {
+) -> CoreResult<Option<(Vec<RemoteHolding>, i64, Option<i64>)>> {
     let Some((holdings, total)) = positions(item, depot_ref)? else {
         return Ok(None);
     };
-    let cash = money(item, "cash")?.unwrap_or(0);
+    let cash = money(item, "cash")?;
     let tolerance = holdings.len().max(2) as i64;
     match value {
-        Some(v) if (total + cash - v).abs() <= tolerance => Ok(Some((holdings, total, cash))),
+        Some(v) if (total + cash.unwrap_or(0) - v).abs() <= tolerance => {
+            Ok(Some((holdings, total, cash)))
+        }
         _ => Err(invalid()),
     }
 }
@@ -232,7 +228,7 @@ fn text_number(v: &Value, key: &str) -> CoreResult<f64> {
     .ok_or_else(invalid)
 }
 
-fn snapshot(json: &str) -> CoreResult<FetchResult> {
+fn snapshot(json: &str, existing_liquidity: &HashSet<String>) -> CoreResult<FetchResult> {
     let root: Value = serde_json::from_str(json).map_err(|_| invalid())?;
     if root["version"].as_u64() != Some(1) {
         return Err(invalid());
@@ -278,16 +274,26 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
                     deposit_balance(product, item)?,
                 )
             }
-            "investment" => (
-                format!("inv:{id}"),
-                format!(
+            "investment" => {
+                let name = format!(
                     "WeltSparen {}",
                     optional(item, "name").unwrap_or("Investment")
-                ),
-                AccountKind::Brokerage,
-                None,
-                money(item, "value")?,
-            ),
+                );
+                if item["positionsUnavailable"].as_bool() == Some(true) {
+                    result.warnings.push(trf(
+                        "Raisin: Das Portfolio „{0}“ wurde übersprungen, weil die Positionen nicht abgerufen werden konnten. Der bisherige Bestand bleibt erhalten.",
+                        &[&name],
+                    ));
+                    continue;
+                }
+                (
+                    format!("inv:{id}"),
+                    name,
+                    AccountKind::Brokerage,
+                    None,
+                    money(item, "value")?,
+                )
+            }
             _ => return Err(invalid()),
         };
         // a portfolio that does not add up is skipped on its own: the rest is still taken and the
@@ -318,23 +324,21 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
             .unwrap_or_default()
             .to_string();
         match item["type"].as_str() {
-            Some("clearing") => {
-                result
-                    .transactions
-                    .extend(clearing_bookings(item, &external_ref, &currency)?)
-            }
-            Some("deposit") => {
-                result
-                    .transactions
-                    .extend(deposit_bookings(item, &external_ref, &currency)?)
-            }
+            Some("clearing") => result
+                .transactions
+                .extend(clearing_bookings(item, &external_ref)?),
+            Some("deposit") => result
+                .transactions
+                .extend(deposit_bookings(item, &external_ref)?),
             _ => {
                 if let Some((holdings, total, cash)) = checked {
                     balance = Some(total);
                     result.holdings.extend(holdings);
                     result.holdings_fetched.push(external_ref.clone());
-                    if cash != 0 {
-                        let liquid = format!("liquid:{id}");
+                    let liquid = format!("liquid:{id}");
+                    if let Some(cash) = cash
+                        && (cash != 0 || existing_liquidity.contains(&liquid))
+                    {
                         result.balances_reported.push(liquid.clone());
                         result.accounts.push(RemoteAccount {
                             external_ref: liquid,
@@ -367,7 +371,13 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
         });
     }
     if result.accounts.is_empty() {
-        return Err(invalid());
+        return Err(if result.warnings.is_empty() {
+            invalid()
+        } else {
+            CoreError::InvalidInput {
+                message: result.warnings.join(" / "),
+            }
+        });
     }
     result.bank_name = Some("Raisin / WeltSparen".into());
     Ok(result)
@@ -380,18 +390,49 @@ impl Vault {
         connection_id: i64,
         snapshot_json: String,
     ) -> CoreResult<SyncSummary> {
-        if self.portal_connection(connection_id)?.0 != ConnectorKind::Raisin {
-            return Err(invalid());
-        }
-        crate::banking_gate::check_connector("raisin")?;
-        let summary = super::store_fetch(
-            &self,
-            ConnectorKind::Raisin,
-            connection_id,
-            snapshot(&snapshot_json)?,
-        )?;
+        let result = (|| {
+            if self.portal_connection(connection_id)?.0 != ConnectorKind::Raisin {
+                return Err(invalid());
+            }
+            crate::banking_gate::check_connector("raisin")?;
+            let existing_liquidity = {
+                let db = self.db()?;
+                let mut stmt = db.prepare(
+                    "SELECT external_ref FROM accounts WHERE connection_id = ?1
+                     AND external_ref LIKE 'liquid:%' AND deleted_ms IS NULL",
+                )?;
+                stmt.query_map([connection_id], |row| row.get(0))?
+                    .collect::<Result<HashSet<String>, _>>()?
+            };
+            super::store_fetch(
+                &self,
+                ConnectorKind::Raisin,
+                connection_id,
+                snapshot(&snapshot_json, &existing_liquidity)?,
+            )
+        })();
+        let (outcome, message, imported) = match &result {
+            Ok(summary) if summary.warnings.is_empty() => (
+                SyncLogOutcome::Ok,
+                String::new(),
+                summary.transactions_imported,
+            ),
+            Ok(summary) => (
+                SyncLogOutcome::Partial,
+                summary.warnings.join(" / "),
+                summary.transactions_imported,
+            ),
+            Err(error) => (SyncLogOutcome::Error, error.to_string(), 0),
+        };
+        let _ = self.log_sync(
+            Some(connection_id),
+            SyncLogSource::Manual,
+            outcome,
+            message,
+            imported,
+        );
         let _ = self.checkpoint();
-        Ok(summary)
+        result
     }
 }
 
@@ -425,6 +466,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn snapshot(json: &str) -> CoreResult<FetchResult> {
+        super::snapshot(json, &HashSet::new())
+    }
 
     fn fixture() -> Value {
         json!({"version":1,"asOf":"2026-12-03","accounts":[
@@ -534,9 +579,9 @@ mod tests {
     fn clearing_bookings_keep_their_sign_and_drop_placeholders() {
         let mut f = fixture();
         f["accounts"][0]["transactions"] = json!([
-            {"id":"a1","status":"BOOKED","amount":-15.0,"bookingDate":"2026-11-02T10:00:00","valueDate":"2026-11-02T00:00:00",
+            {"id":"a1","status":"BOOKED","currency":"EUR","amount":-15.0,"bookingDate":"2026-11-02T10:00:00","valueDate":"2026-11-02T00:00:00",
              "counterparty":"Shop","counterpartyIban":"DE89 3704 0044 0532 0130 00","purpose":"-","endToEndId":"NOTPROVIDED"},
-            {"id":"a2","status":"BOOKED","amount":300,"bookingDate":"2026-11-03T10:00:00","purpose":"Gehalt"},
+            {"id":"a2","status":"BOOKED","currency":"USD","amount":300,"bookingDate":"2026-11-03T10:00:00","purpose":"Gehalt"},
             {"id":"a3","status":"PENDING","amount":1,"bookingDate":"2026-11-04T10:00:00"}]);
         let r = snapshot(&f.to_string()).unwrap();
         let t = &r.transactions;
@@ -549,6 +594,8 @@ mod tests {
             ),
             (-1_500, "", "")
         );
+        assert_eq!(t[0].currency, "EUR");
+        assert_eq!(t[1].currency, "USD");
         assert_eq!(t[0].booking_date, "2026-11-02");
         assert_eq!(t[0].counterparty_iban, "DE89370400440532013000");
         assert_eq!(
@@ -571,6 +618,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![2_550, -2_550]
         );
+        f["accounts"][1]["transactions"][0]["currency"] = json!("SEK");
+        let r = snapshot(&f.to_string()).unwrap();
+        assert_eq!(r.accounts[1].currency, "EUR");
+        assert_eq!(r.transactions[0].currency, "SEK");
+        assert_eq!(r.transactions[0].amount_cents, 2_550);
         // an unknown type is an error, the direction is never guessed
         f["accounts"][1]["transactions"] = json!([tx("t1", "SURPRISE")]);
         assert!(snapshot(&f.to_string()).is_err());
@@ -642,6 +694,52 @@ mod tests {
     }
 
     #[test]
+    fn existing_liquidity_is_cleared_only_when_zero_is_reported() {
+        let dir = crate::test_support::TempDir::new("raisin-liquidity");
+        let vault =
+            Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let connection = vault
+            .add_bank_connection(ConnectorKind::Raisin, "Test".into(), "x".into())
+            .unwrap();
+        let import = |f: Value| {
+            vault
+                .clone()
+                .import_raisin_snapshot(connection, f.to_string())
+                .unwrap()
+        };
+        let balance = || {
+            vault.db().unwrap().query_row(
+                "SELECT balance_cents FROM accounts WHERE connection_id = ?1 AND external_ref = 'liquid:INV_4'",
+                [connection],
+                |row| row.get::<_, i64>(0),
+            ).unwrap()
+        };
+        import(with_positions(16_000.00, "67.32"));
+        assert_eq!(balance(), 6_732);
+
+        let mut unavailable = with_positions(15_932.68, "0.00");
+        unavailable["accounts"][3]["positionsUnavailable"] = json!(true);
+        unavailable["accounts"][3]["value"] = json!("unavailable");
+        let summary = import(unavailable);
+        assert_eq!(summary.accounts_updated, 3);
+        assert_eq!(summary.warnings.len(), 1);
+        assert!(summary.warnings[0].contains("Portfolio 1"));
+        assert_eq!(balance(), 6_732);
+
+        let mut unknown = with_positions(15_932.68, "0.00");
+        unknown["accounts"][3]["cash"] = Value::Null;
+        import(unknown);
+        assert_eq!(balance(), 6_732);
+
+        import(with_positions(15_932.68, "0.00"));
+        assert_eq!(balance(), 0);
+        let entries = vault.list_sync_log(Default::default()).unwrap();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[2].outcome, SyncLogOutcome::Partial);
+        assert!(entries[2].message.contains("Portfolio 1"));
+    }
+
+    #[test]
     fn the_snapshot_is_stored_twice_without_duplicates() {
         let dir = crate::test_support::TempDir::new("raisin");
         let vault =
@@ -649,13 +747,28 @@ mod tests {
         let connection = vault
             .add_bank_connection(ConnectorKind::Raisin, "Test".into(), "x".into())
             .unwrap();
-        for _ in 0..2 {
+        let mut f = fixture();
+        f["accounts"][1]["transactions"] = json!([
+            {"id":"t1","state":"BOOKED","date":"2026-11-02","type":"PAY IN","currency":"SEK","amount":"25.50"}
+        ]);
+        for expected_imports in [1, 0] {
             let sum = vault
                 .clone()
-                .import_raisin_snapshot(connection, fixture().to_string())
+                .import_raisin_snapshot(connection, f.to_string())
                 .unwrap();
             assert_eq!(sum.accounts_updated, 4);
+            assert_eq!(sum.transactions_imported, expected_imports);
         }
+        let booking: (i64, String) = vault
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT amount_cents, currency FROM transactions",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(booking, (2_550, "SEK".into()));
         let rows: i64 = vault
             .db()
             .unwrap()
@@ -672,5 +785,42 @@ mod tests {
                 .import_raisin_snapshot(other, fixture().to_string())
                 .is_err()
         );
+
+        assert!(
+            vault
+                .clone()
+                .import_raisin_snapshot(connection, "invalid".into())
+                .is_err()
+        );
+
+        vault
+            .db()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER reject_raisin_account_update BEFORE UPDATE ON accounts
+             BEGIN SELECT RAISE(ABORT, 'test storage failure'); END;",
+            )
+            .unwrap();
+        assert!(
+            vault
+                .clone()
+                .import_raisin_snapshot(connection, fixture().to_string())
+                .is_err()
+        );
+
+        let entries = vault.list_sync_log(Default::default()).unwrap();
+        assert_eq!(entries.len(), 5);
+        assert_eq!(
+            entries.iter().map(|e| e.outcome).collect::<Vec<_>>(),
+            vec![
+                SyncLogOutcome::Error,
+                SyncLogOutcome::Error,
+                SyncLogOutcome::Error,
+                SyncLogOutcome::Ok,
+                SyncLogOutcome::Ok
+            ]
+        );
+        assert_eq!(entries[2].connection_id, Some(other));
+        assert_eq!(entries[4].imported, 1);
     }
 }

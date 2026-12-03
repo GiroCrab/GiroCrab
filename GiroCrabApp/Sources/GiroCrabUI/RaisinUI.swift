@@ -7,8 +7,8 @@ import GiroCrabCore
 /// The user signs in (e-mail, password, SMS code) in the visible web view. The page script
 /// remembers the customer id and the authorization the portal itself sends to its API, in a
 /// JavaScript closure that never reaches Swift, logs or the vault, and then reads a fixed set of
-/// GET endpoints. The sign-in requests are never read or replayed. Only the selected balance
-/// fields (no names, addresses, tax or identity data) cross the bridge.
+/// GET endpoints. The sign-in requests are never read or replayed. Only selected account,
+/// balance, booking and holdings fields cross the bridge.
 enum RaisinScripts {
     static let hook = #"""
     (() => {
@@ -18,6 +18,7 @@ enum RaisinScripts {
       const nativeFetch = window.fetch;
       let authorization = null;
       let customer = null;
+      class AuthenticationError extends Error {}
       const fail = message => { throw new Error('Raisin: ' + message); };
       const trusted = url => {
         try { return new URL(url, location.href).origin === api; } catch { return false; }
@@ -55,7 +56,7 @@ enum RaisinScripts {
         return setHeader.apply(this, arguments);
       };
       const get = async (path, tolerate) => {
-        if (location.origin !== pageOrigin || !customer) fail('Bitte erneut anmelden.');
+        if (location.origin !== pageOrigin || !customer) throw new AuthenticationError('Raisin: Bitte erneut anmelden.');
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 30000);
         try {
@@ -65,12 +66,16 @@ enum RaisinScripts {
             method: 'GET', headers, credentials: authorization ? 'omit' : 'include',
             redirect: 'error', signal: controller.signal
           });
-          if (r.status === 401 || r.status === 403 && !tolerate) { customer = null; authorization = null; }
           if (tolerate && (r.status === 403 || r.status === 404)) return null;
+          if (r.status === 401 || r.status === 403) {
+            customer = null;
+            authorization = null;
+            throw new AuthenticationError('Raisin: Bitte erneut anmelden.');
+          }
           if (!r.ok) fail('Abruf fehlgeschlagen (HTTP ' + r.status + '). Bitte erneut anmelden.');
           return await r.json();
         } catch (e) {
-          if (e && /^Raisin/.test(e.message)) throw e;
+          if (e instanceof AuthenticationError || e && /^Raisin/.test(e.message)) throw e;
           fail('Abruf fehlgeschlagen.');
         } finally { clearTimeout(timeout); }
       };
@@ -114,11 +119,11 @@ enum RaisinScripts {
         }
         fail('Die Umsatzliste ist unvollständig.');
       };
-      // positions with name and class; null when the portal does not deliver the details
+      // positions with name and class; missing details skip this portfolio
       const positions = async inv => {
         const d = await get('/pia/api/v3/product-instance/' + encodeURIComponent(inv) +
-          '/details?embed=model_portfolio', true);
-        if (!d || !Array.isArray(d.current_allocation)) return null;
+          '/details?embed=model_portfolio');
+        if (!d || !Array.isArray(d.current_allocation)) fail('Keine Positionen erkannt.');
         const info = {};
         const model = d.embedded && d.embedded.model_portfolio && d.embedded.model_portfolio.allocations;
         for (const a of Array.isArray(model) ? model : []) if (a && a.security) info[a.security.isin] = a.security;
@@ -155,10 +160,16 @@ enum RaisinScripts {
             '&pageId=%2Fde-de%2Fdashboard%2Finvestments%2F', true);
           for (const p of (inv && inv.product_instances) || []) {
             if (String(p.state).toUpperCase() !== 'ACTIVE') continue;
-            accounts.push({type:'investment', id:String(p.inv_number), name:p.name ? String(p.name).slice(0, 80) : null,
+            const portfolio = {type:'investment', id:String(p.inv_number), name:p.name ? String(p.name).slice(0, 80) : null,
               currency:String(p.currency || 'EUR'), value:p.portfolio_value, cash:p.cash_balance,
-              accountNumber:p.securities_account_number ? String(p.securities_account_number) : null,
-              holdings:await positions(String(p.inv_number))});
+              accountNumber:p.securities_account_number ? String(p.securities_account_number) : null};
+            try {
+              portfolio.holdings = await positions(portfolio.id);
+            } catch (e) {
+              if (e instanceof AuthenticationError) throw e;
+              portfolio.positionsUnavailable = true;
+            }
+            accounts.push(portfolio);
           }
           return JSON.stringify({version:1, asOf:new Date().toISOString().slice(0, 10), accounts});
         }

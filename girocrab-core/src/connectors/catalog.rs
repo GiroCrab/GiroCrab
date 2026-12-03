@@ -189,7 +189,7 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             login_label: tr("Zugangsbezeichnung").into(),
             secret_label: tr("(Anmeldung im Browser-Fenster)").into(),
             required_settings: vec![],
-            note: tr("Raisin / WeltSparen: Salden von Verrechnungskonto, Tages- und Festgeldern bei den Partnerbanken sowie Investment-Portfolios. Anmeldung im Browserfenster mit E-Mail, Passwort und SMS-TAN. Interne Portal-Schnittstelle; Änderungen sind möglich.").into(),
+            note: tr("Raisin / WeltSparen: Salden und gebuchte Umsätze von Verrechnungskonto, Tages- und Festgeldern bei den Partnerbanken sowie Salden und Positionen von Investment-Portfolios. Anmeldung im Browserfenster mit E-Mail, Passwort und SMS-TAN. Interne Portal-Schnittstelle; Änderungen sind möglich.").into(),
         },
         ConnectorKind::Easybank => BankDescriptor {
             kind,
@@ -1068,7 +1068,11 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         kind: Some(ConnectorKind::Raisin),
         interface: Interface::WebPortal,
         official: Some(false),
-        capabilities: &[Capability::Balances],
+        capabilities: &[
+            Capability::Transactions,
+            Capability::Balances,
+            Capability::Securities,
+        ],
         status: Status::TestingWanted,
         issues: &[2364],
     },

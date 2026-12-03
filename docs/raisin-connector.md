@@ -17,7 +17,7 @@ needed on every fetch, there is no background sync (macOS "Sync all" skips it).
 
 ## What is imported
 
-One account per product, balance only:
+One account per product, plus a separate liquidity account when a portfolio has cash:
 
 | Portal | GiroCrab account | Balance |
 | --- | --- | --- |
@@ -33,6 +33,10 @@ portal reports **for the balance**: a deposit at a Swedish bank is priced in SEK
 EUR; the balance is EUR. Currencies are never added together.
 
 A balance the portal did not report is stored as *unknown*, never as 0.
+The Rust snapshot includes booked transactions from `clearing_bookings` and `deposit_bookings`
+in each booking's reported currency, and holdings from `positions`. If a portfolio's positions
+cannot be fetched or reconciled, the other products are still imported and the sync log names the
+skipped portfolio. An authentication failure stops the fetch.
 
 ## Browser flow and technical validation
 
@@ -47,9 +51,12 @@ requests (`credentials` `omit` with the header, otherwise `include`, `redirect: 
 | `/tams/v1/accounts/{id}?embed=balance` | IBAN and balance |
 | `/dbff/v1/public/deposits/dashboard/active?customer_id={id}` | Call and fixed-term deposits, `total` is checked against the list |
 | `/pia/api/v2/product_instance?customer_domain_id={id}&pageId=…` | Portfolios (403/404 = none) |
+| `/tams/v1/accounts/{id}/transactions` | Clearing account bookings |
+| `/dbff/v1/public/deposits/{id}` | Deposit bookings |
+| `/pia/api/v3/product-instance/{id}/details?embed=model_portfolio` | Positions and security metadata |
 
-Swift receives only ids, product type, partner bank name, maturity, currency and the balances. No
-name, address, birth date, tax or identity data from the portal's customer endpoints is requested.
+Only selected account, balance, booking and holding fields cross the bridge. No name, address,
+birth date, tax or identity data from the portal's customer endpoints is requested.
 
 ## Open points (please check with a real account)
 
@@ -57,9 +64,9 @@ name, address, birth date, tax or identity data from the portal's customer endpo
   (`00.00`); `available_balance` is the value whose sum equals the portal's booked call-money total
   (`deposits/dashboard/types/summary`). The connector therefore prefers `available_balance` for
   `OVERNIGHT`. If a real account shows a difference, this rule is the first place to look.
-- **No bookings.** The recording contains no booking lists (clearing account, interest, payouts), and
-  no securities of the portfolios (ISIN, quantity). Both need a second recording with
-  *Preserve log* switched on while opening those pages; until then portfolios are a balance only.
+- **HAR coverage.** The original recording does not contain booking lists or portfolio positions.
+  A follow-up recording with *Preserve log* enabled while opening those pages would help verify
+  the implemented mappings against a real account.
 - **Sign-in domains.** The recording starts after the login. The login host is assumed to be on
   `raisin.com`; if the sign-in leaves it, `PortalDomains` in `PortalUI.swift` needs the host.
 - **Authorization.** It is not visible in the (anonymised) recording whether the API is called with
