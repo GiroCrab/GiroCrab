@@ -441,7 +441,8 @@ impl Vault {
                 }
                 if old.0 != setup.category_id {
                     tx.execute(
-                        "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_ms = ?3,
+                        // never below the stored stamp: a split's sweep may have stamped a peer's clock (#1662)
+                        "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_ms = MAX(category_ms + 1, ?3),
                                 category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END
                           WHERE id = ?2",
                         params![setup.category_id, id, ms],

@@ -113,9 +113,16 @@ impl Vault {
         let set = Self::rule_set(conn)?;
         let changed = Self::categorise_by_rules(conn, &set, true, Some(ids))?;
         crate::tags::tag_by_rules(conn, &set, false, Some(ids))?;
-        // a merge can put a category next to the kept copy's split (#1662)
-        for id in ids {
-            crate::planning::enforce_split_rules_for(conn, *id)?;
+        // a merge can put a category next to the kept copy's split (#1662): one sweep over the ids
+        if !ids.is_empty() {
+            let ids: Vec<i64> = ids.iter().copied().collect();
+            crate::planning::enforce_split_rules_on(
+                conn,
+                &format!(
+                    "(SELECT transaction_id FROM transaction_splits WHERE transaction_id IN ({}))",
+                    crate::vault::sql_int_list(&ids)
+                ),
+            )?;
         }
         Ok(changed.len() as u32)
     }

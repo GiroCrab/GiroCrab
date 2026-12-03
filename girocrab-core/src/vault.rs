@@ -395,7 +395,13 @@ impl Vault {
         // card holds an older „Abrufweg umstellen“ turned into bookings (#1134)
         let _ = connections::drop_switched_holds(conn);
         // split bookings that older versions left with a category or a loan link (#1662)
-        let _ = crate::planning::enforce_split_rules(conn);
+        // in one transaction: the loan balances follow the links it changes, or nothing changes
+        let _ =
+            conn.unchecked_transaction()
+                .and_then(|tx| match crate::planning::enforce_split_rules(&tx) {
+                    Ok(()) => tx.commit(),
+                    Err(_) => Ok(()),
+                });
         // repair "MÃ¼ller" -> "Müller" stored by older versions
         let _ = crate::text::repair_stored_text(conn);
         // one-time purge of favicons that don't belong to a known brand

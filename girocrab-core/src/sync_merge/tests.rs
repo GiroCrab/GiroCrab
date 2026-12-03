@@ -5653,6 +5653,61 @@ fn twin_refund_links_use_the_exact_booking_map_and_full_row_collision_rank() {
     }
 }
 
+/// #1662: a fold merges the twin's category like a device merge; next to the bank copy's
+/// parts it goes, the parts stay.
+#[test]
+fn twin_fold_leaves_a_split_booking_without_its_own_category() {
+    let dir = temp_dir("twin-split-category");
+    let v = open(&dir, "a.db");
+    let c = comdirect(&v);
+    let twin = giro(&v, c, MM_GIRO, &["mm-1"]);
+    let bank = giro(&v, c, "API1", &["mm-1"]);
+    let id = |account| {
+        n(
+            &v,
+            &format!(
+                "SELECT id FROM transactions WHERE account_id={account} AND external_id='mm-1'"
+            ),
+        )
+    };
+    let (source, kept) = (id(twin), id(bank));
+    let category = v
+        .create_category("Hand".into(), None, "tag".into(), "#123456".into())
+        .unwrap();
+    let part = |amount_cents| crate::models::TransactionSplitInput {
+        uuid: None,
+        category_id: None,
+        amount_cents,
+        note: String::new(),
+    };
+    v.set_transaction_splits(kept, vec![part(-40), part(-60)])
+        .unwrap();
+    // the twin's category set by hand later than the split (another device)
+    exec(
+        &v,
+        &format!(
+            "UPDATE transactions SET category_id={category}, category_source='manual',
+                    category_ms=(SELECT splits_ms + 1000 FROM transactions WHERE id={kept})
+              WHERE id={source}"
+        ),
+    );
+    assert_eq!(super::twins::fold_twins(&v.db().unwrap()).unwrap(), 1);
+    assert_eq!(
+        n(
+            &v,
+            &format!("SELECT COUNT(*) FROM transactions WHERE id={kept} AND category_id IS NULL")
+        ),
+        1
+    );
+    assert_eq!(
+        n(
+            &v,
+            &format!("SELECT COUNT(*) FROM transaction_splits WHERE transaction_id={kept}")
+        ),
+        2
+    );
+}
+
 #[test]
 fn twin_fold_remaps_provenance_even_when_current_link_endpoints_are_on_the_bank() {
     let dir = temp_dir("twin-refund-provenance");

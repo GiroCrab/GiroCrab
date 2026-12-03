@@ -246,14 +246,8 @@ impl Vault {
         let tx = db.transaction()?;
         store_splits(&tx, transaction_id, &splits)?;
         if !splits.is_empty() {
-            // the parts carry the categories now: the booking keeps none of its own (#1662)
-            tx.execute(
-                "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none',
-                        category_ms = MAX(category_ms + 1, ?2)
-                  WHERE id = ?1 AND category_id IS NOT NULL",
-                params![transaction_id, crate::dates::now_ms()],
-            )?;
-            // only this booking changed: its loan link, not every split booking's
+            // the parts carry the categories now: the booking keeps no category and no loan
+            // link of its own (#1662); only this booking changed, not every split booking
             enforce_split_rules_for(&tx, transaction_id)?;
         }
         tx.commit()?;
@@ -924,7 +918,7 @@ pub(crate) fn check_splittable(
 ) -> Result<(), CoreError> {
     let (pending, loan): (bool, bool) = conn.query_row(
         &format!(
-            "SELECT {}, EXISTS(SELECT 1 FROM loan_links l WHERE l.transaction_id = t.id AND l.source = 'manual')
+            "SELECT COALESCE({}, 0), EXISTS(SELECT 1 FROM loan_links l WHERE l.transaction_id = t.id AND l.source = 'manual')
                FROM transactions t WHERE t.id = ?1",
             crate::vault::PENDING_SQL
         ),
@@ -972,7 +966,10 @@ pub(crate) fn enforce_split_rules_for(
 }
 
 /// `enforce_split_rules` for the bookings `split` selects (SQL that yields booking ids).
-fn enforce_split_rules_on(conn: &rusqlite::Connection, split: &str) -> Result<(), CoreError> {
+pub(crate) fn enforce_split_rules_on(
+    conn: &rusqlite::Connection,
+    split: &str,
+) -> Result<(), CoreError> {
     conn.execute(
         &format!(
             "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none',

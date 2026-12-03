@@ -3636,10 +3636,11 @@ mod list_cache_tests {
             )
             .unwrap();
         let half = b.amount_cents / 2;
-        assert!(
-            v.set_transaction_splits(b.id, vec![part(half), part(b.amount_cents - half)])
-                .is_err()
-        );
+        let err = v
+            .set_transaction_splits(b.id, vec![part(half), part(b.amount_cents - half)])
+            .unwrap_err();
+        // refused for being pending, not for the parts
+        assert!(err.to_string().contains("Vorgemerkte"), "{err}");
     }
 
     #[test]
