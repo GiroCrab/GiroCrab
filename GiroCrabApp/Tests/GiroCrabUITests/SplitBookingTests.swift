@@ -126,6 +126,16 @@ final class SplitBookingTests: XCTestCase {
         XCTAssertEqual(counter.amountsToSave, [14_100, -20_000])
     }
 
+    /// Bookings the core lets split (#1662): not pending, no loan link made by hand, not yet split,
+    /// not on a loan account.
+    private func splittable(in model: AppModel) throws -> [Booking] {
+        model.reloadLoansNow()
+        return model.bookings.filter {
+            $0.amountCents < -1_000 && !$0.isPending && model.loanLink(for: $0) == nil
+                && $0.splitCount == 0 && $0.accountKind != .loan
+        }
+    }
+
     /// Splits `booking` in half: its own category and none.
     private func split(_ booking: Booking, in model: AppModel) throws -> Booking {
         let half = booking.amountCents / 2
@@ -140,11 +150,12 @@ final class SplitBookingTests: XCTestCase {
     func testCategoryForASplitBookingAsksBeforeTheSplitGoes() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let vault = try XCTUnwrap(model.vault)
-        let candidates = model.bookings.filter { $0.amountCents < -1_000 && !$0.isPending && model.loanLink(for: $0) == nil }
+        let candidates = try splittable(in: model)
         XCTAssertGreaterThanOrEqual(candidates.count, 2)
         let booking = try split(candidates[0], in: model)
         XCTAssertEqual(booking.splitCount, 2)
-        let target = try XCTUnwrap(model.categories.first { $0.id != booking.categoryId }).id
+        let plain = candidates[1]
+        let target = try XCTUnwrap(model.categories.first { $0.id != booking.categoryId && $0.id != plain.categoryId }).id
 
         model.setCategory(target, for: [booking])
         let request = try XCTUnwrap(model.splitCategoryRequest)
@@ -160,7 +171,6 @@ final class SplitBookingTests: XCTestCase {
         XCTAssertEqual(row.splitCount, 0)
         XCTAssertEqual(row.categoryId, target)
 
-        let plain = candidates[1]
         model.setCategory(target, for: [plain])
         XCTAssertNil(model.splitCategoryRequest)
         XCTAssertEqual(model.bookings.first { $0.id == plain.id }?.categoryId, target)
@@ -170,7 +180,7 @@ final class SplitBookingTests: XCTestCase {
     func testCategoryForSeveralBookingsAsksOnceForAll() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let vault = try XCTUnwrap(model.vault)
-        let candidates = model.bookings.filter { $0.amountCents < -1_000 && !$0.isPending && model.loanLink(for: $0) == nil }
+        let candidates = try splittable(in: model)
         XCTAssertGreaterThanOrEqual(candidates.count, 3)
         let booking = try split(candidates[0], in: model)
         let others = candidates[1...2].compactMap { c in model.bookings.first { $0.id == c.id } }
@@ -188,6 +198,37 @@ final class SplitBookingTests: XCTestCase {
         for b in all { XCTAssertEqual(model.bookings.first { $0.id == b.id }?.categoryId, target) }
     }
 
+    /// #1662: a 0 € split booking among the selection is left out; its note comes only after the answer.
+    func testZeroSplitBookingIsLeftOutAndNotedAfterTheAnswer() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        let candidates = try splittable(in: model)
+        XCTAssertGreaterThanOrEqual(candidates.count, 3)
+        let booking = try split(candidates[0], in: model)
+        let plain = try XCTUnwrap(model.bookings.first { $0.id == candidates[1].id })
+        // the demo vault has no 0 € booking: a copy of a third one stands in (never written)
+        var zero = try XCTUnwrap(model.bookings.first { $0.id == candidates[2].id })
+        let zeroCategory = zero.categoryId
+        zero.amountCents = 0
+        zero.splitCount = 2
+        let target = try XCTUnwrap(model.categories.first { c in
+            ![booking, plain, zero].contains { $0.categoryId == c.id }
+        }).id
+
+        model.setCategory(target, for: [plain, zero, booking])
+        let request = try XCTUnwrap(model.splitCategoryRequest)
+        XCTAssertEqual(request.bookings.map(\.id), [plain.id, booking.id])
+        XCTAssertEqual(request.skippedZero, 1)
+        XCTAssertEqual(request.splitCount, 1)
+        XCTAssertNil(model.errorMessage)
+
+        model.confirmSplitCategory(request)
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(try vault.listTransactionSplits(transactionId: booking.id).count, 0)
+        for b in [plain, booking] { XCTAssertEqual(model.bookings.first { $0.id == b.id }?.categoryId, target) }
+        XCTAssertEqual(model.bookings.first { $0.id == zero.id }?.categoryId, zeroCategory)
+    }
+
     /// #1662: pending bookings and loan payments linked by hand can't be split; a link a rule made doesn't block.
     func testSplitBlockReasonForPendingAndHandLinkedBookings() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
@@ -196,7 +237,8 @@ final class SplitBookingTests: XCTestCase {
         let byRule = try XCTUnwrap(model.bookings.first { model.loanLink(for: $0)?.byRule == true })
         XCTAssertNil(model.splitBlockReason(for: byRule))
 
-        var booking = try XCTUnwrap(model.bookings.first { $0.amountCents < 0 && !$0.isPending && model.loanLink(for: $0) == nil })
+        // both halves non-zero, so only the hand-made link can make the core refuse
+        var booking = try XCTUnwrap(model.bookings.first { $0.amountCents <= -2 && !$0.isPending && model.loanLink(for: $0) == nil })
         XCTAssertNil(model.splitBlockReason(for: booking))
         booking.isPending = true
         XCTAssertNotNil(model.splitBlockReason(for: booking))
