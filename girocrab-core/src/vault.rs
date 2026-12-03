@@ -400,6 +400,8 @@ impl Vault {
         let _ = crate::insights::purge_untrusted_logos(conn);
         // offline accounts of an import named a software as their bank (#1467)
         let _ = crate::importers::moneymoney_import::clear_old_import_bank_name(conn);
+        // remove stored loan links whose booking currency disagrees with the loan account (#2335)
+        let _ = crate::loans::unlink_mismatched_currency_links(conn);
     }
 
     fn purge_deleted_connection_secrets(conn: &Connection) -> CoreResult<()> {

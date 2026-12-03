@@ -462,7 +462,8 @@ fn loan_rules_preview_and_manual_links_skip_other_currencies() {
     );
 
     // Pre-existing mismatched link rows (from before #2335) are ignored immediately by
-    // `list_loan_links` and `link_map`, and deleted when `apply_loan_rules` runs.
+    // `list_loan_links` and `link_map`, removed explicitly by `unlink_mismatched_currency_links`,
+    // and also repaired on vault open (`Vault::repair`).
     {
         let db = v.db().unwrap();
         db.execute(
@@ -480,7 +481,8 @@ fn loan_rules_preview_and_manual_links_skip_other_currencies() {
     );
     {
         let db = v.db().unwrap();
-        apply_loan_rules(&db).unwrap();
+        assert_eq!(unlink_mismatched_currency_links(&db).unwrap(), 1);
+        assert_eq!(unlink_mismatched_currency_links(&db).unwrap(), 0);
         let remaining: i64 = db
             .query_row(
                 "SELECT count(*) FROM loan_links WHERE transaction_id = ?1",
@@ -490,6 +492,27 @@ fn loan_rules_preview_and_manual_links_skip_other_currencies() {
             .unwrap();
         assert_eq!(remaining, 0, "mismatched loan link row removed");
     }
+    // Re-insert a stale mismatched link and verify Vault::open repairs it explicitly.
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, 'manual')",
+            rusqlite::params![usd_tx, loan],
+        )
+        .unwrap();
+    }
+    drop(v);
+    let v = Vault::open(p.to_string_lossy().to_string(), vec![7u8; 32]).unwrap();
+    let remaining: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM loan_links WHERE transaction_id = ?1",
+            [usd_tx],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0, "Vault::open repairs mismatched loan links");
     assert_eq!(balance(&v, loan).0, -7_800_00);
     drop(v);
     let _ = std::fs::remove_file(p);

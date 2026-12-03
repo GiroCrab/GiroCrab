@@ -357,16 +357,30 @@ fn manual_loan_ids(conn: &Connection) -> CoreResult<Vec<i64>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Links unlinked bookings to the first manual loan (by id) whose expression
-/// matches, then refreshes every manual loan's balance. Called after every
-/// import (via `apply_rules_inner`) and after loan edits.
-pub(crate) fn apply_loan_rules(conn: &Connection) -> CoreResult<u32> {
-    if !has_table(conn, "main", "loan_terms")? {
+/// Removes stored loan links (keeping `'excluded'` markers) whose booking
+/// currency disagrees with the loan account's currency, refreshes affected
+/// manual loans, and returns the number of removed links (#2335).
+pub(crate) fn unlink_mismatched_currency_links(conn: &Connection) -> CoreResult<u32> {
+    if !has_table(conn, "main", "loan_links")? || !has_table(conn, "main", "loan_terms")? {
         return Ok(0);
     }
-    // Remove stored links whose booking currency disagrees with the loan account's currency
-    // (e.g. stale links created before #2335); keep 'excluded' markers intact.
-    conn.execute(
+    let affected: Vec<i64> = {
+        let mut st = conn.prepare(
+            "SELECT DISTINCT l.loan_account_id
+               FROM loan_links l
+               JOIN transactions t ON t.id = l.transaction_id
+               JOIN accounts a ON a.id = l.loan_account_id
+              WHERE l.source != 'excluded'
+                AND t.currency != '' AND a.currency != ''
+                AND upper(t.currency) != upper(a.currency)",
+        )?;
+        let rows = st.query_map([], |r| r.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    if affected.is_empty() {
+        return Ok(0);
+    }
+    let removed = conn.execute(
         "DELETE FROM loan_links
           WHERE source != 'excluded'
             AND EXISTS (
@@ -376,7 +390,25 @@ pub(crate) fn apply_loan_rules(conn: &Connection) -> CoreResult<u32> {
                    AND upper(t.currency) != upper(a.currency)
             )",
         [],
-    )?;
+    )? as u32;
+    for loan_id in affected {
+        if load_setup(conn, loan_id)?.is_some() {
+            refresh(conn, loan_id)?;
+        }
+    }
+    if removed > 0 {
+        eprintln!("loans: unlinked {removed} booking(s) with mismatched currency");
+    }
+    Ok(removed)
+}
+
+/// Links unlinked bookings to the first manual loan (by id) whose expression
+/// matches, then refreshes every manual loan's balance. Called after every
+/// import (via `apply_rules_inner`) and after loan edits.
+pub(crate) fn apply_loan_rules(conn: &Connection) -> CoreResult<u32> {
+    if !has_table(conn, "main", "loan_terms")? {
+        return Ok(0);
+    }
     let loans: Vec<(i64, SearchExpr, String)> = {
         let mut st = conn.prepare(
             "SELECT l.account_id, l.match_expr, a.currency FROM loan_terms l JOIN accounts a ON a.id = l.account_id
@@ -485,17 +517,29 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
                 }
             }
         };
-        let loan_live: bool = conn.query_row(
+        let (loan_live, loan_currency): (bool, String) = conn.query_row(
             // includes soft-deleted rows
-            "SELECT deleted_ms IS NULL FROM accounts WHERE id = ?1",
+            "SELECT deleted_ms IS NULL, currency FROM accounts WHERE id = ?1",
             [loan],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         if let (Some(tx), true) = (tx, loan_live) {
-            conn.execute(
-                "INSERT OR IGNORE INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, ?3)",
-                params![tx, loan, source],
-            )?;
+            let currency_ok = if source == "excluded" {
+                true
+            } else {
+                let tx_currency: String = conn.query_row(
+                    "SELECT currency FROM transactions WHERE id = ?1",
+                    [tx],
+                    |r| r.get(0),
+                )?;
+                same_currency(&tx_currency, &loan_currency)
+            };
+            if currency_ok {
+                conn.execute(
+                    "INSERT OR IGNORE INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, ?3)",
+                    params![tx, loan, source],
+                )?;
+            }
         }
     }
     drop(st);
