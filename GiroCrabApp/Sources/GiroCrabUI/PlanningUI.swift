@@ -158,7 +158,7 @@ struct BudgetProgressCard: View {
     @State private var editing: IDBox?
     /// Budget row under the pointer: shows its pencil.
     @State private var hovered: Int64?
-    @AppStorage(ViewLayout.budgetsCollapsedKey) private var collapsed = false
+    @AppStorage(ViewLayout.budgetsCollapsedKey) private var collapsed = true
 
     private var totalSpent: Int64 { items.reduce(0) { $0 + $1.spentCents } }
     private var totalBudget: Int64 { items.reduce(0) { $0 + $1.budgetCents } }
@@ -626,7 +626,7 @@ struct CashflowCard: View {
     @State private var rows: [PeriodCashflow] = []
     @State private var loadedContext: String?
     @State private var loadedGranularity: PeriodGranularity?
-    @AppStorage(ViewLayout.cashflowCollapsedKey) private var collapsed = false
+    @AppStorage(ViewLayout.cashflowCollapsedKey) private var collapsed = true
     /// Period (x label) under the pointer and where the pointer is (#889).
     @State private var hovered: String?
     @State private var spot: HoverCardSpot?

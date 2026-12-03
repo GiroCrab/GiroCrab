@@ -45,11 +45,11 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertEqual(BookingDensity.standard.purpose(for: booking), "")
     }
 
-    func testOnlyActiveCompactAndStandardRowsExpand() {
+    func testOnlyActiveCompactRowsExpandAndStandardStaysTwoLines() {
         XCTAssertFalse(BookingDensity.compact.showsDetails(isActive: false))
         XCTAssertTrue(BookingDensity.compact.showsDetails(isActive: true))
         XCTAssertFalse(BookingDensity.standard.showsDetails(isActive: false))
-        XCTAssertTrue(BookingDensity.standard.showsDetails(isActive: true))
+        XCTAssertFalse(BookingDensity.standard.showsDetails(isActive: true))
         XCTAssertTrue(BookingDensity.spacious.showsDetails(isActive: false))
     }
 

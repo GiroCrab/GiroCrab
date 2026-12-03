@@ -1069,18 +1069,64 @@ struct MacHeroIcon: View {
 #if os(macOS)
 import AppKit
 
-/// Bearbeiten › Suchen … (⌘F): puts the cursor into the window's toolbar search
-/// field (`.searchable(placement: .toolbar)`; `searchFocused` needs macOS 15).
+/// Bearbeiten › Suchen … (⌘F): puts the cursor into the window's toolbar search field:
+/// a `.searchable(placement: .toolbar)` field (`searchFocused` needs macOS 15), else the booking
+/// list's own `ToolbarSearchField` (via `focusRequest`).
 enum ToolbarSearch {
+    static let focusRequest = Notification.Name("ToolbarSearch.focusRequest")
+
     @MainActor
     static func focus() {
         let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.toolbar != nil }
-        // A view without search has no search item: ⌘F does nothing there.
-        guard let window, let item = window.toolbar?.items.compactMap({ $0 as? NSSearchToolbarItem }).first else {
-            FileHandle.standardError.write("ToolbarSearch: no search field\n".data(using: .utf8)!)
-            return
+        if let window, let item = window.toolbar?.items.compactMap({ $0 as? NSSearchToolbarItem }).first {
+            window.makeFirstResponder(item.searchField)
+        } else {
+            // A view without search does not listen: ⌘F does nothing there.
+            NotificationCenter.default.post(name: focusRequest, object: nil)
         }
-        window.makeFirstResponder(item.searchField)
+    }
+}
+
+/// Toolbar search of the booking list (macOS), a capsule in the style of `PillSearchField`:
+/// `.searchable(placement: .toolbar)` gets AppKit's square `NSSearchFieldCell` bezel drawn over
+/// any rounding. ⌘F focuses it (`ToolbarSearch`), Escape clears it and gives up the focus.
+struct ToolbarSearchField: View {
+    @Binding var text: String
+    @FocusState private var focused: Bool
+    @Environment(\.textScale) private var textScale
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(Theme.tertiary)
+                .accessibilityHidden(true)
+            TextField("Händler, Zweck, IBAN …", text: $text)
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .onExitCommand {
+                    text = ""
+                    focused = false
+                }
+                .sensitive()
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.tertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Suche löschen")
+            }
+        }
+        .appFont(.callout)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .frame(width: 220 * textScale)
+        .background(Theme.systemSurface, in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(Theme.border, lineWidth: 1)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.focusRequest)) { _ in focused = true }
     }
 }
 #endif
