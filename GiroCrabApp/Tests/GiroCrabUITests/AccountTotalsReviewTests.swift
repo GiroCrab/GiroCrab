@@ -15,7 +15,7 @@ final class AccountTotalsReviewTests: XCTestCase {
 
     private func startCategoryRefresh() throws -> (Account, Task<Void, Never>) {
         let target = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking && $0.inTotal })
-        let booking = try XCTUnwrap(model.bookings.first { $0.accountId == target.id })
+        let booking = try XCTUnwrap(model.bookings.first { $0.accountId == target.id && !$0.isPending && $0.splitCount == 0 })
         let category = try XCTUnwrap(model.categories.first { $0.depth > 0 && $0.id != booking.categoryId })
         model.setCategory(category.id, for: booking)
         return (target, try XCTUnwrap(model.categoryRefreshTask))
