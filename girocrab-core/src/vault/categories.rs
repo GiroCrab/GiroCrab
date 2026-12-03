@@ -400,7 +400,10 @@ fn fill_empty_periods(
     let parse = |p: &str| -> Option<(i32, u32)> {
         let year = p.get(..4)?.parse().ok()?;
         let month = if p.len() == 7 {
-            p.get(5..7)?.parse().ok()?
+            p.get(5..7)?
+                .parse::<u32>()
+                .ok()
+                .filter(|m| (1..=12).contains(m))?
         } else {
             1
         };

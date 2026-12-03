@@ -49,3 +49,19 @@ fn days_and_empty_results_stay_sparse() {
     assert_eq!(fill_empty_periods(days.clone(), 10, None, None).len(), 2);
     assert!(fill_empty_periods(vec![], 4, Some("2020-01-01"), Some("2026-01-01")).is_empty());
 }
+
+#[test]
+fn month_bounds_outside_the_calendar_keep_the_rows() {
+    let rows = vec![sum("2025-11", -100), sum("2026-02", 40)];
+    for (from, to) in [
+        (Some("2025-13-01"), None),
+        (Some("2025-00-01"), None),
+        (None, Some("2026-13-31")),
+        (None, Some("2026-00-31")),
+    ] {
+        assert_eq!(
+            periods(&fill_empty_periods(rows.clone(), 7, from, to)),
+            [("2025-11", -100), ("2026-02", 40)]
+        );
+    }
+}
