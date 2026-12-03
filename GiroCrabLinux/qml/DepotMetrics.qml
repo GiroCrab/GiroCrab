@@ -176,6 +176,12 @@ QtObject {
             const h = Object.assign({}, lead.holding)
             h.quantity = group.reduce((t, p) => t + p.holding.quantity, 0)
             h.value_cents = group.reduce((t, p) => t + p.holding.value_cents, 0)
+            // the trading-currency value adds up only in one currency and when every depot knows it;
+            // otherwise the row shows the summed depot-currency value (#569)
+            const sameNative = group.every(p => has(p.holding.native_value_cents)
+                                           && String(p.holding.currency || "").toUpperCase() === String(h.currency || "").toUpperCase())
+            h.native_value_cents = sameNative ? group.reduce((t, p) => t + p.holding.native_value_cents, 0) : null
+            if (!sameNative) h.native_price_cents = null
             h.prev_day_value_cents = null
             h.profit_loss_purchase_cents = null
             const gains = group.map(p => p.gain).filter(g => g)
