@@ -1,8 +1,8 @@
+// test: serial-defaults
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
 
-// test: serial-defaults
 /// „Ohne Kategorie“ leaves out archived accounts while the sidebar hides them (#2317).
 @MainActor
 final class UncategorizedArchivedTests: XCTestCase {
@@ -22,7 +22,7 @@ final class UncategorizedArchivedTests: XCTestCase {
 
     /// Archives one demo account the way switching it off in the account selection does.
     private func archiveOneAccount() throws -> Int64 {
-        let account = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking })
+        let account = try XCTUnwrap(model.allAccounts.first { $0.name == "Musterbank Girokonto" })
         try XCTUnwrap(model.vault).setAccountArchived(accountId: account.id, archived: true)
         model.reloadAccounts()
         XCTAssertTrue(model.allAccounts.contains { $0.id == account.id && $0.isArchived })
@@ -31,25 +31,40 @@ final class UncategorizedArchivedTests: XCTestCase {
 
     func testHiddenArchivedAccountIsLeftOutOfUncategorizedListAndBadge() throws {
         let archived = try archiveOneAccount()
-        model.showArchivedAccounts = false
-        model.sidebarSelection = .uncategorized
-
-        let listAccounts = model.currentFilter.accountIds
-        XCTAssertFalse(listAccounts.isEmpty, "empty would mean all accounts, the archived one included")
-        XCTAssertFalse(listAccounts.contains(archived))
-        let badgeAccounts = model.uncategorizedCountFilter(CategorySumFilter()).accountIds
-        XCTAssertEqual(badgeAccounts, listAccounts, "badge counts what the list shows")
-
-        // A loan in the active accounts may still pull in bookings of other accounts that name its IBAN
-        // (loan view), so compare against the unfiltered list instead of expecting none of the archived account.
         let vault = try XCTUnwrap(model.vault)
-        let hidden = try vault.listTransactions(filter: model.currentFilter).transactions
-        var all = model.currentFilter
-        all.accountIds = []
-        let everything = try vault.listTransactions(filter: all).transactions
-        let archivedInAll = everything.filter { $0.accountId == archived }.count
-        XCTAssertGreaterThan(archivedInAll, 0, "demo account has uncategorized bookings")
-        XCTAssertLessThan(hidden.filter { $0.accountId == archived }.count, archivedInAll)
+        var owned = model.currentFilter
+        owned.accountIds = [archived]
+        let installment = try XCTUnwrap(vault.listTransactions(filter: owned).transactions.first {
+            $0.purpose.contains("4009988")
+        })
+        try vault.setTransactionCategory(transactionId: installment.id, categoryId: nil)
+        model.showArchivedAccounts = true
+        model.sidebarSelection = .uncategorized
+        XCTAssertTrue(model.bookings.contains { $0.id == installment.id })
+        model.reloadCategories()
+        let shownCount = try XCTUnwrap(model.uncategorizedFilteredCount)
+
+        // Toggle without reselecting the sidebar row. The category sums request itself doesn't change.
+        let request = model.categorySumsRequest
+        model.stickyBooking = installment
+        model.lingeringBookingID = installment.id
+        model.showArchivedAccounts = false
+        XCTAssertEqual(model.categorySumsRequest, request)
+        XCTAssertFalse(model.bookings.contains { $0.accountId == archived })
+
+        var includingLoanMatches = model.currentFilter
+        includingLoanMatches.excludeArchivedAccounts = false
+        let leaked = try vault.listTransactions(filter: includingLoanMatches).transactions
+        XCTAssertTrue(leaked.contains { $0.id == installment.id }, "the active demo loan matches archived bookings")
+
+        let page = try vault.listTransactions(filter: model.currentFilter)
+        XCTAssertFalse(page.transactions.contains { $0.accountId == archived })
+        XCTAssertEqual(model.uncategorizedFilteredCount, Int(page.totalCount))
+        XCTAssertLessThan(Int(page.totalCount), shownCount)
+
+        model.showArchivedAccounts = true
+        XCTAssertTrue(model.bookings.contains { $0.accountId == archived })
+        XCTAssertEqual(model.uncategorizedFilteredCount, shownCount)
     }
 
     func testShownArchivedAccountsStayInUncategorized() throws {
@@ -65,6 +80,9 @@ final class UncategorizedArchivedTests: XCTestCase {
         model.sidebarSelection = .uncategorized
         model.categoryAccountFilter = [archived]
         // a sidebar that hides archived accounts still respects an explicit choice
-        XCTAssertEqual(model.uncategorizedCountFilter(CategorySumFilter(accounts: [archived])).accountIds, [archived])
+        let badgeFilter = model.uncategorizedCountFilter(CategorySumFilter(accounts: [archived]))
+        XCTAssertEqual(badgeFilter.accountIds, [archived])
+        XCTAssertFalse(badgeFilter.excludeArchivedAccounts)
+        XCTAssertTrue(model.bookings.contains { $0.accountId == archived })
     }
 }

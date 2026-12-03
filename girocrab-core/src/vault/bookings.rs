@@ -600,6 +600,9 @@ impl Vault {
             None
         };
         let mut wh: Vec<String> = vec![LIVE_BOOKINGS_SQL.into()];
+        if filter.exclude_archived_accounts {
+            wh.push("a.archived_unix IS NULL".into());
+        }
         let mut args: Vec<Box<dyn ToSql>> = vec![];
         let mut cte = String::new();
         if !filter.account_ids.is_empty() {
@@ -2356,6 +2359,37 @@ mod paging_tests {
             let listed = v.list_transactions(f.clone()).unwrap().total_count;
             assert_eq!(v.count_transactions(f.clone()).unwrap(), listed, "{f:?}");
         }
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn uncategorized_archive_filter_checks_the_loan_match_owner() {
+        let (v, p) = demo();
+        let accounts = v.list_accounts().unwrap();
+        let id = |name: &str| accounts.iter().find(|a| a.name == name).unwrap().id;
+        let (checking, loan) = (id("Musterbank Girokonto"), id("Immobilien-Darlehen"));
+        let mut filter = BookingFilter {
+            account_ids: vec![loan],
+            ..Default::default()
+        };
+        let loan_page = v.list_transactions(filter.clone()).unwrap();
+        let installment = loan_page
+            .transactions
+            .iter()
+            .find(|b| b.account_id == checking)
+            .unwrap();
+        v.set_transaction_category(installment.id, None).unwrap();
+        v.set_account_archived(checking, true).unwrap();
+
+        filter.uncategorized_only = true;
+        let included = v.list_transactions(filter.clone()).unwrap();
+        assert!(included.transactions.iter().any(|b| b.id == installment.id));
+
+        filter.exclude_archived_accounts = true;
+        let hidden = v.list_transactions(filter.clone()).unwrap();
+        assert!(hidden.transactions.iter().all(|b| b.account_id != checking));
+        assert!(hidden.total_count < included.total_count);
+        assert_eq!(v.count_transactions(filter).unwrap(), hidden.total_count);
         let _ = std::fs::remove_file(p);
     }
 
