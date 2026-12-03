@@ -223,10 +223,41 @@ final class SplitBookingTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
 
         model.confirmSplitCategory(request)
-        XCTAssertNotNil(model.errorMessage)
+        // the note, not a failed write
+        XCTAssertEqual(model.errorMessage?.contains("0 €"), true, model.errorMessage ?? "")
         XCTAssertEqual(try vault.listTransactionSplits(transactionId: booking.id).count, 0)
         for b in [plain, booking] { XCTAssertEqual(model.bookings.first { $0.id == b.id }?.categoryId, target) }
         XCTAssertEqual(model.bookings.first { $0.id == zero.id }?.categoryId, zeroCategory)
+    }
+
+    /// #1662: „Neue Kategorie …“ for a menu's bookings: a split one the list dropped meanwhile still
+    /// asks first, and cancelling leaves every booking as it was.
+    func testNewCategoryAsksForASplitBookingTheListDropped() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        let candidates = try splittable(in: model)
+        let plain = try XCTUnwrap(candidates.first)
+        let away = try split(XCTUnwrap(candidates.first { $0.accountId != plain.accountId }), in: model)
+        model.sidebarSelection = .account(plain.accountId)
+        XCTAssertNotNil(model.booking(withID: plain.id))
+        XCTAssertNil(model.booking(withID: away.id))
+
+        model.createCategory(name: "Neu aus Auswahl", parent: nil, symbol: "tag", color: "#123456",
+                             assigning: [plain, away])
+        let request = try XCTUnwrap(model.splitCategoryRequest)
+        XCTAssertEqual(request.bookings.map(\.id), [plain.id, away.id])
+        XCTAssertEqual(request.splitCount, 1)
+        let target = try XCTUnwrap(request.categoryID)
+
+        model.splitCategoryRequest = nil // cancelled
+        model.sidebarSelection = .allAccounts
+        XCTAssertEqual(model.bookings.first { $0.id == plain.id }?.categoryId, plain.categoryId)
+        XCTAssertEqual(try vault.listTransactionSplits(transactionId: away.id).count, 2)
+
+        model.confirmSplitCategory(request)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(try vault.listTransactionSplits(transactionId: away.id).count, 0)
+        for id in [plain.id, away.id] { XCTAssertEqual(model.bookings.first { $0.id == id }?.categoryId, target) }
     }
 
     /// #1662: pending bookings and loan payments linked by hand can't be split; a link a rule made doesn't block.

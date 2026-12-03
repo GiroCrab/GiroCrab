@@ -574,7 +574,7 @@ QtObject {
         ++loanGeneration; loans = []; loanLinks = ({}); loanEditor = null; openingBalanceRequest = null
         tangibleAccountIDs = ({}); assetItemsByAccount = ({}); selectedAssetItemID = null; selectedAssetHistory = []
         assetEditor = null; assetAction = null
-        newCategoryRequest = null   // may carry this vault's booking ids
+        newCategoryRequest = null   // may carry this vault's bookings
         splitCategoryRequest = null  // so may this
     }
 
@@ -3984,18 +3984,14 @@ QtObject {
         if (scope === "Investments") reloadDashboard()
     }
 
-    /// `bookingIDs`: the bookings of the row menu's „Neue Kategorie …“ get the new category.
-    function createCategory(name, parent, symbol, color, bookingIDs) {
+    /// `bookings`: the bookings of the row menu's „Neue Kategorie …“ get the new category.
+    function createCategory(name, parent, symbol, color, bookings) {
         const id = run(() => core("create_category", { name: name, parent_id: parent, sf_symbol: symbol, color_hex: color }))
         reloadCategories()
-        // the loaded rows through the question for split bookings (#1662); the core refuses a
-        // split one among the rest
-        if (id !== undefined && bookingIDs && bookingIDs.length) {
-            const loaded = bookingIDs.map(b => bookingByID(b)).filter(b => b !== null)
-            const rest = bookingIDs.filter(b => !loaded.some(l => l.id === b)).map(b => ({ id: b }))
-            if (rest.length) setCategoryFor(rest, id, true)
-            setCategoryFor(loaded, id, false, name)
-        }
+        // through the question for split bookings (#1662): the loaded row where there is one, else
+        // the menu's copy (a row the list dropped meanwhile still knows its parts)
+        if (id !== undefined && bookings && bookings.length)
+            setCategoryFor(bookings.map(b => bookingByID(b.id) || b), id, false, name)
     }
     /// Changes one property of a category and keeps the others (the core only
     /// updates a category as a whole).

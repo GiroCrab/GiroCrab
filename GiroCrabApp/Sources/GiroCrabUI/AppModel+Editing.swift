@@ -53,16 +53,17 @@ extension AppModel {
                 return
             }
         }
-        setCategory(categoryID, forBookingIDs: bookings.map(\.id))
+        // the note first: a failed write replaces it, never the other way round
         if skippedZero > 0 { errorMessage = Self.zeroSplitNote }
+        setCategory(categoryID, forBookingIDs: bookings.map(\.id))
     }
 
     /// The answer to `splitCategoryRequest`: the split bookings lose their parts and get the category.
     func confirmSplitCategory(_ request: SplitCategoryRequest) {
         splitCategoryRequest = nil
         let split = Set(request.bookings.filter { $0.splitCount > 0 }.map(\.id))
-        setCategory(request.categoryID, forBookingIDs: request.bookings.map(\.id), replacingSplitsOf: split)
         if request.skippedZero > 0 { errorMessage = Self.zeroSplitNote }
+        setCategory(request.categoryID, forBookingIDs: request.bookings.map(\.id), replacingSplitsOf: split)
     }
 
     private static var zeroSplitNote: String {
@@ -366,17 +367,14 @@ extension AppModel {
     }
 
     func createCategory(name: String, parent: Int64?, symbol: String, color: String,
-                        assigning bookingIDs: [Booking.ID] = []) {
+                        assigning bookings: [Booking] = []) {
         guard let vault else { return }
         runCore {
             let id = try vault.createCategory(name: name, parentId: parent, sfSymbol: symbol, colorHex: color)
             reloadCategories()
-            // the loaded rows through the question for split bookings (#1662); the core refuses a
-            // split one among the rest
-            let loaded = bookingIDs.compactMap(booking(withID:))
-            let unloaded = bookingIDs.filter { id in !loaded.contains { $0.id == id } }
-            setCategory(id, forBookingIDs: unloaded)
-            setCategory(id, for: loaded)
+            // through the question for split bookings (#1662): the loaded row where there is one,
+            // else the menu's copy (a row the list dropped meanwhile still knows its parts)
+            setCategory(id, for: bookings.map { booking(withID: $0.id) ?? $0 })
         }
     }
 
