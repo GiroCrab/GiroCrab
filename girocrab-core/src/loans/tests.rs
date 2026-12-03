@@ -420,3 +420,46 @@ fn vault_without_loan_tables_is_migrated() {
     drop(v);
     let _ = std::fs::remove_file(p);
 }
+
+#[test]
+fn loan_rules_preview_and_manual_links_skip_other_currencies() {
+    let (v, p) = temp_vault();
+    seed(&v);
+    let usd = v
+        .create_offline_account("Dollar".into(), AccountKind::Checking, "USD".into(), 0)
+        .unwrap();
+    let usd_tx = v
+        .save_manual_booking(
+            usd,
+            None,
+            crate::offline::ManualBookingSetup {
+                booking_date: "2026-09-01".into(),
+                amount_cents: -500_00,
+                counterparty: "Autobank".into(),
+                purpose: "Rate USD".into(),
+                category_id: None,
+                note: String::new(),
+            },
+        )
+        .unwrap();
+
+    let s = setup("2026-08-01", 8_400_00, None, "Autobank");
+    let preview = v.preview_manual_loan(None, s.clone(), 20).unwrap();
+    assert_eq!(preview.status.remaining_cents, 7_800_00);
+    assert!(preview.matches.iter().all(|b| b.id != usd_tx));
+
+    let loan = v.create_manual_loan(s).unwrap();
+    assert_eq!(balance(&v, loan).0, -7_800_00);
+    assert!(
+        v.list_loan_links()
+            .unwrap()
+            .iter()
+            .all(|l| l.transaction_id != usd_tx)
+    );
+    assert!(
+        v.set_booking_loan(usd_tx, Some(loan)).is_err(),
+        "manual cross-currency link must be rejected"
+    );
+    drop(v);
+    let _ = std::fs::remove_file(p);
+}
