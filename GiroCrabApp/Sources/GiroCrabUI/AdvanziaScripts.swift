@@ -396,11 +396,38 @@ enum AdvanziaSecurity {
     }
     static func account(_ value: String, portal: AdvanziaPortal = .card) -> String? {
         if portal.isSavings {
-            let iban = String(value.filter { !$0.isWhitespace }).uppercased()
-            return iban.range(of: "^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$", options: .regularExpression) != nil ? iban : nil
+            return normalizedSavingsIban(value)
         }
         return UUID(uuidString: value)?.uuidString.lowercased()
     }
+
+    /// The portal's IBAN is the account identity: trim and uppercase, then check the
+    /// country-specific length so a wrong-sized IBAN can never bind an account.
+    private static func normalizedSavingsIban(_ value: String) -> String? {
+        let iban = String(value.filter { !$0.isWhitespace }).uppercased()
+        guard iban.count >= 5,
+              let expectedLength = ibanLength(for: String(iban.prefix(2))),
+              iban.count == expectedLength,
+              iban.range(of: "^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$", options: .regularExpression) != nil
+        else { return nil }
+        return iban
+    }
+
+    /// ISO 13616 IBAN length per country code (country + check digits + BBAN).
+    private static let ibanLengths: [String: Int] = [
+        "AD": 24, "AE": 23, "AL": 28, "AT": 20, "AZ": 28, "BA": 20, "BE": 16, "BG": 22, "BH": 22,
+        "BI": 27, "BR": 29, "BY": 28, "CH": 21, "CR": 22, "CY": 28, "CZ": 24, "DE": 22, "DJ": 27,
+        "DK": 18, "DO": 28, "EE": 20, "EG": 29, "ES": 24, "FI": 18, "FK": 18, "FO": 34, "FR": 27,
+        "GB": 22, "GE": 22, "GI": 23, "GL": 34, "GR": 27, "GT": 28, "HR": 21, "HU": 28, "IE": 22,
+        "IL": 23, "IQ": 23, "IS": 26, "IT": 27, "JO": 30, "KW": 30, "KZ": 20, "LB": 28, "LC": 32,
+        "LI": 21, "LT": 20, "LU": 20, "LV": 21, "LY": 25, "MC": 27, "MD": 24, "ME": 22, "MK": 19,
+        "MN": 20, "MR": 34, "MT": 31, "NI": 28, "NL": 18, "NO": 15, "OM": 23, "PK": 24, "PL": 28,
+        "PS": 29, "PT": 25, "QA": 29, "RO": 24, "RS": 22, "RU": 33, "SA": 24, "SC": 31, "SD": 18,
+        "SE": 24, "SI": 19, "SK": 24, "SM": 27, "SO": 23, "ST": 25, "SV": 28, "TL": 23, "TN": 24,
+        "TR": 28, "UA": 29, "VA": 22, "VG": 24, "XK": 20,
+    ]
+
+    private static func ibanLength(for country: String) -> Int? { ibanLengths[country] }
     static func errorMessage(_ code: String, portal: AdvanziaPortal = .card) -> String {
         switch code {
         case "AUTH": return String(localized: "Advanzia-Sitzung abgelaufen. Bitte erneut anmelden und die gewählte Freigabe bestätigen.")

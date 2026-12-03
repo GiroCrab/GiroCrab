@@ -42,7 +42,7 @@ final class AdvanziaWebKitTests: XCTestCase {
             // checks the real origin. No URL, nonce, device name or login is captured.
             let origin: [String: String] = ["origin": "https://id.advanzia.com"]
             let state = try await web.callAsyncJavaScript(AdvanziaAuthenticationScripts.inspect,
-                arguments: ["location": origin], in: nil, contentWorld: .page) as? String
+                arguments: ["location": origin, "origin": "https://id.advanzia.com"], in: nil, contentWorld: .page) as? String
             XCTAssertEqual(state, "method")
             let selected = try await web.callAsyncJavaScript(AdvanziaLoginScripts.method,
                 arguments: ["method": method, "location": origin], in: nil, contentWorld: .page) as? Bool
@@ -53,7 +53,7 @@ final class AdvanziaWebKitTests: XCTestCase {
             XCTAssertEqual(smsClicks, method == "sms" ? 1 : 0)
             if method == "app" {
                 let waiting = try await web.callAsyncJavaScript(AdvanziaAuthenticationScripts.inspect,
-                    arguments: ["location": origin], in: nil, contentWorld: .page) as? String
+                    arguments: ["location": origin, "origin": "https://id.advanzia.com"], in: nil, contentWorld: .page) as? String
                 XCTAssertEqual(waiting, "app")
             }
         }
