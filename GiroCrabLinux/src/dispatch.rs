@@ -3987,7 +3987,7 @@ mod tests {
             "list_transactions",
             json!({ "filter": girocrab_core::models::BookingFilter {
                 direction: girocrab_core::models::BookingDirection::Expense,
-                limit: 20,
+                limit: 50,
                 ..Default::default()
             } }),
         );
@@ -3995,7 +3995,12 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .find(|t| t["amount_cents"].as_i64().unwrap_or(0) <= -200 && t["split_count"] == 0)
+            .find(|t| {
+                !t["is_pending"].as_bool().unwrap_or(false)
+                    && t["currency"] == "EUR"
+                    && t["amount_cents"].as_i64().unwrap_or(0) <= -200
+                    && t["split_count"] == 0
+            })
             .unwrap();
         let tx_id = b["id"].as_i64().unwrap();
         let amount = b["amount_cents"].as_i64().unwrap();

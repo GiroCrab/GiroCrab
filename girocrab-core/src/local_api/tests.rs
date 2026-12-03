@@ -801,7 +801,13 @@ fn split_part_linked_to_unshared_loan_reads_as_transfer_in_summary() {
         .unwrap()
         .transactions
         .into_iter()
-        .find(|t| t.amount_cents < -1000 && t.flow == FlowKind::Consumption)
+        .find(|t| {
+            !t.is_pending
+                && t.split_count == 0
+                && t.currency == "EUR"
+                && t.amount_cents < -1000
+                && t.flow == FlowKind::Consumption
+        })
         .unwrap();
     let half = b.amount_cents / 2;
     let rest = b.amount_cents - half;
