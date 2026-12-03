@@ -311,7 +311,7 @@ impl Vault {
 
     /// Monthly sums of one category including its subcategories (GitHub #502), for the
     /// chart above a category's bookings. Splits count with their split amounts; empty
-    /// `account_ids` = all accounts. Months without bookings are left out.
+    /// `account_ids` = all accounts. Months without bookings inside the range count as 0.
     pub fn category_history(
         &self,
         category_id: i64,
@@ -368,9 +368,75 @@ impl Vault {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(out)
+        Ok(fill_empty_periods(
+            out,
+            key_length,
+            date_from.as_deref(),
+            date_to.as_deref(),
+        ))
     }
+}
 
+/// Adds 0-sums for years/months without bookings between the range bounds (or, without a bound,
+/// the first/last period found), so the chart shows unused periods (#2320). Days stay sparse;
+/// an empty result stays empty.
+fn fill_empty_periods(
+    rows: Vec<CategoryPeriodSum>,
+    key_length: u32,
+    date_from: Option<&str>,
+    date_to: Option<&str>,
+) -> Vec<CategoryPeriodSum> {
+    const MAX_PERIODS: usize = 5000;
+    if key_length == 10 || rows.is_empty() {
+        return rows;
+    }
+    let bound = |d: Option<&str>, fallback: &str| {
+        d.and_then(|d| d.get(..key_length as usize))
+            .unwrap_or(fallback)
+            .to_owned()
+    };
+    let start = bound(date_from, &rows[0].period);
+    let end = bound(date_to, &rows[rows.len() - 1].period);
+    let parse = |p: &str| -> Option<(i32, u32)> {
+        let year = p.get(..4)?.parse().ok()?;
+        let month = if p.len() == 7 {
+            p.get(5..7)?.parse().ok()?
+        } else {
+            1
+        };
+        Some((year, month))
+    };
+    let (Some((mut y, mut m)), Some(last)) = (parse(&start), parse(&end)) else {
+        return rows;
+    };
+    let mut next = rows.into_iter().peekable();
+    let mut out = Vec::new();
+    while (y, m) <= last && out.len() < MAX_PERIODS {
+        let label = if key_length == 4 {
+            format!("{y:04}")
+        } else {
+            format!("{y:04}-{m:02}")
+        };
+        match next.next_if(|r| r.period == label) {
+            Some(row) => out.push(row),
+            None => out.push(CategoryPeriodSum {
+                period: label,
+                cents: 0,
+            }),
+        }
+        if key_length == 4 || m == 12 {
+            y += 1;
+            m = 1;
+        } else {
+            m += 1;
+        }
+    }
+    out.extend(next);
+    out
+}
+
+#[uniffi::export]
+impl Vault {
     /// What a category (with subcategories) holds in currencies other than EUR, one sum per currency
     /// (alphabetical), for the "Zusätzlich" line next to its total (#1049). Empty for a single
     /// account: its total is already in its own currency. Splits count with their split amounts.
@@ -709,6 +775,8 @@ mod name_tests;
 mod reorder_tests;
 #[cfg(test)]
 mod role_tests;
+#[cfg(test)]
+mod tests;
 
 impl Vault {
     /// Conditions on `t` shared by the category totals and their "other currencies": accounts,
