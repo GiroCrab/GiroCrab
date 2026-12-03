@@ -1481,13 +1481,13 @@ public final class AppModel {
 
     /// Create + seed the throw-away demo vault on a background thread; only the finished
     /// vault is handed back to the main actor.
-    private func openDemoVaultAsync() async {
+    private func openDemoVaultAsync(emptyVaultFallback: Bool = false) async {
         let result: Result<Vault, Error> = await Task.detached(priority: .userInitiated) {
             Result { try Self.makeDemoVault() }
         }.value
         StartupClock.mark("demo vault opened+seeded (background)")
         switch result {
-        case .success(let v): adoptDemoVault(v)
+        case .success(let v): adoptDemoVault(v, emptyVaultFallback: emptyVaultFallback)
         case .failure(let error): vaultState = .failed(describe(error))
         }
         StartupClock.mark("demo data loaded & shown")
@@ -1540,7 +1540,8 @@ public final class AppModel {
         return v
     }
 
-    private func adoptDemoVault(_ v: Vault) {
+    private func adoptDemoVault(_ v: Vault, emptyVaultFallback: Bool = false) {
+        demoIsEmptyVaultFallback = emptyVaultFallback
         resetSubscriptionState()
         cancelPsd2Enrollment()
         // pairs of the previous vault must not stay on screen
@@ -1593,6 +1594,7 @@ public final class AppModel {
         do {
             let v = try Vault.open(path: prepared ?? url.path, key: key)
             if prepared == nil { _ = try v.seedDemoData() }
+            demoIsEmptyVaultFallback = false
             resetSubscriptionState()
             cancelPsd2Enrollment()
             // pairs of the own vault must not stay on screen over the demo
@@ -1736,7 +1738,7 @@ public final class AppModel {
             // Nothing synced yet: show demo bookings so the UI can be judged.
             AppDefaults.store.set(false, forKey: Self.realDataKey)
             await hop.value
-            await openDemoVaultAsync()
+            await openDemoVaultAsync(emptyVaultFallback: true)
             toast = String(localized: "Ihr Tresor ist noch leer – Sie sehen Demo-Daten")
         } else {
             await useOwnVaultAfterUnlock(v, hop: hop)
@@ -1959,14 +1961,38 @@ public final class AppModel {
         if keyAdoption == .working { keyAdoption = .idle }
     }
 
+    /// True only while Demo is shown as the automatic empty-vault fallback after unlock
+    /// (cleared on any explicit vault switch or lock).
+    @ObservationIgnored private var demoIsEmptyVaultFallback = false
+
+    /// Active sheet, form draft or bank dialog that an automatic vault switch must not discard.
+    private var hasActiveModalOrDraft: Bool {
+        showSettings || showRuleEditor || showTagManager || showTransferSheet
+            || showBatchSheet || showStandingSheet || refundPickerBooking != nil
+            || webLoginConnection != nil || activeChallenge != nil || pendingLogin != nil
+            || setupRequest != nil || payeeCheck != nil || advanziaWorkflow != nil
+            || transferBusy
+    }
+
+    private func hasRealVaultData(_ v: Vault) -> Bool {
+        ((try? v.accountCount()) ?? 0) > 0 || connectionsExist(v)
+    }
+
+    private func startCloudAutoSync(for v: Vault) {
+        CloudSyncManager.shared.startAutoSync(vault: v) { [weak self] in
+            // Only reload while `v` is the displayed vault (never reload Demo on an own-vault merge).
+            guard let self, self.vault === v else { return }
+            self.reloadAllInBackground()
+        }
+    }
+
     /// After a pasted key opened the synced vault: switch from the demo to it and
     /// remember that real data exists, so the next start asks for unlock instead of
     /// showing the welcome/demo screen again (#308).
     func finishKeyAdoption(vault v: Vault) {
-        let hasData = ((try? v.accountCount()) ?? 0) > 0 || connectionsExist(v)
-        if hasData || !demoActive {
+        if hasRealVaultData(v) || !demoActive {
             useVault(v, demo: false)
-            CloudSyncManager.shared.startAutoSync(vault: v) { [weak self] in self?.reloadAllInBackground() }
+            startCloudAutoSync(for: v)
         } else {
             reloadAll()
         }
@@ -1983,7 +2009,7 @@ public final class AppModel {
     }
 
     @discardableResult
-    private func performSyncOrAutoAdopt(vault v: Vault, whenIdle onStart: (@MainActor () -> Void)? = nil) async -> Bool {
+    func performSyncOrAutoAdopt(vault v: Vault, whenIdle onStart: (@MainActor () -> Void)? = nil) async -> Bool {
         // Locked before this task ran: a released vault is never synced.
         guard ownVault === v else { return false }
         let ran: Bool
@@ -1999,18 +2025,18 @@ public final class AppModel {
         // auto sync or reload a released vault. Each unlock opens a new `Vault`, so a
         // stale run never matches the next session's vault.
         guard ownVault === v else { return ran }
-        CloudSyncManager.shared.startAutoSync(vault: v) { [weak self] in self?.reloadAllInBackground() }
+        startCloudAutoSync(for: v)
         if CloudSyncManager.shared.legacyFolderWritten {
             self.toast = String(localized: "Ein anderes Gerät nutzt noch eine ältere GiroCrab-Version und schreibt in den alten Ordner. Bitte alle Geräte aktualisieren.")
         }
-        if ((try? v.accountCount()) ?? 0) > 0 || self.connectionsExist(v) {
-            if self.demoActive {
+        if self.demoActive {
+            // Only auto-switch out of Demo when it is the automatic empty-vault startup
+            // fallback, real data has arrived, and no sheet/draft is open.
+            if demoIsEmptyVaultFallback && hasRealVaultData(v) && !hasActiveModalOrDraft {
                 self.useVault(v, demo: false)
-            } else {
-                self.reloadAll()
             }
-        } else {
-            self.reloadAll()
+        } else if self.vault === v {
+            self.reloadAllInBackground()
         }
         return ran
     }
@@ -2022,6 +2048,7 @@ public final class AppModel {
     /// `useVault(v, demo: false)` for the unlock: the lock screen stays (crab animated)
     /// while the first lists load off the main thread; the main view appears with them.
     func useOwnVaultAfterUnlock(_ v: Vault, hop: Task<Void, Never>) async {
+        demoIsEmptyVaultFallback = false
         // Without a vault the selection reset loads nothing: its `didSet` would
         // otherwise scan the bookings synchronously, before the load below.
         vault = nil
@@ -2056,6 +2083,7 @@ public final class AppModel {
     }
 
     func useVault(_ v: Vault, demo: Bool) {
+        demoIsEmptyVaultFallback = false
         if vault !== v {
             cancelPsd2Enrollment()
             // pairs of the previous vault (demo ↔ own) must not stay on screen
@@ -2189,6 +2217,7 @@ public final class AppModel {
         CloudSyncManager.shared.stopAutoSync(flushing: true)
         ownVault = nil
         demoActive = false
+        demoIsEmptyVaultFallback = false
         vault = nil
         resetSubscriptionState()
         accountsLoaded = false
