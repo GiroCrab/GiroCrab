@@ -34,6 +34,7 @@ pub(crate) const PUBLIC_KEYS: &[&str] = &["sy8puSCv1QXXl0hU5cYaPaaShIltXDIXiKLRX
 pub(crate) const PQ_PUBLIC_KEYS: &[&str] = &[];
 const BUNDLED_JSON: &[u8] = include_bytes!("../../policy/banking-policy.json");
 const BUNDLED_SIG: &[u8] = include_bytes!("../../policy/banking-policy.json.sig");
+const BUNDLED_PQ_SIG: Option<&[u8]> = None;
 
 #[derive(Debug, Clone, Deserialize)]
 struct RawRule {
@@ -69,6 +70,8 @@ pub struct Gate {
 struct Stored {
     json: String,
     signature: String,
+    #[serde(default)]
+    pq_signature: Option<String>,
     verified_online: bool,
 }
 
@@ -121,11 +124,15 @@ fn channel(version: &str) -> &'static str {
 }
 
 pub fn verify(json: &[u8], sig: &[u8]) -> bool {
+    verify_with_pq(json, sig, None)
+}
+
+pub fn verify_with_pq(json: &[u8], sig: &[u8], pq_sig: Option<&[u8]>) -> bool {
     girocrab_core::policy_signature::verify_hybrid_policy(
         json,
         sig,
         PUBLIC_KEYS,
-        None,
+        pq_sig,
         PQ_PUBLIC_KEYS,
     )
 }
@@ -297,7 +304,7 @@ fn load_local(st: &mut State) {
     if let Some(b) = verified(BUNDLED_JSON, BUNDLED_SIG)
         && doc.as_ref().is_none_or(|d| b.sequence > d.sequence)
     {
-        save_stored(BUNDLED_JSON, BUNDLED_SIG, was_online);
+        save_stored(BUNDLED_JSON, BUNDLED_SIG, BUNDLED_PQ_SIG, was_online);
         doc = Some(b);
     }
     st.document = doc;
@@ -463,7 +470,7 @@ pub fn detail(g: &Gate) -> String {
     t
 }
 
-fn fetch() -> Result<(Vec<u8>, Vec<u8>), String> {
+fn fetch() -> Result<(Vec<u8>, Vec<u8>, Option<Vec<u8>>), String> {
     crate::sessions::RUNTIME.block_on(async {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
@@ -489,8 +496,17 @@ fn fetch() -> Result<(Vec<u8>, Vec<u8>), String> {
         let url = std::env::var("GIROCRAB_BANKING_POLICY_URL").unwrap_or_else(|_| URL.to_string());
         #[cfg(not(debug_assertions))]
         let url = URL.to_string();
-        let (j, s) = tokio::join!(get(url.clone()), get(format!("{url}.sig")));
-        Ok((j?, s?))
+        if PQ_PUBLIC_KEYS.is_empty() {
+            let (j, s) = tokio::join!(get(url.clone()), get(format!("{url}.sig")));
+            Ok((j?, s?, None))
+        } else {
+            let (j, s, pq) = tokio::join!(
+                get(url.clone()),
+                get(format!("{url}.sig")),
+                get(format!("{url}.mldsa65.sig")),
+            );
+            Ok((j?, s?, Some(pq?)))
+        }
     })
 }
 
@@ -514,8 +530,8 @@ pub fn refresh(force: bool) -> Value {
     let mut st = STATE.lock().unwrap();
     match result {
         Err(e) => st.last_failure = Some(e),
-        Ok((json, sig)) => {
-            if !verify(&json, &sig) {
+        Ok((json, sig, pq_sig)) => {
+            if !verify_with_pq(&json, &sig, pq_sig.as_deref()) {
                 st.last_failure = Some(tr("Ungültige Signatur"));
             } else {
                 match parse(&json) {
@@ -540,7 +556,7 @@ pub fn refresh(force: bool) -> Value {
                         )
                     }
                     Ok(doc) => {
-                        save_stored(&json, &sig, true);
+                        save_stored(&json, &sig, pq_sig.as_deref(), true);
                         st.document = Some(doc);
                         st.verified_online = true;
                         st.last_check = Some(SystemTime::now());

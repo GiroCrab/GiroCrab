@@ -12,6 +12,8 @@ const PUBLIC_KEYS: &[&str] = &["sy8puSCv1QXXl0hU5cYaPaaShIltXDIXiKLRXLuNW+A="];
 const PQ_PUBLIC_KEYS: &[&str] = &[];
 const BUNDLED_JSON: &[u8] = include_bytes!("../../policy/banking-policy.json");
 const BUNDLED_SIG: &[u8] = include_bytes!("../../policy/banking-policy.json.sig");
+/// Bundled `.mldsa65.sig` bytes once PQ signing is enabled on `main`.
+const BUNDLED_PQ_SIG: Option<&[u8]> = None;
 
 #[derive(Debug, Deserialize)]
 struct Rule {
@@ -41,11 +43,15 @@ impl Block {
 }
 
 pub(crate) fn verify(json: &[u8], sig: &[u8]) -> bool {
+    verify_with_pq(json, sig, None)
+}
+
+pub(crate) fn verify_with_pq(json: &[u8], sig: &[u8], pq_sig: Option<&[u8]>) -> bool {
     girocrab_core::policy_signature::verify_hybrid_policy(
         json,
         sig,
         PUBLIC_KEYS,
-        None,
+        pq_sig,
         PQ_PUBLIC_KEYS,
     )
 }
@@ -82,8 +88,8 @@ fn channel(version: &str) -> &'static str {
 }
 
 /// Block for `version` according to a signed document; `None` = document invalid.
-fn evaluate(json: &[u8], sig: &[u8], version: &str) -> Option<Block> {
-    if !verify(json, sig) {
+fn evaluate(json: &[u8], sig: &[u8], pq_sig: Option<&[u8]>, version: &str) -> Option<Block> {
+    if !verify_with_pq(json, sig, pq_sig) {
         return None;
     }
     let doc: Document = serde_json::from_slice(json)
@@ -107,7 +113,7 @@ fn evaluate(json: &[u8], sig: &[u8], version: &str) -> Option<Block> {
 
 /// Evaluates the bundled policy and applies it to the core's process-wide banking gate.
 pub fn apply(version: &str) -> Block {
-    let block = evaluate(BUNDLED_JSON, BUNDLED_SIG, version).unwrap_or(Block {
+    let block = evaluate(BUNDLED_JSON, BUNDLED_SIG, BUNDLED_PQ_SIG, version).unwrap_or(Block {
         all: true,
         connector_ids: vec![],
     });
@@ -131,14 +137,24 @@ mod tests {
 
     #[test]
     fn bundled_policy_verifies_and_does_not_block_current_version() {
-        let b = evaluate(BUNDLED_JSON, BUNDLED_SIG, env!("CARGO_PKG_VERSION"));
+        let b = evaluate(
+            BUNDLED_JSON,
+            BUNDLED_SIG,
+            BUNDLED_PQ_SIG,
+            env!("CARGO_PKG_VERSION"),
+        );
         assert_eq!(b, Some(Block::default()));
     }
 
     #[test]
     fn tampered_policy_fails_closed() {
         assert_eq!(
-            evaluate(b"{\"schema\":1,\"rules\":[]}", BUNDLED_SIG, "1.0.0"),
+            evaluate(
+                b"{\"schema\":1,\"rules\":[]}",
+                BUNDLED_SIG,
+                BUNDLED_PQ_SIG,
+                "1.0.0"
+            ),
             None
         );
     }
