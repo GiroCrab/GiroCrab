@@ -344,12 +344,14 @@ impl EasybankConnector {
         if let Some(c) = &self.client {
             return Ok(c.clone());
         }
-        let c = reqwest::Client::builder()
-            .cookie_provider(self.jar.clone())
-            .user_agent(super::BROWSER_UA)
-            .timeout(std::time::Duration::from_secs(60))
-            .redirect(super::same_host_redirects())
-            .build()?;
+        let c = super::http::configure_reqwest(
+            reqwest::Client::builder()
+                .cookie_provider(self.jar.clone())
+                .user_agent(super::BROWSER_UA)
+                .timeout(std::time::Duration::from_secs(60))
+                .redirect(super::same_host_redirects()),
+        )
+        .build()?;
         self.client = Some(c.clone());
         Ok(c)
     }
