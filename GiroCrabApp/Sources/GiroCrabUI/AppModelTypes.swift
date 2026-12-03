@@ -1061,6 +1061,7 @@ struct SplitCategoryRequest {
     /// never as a second alert next to the question.
     var skippedZero = 0
     var splitCount: Int { bookings.filter { $0.splitCount > 0 }.count }
+    var hasPartLoanLinks: Bool { bookings.contains { $0.parts.contains { $0.loanAccountId != nil } } }
 }
 
 extension Vault {
