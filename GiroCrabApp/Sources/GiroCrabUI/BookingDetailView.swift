@@ -122,6 +122,8 @@ struct ReceiptCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
     let booking: Booking
+    /// The standard Mac inspector shows `ReceiptControls` below the receipt's own scroll area.
+    var includesControls = true
     @State private var editing = false
     @State private var draftName = ""
     @State private var draftPurpose = ""
@@ -232,10 +234,7 @@ struct ReceiptCard: View {
                 .foregroundStyle(Theme.accent)
                 .help("Zur erstatteten Bestellung springen")
             }
-            Toggle("Geprüft", isOn: Binding(get: { booking.checked }, set: { model.setChecked($0, for: booking) }))
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .appFont(.caption)
+            if includesControls { ReceiptControls(booking: booking) }
         }
         .flatSection()
     }
@@ -311,7 +310,7 @@ struct NoteCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("Notiz", systemImage: "note.text").appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.text)
+            Label("Notiz", systemImage: "note.text").appFont(.caption, weight: .semibold).foregroundStyle(Theme.tertiary)
             TextEditor(text: $draft)
                 .id(editorID)
                 .appFont(.callout)
@@ -621,7 +620,7 @@ struct MerchantHistoryCard: View {
         // The heading opens the list of this merchant's bookings (#495).
         Button { model.focusMerchant(of: booking) } label: {
             HStack(spacing: 4) {
-                Text("Händler-Historie").appFont(.subheadline, weight: .semibold)
+                Text("Händler-Historie").appFont(.caption, weight: .semibold).foregroundStyle(Theme.tertiary)
                 Image(systemName: "chevron.right")
                     .appFont(.caption, weight: .semibold)
                     .foregroundStyle(Theme.secondary)
@@ -707,19 +706,44 @@ struct CategoryGridCard: View {
     let booking: Booking
     /// Opened categories from the top level down; nil = the booking's branch.
     @State private var openPath: [Int64]?
+    /// Live filter over the whole tree; non-empty shows the matches flat.
+    @State private var query = ""
 
     /// The booking's category's ancestors, plus the category itself when it
     /// has sub-categories.
     private var currentPath: [Int64] {
         guard let cid = booking.categoryId else { return [] }
+        var path = ancestry(of: cid)
+        if path.last == cid, model.categoryTree.node(cid)?.children == nil { path.removeLast() }
+        return path
+    }
+
+    /// The category and its ancestors, from the top level down.
+    private func ancestry(of cid: Int64) -> [Int64] {
         var path: [Int64] = []
         var next: Int64? = cid
         while let id = next, path.count < 32, let c = model.categories.first(where: { $0.id == id }) {
             path.insert(id, at: 0)
             next = c.parentId
         }
-        if path.last == cid, model.categoryTree.node(cid)?.children == nil { path.removeLast() }
         return path
+    }
+
+    /// Every category of the tree whose name contains the query, parents before children.
+    private func matches(_ nodes: [CategoryNode]) -> [CategoryNode] {
+        nodes.flatMap { node in
+            (node.category.name.localizedStandardContains(query) ? [node] : []) + matches(node.children ?? [])
+        }
+    }
+
+    /// A match: a leaf is assigned, a parent opens its branch; either ends the search.
+    private func pickMatch(_ node: CategoryNode) {
+        if node.children == nil {
+            model.setCategory(node.id, for: booking)
+        } else {
+            openPath = ancestry(of: node.id)
+        }
+        query = ""
     }
 
     /// A category with sub-categories opens the next level, a leaf is assigned.
@@ -735,7 +759,7 @@ struct CategoryGridCard: View {
         let path = openPath ?? currentPath
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Kategorie").appFont(.subheadline, weight: .semibold)
+                Text("Kategorie").appFont(.caption, weight: .semibold).foregroundStyle(Theme.tertiary)
                 Spacer()
                 Text(booking.categoryPath.isEmpty ? model.uncategorizedLabel : booking.categoryPath)
                     .appFont(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
@@ -744,6 +768,17 @@ struct CategoryGridCard: View {
             #if !os(macOS)
             suggestionBox
             #endif
+            PillSearchField(placeholder: "Suchen", text: $query)
+                .sensitive(.labels)
+            if !query.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150 * textScale), spacing: 6)], spacing: 6) {
+                    ForEach(matches(model.categoryTree)) { node in
+                        CategoryChip(category: node.category, selected: node.id == booking.categoryId, usesSystemSurface: true) {
+                            pickMatch(node)
+                        }
+                    }
+                }
+            } else {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 104 * textScale), spacing: 6)], spacing: 6) {
                 ForEach(model.categoryTree) { node in
                     CategoryChip(category: node.category, selected: node.id == path.first, usesSystemSurface: true) {
@@ -764,6 +799,7 @@ struct CategoryGridCard: View {
                     }
                 }
             }
+            }
             #if os(macOS)
             // A late suggestion must not move the category grid under the pointer.
             suggestionBox
@@ -771,25 +807,11 @@ struct CategoryGridCard: View {
             if !booking.parts.isEmpty {
                 SplitPartList(booking: booking)
             }
-            Button { model.openSplit(booking) } label: {
-                let title: LocalizedStringKey = booking.splitCount > 0 ? "Aufteilung bearbeiten …" : "Umsatz aufteilen (Splitbuchung) …"
-                Label(title, systemImage: "arrow.triangle.branch").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered).controlSize(.large)
-            Button {
-                model.openRuleEditor(from: booking)
-            } label: {
-                Label("Regel für diesen Händler erstellen …", systemImage: "wand.and.stars")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(Theme.accent)
-            .controlSize(.large)
             Text("In der Liste: C kategorisieren · R Regel erstellen")
                 .appFont(.caption2).foregroundStyle(Theme.tertiary)
         }
         .flatSection()
-        .onChange(of: booking.id) { _, _ in openPath = nil }
+        .onChange(of: booking.id) { _, _ in openPath = nil; query = "" }
     }
 
     @ViewBuilder private var suggestionBox: some View {
@@ -891,7 +913,7 @@ struct CategoryChip: View {
                 Text(title ?? category.name).appFont(.caption).lineLimit(2).sensitive(.labels)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8).padding(.vertical, 6)
+            .padding(.horizontal, 8).padding(.vertical, 4)
             .frame(maxHeight: .infinity)
             // Selected: accent fill and border, text in the normal colour – accent-
             // coloured text on an accent fill is unreadable with light accents (yellow).
@@ -902,8 +924,8 @@ struct CategoryChip: View {
             #else
             .fontWeight(selected ? .semibold : nil)
             #endif
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(selected ? Theme.selection : fill))
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(selected ? Theme.accent : border, lineWidth: selected ? 1.5 : 1))
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(selected ? Theme.selection : fill))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(selected ? Theme.accent : border, lineWidth: selected ? 1.5 : 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -931,8 +953,8 @@ struct RawDataCard: View {
             } label: {
                 HStack(spacing: 6) {
                     Label("SEPA & Bank-Rohdaten", systemImage: "doc.plaintext")
-                        .appFont(.subheadline, weight: .semibold)
-                        .foregroundStyle(Theme.text)
+                        .appFont(.caption, weight: .semibold)
+                        .foregroundStyle(Theme.tertiary)
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
                         .appFont(.caption, weight: .semibold)
@@ -1046,5 +1068,36 @@ struct MultiSelectionCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .flatSection()
+    }
+}
+
+/// „Geprüft“ and the booking's main actions: the receipt's last lines, kept outside its
+/// height-limited scroll area in the standard Mac inspector so they never scroll away.
+struct ReceiptControls: View {
+    @Environment(AppModel.self) private var model
+    let booking: Booking
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("Geprüft", isOn: Binding(get: { booking.checked }, set: { model.setChecked($0, for: booking) }))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .appFont(.caption)
+            HStack(spacing: 8) {
+                Button { model.openSplit(booking) } label: {
+                    let title: LocalizedStringKey = booking.splitCount > 0 ? "Aufteilung bearbeiten …" : "Aufteilen …"
+                    Label(title, systemImage: "arrow.triangle.branch").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                Button { model.openRuleEditor(from: booking) } label: {
+                    Label("Regel erstellen", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent)
+                .help("Regel für diesen Händler erstellen …")
+            }
+            .buttonBorderShape(.roundedRectangle(radius: 8))
+            .appFont(.callout)
+        }
     }
 }
