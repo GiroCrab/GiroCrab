@@ -1539,13 +1539,15 @@ impl TradeRepublicConnector {
             "Accept-Language",
             HeaderValue::from_static("de-DE,de;q=0.9"),
         );
-        let c = reqwest::Client::builder()
-            .cookie_provider(self.jar.clone())
-            .default_headers(h)
-            .timeout(std::time::Duration::from_secs(30))
-            .redirect(redirect)
-            .referer(false)
-            .build()?;
+        let c = super::http::configure_reqwest(
+            reqwest::Client::builder()
+                .cookie_provider(self.jar.clone())
+                .default_headers(h)
+                .timeout(std::time::Duration::from_secs(30))
+                .redirect(redirect)
+                .referer(false),
+        )
+        .build()?;
         Ok(c)
     }
 

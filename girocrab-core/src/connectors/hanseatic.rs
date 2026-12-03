@@ -746,14 +746,16 @@ fn client() -> CoreResult<reqwest::Client> {
         ACCEPT_LANGUAGE,
         HeaderValue::from_static("de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7"),
     );
-    Ok(reqwest::Client::builder()
-        .user_agent(super::BROWSER_UA)
-        .default_headers(headers)
-        .connect_timeout(std::time::Duration::from_secs(15))
-        .timeout(std::time::Duration::from_secs(60))
-        .cookie_store(true)
-        .redirect(super::same_host_redirects())
-        .build()?)
+    Ok(super::http::configure_reqwest(
+        reqwest::Client::builder()
+            .user_agent(super::BROWSER_UA)
+            .default_headers(headers)
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(60))
+            .cookie_store(true)
+            .redirect(super::same_host_redirects()),
+    )
+    .build()?)
 }
 
 #[derive(Default)]
