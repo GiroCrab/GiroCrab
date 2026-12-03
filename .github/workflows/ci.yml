@@ -141,6 +141,16 @@ jobs:
       - name: cargo deny (GiroCrabWindows)
         if: ${{ !cancelled() }}
         run: cargo deny --manifest-path GiroCrabWindows/Cargo.toml --workspace --locked check
+      # A version bump in the root Cargo.toml changes girocrab-core's version in the front ends'
+      # lockfiles too. Without them the release builds (`--locked`) fail on the tag (v0.9.1), and
+      # a root-only change does not start the Linux jobs here. `cargo deny --locked` lets it pass.
+      - name: Front-end lockfiles match the workspace (GiroCrabLinux, GiroCrabWindows)
+        if: ${{ !cancelled() }}
+        run: |
+          for m in GiroCrabLinux GiroCrabWindows; do
+            cargo metadata --locked --format-version 1 --manifest-path "$m/Cargo.toml" > /dev/null \
+              || { echo "::error file=$m/Cargo.lock::$m/Cargo.lock is out of date: cargo update -w --manifest-path $m/Cargo.toml"; exit 1; }
+          done
 
   # `rust` and `swift` deliberately run in parallel and independently: a red
   # fmt/Clippy/Rust test run must not hide the Swift build, and vice versa.
