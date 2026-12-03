@@ -514,6 +514,9 @@ QtObject {
         cancelLoad("revealBooking")
         refundBooking = null
         refundEditing = false
+        // their bookings are the previous vault's: a confirmation must not write them here
+        newCategoryRequest = null
+        splitCategoryRequest = null
         UndoManager.busy = false
         dropPendingPage()   // a "load more" page of the previous vault must not land in this list
         // a Strg+A waiting at lock or switch time must not run on the next vault's list (#1696)

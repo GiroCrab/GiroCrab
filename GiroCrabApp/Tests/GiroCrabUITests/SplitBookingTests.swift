@@ -198,6 +198,22 @@ final class SplitBookingTests: XCTestCase {
         for b in all { XCTAssertEqual(model.bookings.first { $0.id == b.id }?.categoryId, target) }
     }
 
+    /// CodeRabbit #2374: a question still open when another vault takes over (a background sync
+    /// adopting the own vault) goes with the old vault; its bookings are never written into the new one.
+    func testOpenQuestionsGoWhenTheVaultChanges() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let booking = try split(XCTUnwrap(splittable(in: model).first), in: model)
+        let target = try XCTUnwrap(model.categories.first { $0.id != booking.categoryId }).id
+        model.setCategory(target, for: [booking])
+        XCTAssertNotNil(model.splitCategoryRequest)
+        model.newCategoryRequest = NewCategoryRequest(parent: nil, bookings: [booking])
+
+        let other = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.useVault(try XCTUnwrap(other.vault), demo: true)
+        XCTAssertNil(model.splitCategoryRequest)
+        XCTAssertNil(model.newCategoryRequest)
+    }
+
     /// #1662: a 0 € split booking among the selection is left out; its note comes only after the answer.
     func testZeroSplitBookingIsLeftOutAndNotedAfterTheAnswer() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))

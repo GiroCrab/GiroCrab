@@ -2060,6 +2060,9 @@ public final class AppModel {
             cancelPsd2Enrollment()
             // pairs of the previous vault (demo ↔ own) must not stay on screen
             closeDuplicates()
+            // their bookings are the previous vault's: a confirmation must not write them here
+            newCategoryRequest = nil
+            splitCategoryRequest = nil
         }
         resetSubscriptionState()
         vault = v
