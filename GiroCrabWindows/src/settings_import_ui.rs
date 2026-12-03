@@ -5,12 +5,11 @@
 //! `upgrade_in_event_loop`.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use girocrab_core::export::{Camt053Request, ExportCsvBalanceLine, export_csv};
+use girocrab_core::export::{BookingCsvRequest, Camt053Request};
 use girocrab_core::importers::moneymoney_db::{
     MoneyMoneyDbImportOptions, MoneyMoneyDbImportProgress, MoneyMoneyImportObserver,
 };
@@ -722,43 +721,20 @@ fn account_csv(
     opts: view::CsvOptions,
     with_balance: bool,
 ) -> Result<(String, usize), String> {
-    let page = v
-        .list_transactions(BookingFilter {
-            account_ids: vec![id],
-            date_from: from.clone(),
-            date_to: to.clone(),
-            limit: 0,
-            with_balances: opts.running_balance,
+    let file = v
+        .export_booking_csv(BookingCsvRequest {
+            filter: BookingFilter {
+                account_ids: vec![id],
+                date_from: from.clone(),
+                date_to: to.clone(),
+                ..Default::default()
+            },
+            columns: view::csv_columns(opts),
+            current_balance: with_balance,
             ..Default::default()
         })
         .map_err(|e| e.to_string())?;
-    let balances: HashMap<i64, i64> = page
-        .running_balances
-        .iter()
-        .map(|b| (b.booking_id, b.balance_cents))
-        .collect();
-    let mut list = page.transactions;
-    list.sort_by(|a, b| a.booking_date.cmp(&b.booking_date).then(a.id.cmp(&b.id)));
-    let balance_lines = if with_balance {
-        v.list_accounts()
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .filter(|a| a.id == id)
-            .map(|a| ExportCsvBalanceLine {
-                name: a.name,
-                balance_cents: a.balance_cents,
-                currency: a.currency,
-                date: a.balance_date,
-            })
-            .collect()
-    } else {
-        vec![]
-    };
-    let rows = view::export_rows(&list, &balances);
-    Ok((
-        export_csv(rows, view::csv_columns(opts), balance_lines),
-        list.len(),
-    ))
+    Ok((file.text, file.booking_count as usize))
 }
 
 fn wire_export(win: &MainWindow) {

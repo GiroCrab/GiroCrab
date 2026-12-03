@@ -393,42 +393,18 @@ struct ExportFileDocument: FileDocument {
 }
 
 enum BookingExportBuilder {
-    /// Excel CSV with optional Tagessaldo column and Kontostand header lines.
-    /// Order, purpose line and balance edges are prepared here; formatting and the
-    /// formula guard live in the core (`export_csv`).
-    static func csv(_ report: PrintReport, options: ExportOptions) -> String {
-        let rows = PrintReportBuilder.rows(report.rows, options: options.asPrintOptions)
-        var lines: [ExportCsvBalanceLine] = []
-        if options.showCurrentBalance {
-            let ids = Set(rows.map(\.accountId))
-            lines = report.accounts.filter { ids.contains($0.id) }.sorted { $0.name < $1.name }.map {
-                ExportCsvBalanceLine(name: $0.name, balanceCents: $0.balanceCents, currency: $0.currency,
-                                     date: $0.balanceDate)
-            }
-        }
-        let balances = options.showDailyBalance ? report.dailyBalances[0] : nil
-        let out = rows.enumerated().map { i, r -> ExportCsvRow in
-            var dayBalance: Int64?
-            if let balances {
-                // Balance on the last row of a day (in output order).
-                let next = i + 1 < rows.count ? rows[i + 1].date : nil
-                let prev = i > 0 ? rows[i - 1].date : nil
-                let edge = options.newestFirst ? prev != r.date : next != r.date
-                dayBalance = edge ? balances[r.date] : nil
-            }
-            return ExportCsvRow(
-                date: r.date, accountName: r.accountName, counterparty: r.counterparty,
-                counterpartyIban: r.counterpartyIban,
-                purpose: PrintReportBuilder.displayPurpose(r, firstLineOnly: options.firstLineOnly),
-                category: r.category, note: r.note, tags: r.tagNames.joined(separator: ", "), amountCents: r.amountCents, currency: r.currency,
-                dayBalanceCents: dayBalance,
-                balanceCents: report.runningBalances[r.id])
+    static func csvRequest(filter: BookingFilter, bookingIDs: Set<Int64>?, options: ExportOptions) -> BookingCsvRequest {
+        let direction: BookingDirection = switch options.direction {
+        case .all: .all
+        case .income: .income
+        case .expenses: .expense
         }
         let columns = ExportCsvColumns(category: options.showCategory, note: options.showNote,
-                                       dailyBalance: options.showDailyBalance,
-                                       runningBalance: options.showRunningBalance,
+                                       dailyBalance: options.showDailyBalance, runningBalance: options.showRunningBalance,
                                        iban: options.showIban, tags: options.showTags)
-        return exportCsv(rows: out, columns: columns, balanceLines: lines)
+        return BookingCsvRequest(filter: filter, bookingIds: bookingIDs.map { Array($0) },
+                                 direction: direction, columns: columns, currentBalance: options.showCurrentBalance,
+                                 firstLineOnly: options.firstLineOnly, newestFirst: options.newestFirst)
     }
 
     /// CAMT.053 cannot state a balance after today: the core caps the end date,

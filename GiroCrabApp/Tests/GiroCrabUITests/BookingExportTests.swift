@@ -23,50 +23,26 @@ final class BookingExportTests: XCTestCase {
         return r
     }
 
-    func testCSVIncludesDailyBalanceAndEscapes() throws {
-        var o = ExportOptions()
-        o.format = .csv
-        o.showDailyBalance = true
-        o.showCurrentBalance = true
-        o.newestFirst = false
-        let csv = BookingExportBuilder.csv(report(), options: o)
-        XCTAssertTrue(csv.hasPrefix("\u{FEFF}"))
-        XCTAssertTrue(csv.contains("# Giro;10000,00;EUR;2025-03-31"))
-        XCTAssertTrue(csv.contains("Tagessaldo"))
-        XCTAssertTrue(csv.contains("Supermarkt <Nord>"))
-        let lines = csv.split(separator: "\r\n").map(String.init)
-        let day1 = try XCTUnwrap(lines.first { $0.hasPrefix("2025-03-01") })
-        let day2 = try XCTUnwrap(lines.first { $0.hasPrefix("2025-03-02") })
-        XCTAssertTrue(day1.contains(";10045,99"))
-        XCTAssertTrue(day2.contains(";10000,00"))
-    }
-
-    func testCSVWithoutBalancesOmitsColumns() {
-        var o = ExportOptions()
-        o.format = .csv
-        o.showDailyBalance = false
-        o.showCurrentBalance = false
-        o.showNote = false
-        let csv = BookingExportBuilder.csv(report(), options: o)
-        XCTAssertFalse(csv.contains("Tagessaldo"))
-        XCTAssertFalse(csv.contains("\u{FEFF}# "))
-        XCTAssertFalse(csv.contains("Wocheneinkauf"))
-    }
-
-    func testCSVRunningBalanceColumn() throws {
-        var o = ExportOptions()
-        o.format = .csv
-        o.showRunningBalance = true
-        var r = report()
-        r.runningBalances = [1: 1_004_599]
-        let csv = BookingExportBuilder.csv(r, options: o)
-        let lines = csv.split(separator: "\r\n").map(String.init)
-        XCTAssertTrue(try XCTUnwrap(lines.first { $0.contains("Datum;") }).hasSuffix(";Betrag;Währung;Saldo"))
-        XCTAssertTrue(try XCTUnwrap(lines.first { $0.hasPrefix("2025-03-01") }).hasSuffix(";EUR;10045,99"))
-        // no balance known (e.g. pending): empty cell
-        XCTAssertTrue(try XCTUnwrap(lines.first { $0.hasPrefix("2025-03-02") }).hasSuffix(";EUR;"))
-        o.showRunningBalance = false
-        XCTAssertFalse(BookingExportBuilder.csv(r, options: o).contains("Saldo"))
+    func testCSVRequestUsesCoreForSelectionAndColumns() async throws {
+        let model = demoModel()
+        let bookings = try await demoBookings(model)
+        let booking = try XCTUnwrap(bookings.first)
+        var options = ExportOptions()
+        options.format = .csv
+        options.showIban = true
+        options.showNote = true
+        let request = BookingExportBuilder.csvRequest(filter: BookingFilter(accountIds: [booking.accountId],
+                                                                            categoryId: nil, includeSubcategories: false,
+                                                                            uncategorizedOnly: false, search: nil,
+                                                                            dateFrom: nil, dateTo: nil, limit: 0, offset: 0,
+                                                                            scope: .all, merchantKey: nil, direction: .all,
+                                                                            checked: nil, wholeDays: false),
+                                                       bookingIDs: [booking.id], options: options)
+        let result = try await model.vaultOffMain { try $0.exportBookingCsv(request: request) }
+        let file = try XCTUnwrap(result)
+        XCTAssertEqual(file.bookingCount, 1)
+        XCTAssertTrue(file.text.hasPrefix("\u{FEFF}Datum;Konto;Name;IBAN;Verwendungszweck;Kategorie;Notiz;"))
+        XCTAssertTrue(file.filename.hasSuffix(".csv"))
     }
 
     /// The balance after each exported booking walks back by its amount (#577).
@@ -211,20 +187,6 @@ final class BookingExportTests: XCTestCase {
 
     // MARK: - CSV / XML edge cases, files
 
-    /// Field rules are tested in the core (`export::tests`); here the app's wiring.
-    func testCSVFormulaGuard() {
-        var r = report()
-        r.accounts = [PrintAccount(id: 10, name: "=HYPERLINK(\"x\")", iban: "", balanceCents: 0,
-                                   balanceDate: "2025-03-31", currency: "EUR", owner: "")]
-        var o = ExportOptions()
-        o.format = .csv
-        o.showCurrentBalance = true
-        r.rows.append(PrintRow(id: 3, accountId: 10, accountName: "Giro", date: "2025-03-03", amountCents: -100,
-                               counterparty: "-2+3", purpose: "x", category: ""))
-        let csv = BookingExportBuilder.csv(r, options: o)
-        XCTAssertTrue(csv.contains("# \"'=HYPERLINK(\"\"x\"\")\";"), csv)
-        XCTAssertTrue(csv.contains(";'-2+3;"), csv)
-    }
 
     func testEscapeDropsXMLForbiddenControlCharacters() {
         XCTAssertEqual(PrintReportBuilder.esc("a\u{0}b\u{1F}c\u{FFFE}"), "abc")

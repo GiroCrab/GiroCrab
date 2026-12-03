@@ -250,6 +250,14 @@ Sheet {
         if (!accountIDs.length) { previewCount = 0; return }
         previewCount = null
         const preset = period(o)
+        if (o.format === "csv") {
+            BookingExport.loadCsv(accountIDs, preset, bookingIDs, o, count => {
+                if (gen === previewGeneration) previewCount = count
+            }, () => {
+                if (gen === previewGeneration) previewCount = 0
+            }, true)
+            return
+        }
         BookingExport.loadExportBookings(accountIDs, preset, bookingIDs, o, BookingExport.isCamt(o.format), (bookings, balances, tagNote) => {
             if (gen !== previewGeneration) return
             previewCount = BookingExport.exportReport(bookings, accountIDs, preset, bookingIDs, o, tagNote).rows.length

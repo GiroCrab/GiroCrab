@@ -364,8 +364,8 @@ fn csv_export_lists_tags_guarded() {
     let u = v.create_tag("Urlaub".into(), String::new()).unwrap().id;
     v.set_booking_tags(ids[0], vec![t, u]).unwrap();
     let csv = v.export_bookings_csv(BookingFilter::default()).unwrap();
-    assert!(csv.contains(";Währung;Tags\r\n"), "{csv}");
-    assert!(csv.contains(";EUR;'=Steuer, Urlaub\r\n"), "{csv}");
+    assert!(csv.contains(";Tags;Betrag;Währung\r\n"), "{csv}");
+    assert!(csv.contains(";'=Steuer, Urlaub;"), "{csv}");
 }
 
 #[test]

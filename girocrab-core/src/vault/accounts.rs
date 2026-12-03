@@ -541,8 +541,16 @@ impl Vault {
 
     pub fn list_accounts(&self) -> Result<Vec<Account>, CoreError> {
         let db = self.db()?;
+        Self::list_accounts_locked(&db)
+    }
+}
+
+impl Vault {
+    pub(super) fn list_accounts_locked(
+        db: &rusqlite::Connection,
+    ) -> Result<Vec<Account>, CoreError> {
         // Sachwerte (#87): a stored value from an earlier day is recomputed first
-        crate::assets::refresh_balances_if_stale(&db)?;
+        crate::assets::refresh_balances_if_stale(db)?;
         let mut stmt = db.prepare(&format!(
             "SELECT a.id, a.connection_id, c.connector, a.group_id, a.name, a.bank_name, a.owner, a.iban, a.account_number,
                     a.currency, a.kind, a.balance_cents, a.balance_date, a.sf_symbol, a.sort_order,
@@ -625,7 +633,7 @@ impl Vault {
         })?;
         let mut accounts = rows.collect::<Result<Vec<_>, _>>()?;
         // a subgroup of an excluded group is excluded too
-        let excluded = crate::user_groups::excluded_from_total(&db)?;
+        let excluded = crate::user_groups::excluded_from_total(db)?;
         if !excluded.is_empty() {
             for a in accounts.iter_mut() {
                 if a.user_group_uuid
@@ -648,13 +656,16 @@ impl Vault {
                 && a.transaction_count > 0
                 && !(a.balance_derived && a.opening_balance_cents.is_some())
         }) {
-            if let Some(open) = crate::connectors::card_open_balance(&db, a.id)? {
+            if let Some(open) = crate::connectors::card_open_balance(db, a.id)? {
                 a.balance_cents = open;
             }
         }
         Ok(accounts)
     }
+}
 
+#[uniffi::export]
+impl Vault {
     /// Sidebar data: groups with their accounts and summed balances.
     pub fn list_account_groups(&self) -> Result<Vec<AccountGroup>, CoreError> {
         let accounts = self.list_accounts()?;

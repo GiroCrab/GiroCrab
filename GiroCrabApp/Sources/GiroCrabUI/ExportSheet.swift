@@ -480,6 +480,14 @@ struct ExportSheet: View {
         }
         previewCount = nil
         do {
+            if key.options.format == .csv {
+                let filter = model.exportFilter(accountIDs: key.accountIDs, period: period(for: key.options), options: key.options)
+                let request = BookingExportBuilder.csvRequest(filter: filter, bookingIDs: key.bookingIDs, options: key.options)
+                guard let count = try await model.vaultOffMain({ try $0.countBookingCsv(request: request) }),
+                      !Task.isCancelled, key == previewKey else { return }
+                previewCount = Int(count)
+                return
+            }
             guard let bookings = try await loadBookings(accountIDs: key.accountIDs, bookingIDs: key.bookingIDs,
                                                         options: key.options)?.bookings,
                   !Task.isCancelled, key == previewKey else { return }
@@ -576,6 +584,14 @@ struct ExportSheet: View {
     private func buildFileOptional(accountIDs: [Int64], bookingIDs: Set<Int64>?,
                                    options: ExportOptions) async throws -> (data: Data, filename: String)? {
         let period = period(for: options)
+        if options.format == .csv {
+            let filter = model.exportFilter(accountIDs: accountIDs, period: period, options: options)
+            let request = BookingExportBuilder.csvRequest(filter: filter, bookingIDs: bookingIDs, options: options)
+            guard let file = try await model.vaultOffMain({ try $0.exportBookingCsv(request: request) }) else {
+                throw CancellationError()
+            }
+            return file.bookingCount > 0 ? (Data(file.text.utf8), file.filename) : nil
+        }
         // nil = vault locked or swapped while loading: nothing to export.
         guard let loaded = try await loadBookings(accountIDs: accountIDs, bookingIDs: bookingIDs, options: options,
                                                   withBalances: options.format == .csv && options.showRunningBalance) else {
@@ -589,7 +605,7 @@ struct ExportSheet: View {
         report.logoDataURI = nil
         report = BookingExportBuilder.prepareStatement(report)
         let print = options.asPrintOptions
-        let needsDaily = options.format == .pdf || (options.showDailyBalance && !options.format.isCamt)
+        let needsDaily = options.format == .pdf
         if needsDaily, let earliest = report.rows.map(\.date).min() {
             let ids = Array(Set(report.rows.map(\.accountId))).sorted()
             guard let balances = try await model.loadDailyBalances(accountIds: ids, from: earliest) else {
@@ -601,7 +617,7 @@ struct ExportSheet: View {
         let data: Data
         switch options.format {
         case .csv:
-            data = Data(BookingExportBuilder.csv(report, options: options).utf8)
+            throw ExportError.unsupported
         case .camt053v08, .camt053v02:
             guard accountIDs.count == 1, let accountID = accountIDs.first else {
                 throw ExportError.camtMultiAccount
