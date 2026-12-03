@@ -606,3 +606,38 @@ fn booking_delivered_again_under_its_reference_stays_one() {
     assert_eq!(s.transactions_imported, 1);
     assert_eq!(ext_ids(&v).len(), 2);
 }
+
+#[test]
+fn repeated_delivery_does_not_shift_the_ids_of_identical_bookings() {
+    let (v, conn) = setup();
+    let older = |r: &str| RemoteTransaction {
+        external_id: format!("camt:{r}"),
+        ..card_fee("0000")
+    };
+    let mut first = vec![older("R1"), older("R2")];
+    first[0].booking_date = "2026-11-02".into();
+    first[1].booking_date = "2026-10-02".into();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(first)).unwrap();
+    // two identical fees under both reused references, R1 repeated on a second page
+    let fee = |r: &str| RemoteTransaction {
+        external_id: format!("camt:{r}"),
+        ..card_fee("1111")
+    };
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![fee("R1"), fee("R1"), fee("R2")]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 2);
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![fee("R1"), fee("R2")]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v).len(), 4);
+}

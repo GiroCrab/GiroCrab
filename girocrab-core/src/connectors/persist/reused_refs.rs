@@ -74,13 +74,26 @@ pub(super) fn separate_reused_camt_refs(
     let mut account_ids: HashMap<String, Option<i64>> = HashMap::new();
     let mut first: HashMap<(String, String), Content> = HashMap::new();
     let mut occurrences: HashMap<String, ContentIds> = HashMap::new();
-    let mut separated: HashMap<(String, String, String), String> = HashMap::new();
+    let mut allocated: HashMap<(String, String, String), String> = HashMap::new();
     for t in transactions.iter_mut() {
-        // every booking counts, so an id is the same whichever of them got the reference
-        let content_id = occurrences
-            .entry(t.account_ref.clone())
-            .or_default()
-            .next(t);
+        // Every booking counts, so an id is the same whichever of them got the
+        // reference; a delivery repeated on a second page counts once.
+        let delivery = (
+            t.account_ref.clone(),
+            t.external_id.clone(),
+            t.content_key(),
+        );
+        let content_id = match allocated.get(&delivery) {
+            Some(id) => id.clone(),
+            None => {
+                let id = occurrences
+                    .entry(t.account_ref.clone())
+                    .or_default()
+                    .next(t);
+                allocated.insert(delivery, id.clone());
+                id
+            }
+        };
         if !t.external_id.starts_with(CAMT_ID_PREFIX) {
             continue;
         }
@@ -119,12 +132,7 @@ pub(super) fn separate_reused_camt_refs(
             }
         };
         if other {
-            let repeat = (
-                t.account_ref.clone(),
-                t.external_id.clone(),
-                t.content_key(),
-            );
-            t.external_id = separated.entry(repeat).or_insert(content_id).clone();
+            t.external_id = content_id;
         }
     }
     Ok(())
