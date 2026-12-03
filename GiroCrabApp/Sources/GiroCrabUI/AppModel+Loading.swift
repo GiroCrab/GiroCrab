@@ -825,7 +825,7 @@ extension AppModel {
         case .bank(let key): accountIDs = chosen.isEmpty ? bankGroup(for: key)?.accounts.map(\.id) ?? [] : chosen
         case .userGroup(let uuid): accountIDs = chosen.isEmpty ? userGroupAccountIDs(uuid) : chosen
         case .category(let id): category = id; accountIDs = chosen
-        case .uncategorized: uncategorized = true; accountIDs = chosen
+        case .uncategorized: uncategorized = true; accountIDs = uncategorizedAccountIDs(chosen)
         case .allAccounts: accountIDs = chosen
         case .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth, .none: break
         }
@@ -1406,7 +1406,8 @@ extension AppModel {
     /// selected period and the same status, type, amount and account filters as the category sums (#1439).
     /// Until the first count has loaded, the accounts' own counts (all time) stand in.
     var uncategorizedCount: Int {
-        uncategorizedFilteredCount ?? allAccounts.filter { $0.kind != .loan }.reduce(0) { $0 + Int($1.uncategorizedCount) }
+        uncategorizedFilteredCount ?? allAccounts.filter { $0.kind != .loan && (showArchivedAccounts || !$0.isArchived) }
+            .reduce(0) { $0 + Int($1.uncategorizedCount) }
     }
 
     /// The query behind the badge: what the „Ohne Kategorie“ list loads (`currentFilter`, which leaves out detected own
@@ -1426,11 +1427,20 @@ extension AppModel {
     func uncategorizedCountFilter(_ query: CategorySumQuery) -> BookingFilter {
         let (from, to, sums) = (query.from, query.to, query.filter)
         return BookingFilter(
-            accountIds: sums.accounts, categoryId: nil, includeSubcategories: true, uncategorizedOnly: true,
+            accountIds: uncategorizedAccountIDs(sums.accounts), categoryId: nil, includeSubcategories: true, uncategorizedOnly: true,
             search: nil, dateFrom: from, dateTo: to, limit: 1, offset: 0, scope: .all,
             merchantKey: nil, direction: sums.direction, checked: sums.checked, wholeDays: true,
             tagIds: sums.tagIDs, untaggedOnly: sums.untaggedOnly,
             amountMinCents: sums.amount.minCents, amountMaxCents: sums.amount.maxCents)
+    }
+
+    /// The accounts „Ohne Kategorie“ lists and counts: the chosen ones; with none chosen, while the sidebar
+    /// hides archived accounts (switched off, no longer fetched), only the active ones (#2317).
+    /// Empty = all accounts, as before, also when every account is archived.
+    private func uncategorizedAccountIDs(_ chosen: [Int64]) -> [Int64] {
+        guard chosen.isEmpty, !showArchivedAccounts, hasArchivedAccounts else { return chosen }
+        let active = allAccounts.filter { !$0.isArchived }.map(\.id)
+        return active.isEmpty ? chosen : active
     }
 
     /// Everyday spending this month (never includes ETF plans / perks).
