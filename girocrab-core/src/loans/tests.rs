@@ -682,9 +682,49 @@ fn split_part_loan_link_drives_balance_preview_and_status() {
     );
     // unlinking a part whose previous loan is now Cash must succeed without NotFound
     v.set_split_part_loan(rewe, p1, None).unwrap();
+
+    // USD split part cannot be assigned to a EUR loan, while unlinking an existing mismatched
+    // part link still succeeds (#2345, #2335)
+    let usd_tx = {
+        let db = v.db().unwrap();
+        let g: i64 = db
+            .query_row("SELECT id FROM account_groups LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        db.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, kind, currency)
+             VALUES (?1, 'usd-split', 'USD-Konto', 'checking', 'USD')",
+            [g],
+        )
+        .unwrap();
+        let usd_acc = db.last_insert_rowid();
+        db.execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, currency, counterparty)
+             VALUES (?1, 'usd-split-1', '2026-09-20', -4000, 'USD', 'US Shop')",
+            [usd_acc],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    v.set_transaction_splits(usd_tx, vec![part(-25_00), part(-15_00)])
+        .unwrap();
+    let usd_p1 = v.list_transaction_splits(usd_tx).unwrap()[0].uuid.clone();
+    let err = v
+        .set_split_part_loan(usd_tx, usd_p1.clone(), Some(loan_b))
+        .unwrap_err();
+    assert!(err.to_string().contains("Währung"), "{err}");
+    // pre-existing mismatched link can still be unlinked cleanly
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO loan_links(transaction_id, part_uuid, loan_account_id, source)
+             VALUES (?1, ?2, ?3, 'manual')",
+            params![usd_tx, &usd_p1, loan_b],
+        )
+        .unwrap();
+    v.set_split_part_loan(usd_tx, usd_p1, None).unwrap();
 }
 
-/// #2345: split-part loan links and unlinks merge cleanly between devices and from v56 vaults.
+/// #2345: split-part loan links and unlinks merge cleanly in BOTH directions via `updated_ms`.
 #[test]
 fn merge_takes_over_split_part_loan_links_and_exclusions() {
     let (a, pa) = temp_vault();
@@ -707,22 +747,51 @@ fn merge_takes_over_split_part_loan_links_and_exclusions() {
     let expected = a.list_manual_loans().unwrap()[0].status.clone();
     drop(a);
 
-    let (b, _pb) = temp_vault();
+    let (b, pb) = temp_vault();
     let path_a = pa.join("loans.db").to_string_lossy().to_string();
+    let path_b = pb.join("loans.db").to_string_lossy().to_string();
     b.merge_other_vault(path_a.clone(), vec![7u8; 32]).unwrap();
     assert_eq!(b.list_manual_loans().unwrap()[0].status, expected);
     assert_eq!(b.list_loan_links().unwrap().len(), 2);
 
-    // unlink part 1 on B (`excluded`) and merge A again: B's exclusion stays
+    // unlink part 1 on B (`excluded`, newer `updated_ms`) and merge A into B: B's exclusion stays
     let b_rewe = b.list_loan_links().unwrap()[0].transaction_id;
     b.set_split_part_loan(b_rewe, p1.clone(), None).unwrap();
     assert_eq!(b.list_loan_links().unwrap().len(), 1);
-    b.merge_other_vault(path_a, vec![7u8; 32]).unwrap();
+    b.merge_other_vault(path_a.clone(), vec![7u8; 32]).unwrap();
     let links = b.list_loan_links().unwrap();
     assert_eq!(links.len(), 1);
     assert_eq!(links[0].part_uuid, p2);
     assert_eq!(
         b.list_manual_loans().unwrap()[0].status.remaining_cents,
         980_00
+    );
+    drop(b);
+
+    // reverse direction: A (still holding older `manual` link on p1) merges B (newer `excluded`):
+    // B's unlink reaches A and restores A's loan balance to 980,00 €
+    let a = Vault::open(path_a.clone(), vec![7u8; 32]).unwrap();
+    a.merge_other_vault(path_b.clone(), vec![7u8; 32]).unwrap();
+    let a_links = a.list_loan_links().unwrap();
+    assert_eq!(a_links.len(), 1);
+    assert_eq!(a_links[0].part_uuid, p2);
+    assert_eq!(
+        a.list_manual_loans().unwrap()[0].status.remaining_cents,
+        980_00
+    );
+
+    // later explicit re-link on A (even newer `updated_ms`) propagates back to B
+    a.set_split_part_loan(rewe, p1.clone(), Some(loan)).unwrap();
+    assert_eq!(
+        a.list_manual_loans().unwrap()[0].status.remaining_cents,
+        950_00
+    );
+    drop(a);
+    let b = Vault::open(path_b, vec![7u8; 32]).unwrap();
+    b.merge_other_vault(path_a, vec![7u8; 32]).unwrap();
+    assert_eq!(b.list_loan_links().unwrap().len(), 2);
+    assert_eq!(
+        b.list_manual_loans().unwrap()[0].status.remaining_cents,
+        950_00
     );
 }

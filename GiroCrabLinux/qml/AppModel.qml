@@ -889,7 +889,7 @@ QtObject {
                 days.push(current)
             }
             current.bookings.push(b)
-            current.sum += b.amount_cents
+            current.sum += (b.shown_cents !== null && b.shown_cents !== undefined) ? b.shown_cents : b.amount_cents
         }
         dayGroups = days
         const items = []

@@ -1089,11 +1089,17 @@ CREATE TABLE loan_links (
 CREATE INDEX loan_links_loan ON loan_links(loan_account_id);
 "#;
 
-/// Step 57 (#2345): optional split-part identity on `loan_links` ('' = whole booking)
-/// with composite primary key `(transaction_id, part_uuid)`. Rebuilds `loan_links`
+/// Step 57 (#2345): optional split-part identity (`part_uuid`, '' = whole booking),
+/// edit timestamp (`updated_ms`) for bidirectional sync-merge ordering, and composite
+/// primary key `(transaction_id, part_uuid)` on `loan_links`. Rebuilds `loan_links`
 /// identically for fresh and upgraded vaults. Idempotent.
 fn loan_link_parts(conn: &Connection) -> CoreResult<()> {
     if has_column(conn, "main", "loan_links", "part_uuid")? {
+        if !has_column(conn, "main", "loan_links", "updated_ms")? {
+            conn.execute_batch(
+                "ALTER TABLE loan_links ADD COLUMN updated_ms INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
         return Ok(());
     }
     conn.execute_batch(
@@ -1102,10 +1108,11 @@ fn loan_link_parts(conn: &Connection) -> CoreResult<()> {
              part_uuid       TEXT    NOT NULL DEFAULT '',
              loan_account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
              source          TEXT    NOT NULL DEFAULT 'manual',
+             updated_ms      INTEGER NOT NULL DEFAULT 0,
              PRIMARY KEY (transaction_id, part_uuid)
          );
-         INSERT INTO loan_links_v57(transaction_id, part_uuid, loan_account_id, source)
-             SELECT transaction_id, '', loan_account_id, source FROM loan_links;
+         INSERT INTO loan_links_v57(transaction_id, part_uuid, loan_account_id, source, updated_ms)
+             SELECT transaction_id, '', loan_account_id, source, 0 FROM loan_links;
          DROP TABLE loan_links;
          ALTER TABLE loan_links_v57 RENAME TO loan_links;
          CREATE INDEX loan_links_loan ON loan_links(loan_account_id);",

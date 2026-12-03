@@ -1088,7 +1088,10 @@ pub(crate) fn enforce_split_rules_on(
     )?;
     let excluded = conn.execute(
         &format!(
-            "UPDATE loan_links SET source = 'excluded' WHERE part_uuid = '' AND source = 'manual' AND transaction_id IN {split}"
+            "UPDATE loan_links
+                SET source = 'excluded',
+                    updated_ms = MAX(updated_ms + 1, (SELECT splits_ms FROM transactions WHERE id = loan_links.transaction_id))
+              WHERE part_uuid = '' AND source = 'manual' AND transaction_id IN {split}"
         ),
         [],
     )?;

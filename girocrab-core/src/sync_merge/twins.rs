@@ -691,20 +691,38 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
         crate::document_links::MOVE_ACCOUNT_SQL,
         params![twin, bank, mark],
     )?;
-    let cp = counterpart.replace("{col}", "loan_links.transaction_id");
-    // Part-level loan links only move when the counterpart holds that split part (#2345).
-    conn.execute(
-        &format!(
-            "UPDATE OR IGNORE loan_links SET transaction_id = {cp}
-              WHERE transaction_id IN (SELECT id FROM transactions WHERE account_id = ?1)
-                AND {cp} IS NOT NULL
-                AND (loan_links.part_uuid = ''
-                     OR EXISTS (SELECT 1 FROM transaction_splits sp
-                                 WHERE sp.transaction_id = {cp}
-                                   AND sp.uuid = loan_links.part_uuid))"
-        ),
-        params![twin, bank],
-    )?;
+    // Loan links follow the exact recorded booking mapping (`folded_bookings` / `booking_map`)
+    // just like `document_links`, so twin bookings sharing an import fingerprint hand over
+    // their part links to their own paired bank booking (#2345); part-level links only move
+    // when the destination still holds that split part.
+    let loan_txs: Vec<i64> = conn
+        .prepare(
+            "SELECT DISTINCT transaction_id FROM loan_links
+              WHERE transaction_id IN (SELECT id FROM transactions WHERE account_id = ?1)",
+        )?
+        .query_map([twin], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for old in loan_txs {
+        let recorded: Option<i64> = conn
+            .query_row(
+                "SELECT copy_id FROM main.folded_bookings WHERE booking_id = ?1",
+                [old],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let copy = recorded.or_else(|| booking_map.get(&old).copied());
+        if let Some(copy) = copy.filter(|copy| *copy != old) {
+            conn.execute(
+                "UPDATE OR IGNORE loan_links SET transaction_id = ?2
+                  WHERE transaction_id = ?1
+                    AND (part_uuid = ''
+                         OR EXISTS (SELECT 1 FROM transaction_splits sp
+                                     WHERE sp.transaction_id = ?2
+                                       AND sp.uuid = loan_links.part_uuid))",
+                params![old, copy],
+            )?;
+        }
+    }
     // so do securities transactions paid from one of its bookings (#1463 review)
     conn.execute(
         &format!(

@@ -527,12 +527,17 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
     } else {
         "''"
     };
+    let stamp_col = if crate::schema::has_column(conn, "other", "loan_links", "updated_ms")? {
+        "l.updated_ms"
+    } else {
+        "0"
+    };
     let mut st = conn.prepare(&format!(
-        "SELECT t.account_id, t.external_id, t.import_fp, {part_col}, l.loan_account_id, l.source
+        "SELECT t.account_id, t.external_id, t.import_fp, {part_col}, l.loan_account_id, l.source, {stamp_col}
            FROM other.loan_links l JOIN other.transactions t ON t.id = l.transaction_id
           WHERE l.source != 'rule' AND t.deleted_ms IS NULL"
     ))?;
-    let rows: Vec<(i64, String, String, String, i64, String)> = st
+    let rows: Vec<(i64, String, String, String, i64, String, i64)> = st
         .query_map([], |r| {
             Ok((
                 r.get(0)?,
@@ -541,10 +546,11 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
                 r.get(3)?,
                 r.get(4)?,
                 r.get(5)?,
+                r.get(6)?,
             ))
         })?
         .collect::<Result<_, _>>()?;
-    for (oacc, ext, fp, part_uuid, oloan, source) in rows {
+    for (oacc, ext, fp, part_uuid, oloan, source, other_ms) in rows {
         let (Some(acc), Some(loan)) = (acc_map.get(&oacc), acc_map.get(&oloan)) else {
             continue;
         };
@@ -606,10 +612,33 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
                 same_currency(&tx_currency, &loan_currency)
             };
             if currency_ok {
-                conn.execute(
-                    "INSERT OR IGNORE INTO loan_links(transaction_id, part_uuid, loan_account_id, source) VALUES (?1, ?2, ?3, ?4)",
-                    params![tx, part_uuid, loan, source],
-                )?;
+                let local: Option<(String, i64)> = conn
+                    .prepare_cached(
+                        "SELECT source, updated_ms FROM loan_links
+                          WHERE transaction_id = ?1 AND part_uuid = ?2",
+                    )?
+                    .query_row(params![tx, &part_uuid], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                match local {
+                    None => {
+                        conn.execute(
+                            "INSERT INTO loan_links(transaction_id, part_uuid, loan_account_id, source, updated_ms)
+                             VALUES (?1, ?2, ?3, ?4, ?5)",
+                            params![tx, part_uuid, loan, source, other_ms],
+                        )?;
+                    }
+                    // Newer user decision wins across devices (both unlink -> manual and manual -> unlink);
+                    // any user decision beats a local automatic rule link.
+                    Some((local_src, local_ms)) if local_src == "rule" || other_ms > local_ms => {
+                        conn.execute(
+                            "UPDATE loan_links
+                                SET loan_account_id = ?3, source = ?4, updated_ms = ?5
+                              WHERE transaction_id = ?1 AND part_uuid = ?2",
+                            params![tx, part_uuid, loan, source, other_ms],
+                        )?;
+                    }
+                    Some(_) => {}
+                }
             }
         }
     }
@@ -977,9 +1006,15 @@ impl Vault {
                         "Aufgeteilte Buchungen lassen sich keinem Darlehen zuordnen. Entfernen Sie zuerst die Aufteilung.",
                     )));
                 }
+                let now = crate::dates::now_ms();
                 tx.execute(
-                    "INSERT OR REPLACE INTO loan_links(transaction_id, part_uuid, loan_account_id, source) VALUES (?1, '', ?2, 'manual')",
-                    params![transaction_id, loan],
+                    "INSERT INTO loan_links(transaction_id, part_uuid, loan_account_id, source, updated_ms)
+                     VALUES (?1, '', ?2, 'manual', ?3)
+                     ON CONFLICT(transaction_id, part_uuid) DO UPDATE SET
+                         loan_account_id = excluded.loan_account_id,
+                         source = excluded.source,
+                         updated_ms = MAX(loan_links.updated_ms + 1, excluded.updated_ms)",
+                    params![transaction_id, loan, now],
                 )?;
                 refresh(&tx, loan)?;
             }
@@ -987,8 +1022,10 @@ impl Vault {
                 if let Some((_, src)) = &previous {
                     if src != "excluded" {
                         tx.execute(
-                            "UPDATE loan_links SET source = 'excluded' WHERE transaction_id = ?1 AND part_uuid = ''",
-                            [transaction_id],
+                            "UPDATE loan_links
+                                SET source = 'excluded', updated_ms = MAX(updated_ms + 1, ?2)
+                              WHERE transaction_id = ?1 AND part_uuid = ''",
+                            params![transaction_id, crate::dates::now_ms()],
                         )?;
                     }
                     // another loan's expression may claim it now
@@ -1071,9 +1108,15 @@ impl Vault {
                         "Buchung und Darlehenskonto müssen dieselbe Währung haben.",
                     )));
                 }
+                let now = crate::dates::now_ms();
                 tx.execute(
-                    "INSERT OR REPLACE INTO loan_links(transaction_id, part_uuid, loan_account_id, source) VALUES (?1, ?2, ?3, 'manual')",
-                    params![transaction_id, &part_uuid, loan],
+                    "INSERT INTO loan_links(transaction_id, part_uuid, loan_account_id, source, updated_ms)
+                     VALUES (?1, ?2, ?3, 'manual', ?4)
+                     ON CONFLICT(transaction_id, part_uuid) DO UPDATE SET
+                         loan_account_id = excluded.loan_account_id,
+                         source = excluded.source,
+                         updated_ms = MAX(loan_links.updated_ms + 1, excluded.updated_ms)",
+                    params![transaction_id, &part_uuid, loan, now],
                 )?;
                 refresh(&tx, loan)?;
             }
@@ -1082,8 +1125,10 @@ impl Vault {
                     && src != "excluded"
                 {
                     tx.execute(
-                        "UPDATE loan_links SET source = 'excluded' WHERE transaction_id = ?1 AND part_uuid = ?2",
-                        params![transaction_id, &part_uuid],
+                        "UPDATE loan_links
+                            SET source = 'excluded', updated_ms = MAX(updated_ms + 1, ?3)
+                          WHERE transaction_id = ?1 AND part_uuid = ?2",
+                        params![transaction_id, &part_uuid, crate::dates::now_ms()],
                     )?;
                 }
             }
