@@ -117,11 +117,16 @@ download_current() {
     || die "banking-policy.json is published but banking-policy.json.sig is not"
 }
 
+# ML-DSA-65 keys compiled into the app (comma-separated; empty = Ed25519 only).
+pq_keys_csv() {
+  awk '/pqPublicKeys: \[String\] = \[/{on=1; next} on && /^[[:space:]]*\]/{exit} on' "$SWIFT_FILE" \
+    | sed -n 's/^[[:space:]]*"\([^"]*\)".*/\1/p' | paste -sd, -
+}
+
 # The release floor must satisfy the same hybrid requirement as the app.
 fetch_pq_sidecar() {  # <dir>
   local keys sidecar="banking-policy.json.mldsa65.sig"
-  keys="$(awk '/pqPublicKeys: \[String\] = \[/{on=1; next} on && /^[[:space:]]*\]/{exit} on' "$SWIFT_FILE" \
-    | sed -n 's/^[[:space:]]*"\([^"]*\)".*/\1/p' | paste -sd, -)"
+  keys="$(pq_keys_csv)"
   [ -n "$keys" ] || return 0
   if [ -n "${BANKING_POLICY_SOURCE_DIR:-}" ]; then
     cp "$BANKING_POLICY_SOURCE_DIR/$sidecar" "$1/$sidecar" || die "$BANKING_POLICY_SOURCE_DIR: $sidecar missing"
@@ -242,6 +247,8 @@ warn_unknown_connectors() {
 
 publish() {  # <rules json> <bump>
   is_active || die "no policy key in $SWIFT_FILE yet – run keygen first"
+  # set/clear sign only the Ed25519 sidecar; hybrid clients would reject the result.
+  [ -z "$(pq_keys_csv)" ] || die "pqPublicKeys in $SWIFT_FILE is set: set/clear cannot write banking-policy.json.mldsa65.sig yet – sign it with policy_pqc_tool (key on stdin), verify it and commit all three files together"
   require_main
   local cur; cur="$(policy_dir)"
   local seq=0
