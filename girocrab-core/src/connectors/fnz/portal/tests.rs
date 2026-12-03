@@ -18,7 +18,7 @@ fn login_form_parses_portal_markup() {
           <input type="hidden" name="__VIEWSTATEGENERATOR" value="C2EE9ABB" />
           <input type="hidden" name="__EVENTVALIDATION" value="/wEdAAValidation==" />
           <input name="eox_ContentPane_3$totp" class="text" type="hidden" value="" />
-          <label>Zugangsnummer</label>
+          <label>Zugangs-ID</label>
           <input name="eox_ContentPane_3$txtPbzZugangsId" type="text" value="" maxlength="20" />
           <label>PIN</label>
           <input name="eox_ContentPane_3$txtPbzPin" type="password" value="" />
@@ -217,7 +217,7 @@ fn document_metadata_helpers_match_the_browser_flow() {
 
 /// #2307: the direct login enters at the brand-neutral root, the page the
 /// browser window opens too. A fixed brand tenant (`/finvesto`) rejects the
-/// credentials of the other brands ("Zugangsnummer und PIN prüfen").
+/// credentials of the other brands ("Zugangs-ID und PIN prüfen").
 #[test]
 fn entry_is_brand_neutral() {
     let entry = Url::parse(ENTRY).unwrap();

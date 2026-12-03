@@ -531,15 +531,15 @@ fn english(de: &str) -> Option<&'static str> {
         "quirion: Depotpositionen, Liquiditätskonto, Verrechnungskonto und gebuchte Umsätze. Anmeldung im Browserfenster. Interne Portal-API; Änderungen sind möglich." => {
             "quirion: securities positions, liquidity account, clearing account and booked transactions. Sign in in the browser window. Internal portal API; subject to change."
         }
-        "FNZ Bank / ebase / finvesto: Kontosalden, Fondspositionen, Konto- und Depotumsätze sowie PDF-Postkorb einschließlich Archiv. Direkt-Login mit Zugangsnummer und PIN; wird „PIN im Tresor speichern“ abgewählt, gilt die PIN nur für diesen Abruf. Danach die Freigabe in der FNZsecure-App. Ohne Zugangsdaten öffnet sich das Browserfenster." => {
-            "FNZ Bank / ebase / finvesto: account balances, fund positions, cash and depot transactions, and PDF mailbox including the archive. Direct login with access number and PIN; if \"save the PIN in the vault\" is switched off, the PIN is used for this fetch only. Then approve with FNZsecure. Without credentials the browser window opens."
+        "FNZ Bank / ebase / finvesto: Kontosalden, Fondspositionen, Konto- und Depotumsätze sowie PDF-Postkorb einschließlich Archiv. Direkt-Login mit Zugangs-ID und PIN; wird „PIN im Tresor speichern“ abgewählt, gilt die PIN nur für diesen Abruf. Danach die Freigabe in der FNZsecure-App. Ohne Zugangsdaten öffnet sich das Browserfenster." => {
+            "FNZ Bank / ebase / finvesto: account balances, fund positions, cash and depot transactions, and PDF mailbox including the archive. Direct login with access ID and PIN; if \"save the PIN in the vault\" is switched off, the PIN is used for this fetch only. Then approve with FNZsecure. Without credentials the browser window opens."
         }
-        "Direkt-Login (Zugangsnummer + PIN)" => "Direct login (access number + PIN)",
+        "Direkt-Login (Zugangs-ID + PIN)" => "Direct login (access ID + PIN)",
         "FNZ: Die Anmeldung hat unerwartet geantwortet. Wahrscheinlich wurde die Portal-Schnittstelle geändert; bitte GiroCrab aktualisieren." => {
             "FNZ: The sign-in answered unexpectedly. The portal interface has most likely changed; please update GiroCrab."
         }
-        "FNZ: Anmeldung fehlgeschlagen. Bitte Zugangsnummer und PIN prüfen." => {
-            "FNZ: Sign-in failed. Please check the access number and PIN."
+        "FNZ: Anmeldung fehlgeschlagen. Bitte Zugangs-ID und PIN prüfen." => {
+            "FNZ: Sign-in failed. Please check the access ID and PIN."
         }
         "FNZ: Die Anmeldung ist nicht mehr gültig. Bitte den Abruf erneut starten." => {
             "FNZ: The session is no longer valid. Please start the fetch again."
@@ -681,6 +681,7 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "comdirect REST-API (OAuth2 + Session-TAN)" => "comdirect REST API (OAuth2 + session TAN)",
         "Zugangsnummer" => "Access number",
+        "Zugangs-ID" => "Access ID",
         "Session-TAN per photoTAN-Push, photoTAN-Grafik oder mobileTAN." => {
             "Session TAN via photoTAN push, photoTAN image or mobileTAN."
         }

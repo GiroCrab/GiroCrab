@@ -1,5 +1,5 @@
 //! Headless FNZ portal access with the login form's own credentials
-//! (Zugangsnummer + PIN) instead of the browser window. The login page is a
+//! (Zugangs-ID + PIN) instead of the browser window. The login page is a
 //! plain server form on `portal.fnz.de`; afterwards the same validated REST
 //! calls run that the portal snapshot scripts make in the web view, and the
 //! result goes through the same snapshot parser as the browser import – see
@@ -68,7 +68,7 @@ fn page_changed() -> CoreError {
 
 fn wrong_credentials() -> CoreError {
     CoreError::Authentication {
-        message: tr("FNZ: Anmeldung fehlgeschlagen. Bitte Zugangsnummer und PIN prüfen.").into(),
+        message: tr("FNZ: Anmeldung fehlgeschlagen. Bitte Zugangs-ID und PIN prüfen.").into(),
     }
 }
 
@@ -196,7 +196,7 @@ impl Login {
         // must not be sent again: ASP.NET joins duplicate form keys with a
         // comma, the joined value never matches the login control, the click
         // event never fires and the portal silently re-renders the login page
-        // – a correct login then fails as "Zugangsnummer und PIN prüfen".
+        // – a correct login then fails as "Zugangs-ID und PIN prüfen".
         out.extend(
             self.state
                 .iter()
@@ -371,7 +371,7 @@ fn incomplete_documents() -> CoreError {
     invalid("FNZ: Unvollständige Dokumentenliste. Bitte den Abruf erneut starten.")
 }
 
-/// Headless FNZ connector: the stored Zugangsnummer + PIN take the place of
+/// Headless FNZ connector: the stored Zugangs-ID + PIN take the place of
 /// the browser window. After the FNZsecure approval the same validated REST
 /// calls run that the portal snapshot scripts make in the web view, and the
 /// result goes through the same snapshot parser as the browser import.
