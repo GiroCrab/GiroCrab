@@ -503,7 +503,8 @@ final class CloudSyncTests: XCTestCase {
             model.showDemo()
             XCTAssertTrue(model.demoActive)
 
-            XCTAssertTrue(await model.performSyncOrAutoAdopt(vault: v))
+            let ran = await model.performSyncOrAutoAdopt(vault: v)
+            XCTAssertTrue(ran)
 
             XCTAssertTrue(model.demoActive, "explicit Demo must stay active after background sync")
             XCTAssertTrue(model.vault !== v)
@@ -511,7 +512,7 @@ final class CloudSyncTests: XCTestCase {
     }
 
     /// Empty-vault startup fallback to Demo must not switch vaults while a sheet
-    /// is open, and should adopt on a subsequent sync once the sheet closes.
+    /// is open, and should adopt once Settings closes (`settingsDismissed()`).
     @MainActor
     func test_sync_defers_empty_fallback_adoption_while_sheet_is_open() async throws {
         let folder = try tempDir()
@@ -526,16 +527,17 @@ final class CloudSyncTests: XCTestCase {
             XCTAssertTrue(model.demoActive)
             model.showSettings = true
 
-            XCTAssertTrue(await model.performSyncOrAutoAdopt(vault: v))
+            let ran = await model.performSyncOrAutoAdopt(vault: v)
+            XCTAssertTrue(ran)
 
             XCTAssertGreaterThan(try v.accountCount(), 0, "peer data should still be merged into ownVault")
             XCTAssertTrue(model.demoActive, "must not force-switch while a sheet is open")
             XCTAssertTrue(model.showSettings)
 
             model.showSettings = false
-            XCTAssertTrue(await model.performSyncOrAutoAdopt(vault: v))
+            model.settingsDismissed()
 
-            XCTAssertFalse(model.demoActive, "once the sheet closes, fallback adoption should proceed")
+            XCTAssertFalse(model.demoActive, "once Settings closes, deferred fallback adoption should proceed")
             XCTAssertTrue(model.vault === v)
         }
     }
@@ -555,7 +557,8 @@ final class CloudSyncTests: XCTestCase {
             await model.adoptOpenedOwnVault(v, isEmpty: true)
             XCTAssertTrue(model.demoActive)
 
-            XCTAssertTrue(await model.performSyncOrAutoAdopt(vault: v))
+            let ran = await model.performSyncOrAutoAdopt(vault: v)
+            XCTAssertTrue(ran)
 
             XCTAssertFalse(model.demoActive, "idle empty-vault fallback should auto-adopt synced ownVault")
             XCTAssertTrue(model.vault === v)

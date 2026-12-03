@@ -1971,18 +1971,29 @@ public final class AppModel {
             || showBatchSheet || showStandingSheet || refundPickerBooking != nil
             || webLoginConnection != nil || activeChallenge != nil || pendingLogin != nil
             || setupRequest != nil || payeeCheck != nil || advanziaWorkflow != nil
-            || transferBusy
+            || newCategoryRequest != nil || splitCategoryRequest != nil || transferBusy
     }
 
     private func hasRealVaultData(_ v: Vault) -> Bool {
         ((try? v.accountCount()) ?? 0) > 0 || connectionsExist(v)
     }
 
+    /// Adopts the populated `ownVault` when Demo is shown as the automatic empty-vault
+    /// startup fallback and no sheet, draft or bank dialog is open.
+    func adoptPopulatedOwnVaultIfDeferred() {
+        guard demoActive, demoIsEmptyVaultFallback, !hasActiveModalOrDraft,
+              let v = ownVault, hasRealVaultData(v) else { return }
+        useVault(v, demo: false)
+    }
+
     private func startCloudAutoSync(for v: Vault) {
         CloudSyncManager.shared.startAutoSync(vault: v) { [weak self] in
-            // Only reload while `v` is the displayed vault (never reload Demo on an own-vault merge).
-            guard let self, self.vault === v else { return }
-            self.reloadAllInBackground()
+            guard let self else { return }
+            if self.vault === v {
+                self.reloadAllInBackground()
+            } else if self.ownVault === v {
+                self.adoptPopulatedOwnVaultIfDeferred()
+            }
         }
     }
 
@@ -2032,9 +2043,7 @@ public final class AppModel {
         if self.demoActive {
             // Only auto-switch out of Demo when it is the automatic empty-vault startup
             // fallback, real data has arrived, and no sheet/draft is open.
-            if demoIsEmptyVaultFallback && hasRealVaultData(v) && !hasActiveModalOrDraft {
-                self.useVault(v, demo: false)
-            }
+            self.adoptPopulatedOwnVaultIfDeferred()
         } else if self.vault === v {
             self.reloadAllInBackground()
         }
