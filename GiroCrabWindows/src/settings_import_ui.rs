@@ -531,6 +531,11 @@ fn wire_import(win: &MainWindow) {
         let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) else {
             return;
         };
+        if privacy_on(&win) {
+            win.global::<SettingsImportState>()
+                .set_status("Im Privatmodus ist der Import gesperrt.".into());
+            return;
+        }
         let Some(location) = with_ui(|u| u.db_path.clone()) else {
             return;
         };
@@ -569,15 +574,25 @@ fn wire_import(win: &MainWindow) {
                 let r = v
                     .import_moneymoney_database_with_progress(location, password, options, observer)
                     .map_err(|e| e.to_string())?;
-                Ok(view::db_result_text(&r) + &view::db_left_out_text(left_out))
+                let left = view::db_left_out_text(left_out);
+                Ok((
+                    view::db_result_text(&r, true) + &left,
+                    view::db_result_text(&r, false) + &left,
+                ))
             },
-            move |win, text| {
+            move |win, (named, counted)| {
                 refresh_main(win, &vault);
                 let gs = win.global::<SettingsImportState>();
                 gs.set_db_ready(false);
                 gs.set_db_password(SharedString::new());
-                gs.set_db_info(text.clone().into());
-                gs.set_status(text.into());
+                // names only when privacy mode is off at completion; the status line keeps counts only
+                let info = if privacy_on(win) {
+                    counted.clone()
+                } else {
+                    named
+                };
+                gs.set_db_info(info.into());
+                gs.set_status(counted.into());
                 with_ui(|u| u.cancel = None);
             },
         );
