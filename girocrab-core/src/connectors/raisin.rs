@@ -6,11 +6,11 @@ use std::{collections::HashSet, sync::Arc};
 
 use serde_json::Value;
 
-use super::{FetchResult, RemoteAccount, SyncSummary};
+use super::{FetchResult, RemoteAccount, RemoteHolding, RemoteTransaction, SyncSummary};
 use crate::{
     error::{CoreError, CoreResult},
-    i18n::tr,
-    models::{AccountKind, ConnectorKind},
+    i18n::{tr, trf},
+    models::{AccountKind, ConnectorKind, Holding},
     vault::Vault,
 };
 
@@ -88,6 +88,150 @@ fn deposit_balance(kind: &str, v: &Value) -> CoreResult<Option<i64>> {
     })
 }
 
+/// Booked bookings of the clearing account. The amount carries its sign; the portal's
+/// placeholders ("-" purpose, `NOTPROVIDED`) are read as empty.
+fn clearing_bookings(
+    item: &Value,
+    account_ref: &str,
+    currency: &str,
+) -> CoreResult<Vec<RemoteTransaction>> {
+    let mut out = Vec::new();
+    for t in item["transactions"].as_array().into_iter().flatten() {
+        if text(t, "status")? != "BOOKED" {
+            continue;
+        }
+        let booking = date(text(t, "bookingDate")?)?;
+        let clean = |key: &str, none: &str| {
+            optional(t, key)
+                .filter(|s| *s != none)
+                .unwrap_or_default()
+                .to_string()
+        };
+        out.push(RemoteTransaction {
+            account_ref: account_ref.into(),
+            external_id: text(t, "id")?.into(),
+            value_date: optional(t, "valueDate").map_or(Ok(booking.clone()), date)?,
+            booking_date: booking,
+            amount_cents: money(t, "amount")?.ok_or_else(invalid)?,
+            currency: currency.into(),
+            counterparty: clean("counterparty", ""),
+            counterparty_iban: optional(t, "counterpartyIban")
+                .map(crate::iban::normalize_iban)
+                .unwrap_or_default(),
+            purpose: clean("purpose", "-"),
+            end_to_end_id: clean("endToEndId", "NOTPROVIDED"),
+            ..Default::default()
+        });
+    }
+    Ok(out)
+}
+
+/// Booked bookings of a deposit. The portal delivers the amount unsigned; the type gives the
+/// direction, an unknown type is an error rather than a guess.
+fn deposit_bookings(
+    item: &Value,
+    account_ref: &str,
+    currency: &str,
+) -> CoreResult<Vec<RemoteTransaction>> {
+    let mut out = Vec::new();
+    for t in item["transactions"].as_array().into_iter().flatten() {
+        if text(t, "state")? != "BOOKED" {
+            continue;
+        }
+        let sign = match text(t, "type")?.to_ascii_uppercase().as_str() {
+            "PAY IN" | "INTEREST" | "BONUS" | "CREDIT" => 1,
+            "PAY OUT" | "WITHDRAWAL" | "TAX" | "FEE" | "PENALTY" | "DEBIT" => -1,
+            _ => return Err(invalid()),
+        };
+        let day = date(text(t, "date")?)?;
+        out.push(RemoteTransaction {
+            account_ref: account_ref.into(),
+            external_id: text(t, "id")?.into(),
+            booking_date: day.clone(),
+            value_date: day,
+            amount_cents: sign * money(t, "amount")?.ok_or_else(invalid)?.abs(),
+            currency: currency.into(),
+            booking_text: text(t, "type")?.into(),
+            ..Default::default()
+        });
+    }
+    Ok(out)
+}
+
+/// The positions of a portfolio; `None` when the portal delivered no details. The purchase
+/// price stays 0 (unknown): the portal's history does not reliably explain the quantity.
+fn positions(item: &Value, depot_ref: &str) -> CoreResult<Option<(Vec<RemoteHolding>, i64)>> {
+    let Some(list) = item["holdings"].as_array() else {
+        return Ok(None);
+    };
+    let (mut out, mut total, mut isins) = (Vec::new(), 0i64, HashSet::new());
+    for h in list {
+        let isin = text(h, "isin")?;
+        let quantity = text_number(h, "quantity")?;
+        let value = money(h, "value")?.ok_or_else(invalid)?;
+        if isin.len() != 12
+            || !isin.bytes().all(|b| b.is_ascii_alphanumeric())
+            || quantity < 0.0
+            || !isins.insert(isin)
+        {
+            return Err(invalid());
+        }
+        // a position sold after a change of strategy stays in the list with 0
+        if quantity == 0.0 && value == 0 {
+            continue;
+        }
+        if quantity == 0.0 {
+            return Err(invalid());
+        }
+        total += value;
+        out.push(RemoteHolding {
+            classification: crate::asset_classification::from_labels(
+                optional(h, "category").unwrap_or_default(),
+                "",
+            ),
+            direct_crypto: false,
+            account_ref: depot_ref.into(),
+            holding: Holding {
+                isin: isin.into(),
+                name: optional(h, "name").unwrap_or(isin).into(),
+                quantity,
+                current_price_cents: (value as f64 / quantity).round() as i64,
+                value_cents: value,
+                ..Default::default()
+            },
+        });
+    }
+    Ok(Some((out, total)))
+}
+
+/// Positions and cash of a portfolio checked against its value. Every position is rounded on
+/// its own, so the sum may be off by a cent per position.
+fn portfolio(
+    item: &Value,
+    depot_ref: &str,
+    value: Option<i64>,
+) -> CoreResult<Option<(Vec<RemoteHolding>, i64, i64)>> {
+    let Some((holdings, total)) = positions(item, depot_ref)? else {
+        return Ok(None);
+    };
+    let cash = money(item, "cash")?.unwrap_or(0);
+    let tolerance = holdings.len().max(2) as i64;
+    match value {
+        Some(v) if (total + cash - v).abs() <= tolerance => Ok(Some((holdings, total, cash))),
+        _ => Err(invalid()),
+    }
+}
+
+fn text_number(v: &Value, key: &str) -> CoreResult<f64> {
+    match &v[key] {
+        Value::String(s) => s.trim().parse::<f64>().ok(),
+        Value::Number(n) => n.as_f64(),
+        _ => None,
+    }
+    .filter(|n| n.is_finite())
+    .ok_or_else(invalid)
+}
+
 fn snapshot(json: &str) -> CoreResult<FetchResult> {
     let root: Value = serde_json::from_str(json).map_err(|_| invalid())?;
     if root["version"].as_u64() != Some(1) {
@@ -146,6 +290,21 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
             ),
             _ => return Err(invalid()),
         };
+        // a portfolio that does not add up is skipped on its own: the rest is still taken and the
+        // stored positions of that depot stay as they are
+        let mut checked = None;
+        if item["type"].as_str() == Some("investment") {
+            match portfolio(item, &external_ref, balance) {
+                Ok(p) => checked = p,
+                Err(_) => {
+                    result.warnings.push(trf(
+                        "Raisin: Das Portfolio „{0}“ wurde übersprungen, weil die Positionen nicht zum Portfoliowert passen. Der bisherige Bestand bleibt erhalten.",
+                        &[&name],
+                    ));
+                    continue;
+                }
+            }
+        }
         if !seen.insert(external_ref.clone()) || name.chars().count() > 200 {
             return Err(invalid());
         }
@@ -154,12 +313,53 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
             Some(_) => result.balances_reported.push(external_ref.clone()),
             None => result.balances_unknown.push(external_ref.clone()),
         }
+        let mut balance = balance;
+        let mut account_number = optional(item, "accountNumber")
+            .unwrap_or_default()
+            .to_string();
+        match item["type"].as_str() {
+            Some("clearing") => {
+                result
+                    .transactions
+                    .extend(clearing_bookings(item, &external_ref, &currency)?)
+            }
+            Some("deposit") => {
+                result
+                    .transactions
+                    .extend(deposit_bookings(item, &external_ref, &currency)?)
+            }
+            _ => {
+                if let Some((holdings, total, cash)) = checked {
+                    balance = Some(total);
+                    result.holdings.extend(holdings);
+                    result.holdings_fetched.push(external_ref.clone());
+                    if cash != 0 {
+                        let liquid = format!("liquid:{id}");
+                        result.balances_reported.push(liquid.clone());
+                        result.accounts.push(RemoteAccount {
+                            external_ref: liquid,
+                            name: format!("{name} – {}", tr("Liquidität")),
+                            owner: String::new(),
+                            iban: String::new(),
+                            account_number: String::new(),
+                            currency: currency.clone(),
+                            kind: AccountKind::Checking,
+                            balance_cents: cash,
+                            balance_date: as_of.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        if item["type"].as_str() != Some("investment") {
+            account_number.clear();
+        }
         result.accounts.push(RemoteAccount {
             external_ref,
             name,
             owner: String::new(),
             iban: iban.unwrap_or_default(),
-            account_number: String::new(),
+            account_number,
             currency,
             kind,
             balance_cents: balance.unwrap_or(0),
@@ -328,6 +528,117 @@ mod tests {
             {"type":"clearing","id":"TRA_1","currency":"EUR","balance":1},
             {"type":"clearing","id":"TRA_1","currency":"EUR","balance":2}])));
         assert!(snapshot("not json").is_err());
+    }
+
+    #[test]
+    fn clearing_bookings_keep_their_sign_and_drop_placeholders() {
+        let mut f = fixture();
+        f["accounts"][0]["transactions"] = json!([
+            {"id":"a1","status":"BOOKED","amount":-15.0,"bookingDate":"2026-11-02T10:00:00","valueDate":"2026-11-02T00:00:00",
+             "counterparty":"Shop","counterpartyIban":"DE89 3704 0044 0532 0130 00","purpose":"-","endToEndId":"NOTPROVIDED"},
+            {"id":"a2","status":"BOOKED","amount":300,"bookingDate":"2026-11-03T10:00:00","purpose":"Gehalt"},
+            {"id":"a3","status":"PENDING","amount":1,"bookingDate":"2026-11-04T10:00:00"}]);
+        let r = snapshot(&f.to_string()).unwrap();
+        let t = &r.transactions;
+        assert_eq!(t.len(), 2);
+        assert_eq!(
+            (
+                t[0].amount_cents,
+                t[0].purpose.as_str(),
+                t[0].end_to_end_id.as_str()
+            ),
+            (-1_500, "", "")
+        );
+        assert_eq!(t[0].booking_date, "2026-11-02");
+        assert_eq!(t[0].counterparty_iban, "DE89370400440532013000");
+        assert_eq!(
+            (t[1].amount_cents, t[1].value_date.as_str()),
+            (30_000, "2026-11-03")
+        );
+    }
+
+    #[test]
+    fn deposit_bookings_are_signed_by_type() {
+        let mut f = fixture();
+        let tx = |id: &str, ty: &str| json!({"id":id,"state":"BOOKED","date":"2026-11-02","type":ty,"currency":"EUR","amount":"25.50"});
+        f["accounts"][1]["transactions"] = json!([tx("t1","PAY IN"), tx("t2","TAX"),
+            {"id":"t3","state":"PENDING","date":"2026-11-02","type":"PAY IN","amount":"1.00"}]);
+        let r = snapshot(&f.to_string()).unwrap();
+        assert_eq!(
+            r.transactions
+                .iter()
+                .map(|t| t.amount_cents)
+                .collect::<Vec<_>>(),
+            vec![2_550, -2_550]
+        );
+        // an unknown type is an error, the direction is never guessed
+        f["accounts"][1]["transactions"] = json!([tx("t1", "SURPRISE")]);
+        assert!(snapshot(&f.to_string()).is_err());
+    }
+
+    fn with_positions(value: f64, cash: &str) -> Value {
+        let mut f = fixture();
+        f["accounts"][3]["value"] = json!(value);
+        f["accounts"][3]["cash"] = json!(cash);
+        f["accounts"][3]["accountNumber"] = json!("127585746");
+        f["accounts"][3]["holdings"] = json!([
+            {"isin":"IE00BKX55R35","quantity":"10.5000000000","value":"15000.00","name":"ETF A","category":"Aktien Nordamerika"},
+            {"isin":"IE00B18GC888","quantity":"0.0000000000","value":"0.00"},
+            {"isin":"IE00B4L5Y983","quantity":"2.0000000000","value":"932.68","name":"ETF B"}]);
+        f
+    }
+
+    #[test]
+    fn portfolio_positions_replace_the_depot_and_skip_sold_ones() {
+        let r = snapshot(&with_positions(15_932.68, "0.00").to_string()).unwrap();
+        assert_eq!(r.holdings.len(), 2);
+        assert_eq!(r.holdings[0].holding.isin, "IE00BKX55R35");
+        assert_eq!(r.holdings[0].holding.current_price_cents, 142_857);
+        assert_eq!(r.holdings[0].holding.purchase_price_cents, 0);
+        assert_eq!(r.holdings_fetched, vec!["inv:INV_4".to_string()]);
+        assert_eq!(r.accounts.len(), 4, "no 0.00 liquidity account");
+        assert_eq!(r.accounts[3].account_number, "127585746");
+    }
+
+    #[test]
+    fn portfolio_cash_is_its_own_account_and_a_mismatch_takes_nothing() {
+        let r = snapshot(&with_positions(16_000.00, "67.32").to_string()).unwrap();
+        assert_eq!(r.accounts.len(), 5);
+        let liquid = r
+            .accounts
+            .iter()
+            .find(|a| a.external_ref == "liquid:INV_4")
+            .unwrap();
+        assert_eq!(liquid.balance_cents, 6_732);
+        let depot = r
+            .accounts
+            .iter()
+            .find(|a| a.external_ref == "inv:INV_4")
+            .unwrap();
+        assert_eq!(depot.balance_cents, 1_593_268);
+    }
+
+    #[test]
+    fn an_inconsistent_portfolio_is_skipped_alone_and_the_rounding_is_tolerated() {
+        // 7 positions, each rounded on its own: 5 cents off is no mismatch
+        let mut f = with_positions(15_932.73, "0.00");
+        f["accounts"][3]["holdings"] = json!(
+            (0..7)
+                .map(|i| json!({"isin":format!("IE00BKX55R3{i}"),
+            "quantity":"1.0000000000","value":"2276.10"}))
+                .collect::<Vec<_>>()
+        );
+        f["accounts"][3]["value"] = json!(15_932.73);
+        let r = snapshot(&f.to_string()).unwrap();
+        assert_eq!(r.holdings.len(), 7);
+        assert!(r.warnings.is_empty());
+        // a real mismatch skips only the portfolio; the other accounts and its stored data stay
+        let r = snapshot(&with_positions(16_500.00, "0.00").to_string()).unwrap();
+        assert_eq!(r.accounts.len(), 3);
+        assert!(r.accounts.iter().all(|a| a.external_ref != "inv:INV_4"));
+        assert!(r.holdings.is_empty() && r.holdings_fetched.is_empty());
+        assert_eq!(r.warnings.len(), 1);
+        assert!(r.warnings[0].contains("Portfolio 1"));
     }
 
     #[test]

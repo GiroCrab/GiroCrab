@@ -495,6 +495,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Raisin: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "Raisin: Incomplete or invalid portal response. No data was imported."
         }
+        "Raisin: Das Portfolio „{0}“ wurde übersprungen, weil die Positionen nicht zum Portfoliowert passen. Der bisherige Bestand bleibt erhalten." => {
+            "Raisin: The portfolio \"{0}\" was skipped because its positions do not match the portfolio value. The existing holdings are kept."
+        }
         "Bitte bei Raisin im Browserfenster anmelden und die Daten abrufen." => {
             "Please sign in to Raisin in the browser window and fetch your data."
         }

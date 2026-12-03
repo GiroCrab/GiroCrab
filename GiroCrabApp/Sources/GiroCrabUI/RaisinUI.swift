@@ -90,6 +90,42 @@ enum RaisinScripts {
           currency:String((balance || available || {}).currency || d.currency),
           balance:balance ? balance.denomination : null, available:available ? available.denomination : null};
       };
+      // the single deposit lists its bookings (the dashboard does not); only these fields leave
+      const depositBookings = async id => {
+        const full = await get('/dbff/v1/public/deposits/' + encodeURIComponent(id) + '?customer_id=' +
+          encodeURIComponent(customer || '') + '&locale=de-de', true);
+        const list = full && full.accounting && full.accounting.transactions;
+        if (!Array.isArray(list)) return null;
+        return list.map(t => ({id:String(t.transaction_id), state:String(t.transaction_state),
+          date:t.value_date ? String(t.value_date).slice(0, 10) : null, type:String(t.type),
+          currency:t.amount && t.amount.currency, amount:t.amount && t.amount.denomination}));
+      };
+      const clearingBookings = async (id, since) => {
+        const from = since ? String(since).slice(0, 10) : '2015-01-01', limit = 100, rows = [];
+        for (let offset = 0; offset < 10000; offset += limit) {
+          const page = await get('/tams/v1/accounts/' + encodeURIComponent(id) + '/transactions?offset=' +
+            offset + '&limit=' + limit + '&date_from=' + encodeURIComponent(from));
+          if (!Array.isArray(page)) fail('Keine Umsätze erkannt.');
+          for (const t of page) rows.push({id:String(t.id), status:String(t.status), amount:t.amount,
+            currency:t.currencyCode, bookingDate:t.bookingDate, valueDate:t.valueDate,
+            counterparty:t.counterpartyName || null, counterpartyIban:t.counterpartyIban || null,
+            purpose:t.referenceText || null, endToEndId:t.endToEndId || null});
+          if (page.length < limit) return rows;
+        }
+        fail('Die Umsatzliste ist unvollständig.');
+      };
+      // positions with name and class; null when the portal does not deliver the details
+      const positions = async inv => {
+        const d = await get('/pia/api/v3/product-instance/' + encodeURIComponent(inv) +
+          '/details?embed=model_portfolio', true);
+        if (!d || !Array.isArray(d.current_allocation)) return null;
+        const info = {};
+        const model = d.embedded && d.embedded.model_portfolio && d.embedded.model_portfolio.allocations;
+        for (const a of Array.isArray(model) ? model : []) if (a && a.security) info[a.security.isin] = a.security;
+        return d.current_allocation.map(a => ({isin:String(a.instrument_id), quantity:a.quantity,
+          value:a.gross_amount, currency:a.currency,
+          name:(info[a.instrument_id] || {}).title || null, category:(info[a.instrument_id] || {}).category || null}));
+      };
       window.__gcRaisin = {
         ready: () => location.origin === pageOrigin && !!customer,
         collect: async () => {
@@ -103,20 +139,26 @@ enum RaisinScripts {
             if (String(a.state).toUpperCase() !== 'ACTIVE') continue;
             accounts.push({type:'clearing', id:String(a.id), iban:a.iban || null,
               bankName:a.servicingBankDetail && a.servicingBankDetail.bankName || null,
-              currency:String(a.currencyCode || 'EUR'), balance:a.balance ? a.balance.current : null});
+              currency:String(a.currencyCode || 'EUR'), balance:a.balance ? a.balance.current : null,
+              transactions:await clearingBookings(String(a.id), a.activationDate || a.createdDate)});
           }
           const deps = await get('/dbff/v1/public/deposits/dashboard/active?customer_id=' + cid +
             '&locale=de-DE&sort_by=opening_order_date&order_by=desc');
           if (!deps || !Array.isArray(deps.entries)) fail('Keine Anlagedaten erkannt. Bitte erneut anmelden.');
           // a partial list would leave deposits out silently
           if (Number.isFinite(deps.total) && deps.total > deps.entries.length) fail('Die Anlageliste ist unvollständig.');
-          for (const e of deps.entries) { const d = deposit(e); if (d) accounts.push(d); }
+          for (const e of deps.entries) {
+            const d = deposit(e);
+            if (d) { d.transactions = await depositBookings(d.id); accounts.push(d); }
+          }
           const inv = await get('/pia/api/v2/product_instance?customer_domain_id=' + cid +
             '&pageId=%2Fde-de%2Fdashboard%2Finvestments%2F', true);
           for (const p of (inv && inv.product_instances) || []) {
             if (String(p.state).toUpperCase() !== 'ACTIVE') continue;
             accounts.push({type:'investment', id:String(p.inv_number), name:p.name ? String(p.name).slice(0, 80) : null,
-              currency:String(p.currency || 'EUR'), value:p.portfolio_value});
+              currency:String(p.currency || 'EUR'), value:p.portfolio_value, cash:p.cash_balance,
+              accountNumber:p.securities_account_number ? String(p.securities_account_number) : null,
+              holdings:await positions(String(p.inv_number))});
           }
           return JSON.stringify({version:1, asOf:new Date().toISOString().slice(0, 10), accounts});
         }
