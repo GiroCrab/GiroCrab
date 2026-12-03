@@ -11,7 +11,7 @@ name = "uniffi-bindgen"
 path = "src/main.rs"
 
 [dependencies]
-uniffi = { version = "0.32", features = ["cli"] }
+uniffi = { version = "0.33", features = ["cli"] }
 
 [[bin]]
 name = "uniffi-bindgen-swift"
