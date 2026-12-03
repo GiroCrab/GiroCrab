@@ -2607,13 +2607,17 @@ fn is_existing_saveback_offset(
     if external_id.starts_with(SAVEBACK_CREDIT_PREFIX) {
         return false;
     }
-    if external_id.starts_with("mm-") || external_id.starts_with("manual") {
-        return true;
-    }
     let combined = format!("{counterparty} {purpose} {booking_text} {note}").to_lowercase();
     combined.contains("saveback")
+        || ((external_id.starts_with("mm-") || external_id.starts_with("manual"))
+            && (combined.contains("cashback")
+                || combined.contains("perk")
+                || combined.contains("vorteil")))
 }
 
+/// Global one-to-one bipartite assignment of existing non-synthetic offsets so
+/// an earlier purchase with multiple candidates does not starve a later one
+/// whose window only covers one of them.
 fn augment_saveback_offset(
     purchase_idx: usize,
     candidates: &[Vec<i64>],
@@ -4288,17 +4292,16 @@ mod tests {
             ]
         );
 
-        // Synthetic credit classifies as Perk (Saveback)
-        let flow = crate::merchants::classify_by_kind(
-            547,
-            "Trade Republic",
-            "Saveback",
-            "Saveback",
-            crate::merchants::MerchantKind::Broker,
-            None,
-            AccountKind::Checking,
-        );
-        assert_eq!(flow, FlowKind::Perk);
+        // Synthetic credit classifies as Perk (Saveback) through the normal persistence + listing path
+        let page = v
+            .list_transactions(crate::models::BookingFilter::default())
+            .unwrap();
+        let credit = page
+            .transactions
+            .iter()
+            .find(|b| b.amount_cents == 547 && b.counterparty == "Trade Republic")
+            .expect("synthetic Saveback credit listed");
+        assert_eq!(credit.flow, FlowKind::Perk);
 
         // Soft-deleting the synthetic credit keeps it deleted on future syncs
         v.db()
@@ -4421,7 +4424,7 @@ mod tests {
                     "2026-09-02",
                     364,
                     "Trade Republic",
-                    "Korrektur",
+                    "Saveback-Korrektur",
                     "Korrektur",
                     1
                 ],
@@ -4445,12 +4448,12 @@ mod tests {
                 ins,
                 rusqlite::params![
                     cash_id,
-                    "uuid-friend-transfer",
+                    "manual:unrelated-deposit",
                     "2026-10-02",
                     1500,
                     "Alex Example",
-                    "Dinner split",
-                    "TRANSFER_INSTANT_INBOUND",
+                    "Einzahlung",
+                    "Korrektur",
                     0
                 ],
             )
