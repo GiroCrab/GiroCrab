@@ -120,17 +120,19 @@ object DemoData {
         Tag("t_refund", "Erstattung offen", 0xFFEF6C00),
     )
 
+    // The demo rule list only exists to be shown and edited; matching is the core's, and the demo
+    // has none — so these carry a name and a priority like the vault would report them (#1880).
     val rules = listOf(
-        Rule("r1", RuleField.Counterparty, MatchKind.Contains, "REWE", "c_groc"),
-        Rule("r2", RuleField.Counterparty, MatchKind.Contains, "EDEKA", "c_groc"),
-        Rule("r3", RuleField.Counterparty, MatchKind.Contains, "LIDL", "c_groc"),
-        Rule("r4", RuleField.Counterparty, MatchKind.Contains, "Deutsche Bahn", "c_mobil", setOf("t_vac")),
-        Rule("r5", RuleField.Counterparty, MatchKind.Contains, "Netflix", "c_sub", setOf("t_fix")),
-        Rule("r6", RuleField.Counterparty, MatchKind.Contains, "Spotify", "c_sub", setOf("t_fix")),
-        Rule("r7", RuleField.Purpose, MatchKind.Contains, "Gehalt", "c_income"),
-        Rule("r8", RuleField.Counterparty, MatchKind.Contains, "Vattenfall", "c_energy", setOf("t_fix")),
-        Rule("r9", RuleField.Counterparty, MatchKind.Contains, "Amazon", "c_shop"),
-        Rule("r10", RuleField.Counterparty, MatchKind.Contains, "Allianz", "c_ins", setOf("t_fix")),
+        Rule("r1", "Lebensmittel", RuleField.Counterparty, MatchKind.Keyword, "REWE", "c_groc", priority = 10),
+        Rule("r2", "Lebensmittel", RuleField.Counterparty, MatchKind.Keyword, "EDEKA", "c_groc", priority = 20),
+        Rule("r3", "Lebensmittel", RuleField.Counterparty, MatchKind.Keyword, "LIDL", "c_groc", priority = 30),
+        Rule("r4", "Reisen", RuleField.Counterparty, MatchKind.Keyword, "Deutsche Bahn", "c_mobil", setOf("t_vac"), priority = 40),
+        Rule("r5", "Abos", RuleField.Counterparty, MatchKind.Keyword, "Netflix", "c_sub", setOf("t_fix"), priority = 50),
+        Rule("r6", "Abos", RuleField.Counterparty, MatchKind.Keyword, "Spotify", "c_sub", setOf("t_fix"), priority = 60),
+        Rule("r7", "Gehalt", RuleField.Purpose, MatchKind.Keyword, "Gehalt", "c_income", priority = 70),
+        Rule("r8", "Strom", RuleField.Counterparty, MatchKind.Keyword, "Vattenfall", "c_energy", setOf("t_fix"), priority = 80),
+        Rule("r9", "Shopping", RuleField.Counterparty, MatchKind.Keyword, "Amazon", "c_shop", priority = 90),
+        Rule("r10", "Versicherung", RuleField.Counterparty, MatchKind.Keyword, "Allianz", "c_ins", setOf("t_fix"), priority = 100),
     )
 
     fun build(today: LocalDate = LocalDate.now()): VaultSnapshot {

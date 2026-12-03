@@ -331,11 +331,11 @@ Rectangle {
                 spacing: 6
                 SFIcon { symbol: "calendar"; size: 12; color: Theme.tertiary }
                 Text { text: Fmt.longDate(rc.booking.booking_date); font.pixelSize: Theme.caption; color: Theme.secondary; elide: Text.ElideRight; Layout.fillWidth: true }
-                FlowBadge { flow: rc.booking.flow }
+                FlowBadge { flow: rc.booking.flow; split: rc.booking.split_count > 0 }
             }
             // BookingDetailView.swift › ReceiptCard (#574): why this booking counts as an internal transfer
             RowLayout {
-                visible: rc.booking.flow === "Transfer"
+                visible: rc.booking.flow === "Transfer" && !(rc.booking.split_count > 0)
                 Layout.fillWidth: true; spacing: 6
                 SFIcon { symbol: "arrow.left.arrow.right"; size: 11; color: Theme.secondary; Layout.alignment: Qt.AlignTop; Layout.topMargin: 2 }
                 Text {
@@ -405,13 +405,17 @@ Rectangle {
         }
     }
 
+    // a split booking has no type of its own: its parts count by their categories (#1662)
     component FlowBadge: Rectangle {
         property string flow
-        readonly property color tint: flow === "Investment" || flow === "Perk" ? Theme.invest : flow === "Income" ? Theme.inflow
+        property bool split: false
+        readonly property color tint: split ? Theme.secondary
+                                    : flow === "Investment" || flow === "Perk" ? Theme.invest : flow === "Income" ? Theme.inflow
                                     : flow === "Loan" ? Theme.loan : flow === "Transfer" ? Theme.secondary : Theme.outflow
         implicitWidth: fl.implicitWidth + 14; implicitHeight: fl.implicitHeight + 4; radius: height / 2
         color: Theme.withAlpha(tint, 0.08)
-        Text { id: fl; anchors.centerIn: parent; text: AppModel.flowLabels[parent.flow] || ""; font.pixelSize: Theme.caption2; font.weight: Font.DemiBold; color: parent.tint }
+        Text { id: fl; anchors.centerIn: parent; text: parent.split ? qsTr("Aufgeteilt") : AppModel.flowLabels[parent.flow] || ""
+               font.pixelSize: Theme.caption2; font.weight: Font.DemiBold; color: parent.tint }
     }
 
     component MerchantDomainRow: RowLayout {
@@ -714,7 +718,9 @@ Rectangle {
                                selectedId: index + 1 < cg.path.length ? cg.path[index + 1] : (cg.booking.category_id ?? -1) }
                 }
             }
-            Button { Layout.fillWidth: true; text: qsTr("Umsatz aufteilen (Splitbuchung) …"); icon.name: SF.icon("arrow.triangle.branch"); onClicked: AppModel.openSplit(cg.booking) }
+            SplitPartList { booking: cg.booking; Layout.fillWidth: true }
+            Button { Layout.fillWidth: true; icon.name: SF.icon("arrow.triangle.branch"); onClicked: AppModel.openSplit(cg.booking)
+                     text: cg.booking.split_count > 0 ? qsTr("Aufteilung bearbeiten …") : qsTr("Umsatz aufteilen (Splitbuchung) …") }
             Button { Layout.fillWidth: true; text: qsTr("Regel für diesen Händler erstellen …"); icon.name: SF.icon("wand.and.stars"); highlighted: true
                      onClicked: AppModel.openRuleEditor(cg.booking) }
             Text { text: qsTr("In der Liste: C kategorisieren · R Regel erstellen"); font.pixelSize: Theme.caption2; color: Theme.tertiary }

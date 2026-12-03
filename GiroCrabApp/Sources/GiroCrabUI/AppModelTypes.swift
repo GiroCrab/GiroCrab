@@ -399,7 +399,8 @@ struct DayGroup: Identifiable {
     let date: String
     let bookings: [Booking]
     var id: String { date }
-    var sum: Int64 { bookings.reduce(0) { $0 + $1.amountCents } }
+    /// A split booking under a category or a scope adds the parts that belong there (#1662).
+    var sum: Int64 { bookings.reduce(0) { $0 + ($1.shownCents ?? $1.amountCents) } }
 }
 
 /// One lazily built element of the booking stream: a day header or a single

@@ -381,14 +381,14 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
         ConnectorKind::Fnz => BankDescriptor {
             kind,
             name: "FNZ Bank".into(),
-            protocol: tr("Direkt-Login (Zugangsnummer + PIN)").into(),
+            protocol: tr("Direkt-Login (Zugangs-ID + PIN)").into(),
             bank_code: "70013000".into(),
             sf_symbol: "building.columns".into(),
-            login_label: tr("Zugangsnummer").into(),
+            login_label: tr("Zugangs-ID").into(),
             secret_label: tr("PIN").into(),
             required_settings: vec![],
             note: tr(
-                "FNZ Bank / ebase / finvesto: Kontosalden, Fondspositionen, Konto- und Depotumsätze sowie PDF-Postkorb einschließlich Archiv. Direkt-Login mit Zugangsnummer und PIN; wird „PIN im Tresor speichern“ abgewählt, gilt die PIN nur für diesen Abruf. Danach die Freigabe in der FNZsecure-App. Ohne Zugangsdaten öffnet sich das Browserfenster.",
+                "FNZ Bank / ebase / finvesto: Kontosalden, Fondspositionen, Konto- und Depotumsätze sowie PDF-Postkorb einschließlich Archiv. Direkt-Login mit Zugangs-ID und PIN; wird „PIN im Tresor speichern“ abgewählt, gilt die PIN nur für diesen Abruf. Danach die Freigabe in der FNZsecure-App. Ohne Zugangsdaten öffnet sich das Browserfenster.",
             )
             .into(),
         },

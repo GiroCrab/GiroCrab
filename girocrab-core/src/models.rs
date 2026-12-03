@@ -601,14 +601,16 @@ impl CategoryRole {
 
     /// Display name of the role, in the core's UI language.
     pub fn label(self) -> &'static str {
-        crate::i18n::tr(match self {
-            Self::Consumption => "Konsum",
-            Self::Income => "Einkommen",
-            Self::Salary => "Gehalt",
-            Self::Investment => "Investment",
-            Self::Loan => "Darlehen",
-            Self::Neutral => "Neutral",
-        })
+        use crate::i18n::tr;
+        // A literal per `tr` call, so the English-coverage test in i18n.rs finds each name.
+        match self {
+            Self::Consumption => tr("Konsum"),
+            Self::Income => tr("Einkommen"),
+            Self::Salary => tr("Gehalt"),
+            Self::Investment => tr("Investment"),
+            Self::Loan => tr("Darlehen"),
+            Self::Neutral => tr("Neutral"),
+        }
     }
 
     /// Whether choosing the role changes how bookings count. `Income` and `Salary`
@@ -791,6 +793,32 @@ pub struct Booking {
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub split_count: u32,
+    /// Under a filter each part of a split booking meets on its own (category, "Ohne
+    /// Kategorie", Alltag / Sparpläne; #1662), when only some parts do: what they add up
+    /// to, as the list's sums count it. The row then reads "−50 € von −150 €". `None`: the
+    /// whole booking counts. Set by `list_transactions` only.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub shown_cents: Option<i64>,
+    /// A split booking's parts in their order (#1662), for its row and details: wherever
+    /// bookings are read with their tags (lists, local interface, export). Empty for other
+    /// bookings.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub parts: Vec<BookingPart>,
+}
+
+/// One part of a split booking as its row lists it (#1662).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BookingPart {
+    pub category_id: Option<i64>,
+    /// "" = no category.
+    pub category_name: String,
+    pub category_color_hex: String,
+    pub category_symbol: String,
+    pub amount_cents: i64,
+    pub note: String,
 }
 
 /// Serde default of `Booking::refund_marker` (JSON front ends): no refund link.
@@ -1437,6 +1465,18 @@ pub enum PeriodGranularity {
     Month,
     Quarter,
     Year,
+}
+
+/// A booking and its *effective contribution* to a cashflow bar.
+///
+/// The contribution uses the same net-refund share, account eligibility,
+/// currency selection and flow classification as `cashflow_by_period`.
+/// Expense contributions are positive for spending and negative for refunds.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CashflowBooking {
+    pub booking: Booking,
+    pub contribution_cents: i64,
 }
 
 /// Income vs. expenses of one period ("2025-03", "2025-Q1", "2025").
