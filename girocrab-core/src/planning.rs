@@ -1822,7 +1822,8 @@ mod tests {
         assert!(csv.starts_with(
             "\u{FEFF}Datum;Konto;Name;IBAN;Verwendungszweck;Kategorie;Tags;Betrag;Währung\r\n"
         ));
-        assert!(csv.contains(";-30,00;"));
+        assert_eq!(csv.lines().count(), 2);
+        assert!(csv.ends_with(";Test-Spass2;;-20,00;EUR\r\n"));
         std::fs::remove_dir_all(dir).ok();
     }
 
