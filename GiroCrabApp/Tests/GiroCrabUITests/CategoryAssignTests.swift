@@ -156,12 +156,11 @@ final class CategoryAssignTests: XCTestCase {
         let parent = try XCTUnwrap(model.categoryTree.first)
         let targets = Set(rows.prefix(2).map(\.id))
         model.selectedBookingIDs = targets
-        let request = NewCategoryRequest(parent: parent.id,
-                                         bookingIDs: model.categorizeTargets(for: rows[0]).map(\.id))
+        let request = NewCategoryRequest(parent: parent.id, bookings: model.categorizeTargets(for: rows[0]))
         // The request still targets the original rows if the selection changes.
         model.selectedBookingIDs = [rows[2].id]
         model.createCategory(name: "New menu category", parent: request.parent, symbol: "tag", color: "#123456",
-                             assigning: request.bookingIDs)
+                             assigning: request.bookings)
         let new = try XCTUnwrap(model.categories.first { $0.name == "New menu category" })
         XCTAssertEqual(new.parentId, parent.id)
         for id in targets {

@@ -79,6 +79,8 @@ impl Vault {
         crate::mandates::merge_ack(&tx, &acc_map)?;
         crate::recipients::merge_attached(&tx)?;
         crate::merchants::custom::merge_attached(&tx)?;
+        // one device's category or loan link next to the other's split (#1662)
+        crate::planning::enforce_split_rules(&tx)?;
         let refund_changes: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM main.refund_links WHERE changed_ms > 0",

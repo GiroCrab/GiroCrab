@@ -5,7 +5,11 @@ import GiroCrabCore
 struct NewCategoryRequest: Identifiable, Equatable {
     let id = UUID()
     var parent: Int64?
-    var bookingIDs: [Booking.ID] = []
+    /// The row menu's bookings, which get the new category: whole rows, so one the list dropped
+    /// meanwhile still knows its parts (#1662).
+    var bookings: [Booking] = []
+
+    static func == (a: Self, b: Self) -> Bool { a.id == b.id && a.parent == b.parent }
 }
 
 /// Sheet for a new category: name, symbol and colour (#168), driven by
@@ -93,7 +97,7 @@ struct NewCategorySheet: View {
     private func create() {
         guard !trimmed.isEmpty else { return }
         model.createCategory(name: trimmed, parent: request.parent, symbol: symbol, color: colorHex,
-                             assigning: request.bookingIDs)
+                             assigning: request.bookings)
         dismiss()
     }
 }
