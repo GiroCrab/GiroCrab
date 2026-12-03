@@ -1276,15 +1276,61 @@ mod tests {
         tx(&v, "4", "2025-03-02", -9_999, Some(other));
         let h = v.category_history(ins, vec![], None, None).unwrap();
         let got: Vec<(&str, i64)> = h.iter().map(|p| (p.period.as_str(), p.cents)).collect();
-        assert_eq!(got, vec![("2025-01", -1_500), ("2025-03", -2_000)]);
+        // months without bookings between the first and last one count as 0 (#2320)
+        assert_eq!(
+            got,
+            vec![("2025-01", -1_500), ("2025-02", 0), ("2025-03", -2_000)]
+        );
         let h = v
             .category_history(ins, vec![], Some("2025-02-01".into()), None)
             .unwrap();
-        assert_eq!(h.len(), 1);
+        let got: Vec<(&str, i64)> = h.iter().map(|p| (p.period.as_str(), p.cents)).collect();
+        assert_eq!(got, vec![("2025-02", 0), ("2025-03", -2_000)]);
         assert!(
             v.category_history(ins, vec![-1], None, None)
                 .unwrap()
                 .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn category_history_by_unit_fills_empty_periods_up_to_the_range_end() {
+        let (v, dir) = vault();
+        let ins = cat(&v, "Test-Versicherung", None);
+        tx(&v, "1", "2022-04-05", -1_000, Some(ins));
+        tx(&v, "2", "2024-06-20", 300, Some(ins));
+        let got = |from: &str, to: &str, unit: u32| -> Vec<(String, i64)> {
+            v.category_history_by_unit(ins, vec![], Some(from.into()), Some(to.into()), unit)
+                .unwrap()
+                .into_iter()
+                .map(|p| (p.period, p.cents))
+                .collect()
+        };
+        // years: empty ones before, between and after the bookings up to `date_to` count as 0,
+        // sums keep their sign (#2320)
+        assert_eq!(
+            got("2021-01-01", "2026-12-31", 4),
+            [
+                ("2021", 0),
+                ("2022", -1_000),
+                ("2023", 0),
+                ("2024", 300),
+                ("2025", 0),
+                ("2026", 0)
+            ]
+            .map(|(p, c)| (p.to_string(), c))
+        );
+        // months: trailing empty months up to `date_to` count as 0 too
+        assert_eq!(
+            got("2024-05-01", "2024-08-31", 7),
+            [
+                ("2024-05", 0),
+                ("2024-06", 300),
+                ("2024-07", 0),
+                ("2024-08", 0)
+            ]
+            .map(|(p, c)| (p.to_string(), c))
         );
         let _ = std::fs::remove_dir_all(dir);
     }
