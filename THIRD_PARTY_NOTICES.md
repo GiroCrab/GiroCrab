@@ -42,7 +42,7 @@ The macOS user interface uses only native Apple system frameworks (`SwiftUI`, `A
 | **`thiserror`** | `2.0.21` | `MIT OR Apache-2.0` | [https://github.com/dtolnay/thiserror](https://github.com/dtolnay/thiserror) |
 | **`tokio`** | `1.54.1` | `MIT` | [https://github.com/tokio-rs/tokio](https://github.com/tokio-rs/tokio) |
 | **`tokio-tungstenite`** | `0.30.0` | `MIT` | [https://github.com/snapview/tokio-tungstenite](https://github.com/snapview/tokio-tungstenite) |
-| **`uniffi`** | `0.32.2` | `MPL-2.0` | [https://github.com/mozilla/uniffi-rs](https://github.com/mozilla/uniffi-rs) |
+| **`uniffi`** | `0.33.0` | `MPL-2.0` | [https://github.com/mozilla/uniffi-rs](https://github.com/mozilla/uniffi-rs) |
 | **`url`** | `2.5.8` | `MIT OR Apache-2.0` | [https://github.com/servo/rust-url](https://github.com/servo/rust-url) |
 | **`uuid`** | `1.29.2` | `Apache-2.0 OR MIT` | [https://github.com/uuid-rs/uuid](https://github.com/uuid-rs/uuid) |
 | **`zeroize`** | `1.9.1` | `Apache-2.0 OR MIT` | [https://github.com/RustCrypto/utils](https://github.com/RustCrypto/utils) |
@@ -52,7 +52,7 @@ The macOS user interface uses only native Apple system frameworks (`SwiftUI`, `A
 | Crate | Version | License | Repository |
 |---|---|---|---|
 | **`roxmltree`** (dev-dependency of `girocrab-core`: independent XML parser for the payment invariant tests, #947) | `0.21.2` | `MIT OR Apache-2.0` | [https://github.com/RazrFalcon/roxmltree](https://github.com/RazrFalcon/roxmltree) |
-| **`uniffi`** (`uniffi-bindgen`, feature `cli`) | `0.32.2` | `MPL-2.0` | [https://github.com/mozilla/uniffi-rs](https://github.com/mozilla/uniffi-rs) |
+| **`uniffi`** (`uniffi-bindgen`, feature `cli`) | `0.33.0` | `MPL-2.0` | [https://github.com/mozilla/uniffi-rs](https://github.com/mozilla/uniffi-rs) |
 
 ## Linux Direct Dependencies (`GiroCrabLinux`)
 
@@ -121,7 +121,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `z
 ## Complete Transitive Dependency Tree
 
 <details>
-<summary>Click to expand all transitive Rust crates (337 packages)</summary>
+<summary>Click to expand all transitive Rust crates (343 packages)</summary>
 
 | Crate | Version | License | Authors / Repository |
 |---|---|---|---|
@@ -166,6 +166,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `z
 | `clap_lex` | `1.1.1` | `MIT OR Apache-2.0` | [Repo](https://github.com/clap-rs/clap) |
 | `cmake` | `0.1.58` | `MIT OR Apache-2.0` | [Repo](https://github.com/rust-lang/cmake-rs) (Alex Crichton <alex@alexcrichton.com>) |
 | `cmov` | `0.5.4` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/utils) (RustCrypto Developers) |
+| `codespan-reporting` | `0.13.1` | `Apache-2.0` | [Repo](https://github.com/brendanzab/codespan) |
 | `combine` | `4.6.9` | `MIT` | [Repo](https://github.com/Marwes/combine) (Markus Westerlind <marwes91@gmail.com>) |
 | `const-oid` | `0.10.2` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/formats) (RustCrypto Developers) |
 | `cookie` | `0.18.2` | `MIT OR Apache-2.0` | [Repo](https://github.com/SergioBenitez/cookie-rs) (Sergio Benitez <sb@sergio.bz>, Alex Crichton <alex@alexcrich) |
@@ -376,7 +377,9 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `z
 | `syn` | `3.0.10` | `MIT OR Apache-2.0` | [Repo](https://github.com/dtolnay/syn) (David Tolnay <dtolnay@gmail.com>) |
 | `sync_wrapper` | `1.0.2` | `Apache-2.0` | [Repo](https://github.com/Actyx/sync_wrapper) (Actyx AG <developer@actyx.io>) |
 | `synstructure` | `0.14.0` | `MIT` | [Repo](https://github.com/mystor/synstructure) (Nika Layzell <nika@thelayzells.com>) |
+| `target-lexicon` | `0.13.6` | `Apache-2.0 WITH LLVM-exception` | [Repo](https://github.com/bytecodealliance/target-lexicon) |
 | `tempfile` | `3.27.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/Stebalien/tempfile) (Steven Allen <steven@stebalien.com>, The Rust Project Develo) |
+| `termcolor` | `1.4.1` | `Unlicense OR MIT` | [Repo](https://github.com/BurntSushi/termcolor) |
 | `textwrap` | `0.16.4` | `MIT` | [Repo](https://github.com/mgeisler/textwrap) |
 | `thiserror` | `2.0.21` | `MIT OR Apache-2.0` | [Repo](https://github.com/dtolnay/thiserror) (David Tolnay <dtolnay@gmail.com>) |
 | `thiserror-impl` | `2.0.21` | `MIT OR Apache-2.0` | [Repo](https://github.com/dtolnay/thiserror) (David Tolnay <dtolnay@gmail.com>) |
@@ -405,14 +408,15 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `z
 | `uncased` | `0.9.10` | `MIT OR Apache-2.0` | [Repo](https://github.com/SergioBenitez/uncased) (Sergio Benitez <sb@sergio.bz>) |
 | `unicode-ident` | `1.0.27` | `(MIT OR Apache-2.0) AND Unicode-3.0` | [Repo](https://github.com/dtolnay/unicode-ident) (David Tolnay <dtolnay@gmail.com>) |
 | `unicode-width` | `0.2.3` | `MIT OR Apache-2.0` | [Repo](https://github.com/unicode-rs/unicode-width) (kwantam <kwantam@gmail.com>, Manish Goregaokar <manishsmail@) |
-| `uniffi` | `0.32.2` | `MPL-2.0` | [Repo](https://github.com/mozilla/uniffi-rs) |
-| `uniffi_bindgen` | `0.32.2` | `MPL-2.0` | [Repo](https://github.com/mozilla/uniffi-rs) |
-| `uniffi_core` | `0.32.2` | `MPL-2.0` | [Repo](https://github.com/mozilla/uniffi-rs) |
-| `uniffi_internal_macros` | `0.32.2` | `MPL-2.0` | [Repo](https://github.com/mozilla/uniffi-rs) |
-| `uniffi_macros` | `0.32.2` | `MPL-2.0` | [Repo](https://github.com/mozilla/uniffi-rs) |
-| `uniffi_meta` | `0.32.2` | `MPL-2.0` | [Repo](https://github.com/mozilla/uniffi-rs) |
-| `uniffi_pipeline` | `0.32.2` | `MPL-2.0` | [Repo](https://github.com/mozilla/uniffi-rs) |
-| `uniffi_udl` | `0.32.2` | `MPL-2.0` | [Repo](https://github.com/mozilla/uniffi-rs) |
+| `uniffi` | `0.33.0` | `MPL-2.0` | [Repo](https://github.com/mozilla/uniffi-rs) |
+| `uniffi_bindgen` | `0.33.0` | `MPL-2.0` | [Repo](https://github.com/mozilla/uniffi-rs) |
+| `uniffi_core` | `0.33.0` | `MPL-2.0` | [Repo](https://github.com/mozilla/uniffi-rs) |
+| `uniffi_internal_macros` | `0.33.0` | `MPL-2.0` | [Repo](https://github.com/mozilla/uniffi-rs) |
+| `uniffi_macros` | `0.33.0` | `MPL-2.0` | [Repo](https://github.com/mozilla/uniffi-rs) |
+| `uniffi_meta` | `0.33.0` | `MPL-2.0` | [Repo](https://github.com/mozilla/uniffi-rs) |
+| `uniffi_parse_rs` | `0.33.0` | `MPL-2.0` | [Repo](https://github.com/mozilla/uniffi-rs) |
+| `uniffi_pipeline` | `0.33.0` | `MPL-2.0` | [Repo](https://github.com/mozilla/uniffi-rs) |
+| `uniffi_udl` | `0.33.0` | `MPL-2.0` | [Repo](https://github.com/mozilla/uniffi-rs) |
 | `untrusted` | `0.9.0` | `ISC` | [Repo](https://github.com/briansmith/untrusted) (Brian Smith <brian@briansmith.org>) |
 | `url` | `2.5.8` | `MIT OR Apache-2.0` | [Repo](https://github.com/servo/rust-url) (The rust-url developers) |
 | `utf8_iter` | `1.1.0` | `Apache-2.0 OR MIT` | [Repo](https://github.com/hsivonen/utf8_iter) (Henri Sivonen <hsivonen@hsivonen.fi>) |
