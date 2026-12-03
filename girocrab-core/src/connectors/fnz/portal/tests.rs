@@ -103,43 +103,47 @@ fn login_detection() {
 
 #[test]
 fn rest_base_accounts_for_session_prefix() {
-    // Reached, trailing file: file name dropped, `eox/rest/` appended.
-    let base = rest_base_of(&page_url(
-        "/q9(SessionID)/EOY/EL/26.4.01/finvesto/redirect.aspx",
-    ))
-    .unwrap();
+    // Reached, trailing file: file name dropped, `eox/rest/` appended. The
+    // prefix is the whole parenthesized first segment, like the live portal
+    // emits it (#2307).
+    let base = rest_base_of(&page_url("/(e1)/EOY/EL/26.4.01/finvesto/redirect.aspx")).unwrap();
     assert_eq!(
         base.as_str(),
-        "https://portal.fnz.de/q9(SessionID)/EOY/EL/26.4.01/finvesto/eox/rest/"
+        "https://portal.fnz.de/(e1)/EOY/EL/26.4.01/finvesto/eox/rest/"
     );
     // Reached without a file name: same result.
-    let base = rest_base_of(&page_url("/q9(SessionID)/EOY/EL/26.4.01/finvesto")).unwrap();
+    let base = rest_base_of(&page_url("/(e1)/EOY/EL/26.4.01/finvesto")).unwrap();
     assert_eq!(
         base.as_str(),
-        "https://portal.fnz.de/q9(SessionID)/EOY/EL/26.4.01/finvesto/eox/rest/"
+        "https://portal.fnz.de/(e1)/EOY/EL/26.4.01/finvesto/eox/rest/"
     );
     // The browser login would land here after the FNZsecure approval.
-    let base = rest_base_of(&page_url(
-        "/eo(Session2024)/EOY/EL/26.4.01/finvesto/login?eox=r",
-    ))
-    .unwrap();
+    let base = rest_base_of(&page_url("/(e1)/EOY/EL/26.4.01/finvesto/login?eox=r")).unwrap();
     assert_eq!(
         base.as_str(),
-        "https://portal.fnz.de/eo(Session2024)/EOY/EL/26.4.01/finvesto/eox/rest/"
+        "https://portal.fnz.de/(e1)/EOY/EL/26.4.01/finvesto/eox/rest/"
     );
     // The brand-neutral root tenant the direct login reaches (#2307): the
     // session path ends in the tenant name instead of a brand path.
     let base = rest_base_of(&page_url(
-        "/q9(SessionID)/EOY/EL/26.4.01/portal.fnz.de/redirect.aspx",
+        "/(e1)/EOY/EL/26.4.01/portal.fnz.de/redirect.aspx",
     ))
     .unwrap();
     assert_eq!(
         base.as_str(),
-        "https://portal.fnz.de/q9(SessionID)/EOY/EL/26.4.01/portal.fnz.de/eox/rest/"
+        "https://portal.fnz.de/(e1)/EOY/EL/26.4.01/portal.fnz.de/eox/rest/"
     );
     // No `EOY` in the path: the session did not reach the portal app.
     assert!(rest_base_of(&page_url("/abc/finvesto/login")).is_err());
     assert!(rest_base_of(&page_url("/")).is_err());
+}
+
+#[test]
+fn rest_base_requires_the_session_prefix() {
+    // `rest_base_of` and `session_prefix_of` agree on the session path:
+    // without the parenthesized prefix neither proceeds (#2307, review).
+    assert!(rest_base_of(&page_url("/q9(SessionID)/EOY/EL/1/finvesto")).is_err());
+    assert!(rest_base_of(&page_url("/EOY/EL/1/finvesto")).is_err());
 }
 
 #[test]

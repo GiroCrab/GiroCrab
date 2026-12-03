@@ -544,6 +544,15 @@ fn english(de: &str) -> Option<&'static str> {
         "FNZ: Die Anmeldung ist nicht mehr gültig. Bitte den Abruf erneut starten." => {
             "FNZ: The session is no longer valid. Please start the fetch again."
         }
+        "FNZ: Die Freigabe konnte nicht gestartet werden. Bitte den Abruf erneut versuchen." => {
+            "FNZ: The approval could not be started. Please try the fetch again."
+        }
+        "FNZ: Die Freigabe hat unerwartet geantwortet. Bitte den Abruf erneut starten." => {
+            "FNZ: The approval answered unexpectedly. Please start the fetch again."
+        }
+        "FNZ: Die Freigabe wurde bestätigt, aber der Anmeldeschritt fehlt. Bitte den Abruf erneut starten." => {
+            "FNZ: The approval was confirmed, but the sign-in step is missing. Please start the fetch again."
+        }
         "FNZ: Unerwartete Weiterleitung. Der Abruf wurde abgebrochen." => {
             "FNZ: Unexpected redirect. The fetch was aborted."
         }

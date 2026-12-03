@@ -41,8 +41,11 @@ const ENTRY: &str = "https://portal.fnz.de/";
 /// fetch fails with a clear message instead of importing broken data.
 const CLIENT_VERSION: &str = "26.4.02";
 
-/// Poll interval while the FNZsecure approval is still missing.
-const APPROVAL_POLL_SECONDS: u32 = 5;
+/// Poll interval while the FNZsecure approval is still missing (the SPA's
+/// cadence: at least five seconds between polls, three after the send).
+const APPROVAL_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+/// The same interval in whole seconds, for the challenge shown to the user.
+const APPROVAL_POLL_SECONDS: u32 = APPROVAL_POLL_INTERVAL.as_secs() as u32;
 
 /// Upper bound for paged portal lists, like the snapshot script's pages loop.
 const MAX_PAGES: usize = 1000;
@@ -74,6 +77,18 @@ fn session_ended() -> CoreError {
         message: tr("FNZ: Die Anmeldung ist nicht mehr gültig. Bitte den Abruf erneut starten.")
             .into(),
     }
+}
+
+fn unexpected_approval_answer() -> CoreError {
+    CoreError::protocol(tr(
+        "FNZ: Die Freigabe hat unerwartet geantwortet. Bitte den Abruf erneut starten.",
+    ))
+}
+
+fn missing_login_token() -> CoreError {
+    CoreError::protocol(tr(
+        "FNZ: Die Freigabe wurde bestätigt, aber der Anmeldeschritt fehlt. Bitte den Abruf erneut starten.",
+    ))
 }
 
 fn rejected(status: reqwest::StatusCode) -> CoreError {
@@ -273,9 +288,12 @@ fn session_prefix_of(page: &url::Url) -> CoreResult<String> {
 
 /// The SPA base the snapshot scripts build from the reached URL: the session
 /// path the login ended on, one trailing file name dropped, then `eox/rest/`
-/// appended. The session prefix is never guessed – it is read from the reached
-/// URL, or the check fails instead of fetching under a wrong base.
+/// appended. The prefix is validated like in `session_prefix_of`: both
+/// consumers agree on the session path, so a URL without the parenthesized
+/// prefix fails here too instead of building a base the session never had
+/// (#2307, review).
 fn rest_base_of(page: &url::Url) -> CoreResult<url::Url> {
+    session_prefix_of(page)?;
     let mut path = page.path().trim_end_matches('/').to_string();
     // A trailing file name (`redirect.aspx`) or the login route: the SPA paths
     // the snapshot scripts see never end in either. The file rule must not
@@ -389,7 +407,6 @@ pub struct PortalConnector {
 /// The SPA waits three seconds after the approval send before its first
 /// poll, then polls every five seconds (#2307).
 const APPROVAL_INITIAL_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
-const APPROVAL_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl PortalConnector {
     fn client(&self) -> CoreResult<&reqwest::Client> {
@@ -475,12 +492,11 @@ impl PortalConnector {
         self.rest_answer(request.send().await?, what).await
     }
 
-    /// Is the session approved? The read-only overview decides first: once
-    /// the FNZsecure app has approved, the portal registers the approval on
-    /// the session and the overview answers (the SPA's poll and its login
-    /// token only complete the browser redirect). Only while the overview
-    /// still refuses does this poll the same call the SPA polls, whose
-    /// acceptance token finishes the login like the SPA's redirect (#2307).
+    /// Is the session approved? While an approval is under way (the send's
+    /// challenge is set, the login token not yet redeemed), this polls the
+    /// same call the SPA polls, whose acceptance token finishes the login
+    /// (#2307). Afterwards the read-only overview decides: once the FNZsecure
+    /// app has approved and the token is redeemed, the overview answers.
     async fn check(&mut self) -> Check {
         if !self.login_finished
             && let Some(payload) = self.approval_payload.clone()
@@ -538,22 +554,29 @@ impl PortalConnector {
         }
         // The SPA reads the check result from
         // `orderApprovalOneClickCheckResponseType`; its success value is
-        // `SUCCESS` (PENDING until the FNZsecure app approves, #2307).
-        let accepted = v["orderApprovalOneClickCheckResponseType"]
+        // `SUCCESS`, PENDING until the FNZsecure app approves (#2307). An
+        // unknown answer means the portal changed: it must fail loudly
+        // instead of being mistaken for patience (#2307, review).
+        let kind = v["orderApprovalOneClickCheckResponseType"]
             .as_str()
-            .or_else(|| v["responseType"].as_str())
-            .is_some_and(|t| t == "SUCCESS" || t == "ACCEPTED");
-        if accepted {
-            // The SPA completes the login by opening `login?lct=<token>`;
-            // only then is the session fully approved.
-            if let Some(token) = v["orderApprovalSubmissionResult"]["informationText"].as_str()
-                && let Err(e) = self.finish_login(token).await
-            {
-                return Check::Failed(e);
+            .or_else(|| v["responseType"].as_str());
+        match kind {
+            Some("SUCCESS") | Some("ACCEPTED") => {
+                // The SPA completes the login by opening `login?lct=<token>`;
+                // only then is the session fully approved. A SUCCESS without
+                // the token is a broken answer, not a wait (#2307, review).
+                let token = match v["orderApprovalSubmissionResult"]["informationText"].as_str() {
+                    Some(t) => t,
+                    None => return Check::Failed(missing_login_token()),
+                };
+                if let Err(e) = self.finish_login(token).await {
+                    return Check::Failed(e);
+                }
+                self.check_overview().await
             }
-            return self.check_overview().await;
+            Some("PENDING") => Check::Verified(Verified::AwaitingApproval),
+            _ => Check::Failed(unexpected_approval_answer()),
         }
-        Check::Verified(Verified::AwaitingApproval)
     }
 
     /// One approval poll with the given challenge. `Ok(None)` = the portal
@@ -641,54 +664,38 @@ impl PortalConnector {
             },
             Err(e) => return Check::Failed(e),
         };
-        let request = match self.request(reqwest::Method::GET, url.clone(), None) {
-            Ok(r) => r,
-            Err(e) => return Check::Failed(e),
-        };
-        // `None` = the answer was consumed by the diagnosis of a refusal.
-        let mut current = Some(match request.send().await {
-            Ok(r) => r,
-            Err(_) => {
-                return Check::Failed(network(
-                    "FNZ: Das Portal ist nicht erreichbar. Bitte später erneut versuchen.",
-                ));
-            }
-        });
-        let mut status = current.as_ref().unwrap().status();
         // Right after the login token redeemed the session the portal can
         // still refuse the authenticated call for a moment: retry briefly
         // before concluding the session is not approved (#2307).
-        if self.login_finished && matches!(status.as_u16(), 401 | 403) {
-            for _ in 0..3 {
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                let request = match self.request(reqwest::Method::GET, url.clone(), None) {
-                    Ok(r) => r,
-                    Err(e) => return Check::Failed(e),
-                };
-                current = Some(match request.send().await {
-                    Ok(r) => r,
-                    Err(_) => {
-                        return Check::Failed(network(
-                            "FNZ: Das Portal ist nicht erreichbar. Bitte später erneut versuchen.",
-                        ));
-                    }
-                });
-                status = current.as_ref().unwrap().status();
-                if matches!(status.as_u16(), 401 | 403) {
-                    // The answer body is consumed here; this path returns
-                    // below before it is needed again.
-                    current.take();
-                } else {
-                    break;
+        let mut retries = 0;
+        let (status, response) = loop {
+            let request = match self.request(reqwest::Method::GET, url.clone(), None) {
+                Ok(r) => r,
+                Err(e) => return Check::Failed(e),
+            };
+            let answer = match request.send().await {
+                Ok(r) => r,
+                Err(_) => {
+                    return Check::Failed(network(
+                        "FNZ: Das Portal ist nicht erreichbar. Bitte später erneut versuchen.",
+                    ));
                 }
+            };
+            let answer_status = answer.status();
+            if self.login_finished && matches!(answer_status.as_u16(), 401 | 403) && retries < 3 {
+                // The refusal answer is a page, not the JSON API: read and
+                // discard it, so the connection can be reused.
+                let _ = crate::connectors::read_text_limited(answer).await;
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                retries += 1;
+                continue;
             }
-        }
-        let response = match current {
-            Some(r) if !matches!(status.as_u16(), 401 | 403) => r,
-            // The approval is still missing: the portal refuses (401/403)
-            // or its answer is already gone with the refusal diagnosis.
-            _ => return Check::Verified(Verified::AwaitingApproval),
+            break (answer_status, answer);
         };
+        if matches!(status.as_u16(), 401 | 403) {
+            // The approval is still missing: the portal refuses (401/403).
+            return Check::Verified(Verified::AwaitingApproval);
+        }
         // While the approval is missing, the portal serves a page instead of
         // the JSON API.
         let served_page = is_login_path(response.url())
@@ -1186,8 +1193,20 @@ impl BankConnector for PortalConnector {
         let start_body = crate::connectors::read_text_limited(response).await?;
         let started: Value = serde_json::from_str(&start_body)
             .map_err(|_| invalid("FNZ: Unerwartete Antwort beim Start der Freigabe."))?;
-        self.approval_payload = Some(started["orderApprovalPayload"].clone());
-        self.start_payload = Some(started["orderApprovalPayload"].clone());
+        // A start answer without a usable challenge cannot be polled: fail
+        // clearly instead of sending a null challenge and waiting forever
+        // (#2307, review).
+        let start_challenge = started
+            .get("orderApprovalPayload")
+            .filter(|p| p["orderPayload"].is_string())
+            .cloned()
+            .ok_or_else(|| {
+                invalid(
+                    "FNZ: Die Freigabe konnte nicht gestartet werden. Bitte den Abruf erneut versuchen.",
+                )
+            })?;
+        self.start_payload = Some(start_challenge.clone());
+        self.approval_payload = Some(start_challenge.clone());
         // Pick the newest activated app factor: the app push lands there;
         // SMS factors cannot be completed by GiroCrab (a typed code is
         // rejected by the portal's decoupled approval).
@@ -1220,7 +1239,7 @@ impl BankConnector for PortalConnector {
             reqwest::Method::POST,
             url,
             Some(&json!({
-                "orderApprovalPayload": started["orderApprovalPayload"].clone(),
+                "orderApprovalPayload": start_challenge,
                 "securityFactorId": { "id": factor },
             })),
         )?;
