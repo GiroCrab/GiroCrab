@@ -13410,6 +13410,17 @@
         }
       }
     },
+    "Diese Testfassung synchronisiert nicht über den Ordner der offiziellen App. Wählen Sie den Ordner „GiroCrab Test“ in iCloud Drive." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This test copy does not sync through the official app's folder. Choose the folder “GiroCrab Test” in iCloud Drive."
+          }
+        }
+      }
+    },
     "Diesen Bankzugang auslassen und mit dem nächsten weitermachen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28790,6 +28801,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Folder"
+          }
+        }
+      }
+    },
+    "Ordner der offiziellen App" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Folder of the official app"
           }
         }
       }

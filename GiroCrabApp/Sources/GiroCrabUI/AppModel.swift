@@ -1638,7 +1638,7 @@ public final class AppModel {
 
     nonisolated static var vaultURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("GiroCrab", isDirectory: true)
+            .appendingPathComponent(AppVariant.folderName, isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         // Keychain bypass (dev): separate file, so the real vault is never opened with the throw-away key.
         return base.appendingPathComponent(VaultKeyManager.keychainBypassed ? "tresor-dev.girocrab" : "tresor.girocrab")

@@ -20,7 +20,7 @@ struct AdvanziaKeychainClient: @unchecked Sendable {
 enum AdvanziaLocalSecrets {
     static func key(_ profile: String, dataProtection: Bool = true) -> [String: Any] {
         var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "org.girocrab.advanzia.password.v1",
+            kSecAttrService as String: AppVariant.keychainService("org.girocrab.advanzia.password.v1"),
             kSecAttrAccount as String: profile, kSecAttrSynchronizable as String: false]
         #if os(macOS)
         query[kSecUseDataProtectionKeychain as String] = dataProtection

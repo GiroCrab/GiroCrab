@@ -32,7 +32,7 @@ protocol EnableBankingKeyStore {
 /// The iCloud Keychain (synchronizable item, end-to-end encrypted by Apple).
 /// Used only with the opt-in "Tresor-Schlüssel über iCloud-Schlüsselbund".
 struct KeychainEnableBankingKeyStore: EnableBankingKeyStore {
-    static let service = "de.girocrab.enablebanking"
+    static let service = AppVariant.keychainService("de.girocrab.enablebanking")
     private let account = "application"
 
     fileprivate var query: [String: Any] {
