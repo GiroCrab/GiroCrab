@@ -184,14 +184,17 @@ impl Vault {
             }
         }
 
-        // Savings plans: investment outflows whose text names a plan execution, like the depot
-        // grid. Repeated one-off buys of a security are no plan (#1811). The grid is in euro and
-        // converts nothing: bookings in other currencies stay out of it (#569).
+        // Savings plans & perks: euro only, like the monthly flows above; bookings in other
+        // currencies never enter these sums (#569). Repeated one-off buys of a security are no
+        // plan (#1811).
         let mut plans: HashMap<String, (crate::merchants::MerchantInfo, Vec<&Booking>)> =
             HashMap::new();
         let (mut sb_earned, mut sb_count, mut ru_inv, mut ru_count, mut perks_month) =
             (0i64, 0u32, 0i64, 0u32, 0i64);
         for b in &all {
+            if !crate::planning::counts_in_sums(0, &b.currency) {
+                continue;
+            }
             if b.flow == FlowKind::Perk {
                 if lower_contains(b, &["saveback"]) {
                     if b.amount_cents > 0 {
@@ -213,7 +216,6 @@ impl Vault {
             if b.flow == FlowKind::Investment
                 && b.amount_cents < 0
                 && b.booking_date.as_str() >= first_month.as_str()
-                && (b.currency.is_empty() || b.currency.eq_ignore_ascii_case("EUR"))
                 && is_savings_plan_text(&format!(
                     "{} {} {}",
                     b.counterparty, b.purpose, b.booking_text
@@ -1435,5 +1437,39 @@ mod dashboard_plan_tests {
         let d = v.investment_dashboard(6).unwrap();
         assert_eq!(d.plans.len(), 1);
         assert_eq!(d.total_monthly_cents, 100_00);
+        // perks (Saveback and Round up) in other currencies also stay out of the euro totals (#2335)
+        book(2, "Trade Republic", "Saveback Bonus", "Saveback", 15_00);
+        book(2, "Trade Republic", "Round up", "Round up", -4_50);
+        let before_usd_perks = v.investment_dashboard(6).unwrap();
+        assert_eq!(
+            (
+                before_usd_perks.saveback_earned_cents,
+                before_usd_perks.saveback_count,
+                before_usd_perks.roundup_invested_cents,
+                before_usd_perks.roundup_count,
+                before_usd_perks.perks_this_month_cents,
+            ),
+            (15_00, 1, 4_50, 1, 19_50)
+        );
+        book(1, "Foreign Perk", "Saveback USD", "Saveback", 99_00);
+        book(1, "Foreign Perk", "Round up USD", "Round up", -25_00);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET currency = 'USD' WHERE counterparty = 'Foreign Perk'",
+                [],
+            )
+            .unwrap();
+        let after_usd_perks = v.investment_dashboard(6).unwrap();
+        assert_eq!(
+            (
+                after_usd_perks.saveback_earned_cents,
+                after_usd_perks.saveback_count,
+                after_usd_perks.roundup_invested_cents,
+                after_usd_perks.roundup_count,
+                after_usd_perks.perks_this_month_cents,
+            ),
+            (15_00, 1, 4_50, 1, 19_50)
+        );
     }
 }
