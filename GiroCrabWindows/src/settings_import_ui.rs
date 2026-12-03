@@ -99,6 +99,7 @@ fn rows(lines: Vec<Line>) -> ModelRc<SiRow> {
 pub fn on_lock(win: &MainWindow) {
     let gs = win.global::<SettingsImportState>();
     gs.set_open(false);
+    gs.set_db_info_named(SharedString::new());
     gs.set_db_password(SharedString::new());
     gs.set_backup_password(SharedString::new());
     gs.set_backup_repeat(SharedString::new());
@@ -520,6 +521,7 @@ fn wire_import(win: &MainWindow) {
             |win, (location, text)| {
                 with_ui(|u| u.db_path = Some(location));
                 let gs = win.global::<SettingsImportState>();
+                gs.set_db_info_named(SharedString::new());
                 gs.set_db_info(text.into());
                 gs.set_db_ready(true);
             },
@@ -585,14 +587,15 @@ fn wire_import(win: &MainWindow) {
                 let gs = win.global::<SettingsImportState>();
                 gs.set_db_ready(false);
                 gs.set_db_password(SharedString::new());
-                // names only when privacy mode is off at completion; the status line keeps counts only
-                let info = if privacy_on(win) {
-                    counted.clone()
+                let counted = SharedString::from(counted);
+                gs.set_db_info(counted.clone());
+                gs.set_status(counted);
+                let named = if gs.get_open() && !privacy_on(win) {
+                    named.into()
                 } else {
-                    named
+                    SharedString::new()
                 };
-                gs.set_db_info(info.into());
-                gs.set_status(counted.into());
+                gs.set_db_info_named(named);
                 with_ui(|u| u.cancel = None);
             },
         );
