@@ -1737,6 +1737,22 @@ fn open_demo(fresh: bool) -> R {
     // the socket never serves the demo (AppModel+LocalApi.swift › localApiTarget)
     crate::local_api::stop();
     remove_quicklook_files();
+    if let Some(ref prep) = prepared {
+        let same =
+            |a: &std::path::Path, b: &std::path::Path| match (a.canonicalize(), b.canonicalize()) {
+                (Ok(x), Ok(y)) => x == y,
+                _ => a == b,
+            };
+        let already_open = VAULT.lock().unwrap().as_ref().is_some_and(|active| {
+            same(
+                std::path::Path::new(active.path()),
+                std::path::Path::new(prep),
+            )
+        });
+        if already_open {
+            return ok(());
+        }
+    }
     let base = fresh_demo_path(setting.as_deref());
     let seq = DEMO_OPEN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let stem = base
