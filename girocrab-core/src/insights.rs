@@ -487,33 +487,50 @@ impl Vault {
         } else {
             ""
         };
-        // (id, booking_date, amount_cents, merchant name) of the merchant's bookings
-        let mut matches: Vec<(i64, String, i64, String)> = Vec::new();
+        // (id, booking_date, amount_cents, currency, merchant name) of the merchant's bookings
+        let mut matches: Vec<(i64, String, i64, String, String)> = Vec::new();
         {
             let mut stmt = db.prepare(&format!(
-                "SELECT t.id, t.booking_date, t.amount_cents, t.counterparty, t.purpose \
+                "SELECT t.id, t.booking_date, t.amount_cents, t.currency, t.counterparty, t.purpose \
                  FROM transactions t JOIN accounts a ON a.id = t.account_id \
                  WHERE {LIVE_BOOKINGS_SQL}{only_ids}"
             ))?;
             let mut rows = stmt.query(rusqlite::params_from_iter(&ids))?;
             while let Some(r) = rows.next()? {
-                let (counterparty, purpose): (String, String) = (r.get(3)?, r.get(4)?);
+                let (counterparty, purpose): (String, String) = (r.get(4)?, r.get(5)?);
                 let m = merchants.resolve(&counterparty, &purpose);
                 if m.key == merchant_key {
-                    matches.push((r.get(0)?, r.get(1)?, r.get(2)?, m.name));
+                    matches.push((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, m.name));
                 }
             }
         }
-        let tally = |rows: &mut dyn Iterator<Item = &(i64, String, i64, String)>| {
+        let tally = |rows: &mut dyn Iterator<Item = &(i64, String, i64, String, String)>| {
             let mut t = MerchantTally::default();
-            for (id, date, amount, name) in rows {
+            for (id, date, amount, _, name) in rows {
                 t.add(*id, date, *amount, name);
             }
             t.stats(merchant_key)
         };
-        let all = tally(&mut matches.iter());
+        // Over all accounts: euro only (#569, #2335), so count, total and average stay in one
+        // currency; for a single account, only bookings in that account's own currency count.
+        let all = tally(
+            &mut matches
+                .iter()
+                .filter(|m| crate::planning::counts_in_sums(0, &m.3)),
+        );
         let Some(account_id) = account_id else {
             return Ok((all, None));
+        };
+        let account_currency: String = db
+            .query_row(
+                "SELECT currency FROM accounts WHERE id = ?1",
+                [account_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_default();
+        let own_currency = |c: &str| {
+            c.is_empty() || account_currency.is_empty() || c.eq_ignore_ascii_case(&account_currency)
         };
         // Own account = the booking list's account filter as its own query (with
         // its CTE and joins); only the merchant's bookings are looked up in it.
@@ -537,7 +554,11 @@ impl Vault {
             )?;
             rows.collect::<Result<_, _>>()?
         };
-        let own = tally(&mut matches.iter().filter(|m| own_ids.contains(&m.0)));
+        let own = tally(
+            &mut matches
+                .iter()
+                .filter(|m| own_ids.contains(&m.0) && own_currency(&m.3)),
+        );
         Ok((all, Some(own)))
     }
 }
@@ -768,6 +789,63 @@ mod logo_tests {
         // an account without bookings of the merchant: empty history
         let none = v.merchant_history(key, -1).unwrap().account;
         assert_eq!((none.count, none.total_cents), (0, 0));
+    }
+
+    #[test]
+    fn merchant_history_separates_currencies() {
+        let dir = crate::test_support::TempDir::new("girocrab-mcurr");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![6u8; 32]).unwrap();
+        let eur = v
+            .create_offline_account("Giro".into(), AccountKind::Checking, "EUR".into(), 0)
+            .unwrap();
+        let usd = v
+            .create_offline_account("Dollar".into(), AccountKind::Checking, "USD".into(), 0)
+            .unwrap();
+        let book = |acc: i64, date: &str, cents: i64| {
+            v.save_manual_booking(
+                acc,
+                None,
+                crate::offline::ManualBookingSetup {
+                    booking_date: date.into(),
+                    amount_cents: cents,
+                    counterparty: "REWE Markt GmbH".into(),
+                    purpose: String::new(),
+                    category_id: None,
+                    note: String::new(),
+                },
+            )
+            .unwrap()
+        };
+        book(eur, "2026-10-01", -20_00);
+        book(usd, "2026-10-02", -75_00);
+        // foreign-currency booking directly on the EUR account must also stay out of EUR totals
+        v.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, currency, counterparty) \
+                 VALUES (?1, 'fx-rewe', '2026-10-03', -5000, 'USD', 'REWE Markt GmbH')",
+                [eur],
+            )
+            .unwrap();
+
+        let key = v
+            .list_transactions(BookingFilter::default())
+            .unwrap()
+            .transactions[0]
+            .merchant
+            .key
+            .clone();
+        let tup = |s: &MerchantStats| (s.count, s.total_cents, s.average_cents);
+        let all = v.merchant_stats(key.clone()).unwrap();
+        assert_eq!(tup(&all), (1, -20_00, -20_00));
+
+        let on_eur = v.merchant_history(key.clone(), eur).unwrap();
+        assert_eq!(tup(&on_eur.all), tup(&all));
+        assert_eq!(tup(&on_eur.account), (1, -20_00, -20_00));
+
+        let on_usd = v.merchant_history(key, usd).unwrap();
+        assert_eq!(tup(&on_usd.all), tup(&all));
+        assert_eq!(tup(&on_usd.account), (1, -75_00, -75_00));
     }
 
     #[test]
