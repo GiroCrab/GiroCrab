@@ -213,4 +213,46 @@ final class SplitBookingTests: XCTestCase {
             TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: booking.amountCents - half, note: ""),
         ], for: booking))
     }
+
+    /// #1662: the day header adds the share shown in the row, else the whole booking.
+    func testDaySumCountsTheShownShare() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var split = try XCTUnwrap(model.bookings.first { $0.amountCents < -1_000 })
+        let whole = try XCTUnwrap(model.bookings.first { $0.id != split.id })
+        XCTAssertNil(split.shownCents)
+        XCTAssertEqual(DayGroup(date: "2026-01-01", bookings: [split, whole]).sum, split.amountCents + whole.amountCents)
+        split.shownCents = -1_000
+        XCTAssertEqual(DayGroup(date: "2026-01-01", bookings: [split, whole]).sum, -1_000 + whole.amountCents)
+    }
+
+    /// #1662: under a category the row shows only the part that belongs there, and lists all parts.
+    func testCategoryShowsTheSplitPartThatBelongsThere() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.reloadLoansNow()
+        // splittable: not pending, no loan link made by hand (#1662)
+        let booking = try XCTUnwrap(model.bookings.first {
+            $0.amountCents < -1_000 && $0.categoryId != nil && !$0.isPending && model.loanLink(for: $0) == nil
+        })
+        let vault = try XCTUnwrap(model.vault)
+        let neutral = try vault.createCategory(name: "Auslage", parentId: nil, sfSymbol: "arrow.left.arrow.right", colorHex: "#888888")
+        try vault.setCategoryRole(categoryId: neutral, role: .neutral)
+        model.reloadCategories()
+        let half = booking.amountCents / 2
+        let parts = [
+            TransactionSplitInput(uuid: nil, categoryId: booking.categoryId, amountCents: half, note: "eigen"),
+            TransactionSplitInput(uuid: nil, categoryId: neutral, amountCents: booking.amountCents - half, note: "ausgelegt"),
+        ]
+        XCTAssertNil(model.saveSplits(parts, for: booking))
+
+        model.period = .all
+        model.sidebarSelection = .category(neutral)
+        let row = try XCTUnwrap(model.bookings.first { $0.id == booking.id })
+        XCTAssertEqual(row.amountCents, booking.amountCents)
+        XCTAssertEqual(row.shownCents, booking.amountCents - half)
+        XCTAssertEqual(row.splitCount, 2)
+        XCTAssertEqual(row.parts.map(\.categoryId), [booking.categoryId, neutral])
+        XCTAssertEqual(row.parts.map(\.amountCents), [half, booking.amountCents - half])
+        XCTAssertEqual(row.parts.map(\.note), ["eigen", "ausgelegt"])
+        XCTAssertEqual(row.parts.last?.categoryName, "Auslage")
+    }
 }

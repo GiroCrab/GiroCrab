@@ -5,6 +5,11 @@ App auf einmal zu bewerten, sondern Schritt für Schritt nachvollziehbare Verbes
 und Diskussion: RFC #1673; erster Pilot: [Buchungsinspektor](ui-audits/buchungen.md#buchungsinspektor).
 Prüfstand und offene Nachprüfungen stehen in der [Audit-Übersicht](ui-audits/README.md).
 
+**Umfang:** Audits betreffen zunächst nur die Hauptscreens (Rang 1 in [`ui-screens.tsv`](ui-screens.tsv)). Die Liste mit
+Startweg und Plattformen liefert `python3 -I scripts/ui-screens.py list --rank 1 [--platform macos|ios|ipados] [--json]`;
+Dialoge und Hilfsmittel (Rang 2 und 3, die „weiteren Audit-Kandidaten“ der Übersicht) folgen später. Ein neuer Hauptscreen
+kommt zuerst in die Tabelle, dann in die Audit-Übersicht.
+
 Werkzeug ist [Impeccable](#mit-impeccable). Maßstab sind [`PRODUCT.md`](../PRODUCT.md) (wofür und für wen) und
 [`DESIGN.md`](../DESIGN.md) (wie es heute aussieht, mit den GiroCrab-Regeln unter „Do's and Don'ts“); Impeccable
 liest beide. Technische Regeln stehen in [`CLAUDE.md`](../CLAUDE.md).

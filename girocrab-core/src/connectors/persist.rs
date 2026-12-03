@@ -2229,6 +2229,11 @@ pub(crate) fn store_fetch(
         for id in account_ids.values() {
             crate::planned::drop_booked(&tx, *id, &inserted_ids)?;
         }
+        if kind == ConnectorKind::TradeRepublic
+            && let Some(&cash_id) = account_ids.get("tr:cash")
+        {
+            imported += super::trade_republic::ensure_saveback_credits(&tx, cash_id)?;
+        }
         let categorized = Vault::apply_rules_inner(&tx, true)?;
         if let Some(state) = &data.state {
             crate::vault::connections::store_state(&tx, connection_id, state)?;

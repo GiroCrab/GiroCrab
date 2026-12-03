@@ -14,10 +14,15 @@ extension AppModel {
         let docs = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
         guard FileManager.default.fileExists(atPath: docs.path) else { return nil }
-        return docs.appendingPathComponent("GiroCrab/Kontoauszüge", isDirectory: true)
+        return mirrorURL(in: docs)
         #else
         return nil
         #endif
+    }
+
+    /// A test copy (`AppVariant`) suggests its own folder, never the official app's sync folder.
+    static func mirrorURL(in cloudDocs: URL, isTest: Bool = AppVariant.isTest) -> URL {
+        cloudDocs.appendingPathComponent("\(AppVariant.folderName(isTest: isTest))/Kontoauszüge", isDirectory: true)
     }
 
     /// Turns the document folder on (all documents are copied once) or off.

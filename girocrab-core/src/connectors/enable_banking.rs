@@ -842,7 +842,7 @@ impl EnableBankingConnector {
     }
 
     /// RS256 JWT for the Enable Banking API from the user's own application.
-    pub(crate) fn make_jwt_for(app_id: &str, private_key_pem: &str) -> CoreResult<String> {
+    pub fn make_jwt_for(app_id: &str, private_key_pem: &str) -> CoreResult<String> {
         let key = EncodingKey::from_rsa_pem(private_key_pem.as_bytes())
             .map_err(|e| CoreError::invalid(format!("Enable Banking private key: {e}")))?;
         let mut header = Header::new(Algorithm::RS256);

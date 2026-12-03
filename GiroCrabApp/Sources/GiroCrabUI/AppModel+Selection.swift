@@ -319,7 +319,7 @@ extension AppModel {
                 let (from, to) = self.periodRange
                 let chart = self.historyRequest
                 let categoryChart = self.categoryHistoryRequest
-                let sums = self.categorySumFilter
+                let sums = self.categorySumsRequest
                 let uncategorizedQuery = self.uncategorizedCountFilter(sums)
                 // order evidence for a pure order selection (single account or
                 // a group of only order accounts, #337): per currency, and no
@@ -340,7 +340,7 @@ extension AppModel {
                     }
                     try Task.checkCancellation()
                     let recurring = try vault.recurringSnapshot(accountIds: ids, year: Int32(month.year ?? 2026), month: UInt32(month.month ?? 1))
-                    let categories = try vault.listCategoriesFilteredAmount(dateFrom: from, dateTo: to, accountIds: sums.accounts, checked: sums.checked, direction: sums.direction, amountMinCents: sums.amount.minCents, amountMaxCents: sums.amount.maxCents, tagIds: [], untaggedOnly: false)
+                    let categories = try vault.categorySums(sums)
                     let uncategorized = Int(try vault.countTransactions(filter: uncategorizedQuery))
                     try Task.checkCancellation()
                     let history = try vault.balanceHistory(accountIds: chart.ids, days: chart.days)
@@ -457,6 +457,11 @@ extension AppModel {
         merchantFocus = MerchantFocus(key: key, name: booking.merchantName)
         merchantFocusReturn = back
         if allPeriods { period = .all; amountFilter = AmountFilter() }
+        // leaving a category view restores the filters parked from the account views: the merchant list counts by none (#1469)
+        parkedAccountFilters.status = .all
+        parkedAccountFilters.direction = .all
+        parkedAccountFilters.tags = BookingTagFilter()
+        if allPeriods { parkedAccountFilters.amount = AmountFilter(); parkedAccountFilters.period = .all }
         applyMerchantFocusSelection(account.map { .account($0) } ?? .allAccounts)
         #if os(iOS)
         showBookingSheet = false

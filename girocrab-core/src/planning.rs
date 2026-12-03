@@ -318,6 +318,73 @@ impl Vault {
         )
     }
 
+    /// The bookings behind a single cashflow bar, with their *net* contributions.
+    /// Uses the exact visitor and eligibility rules of `cashflow_by_period`.
+    #[uniffi::method(default(account_ids = None, respect_in_total = false))]
+    pub fn cashflow_bookings(
+        &self,
+        granularity: PeriodGranularity,
+        period_key: String,
+        income: bool,
+        account_ids: Option<Vec<i64>>,
+        respect_in_total: bool,
+    ) -> Result<Vec<CashflowBooking>, CoreError> {
+        let (from, to) = cashflow_period_bounds(granularity, &period_key)
+            .ok_or_else(|| CoreError::invalid(tr("Ungültiger Cashflow-Zeitraum.")))?;
+        let ids = account_ids.unwrap_or_default();
+        let db = self.db()?;
+        let allowed = if respect_in_total {
+            Some(crate::user_groups::total_account_ids(&db)?)
+        } else {
+            None
+        };
+        let filter = BookingFilter {
+            account_ids: ids.clone(),
+            date_from: Some(from),
+            date_to: Some(to),
+            respect_in_total,
+            ..Default::default()
+        };
+        let mut results = Vec::new();
+        self.visit_bookings(&db, &filter, |parts, booking| {
+            if !allowed
+                .as_ref()
+                .is_none_or(|set| set.contains(&booking.account_id))
+                || !counts_in_sums(ids.len(), &booking.currency)
+            {
+                return;
+            }
+            let mut contribution = 0i64;
+            for &(flow, amount) in parts {
+                match (income, kpi_side(flow, amount)) {
+                    (true, KpiSide::Income) => {
+                        contribution = contribution.saturating_add(amount);
+                    }
+                    (false, KpiSide::Expense) => {
+                        contribution = contribution.saturating_sub(amount);
+                    }
+                    _ => {}
+                }
+            }
+            // Zero-contribution bookings are not useful in the drilldown.
+            if contribution != 0 {
+                results.push(CashflowBooking {
+                    booking,
+                    contribution_cents: contribution,
+                });
+            }
+        })?;
+        // Largest contributing bookings first; refunds are visible as deductions.
+        results.sort_by(|a, b| {
+            b.contribution_cents
+                .unsigned_abs()
+                .cmp(&a.contribution_cents.unsigned_abs())
+                .then_with(|| b.booking.booking_date.cmp(&a.booking.booking_date))
+                .then_with(|| b.booking.id.cmp(&a.booking.id))
+        });
+        Ok(results)
+    }
+
     // ---------------------------------------------------------- templates
 
     pub fn list_transfer_templates(&self) -> Result<Vec<TransferTemplate>, CoreError> {
@@ -386,6 +453,49 @@ impl Vault {
             .execute("DELETE FROM transfer_templates WHERE id = ?1", [id])?;
         Ok(())
     }
+}
+
+/// Inclusive ISO date bounds for the key used by a cashflow bar.
+fn cashflow_period_bounds(granularity: PeriodGranularity, key: &str) -> Option<(String, String)> {
+    let valid_year = |s: &str| {
+        if s.len() != 4 || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        s.parse::<u32>().ok().filter(|y| (1..=9999).contains(y))
+    };
+    let year = valid_year(key.get(..4)?)?;
+    let (start_month, end_month) = match granularity {
+        PeriodGranularity::Month => {
+            if key.len() != 7 || key.as_bytes().get(4) != Some(&b'-') {
+                return None;
+            }
+            let month: u32 = key.get(5..7)?.parse().ok()?;
+            if !(1..=12).contains(&month) {
+                return None;
+            }
+            (month, month)
+        }
+        PeriodGranularity::Quarter => {
+            if key.len() != 7 || key.get(4..6) != Some("-Q") {
+                return None;
+            }
+            let quarter: u32 = key.get(6..7)?.parse().ok()?;
+            if !(1..=4).contains(&quarter) {
+                return None;
+            }
+            ((quarter - 1) * 3 + 1, quarter * 3)
+        }
+        PeriodGranularity::Year => {
+            if key.len() != 4 {
+                return None;
+            }
+            (1, 12)
+        }
+    };
+    Some((
+        format!("{year:04}-{start_month:02}-01"),
+        format!("{year:04}-{end_month:02}-31"),
+    ))
 }
 
 /// Testable core of [`Vault::cashflow_by_period`] with an explicit "today".
@@ -1409,6 +1519,151 @@ mod tests {
     }
 
     #[test]
+    fn cashflow_drilldown_handles_mixed_split_roles() {
+        use crate::models::CategoryRole;
+
+        let (v, dir) = vault();
+
+        let income_cat = cat(&v, "Test-Income", None);
+        let expense_cat = cat(&v, "Test-Expense", None);
+        let transfer_cat = cat(&v, "Test-Transfer", None);
+
+        v.set_category_role(income_cat, Some(CategoryRole::Income))
+            .unwrap();
+        v.set_category_role(expense_cat, Some(CategoryRole::Consumption))
+            .unwrap();
+        v.set_category_role(transfer_cat, Some(CategoryRole::Neutral))
+            .unwrap();
+
+        let id = tx(&v, "mixed-split", "2025-02-10", 5_000, None);
+
+        let part = |category, amount| TransactionSplitInput {
+            uuid: None,
+            category_id: Some(category),
+            amount_cents: amount,
+            note: String::new(),
+        };
+
+        v.set_transaction_splits(
+            id,
+            vec![
+                part(income_cat, 20_000),
+                part(expense_cat, -8_000),
+                part(expense_cat, -2_000),
+                part(transfer_cat, -5_000),
+            ],
+        )
+        .unwrap();
+
+        for (granularity, key, month) in [
+            (PeriodGranularity::Month, "2025-02", 2),
+            (PeriodGranularity::Quarter, "2025-Q1", 3),
+            (PeriodGranularity::Year, "2025", 3),
+        ] {
+            let income = v
+                .cashflow_bookings(granularity, key.into(), true, None, false)
+                .unwrap();
+            let expenses = v
+                .cashflow_bookings(granularity, key.into(), false, None, false)
+                .unwrap();
+
+            assert_eq!(income.len(), 1);
+            assert_eq!(expenses.len(), 1);
+
+            assert_eq!(income[0].booking.id, id);
+            assert_eq!(expenses[0].booking.id, id);
+
+            assert_eq!(income[0].contribution_cents, 20_000);
+            assert_eq!(expenses[0].contribution_cents, 10_000);
+
+            let bars = cashflow_for(&v, granularity, 1, &[], 2025, month, false).unwrap();
+
+            assert_eq!(bars[0].key, key);
+            assert_eq!(bars[0].income_cents, income[0].contribution_cents);
+            assert_eq!(bars[0].expense_cents, expenses[0].contribution_cents);
+        }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cashflow_drilldown_reconciles_with_month_quarter_and_year() {
+        let (v, dir) = vault();
+        let income_id = tx(&v, "income", "2025-02-05", 50_000, None);
+        let spending_id = tx(&v, "spend", "2025-02-10", -20_000, None);
+        let small_id = tx(&v, "small", "2025-02-20", -4_000, None);
+        let march_id = tx(&v, "march", "2025-03-01", -7_000, None);
+
+        for (granularity, key) in [
+            (PeriodGranularity::Month, "2025-02"),
+            (PeriodGranularity::Quarter, "2025-Q1"),
+            (PeriodGranularity::Year, "2025"),
+        ] {
+            let income = v
+                .cashflow_bookings(granularity, key.into(), true, None, false)
+                .unwrap();
+            let expenses = v
+                .cashflow_bookings(granularity, key.into(), false, None, false)
+                .unwrap();
+            let expected = cashflow_for(
+                &v,
+                granularity,
+                1,
+                &[],
+                2025,
+                if granularity == PeriodGranularity::Month {
+                    2
+                } else {
+                    3
+                },
+                false,
+            )
+            .unwrap();
+            let bar = &expected[0];
+            assert_eq!(bar.key, key);
+            assert_eq!(
+                income.iter().map(|r| r.contribution_cents).sum::<i64>(),
+                bar.income_cents
+            );
+            assert_eq!(
+                expenses.iter().map(|r| r.contribution_cents).sum::<i64>(),
+                bar.expense_cents
+            );
+            assert_eq!(income[0].booking.id, income_id);
+            assert_eq!(expenses[0].booking.id, spending_id);
+            assert_eq!(
+                expenses[1].booking.id,
+                if granularity == PeriodGranularity::Month {
+                    small_id
+                } else {
+                    march_id
+                }
+            );
+        }
+        assert!(
+            v.cashflow_bookings(
+                PeriodGranularity::Month,
+                "2025-13".into(),
+                false,
+                None,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            v.cashflow_bookings(
+                PeriodGranularity::Quarter,
+                "2025-Q5".into(),
+                false,
+                None,
+                false
+            )
+            .is_err()
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn cashflow_periods() {
         let (v, dir) = vault();
         tx(&v, "1", "2025-01-10", 100_000, None);
@@ -1544,6 +1799,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cf.last().unwrap().expense_cents, 1_000);
+        let details = v
+            .cashflow_bookings(
+                PeriodGranularity::Month,
+                format!("{}-{:02}", today.year(), today.month()),
+                false,
+                None,
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            details.len(),
+            1,
+            "own transfer must not appear in drilldown"
+        );
+        assert_eq!(details[0].contribution_cents, 1_000);
         std::fs::remove_dir_all(dir).ok();
     }
 

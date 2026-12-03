@@ -61,6 +61,15 @@ extension AppModel {
         }
     }
 
+    /// Drill down into exactly the bookings (and net shares) behind one cashflow bar.
+    func cashflowBookings(_ granularity: PeriodGranularity, key: String, income: Bool,
+                          accountIds: [Int64], respectInTotal: Bool) async -> [CashflowBooking]? {
+        try? await vaultOffMain {
+            try $0.cashflowBookings(granularity: granularity, periodKey: key, income: income,
+                                    accountIds: accountIds, respectInTotal: respectInTotal)
+        }
+    }
+
     func transferTemplates() async -> [TransferTemplate] {
         (try? await vaultOffMain { try $0.listTransferTemplates() }) ?? []
     }
@@ -317,6 +326,308 @@ enum ChartColorPalette: String, CaseIterable, Identifiable {
     var expenseDot: Color { Color(hex: hexes.expense.0) }
 }
 
+/// The clicked cashflow bar. Keep its calculation context even if the sidebar changes.
+private struct CashflowBarSelection: Identifiable {
+    let id = UUID()
+    let granularity: PeriodGranularity
+    let key: String
+    let displayLabel: String
+    let income: Bool
+    let expectedCents: Int64
+    let vaultRevision: Int
+    let accountIds: [Int64]
+    let respectInTotal: Bool
+}
+
+/// Read-only explanation of the exact booking shares in a bar. It never rewrites
+/// the user's period, scope or booking list filters.
+private struct CashflowBookingDetailSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let selection: CashflowBarSelection
+    let accountIds: [Int64]
+    let respectInTotal: Bool
+
+    @State private var rows: [CashflowBooking] = []
+    @State private var isLoading = true
+    @State private var failed = false
+
+    private enum CategoryFilter: Hashable {
+        case all, uncategorized, named(Int64)
+    }
+
+    private enum BookingSort: String, CaseIterable {
+        case newest, oldest, largest, smallest
+    }
+
+    private enum CategorySort: Hashable {
+        case alphabetical, amount, count
+    }
+
+    @State private var categorySort: CategorySort = .alphabetical
+    @State private var categoryFilter: CategoryFilter = .all
+    @State private var bookingSort: BookingSort = .newest
+
+    private var categoryGroups: [Int64?: [CashflowBooking]] {
+        Dictionary(grouping: rows) { $0.booking.categoryId }
+    }
+
+    private func categoryNames(
+        _ groups: [Int64?: [CashflowBooking]]
+    ) -> [Int64?: String] {
+        let bookings = groups.values.compactMap { $0.first?.booking }
+        let counts = Dictionary(grouping: bookings) { $0.categoryName }
+            .mapValues { $0.count }
+
+        return groups.mapValues { group in
+            guard let booking = group.first?.booking,
+                  booking.categoryId != nil else {
+                return String(localized: "Ohne Kategorie")
+            }
+            return counts[booking.categoryName, default: 0] > 1
+                ? booking.categoryPath : booking.categoryName
+        }
+    }
+
+    private func formattedTotal(_ bookings: [CashflowBooking]) -> String {
+        let groups = Dictionary(grouping: bookings) { $0.booking.currency }
+        if groups.isEmpty {
+            let currencies = Set(rows.map { $0.booking.currency })
+            guard currencies.count == 1, let currency = currencies.first else {
+                return "—"
+            }
+            return Money.format(0, currency: currency)
+        }
+        return groups.keys.sorted().map { currency in
+            let cents = (groups[currency] ?? []).reduce(Int64(0)) {
+                $0 + $1.contributionCents
+            }
+            return Money.format(cents, currency: currency)
+        }.joined(separator: " · ")
+    }
+
+    private func sortedCategories(
+        groups: [Int64?: [CashflowBooking]],
+        names: [Int64?: String]
+    ) -> [Int64?] {
+        let totals = groups.mapValues { bookings in
+            bookings.reduce(Int64(0)) { $0 + $1.contributionCents }
+        }
+        return groups.keys.sorted { a, b in
+            let lhs = groups[a] ?? []
+            let rhs = groups[b] ?? []
+            switch categorySort {
+            case .alphabetical:
+                if (a == nil) != (b == nil) { return a == nil }
+            case .amount:
+                let left = totals[a] ?? 0
+                let right = totals[b] ?? 0
+                if left != right { return left > right }
+            case .count:
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+            }
+            let leftName = names[a] ?? ""
+            let rightName = names[b] ?? ""
+            let order = leftName.localizedStandardCompare(rightName)
+            if order == .orderedSame {
+                if a == nil { return b != nil }
+                if b == nil { return false }
+                return (a ?? 0) < (b ?? 0)
+            }
+            return order == .orderedAscending
+        }
+    }
+
+    private func categoryLabel(_ name: String, bookings: [CashflowBooking]) -> String {
+        return "\(name) (\(bookings.count) · \(formattedTotal(bookings)))"
+    }
+
+    private var visibleRows: [CashflowBooking] {
+        rows.filter { row in
+            switch categoryFilter {
+            case .all: return true
+            case .uncategorized: return row.booking.categoryId == nil
+            case .named(let id): return row.booking.categoryId == id
+            }
+        }.sorted { a, b in
+            switch bookingSort {
+            case .newest, .oldest:
+                if a.booking.bookingDate != b.booking.bookingDate {
+                    return bookingSort == .newest
+                        ? a.booking.bookingDate > b.booking.bookingDate
+                        : a.booking.bookingDate < b.booking.bookingDate
+                }
+            case .largest, .smallest:
+                if a.contributionCents != b.contributionCents {
+                    return bookingSort == .largest
+                        ? a.contributionCents > b.contributionCents
+                        : a.contributionCents < b.contributionCents
+                }
+            }
+            return a.booking.id < b.booking.id
+        }
+    }
+
+    private var totalCents: Int64 {
+        rows.reduce(0) { $0 + $1.contributionCents }
+    }
+
+    private var headerTotal: String {
+        let currencies = Set(rows.map { $0.booking.currency })
+        if currencies.count == 1, let currency = currencies.first {
+            return Money.format(selection.expectedCents, currency: currency)
+        }
+        return rows.isEmpty ? "—" : formattedTotal(rows)
+    }
+
+    var body: some View {
+        Group {
+            if selection.vaultRevision == model.vaultRevision {
+                detailContent
+            } else {
+                Color.clear
+            }
+        }
+        .onChange(of: model.vaultRevision) {
+            rows = []
+            dismiss()
+        }
+    }
+
+    private var detailContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(selection.displayLabel).appFont(.headline)
+                    Text(selection.income ? "Einnahmen" : "Ausgaben")
+                        .foregroundStyle(Theme.secondary)
+                }
+                Spacer()
+                Button("Schließen") { dismiss() }
+            }
+            HStack {
+                Text("Cashflow-Summe")
+                Spacer()
+                Text(verbatim: headerTotal)
+                    .sensitive(.amounts)
+                    .appFont(.headline, monospacedDigit: true)
+                    .foregroundStyle(selection.income ? Theme.inflow : Theme.outflow)
+            }
+            if isLoading {
+                ProgressView("Buchungen werden geladen …")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if failed {
+                ContentUnavailableView("Buchungen nicht verfügbar", systemImage: "exclamationmark.triangle")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                let groups = categoryGroups
+                let names = categoryNames(groups)
+                let categories = sortedCategories(groups: groups, names: names)
+                let visibleRows = self.visibleRows
+
+                HStack {
+                    Picker("Kategorie", selection: $categoryFilter) {
+                        Text(verbatim: categoryLabel(String(localized: "Alle Kategorien"), bookings: rows))
+                            .sensitive(.amounts).tag(CategoryFilter.all)
+                        ForEach(categories, id: \.self) { id in
+                            Text(verbatim: categoryLabel(names[id] ?? "", bookings: groups[id] ?? []))
+                                .sensitive([.labels, .amounts])
+                                .tag(id.map { CategoryFilter.named($0) } ?? CategoryFilter.uncategorized)
+                        }
+                    }
+                    .sensitive([.labels, .amounts])
+                }
+                HStack {
+                    Picker("Kategorien sortieren", selection: $categorySort) {
+                        Text("Alphabetisch").tag(CategorySort.alphabetical)
+                        Text("Höchster Gesamtbetrag").tag(CategorySort.amount)
+                        Text("Meiste Buchungen").tag(CategorySort.count)
+                    }
+                    Picker("Buchungen sortieren", selection: $bookingSort) {
+                        Text("Neueste zuerst").tag(BookingSort.newest)
+                        Text("Älteste zuerst").tag(BookingSort.oldest)
+                        Text("Größter Betrag zuerst").tag(BookingSort.largest)
+                        Text("Kleinster Betrag zuerst").tag(BookingSort.smallest)
+                    }
+                }
+                HStack {
+                    Text("\(visibleRows.count) / \(rows.count) Buchungen")
+                        .sensitive(.amounts)
+                        .foregroundStyle(Theme.secondary)
+                    Spacer()
+                    Text("Gefilterte Summe")
+                        .foregroundStyle(Theme.secondary)
+                    Text(verbatim: formattedTotal(visibleRows))
+                        .sensitive(.amounts)
+                        .monospacedDigit()
+                }
+                .appFont(.caption)
+                if totalCents != selection.expectedCents {
+                    Label("Die Cashflow-Summe hat sich seit dem Öffnen der Übersicht geändert.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(Theme.secondary)
+                        .appFont(.caption)
+                }
+                if visibleRows.isEmpty {
+                    ContentUnavailableView("Keine passenden Buchungen", systemImage: "tray")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List(visibleRows, id: \.booking.id) { row in
+                        HStack(alignment: .top, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(row.booking.counterparty.isEmpty
+                                     ? (row.booking.merchantName.isEmpty ? row.booking.bookingText : row.booking.merchantName)
+                                     : row.booking.counterparty)
+                                    .appFont(.body, weight: .medium)
+                                    .sensitive(.personal)
+                                Text("\(DateText.medium(row.booking.bookingDate)) · \(row.booking.accountName)")
+                                    .appFont(.caption)
+                                    .foregroundStyle(Theme.secondary)
+                                    .sensitive(.personal)
+                                if !row.booking.categoryName.isEmpty {
+                                    Text(row.booking.categoryName)
+                                        .appFont(.caption)
+                                        .foregroundStyle(Theme.secondary)
+                                        .sensitive(.labels)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Text(verbatim: Money.format(
+                                selection.income ? row.contributionCents : -row.contributionCents,
+                                currency: row.booking.currency
+                            ))
+                            .sensitive(.amounts)
+                            .appFont(.body, monospacedDigit: true)
+                            .foregroundStyle(selection.income ? Theme.inflow : Theme.outflow)
+                        }
+                        .padding(.vertical, 3)
+                    }
+                    .listStyle(.plain)
+                    .accessibilityIdentifier("cashflow.detail.bookings")
+                }
+            }
+        }
+        .padding(20)
+        #if os(macOS)
+        .frame(minWidth: 800, minHeight: 600)
+        #endif
+        .task {
+            guard selection.vaultRevision == model.vaultRevision else { return }
+            guard let loaded = await model.cashflowBookings(
+                selection.granularity, key: selection.key, income: selection.income,
+                accountIds: accountIds, respectInTotal: respectInTotal
+            ) else {
+                failed = true
+                isLoading = false
+                return
+            }
+            guard !Task.isCancelled,
+                  selection.vaultRevision == model.vaultRevision else { return }
+            rows = loaded
+            isLoading = false
+        }
+    }
+}
+
 // MARK: - Cashflow comparison
 
 struct CashflowCard: View {
@@ -326,10 +637,13 @@ struct CashflowCard: View {
     @AppStorage("chartColorPalette") private var paletteRaw = ChartColorPalette.girocrab.rawValue
     @State private var granularity: PeriodGranularity = .month
     @State private var rows: [PeriodCashflow] = []
+    @State private var loadedContext: String?
+    @State private var loadedGranularity: PeriodGranularity?
     @AppStorage(ViewLayout.cashflowCollapsedKey) private var collapsed = false
     /// Period (x label) under the pointer and where the pointer is (#889).
     @State private var hovered: String?
     @State private var spot: HoverCardSpot?
+    @State private var selectedBar: CashflowBarSelection?
 
     private struct Bar: Identifiable {
         let id = UUID()
@@ -339,7 +653,8 @@ struct CashflowCard: View {
     }
 
     private func label(_ key: String) -> String {
-        granularity == .month ? DateText.monthLabel(key) : key
+        (loadedGranularity ?? granularity) == .month
+            ? DateText.monthLabel(key) : key
     }
 
     private func legendDot(_ color: Color, _ title: String) -> some View {
@@ -352,6 +667,44 @@ struct CashflowCard: View {
         let frame = geo[plot]
         guard frame.contains(CGPoint(x: x, y: y)) else { return nil }
         return proxy.value(atX: x - frame.origin.x, as: String.self)
+    }
+
+    /// Resolve a click to one of the two clustered bars, not just its month.
+    /// The x half selects income/expense; the y test ignores empty space above bars.
+    private func bar(at point: CGPoint, proxy: ChartProxy, geo: GeometryProxy) -> CashflowBarSelection? {
+        guard loadedContext == calculationContext else { return nil }
+        guard let plot = proxy.plotFrame else { return nil }
+        let frame = geo[plot]
+        guard frame.contains(point) else { return nil }
+        let x = point.x - frame.minX
+        let y = point.y - frame.minY
+        guard let period = proxy.value(atX: x, as: String.self),
+              let row = rows.first(where: { label($0.key) == period }),
+              let center = proxy.position(forX: period),
+              let zeroY = proxy.position(forY: 0.0) else { return nil }
+        let groupWidth: CGFloat
+        if rows.count > 1,
+           let a = proxy.position(forX: label(rows[0].key)),
+           let b = proxy.position(forX: label(rows[1].key)) {
+            groupWidth = abs(b - a)
+        } else {
+            groupWidth = frame.width / CGFloat(max(rows.count, 1))
+        }
+        let isIncome = x < center
+        // Swift Charts places two clustered bars in the left and right halves.
+        let barCenter = center + groupWidth * (isIncome ? -0.2 : 0.2)
+        guard abs(x - barCenter) <= groupWidth * 0.2 else { return nil }
+        let cents = isIncome ? row.incomeCents : row.expenseCents
+        guard cents != 0,
+              let valueY = proxy.position(forY: Double(cents) / 100.0),
+              y >= min(zeroY, valueY),
+              y <= max(zeroY, valueY) else { return nil }
+        return CashflowBarSelection(granularity: granularity, key: row.key,
+                                    displayLabel: label(row.key), income: isIncome,
+                                    expectedCents: cents,
+                                    vaultRevision: model.vaultRevision,
+                                    accountIds: accountIds,
+                                    respectInTotal: model.sidebarSelection?.usesTotalsContext ?? true)
     }
 
     /// Income, expenses and the balance of one period, at the pointer.
@@ -432,6 +785,11 @@ struct CashflowCard: View {
             .chartOverlay { proxy in
                 GeometryReader { geo in
                     Color.clear.contentShape(Rectangle())
+                        .onTapGesture { point in
+                            if let bar = bar(at: point, proxy: proxy, geo: geo) {
+                                selectedBar = bar
+                            }
+                        }
                         .onContinuousHover { phase in
                             switch phase {
                             case .active(let point):
@@ -489,6 +847,10 @@ struct CashflowCard: View {
                 hoverCard(row, income: income, expense: expense)
             }
         }
+        .capturableSheet(item: $selectedBar) { selection in
+            CashflowBookingDetailSheet(selection: selection, accountIds: selection.accountIds,
+                                       respectInTotal: selection.respectInTotal)
+        }
         .flatSection(vertical: collapsed ? 4 : ViewLayout.sectionPadding)
         // Follows the sidebar: overview = all accounts, account/group = its accounts (#731).
         // The calculation context is part of the key: switching between a single
@@ -496,16 +858,35 @@ struct CashflowCard: View {
         // but changes proof (#337) vs. totals sums. `totalsVersion` catches the
         // account/group switches that change the effective set without moving
         // the (proof) booking count (invalidateTotals in afterGroupChange/reloadAll).
-        .task(id: "\(granularity)#\(model.bookings.count)#\(accountIds)#\(model.sidebarSelection?.usesTotalsContext ?? true)#\(model.totalsVersion)") {
+        .onChange(of: model.vaultRevision) {
+            selectedBar = nil
+            rows = []
+            loadedContext = nil
+            loadedGranularity = nil
+            hovered = nil
+            spot = nil
+        }
+        .task(id: calculationContext) {
+            let context = calculationContext
+            let requestedGranularity = granularity
             // calculation context like `currentFilter` (#337): overview, group,
             // kind / bank = overall money figure; a directly requested single
             // account is a proof view and keeps its sums
             if let loaded = await model.cashflow(granularity, count: granularity == .year ? 5 : 6, accountIds: accountIds,
                                                  respectInTotal: model.sidebarSelection?.usesTotalsContext ?? true) {
                 guard !Task.isCancelled else { return }
+                guard context == calculationContext else { return }
                 rows = loaded
+                loadedContext = context
+                loadedGranularity = requestedGranularity
+                hovered = nil
+                spot = nil
             }
         }
+    }
+
+    private var calculationContext: String {
+        "\(granularity)#\(model.vaultRevision)#\(model.bookings.count)#\(accountIds)#\(model.sidebarSelection?.usesTotalsContext ?? true)#\(model.totalsVersion)"
     }
 
     /// Accounts of the sidebar selection; a category view keeps its account filter.

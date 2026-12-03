@@ -12,18 +12,6 @@ use crate::merchants::{FlowKind, MerchantRules};
 use crate::models::*;
 use crate::vault::{LIVE_BOOKINGS_SQL, Vault, sql_int_list};
 
-fn all_bookings(
-    v: &Vault,
-    db: &rusqlite::Connection,
-    scope: BookingScope,
-) -> Result<Vec<Booking>, CoreError> {
-    let filter = BookingFilter {
-        scope,
-        ..Default::default()
-    };
-    v.collect_bookings(db, &filter)
-}
-
 fn month_key(date: &str) -> String {
     date.chars().take(7).collect()
 }
@@ -142,25 +130,24 @@ impl Vault {
         // the cashflow card. The booking list itself is never narrowed by this.
         // One guard for both reads, so a merge committing in between cannot mix
         // old amounts with new eligibility.
-        let (all, merchants, netted): (Vec<Booking>, _, HashMap<i64, i64>) = {
+        // Each booking with what it adds to the monthly flows: its flow and KPI share, for a
+        // split booking each part with its own (#1662); linked refunds netted when the user
+        // chose so (#714), within the totals set like the tiles and the cashflow card.
+        let (all, merchants, flows): (Vec<Booking>, _, Vec<Vec<(FlowKind, i64)>>) = {
             let db = self.db()?;
             let allowed = crate::user_groups::total_account_ids(&db)?;
-            let all = all_bookings(self, &db, BookingScope::All)?
-                .into_iter()
-                .filter(|b| allowed.contains(&b.account_id))
-                .collect();
-            // linked refunds netted in the monthly flows when the user chose so (#714): the
-            // KPI share of the totals set, like the tiles and the cashflow card
-            let netted = if self.refund_offsets_ready(&db)? {
-                let filter = BookingFilter {
-                    respect_in_total: true,
-                    ..Default::default()
-                };
-                self.kept_shares(&db, &filter)?.into_iter().collect()
-            } else {
-                HashMap::new()
+            let filter = BookingFilter {
+                respect_in_total: true,
+                ..Default::default()
             };
-            (all, self.merchant_rules(&db)?, netted)
+            let (mut all, mut flows) = (Vec::new(), Vec::new());
+            self.visit_bookings(&db, &filter, |parts, b| {
+                if allowed.contains(&b.account_id) {
+                    flows.push(parts.to_vec());
+                    all.push(b);
+                }
+            })?;
+            (all, self.merchant_rules(&db)?, flows)
         };
 
         // Monthly flows
@@ -178,15 +165,21 @@ impl Vault {
                 )
             })
             .collect();
-        for b in &all {
+        for (b, parts) in all.iter().zip(&flows) {
+            // euro only, like the KPI tiles over all accounts: amounts in other currencies are
+            // never added to these fields (#569)
+            if !crate::planning::counts_in_sums(0, &b.currency) {
+                continue;
+            }
             if let Some(mf) = monthly.get_mut(&month_key(&b.booking_date)) {
-                let amount = netted.get(&b.id).copied().unwrap_or(b.amount_cents);
-                match b.flow {
-                    FlowKind::Consumption => mf.consumption_cents += -amount,
-                    FlowKind::Investment => mf.investment_cents += -amount,
-                    FlowKind::Perk if amount < 0 => mf.investment_cents += -amount,
-                    FlowKind::Income => mf.income_cents += amount,
-                    _ => {}
+                for &(flow, amount) in parts {
+                    match flow {
+                        FlowKind::Consumption => mf.consumption_cents += -amount,
+                        FlowKind::Investment => mf.investment_cents += -amount,
+                        FlowKind::Perk if amount < 0 => mf.investment_cents += -amount,
+                        FlowKind::Income => mf.income_cents += amount,
+                        _ => {}
+                    }
                 }
             }
         }
