@@ -399,3 +399,71 @@ fn snapshot_merge_refuses_newer_file() {
     assert_eq!(local.list_categories(None, None).unwrap().len(), categories);
     assert_eq!(std::fs::read(&other).unwrap(), other_before);
 }
+
+/// #2345: upgrading a pre-57 vault to 57 keeps existing whole-booking loan links with
+/// `part_uuid = ''`, allows multiple part-level links for the same booking, and lets a v57
+/// vault merge a pre-57 vault whose `loan_links` lacks `part_uuid`.
+#[test]
+fn pre_v57_upgrade_and_merge_preserve_loan_links_and_allow_multiple_parts() {
+    let tmp = Tmp::new("v55-loan-parts");
+    let path = tmp.path("vault.girocrab");
+    std::fs::copy(fixtures().join("vault-v55.girocrab"), &path).unwrap();
+    let (tx_id, loan_id): (i64, i64) = {
+        let c = raw(&path, &KEY);
+        let tx_id: i64 = c
+            .query_row(
+                "SELECT t.id FROM transactions t JOIN accounts a ON a.id = t.account_id
+                  WHERE a.kind != 'loan' AND t.deleted_ms IS NULL LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let loan_id: i64 = c
+            .query_row(
+                "SELECT id FROM accounts WHERE kind = 'loan' AND deleted_ms IS NULL LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        c.execute(
+            "INSERT OR REPLACE INTO loan_links(transaction_id, loan_account_id, source)
+             VALUES (?1, ?2, 'manual')",
+            rusqlite::params![tx_id, loan_id],
+        )
+        .unwrap();
+        (tx_id, loan_id)
+    };
+    // merging the un-upgraded v55 vault (no `part_uuid` column) into a fresh v57 vault works
+    let target = Vault::open(tmp.path("target.girocrab"), KEY.to_vec()).unwrap();
+    target
+        .merge_other_vault(path.clone(), KEY.to_vec())
+        .unwrap();
+    assert!(!target.list_loan_links().unwrap().is_empty());
+    drop(target);
+
+    // opening the v55 vault upgrades it to v57 and preserves the link with `part_uuid = ''`
+    let v = Vault::open(path.clone(), KEY.to_vec()).unwrap();
+    let links = v.list_loan_links().unwrap();
+    let kept = links
+        .iter()
+        .find(|l| l.transaction_id == tx_id && l.loan_account_id == loan_id)
+        .expect("pre-upgrade whole-booking link preserved");
+    assert_eq!(kept.part_uuid, "");
+    drop(v);
+    // composite PK (transaction_id, part_uuid) allows multiple parts on the same booking
+    let c = raw(&path, &KEY);
+    c.execute(
+        "INSERT INTO loan_links(transaction_id, part_uuid, loan_account_id, source)
+         VALUES (?1, 'part-a', ?2, 'manual'), (?1, 'part-b', ?2, 'manual')",
+        rusqlite::params![tx_id, loan_id],
+    )
+    .unwrap();
+    let count: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM loan_links WHERE transaction_id = ?1",
+            [tx_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 3);
+}

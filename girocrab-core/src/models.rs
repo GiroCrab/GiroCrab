@@ -827,6 +827,9 @@ pub struct Booking {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BookingPart {
+    #[uniffi(default = "")]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub uuid: String,
     pub category_id: Option<i64>,
     /// "" = no category.
     pub category_name: String,
@@ -834,6 +837,14 @@ pub struct BookingPart {
     pub category_symbol: String,
     pub amount_cents: i64,
     pub note: String,
+    /// Manual loan account this part is linked to (#2345), if any.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub loan_account_id: Option<i64>,
+    /// Name of the linked manual loan account ("" if none).
+    #[uniffi(default = "")]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub loan_account_name: String,
 }
 
 /// Serde default of `Booking::refund_marker` (JSON front ends): no refund link.

@@ -782,3 +782,91 @@ fn merchant_names_are_masked_like_the_texts_they_come_from() {
         "shown when shared"
     );
 }
+
+/// #2345: a split part linked to an unshared manual loan reads as Transfer (neutral) in
+/// `summary`, both cold and with a warm booking-class cache, and as Loan (expense) once the
+/// loan account is shared too.
+#[test]
+fn split_part_linked_to_unshared_loan_reads_as_transfer_in_summary() {
+    let (_d, v) = demo();
+    let giro = account_id(&v, "Musterbank Girokonto");
+    let (from, to) = summary_range();
+    let b = v
+        .list_transactions(BookingFilter {
+            account_ids: vec![giro],
+            date_from: Some(from.clone()),
+            date_to: Some(to.clone()),
+            ..Default::default()
+        })
+        .unwrap()
+        .transactions
+        .into_iter()
+        .find(|t| t.amount_cents < -1000 && t.flow == FlowKind::Consumption)
+        .unwrap();
+    let half = b.amount_cents / 2;
+    let rest = b.amount_cents - half;
+    let part = |category_id, amount_cents| TransactionSplitInput {
+        uuid: None,
+        category_id,
+        amount_cents,
+        note: String::new(),
+    };
+    v.set_transaction_splits(
+        b.id,
+        vec![part(b.category_id, half), part(b.category_id, rest)],
+    )
+    .unwrap();
+    let part_uuid = v.list_transaction_splits(b.id).unwrap()[0].uuid.clone();
+    let loan = v
+        .create_manual_loan(crate::loans::LoanSetup {
+            name: "Privatkredit".into(),
+            anchor_date: "2020-01-01".into(),
+            anchor_balance_cents: 100_000,
+            original_cents: None,
+            interest_rate_ppm: None,
+            match_expr: String::new(),
+        })
+        .unwrap();
+    v.set_split_part_loan(b.id, part_uuid, Some(loan)).unwrap();
+
+    let expense = |accounts: &[i64]| {
+        share(&v, accounts, |_| {});
+        ok(
+            &v,
+            "summary",
+            json!({ "account_ids": [giro], "date_from": from, "date_to": to }),
+        )["totals"][0]["expense_cents"]
+            .as_i64()
+            .unwrap()
+    };
+    // cold cache
+    let hidden_cold = expense(&[giro]);
+    let visible_cold = expense(&[giro, loan]);
+    assert_eq!(visible_cold - hidden_cold, -half);
+    // warm class cache must still hide the unshared loan!
+    v.booking_classes(&v.db().unwrap()).unwrap();
+    assert_eq!(expense(&[giro]), hidden_cold);
+    assert_eq!(expense(&[giro, loan]), visible_cold);
+
+    // Booking::parts masks the unshared loan when `visible` excludes it
+    let page = v
+        .booking_page_after(
+            &v.db().unwrap(),
+            &BookingFilter {
+                date_from: Some(from),
+                date_to: Some(to),
+                ..Default::default()
+            },
+            &[giro],
+            &[giro],
+            None,
+            0,
+        )
+        .unwrap();
+    let row = page.into_iter().find(|t| t.id == b.id).unwrap();
+    assert!(
+        row.parts
+            .iter()
+            .all(|p| p.loan_account_id.is_none() && p.loan_account_name.is_empty())
+    );
+}

@@ -61,7 +61,8 @@ and `migrate` runs the missing ones in a single transaction.
 | 54 | `transactions.advanzia_hold_ms`: revision of the card reservation's open or withdrawn state, separate from an explicit deletion (#2284) |
 | 55 | crypto purchase prices unrounded (#1836): `crypto_positions.purchase_price_eur` (filled from the whole cents of `purchase_price_cents`, which is no longer read). |
 | 56 | `accounts.credit_limit_cents`: credit line a card issuer reports, device-local (#1143) |
-| 57+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 57 | loan links on split parts (#2345): `loan_links.part_uuid` (`''` = whole booking), primary key `(transaction_id, part_uuid)` |
+| 58+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 

@@ -555,3 +555,174 @@ fn loan_rules_preview_and_manual_links_skip_other_currencies() {
     );
     drop(v);
 }
+
+/// #2345: individual split parts can be linked to manual loans; loan balance, status,
+/// preview and `list_loan_links` count each linked part's amount (not the whole booking).
+#[test]
+fn split_part_loan_link_drives_balance_preview_and_status() {
+    let (v, _p) = temp_vault();
+    let (_, _, rewe) = seed(&v);
+    // rewe is -50,00 € on 2026-09-15; split into -30,00 € and -20,00 €
+    let part = |amount_cents| crate::models::TransactionSplitInput {
+        uuid: None,
+        category_id: None,
+        amount_cents,
+        note: String::new(),
+    };
+    v.set_transaction_splits(rewe, vec![part(-30_00), part(-20_00)])
+        .unwrap();
+    let splits = v.list_transaction_splits(rewe).unwrap();
+    let (p1, p2) = (splits[0].uuid.clone(), splits[1].uuid.clone());
+
+    let loan_a = v
+        .create_manual_loan(setup("2026-08-01", 1_000_00, None, ""))
+        .unwrap();
+    let mut s_b = setup("2026-08-01", 500_00, None, "");
+    s_b.name = "Zweiter Kredit".into();
+    let loan_b = v.create_manual_loan(s_b).unwrap();
+
+    // validation errors
+    assert!(
+        v.set_split_part_loan(rewe, "  ".into(), Some(loan_a))
+            .is_err()
+    );
+    assert!(
+        v.set_split_part_loan(rewe, "does-not-exist".into(), Some(loan_a))
+            .is_err()
+    );
+    assert!(
+        v.set_split_part_loan(999_999, p1.clone(), Some(loan_a))
+            .is_err()
+    );
+    assert!(
+        v.set_split_part_loan(rewe, p1.clone(), Some(999_999))
+            .is_err()
+    );
+
+    // link first part to loan A: only -30,00 € reduces loan A
+    v.set_split_part_loan(rewe, p1.clone(), Some(loan_a))
+        .unwrap();
+    assert_eq!(balance(&v, loan_a).0, -970_00);
+    assert_eq!(balance(&v, loan_a).1, "2026-09-15");
+    let links = v.list_loan_links().unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].transaction_id, rewe);
+    assert_eq!(links[0].part_uuid, p1);
+    assert_eq!(links[0].loan_account_id, loan_a);
+    assert!(!links[0].by_rule);
+
+    // preview includes the part link with shown_cents = -30,00 €
+    let preview = v
+        .preview_manual_loan(Some(loan_a), setup("2026-08-01", 1_000_00, None, ""), 50)
+        .unwrap();
+    assert_eq!(preview.match_count, 1);
+    assert_eq!(preview.status.remaining_cents, 970_00);
+    assert_eq!(preview.matches.len(), 1);
+    assert_eq!(preview.matches[0].id, rewe);
+    assert_eq!(preview.matches[0].shown_cents, Some(-30_00));
+
+    // link second part of the same booking to loan B
+    v.set_split_part_loan(rewe, p2.clone(), Some(loan_b))
+        .unwrap();
+    assert_eq!(balance(&v, loan_a).0, -970_00);
+    assert_eq!(balance(&v, loan_b).0, -480_00);
+    assert_eq!(v.list_loan_links().unwrap().len(), 2);
+
+    // moving second part to loan A adds both parts (-50,00 €) to loan A and restores loan B
+    v.set_split_part_loan(rewe, p2.clone(), Some(loan_a))
+        .unwrap();
+    assert_eq!(balance(&v, loan_a).0, -950_00);
+    assert_eq!(balance(&v, loan_b).0, -500_00);
+
+    // preview with two parts of the same booking linked to the same loan counts 1 booking,
+    // combines their payment (-50,00 €), and sets shown_cents = None (matches whole booking)
+    let both_preview = v
+        .preview_manual_loan(Some(loan_a), setup("2026-08-01", 1_000_00, None, ""), 50)
+        .unwrap();
+    assert_eq!(both_preview.match_count, 1);
+    assert_eq!(both_preview.matches.len(), 1);
+    assert_eq!(both_preview.matches[0].shown_cents, None);
+    assert_eq!(both_preview.status.payment_count, 1);
+    assert_eq!(both_preview.status.remaining_cents, 950_00);
+
+    // unlinking first part restores its -30,00 € on loan A while keeping second part (-20,00 €)
+    v.set_split_part_loan(rewe, p1.clone(), None).unwrap();
+    assert_eq!(balance(&v, loan_a).0, -980_00);
+    let links = v.list_loan_links().unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].part_uuid, p2);
+
+    // re-linking first part works again
+    v.set_split_part_loan(rewe, p1.clone(), Some(loan_a))
+        .unwrap();
+    assert_eq!(balance(&v, loan_a).0, -950_00);
+
+    // changing a manual loan to Cash hides its part links and keeps unlinking safe (#2345)
+    v.set_account_kind(loan_a, AccountKind::Cash).unwrap();
+    assert!(v.list_loan_links().unwrap().is_empty());
+    let cash_page = v
+        .list_transactions(crate::models::BookingFilter {
+            account_ids: vec![loan_a],
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(cash_page.transactions.is_empty());
+    let giro_row = v
+        .list_transactions(crate::models::BookingFilter::default())
+        .unwrap()
+        .transactions
+        .into_iter()
+        .find(|t| t.id == rewe)
+        .unwrap();
+    assert!(
+        giro_row
+            .parts
+            .iter()
+            .all(|p| p.loan_account_id.is_none() && p.loan_account_name.is_empty())
+    );
+    // unlinking a part whose previous loan is now Cash must succeed without NotFound
+    v.set_split_part_loan(rewe, p1, None).unwrap();
+}
+
+/// #2345: split-part loan links and unlinks merge cleanly between devices and from v56 vaults.
+#[test]
+fn merge_takes_over_split_part_loan_links_and_exclusions() {
+    let (a, pa) = temp_vault();
+    let (_, _, rewe) = seed(&a);
+    let part = |amount_cents| crate::models::TransactionSplitInput {
+        uuid: None,
+        category_id: None,
+        amount_cents,
+        note: String::new(),
+    };
+    a.set_transaction_splits(rewe, vec![part(-30_00), part(-20_00)])
+        .unwrap();
+    let splits = a.list_transaction_splits(rewe).unwrap();
+    let (p1, p2) = (splits[0].uuid.clone(), splits[1].uuid.clone());
+    let loan = a
+        .create_manual_loan(setup("2026-08-01", 1_000_00, None, ""))
+        .unwrap();
+    a.set_split_part_loan(rewe, p1.clone(), Some(loan)).unwrap();
+    a.set_split_part_loan(rewe, p2.clone(), Some(loan)).unwrap();
+    let expected = a.list_manual_loans().unwrap()[0].status.clone();
+    drop(a);
+
+    let (b, _pb) = temp_vault();
+    let path_a = pa.join("loans.db").to_string_lossy().to_string();
+    b.merge_other_vault(path_a.clone(), vec![7u8; 32]).unwrap();
+    assert_eq!(b.list_manual_loans().unwrap()[0].status, expected);
+    assert_eq!(b.list_loan_links().unwrap().len(), 2);
+
+    // unlink part 1 on B (`excluded`) and merge A again: B's exclusion stays
+    let b_rewe = b.list_loan_links().unwrap()[0].transaction_id;
+    b.set_split_part_loan(b_rewe, p1.clone(), None).unwrap();
+    assert_eq!(b.list_loan_links().unwrap().len(), 1);
+    b.merge_other_vault(path_a, vec![7u8; 32]).unwrap();
+    let links = b.list_loan_links().unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].part_uuid, p2);
+    assert_eq!(
+        b.list_manual_loans().unwrap()[0].status.remaining_cents,
+        980_00
+    );
+}

@@ -691,13 +691,17 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
         crate::document_links::MOVE_ACCOUNT_SQL,
         params![twin, bank, mark],
     )?;
+    let cp = counterpart.replace("{col}", "loan_links.transaction_id");
+    // Part-level loan links only move when the counterpart holds that split part (#2345).
     conn.execute(
         &format!(
-            "UPDATE OR IGNORE loan_links SET transaction_id = {}
+            "UPDATE OR IGNORE loan_links SET transaction_id = {cp}
               WHERE transaction_id IN (SELECT id FROM transactions WHERE account_id = ?1)
-                AND {} IS NOT NULL",
-            counterpart.replace("{col}", "loan_links.transaction_id"),
-            counterpart.replace("{col}", "loan_links.transaction_id")
+                AND {cp} IS NOT NULL
+                AND (loan_links.part_uuid = ''
+                     OR EXISTS (SELECT 1 FROM transaction_splits sp
+                                 WHERE sp.transaction_id = {cp}
+                                   AND sp.uuid = loan_links.part_uuid))"
         ),
         params![twin, bank],
     )?;
@@ -721,6 +725,8 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
     // and its archive state with the #998 mark, by the merge's rule (#1691)
     crate::user_groups::pass_archive_on(conn, twin, bank)?;
     super::soft_delete_account(conn, twin)?;
+    // unmoved loan links on the deleted twin's bookings may affect manual loan balances (#2345)
+    crate::loans::refresh_all(conn)?;
     // and its kind, owner and original loan amount, the same way (#2164);
     // after the twin is gone, so a new kind revalues the bank account alone
     super::accounts::pass_kind_owner_amount_on(conn, twin, bank)?;
