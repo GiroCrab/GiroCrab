@@ -11,6 +11,8 @@ struct SidebarView: View {
     @State private var editedAccount: IDBox?
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
+    @Environment(\.surfaceStyle) private var surfaceStyle
+    @Environment(\.effectiveReduceTransparency) private var reduceTransparency
     /// Where a drop would land: a thin line above or below one row.
     @State private var dropLine: DropLine?
     /// Collapsed state of the section headers (Kategorien lives in the model).
@@ -225,7 +227,7 @@ struct SidebarView: View {
         }
         .scrollContentBackground(.hidden)
         .refreshable { await model.refreshCurrentView() }
-        .background(Theme.sidebar)
+        .background(sidebarFill)
         .navigationTitle("GiroCrab")
         #if os(iOS)
         .modifier(AppMenuToolbar())
@@ -1506,4 +1508,17 @@ private struct CategoryChipToggle: View {
     }
 
     private var hiddenIDs: Set<Int64> { ViewLayout.hiddenCategoryChipAccounts(raw: hiddenRaw) }
+}
+
+extension SidebarView {
+    /// macOS keeps the system's translucent source list: untouched in the neutral style, lightly
+    /// tinted in the accent style. With reduced transparency (app or system) it is opaque, as on iOS.
+    var sidebarFill: AnyShapeStyle {
+        #if os(macOS)
+        if !reduceTransparency {
+            return surfaceStyle == .neutral ? AnyShapeStyle(Color.clear) : AnyShapeStyle(Theme.sidebar.opacity(0.6))
+        }
+        #endif
+        return AnyShapeStyle(Theme.sidebar)
+    }
 }

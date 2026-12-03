@@ -4139,6 +4139,17 @@
         }
       }
     },
+    "Akzent (Schieferblau)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accent (slate blue)"
+          }
+        }
+      }
+    },
     "Alle" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11226,6 +11237,17 @@
         }
       }
     },
+    "Deckende Flächen statt durchscheinender Hintergründe. Gilt auch, wenn die Option in den Bedienungshilfen des Systems eingeschaltet ist." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opaque surfaces instead of translucent backgrounds. Also applies when the option is on in the system's accessibility settings."
+          }
+        }
+      }
+    },
     "Demo" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16470,6 +16492,17 @@
         }
       }
     },
+    "Farbstil" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Colour style"
+          }
+        }
+      }
+    },
     "Favorit" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17000,6 +17033,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Aircraft"
+          }
+        }
+      }
+    },
+    "Flächen der Buchungsliste, Seitenleiste und Informationen in Hell und Dunkel. Eine eigene Farbe des Kopfbereichs bleibt erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Surfaces of the booking list, sidebar and info pane in light and dark. A header colour of your own is kept."
           }
         }
       }
@@ -27220,6 +27264,17 @@
         }
       }
     },
+    "Neutral (Graphit / Papier)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neutral (graphite / paper)"
+          }
+        }
+      }
+    },
     "Nicht aktiv (kein Prüfschlüssel in diesem Build)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34787,6 +34842,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Trade Republic session taken over"
+          }
+        }
+      }
+    },
+    "Transparenz reduzieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reduce transparency"
           }
         }
       }

@@ -487,7 +487,7 @@ struct DayHeader: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, density == .compact ? 3 : 6)
-            .background(marked ? Theme.accent.opacity(0.12) : Theme.dayBand)
+            .background(marked ? AnyShapeStyle(Theme.accent.opacity(0.12)) : AnyShapeStyle(Theme.dayBand))
             Divider()
         }
         .modifier(DayCardSegment())
@@ -1097,7 +1097,7 @@ struct BookingRow: View {
             ZStack {
                 #if os(macOS)
                 // alternating row tints, like a ledger
-                (striped ? Theme.rowAlternate : Theme.row)
+                Rectangle().fill(striped ? Theme.rowAlternate : Theme.row)
                 #endif
                 // not booked yet: diagonal hatching under the whole row
                 if booking.isPending { PendingHatch() }

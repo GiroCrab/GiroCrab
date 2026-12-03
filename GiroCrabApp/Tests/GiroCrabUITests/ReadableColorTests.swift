@@ -78,15 +78,16 @@ final class ReadableColorTests: XCTestCase {
     // MARK: - header band (booking list)
 
     func testHeaderBandTextFollowsBrightness() {
-        XCTAssertTrue(HeaderBand.isDark(hex: ""), "default slate is dark")
-        for preset in HeaderBand.presets where preset.hex != "#DDE1E6" {
-            XCTAssertTrue(HeaderBand.isDark(hex: preset.hex), preset.hex)
+        XCTAssertTrue(HeaderBand.isDark(hex: "", scheme: .dark), "the style's band is dark in dark mode")
+        XCTAssertFalse(HeaderBand.isDark(hex: "", scheme: .light), "and light in light mode")
+        for preset in HeaderBand.presets where !preset.hex.isEmpty && preset.hex != "#DDE1E6" {
+            XCTAssertTrue(HeaderBand.isDark(hex: preset.hex, scheme: .light), preset.hex)
             if !preset.hex.isEmpty {
                 XCTAssertGreaterThanOrEqual(ReadableColor.contrast(preset.hex, "#FFFFFF"), 4.5, preset.hex)
             }
         }
-        XCTAssertFalse(HeaderBand.isDark(hex: "#DDE1E6"), "light grey keeps dark text")
-        XCTAssertFalse(HeaderBand.isDark(hex: "#FFFFFF"))
+        XCTAssertFalse(HeaderBand.isDark(hex: "#DDE1E6", scheme: .dark), "light grey keeps dark text")
+        XCTAssertFalse(HeaderBand.isDark(hex: "#FFFFFF", scheme: .dark))
     }
 
     func testBandFillKeepsAllBandTextReadable() {
@@ -94,7 +95,7 @@ final class ReadableColorTests: XCTestCase {
         let fills = HeaderBand.presets.map(\.hex).filter { !$0.isEmpty }
             + ["#52627A", "#26344A", "#7A8AA0", "#3E8A96", "#888888", "#B8C4D2", "#9E8E6A"]
         for hex in fills {
-            let dark = HeaderBand.isDark(hex: hex)
+            let dark = HeaderBand.isDark(hex: hex, scheme: .light)
             let fill = ReadableColor.bandFill(hex: hex, darkBand: dark)
             for text in ReadableColor.bandTexts(darkBand: dark) {
                 XCTAssertGreaterThanOrEqual(ReadableColor.contrast(text, fill), 4.5, "\(text) on \(hex) → \(fill)")

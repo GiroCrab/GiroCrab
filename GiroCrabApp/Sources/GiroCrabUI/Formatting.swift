@@ -45,7 +45,6 @@ enum Theme {
     static let canvasSpec = ThemeShade(light: "#F8FAFC", dark: "#0F172A")
     static let cardSpec = ThemeShade(light: "#FFFFFF", dark: "#1E293B")
     static let canvas = canvasSpec.color
-    static let sidebar = Color(light: "#F3F4F6", dark: "#0B1220")
     static let card = cardSpec.color
     /// Surfaces text sits on (hex per appearance), for the contrast audit.
     static let surfaceHex: [(name: String, light: String, dark: String)] = [
@@ -57,16 +56,16 @@ enum Theme {
     static let borderSpec = ThemeShade(light: "#E2E8F0", dark: "#334155", lightHighContrast: "#94A3B8", darkHighContrast: "#64748B")
     static let textSpec = ThemeShade(light: "#0F172A", dark: "#F1F5F9", lightHighContrast: "#000000", darkHighContrast: "#FFFFFF")
     static let secondarySpec = ThemeShade(light: "#4B5A70", dark: "#A3B1C4", lightHighContrast: "#1E293B", darkHighContrast: "#E2E8F0")
-    static let tertiarySpec = ThemeShade(light: "#64748B", dark: "#8494AA", lightHighContrast: "#334155", darkHighContrast: "#CBD5E1")
+    static let tertiarySpec = ThemeShade(light: "#5A697E", dark: "#8A99AE", lightHighContrast: "#334155", darkHighContrast: "#CBD5E1")
     static let outflowSpec = ThemeShade(light: "#0F172A", dark: "#F1F5F9", lightHighContrast: "#000000", darkHighContrast: "#FFFFFF")
-    /// Emerald; light #047857 (was #059669, only 3.8:1 on white).
-    static let inflowSpec = ThemeShade(light: "#047857", dark: "#34D399", lightHighContrast: "#065F46", darkHighContrast: "#6EE7B7")
+    /// Emerald; light #047655 (was #059669, only 3.8:1 on white; #047857 missed the tinted day band).
+    static let inflowSpec = ThemeShade(light: "#047655", dark: "#34D399", lightHighContrast: "#065F46", darkHighContrast: "#6EE7B7")
     static let inflowBadgeSpec = ThemeShade(light: "#ECFDF5", dark: "#064E3B", lightHighContrast: "#D1FAE5", darkHighContrast: "#022C22")
     static let chargeSpec = ThemeShade(light: "#B91C1C", dark: "#F87171", lightHighContrast: "#991B1B", darkHighContrast: "#FCA5A5")
     static let outflowBadgeSpec = ThemeShade(light: "#FEF2F2", dark: "#5B1B1B", lightHighContrast: "#FEE2E2", darkHighContrast: "#450A0A")
-    static let loanSpec = ThemeShade(light: "#64748B", dark: "#94A3B8", lightHighContrast: "#334155", darkHighContrast: "#CBD5E1")
-    static let warningSpec = ThemeShade(light: "#B45309", dark: "#F59E0B", lightHighContrast: "#92400E", darkHighContrast: "#FBBF24")
-    static let investSpec = ThemeShade(light: "#1F7A5C", dark: "#5EC79F", lightHighContrast: "#176B4F", darkHighContrast: "#86EFAC")
+    static let loanSpec = ThemeShade(light: "#5A697E", dark: "#94A3B8", lightHighContrast: "#334155", darkHighContrast: "#CBD5E1")
+    static let warningSpec = ThemeShade(light: "#A84D08", dark: "#F59E0B", lightHighContrast: "#92400E", darkHighContrast: "#FBBF24")
+    static let investSpec = ThemeShade(light: "#1D7457", dark: "#5EC79F", lightHighContrast: "#176B4F", darkHighContrast: "#86EFAC")
     static let negativeSpec = ThemeShade(light: "#B91C1C", dark: "#F87171", lightHighContrast: "#991B1B", darkHighContrast: "#FCA5A5")
 
     /// System surfaces for the flat main columns: they follow Light/Dark and
@@ -93,7 +92,8 @@ enum Theme {
     /// Red counterpart of `inflowBadge`, so the order-account rows can badge
     /// charges and refunds symmetrically (direction additionally via sign/symbol).
     static let outflowBadge = outflowBadgeSpec.color
-    /// Every token that is drawn as text on `surfaceHex` (≥ 4.5:1 required).
+    /// Every token that is drawn as text on `surfaceHex` and on the surfaces of both
+    /// `AppSurfaceStyle`s (≥ 4.5:1 required).
     static let textSpecs: [(name: String, spec: ThemeShade)] = [
         ("text", textSpec), ("secondary", secondarySpec), ("tertiary", tertiarySpec),
         ("outflow", outflowSpec), ("inflow", inflowSpec), ("charge", chargeSpec),
@@ -132,19 +132,64 @@ enum Theme {
     static let personFill = Color(light: "#E2E8F0", dark: "#334155")
     static let personText = Color(light: "#475569", dark: "#CBD5E1")
     static let neutralTile = Color(light: "#F1F3F5", dark: "#273449")
-    /// Background band of a day header in the booking list.
-    static let dayBand = Color(light: "#E3E6EA", dark: "#2B3950")
-    /// Background of the booking list's header (chart, figures, filters): a slate band,
-    /// dark in both appearances; its content uses the dark theme colours.
-    static let headerBand = Color(light: ReadableColor.bandFill(hex: "#52627A", darkBand: true),
-                                  dark: ReadableColor.bandFill(hex: "#26344A", darkBand: true))
-    /// Alternating row tints of the booking list: almost white and a light grey.
-    static let row = Color(light: "#FCFCFD", dark: "#1A2436")
+    /// Main column surfaces of the colour style in the environment (`AppSurfaceStyle`):
+    /// alternating booking rows, the day header band, sidebar and inspector.
+    static let row = SurfaceToken(\.row)
+    static let rowAlternate = SurfaceToken(\.rowAlternate)
+    static let dayBand = SurfaceToken(\.dayBand)
+    static let sidebar = SurfaceToken(\.sidebar)
+    static let inspectorBackground = SurfaceToken(\.inspectorBackground)
     /// A bar of the balance chart under the mouse pointer, on the slate header band.
     static let bandBarHover = Color(light: "#374151", dark: "#4B5563")
-    static let rowAlternate = Color(light: "#F2F3F5", dark: "#212C40")
+
+    static func surfaces(_ style: AppSurfaceStyle) -> SurfacePalette {
+        switch style {
+        case .neutral:
+            SurfacePalette(row: ThemeShade(light: "#FFFFFF", dark: "#1E2024"),
+                           rowAlternate: ThemeShade(light: "#F8F9FB", dark: "#24272C"),
+                           dayBand: ThemeShade(light: "#ECEEF2", dark: "#2A2E35"),
+                           sidebar: ThemeShade(light: "#F3F4F6", dark: "#1A1C20"),
+                           inspectorBackground: ThemeShade(light: "#F7F8FA", dark: "#1F2126"),
+                           headerBand: ThemeShade(light: "#F6F7F9", dark: "#22252B"))
+        case .tinted:
+            SurfacePalette(row: ThemeShade(light: "#FCFDFF", dark: "#152033"),
+                           rowAlternate: ThemeShade(light: "#F2F6FA", dark: "#1B2840"),
+                           dayBand: ThemeShade(light: "#E2E8F0", dark: "#21304D"),
+                           sidebar: ThemeShade(light: "#EEF2F7", dark: "#121B2D"),
+                           inspectorBackground: ThemeShade(light: "#F4F7FB", dark: "#162236"),
+                           headerBand: ThemeShade(light: "#E4ECF5", dark: "#1C2A42"))
+        }
+    }
     /// Wide diagonal stripes behind a booking that is not booked yet.
     static let pendingStripe = Color(light: "#E4E7EB", dark: "#2E3B52")
+}
+
+/// Opaque surfaces of one `AppSurfaceStyle`. The header band is light in light mode and dark
+/// in dark mode, so its text follows the window's scheme (`HeaderBand.isDark`).
+struct SurfacePalette {
+    let row, rowAlternate, dayBand, sidebar, inspectorBackground, headerBand: ThemeShade
+
+    /// Surfaces text is drawn on, for the contrast audit.
+    var textSurfaces: [(name: String, shade: ThemeShade)] {
+        [("row", row), ("rowAlternate", rowAlternate), ("dayBand", dayBand),
+         ("sidebar", sidebar), ("inspectorBackground", inspectorBackground)]
+    }
+
+    /// The band's fill, moved just enough that all band text reaches 4.5:1 (`ReadableColor.bandFill`).
+    var headerBandFill: Color {
+        Color(light: ReadableColor.bandFill(hex: headerBand.light, darkBand: false),
+              dark: ReadableColor.bandFill(hex: headerBand.dark, darkBand: true))
+    }
+}
+
+/// A main column surface that resolves against the `surfaceStyle` in the environment.
+struct SurfaceToken: ShapeStyle {
+    let shade: KeyPath<SurfacePalette, ThemeShade>
+    init(_ shade: KeyPath<SurfacePalette, ThemeShade>) { self.shade = shade }
+
+    func resolve(in environment: EnvironmentValues) -> Color.Resolved {
+        Theme.surfaces(environment.surfaceStyle)[keyPath: shade].color.resolve(in: environment)
+    }
 }
 
 /// Card with a 1px hairline border.

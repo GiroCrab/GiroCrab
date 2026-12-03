@@ -84,7 +84,7 @@ struct InspectorView: View {
                 }
             }
         }
-        .background(Theme.systemBackground)
+        .background(Theme.inspectorBackground)
     }
 
     private func visibleSections(for booking: Booking) -> [InspectorSection] {

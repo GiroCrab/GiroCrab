@@ -1679,6 +1679,7 @@ enum DepotChartSeries {
 struct AmountFilterForm: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.effectiveReduceTransparency) private var reduceTransparency
     @Binding var isPresented: Bool
     @State private var minText = ""
     @State private var maxText = ""
@@ -1743,7 +1744,7 @@ struct AmountFilterForm: View {
         .background {
             if colorScheme == .dark {
                 ZStack {
-                    Rectangle().fill(.ultraThinMaterial)
+                    if reduceTransparency { Theme.card } else { Rectangle().fill(.ultraThinMaterial) }
                     Color(red: 0.62, green: 0.70, blue: 0.92).opacity(0.16) // the menu's blue-grey
                 }
             }
