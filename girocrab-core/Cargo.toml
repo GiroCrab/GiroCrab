@@ -21,7 +21,7 @@ unsafe_code = "deny"
 serde = []
 
 [dependencies]
-uniffi = { version = "0.32", features = ["tokio"] }
+uniffi = { version = "0.33", features = ["tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl", "backup", "functions"] }
 zeroize = { version = "1.9", features = ["zeroize_derive"] }
