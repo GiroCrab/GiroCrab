@@ -33290,6 +33290,17 @@
         }
       }
     },
+    "Steuererstattung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tax refund"
+          }
+        }
+      }
+    },
     "Steuern" : {
       "extractionState" : "manual",
       "localizations" : {

@@ -387,10 +387,15 @@ pub(crate) fn map_transaction(
 }
 
 /// The securities side of a broker transaction summary (#314): trades,
-/// savings-plan executions, dividends, taxes and fees that name an ISIN. The
-/// API reports one net `amount` per summary and no fees or price, so
-/// `value_cents` is that amount and `price_cents` the average per unit.
-/// The cash side is `map_transaction` (same `sc:{id}`) on the cash account.
+/// savings-plan executions and dividends/distributions that name an ISIN
+/// (`isin` or `relatedIsin`), plus depot-level fees, taxes and tax refunds
+/// (which may omit an ISIN). The API reports one net `amount` per summary and
+/// no fees or price, so `value_cents` is `abs(amount)` (direction carries the
+/// semantics) and `price_cents` the average per unit (0 for fees, taxes and
+/// tax refunds). `TAX_RETURN` / `TAX_REFUND` map to `TaxRefund` so they appear
+/// in depot activities without altering cost totals (a refund can cover
+/// interest tax too). Zero-amount fee/tax/tax-refund rows are skipped. The
+/// cash side is `map_transaction` (same `sc:{id}`) on the cash account.
 pub(crate) fn map_security_transaction(
     depot_ref: &str,
     item: &Value,
@@ -403,6 +408,9 @@ pub(crate) fn map_security_transaction(
         return None;
     }
     let date = local_date(&item["lastEventDateTime"]);
+    if date.is_empty() {
+        return None;
+    }
     let isin = {
         let i = str_of(&item["isin"]);
         if i.is_empty() {
@@ -411,13 +419,11 @@ pub(crate) fn map_security_transaction(
             i
         }
     };
-    if date.is_empty() || isin.is_empty() {
-        return None;
-    }
     let side = str_of(&item["side"]);
     let kinds: Vec<String> = [
         &item["securityTransactionType"],
         &item["nonTradeSecurityTransactionType"],
+        &item["cashTransactionType"],
         &item["type"],
     ]
     .iter()
@@ -426,12 +432,15 @@ pub(crate) fn map_security_transaction(
     .collect();
     let has = |w: &str| kinds.iter().any(|k| k.contains(w));
     let quantity = f64_of(&item["quantity"]).abs();
-    let value = json_number_to_cents_rounded(&item["amount"])
-        .unwrap_or(0)
-        .abs();
+    let signed = json_number_to_cents_rounded(&item["amount"]).unwrap_or(0);
     let kind_refs: Vec<&str> = kinds.iter().map(String::as_str).collect();
-    let direction = if has("DIVIDEND") {
+    let direction = if has("DIVIDEND") || has("DISTRIBUTION") {
         SecurityDirection::Dividend
+    } else if kinds
+        .iter()
+        .any(|k| k.contains("TAX") && (k.contains("RETURN") || k.contains("REFUND")))
+    {
+        SecurityDirection::TaxRefund
     } else if has("TAX") {
         SecurityDirection::Tax
     } else if has("FEE") {
@@ -451,14 +460,36 @@ pub(crate) fn map_security_transaction(
     } else {
         SecurityDirection::Other
     };
+    let is_cost_or_refund = matches!(
+        direction,
+        SecurityDirection::Fee | SecurityDirection::Tax | SecurityDirection::TaxRefund
+    );
+    if isin.is_empty() && !is_cost_or_refund {
+        return None;
+    }
+    if is_cost_or_refund && signed == 0 {
+        return None;
+    }
     if direction == SecurityDirection::Other && quantity == 0.0 {
         return None;
     }
+    let value = signed.abs();
     let description = str_of(&item["description"]);
-    let name = if description.is_empty() {
-        names.get(&isin).cloned().unwrap_or_default()
-    } else {
+    let name = if !description.is_empty() {
         description
+    } else if let Some(n) = (!isin.is_empty()).then(|| names.get(&isin)).flatten() {
+        n.clone()
+    } else if is_cost_or_refund {
+        kind_label(&kind_refs, &side)
+            .unwrap_or(match direction {
+                SecurityDirection::Fee => tr("Gebühr"),
+                SecurityDirection::Tax => tr("Steuer"),
+                SecurityDirection::TaxRefund => tr("Steuererstattung"),
+                _ => "",
+            })
+            .to_string()
+    } else {
+        String::new()
     };
     let currency = {
         let c = str_of(&item["currency"]);
@@ -474,7 +505,7 @@ pub(crate) fn map_security_transaction(
             name,
             direction,
             quantity,
-            price_cents: if quantity > 0.0 {
+            price_cents: if !is_cost_or_refund && quantity > 0.0 {
                 (value as f64 / quantity).round() as i64
             } else {
                 0
@@ -1654,6 +1685,163 @@ mod tests {
         let mut deposit = buy.clone();
         deposit["isin"] = json!("");
         assert!(map_security_transaction("d", &deposit, &none).is_none());
+    }
+
+    #[test]
+    fn maps_cash_distributions_fees_taxes_and_reinvestments_as_security_transactions() {
+        use SecurityDirection as D;
+        const ISIN: &str = "IE00BK5BQT80";
+        const ETF: &str = "Synthetic World ETF";
+        let names: std::collections::HashMap<String, String> =
+            [(ISIN.to_string(), ETF.to_string())].into();
+        let cash_item = |id: &str, kind: &str, desc: &str, related_isin: &str, amount: &str| {
+            json!({
+                "__typename": "BrokerCashTransactionSummary",
+                "id": id, "currency": "EUR", "type": "CASH_TRANSACTION",
+                "cashTransactionType": kind, "status": "SETTLED",
+                "isCancellation": false, "lastEventDateTime": "2026-11-11T09:00:00Z",
+                "description": desc, "relatedIsin": related_isin, "amount": amount
+            })
+        };
+
+        // Mapped cash summaries: DISTRIBUTION, FEE (signed/unsigned/ISIN/fallback), TAX (plain/ISIN)
+        for (i, (kind, desc, isin, amount, dir, value, exp_name)) in [
+            ("DISTRIBUTION", "", ISIN, "14.25", D::Dividend, 14_25, ETF),
+            (
+                "FEE",
+                "Ordergebühr",
+                "",
+                "-4.99",
+                D::Fee,
+                4_99,
+                "Ordergebühr",
+            ),
+            (
+                "FEE",
+                "Ordergebühr",
+                "",
+                "4.99",
+                D::Fee,
+                4_99,
+                "Ordergebühr",
+            ),
+            ("FEE", "", ISIN, "-4.99", D::Fee, 4_99, ETF),
+            ("FEE", "", "", "-4.99", D::Fee, 4_99, tr("Gebühr")),
+            ("TAX", "", "", "-18.40", D::Tax, 18_40, tr("Steuer")),
+            ("TAX", "", ISIN, "-18.40", D::Tax, 18_40, ETF),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = format!("tx-case-{i}");
+            let tx = map_security_transaction(
+                "sc:depot:p1",
+                &cash_item(&id, kind, desc, isin, amount),
+                &names,
+            )
+            .unwrap_or_else(|| panic!("{id} ({kind}) must map"))
+            .transaction;
+            assert_eq!(
+                (
+                    tx.direction,
+                    tx.value_cents,
+                    tx.price_cents,
+                    tx.isin.as_str(),
+                    tx.name.as_str()
+                ),
+                (dir, value, 0, isin, exp_name),
+                "case {id} ({kind})"
+            );
+        }
+
+        // Rejected: DISTRIBUTION without ISIN, zero-amount FEE/TAX, plain cash movements
+        for (id, kind, amount) in [
+            ("tx-dist-no-isin", "DISTRIBUTION", "14.25"),
+            ("tx-fee-zero", "FEE", "0.00"),
+            ("tx-tax-zero", "TAX", "0.00"),
+            ("tx-INTEREST", "INTEREST", "50.00"),
+            ("tx-DEPOSIT", "DEPOSIT", "50.00"),
+            ("tx-CASH_TRANSFER_IN", "CASH_TRANSFER_IN", "50.00"),
+            ("tx-CASH_TRANSFER_OUT", "CASH_TRANSFER_OUT", "50.00"),
+        ] {
+            assert!(
+                map_security_transaction(
+                    "sc:depot:p1",
+                    &cash_item(id, kind, "", "", amount),
+                    &names
+                )
+                .is_none(),
+                "{id} must not map to a security transaction"
+            );
+        }
+
+        // REINVESTMENT trade -> Buy
+        let reinvest = json!({
+            "__typename": "BrokerSecurityTransactionSummary",
+            "id": "tx-reinv-1", "currency": "EUR", "type": "SECURITY_TRANSACTION",
+            "securityTransactionType": "REINVESTMENT", "status": "SETTLED",
+            "isCancellation": false, "lastEventDateTime": "2026-11-15T09:00:00Z",
+            "isin": "IE00BK5BQT80", "quantity": "0.5", "amount": "-50.00"
+        });
+        let tx = map_security_transaction("sc:depot:p1", &reinvest, &names)
+            .expect("REINVESTMENT must map")
+            .transaction;
+        assert_eq!(
+            (tx.direction, tx.value_cents, tx.booking_text.as_str()),
+            (SecurityDirection::Buy, 50_00, "REINVESTMENT")
+        );
+    }
+
+    #[test]
+    fn maps_tax_return_and_tax_refund_as_tax_refund_direction() {
+        let names = std::collections::HashMap::new();
+        let tax_item = |id: &str, kind: &str, amount: &str| {
+            json!({
+                "__typename": "BrokerCashTransactionSummary",
+                "id": id, "currency": "EUR", "type": "CASH_TRANSACTION",
+                "cashTransactionType": kind, "status": "SETTLED",
+                "isCancellation": false, "lastEventDateTime": "2026-11-13T09:00:00Z",
+                "description": "", "amount": amount
+            })
+        };
+
+        for (id, kind, amount, expected_cents) in [
+            ("tx-tax-ret-1", "TAX_RETURN", "42.00", 42_00),
+            ("tx-tax-ref-1", "TAX_REFUND", "15.00", 15_00),
+            ("tx-tax-prep-ref-1", "TAX_PREPAYMENT_REFUND", "7.50", 7_50),
+        ] {
+            let tx = map_security_transaction("sc:depot:p1", &tax_item(id, kind, amount), &names)
+                .unwrap_or_else(|| panic!("{kind} must map"))
+                .transaction;
+            assert_eq!(
+                (
+                    tx.direction,
+                    tx.direction.as_str(),
+                    tx.value_cents,
+                    tx.price_cents,
+                    tx.isin.as_str(),
+                    tx.name.as_str(),
+                ),
+                (
+                    SecurityDirection::from_db("tax_refund"),
+                    "tax_refund",
+                    expected_cents,
+                    0,
+                    "",
+                    tr("Steuererstattung"),
+                ),
+                "mapping failed for {kind}"
+            );
+        }
+
+        assert!(
+            map_security_transaction(
+                "sc:depot:p1",
+                &tax_item("tx-tax-ret-zero", "TAX_RETURN", "0.00"),
+                &names,
+            )
+            .is_none()
+        );
     }
 
     #[test]

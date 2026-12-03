@@ -385,8 +385,8 @@ QtObject {
         case "buys": return t.direction === "Buy"
         case "sells": return t.direction === "Sell"
         case "distributions": return t.direction === "Dividend"
-        // own fee/tax lines and every activity that carries fees or taxes
-        case "costs": return t.direction === "Fee" || t.direction === "Tax" || t.fees_cents !== 0 || t.taxes_cents !== 0
+        // own fee/tax/tax-refund lines and every activity that carries fees or taxes
+        case "costs": return t.direction === "Fee" || t.direction === "Tax" || t.direction === "TaxRefund" || t.fees_cents !== 0 || t.taxes_cents !== 0
         default: return true
         }
     }
@@ -398,6 +398,7 @@ QtObject {
         case "Dividend": return qsTr("Ausschüttung")
         case "Fee": return qsTr("Gebühr")
         case "Tax": return qsTr("Steuer")
+        case "TaxRefund": return qsTr("Steuererstattung")
         default: return qsTr("Sonstige")
         }
     }

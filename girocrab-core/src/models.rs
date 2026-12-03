@@ -370,6 +370,7 @@ pub enum SecurityDirection {
     Dividend,
     Fee,
     Tax,
+    TaxRefund,
     #[default]
     Other,
 }
@@ -382,6 +383,7 @@ impl SecurityDirection {
             Self::Dividend => "dividend",
             Self::Fee => "fee",
             Self::Tax => "tax",
+            Self::TaxRefund => "tax_refund",
             Self::Other => "other",
         }
     }
@@ -393,6 +395,7 @@ impl SecurityDirection {
             "dividend" => Self::Dividend,
             "fee" => Self::Fee,
             "tax" => Self::Tax,
+            "tax_refund" => Self::TaxRefund,
             _ => Self::Other,
         }
     }
