@@ -31,9 +31,10 @@ final class AdvanziaWorkflow {
     private var previousAuthentication = AdvanziaAuthentication.loading
     var candidates: [Account] {
         let legacy = session?.profile.legacyAccountId
+        let kind = session?.profile.portalKind.accountKind ?? .creditCard
         return model?.accountsByID.values.filter {
             if let legacy { return $0.id == legacy && $0.connectionId == connection.id }
-            return $0.kind == .creditCard && $0.connectionId == nil && $0.currency == "EUR" && !$0.isArchived
+            return $0.kind == kind && $0.connectionId == nil && $0.currency == "EUR" && !$0.isArchived
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } ?? []
     }
     var needsAccountChoice: Bool { statementAccount == nil && session?.profile.hasAccount == false && target < 0 }
@@ -180,15 +181,22 @@ final class AdvanziaWorkflow {
             guard active, let account = session.accountID else { throw AdvanziaBrowserError(code: "ACCOUNT") }
             let id = connection.id, profileID = session.profile.profileId
             let selected: Int64? = !session.profile.hasAccount && target > 0 ? target : nil
-            let summary = try await pin.run { try $0.importAdvanziaCapture(connectionId: id,
-                bankAccountId: account, profileId: profileID, jsonBodies: capture.bodies,
-                balanceJsonNumber: capture.balance, targetAccountId: selected) }
+            let summary: SyncSummary
+            if let details = capture.details, let transactions = capture.transactions {
+                summary = try await pin.run { try $0.importAdvanziaTagesgeldCapture(connectionId: id,
+                    bankAccountId: account, profileId: profileID, detailsJson: details,
+                    transactionsJson: transactions, targetAccountId: selected) }
+            } else {
+                summary = try await pin.run { try $0.importAdvanziaCapture(connectionId: id,
+                    bankAccountId: account, profileId: profileID, jsonBodies: capture.bodies,
+                    balanceJsonNumber: capture.balance, targetAccountId: selected) }
+            }
             await model?.advanziaDidImport(pin: pin)
             guard active, !Task.isCancelled else { return }
             let note = String(localized: "Advanzia: \(Int(summary.accountsUpdated)) Konten aktualisiert, \(Int(summary.transactionsImported)) neue Buchungen.")
             await finishStatements(session, after: note)
         } catch is CancellationError { }
-        catch let e as AdvanziaBrowserError { fail(AdvanziaSecurity.errorMessage(e.code)) }
+        catch let e as AdvanziaBrowserError { fail(AdvanziaSecurity.errorMessage(e.code, portal: session.profile.portalKind)) }
         catch let e as CoreError {
             if case .InvalidInput(let message) = e { fail(message) }
             else { fail(String(localized: "Advanzia-Import abgebrochen. Bitte Konto-Zuordnung und Umsatzdaten prüfen; es wurden keine unvollständigen Daten übernommen.")) }
@@ -213,20 +221,21 @@ final class AdvanziaWorkflow {
         do {
             if let browser = session.portal, let account = session.accountID {
                 let id = connection.id, profile = session.profile.profileId
+                let portal = session.profile.portalKind
                 let target = statementAccount, period: UInt8 = note == nil ? months : 24
                 let enabled = try await pin.run { try $0.advanziaStatementsEnabled(connectionId: id,
                     bankAccountId: account, profileId: profile, targetAccountId: target) }
                 guard active, !Task.isCancelled else { return }
                 if enabled {
                     attempted = true
-                    let listing = try await AdvanziaBrowserSession.statementResponse(browser: browser, account: account)
+                    let listing = try await AdvanziaBrowserSession.statementResponse(browser: browser, account: account, portal: portal)
                     let pending = try await pin.run { try $0.pendingAdvanziaStatements(connectionId: id,
                         bankAccountId: account, profileId: profile, targetAccountId: target, listing: listing, months: period) }
                     for (index, statement) in pending.enumerated() {
                         guard active, !Task.isCancelled else { return }
                         do {
                             let bytes = try await AdvanziaBrowserSession.statementResponse(browser: browser,
-                                account: account, document: statement.id)
+                                account: account, document: statement.id, portal: portal)
                             guard active, !Task.isCancelled else { return }
                             let stored = try await pin.run { try $0.importAdvanziaStatement(connectionId: id,
                                 bankAccountId: account, profileId: profile, targetAccountId: target, statement: statement,
