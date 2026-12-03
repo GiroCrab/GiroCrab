@@ -201,11 +201,13 @@ object VaultSnapshotMapper {
     )
 
     /**
-     * Rules are applied on this side too (preview and apply), so the mapping has to keep what the
-     * matcher reads: field, kind, case sensitivity, account scope and the signed amount range.
+     * A rule comes from the core and goes back to it (#1880): the mapping keeps every field, so
+     * saving a rule the app showed cannot drop one. Matching itself is not mapped — it is the
+     * core's (`preview_rule`, `apply_rules`).
      */
     fun rule(row: CoreRule): Rule = Rule(
         id = row.id.toString(),
+        name = row.name,
         field = when (row.field) {
             CoreRuleField.ANY -> RuleField.Any
             CoreRuleField.COUNTERPARTY -> RuleField.Counterparty
@@ -227,7 +229,47 @@ object VaultSnapshotMapper {
         maxCents = row.maxAmountCents,
         caseSensitive = row.caseSensitive,
         accountIds = row.accountIds.map { it.toString() }.toSet(),
+        priority = row.priority,
+        matchCount = row.matchCount.toInt(),
     )
+
+    /**
+     * The way back, for `save_rule`. `"0"` is "not saved yet" (the core's own convention: id 0
+     * creates); every other id has to be one the vault knows. A demo id (`r_…`) cannot be written
+     * into a vault — it fails here instead of quietly becoming a second rule.
+     */
+    fun coreRule(rule: Rule): CoreRule = CoreRule(
+        id = coreRuleId(rule.id),
+        name = rule.name,
+        categoryId = rule.categoryId?.let(::coreRuleId) ?: 0L,
+        field = when (rule.field) {
+            RuleField.Any -> CoreRuleField.ANY
+            RuleField.Counterparty -> CoreRuleField.COUNTERPARTY
+            RuleField.Purpose -> CoreRuleField.PURPOSE
+            RuleField.BookingText -> CoreRuleField.BOOKING_TEXT
+            RuleField.Iban -> CoreRuleField.COUNTERPARTY_IBAN
+        },
+        matchKind = when (rule.matchKind) {
+            MatchKind.Keyword -> CoreMatchKind.KEYWORD
+            MatchKind.Regex -> CoreMatchKind.REGEX
+            MatchKind.Expression -> CoreMatchKind.EXPRESSION
+        },
+        pattern = rule.pattern,
+        caseSensitive = rule.caseSensitive,
+        minAmountCents = rule.minCents,
+        maxAmountCents = rule.maxCents,
+        accountIds = rule.accountIds.map(::coreRuleId),
+        priority = rule.priority,
+        enabled = rule.enabled,
+        matchCount = rule.matchCount.toUInt(),
+        tagIds = rule.tagIds.map(::coreRuleId),
+    )
+
+    private fun coreRuleId(id: String): Long =
+        id.toLongOrNull() ?: throw IllegalArgumentException("\"$id\" ist keine Kennung aus dem Tresor")
+
+    /** Booking rows from a core call that returns them (`preview_rule`), for the rule editor. */
+    fun previewRows(rows: List<CoreBooking>): List<Booking> = rows.map(::booking)
 
     private fun tag(row: CoreTag): Tag = Tag(
         id = row.id.toString(),
