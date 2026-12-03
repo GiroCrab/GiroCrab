@@ -448,7 +448,7 @@ public final class BankingPolicy {
     ]
 
     /// Post-quantum policy public keys (ML-DSA-65 / FIPS 204, raw 1952 bytes, base64).
-    /// Once populated via `scripts/banking-policy.sh keygen-pq`, `.mldsa65.sig` is mandatory.
+    /// Once populated, `.mldsa65.sig` is mandatory.
     nonisolated public static let pqPublicKeys: [String] = [
         // banking-policy-pq-public-key
     ]
@@ -478,7 +478,7 @@ public final class BankingPolicy {
     @ObservationIgnored let pqKeys: [String]
     @ObservationIgnored let store: BankingPolicyStore
     @ObservationIgnored let fetcher: BankingPolicyFetcher?
-    @ObservationIgnored let bundled: (json: Data, signature: Data)?
+    @ObservationIgnored let bundled: (json: Data, signature: Data, pqSignature: Data?)?
     @ObservationIgnored let distribution: BankingDistribution
     @ObservationIgnored let bundleVersion: String
     @ObservationIgnored let buildDate: Date?
@@ -505,6 +505,7 @@ public final class BankingPolicy {
         store: BankingPolicyStore,
         fetcher: BankingPolicyFetcher?,
         bundled: (json: Data, signature: Data)?,
+        bundledPQSignature: Data? = nil,
         distribution: BankingDistribution,
         bundleVersion: String,
         buildDate: Date? = nil,
@@ -517,7 +518,7 @@ public final class BankingPolicy {
         self.isEnabled = !keys.isEmpty
         self.store = store
         self.fetcher = fetcher
-        self.bundled = bundled
+        self.bundled = bundled.map { ($0.json, $0.signature, bundledPQSignature) }
         self.distribution = distribution
         self.bundleVersion = bundleVersion
         self.buildDate = buildDate
@@ -565,12 +566,15 @@ public final class BankingPolicy {
             .flatMap { try? Data(contentsOf: $0) }
         let bundledSig = Bundle.main.url(forResource: "banking-policy.json", withExtension: "sig")
             .flatMap { try? Data(contentsOf: $0) }
+        let bundledPQSig = Bundle.main.url(forResource: "banking-policy.json.mldsa65", withExtension: "sig")
+            .flatMap { try? Data(contentsOf: $0) }
         let bundled = bundledJSON.flatMap { j in bundledSig.map { (json: j, signature: $0) } }
         return BankingPolicy(
             publicKeys: keys,
             store: store,
             fetcher: URLSessionBankingPolicyFetcher(url: url),
             bundled: bundled,
+            bundledPQSignature: bundledPQSig,
             distribution: .current,
             bundleVersion: version,
             buildDate: buildDate
@@ -636,16 +640,18 @@ public final class BankingPolicy {
     /// Stored (keychain) and bundled policy; the higher `sequence` wins.
     private func loadLocal() {
         guard isEnabled else { apply(); return }
-        var stored = store.load()
+        let stored = store.load()
         var storedDoc = stored.flatMap { verifiedDocument(json: $0.json, signature: $0.signature, pqSignature: $0.pqSignature) }
-        if storedDoc == nil { stored = stored.map { StoredBankingPolicy(json: Data(), signature: Data(), verifiedOnline: $0.verifiedOnline) } }
-        let wasOnline = stored?.verifiedOnline ?? false
-        bundledDocument = bundled.flatMap { verifiedDocument(json: $0.json, signature: $0.signature) }
+        let wasOnline = storedDoc != nil && stored?.verifiedOnline == true
+        bundledDocument = bundled.flatMap {
+            verifiedDocument(json: $0.json, signature: $0.signature, pqSignature: $0.pqSignature)
+        }
         if let bundledDoc = bundledDocument, let bundled,
            bundledDoc.sequence > (storedDoc?.sequence ?? 0) || storedDoc == nil {
             storedDoc = bundledDoc
-            stored = StoredBankingPolicy(json: bundled.json, signature: bundled.signature, verifiedOnline: wasOnline)
-            try? store.save(stored!)
+            try? store.save(StoredBankingPolicy(
+                json: bundled.json, signature: bundled.signature, pqSignature: bundled.pqSignature, verifiedOnline: wasOnline
+            ))
         }
         document = storedDoc
         verifiedOnline = wasOnline

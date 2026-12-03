@@ -1,15 +1,15 @@
-//! ML-DSA-65 (FIPS 204) helper for `scripts/banking-policy.sh` and
-//! `scripts/announcements.sh`.
+//! ML-DSA-65 (FIPS 204) helper for signed policies.
 //!
 //! Commands:
-//!   keygen             -> prints `<base64-pkcs8-privkey> <base64-raw-pubkey>`
-//!   pubkey <b64-priv>  -> prints `<base64-raw-pubkey>`
-//!   sign   <b64-priv> <in.json> <out.mldsa65.sig>
+//!   keygen             -> writes `<base64-pkcs8-privkey> <base64-raw-pubkey>` to stdout (keep private)
+//!   pubkey < private-key.b64 -> prints `<base64-raw-pubkey>`
+//!   sign <in.json> <out.mldsa65.sig> < private-key.b64
 //!   verify <b64-pub[,pub...]> <in.json> <in.mldsa65.sig>
 //!   validkeys <b64-pub>...
 
 use std::env;
 use std::fs;
+use std::io::{self, Read};
 use std::process::ExitCode;
 
 use aws_lc_rs::signature::{
@@ -26,7 +26,12 @@ fn die(msg: &str) -> ExitCode {
     ExitCode::from(1)
 }
 
-fn load_kp(b64_pkcs8: &str) -> Result<PqdsaKeyPair, String> {
+fn load_kp() -> Result<PqdsaKeyPair, String> {
+    let mut b64_pkcs8 = String::new();
+    io::stdin()
+        .lock()
+        .read_to_string(&mut b64_pkcs8)
+        .map_err(|e| format!("cannot read private key from stdin: {e}"))?;
     let der = STANDARD
         .decode(b64_pkcs8.trim())
         .map_err(|e| format!("invalid base64 private key: {e}"))?;
@@ -49,20 +54,20 @@ fn main() -> ExitCode {
             println!("{priv_b64} {pub_b64}");
             ExitCode::SUCCESS
         }
-        (Some("pubkey"), 2) => match load_kp(&args[1]) {
+        (Some("pubkey"), 1) => match load_kp() {
             Ok(kp) => {
                 println!("{}", STANDARD.encode(kp.public_key().as_ref()));
                 ExitCode::SUCCESS
             }
             Err(e) => die(&e),
         },
-        (Some("sign"), 4) => {
-            let kp = match load_kp(&args[1]) {
+        (Some("sign"), 3) => {
+            let kp = match load_kp() {
                 Ok(k) => k,
                 Err(e) => return die(&e),
             };
-            let Ok(payload) = fs::read(&args[2]) else {
-                return die(&format!("cannot read {}", args[2]));
+            let Ok(payload) = fs::read(&args[1]) else {
+                return die(&format!("cannot read {}", args[1]));
             };
             let mut sig = vec![0u8; ML_DSA_65_SIG_LEN];
             let Ok(len) = kp.sign(&payload, &mut sig) else {
@@ -75,8 +80,8 @@ fn main() -> ExitCode {
             {
                 return die("ML-DSA-65 self-verification failed");
             }
-            if let Err(e) = fs::write(&args[3], &sig) {
-                return die(&format!("cannot write {}: {e}", args[3]));
+            if let Err(e) = fs::write(&args[2], &sig) {
+                return die(&format!("cannot write {}: {e}", args[2]));
             }
             ExitCode::SUCCESS
         }
@@ -120,7 +125,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         _ => die(
-            "usage: keygen | pubkey <b64-priv> | sign <b64-priv> <json> <sig> | verify <keys> <json> <sig> | validkeys <key...>",
+            "usage: keygen | pubkey | sign <json> <sig> (both read the base64 private key from stdin) | verify <keys> <json> <sig> | validkeys <key...>",
         ),
     }
 }

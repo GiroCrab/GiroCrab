@@ -499,6 +499,30 @@ final class BankingPolicyTests: XCTestCase {
         XCTAssertFalse(isBankingBlocked(key: "comdirect"))
     }
 
+    func testUnverifiableStoredPolicyCannotRestoreOnlineAuthority() async {
+        let store = MemoryStore()
+        let (json, signature) = signed(policyJSON(sequence: 1, rules: blockAll))
+        store.value = StoredBankingPolicy(json: json, signature: signature, verifiedOnline: true)
+        let policy = BankingPolicy(
+            publicKeys: [pub(key)],
+            pqPublicKeys: [Data(repeating: 0xAA, count: 1952).base64EncodedString()],
+            store: store,
+            fetcher: FakeFetcher(result: .failure(URLError(.timedOut))),
+            bundled: (json, signature),
+            distribution: .developerID,
+            bundleVersion: "9.9.9",
+            buildDate: Date()
+        )
+
+        XCTAssertNil(policy.document)
+        XCTAssertNil(policy.bundledPolicyValidUntil)
+        XCTAssertFalse(policy.verifiedOnline)
+        XCTAssertTrue(isBankingBlocked(key: "comdirect"))
+        await policy.refresh(force: true)
+        XCTAssertEqual(policy.gate?.reason, .checkUnavailable)
+        XCTAssertTrue(isBankingBlocked(key: "comdirect"))
+    }
+
     func testStoredStateKeepsWorkingWhenGitHubIsDown() async {
         let store = MemoryStore()
         let fetcher = FakeFetcher(result: .success(signed(policyJSON(sequence: 1))))
