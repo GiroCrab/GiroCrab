@@ -105,6 +105,7 @@ class MacTests(Base):
         self.assertEqual(len(log), 1)
         _, m, _ = self.mac("--only", "main-wealth", "--modes", "dark", env={"GOOD": "1"})
         self.assertEqual([s["name"] for s in m["shots"]], ["main-documents-light", "main-wealth-dark"])
+        self.assertTrue(all(s["build"]["path"].endswith("GiroCrabMac") for s in m["shots"]))  # jedes Bild trägt sein Binary
 
 
     def test_every_row_of_the_real_table_can_be_shot(self):

@@ -246,7 +246,7 @@ def capture(platform, args):
                                "source": r["source"], "launch": r["launch"], "file": name + ".png", "ok": not err,
                                "error": err, "pixels": None if err else png_size(png), "commit": commit,
                                "created": datetime.datetime.now().isoformat(timespec="seconds"),
-                               "device": info.get("device", "macOS")})
+                               "device": info.get("device", "macOS"), "build": info.get("build")})
                 print("ok   " if not err else "FEHLT", name, err, flush=True)
     finally:
         for fn in reversed(cleanup):
