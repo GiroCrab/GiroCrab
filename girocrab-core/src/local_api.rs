@@ -661,14 +661,18 @@ impl Vault {
         let shared = shared_account_ids(&db, scope)?;
         let accounts = requested_accounts(&shared, &p.account_ids)?;
         // Totals: the enriched bookings (flow decides the KPI side), like the
-        // app's tiles and `cashflow_by_period`.
+        // app's tiles and `cashflow_by_period`; a split booking counts each part
+        // with its own flow (#1662).
         let filter = BookingFilter {
             date_from: Some(from.clone()),
             date_to: Some(to.clone()),
             ..Default::default()
         };
+        let bookings = self.booking_page_after(&db, &filter, &accounts, &shared, None, 0)?;
+        let ids: Vec<i64> = bookings.iter().map(|t| t.id).collect();
+        let parts = self.split_part_flows(&db, &ids)?;
         let mut totals: BTreeMap<String, ApiCurrencyTotals> = BTreeMap::new();
-        for t in self.booking_page_after(&db, &filter, &accounts, &shared, None, 0)? {
+        for t in bookings {
             let e = totals
                 .entry(t.currency.clone())
                 .or_insert_with(|| ApiCurrencyTotals {
@@ -678,10 +682,13 @@ impl Vault {
                     booking_count: 0,
                 });
             e.booking_count += 1;
-            match kpi_side(t.flow, t.amount_cents) {
-                KpiSide::Income => e.income_cents += t.amount_cents,
-                KpiSide::Expense => e.expense_cents -= t.amount_cents,
-                KpiSide::Neutral => {}
+            let whole = [(t.flow, t.amount_cents)];
+            for &(flow, cents) in parts.get(&t.id).map_or(&whole[..], Vec::as_slice) {
+                match kpi_side(flow, cents) {
+                    KpiSide::Income => e.income_cents += cents,
+                    KpiSide::Expense => e.expense_cents -= cents,
+                    KpiSide::Neutral => {}
+                }
             }
         }
         // Per category: one split-aware SQL sum over the same bookings; a deleted

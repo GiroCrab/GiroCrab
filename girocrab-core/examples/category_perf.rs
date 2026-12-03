@@ -68,6 +68,10 @@
 //! categories_in_scope(Everyday) reads ids and categories against the class cache instead of
 //!   finishing every booking (same setup): 74 / 129 ms without SPLITS / SPLITS=10 (1124 / 1127).
 //!   Right after a write it builds that cache, which the next list then reuses.
+//! Tag totals, dashboard and local API summary per part (#1662 step 3, same setup, SPLITS=10):
+//!   investment_dashboard(6) 878 ms (881); tag_totals (scope Alltag) 79 ms (87); local_api
+//!   summary (three years) 476 ms right after a write (374: the parts of the ~1,000 split bookings
+//!   in the range are classified), 412 ms with the class cache filled (386).
 //! COPIES=600 STEP_DAYS=7 PAYPAL=3000 (2026-11-16): category selection, period "all"
 //! ~360 ms (selection_flow 175 ms of it); local_api page 6.5 ms (did not finish in
 //! 10 minutes before the `tx_amount_date` index).
@@ -585,6 +589,17 @@ fn main() {
     time("local_api summary (three years, the maximum)", || {
         vault.local_api_request(&three)
     });
+    // the scope write above emptied the class cache; an open booking list fills it again
+    vault
+        .list_transactions(BookingFilter {
+            limit: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    time(
+        "local_api summary (three years, class cache filled)",
+        || vault.local_api_request(&three),
+    );
     category_selection(&vault, &cats);
     // Last: it writes (a document, a recurring series).
     small_results(&vault, &all.transactions);
