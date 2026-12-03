@@ -37,7 +37,7 @@ ColumnLayout {
             }
             Item { visible: partRow.modelData.note === ""; Layout.fillWidth: true }
             Text {
-                text: Fmt.money(partRow.modelData.amount_cents, list.booking.currency)
+                text: list.booking ? Fmt.money(partRow.modelData.amount_cents, list.booking.currency) : ""
                 font.pixelSize: Theme.callout + 1; font.features: { "tnum": 1 }; color: Theme.secondary
                 Sensitive { amounts: true }
             }

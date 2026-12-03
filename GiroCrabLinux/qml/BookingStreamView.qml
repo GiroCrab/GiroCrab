@@ -1369,7 +1369,8 @@ Rectangle {
                 // compact rows stay one line: the balance goes next to the amount (#577)
                 GridLayout {
                     id: amountColumn
-                    columns: br.isSingleLine ? 3 : 1
+                    // one cell per child even if a layout counted the hidden ones
+                    columns: br.isSingleLine ? 4 : 1
                     columnSpacing: 8; rowSpacing: 1
                     Layout.alignment: br.isSingleLine ? Qt.AlignVCenter : Qt.AlignTop
                     AmountLabel {

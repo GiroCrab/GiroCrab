@@ -800,8 +800,9 @@ pub struct Booking {
     #[uniffi(default = None)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub shown_cents: Option<i64>,
-    /// A split booking's parts in their order (#1662), for its row and details; empty for
-    /// other bookings and outside the booking list.
+    /// A split booking's parts in their order (#1662), for its row and details: wherever
+    /// bookings are read with their tags (lists, local interface, export). Empty for other
+    /// bookings.
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub parts: Vec<BookingPart>,

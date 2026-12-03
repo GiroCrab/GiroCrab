@@ -316,7 +316,8 @@ pub(crate) fn attach_split_categories(
             };
             let named: Vec<&BookingPart> =
                 parts.iter().filter(|p| p.category_id.is_some()).collect();
-            if b.category_id.is_none() && !named.is_empty() {
+            // the parts' names, also where an older version left a category of its own (#1662)
+            if !named.is_empty() {
                 let mut list: Vec<&str> = Vec::new();
                 for p in &named {
                     if !list.contains(&p.category_name.as_str()) {
@@ -1848,7 +1849,7 @@ impl Vault {
                 if kept_parts == 0 {
                     continue;
                 }
-                if kept_parts < class.parts.len() {
+                if with_rows && kept_parts < class.parts.len() {
                     shown.insert(id, kept_cents);
                 }
             }
@@ -1902,7 +1903,8 @@ impl Vault {
                     None,
                 )?;
                 for t in &mut txs {
-                    t.shown_cents = shown.get(&t.id).copied();
+                    // parts of both signs can add up to the whole amount: then nothing to show
+                    t.shown_cents = shown.get(&t.id).copied().filter(|c| *c != t.amount_cents);
                 }
             }
         }
@@ -1948,7 +1950,8 @@ impl Vault {
                     && txs.last().is_some_and(|l| l.booking_date == t.booking_date));
             if in_page {
                 if parts.len() < t.split_count as usize {
-                    t.shown_cents = Some(parts.iter().map(|(_, share)| share).sum());
+                    let cents: i64 = parts.iter().map(|(_, share)| share).sum();
+                    t.shown_cents = (cents != t.amount_cents).then_some(cents);
                 }
                 txs.push(t);
             }
@@ -3609,7 +3612,7 @@ mod list_cache_tests {
             };
             let row = |p: BookingPage| {
                 let t = p.transactions.into_iter().find(|t| t.id == b.id).unwrap();
-                assert_eq!(t.split_count, 2);
+                assert!(t.split_count >= 2);
                 t.shown_cents
             };
             let light = row(v.list_transactions(filter.clone()).unwrap());
@@ -3666,6 +3669,42 @@ mod list_cache_tests {
         split(&v, &b, own, own);
         assert_eq!(shown(only(own)), None);
         assert_eq!(shown(scoped(BookingScope::Everyday)), None);
+        // parts of both signs that add up to the whole amount: nothing to show either
+        let part = |category_id, amount_cents| TransactionSplitInput {
+            uuid: None,
+            category_id: Some(category_id),
+            amount_cents,
+            note: String::new(),
+        };
+        v.set_transaction_splits(
+            b.id,
+            vec![
+                part(own, b.amount_cents),
+                part(depot, -5_00),
+                part(depot, 5_00),
+            ],
+        )
+        .unwrap();
+        assert_eq!(shown(only(own)), None);
+        // a category an older version left next to the parts: the row names the parts
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET category_id = ?2, category_source = 'manual' WHERE id = ?1",
+                params![b.id, depot],
+            )
+            .unwrap();
+        let named = v
+            .list_transactions(BookingFilter {
+                limit: 5_000,
+                ..Default::default()
+            })
+            .unwrap()
+            .transactions
+            .into_iter()
+            .find(|t| t.id == b.id)
+            .unwrap();
+        assert_eq!(named.category_name, "Mein Anteil, Depot");
     }
 
     #[test]

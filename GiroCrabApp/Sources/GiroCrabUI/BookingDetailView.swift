@@ -768,7 +768,9 @@ struct CategoryGridCard: View {
             // A late suggestion must not move the category grid under the pointer.
             suggestionBox
             #endif
-            SplitPartList(booking: booking)
+            if !booking.parts.isEmpty {
+                SplitPartList(booking: booking)
+            }
             Button { model.openSplit(booking) } label: {
                 let title: LocalizedStringKey = booking.splitCount > 0 ? "Aufteilung bearbeiten …" : "Umsatz aufteilen (Splitbuchung) …"
                 Label(title, systemImage: "arrow.triangle.branch").frame(maxWidth: .infinity)
