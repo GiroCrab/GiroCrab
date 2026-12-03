@@ -296,8 +296,8 @@ mod tests {
         for body in [
             "{}".into(),
             details(OTHER, "1").replace("EUR", "USD"),
-            details(OTHER, "1.001"),
-            details(OTHER, "1e30"),
+            details(IBAN, "1.001"),
+            details(IBAN, "1e30"),
             details(OTHER, "1").replace("FICTIONAL OWNER", "bad\u{1f}owner"),
         ] {
             assert!(parse(&body, &good, IBAN).is_err());
