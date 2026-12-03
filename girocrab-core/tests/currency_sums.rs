@@ -203,23 +203,17 @@ impl Anchors {
         let budget_cat = budget_cat_row.id;
         let budget_parent = budget_cat_row.parent_id;
 
-        let invest_cat = cats
-            .iter()
-            .find(|c| c.effective_role == CategoryRole::Investment)
-            .map(|c| c.id)
-            .unwrap_or_else(|| {
-                let id = v
-                    .create_category(
-                        "Test-Investment".into(),
-                        None,
-                        "chart.line.uptrend.xyaxis".into(),
-                        "#22aa66".into(),
-                    )
-                    .unwrap();
-                v.set_category_role(id, Some(CategoryRole::Investment))
-                    .unwrap();
-                id
-            });
+        // Dedicated leaf investment category so assertions stay independent of demo starter rules.
+        let invest_cat = v
+            .create_category(
+                "Test-Investment".into(),
+                None,
+                "chart.line.uptrend.xyaxis".into(),
+                "#22aa66".into(),
+            )
+            .unwrap();
+        v.set_category_role(invest_cat, Some(CategoryRole::Investment))
+            .unwrap();
 
         let demo_tag = v
             .list_tags()
@@ -730,14 +724,14 @@ fn inject_usd_world(v: &Vault, a: &Anchors) -> i64 {
     book(
         today_s.clone(),
         5_00,
-        "Trade Republic",
+        "Foreign Broker",
         "Saveback USD",
         None,
     );
     book(
         today_s.clone(),
         -3_00,
-        "Trade Republic",
+        "Foreign Broker",
         "Round up USD",
         None,
     );
@@ -887,9 +881,8 @@ fn non_eur_bookings_leave_every_euro_sum_unchanged() {
                 .find(|r| r.category_id == cid && r.currency == "USD")
                 .map(|r| r.cents)
         };
-        // Investment category USD net: -100_00 (Sparplan) - 30_00 (split part)
-        // + 5_00 (Saveback) - 3_00 (Round up) = -128_00 (demo starter rules assign TR perks there).
-        let expected_invest_usd = -128_00;
+        // Investment category USD net: -100_00 (Sparplan) - 30_00 (split part) = -130_00.
+        let expected_invest_usd = -130_00;
         assert_eq!(usd_for_cat(a.budget_cat), Some(expected_budget_usd));
         assert_eq!(usd_for_cat(a.invest_cat), Some(expected_invest_usd));
         if let Some(parent) = a.budget_parent {
@@ -976,9 +969,8 @@ fn non_eur_bookings_leave_every_euro_sum_unchanged() {
                 .find(|c| c["currency"] == "USD" && c["category_id"].as_i64() == Some(cid))
                 .and_then(|c| c["net_cents"].as_i64())
         };
-        // Local API `by_category` reports direct category sums (no parent rollup of TR perks).
         assert_eq!(usd_cat_net(a.budget_cat), Some(expected_budget_usd));
-        assert_eq!(usd_cat_net(a.invest_cat), Some(-130_00));
+        assert_eq!(usd_cat_net(a.invest_cat), Some(expected_invest_usd));
 
         // 3. Single USD account selection: uses its own currency everywhere, no `other_currencies`.
         assert!(

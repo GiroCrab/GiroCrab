@@ -460,6 +460,37 @@ fn loan_rules_preview_and_manual_links_skip_other_currencies() {
         v.set_booking_loan(usd_tx, Some(loan)).is_err(),
         "manual cross-currency link must be rejected"
     );
+
+    // Pre-existing mismatched link rows (from before #2335) are ignored immediately by
+    // `list_loan_links` and `link_map`, and deleted when `apply_loan_rules` runs.
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, 'rule')",
+            rusqlite::params![usd_tx, loan],
+        )
+        .unwrap();
+        assert!(!link_map(&db).unwrap().contains_key(&usd_tx));
+    }
+    assert!(
+        v.list_loan_links()
+            .unwrap()
+            .iter()
+            .all(|l| l.transaction_id != usd_tx)
+    );
+    {
+        let db = v.db().unwrap();
+        apply_loan_rules(&db).unwrap();
+        let remaining: i64 = db
+            .query_row(
+                "SELECT count(*) FROM loan_links WHERE transaction_id = ?1",
+                [usd_tx],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0, "mismatched loan link row removed");
+    }
+    assert_eq!(balance(&v, loan).0, -7_800_00);
     drop(v);
     let _ = std::fs::remove_file(p);
 }

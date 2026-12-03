@@ -364,6 +364,19 @@ pub(crate) fn apply_loan_rules(conn: &Connection) -> CoreResult<u32> {
     if !has_table(conn, "main", "loan_terms")? {
         return Ok(0);
     }
+    // Remove stored links whose booking currency disagrees with the loan account's currency
+    // (e.g. stale links created before #2335); keep 'excluded' markers intact.
+    conn.execute(
+        "DELETE FROM loan_links
+          WHERE source != 'excluded'
+            AND EXISTS (
+                SELECT 1 FROM transactions t JOIN accounts a ON a.id = loan_links.loan_account_id
+                 WHERE t.id = loan_links.transaction_id
+                   AND t.currency != '' AND a.currency != ''
+                   AND upper(t.currency) != upper(a.currency)
+            )",
+        [],
+    )?;
     let loans: Vec<(i64, SearchExpr, String)> = {
         let mut st = conn.prepare(
             "SELECT l.account_id, l.match_expr, a.currency FROM loan_terms l JOIN accounts a ON a.id = l.account_id
@@ -715,7 +728,8 @@ impl Vault {
             "SELECT l.transaction_id, l.loan_account_id, l.source = 'rule' FROM loan_links l
               JOIN transactions t ON t.id = l.transaction_id AND t.deleted_ms IS NULL
               JOIN accounts a ON a.id = l.loan_account_id AND a.deleted_ms IS NULL
-             WHERE l.source != 'excluded'",
+             WHERE l.source != 'excluded'
+               AND (t.currency = '' OR a.currency = '' OR upper(t.currency) = upper(a.currency))",
         )?;
         let rows = st.query_map([], |r| {
             Ok(LoanLink {
@@ -808,7 +822,11 @@ impl Vault {
 /// Booking id → manual loan for the loan view and flow classification.
 pub(crate) fn link_map(conn: &Connection) -> CoreResult<HashMap<i64, i64>> {
     let mut st = conn.prepare(
-        "SELECT transaction_id, loan_account_id FROM loan_links WHERE source != 'excluded'",
+        "SELECT l.transaction_id, l.loan_account_id FROM loan_links l
+           JOIN transactions t ON t.id = l.transaction_id
+           JOIN accounts a ON a.id = l.loan_account_id
+          WHERE l.source != 'excluded'
+            AND (t.currency = '' OR a.currency = '' OR upper(t.currency) = upper(a.currency))",
     )?;
     let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
