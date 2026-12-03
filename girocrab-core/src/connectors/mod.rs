@@ -215,11 +215,9 @@ pub(crate) async fn read_body_checked(
 }
 
 /// Reads a response body, but never more than `limit` bytes (no OOM on a
-/// huge or endless body): larger bodies are an error.
-pub(crate) async fn read_body_limited(
-    resp: reqwest::Response,
-    limit: usize,
-) -> CoreResult<Vec<u8>> {
+/// huge or endless body): larger bodies are an error. Public for the
+/// maintainer examples (`examples/fetch_psd2_directory.rs`).
+pub async fn read_body_limited(resp: reqwest::Response, limit: usize) -> CoreResult<Vec<u8>> {
     Ok(read_body_checked(resp, limit).await?)
 }
 

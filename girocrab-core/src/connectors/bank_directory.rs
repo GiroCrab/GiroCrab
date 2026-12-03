@@ -6,13 +6,16 @@
 //!  * `FinTs`  – FinTS 3.0 / HBCI, no third-party registration (`fints_directory`)
 //!  * `OwnApi` – the bank's own API: bunq, comdirect, Trade Republic, PayPal
 //!  * `Psd2`   – PSD2 via the user's Enable Banking application: a curated
-//!    catalog of popular DE/AT banks and fintechs, plus – when the
-//!    user's credentials are set – the full live `GET /aspsps` list.
+//!    catalog of popular DE/AT banks and fintechs, the European ASPSP
+//!    directory shipped in `data/psd2_directory.tsv` (searchable without
+//!    credentials, also by country), plus – when the user's credentials are
+//!    set – the full live `GET /aspsps` list.
 //!
 //! The curated PSD2 names are best effort: at connect time the connector asks
 //! the live ASPSP list for the exact spelling (`pick_aspsp_name`).
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 
 use super::enable_banking::{EnableBankingConnector, parse_aspsps};
 use super::fints_directory::{self, FinTsBankInfo, fold};
@@ -128,6 +131,78 @@ pub fn psd2_catalog() -> Vec<Psd2Bank> {
         psd2("N26 (Österreich)", "AT", "N26", None),
         psd2("Revolut (Österreich)", "AT", "Revolut", None),
     ]
+}
+
+const PSD2_DIRECTORY_TSV: &str = include_str!("../../data/psd2_directory.tsv");
+
+/// The ASPSPs Enable Banking listed when `data/psd2_directory.tsv` was
+/// generated (`examples/fetch_psd2_directory.rs`): (country, ASPSP). Lets the
+/// picker find European banks before the user has set up credentials (#2337).
+fn psd2_directory() -> &'static [(&'static str, &'static str)] {
+    static DIR: OnceLock<Vec<(&'static str, &'static str)>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        crate::data_tables::rows::<2>(PSD2_DIRECTORY_TSV)
+            .map(|[country, aspsp]| (country, aspsp))
+            .collect()
+    })
+}
+
+/// Countries of the PSD2 directory: (ISO code, German and English name,
+/// folded as by `fold`).
+const PSD2_COUNTRIES: &[(&str, &str)] = &[
+    ("AT", "osterreich oesterreich austria"),
+    ("BE", "belgien belgium"),
+    ("BG", "bulgarien bulgaria"),
+    ("CY", "zypern cyprus"),
+    ("DE", "deutschland germany"),
+    ("DK", "danemark daenemark denmark"),
+    ("EE", "estland estonia"),
+    ("ES", "spanien spain"),
+    ("FI", "finnland finland"),
+    ("FR", "frankreich france"),
+    ("GR", "griechenland greece"),
+    ("HR", "kroatien croatia"),
+    ("HU", "ungarn hungary"),
+    ("IE", "irland ireland"),
+    ("IS", "island iceland"),
+    ("IT", "italien italy"),
+    ("LI", "liechtenstein"),
+    ("LT", "litauen lithuania"),
+    ("LU", "luxemburg luxembourg"),
+    ("LV", "lettland latvia"),
+    ("MT", "malta"),
+    ("NL", "niederlande netherlands holland"),
+    ("NO", "norwegen norway"),
+    ("PL", "polen poland"),
+    ("PT", "portugal"),
+    ("RO", "rumanien rumaenien romania"),
+    ("SE", "schweden sweden"),
+    ("SI", "slowenien slovenia"),
+    ("SK", "slowakei slovakia"),
+];
+
+/// Splits the folded query words into a country filter for the PSD2 group and
+/// the remaining words: a country name anywhere ("rumänien transilvania"), an
+/// ISO code only as the whole query ("de" is also a word in bank names).
+fn psd2_country_filter<'a>(words: &[&'a str]) -> (Option<&'static str>, Vec<&'a str>) {
+    if let [w] = words
+        && let Some((cc, _)) = PSD2_COUNTRIES
+            .iter()
+            .find(|(cc, _)| cc.eq_ignore_ascii_case(w))
+    {
+        return (Some(*cc), Vec::new());
+    }
+    for (i, w) in words.iter().enumerate() {
+        if let Some((cc, _)) = PSD2_COUNTRIES
+            .iter()
+            .find(|(_, names)| names.split(' ').any(|n| n == *w))
+        {
+            let mut rest = words.to_vec();
+            rest.remove(i);
+            return (Some(*cc), rest);
+        }
+    }
+    (None, words.to_vec())
 }
 
 /// Banks with their own API: (connector, display name, extra search words).
@@ -491,16 +566,30 @@ pub fn search(
             out.push(own_result(kind, name));
         }
     }
-    let mut n = 0;
-    for b in merged_psd2(live_psd2) {
-        if n >= per_group_limit {
-            break;
-        }
-        if matches_all(&format!("{} {}", fold(&b.name), fold(&b.aspsp)), &words) {
-            out.push(psd2_result(b));
-            n += 1;
-        }
-    }
+    // PSD2: catalog and live list first. The shipped directory fills the
+    // gap when the query names a country or nothing else matched (#2337), so
+    // banks with their own login are not listed again for every country.
+    let (country, words) = psd2_country_filter(&words);
+    let matches = |b: &Psd2Bank| {
+        country.is_none_or(|c| b.country.eq_ignore_ascii_case(c))
+            && matches_all(&format!("{} {}", fold(&b.name), fold(&b.aspsp)), &words)
+    };
+    let merged = merged_psd2(live_psd2);
+    let offline = country.is_some() || (out.is_empty() && !merged.iter().any(matches));
+    let key = |country: &str, aspsp: &str| (country.to_uppercase(), aspsp.to_lowercase());
+    let seen: HashSet<_> = merged.iter().map(|b| key(&b.country, &b.aspsp)).collect();
+    let directory = psd2_directory()
+        .iter()
+        .filter(|(c, a)| offline && !seen.contains(&key(c, a)))
+        .map(|(c, a)| psd2(a, c, a, None));
+    out.extend(
+        merged
+            .into_iter()
+            .chain(directory)
+            .filter(matches)
+            .take(per_group_limit)
+            .map(psd2_result),
+    );
     out
 }
 
@@ -1171,5 +1260,68 @@ mod tests {
             ids(&search("62220000", vec![], 10)),
             vec!["api:schwaebischhall"]
         );
+    }
+
+    fn psd2_ids(r: &[BankSearchResult]) -> Vec<String> {
+        r.iter()
+            .filter(|b| b.mode == BankAccessMode::Psd2)
+            .map(|b| b.id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn european_psd2_banks_are_found_without_credentials() {
+        // #2337: no live list yet (no Enable Banking credentials)
+        let bt = "psd2:RO:Banca Transilvania";
+        assert_eq!(
+            psd2_ids(&search("banca transilvania", vec![], 10)),
+            vec![bt]
+        );
+        for country in ["Rumänien", "rumaenien", "Romania", "RO", "ro"] {
+            let r = search(country, vec![], 100);
+            assert!(psd2_ids(&r).contains(&bt.to_string()), "{country}");
+            let psd2 = r.iter().filter(|b| b.mode == BankAccessMode::Psd2);
+            assert!(psd2.into_iter().all(|b| b.country == "RO"), "{country}");
+        }
+        assert_eq!(
+            psd2_ids(&search("transilvania rumänien", vec![], 10)),
+            vec![bt]
+        );
+        // the catalog bank in another country, by naming the country
+        let r = search("revolut romania", vec![], 10);
+        assert_eq!(psd2_ids(&r), vec!["psd2:RO:Revolut"]);
+    }
+
+    #[test]
+    fn psd2_directory_fills_gaps_only() {
+        // a bank with its own login is not repeated for every country
+        assert_eq!(ids(&search("bunq", vec![], 10)), vec!["api:bunq"]);
+        // a live entry replaces its directory row instead of doubling it
+        let live = vec![Psd2Bank {
+            name: "Banca Transilvania".into(),
+            country: "RO".into(),
+            aspsp: "Banca Transilvania".into(),
+            connector: None,
+            live: true,
+            tested: String::new(),
+        }];
+        let r = search("rumänien transilvania", live, 10);
+        assert_eq!(psd2_ids(&r), vec!["psd2:RO:Banca Transilvania"]);
+    }
+
+    #[test]
+    fn psd2_directory_is_well_formed() {
+        use crate::data_tables::malformed_rows;
+        assert_eq!(malformed_rows(PSD2_DIRECTORY_TSV, 2, 2), Vec::<&str>::new());
+        let dir = psd2_directory();
+        assert!(dir.len() > 1000);
+        for (cc, aspsp) in dir {
+            // every country is searchable by name
+            assert!(PSD2_COUNTRIES.iter().any(|(c, _)| c == cc), "{cc}");
+            assert!(!aspsp.trim().is_empty());
+            let a = aspsp.to_lowercase();
+            // Advanzia fails on Enable Banking (see above), no test banks
+            assert!(!a.contains("advanzia") && !a.contains("sandbox") && !a.contains("mock"));
+        }
     }
 }
