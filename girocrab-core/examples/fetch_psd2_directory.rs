@@ -22,12 +22,13 @@ fn extract_uuid(filename: &str) -> Option<String> {
         return None;
     }
     for i in 0..=(bytes.len() - 36) {
-        let s = &filename[i..i + 36];
-        let ok = s.bytes().enumerate().all(|(idx, b)| match idx {
+        let window = &bytes[i..i + 36];
+        let ok = window.iter().enumerate().all(|(idx, &b)| match idx {
             8 | 13 | 18 | 23 => b == b'-',
             _ => b.is_ascii_hexdigit(),
         });
-        if ok {
+        // all 36 bytes are ASCII here, so the slice is on char boundaries
+        if ok && let Some(s) = filename.get(i..i + 36) {
             return Some(s.to_ascii_lowercase());
         }
     }

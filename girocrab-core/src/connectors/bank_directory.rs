@@ -181,28 +181,46 @@ const PSD2_COUNTRIES: &[(&str, &str)] = &[
     ("SK", "slowakei slovakia"),
 ];
 
-/// Splits the folded query words into a country filter for the PSD2 group and
-/// the remaining words: a country name anywhere ("rumänien transilvania"), an
-/// ISO code only as the whole query ("de" is also a word in bank names).
-fn psd2_country_filter<'a>(words: &[&'a str]) -> (Option<&'static str>, Vec<&'a str>) {
-    if let [w] = words
-        && let Some((cc, _)) = PSD2_COUNTRIES
+/// Country readings of the folded query words for the PSD2 group, most
+/// specific first, each with the words left over: a country name anywhere
+/// ("rumänien transilvania"), an ISO code as the whole query or, next to other
+/// words, as a weaker reading ("transilvania ro"). The caller falls back to the
+/// literal words when a reading finds nothing, since "de" is also a word in
+/// bank names.
+fn psd2_country_readings<'a>(words: &[&'a str]) -> Vec<(&'static str, Vec<&'a str>)> {
+    let iso = |w: &str| {
+        PSD2_COUNTRIES
             .iter()
             .find(|(cc, _)| cc.eq_ignore_ascii_case(w))
+            .map(|(cc, _)| *cc)
+    };
+    if let [w] = words
+        && let Some(cc) = iso(w)
     {
-        return (Some(*cc), Vec::new());
+        return vec![(cc, Vec::new())];
     }
-    for (i, w) in words.iter().enumerate() {
-        if let Some((cc, _)) = PSD2_COUNTRIES
+    let without = |i: usize| {
+        let mut rest = words.to_vec();
+        rest.remove(i);
+        rest
+    };
+    let mut out = Vec::new();
+    if let Some((i, cc)) = words.iter().enumerate().find_map(|(i, w)| {
+        PSD2_COUNTRIES
             .iter()
             .find(|(_, names)| names.split(' ').any(|n| n == *w))
-        {
-            let mut rest = words.to_vec();
-            rest.remove(i);
-            return (Some(*cc), rest);
+            .map(|(cc, _)| (i, *cc))
+    }) {
+        out.push((cc, without(i)));
+    }
+    if words.len() > 1 {
+        for (i, w) in words.iter().enumerate() {
+            if let Some(cc) = iso(w) {
+                out.push((cc, without(i)));
+            }
         }
     }
-    (None, words.to_vec())
+    out
 }
 
 /// Banks with their own API: (connector, display name, extra search words).
@@ -569,27 +587,45 @@ pub fn search(
     // PSD2: catalog and live list first. The shipped directory fills the
     // gap when the query names a country or nothing else matched (#2337), so
     // banks with their own login are not listed again for every country.
-    let (country, words) = psd2_country_filter(&words);
-    let matches = |b: &Psd2Bank| {
-        country.is_none_or(|c| b.country.eq_ignore_ascii_case(c))
-            && matches_all(&format!("{} {}", fold(&b.name), fold(&b.aspsp)), &words)
-    };
     let merged = merged_psd2(live_psd2);
-    let offline = country.is_some() || (out.is_empty() && !merged.iter().any(matches));
     let key = |country: &str, aspsp: &str| (country.to_uppercase(), aspsp.to_lowercase());
     let seen: HashSet<_> = merged.iter().map(|b| key(&b.country, &b.aspsp)).collect();
-    let directory = psd2_directory()
+    let directory: Vec<Psd2Bank> = psd2_directory()
         .iter()
-        .filter(|(c, a)| offline && !seen.contains(&key(c, a)))
-        .map(|(c, a)| psd2(a, c, a, None));
-    out.extend(
+        .filter(|(c, a)| !seen.contains(&key(c, a)))
+        .map(|(c, a)| psd2(a, c, a, None))
+        .collect();
+    let pick = |country: Option<&str>, words: &[&str]| -> Vec<Psd2Bank> {
+        let matches = |b: &Psd2Bank| {
+            country.is_none_or(|c| b.country.eq_ignore_ascii_case(c))
+                && matches_all(&format!("{} {}", fold(&b.name), fold(&b.aspsp)), words)
+        };
+        let offline = country.is_some() || (out.is_empty() && !merged.iter().any(matches));
         merged
-            .into_iter()
-            .chain(directory)
-            .filter(matches)
+            .iter()
+            .chain(directory.iter().filter(|_| offline))
+            .filter(|b| matches(b))
             .take(per_group_limit)
-            .map(psd2_result),
-    );
+            .cloned()
+            .collect()
+    };
+    // a query that is exactly a bank's name ("bank austria") is that bank, not
+    // a country filter plus "bank"
+    let exact_name = merged
+        .iter()
+        .chain(directory.iter())
+        .any(|b| fold(&b.name) == q || fold(&b.aspsp) == q);
+    let readings = if exact_name {
+        Vec::new()
+    } else {
+        psd2_country_readings(&words)
+    };
+    let hits = readings
+        .iter()
+        .map(|(cc, rest)| pick(Some(cc), rest))
+        .find(|h| !h.is_empty())
+        .unwrap_or_else(|| pick(None, &words));
+    out.extend(hits.into_iter().map(psd2_result));
     out
 }
 
@@ -1288,6 +1324,42 @@ mod tests {
             vec![bt]
         );
         // the catalog bank in another country, by naming the country
+        let r = search("revolut romania", vec![], 10);
+        assert_eq!(psd2_ids(&r), vec!["psd2:RO:Revolut"]);
+    }
+
+    #[test]
+    fn iso_code_works_next_to_other_words_with_literal_fallback() {
+        // "ro" narrows a combined query to Romania
+        let r = search("transilvania ro", vec![], 10);
+        assert_eq!(psd2_ids(&r), vec!["psd2:RO:Banca Transilvania"]);
+        // "de" inside a name is not read as Germany when that finds nothing
+        let live = vec![Psd2Bank {
+            name: "Banco de Prueba".into(),
+            country: "ES".into(),
+            aspsp: "Banco de Prueba".into(),
+            connector: None,
+            live: true,
+            tested: String::new(),
+        }];
+        let r = search("banco de prueba", live, 10);
+        assert_eq!(psd2_ids(&r), vec!["psd2:ES:Banco de Prueba"]);
+    }
+
+    #[test]
+    fn exact_bank_name_beats_country_alias() {
+        // "austria" is a country alias, but the whole query names a bank
+        let live = vec![Psd2Bank {
+            name: "Bank Austria".into(),
+            country: "AT".into(),
+            aspsp: "Bank Austria".into(),
+            connector: None,
+            live: true,
+            tested: String::new(),
+        }];
+        let r = search("bank austria", live, 10);
+        assert!(psd2_ids(&r).contains(&"psd2:AT:Bank Austria".to_string()));
+        // a combined query still filters by country
         let r = search("revolut romania", vec![], 10);
         assert_eq!(psd2_ids(&r), vec!["psd2:RO:Revolut"]);
     }
