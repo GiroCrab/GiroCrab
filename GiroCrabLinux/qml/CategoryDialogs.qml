@@ -55,6 +55,7 @@ Item {
         property var current: null
         readonly property int splitCount: current ? current.list.filter(b => b.split_count > 0).length : 0
         readonly property var category: current ? AppModel.categoryByID(current.categoryID) : null
+        readonly property string categoryName: current && current.name ? current.name : (category ? category.name : "")
         visible: request !== null
         parent: Overlay.overlay
         onAboutToShow: current = request
@@ -62,9 +63,9 @@ Item {
         heading: qsTr("Aufteilung entfernen?")
         message: current === null ? ""
             : current.list.length === 1
-                ? qsTr("Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%1“ wird die Aufteilung entfernt.").arg(category ? category.name : "")
-                : qsTr("%1 von %2 Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%3“ wird ihre Aufteilung entfernt.").arg(splitCount).arg(current.list.length).arg(category ? category.name : "")
+                ? qsTr("Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%1“ wird die Aufteilung entfernt.").arg(categoryName)
+                : qsTr("%1 von %2 Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%3“ wird ihre Aufteilung entfernt.").arg(splitCount).arg(current.list.length).arg(categoryName)
         actionTitle: qsTr("Aufteilung entfernen")
-        onConfirmed: AppModel.setCategoryFor(current.list, current.categoryID, true)
+        onConfirmed: AppModel.setCategoryFor(current.list, current.categoryID, true, "", current.skippedZero)
     }
 }

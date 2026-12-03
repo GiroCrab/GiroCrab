@@ -3955,19 +3955,23 @@ QtObject {
     /// A split booking gets no category of its own (#1662): `setCategoryFor` asks first
     /// (CategoryDialogs.qml), then replaces the split. { list, categoryID } or null.
     property var splitCategoryRequest: null
-    function setCategoryFor(list, categoryID, replaceSplits) {
+    /// `categoryName`: for a category created this moment, before `categories` has it.
+    function setCategoryFor(list, categoryID, replaceSplits, categoryName, skippedZero) {
+        let skipped = skippedZero || 0
         if (categoryID !== null && !replaceSplits) {
             // a booking of 0 € exists only through its parts: it never gets a category of its own
             const zero = list.filter(b => b.split_count > 0 && b.amount_cents === 0)
-            if (zero.length) {
-                errorMessage = qsTr("Eine Buchung über 0 € besteht nur aus ihren Teilen und bekommt keine eigene Kategorie.")
-                list = list.filter(b => !zero.includes(b))
-            }
+            skipped = zero.length
+            list = list.filter(b => !zero.includes(b))
             if (list.some(b => b.split_count > 0)) {
-                splitCategoryRequest = { list: list, categoryID: categoryID }
+                // the note on skipped ones follows the answer, never as a second dialog
+                const c = categoryByID(categoryID)
+                splitCategoryRequest = { list: list, categoryID: categoryID, skippedZero: skipped,
+                                         name: categoryName || (c ? c.name : "") }
                 return
             }
         }
+        if (skipped > 0) errorMessage = qsTr("Eine Buchung über 0 € besteht nur aus ihren Teilen und bekommt keine eigene Kategorie.")
         if (!list.length) return
         run(() => {
             for (const b of list)
@@ -3984,8 +3988,14 @@ QtObject {
     function createCategory(name, parent, symbol, color, bookingIDs) {
         const id = run(() => core("create_category", { name: name, parent_id: parent, sf_symbol: symbol, color_hex: color }))
         reloadCategories()
-        // the loaded rows, so split bookings get the question (#1662)
-        if (id !== undefined && bookingIDs && bookingIDs.length) setCategoryFor(bookingIDs.map(b => bookingByID(b) || ({ id: b })), id)
+        // the loaded rows through the question for split bookings (#1662); the core refuses a
+        // split one among the rest
+        if (id !== undefined && bookingIDs && bookingIDs.length) {
+            const loaded = bookingIDs.map(b => bookingByID(b)).filter(b => b !== null)
+            const rest = bookingIDs.filter(b => !loaded.some(l => l.id === b)).map(b => ({ id: b }))
+            if (rest.length) setCategoryFor(rest, id, true)
+            setCategoryFor(loaded, id, false, name)
+        }
     }
     /// Changes one property of a category and keeps the others (the core only
     /// updates a category as a whole).

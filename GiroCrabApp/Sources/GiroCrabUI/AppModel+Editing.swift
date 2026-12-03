@@ -41,20 +41,20 @@ extension AppModel {
     /// asks first (`splitCategoryRequest`).
     func setCategory(_ categoryID: Int64?, for bookings: [Booking]) {
         var bookings = bookings
+        var skippedZero = 0
         if categoryID != nil {
             // a booking of 0 € exists only through its parts: it never gets a category of its own
             let zero = Set(bookings.filter { $0.splitCount > 0 && $0.amountCents == 0 }.map(\.id))
-            if !zero.isEmpty {
-                errorMessage = String(localized: "Eine Buchung über 0 € besteht nur aus ihren Teilen und bekommt keine eigene Kategorie.")
-                bookings.removeAll { zero.contains($0.id) }
-                if bookings.isEmpty { return }
-            }
+            skippedZero = zero.count
+            bookings.removeAll { zero.contains($0.id) }
             if bookings.contains(where: { $0.splitCount > 0 }) {
-                splitCategoryRequest = SplitCategoryRequest(bookings: bookings, categoryID: categoryID)
+                splitCategoryRequest = SplitCategoryRequest(bookings: bookings, categoryID: categoryID,
+                                                            skippedZero: skippedZero)
                 return
             }
         }
         setCategory(categoryID, forBookingIDs: bookings.map(\.id))
+        if skippedZero > 0 { errorMessage = Self.zeroSplitNote }
     }
 
     /// The answer to `splitCategoryRequest`: the split bookings lose their parts and get the category.
@@ -62,6 +62,11 @@ extension AppModel {
         splitCategoryRequest = nil
         let split = Set(request.bookings.filter { $0.splitCount > 0 }.map(\.id))
         setCategory(request.categoryID, forBookingIDs: request.bookings.map(\.id), replacingSplitsOf: split)
+        if request.skippedZero > 0 { errorMessage = Self.zeroSplitNote }
+    }
+
+    private static var zeroSplitNote: String {
+        String(localized: "Eine Buchung über 0 € besteht nur aus ihren Teilen und bekommt keine eigene Kategorie.")
     }
 
     private func setCategory(_ categoryID: Int64?, forBookingIDs bookingIDs: [Booking.ID],
@@ -363,13 +368,12 @@ extension AppModel {
         runCore {
             let id = try vault.createCategory(name: name, parentId: parent, sfSymbol: symbol, colorHex: color)
             reloadCategories()
-            // through the question for split bookings (#1662), when the rows are loaded
+            // the loaded rows through the question for split bookings (#1662); the core refuses a
+            // split one among the rest
             let loaded = bookingIDs.compactMap(booking(withID:))
-            if loaded.count == bookingIDs.count {
-                setCategory(id, for: loaded)
-            } else {
-                setCategory(id, forBookingIDs: bookingIDs)
-            }
+            let unloaded = bookingIDs.filter { id in !loaded.contains { $0.id == id } }
+            setCategory(id, forBookingIDs: unloaded)
+            setCategory(id, for: loaded)
         }
     }
 

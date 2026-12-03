@@ -952,5 +952,8 @@ extension HistoryRange {
 struct SplitCategoryRequest {
     let bookings: [Booking]
     let categoryID: Int64?
+    /// Split bookings of 0 € left out (they exist only through their parts); said after the answer,
+    /// never as a second alert next to the question.
+    var skippedZero = 0
     var splitCount: Int { bookings.filter { $0.splitCount > 0 }.count }
 }
