@@ -1516,8 +1516,8 @@ mod dashboard_plan_tests {
         assert_eq!(d.plans.len(), 1);
         assert_eq!(d.total_monthly_cents, 100_00);
         // perks (Saveback and Round up) in other currencies also stay out of the euro totals (#2335)
-        book(2, "Trade Republic", "Saveback Bonus", "Saveback", 15_00);
-        book(2, "Trade Republic", "Round up", "Round up", -4_50);
+        book(0, "Trade Republic", "Saveback Bonus", "Saveback", 15_00);
+        book(0, "Trade Republic", "Round up", "Round up", -4_50);
         let before_usd_perks = v.investment_dashboard(6).unwrap();
         assert_eq!(
             (
@@ -1529,8 +1529,8 @@ mod dashboard_plan_tests {
             ),
             (15_00, 1, 4_50, 1, 19_50)
         );
-        book(1, "Foreign Perk", "Saveback USD", "Saveback", 99_00);
-        book(1, "Foreign Perk", "Round up USD", "Round up", -25_00);
+        book(0, "Foreign Perk", "Saveback USD", "Saveback", 99_00);
+        book(0, "Foreign Perk", "Round up USD", "Round up", -25_00);
         v.db()
             .unwrap()
             .execute(

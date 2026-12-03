@@ -66,7 +66,16 @@ impl Vault {
             let mut stmt = db.prepare(&format!(
                 "{cte}SELECT t.id, {share_sql}, t.currency {FROM_SQL} WHERE {where_sql}"
             ))?;
-            let account_count = filter.account_ids.len();
+            let account_count = if filter.account_ids.len() <= 1 {
+                filter.account_ids.len()
+            } else {
+                filter
+                    .account_ids
+                    .iter()
+                    .copied()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+            };
             let rows = stmt.query_map(params_from_iter(args.iter().map(|b| b.as_ref())), |r| {
                 let id: i64 = r.get(0)?;
                 let share: i64 = r.get(1)?;

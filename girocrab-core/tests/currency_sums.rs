@@ -148,6 +148,23 @@ fn period_tuples(v: &[PeriodCashflow]) -> Vec<(String, i64, i64)> {
         .collect()
 }
 
+/// Compares two dated series on all dates present in both, so a test run crossing
+/// midnight does not fail due to a one-day shift in `balance_history` / `depot_value_history`.
+fn assert_same_on_shared_dates<T: PartialEq + std::fmt::Debug>(
+    after: &BTreeMap<String, T>,
+    before: &BTreeMap<String, T>,
+    label: &str,
+) {
+    let mut shared = 0usize;
+    for (date, before_val) in before {
+        if let Some(after_val) = after.get(date) {
+            assert_eq!(after_val, before_val, "{label} differed on {date}");
+            shared += 1;
+        }
+    }
+    assert!(shared > 0, "{label}: no overlapping dates");
+}
+
 /// Anchors selected from the seeded demo vault before injecting foreign-currency data.
 struct Anchors {
     giro_id: i64,
@@ -301,8 +318,6 @@ struct EurSnapshot {
     dash_monthly: Vec<(String, i64, i64, i64)>,
     dash_plans: Vec<(String, i64, i64)>,
     dash_perks: (i64, i64, u32, i64, u32, i64),
-    balance_history_all: Vec<(String, i64)>,
-    depot_value_history_all: Vec<(String, i64, u32, u32)>,
     account_group_eur_balances: BTreeMap<i64, i64>,
     user_group_eur_balances: BTreeMap<String, i64>,
     order_eur_summary: Option<(u64, u64, i64, i64)>,
@@ -572,18 +587,6 @@ impl EurSnapshot {
                 dash.roundup_count,
                 dash.perks_this_month_cents,
             ),
-            balance_history_all: v
-                .balance_history(vec![], 60)
-                .unwrap()
-                .into_iter()
-                .map(|p| (p.date, p.balance_cents))
-                .collect(),
-            depot_value_history_all: v
-                .depot_value_history(vec![], 60)
-                .unwrap()
-                .into_iter()
-                .map(|p| (p.date, p.value_cents, p.covered_depots, p.total_depots))
-                .collect(),
             account_group_eur_balances: v
                 .list_account_groups()
                 .unwrap()
@@ -831,6 +834,18 @@ fn non_eur_bookings_leave_every_euro_sum_unchanged() {
         let a = Anchors::from_demo(&v);
 
         let before = EurSnapshot::capture(&v, &a);
+        let balance_history_before: BTreeMap<String, i64> = v
+            .balance_history(vec![], 60)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.date, p.balance_cents))
+            .collect();
+        let depot_history_before: BTreeMap<String, (i64, u32, u32)> = v
+            .depot_value_history(vec![], 60)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.date, (p.value_cents, p.covered_depots, p.total_depots)))
+            .collect();
         assert!(
             v.flow_other_currencies(BookingFilter::default())
                 .unwrap()
@@ -845,6 +860,28 @@ fn non_eur_bookings_leave_every_euro_sum_unchanged() {
         assert_eq!(
             after, before,
             "Euro sums changed after adding USD bookings (net_refunds={net_refunds})"
+        );
+        let balance_history_after: BTreeMap<String, i64> = v
+            .balance_history(vec![], 60)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.date, p.balance_cents))
+            .collect();
+        assert_same_on_shared_dates(
+            &balance_history_after,
+            &balance_history_before,
+            "balance_history(all)",
+        );
+        let depot_history_after: BTreeMap<String, (i64, u32, u32)> = v
+            .depot_value_history(vec![], 60)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.date, (p.value_cents, p.covered_depots, p.total_depots)))
+            .collect();
+        assert_same_on_shared_dates(
+            &depot_history_after,
+            &depot_history_before,
+            "depot_value_history(all)",
         );
 
         // 2. Positive counter-checks: USD bookings DO appear in every companion API.
@@ -1035,7 +1072,7 @@ fn foreign_currency_booking_on_eur_account_leaves_balances_and_camt_unchanged() 
         })
         .unwrap(),
     );
-    let history_before: Vec<(String, i64)> = v
+    let history_before: BTreeMap<String, i64> = v
         .balance_history(vec![a.giro_id], 60)
         .unwrap()
         .into_iter()
@@ -1082,15 +1119,16 @@ fn foreign_currency_booking_on_eur_account_leaves_balances_and_camt_unchanged() 
     );
     assert_eq!(camt_after, camt_before, "CAMT.053 OPBD/CLBD unchanged");
 
-    let history_after: Vec<(String, i64)> = v
+    let history_after: BTreeMap<String, i64> = v
         .balance_history(vec![a.giro_id], 60)
         .unwrap()
         .into_iter()
         .map(|p| (p.date, p.balance_cents))
         .collect();
-    assert_eq!(
-        history_after, history_before,
-        "balance_history unchanged by USD booking on EUR account"
+    assert_same_on_shared_dates(
+        &history_after,
+        &history_before,
+        "balance_history unchanged by USD booking on EUR account",
     );
 
     let page_after = v

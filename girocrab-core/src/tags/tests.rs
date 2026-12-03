@@ -1016,15 +1016,39 @@ fn tag_totals_keeps_count_and_skips_other_currencies_in_sum() {
         ),
         vec![(Some(trip), 3, -10_00), (Some(only_usd), 1, 0)]
     );
-    // Single USD account: its own currency counts in sums
+    // Single USD account (even when its id is repeated): its own currency counts in sums
+    for ids in [vec![usd], vec![usd, usd]] {
+        assert_eq!(
+            totals(
+                &v,
+                BookingFilter {
+                    account_ids: ids.clone(),
+                    ..Default::default()
+                }
+            ),
+            vec![(Some(trip), 2, -70_00), (Some(only_usd), 1, -40_00)]
+        );
+        assert_eq!(
+            totals(
+                &v,
+                BookingFilter {
+                    account_ids: ids,
+                    scope: BookingScope::Everyday,
+                    ..Default::default()
+                }
+            ),
+            vec![(Some(trip), 2, -70_00), (Some(only_usd), 1, -40_00)]
+        );
+    }
+    // Two distinct accounts (EUR + USD): EUR only
     assert_eq!(
         totals(
             &v,
             BookingFilter {
-                account_ids: vec![usd],
+                account_ids: vec![eur, usd],
                 ..Default::default()
             }
         ),
-        vec![(Some(trip), 2, -70_00), (Some(only_usd), 1, -40_00)]
+        vec![(Some(trip), 3, -10_00), (Some(only_usd), 1, 0)]
     );
 }

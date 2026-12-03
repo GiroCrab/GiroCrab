@@ -1405,6 +1405,16 @@ impl Vault {
                 r.get::<_, String>(2)?,
             ))
         })?;
+        let account_count = if filter.account_ids.len() <= 1 {
+            filter.account_ids.len()
+        } else {
+            filter
+                .account_ids
+                .iter()
+                .copied()
+                .collect::<HashSet<_>>()
+                .len()
+        };
         let mut out = Vec::new();
         for row in rows {
             let (id, share, currency) = row?;
@@ -1412,7 +1422,7 @@ impl Vault {
             let Some(c) = classes.get(&id) else {
                 continue;
             };
-            let counts = crate::planning::counts_in_sums(filter.account_ids.len(), &currency);
+            let counts = crate::planning::counts_in_sums(account_count, &currency);
             if c.parts.is_empty() {
                 if keeps(filter, c.flow, &c.merchant) {
                     out.push((id, if counts { share } else { 0 }));
