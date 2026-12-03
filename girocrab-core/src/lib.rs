@@ -61,6 +61,7 @@ pub mod payday_periods;
 pub mod payment_input;
 pub mod planned;
 pub mod planning;
+pub mod policy_signature;
 pub mod recipients;
 pub mod recurring;
 pub mod refunds;
