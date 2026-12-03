@@ -1205,6 +1205,11 @@ Rectangle {
                                  ToolTip.visible: docHover.hovered && docIcon.visible; ToolTip.delay: 500
                                  ToolTip.text: br.booking ? qsTr("%1 Beleg(e) – Leertaste für Vorschau").arg(br.booking.document_count) : "" }
                         SFIcon { id: repeatIcon; visible: br.booking !== null && AppModel.recurringSeries(br.booking) !== null; symbol: "repeat"; size: 11 }
+                        // BookingListView.swift › BookingRow: a split booking has no type of its own (#1662)
+                        SFIcon { id: splitIcon; visible: br.booking !== null && br.booking.split_count > 0; symbol: "arrow.triangle.branch"; size: 11
+                                 HoverHandler { id: splitHover }
+                                 ToolTip.visible: splitHover.hovered && splitIcon.visible; ToolTip.delay: 500
+                                 ToolTip.text: br.booking ? qsTr("Aufgeteilt in %1 Teile").arg(br.booking.split_count) : "" }
                         // Keep the name and amount first. Show the category only when its
                         // complete label fits (ViewThatFits); the purpose yields first.
                         BookingCategoryLabel {
@@ -1212,7 +1217,8 @@ Rectangle {
                             booking: br.booking
                             // from widths outside the line's own layout (no recursive rearrange)
                             readonly property real room: br.nameLineWidth - Math.ceil(nameText.implicitWidth)
-                                - (docIcon.visible ? docIcon.width + 5 : 0) - (repeatIcon.visible ? repeatIcon.width + 5 : 0) - 5
+                                - (docIcon.visible ? docIcon.width + 5 : 0) - (repeatIcon.visible ? repeatIcon.width + 5 : 0)
+                                - (splitIcon.visible ? splitIcon.width + 5 : 0) - 5
                             visible: br.isSingleLine && br.showsCategoryChip && room >= implicitWidth
                         }
                         // like the category: only when the markers fit, the purpose yields first
@@ -1363,11 +1369,14 @@ Rectangle {
                 // compact rows stay one line: the balance goes next to the amount (#577)
                 GridLayout {
                     id: amountColumn
-                    columns: br.isSingleLine ? 3 : 1
+                    // one cell per child even if a layout counted the hidden ones
+                    columns: br.isSingleLine ? 4 : 1
                     columnSpacing: 8; rowSpacing: 1
                     Layout.alignment: br.isSingleLine ? Qt.AlignVCenter : Qt.AlignTop
                     AmountLabel {
-                        id: amountLabel; visible: br.amazonRef === null; cents: br.booking ? br.booking.amount_cents : 0
+                        id: amountLabel; visible: br.amazonRef === null
+                        // under a category or a scope only the parts that belong there (#1662)
+                        cents: br.booking ? (br.booking.shown_cents ?? br.booking.amount_cents) : 0
                         readonly property bool pending: br.booking !== null && br.booking.is_pending
                         Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                         // pending: a dashed capsule around the amount
@@ -1378,6 +1387,14 @@ Rectangle {
                             x: -6; y: -2; width: parent.width + 12; height: parent.height + 4
                             radius: height / 2; strokeColor: Theme.secondary; lineWidth: 1; dash: [3, 3]
                         }
+                    }
+                    // „−50 € von −150 €“: what the whole bank booking is
+                    Text {
+                        visible: br.amazonRef === null && br.booking !== null && br.booking.shown_cents !== null && br.booking.shown_cents !== undefined
+                        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                        text: br.booking ? qsTr("von %1").arg(Fmt.money(br.booking.amount_cents, br.booking.currency)) : ""
+                        font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.tertiary
+                        Sensitive { amounts: true }
                     }
                     // Order account: the direction is never colour alone — charges get a
                     // minus, refunds a plus (#571); both are badged symmetrically.
@@ -1430,6 +1447,12 @@ Rectangle {
                 visible: active
                 Layout.fillWidth: true; Layout.leftMargin: br.detailInset; Layout.topMargin: 4
                 sourceComponent: BookingInlineDetails { booking: br.booking; onCategoryActivated: f => stream.categoryPicker.show(br.booking, f) }
+            }
+            // an opened split booking lists its parts (#1662)
+            SplitPartList {
+                booking: br.booking
+                visible: br.showsDetails && parts.length > 0
+                Layout.fillWidth: true; Layout.leftMargin: br.detailInset; Layout.topMargin: 2; Layout.bottomMargin: 4
             }
             // drill-down: every item on its own line, indented under the signet
             ColumnLayout {

@@ -793,6 +793,32 @@ pub struct Booking {
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub split_count: u32,
+    /// Under a filter each part of a split booking meets on its own (category, "Ohne
+    /// Kategorie", Alltag / Sparpläne; #1662), when only some parts do: what they add up
+    /// to, as the list's sums count it. The row then reads "−50 € von −150 €". `None`: the
+    /// whole booking counts. Set by `list_transactions` only.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub shown_cents: Option<i64>,
+    /// A split booking's parts in their order (#1662), for its row and details: wherever
+    /// bookings are read with their tags (lists, local interface, export). Empty for other
+    /// bookings.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub parts: Vec<BookingPart>,
+}
+
+/// One part of a split booking as its row lists it (#1662).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BookingPart {
+    pub category_id: Option<i64>,
+    /// "" = no category.
+    pub category_name: String,
+    pub category_color_hex: String,
+    pub category_symbol: String,
+    pub amount_cents: i64,
+    pub note: String,
 }
 
 /// Serde default of `Booking::refund_marker` (JSON front ends): no refund link.

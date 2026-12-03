@@ -120,8 +120,8 @@ fn time_after_write<T>(label: &str, mut write: impl FnMut(), mut read: impl FnMu
 fn main() {
     let copies = env_usize("COPIES", 80);
     let step = env_usize("STEP_DAYS", 183);
-    // OUT=file writes the vault with the app's demo key and stops, so the app can open it:
-    // GIROCRAB_DEMO_VAULT=file .build/debug/GiroCrabMac --demo-seed
+    // OUT=file writes the vault with the app's demo key (and SPLITS) and stops, so the app can
+    // open it: GIROCRAB_DEMO_VAULT=file .build/debug/GiroCrabMac --demo-seed
     let out = std::env::var("OUT").ok().filter(|v| !v.is_empty());
     let key: Vec<u8> = if out.is_some() {
         (0..32u32).map(|i| ((i * 7 + 3) & 0xFF) as u8).collect()
@@ -196,12 +196,6 @@ fn main() {
             c.execute_batch("CREATE INDEX tx_rule_live ON transactions(rule_id, deleted_ms); CREATE INDEX tx_acct_live ON transactions(account_id, category_id, checked, deleted_ms); ANALYZE;").unwrap();
         }
     }
-    if let Some(out) = out {
-        // Open once so WAL data is checkpointed into the file.
-        Vault::open(out.clone(), key).unwrap().checkpoint().unwrap();
-        println!("vault written: {out}");
-        return;
-    }
     let vault = Vault::open(path, key).unwrap();
     let all = vault
         .list_transactions(BookingFilter {
@@ -256,6 +250,12 @@ fn main() {
         all.transactions.len(),
         cats.len()
     );
+    if let Some(out) = out {
+        // checkpointed, so the WAL data (the splits too) is in the file
+        vault.checkpoint().unwrap();
+        println!("vault written: {out}");
+        return;
+    }
     let b = all.transactions[0].clone();
     let (c1, c2) = (cats[3].id, cats[5].id);
 
