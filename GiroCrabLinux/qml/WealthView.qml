@@ -131,6 +131,9 @@ Rectangle {
     readonly property string activeOwner: ownerOptions.indexOf(ownerFilter) >= 0 ? ownerFilter : "all"
     /// The accounts of the selected owner; everything below derives from this.
     readonly property var fullSummary: { void AppModel.tangibleAccountIDs; return makeSummary(accountsOf(activeOwner)) }
+    /// Currencies of the depots makeSummary leaves out (not EUR): the value chart names them.
+    readonly property var foreignDepotCurrencies: { void AppModel.tangibleAccountIDs
+        return accountsOf(activeOwner).filter(a => a.archived_unix === null && a.in_total && a.currency !== "EUR" && bucket(a) === "securities").map(a => a.currency) }
 
     // MARK: WealthAssetSelection
     /// One view-level selection, shared by totals, charts and both position presentations.
@@ -236,13 +239,16 @@ Rectangle {
                                               + "|" + AssetClassification.version + "|" + AppModel.vaultGeneration + "|" + syncStamp
     onDepotHistoryKeyChanged: Qt.callLater(loadDepotHistory)
     property int depotHistoryGeneration: 0
+    /// The depots `depotHistory` belongs to: another selection never shows the previous one's line.
+    property string depotHistoryIDs: ""
     function loadDepotHistory() {
         const ids = summary.securities.map(a => a.id)
         const gen = ++depotHistoryGeneration
-        if (!ids.length) { depotHistory = []; return }
+        if (ids.join(",") !== depotHistoryIDs) { depotHistory = []; depotHistoryIDs = ids.join(",") }
+        if (!ids.length) return
         AppModel.coreAsync("depot_value_history", { account_ids: ids, days: DepotValueHistory.lookbackDays }, pts => {
             if (gen === depotHistoryGeneration) depotHistory = pts
-        }, () => {})
+        }, () => { if (gen === depotHistoryGeneration) depotHistory = [] })
     }
     Component.onCompleted: {
         loadPositions(); loadHistory(); loadDepotHistory()
@@ -736,7 +742,8 @@ Rectangle {
             }
             // under the title and the total over the full width, as in the depot header (735f8de)
             AssetValueChart {
-                readonly property var currencies: sc.s.securities.map(a => a.currency)
+                // the excluded depots count too, so the note can name them
+                readonly property var currencies: sc.s.securities.map(a => a.currency).concat(wv.foreignDepotCurrencies)
                 visible: wv.scope === "securities" && sc.s.securities.length > 0
                 Layout.fillWidth: true
                 content: DepotValueHistory.chartContent(wv.depotHistory, DepotState.depotPeriodRange)

@@ -16,8 +16,17 @@ ColumnLayout {
 
     // DisclosureGroup label: „Verkaufte Positionen (3)“
     Item {
+        id: disclosure
         Layout.fillWidth: true; Layout.leftMargin: 4; Layout.rightMargin: 4
         implicitHeight: head.implicitHeight + 8
+        function toggle() { store.depotSoldPositionsExpanded = !store.depotSoldPositionsExpanded }
+        // a DisclosureGroup on the Mac: Tab reaches it, Space / Return folds it
+        activeFocusOnTab: true
+        Keys.onSpacePressed: toggle()
+        Keys.onReturnPressed: toggle()
+        Keys.onEnterPressed: toggle()
+        Rectangle { visible: disclosure.activeFocus; anchors.fill: parent; anchors.margins: -2
+                    radius: 6; color: "transparent"; border.width: 2; border.color: Theme.accent }
         RowLayout {
             id: head
             anchors.verticalCenter: parent.verticalCenter
@@ -26,10 +35,11 @@ ColumnLayout {
                      Behavior on rotation { NumberAnimation { duration: 200 } } }
             Text { text: qsTr("Verkaufte Positionen (%1)").arg(sec.positions.length); font.pixelSize: Theme.callout; font.weight: Font.DemiBold; color: Theme.text }
         }
-        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                    onClicked: store.depotSoldPositionsExpanded = !store.depotSoldPositionsExpanded }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: disclosure.toggle() }
         Accessible.role: Accessible.Button
         Accessible.name: qsTr("Verkaufte Positionen (%1)").arg(sec.positions.length)
+        Accessible.description: store.depotSoldPositionsExpanded ? qsTr("Ausgeklappt") : qsTr("Eingeklappt")
+        Accessible.onPressAction: toggle()
     }
     ColumnLayout {
         visible: store.depotSoldPositionsExpanded
@@ -44,8 +54,15 @@ ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 0
                 Item {
+                    id: rowItem
                     Layout.fillWidth: true
                     implicitHeight: line.implicitHeight + 12
+                    activeFocusOnTab: true
+                    Keys.onSpacePressed: sec.open(row.modelData)
+                    Keys.onReturnPressed: sec.open(row.modelData)
+                    Keys.onEnterPressed: sec.open(row.modelData)
+                    Rectangle { visible: rowItem.activeFocus; anchors.fill: parent; anchors.margins: -2
+                                radius: 6; color: "transparent"; border.width: 2; border.color: Theme.accent }
                     RowLayout {
                         id: line
                         anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
@@ -64,6 +81,8 @@ ColumnLayout {
                     ToolTip.visible: rowArea.containsMouse; ToolTip.delay: 600; ToolTip.text: qsTr("Wertverlauf anzeigen")
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("Wertverlauf anzeigen")
+                    Accessible.description: AppModel.masking(row.modelData.name !== "" ? row.modelData.name : row.modelData.position)
+                    Accessible.onPressAction: sec.open(row.modelData)
                 }
                 Rectangle { visible: row.index < sec.positions.length - 1; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
             }

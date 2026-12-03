@@ -49,25 +49,24 @@ QtObject {
     }
 
     /// drawn(_:maxPoints:): equal values in a row collapse into the first of them (lossless for a
-    /// step line); a series still longer than `maxPoints` keeps every n-th point (the first and the
-    /// last point always stay, so the line reaches the last day even after an unchanged stretch).
+    /// step line); a series still longer than `maxPoints` keeps every n-th point. The first and the
+    /// last point and both ends of every coverage run always stay: the line reaches the last day,
+    /// and a dashed partial stretch keeps its length next to a full one.
     function drawn(points, maxPoints) {
         const max = maxPoints === undefined ? 900 : maxPoints
+        const sameCoverage = (a, b) => a.covered_depots === b.covered_depots && a.total_depots === b.total_depots
+        const runEnd = i => i === points.length - 1 || !sameCoverage(points[i], points[i + 1])
         const collapsed = []
-        for (const p of points) {
+        points.forEach((p, i) => {
             const last = collapsed.length ? collapsed[collapsed.length - 1] : null
-            if (last && last.value_cents === p.value_cents && last.covered_depots === p.covered_depots
-                && last.total_depots === p.total_depots) continue
+            if (last && last.value_cents === p.value_cents && sameCoverage(last, p) && !runEnd(i)) return
             collapsed.push(p)
-        }
-        if (points.length && collapsed[collapsed.length - 1].date !== points[points.length - 1].date)
-            collapsed.push(points[points.length - 1])
+        })
         if (collapsed.length <= max || max <= 2) return collapsed
+        const boundary = i => i === 0 || i === collapsed.length - 1
+                              || !sameCoverage(collapsed[i - 1], collapsed[i]) || !sameCoverage(collapsed[i], collapsed[i + 1])
         const step = Math.ceil(collapsed.length / max)
-        const thinned = [collapsed[0]]
-        for (let i = step; i < collapsed.length - 1; i += step) thinned.push(collapsed[i])
-        thinned.push(collapsed[collapsed.length - 1])
-        return thinned
+        return collapsed.filter((p, i) => i % step === 0 || boundary(i))
     }
 
     /// The one note under every depot value chart (depot view and Vermögen).
