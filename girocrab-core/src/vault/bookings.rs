@@ -2512,7 +2512,9 @@ mod paging_tests {
         let open: Vec<_> = all
             .transactions
             .iter()
-            .filter(|b| b.category_id.is_none() && b.flow != FlowKind::Transfer)
+            .filter(|b| {
+                b.category_id.is_none() && b.split_count == 0 && b.flow != FlowKind::Transfer
+            })
             .collect();
         let unc = BookingFilter {
             uncategorized_only: true,
