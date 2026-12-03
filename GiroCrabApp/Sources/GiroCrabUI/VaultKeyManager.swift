@@ -79,7 +79,7 @@ public final class VaultKeyManager: @unchecked Sendable {
         return status
     }
 
-    private let service = "de.girocrab.vault"
+    private let service = AppVariant.keychainService("de.girocrab.vault")
     private let account = "sqlcipher-master-key"
 
     /// Opt-in: store the key as `kSecAttrSynchronizable` so iCloud Keychain shares

@@ -5,6 +5,17 @@ App auf einmal zu bewerten, sondern Schritt für Schritt nachvollziehbare Verbes
 und Diskussion: RFC #1673; erster Pilot: [Buchungsinspektor](ui-audits/buchungen.md#buchungsinspektor).
 Prüfstand und offene Nachprüfungen stehen in der [Audit-Übersicht](ui-audits/README.md).
 
+**Umfang:** Audits betreffen zunächst nur die Hauptscreens (Rang 1 in [`ui-screens.tsv`](ui-screens.tsv)). Die Liste mit
+Startweg und Plattformen liefert `python3 -I scripts/ui-screens.py list --rank 1 [--platform macos|ios|ipados] [--json]`;
+Dialoge und Hilfsmittel (Rang 2 und 3, die „weiteren Audit-Kandidaten“ der Übersicht) folgen später. Ein neuer Hauptscreen
+kommt zuerst in die Tabelle, dann in die Audit-Übersicht.
+Das Bildinventar dazu erzeugt `python3 -I scripts/ui-shots.py macos|iphone|ipad`: ein Bild je Zeile mit Startweg, hell und
+dunkel, ohne Demo-Hinweise und Mitteilungen (Ausnahme: der Demo-Hinweis im Banken-Reiter der Einstellungen), mit `manifest.json` (Commit, Datum, Gerät, Startargumente) in
+`build/ui-shots/<Plattform>/`. macOS braucht vorher `swift build -q` in `GiroCrabApp/` und nimmt feste 1440 × 900 pt auf; iPhone
+und iPad bauen die App unter einer eigenen Bundle-ID für den Simulator (Statusleiste 9:41; das Datum der iPad-Statusleiste
+lässt sich nicht festsetzen). Das ist die Eingabe für Impeccable und die anderen Skills; die Rezepte unten gelten für Sonderfälle
+(Textgrößen, `--redact`, einzelne Zustände).
+
 Werkzeug ist [Impeccable](#mit-impeccable). Maßstab sind [`PRODUCT.md`](../PRODUCT.md) (wofür und für wen) und
 [`DESIGN.md`](../DESIGN.md) (wie es heute aussieht, mit den GiroCrab-Regeln unter „Do's and Don'ts“); Impeccable
 liest beide. Technische Regeln stehen in [`CLAUDE.md`](../CLAUDE.md).

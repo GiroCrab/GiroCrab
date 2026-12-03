@@ -284,4 +284,29 @@ final class BookingPagingTests: XCTestCase {
         XCTAssertEqual(model.selectedBooking?.id, oldest.id, "the booking is loaded")
         XCTAssertTrue(model.dayGroups.contains { $0.date == oldest.bookingDate })
     }
+
+    /// Ende reaches the oldest booking of the whole list in one press, not the last of the
+    /// first page (#2372).
+    func testEndLoadsTheRestAndSelectsTheOldestBooking() async throws {
+        let all = try allMatching()
+        loadFirstPage(of: 20)
+        let firstPage = model.bookings.count
+        XCTAssertTrue(model.hasMoreBookings)
+        model.moveSelectionToEnd()
+        XCTAssertEqual(model.selectedBookingID, model.bookings.last?.id, "the end of the loaded rows at once")
+        try await awaitCount(above: firstPage)
+        XCTAssertFalse(model.hasMoreBookings, "one press loads the whole rest")
+        XCTAssertEqual(model.bookings.map(\.id), all.map(\.id))
+        XCTAssertEqual(model.selectedBookingID, all.last?.id)
+    }
+
+    func testASelectionWhileTheRestLoadsIsKept() async throws {
+        loadFirstPage(of: 20)
+        let firstPage = model.bookings.count
+        model.moveSelectionToEnd()
+        model.moveSelection(-1)
+        let chosen = try XCTUnwrap(model.selectedBookingID)
+        try await awaitCount(above: firstPage)
+        XCTAssertEqual(model.selectedBookingID, chosen, "no jump away from the newer selection")
+    }
 }

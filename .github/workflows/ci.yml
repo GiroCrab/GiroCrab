@@ -112,7 +112,7 @@ jobs:
           persist-credentials: false
       # Prebuilt binary instead of `cargo install` (compiling it took 2.5-3 min on every run).
       - name: Install cargo-audit
-        uses: taiki-e/install-action@18101caa61cb89118e2ee749786f33c6d1f8a8cb # v2
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: cargo-audit
       - name: cargo audit
@@ -130,7 +130,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install cargo-deny
-        uses: taiki-e/install-action@18101caa61cb89118e2ee749786f33c6d1f8a8cb # v2
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: cargo-deny
       - name: cargo deny (core workspace)
@@ -141,6 +141,16 @@ jobs:
       - name: cargo deny (GiroCrabWindows)
         if: ${{ !cancelled() }}
         run: cargo deny --manifest-path GiroCrabWindows/Cargo.toml --workspace --locked check
+      # A version bump in the root Cargo.toml changes girocrab-core's version in the front ends'
+      # lockfiles too. Without them the release builds (`--locked`) fail on the tag (v0.9.1), and
+      # a root-only change does not start the Linux jobs here. `cargo deny --locked` lets it pass.
+      - name: Front-end lockfiles match the workspace (GiroCrabLinux, GiroCrabWindows)
+        if: ${{ !cancelled() }}
+        run: |
+          for m in GiroCrabLinux GiroCrabWindows; do
+            cargo metadata --locked --format-version 1 --manifest-path "$m/Cargo.toml" > /dev/null \
+              || { echo "::error file=$m/Cargo.lock::$m/Cargo.lock is out of date: cargo update -w --manifest-path $m/Cargo.toml"; exit 1; }
+          done
 
   # `rust` and `swift` deliberately run in parallel and independently: a red
   # fmt/Clippy/Rust test run must not hide the Swift build, and vice versa.
@@ -196,13 +206,15 @@ jobs:
       - name: Linux UI texts have English (Localizable.xcstrings or i18n/en-linux.json)
         run: python3 -I GiroCrabLinux/scripts/i18n-report.py
       - name: Test String-Catalog-Merge-Driver
-        run: python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_coderabbit_flow.py scripts/test_lint_transfer_integrity.py
+        run: python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_ui_screens.py scripts/test_ui_shots.py scripts/test_coderabbit_flow.py scripts/test_lint_transfer_integrity.py
       - name: Test AI provenance classifier and Fix-Proof (incl. a real red -> green run)
         run: python3 -m unittest tools/test_export_ai_provenance.py tools/test_check_security_checklist.py tools/test_fix_proof.py
       - name: Test FNZ portal browser scripts
         run: node --test scripts/test-fnz-portal.cjs scripts/test-quirion-portal.cjs scripts/test-sharinbox-portal.cjs scripts/test-axashareplan-portal.cjs scripts/test-unioninvestment-portal.cjs scripts/test-berghauscie-portal.cjs scripts/test-schwaebisch-hall-portal.cjs scripts/test-advanzia-portal.cjs scripts/test-equateplus-linux.cjs scripts/test-advanzia-linux.cjs scripts/test-portal-cards-linux.cjs
       - name: Test PayPal credentials per login in the Linux AppModel (#1846)
         run: node --test GiroCrabLinux/scripts/test-paypal-logins.mjs
+      - name: Test the depot value history functions of the Linux app (#578)
+        run: node --test GiroCrabLinux/scripts/test-depot-value-history.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
       - name: Free functions are exported to UniFFI only from ffi.rs
@@ -243,7 +255,7 @@ jobs:
           scripts/lint-no-obfuscation.sh --compiled --features serde
       - name: Install cargo-nextest
         if: needs.changes.outputs.rust == 'true'
-        uses: taiki-e/install-action@18101caa61cb89118e2ee749786f33c6d1f8a8cb # v2
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: nextest
       # Tests run with their own TMPDIR and must leave it empty: leaked test vaults filled the

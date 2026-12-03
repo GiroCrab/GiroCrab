@@ -5,7 +5,9 @@ import Foundation
 /// different folder name; its data is COPIED (never moved or deleted) into
 /// "GiroCrab" once, and only when that folder is still empty.
 enum ICloudFolderMigration {
-    static let folderName = "GiroCrab"
+    /// "GiroCrab"; a test copy next to the official app (`AppVariant`) syncs via "GiroCrab Test",
+    /// so it never writes into the official app's folder.
+    static var folderName: String { AppVariant.folderName }
     /// Name of the former folder. Internal only, never shown in the UI.
     static let legacyFolderName = "moneymoney"
 
@@ -25,10 +27,12 @@ enum ICloudFolderMigration {
     /// Decides the folder inside `cloudDocs` (iCloud Drive root) and migrates if due.
     /// With `create`, a new "GiroCrab" folder is created when neither exists.
     /// `migratedByThisApp`: this app copied the data before (a vault in "GiroCrab" is then its own).
-    static func resolve(cloudDocs: URL, create: Bool = true, migratedByThisApp: Bool = false, fm: FileManager = .default) -> Resolution {
+    /// `migratesLegacy`: a test copy leaves the former folder alone (it belongs to the official app).
+    static func resolve(cloudDocs: URL, create: Bool = true, migratedByThisApp: Bool = false,
+                        migratesLegacy: Bool = !AppVariant.isTest, fm: FileManager = .default) -> Resolution {
         let new = cloudDocs.appendingPathComponent(folderName, isDirectory: true)
         let old = cloudDocs.appendingPathComponent(legacyFolderName, isDirectory: true)
-        guard SyncFolder.containsVault(old) else {
+        guard migratesLegacy, SyncFolder.containsVault(old) else {
             if create { try? fm.createDirectory(at: new, withIntermediateDirectories: true) }
             return Resolution(url: new, conflict: false)
         }
@@ -68,13 +72,17 @@ enum ICloudFolderMigration {
     /// Name of a direct subfolder ("GiroCrab", else the former one) that holds a vault, or nil.
     /// iOS: the user picked "iCloud Drive" itself or a parent instead of the sync folder (#456).
     /// An undownloaded folder shows up as a `.<name>.icloud` placeholder and counts too.
-    static func vaultSubfolder(in dir: URL, fm: FileManager = .default) -> String? {
-        for name in [folderName, legacyFolderName] {
+    static func vaultSubfolder(in dir: URL, isTest: Bool = AppVariant.isTest, fm: FileManager = .default) -> String? {
+        // a test copy only ever offers its own folder
+        for name in isTest ? [AppVariant.folderName(isTest: true)] : officialFolderNames {
             let sub = dir.appendingPathComponent(name, isDirectory: true)
             if SyncFolder.containsVault(sub) { return name }
         }
         return nil
     }
+
+    /// The official app's sync folders; a test copy (`AppVariant`) never syncs through them.
+    static let officialFolderNames = [AppVariant.folderName(isTest: false), legacyFolderName]
 
     /// What a folder from „Ordner wählen …“ holds.
     enum PickedFolder: Equatable {
@@ -82,15 +90,22 @@ enum ICloudFolderMigration {
         /// The vault is in this direct subfolder (the user picked a parent, #456).
         case subfolder(String)
         case empty
+        /// Test copy: the folder is (or only holds) the official app's sync folder.
+        case officialApp
     }
 
     /// Looks into a folder the user picked (security scope included); waits up to
     /// `wait` seconds for iCloud to list it before calling it empty.
-    static func inspectPicked(_ url: URL, wait: TimeInterval = 6) async -> PickedFolder {
+    static func inspectPicked(_ url: URL, wait: TimeInterval = 6, isTest: Bool = AppVariant.isTest) async -> PickedFolder {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        if isTest && officialFolderNames.contains(url.lastPathComponent) { return .officialApp }
         if await waitForVault(in: url, wait: wait) { return .found }
-        if let sub = vaultSubfolder(in: url) { return .subfolder(sub) }
+        if let sub = vaultSubfolder(in: url, isTest: isTest) { return .subfolder(sub) }
+        // the parent of the official folder: warn instead of offering a new vault next to it
+        if isTest, officialFolderNames.contains(where: { SyncFolder.containsVault(url.appendingPathComponent($0, isDirectory: true)) }) {
+            return .officialApp
+        }
         return .empty
     }
 

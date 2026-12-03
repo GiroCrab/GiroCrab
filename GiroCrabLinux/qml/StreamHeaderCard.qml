@@ -75,7 +75,9 @@ Card {
                        Sensitive { labels: card.account === null } }   // an account name, or a group / category
                 Text {
                     visible: !card.compact
-                    text: card.account ? [card.account.bank_name, Fmt.iban(card.account.iban)].filter(s => s).join(" · ") : AppModel.lastSyncText
+                    // BalanceHeaderView.swift › accountSubtitle: "Offline note · bank · IBAN"
+                    text: card.account ? [OfflineAccounts.isOffline(card.account.id) ? OfflineAccounts.subtitle(card.account) : "",
+                                          card.account.bank_name, Fmt.iban(card.account.iban)].filter(s => s).join(" · ") : AppModel.lastSyncText
                     font.pixelSize: Theme.caption; color: Theme.secondary
                     Sensitive { when: card.account !== null }   // IBAN
                 }

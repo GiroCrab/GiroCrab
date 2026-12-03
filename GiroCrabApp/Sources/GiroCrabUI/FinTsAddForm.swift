@@ -109,6 +109,7 @@ struct FinTsAddForm: View {
         Section {
             TextField("Anmeldename", text: $login, prompt: Text(isPostbank ? "Postbank ID" : isMilesAndMore || isDeutscheBank ? "Deutsche Bank ID" : isConsors ? "Kontonummer (10-stellig) + 001" : "z. B. VR-NetKey oder Kontonummer"))
                 .autocorrectionDisabled()
+                .sensitive() // VR-NetKey, account numbers, bank IDs
             TextField("TAN-Medium", text: $tanMedium, prompt: Text(isMilesAndMore ? "Gerätename aus BestSign" : "Optional"))
                 .autocorrectionDisabled()
             if submit == nil {

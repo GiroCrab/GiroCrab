@@ -267,22 +267,26 @@ const SAME_CURRENCY_SQL: &str = "(COALESCE(NULLIF(t.currency, ''), ta.currency) 
 
 /// Bookings of non-loan accounts. `unlinked_only` skips bookings that already
 /// have a link row (except exclusions, which only block their own loan).
+/// `only`: just that booking (a split removed, #1662), else all.
 fn candidates(
     conn: &Connection,
     unlinked_only: bool,
+    only: Option<i64>,
 ) -> CoreResult<Vec<(RuleRow, Option<i64>, String)>> {
     let sql = format!(
         "SELECT {}, CASE WHEN l.source = 'excluded' THEN l.loan_account_id END,
                 COALESCE(NULLIF(t.currency, ''), a.currency)
            FROM transactions t JOIN accounts a ON a.id = t.account_id
            LEFT JOIN loan_links l ON l.transaction_id = t.id
-          WHERE a.kind != 'loan' AND a.deleted_ms IS NULL AND t.deleted_ms IS NULL {}",
+          WHERE a.kind != 'loan' AND a.deleted_ms IS NULL AND t.deleted_ms IS NULL
+            AND NOT EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id = t.id) {} {}",
         RuleRow::COLUMNS,
         if unlinked_only {
             "AND (l.transaction_id IS NULL OR l.source = 'excluded')"
         } else {
             ""
-        }
+        },
+        only.map(|id| format!("AND t.id = {id}")).unwrap_or_default()
     );
     let mut st = conn.prepare(&sql)?;
     let rows = st.query_map([], |r| {
@@ -422,6 +426,28 @@ pub(crate) fn apply_loan_rules(conn: &Connection) -> CoreResult<u32> {
     if !has_table(conn, "main", "loan_terms")? {
         return Ok(0);
     }
+    let linked = link_by_rules(conn, None)?;
+    for id in manual_loan_ids(conn)? {
+        refresh(conn, id)?;
+    }
+    Ok(linked.len() as u32)
+}
+
+/// `apply_loan_rules` for one booking whose split was removed (#1662): the link the split took
+/// away comes back at once, not only with the next rules run.
+pub(crate) fn apply_loan_rules_for(conn: &Connection, transaction_id: i64) -> CoreResult<()> {
+    if !has_table(conn, "main", "loan_terms")? {
+        return Ok(());
+    }
+    for loan in link_by_rules(conn, Some(transaction_id))? {
+        refresh(conn, loan)?;
+    }
+    Ok(())
+}
+
+/// Links the unlinked candidates (`only`: just that booking) to the first loan whose search
+/// expression matches them; the loans it linked to.
+fn link_by_rules(conn: &Connection, only: Option<i64>) -> CoreResult<Vec<i64>> {
     let loans: Vec<(i64, SearchExpr, String)> = {
         let mut st = conn.prepare(
             "SELECT l.account_id, l.match_expr, a.currency FROM loan_terms l JOIN accounts a ON a.id = l.account_id
@@ -436,9 +462,9 @@ pub(crate) fn apply_loan_rules(conn: &Connection) -> CoreResult<u32> {
             .filter_map(|(id, e, curr)| compile_expr(&e).ok().flatten().map(|x| (id, x, curr)))
             .collect()
     };
-    let mut linked = 0u32;
+    let mut linked = Vec::new();
     if !loans.is_empty() {
-        for (c, excluded_from, currency) in candidates(conn, true)? {
+        for (c, excluded_from, currency) in candidates(conn, true, only)? {
             let Some((loan, _, _)) = loans
                 .iter()
                 .filter(|(id, _, curr)| {
@@ -452,11 +478,8 @@ pub(crate) fn apply_loan_rules(conn: &Connection) -> CoreResult<u32> {
                 "INSERT OR REPLACE INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, 'rule')",
                 params![c.id, loan],
             )?;
-            linked += 1;
+            linked.push(*loan);
         }
-    }
-    for id in manual_loan_ids(conn)? {
-        refresh(conn, id)?;
     }
     Ok(linked)
 }
@@ -716,7 +739,7 @@ impl Vault {
         };
         let mut ids = HashSet::new();
         if let Some(expr) = &expr {
-            for (c, excluded_from, currency) in candidates(&db, false)? {
+            for (c, excluded_from, currency) in candidates(&db, false, None)? {
                 if (excluded_from.is_none() || excluded_from != account_id)
                     && same_currency(&currency, &loan_currency)
                     && c.matches_expr(expr)
@@ -851,6 +874,17 @@ impl Vault {
                 if !same_currency(&tx_currency, &loan_currency) {
                     return Err(CoreError::invalid(tr(
                         "Buchung und Darlehenskonto müssen dieselbe Währung haben.",
+                    )));
+                }
+                // a split booking counts by its parts, not as one loan payment (#1662)
+                let split: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)",
+                    [transaction_id],
+                    |r| r.get(0),
+                )?;
+                if split {
+                    return Err(CoreError::invalid(tr(
+                        "Aufgeteilte Buchungen lassen sich keinem Darlehen zuordnen. Entfernen Sie zuerst die Aufteilung.",
                     )));
                 }
                 tx.execute(

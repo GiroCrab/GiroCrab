@@ -1472,6 +1472,16 @@ pub(crate) fn store_fetch(
                     id
                 }
             };
+            if let Some((_, cents)) = data
+                .credit_limits
+                .iter()
+                .find(|(r, _)| *r == acc.external_ref)
+            {
+                tx.execute(
+                    "UPDATE accounts SET credit_limit_cents = ?1 WHERE id = ?2",
+                    params![cents, id],
+                )?;
+            }
             accounts_updated += 1;
             account_ids.insert(acc.external_ref.clone(), id);
             if is_new && had_accounts > 0 {
@@ -2228,6 +2238,11 @@ pub(crate) fn store_fetch(
         }
         for id in account_ids.values() {
             crate::planned::drop_booked(&tx, *id, &inserted_ids)?;
+        }
+        if kind == ConnectorKind::TradeRepublic
+            && let Some(&cash_id) = account_ids.get("tr:cash")
+        {
+            imported += super::trade_republic::ensure_saveback_credits(&tx, cash_id)?;
         }
         let categorized = Vault::apply_rules_inner(&tx, true)?;
         if let Some(state) = &data.state {

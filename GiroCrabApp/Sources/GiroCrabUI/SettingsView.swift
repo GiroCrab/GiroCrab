@@ -709,6 +709,7 @@ struct ICloudSyncSection: View {
     @State private var picking = false
     @State private var pendingFolder: URL?
     @State private var wrongFolderHint: String?
+    @State private var officialFolderPicked = false
     @State private var keychainSync = VaultKeyManager.shared.syncViaICloudKeychain
     @Binding var showKeySheet: Bool
     /// When the copied key leaves the clipboard; the button counts down to it (#909).
@@ -865,6 +866,7 @@ struct ICloudSyncSection: View {
                 Task {
                     switch await ICloudFolderMigration.inspectPicked(url) {
                     case .subfolder(let sub): wrongFolderHint = sub
+                    case .officialApp: officialFolderPicked = true
                     case .empty: pendingFolder = url
                     case .found: do { try sync.setFolder(url, chosen: true); model.syncNow() } catch { }
                     }
@@ -875,6 +877,11 @@ struct ICloudSyncSection: View {
             Button("OK", role: .cancel) { wrongFolderHint = nil }
         } message: {
             Text("Der gewählte Ordner enthält einen Unterordner „\(wrongFolderHint ?? "GiroCrab")“ mit Ihrem Tresor. Wählen Sie bitte genau diesen Unterordner aus, damit kein neuer Tresor angelegt wird.")
+        }
+        .alert("Ordner der offiziellen App", isPresented: $officialFolderPicked) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(verbatim: KeyAdoptionState.pickedFolderMessage(.officialApp) ?? "")
         }
         // the alert holds the folder itself, so the text never shows empty quotes while it closes
         .alert("Neuen Tresor in diesem Ordner anlegen?", isPresented: Binding(get: { pendingFolder != nil }, set: { if !$0 { pendingFolder = nil } }), presenting: pendingFolder) { url in

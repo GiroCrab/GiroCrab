@@ -89,6 +89,26 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
 - For any file > 200 lines use `grep -n` or `Read` with `offset`/`limit`; never read it whole.
 
 ## Tests
+- **Main screens** (`docs/ui-screens.tsv`, `python3 -I scripts/ui-screens.py list [--platform macos|ios|ipados] [--rank N] [--json]`): the main
+  screens of the app with a review rank (smaller = more important, not usage frequency; the table holds rank 1: always review, must be reachable in
+  the simulator via `launch` = arguments after `--demo-seed`, or an XCUITest), the platforms where the route works and the covering test. Use it to
+  list what a UI review or an Impeccable pass must cover. A new main screen (`MainColumn` case, sidebar entry, settings tab) gets a row in the same PR.
+  Only a run on the platform shows that a route opens the screen it names.
+  Screenshot inventory for UI reviews (local, not CI): `python3 -I scripts/ui-shots.py macos|iphone|ipad [--only <view|kind-view>]` writes every row with
+  a launch route, light and dark, to `build/ui-shots/<platform>/` with a `manifest.json`; exit 1 if an image is missing. macOS needs `swift build -q`;
+  iPhone/iPad build the app (xcframework with the simulator slice) under a separate bundle id with announcements off and a fixed status bar.
+- **iOS/iPadOS navigation & simulator** (XCUITests in `GiroCrabApp/Xcode/UITests/`, not part of `swift test` and not in CI):
+  - Run `scripts/ui-nav-check.sh [iphone|ipad|both] [NavigationTests/<test>]` after every change to the iOS/iPadOS root structure
+    (`RootView.swift`: tab bar, split view, sidebar, detail sheet; `SidebarView.swift`; toolbar menus). It checks that the booking list, wealth, documents,
+    planned, direct debits and subscriptions open (not every `--view` value), the sidebar opens, the settings menu is reachable and the booking list scrolls. iPhone ~7 min; needs the iOS
+    simulator slice (`./build-xcframework.sh`, not `--no-sim`). A new tab or page gets a test in `NavigationTests.swift`
+    (helpers in `NavigationSupport.swift`).
+  - Reach a page in the simulator without tapping (`simctl` cannot tap, a headless simulator has no window): launch with
+    `--demo-seed --view <alle|vermoegen|vermoegen-cash|vermoegen-wertpapiere|vermoegen-sachwerte|belege|geplant|neu|lastschriften|abos|alltag|sparplaene>`; also
+    `--pick <merchant|document|asset>`, `--demo-sheet`, `--demo-filter`, `--select <account>`, `--demo-sync` (TAN sheets), `--demo-settings` (macOS only: the
+    iOS settings sheet has no launch route yet, see the inventory) (`LaunchOptions.swift`, `AppModel.swift`
+    `initialView`). Anything else: write an XCUITest.
+  - iPhone/iPad screenshots (before/after for PRs): recipe in `docs/ui-audit.md` › iPhone (separate bundle id, announcements off).
 - Swift: `cd GiroCrabApp && swift test -q --filter <Suite>`; whole suite ~30 s. `AppModel` tests
   run against a demo vault: `AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))`,
   pattern in `Tests/GiroCrabUITests/SelectionLoadTests.swift`. Run them before pushing.

@@ -199,13 +199,13 @@ struct BookingStreamView: View {
         }
         .onKeyPress(.downArrow) { model.moveSelection(1); return .handled }
         .onKeyPress(.upArrow) { model.moveSelection(-1); return .handled }
-        // Bild↓/Bild↑ page through the list, Pos1/Ende jump to its ends (GitHub #1561);
-        // `SelectionScroller` keeps the selected row in view, also when the target row
-        // is already selected (`keyboardScrollToken`).
+        // Bild↓/Bild↑ page through the list, Pos1/Ende jump to its ends (GitHub #1561; Ende
+        // loads the pages not yet loaded, #2372); `SelectionScroller` keeps the selected row in
+        // view, also when the target row is already selected (`keyboardScrollToken`).
         .onKeyPress(.pageDown) { model.moveSelection(AppModel.keyboardPageStep); return .handled }
         .onKeyPress(.pageUp) { model.moveSelection(-AppModel.keyboardPageStep); return .handled }
         .onKeyPress(.home) { model.moveSelection(-Int.max); return .handled }
-        .onKeyPress(.end) { model.moveSelection(Int.max); return .handled }
+        .onKeyPress(.end) { model.moveSelectionToEnd(); return .handled }
         .onKeyPress(.return) {
             // The balance chart sits inside the list: with keyboard focus there,
             // Return belongs to the chart (jump to the chosen day).
@@ -646,6 +646,8 @@ struct DayCardRow: View {
             Divider()
             Button("Andere Aufteilung …") { model.openSplit(b) }
         }
+        // pending bookings and loan payments linked by hand can't be split (#1662)
+        .disabled(model.splitBlockReason(for: b) != nil)
         RefundLinkMenu(model: model, booking: b)
         LoanAssignMenu(model: model, booking: b, hidesWhenUnavailable: true)
         OfflineBookingMenu(model: model, booking: b)
@@ -922,6 +924,14 @@ struct BookingRow: View {
                             .help("Wiederkehrende Buchung")
                             .accessibilityLabel("Wiederkehrend")
                     }
+                    if booking.splitCount > 0 {
+                        // a split booking has no type of its own: its parts count (#1662)
+                        Image(systemName: "arrow.triangle.branch")
+                            .appFont(.caption, weight: .semibold)
+                            .foregroundStyle(Theme.secondary)
+                            .help("Aufgeteilt in \(Int(booking.splitCount)) Teile")
+                            .accessibilityLabel("Aufgeteilt in \(Int(booking.splitCount)) Teile")
+                    }
                     RefundLinkMarker(booking: booking)
                     if isLedger && !showsDetails {
                         metaItems
@@ -1004,7 +1014,8 @@ struct BookingRow: View {
                         .help(ref.isRefund ? "Gutschrift (Erstattung)" : "Bestellung")
                         .accessibilityLabel(Text(verbatim: "\(ref.isRefund ? String(localized: "Erstattung") : String(localized: "Belastung")): \(redaction.masking(Money.format(abs(booking.amountCents), currency: booking.currency), .amounts))"))
                 } else {
-                    AmountLabel(cents: booking.amountCents, currency: booking.currency)
+                    // under a category or a scope only the parts that belong there (#1662)
+                    AmountLabel(cents: booking.shownCents ?? booking.amountCents, currency: booking.currency)
                         .lineLimit(1)
                         .fixedSize()
                         .help(isSingleLine ? "" : balance.map { String(localized: "Saldo nach dieser Buchung: \(redaction.masking($0.text, .amounts))") } ?? "")
@@ -1015,6 +1026,16 @@ struct BookingRow: View {
                                 Capsule().strokeBorder(Theme.secondary, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                             }
                         }
+                    if booking.shownCents != nil {
+                        // „−50 € von −150 €“: what the whole bank booking is
+                        let whole = Money.format(booking.amountCents, currency: booking.currency)
+                        Text("von \(whole)")
+                            .sensitive(.amounts)
+                            .appFont(.caption, monospacedDigit: true)
+                            .foregroundStyle(Theme.tertiary)
+                            .lineLimit(1).fixedSize()
+                            .accessibilityLabel(Text("von \(redaction.masking(whole, .amounts))"))
+                    }
                 }
                 // balance after this booking (#577); pending ones have none. Only compact rows
                 // show it: the other densities have the day header's end-of-day balance and
@@ -1040,6 +1061,12 @@ struct BookingRow: View {
         if showsDetails {
             BookingInlineDetails(booking: booking, showsCategoryDropdown: showsCategoryChip, onTextSingleClick: onTextSingleClick)
                 .padding(.top, 4)
+                .padding(.leading, detailInset)
+        }
+        if showsDetails, !booking.parts.isEmpty {
+            // an opened split booking lists its parts (#1662)
+            SplitPartList(booking: booking)
+                .padding(.top, 2).padding(.bottom, 4)
                 .padding(.leading, detailInset)
         }
         if (amazonExpanded && density != .compact) || showsDetails, let ref = amazonRef {
@@ -1819,3 +1846,47 @@ enum ClickModifiers {
     }
 }
 #endif
+
+/// The parts of a split booking, each with its category and amount (#1662), in an opened
+/// row and in the detail view. Linux: SplitPartList.qml.
+struct SplitPartList: View {
+    @Environment(AppModel.self) private var model
+    let booking: Booking
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(Array(booking.parts.enumerated()), id: \.offset) { _, part in
+                HStack(spacing: 6) {
+                    let named = part.categoryId != nil
+                    Image(systemName: named
+                        ? (part.categorySymbol.isEmpty ? SymbolCatalog.defaultCategorySymbol : part.categorySymbol)
+                        : "questionmark.folder")
+                        .appFont(.caption)
+                        .foregroundStyle(named ? Color.readable(hex: part.categoryColorHex) : Theme.tertiary)
+                    Group {
+                        if named {
+                            Text(part.categoryName).sensitive(.labels)
+                        } else {
+                            Text(model.uncategorizedLabel)
+                        }
+                    }
+                    .appFont(.callout)
+                    .lineLimit(1)
+                    if !part.note.isEmpty {
+                        Text(part.note)
+                            .sensitive()
+                            .appFont(.callout)
+                            .foregroundStyle(Theme.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Text(Money.format(part.amountCents, currency: booking.currency))
+                        .sensitive(.amounts)
+                        .appFont(.callout, monospacedDigit: true)
+                        .foregroundStyle(Theme.secondary)
+                        .fixedSize()
+                }
+            }
+        }
+    }
+}

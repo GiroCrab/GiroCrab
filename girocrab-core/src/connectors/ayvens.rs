@@ -348,6 +348,10 @@ impl BankConnector for AyvensConnector {
         Ok(Phase::Challenge(sms_challenge()))
     }
 
+    fn login_code_challenge(&self) -> Option<Challenge> {
+        Some(sms_challenge())
+    }
+
     async fn respond(
         &mut self,
         _ctx: &ConnectContext,
