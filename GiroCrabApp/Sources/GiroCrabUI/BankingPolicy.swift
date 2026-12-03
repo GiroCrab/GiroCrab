@@ -632,10 +632,8 @@ public final class BankingPolicy {
 
     // MARK: Loading
 
-    private func verifiedDocument(json: Data, signature: Data, pqSignature: Data? = nil, requirePQ: Bool = true) -> BankingPolicyDocument? {
-        guard BankingPolicyEvaluation.verify(
-            json: json, signature: signature, keys: keys, pqSignature: pqSignature, pqKeys: requirePQ ? pqKeys : []
-        ) else { return nil }
+    private func verifiedDocument(json: Data, signature: Data, pqSignature: Data? = nil) -> BankingPolicyDocument? {
+        guard BankingPolicyEvaluation.verify(json: json, signature: signature, keys: keys, pqSignature: pqSignature, pqKeys: pqKeys) else { return nil }
         return try? BankingPolicyDocument.parse(json)
     }
 
@@ -643,14 +641,7 @@ public final class BankingPolicy {
     private func loadLocal() {
         guard isEnabled else { apply(); return }
         let stored = store.load()
-        // A record accepted before ML-DSA-65 keys were compiled in has no
-        // `.mldsa65.sig`. It was verified then and stays this device's floor
-        // (sequence and blocks) until a hybrid-signed policy replaces it;
-        // dropping it would lift a block. Downloads and the bundle still need both signatures.
-        var storedDoc = stored.flatMap { s in
-            verifiedDocument(json: s.json, signature: s.signature, pqSignature: s.pqSignature)
-                ?? (s.pqSignature == nil ? verifiedDocument(json: s.json, signature: s.signature, requirePQ: false) : nil)
-        }
+        var storedDoc = stored.flatMap { verifiedDocument(json: $0.json, signature: $0.signature, pqSignature: $0.pqSignature) }
         let wasOnline = storedDoc != nil && stored?.verifiedOnline == true
         bundledDocument = bundled.flatMap {
             verifiedDocument(json: $0.json, signature: $0.signature, pqSignature: $0.pqSignature)
