@@ -106,6 +106,80 @@ function environment({origin='https://mein.advanzia.com',status=200,balance=-12.
     e.context.__gcAdvanzia.cancel();
     assert.equal((await outstanding).error,'TIMEOUT');
 
+    // Overnight savings portal: a separate API, the IBAN as identity and the
+    // last 24 months from the deposit transaction range.
+    const savingsHook = source.match(/static let tagesgeldHook = #"""\n([\s\S]*?)\n    """#/)[1];
+    const savingsIban = 'LU620012345678901234';
+    const savingsTransaction = {amount:-12.34,currency:'EUR',referenceNumber:'FICTIONAL-REF',text:'FICTIONAL TEXT',
+        transactionCode:'1001',transactionDate:'2026-11-12T10:00:00',transactionDateTime:'2026-11-12T10:00:00',
+        type:'debit',uniqueReference:'fictional-reference',privateField:'invented-private-value'};
+    const savingsDetails = {advanziaIban:savingsIban,coreBankingAccountNumber:'0012345678901234',currencyIso3:'EUR',
+        currentBalance:100.5,beneficiary:'FICTIONAL OWNER',advanziaBic:'FICTIONALBIC',status:'active',isBlocked:false,
+        privateField:'invented-private-value'};
+    function savingsEnvironment({origin='https://mein.advanziakonto.com',details=savingsDetails,status=200,statementResponse}={}) {
+        const calls=[];
+        const context={location:{origin,href:origin+'/'},URL,Request,Response,TextDecoder,AbortController,btoa,setTimeout,clearTimeout,
+            XMLHttpRequest:class {open() {}},
+            fetch:async (url,options)=>{
+                calls.push([url,options]);
+                if (status !== 200) return new Response('{}',{status,headers:{'content-type':'application/json'}});
+                if (url === '/api/deposit/accounts/details')
+                    return new Response(JSON.stringify(details),{headers:{'content-type':'application/json'}});
+                if (String(url).startsWith('/api/deposit/transactions/'))
+                    return new Response(JSON.stringify({transactions:[savingsTransaction]}),{headers:{'content-type':'application/json'}});
+                if (statementResponse) return statementResponse(url, options);
+                throw new Error('Unexpected request ' + url);
+            }};
+        context.window=context;
+        vm.createContext(context);vm.runInContext(savingsHook,context);
+        return {context,calls};
+    }
+    const flush=async()=>{for(let i=0;i<5;i++) await Promise.resolve();};
+    let savings=savingsEnvironment(); await flush();
+    assert.deepEqual(Array.from(savings.context.__gcAdvanzia.discover()),[savingsIban]);
+    assert.equal(savings.context.__gcAdvanzia.openTransactions(),false);
+    savings.calls.length=0;
+    const savingsData=await savings.context.__gcAdvanzia.collect(savingsIban);
+    assert.equal(savingsData.error,undefined);
+    assert(!JSON.stringify(savingsData).includes('invented-private-value'));
+    assert.equal(JSON.parse(savingsData.details).currentBalance,100.5);
+    assert.equal(JSON.parse(savingsData.transactions).transactions.length,1);
+    assert.equal(savings.calls.length,2);
+    assert.equal(savings.calls[0][0],'/api/deposit/accounts/details');
+    assert(/^\/api\/deposit\/transactions\/\d{4}\/\d{1,2}\/\d{4}\/\d{1,2}$/.test(savings.calls[1][0]));
+    for (const [,options] of savings.calls) {
+        assert.equal(options.method,'GET');assert.equal(options.credentials,'same-origin');
+        assert.equal(options.redirect,'error');assert.equal(options.cache,'no-store');
+        assert.equal(options.headers.Accept,'application/json');
+    }
+    savings=savingsEnvironment(); await flush();
+    assert.equal((await savings.context.__gcAdvanzia.collect('LU580098765432109876')).error,'ACCOUNT');
+    savings=savingsEnvironment({details:{...savingsDetails,currentBalance:'100.50'}}); await flush();
+    assert.equal(JSON.parse((await savings.context.__gcAdvanzia.collect(savingsIban)).details).currentBalance,100.5);
+    savings=savingsEnvironment({details:{...savingsDetails,currentBalance:null}}); await flush();
+    assert.equal((await savings.context.__gcAdvanzia.collect(savingsIban)).error,'SCHEMA');
+    for (const status of [401,403]) {
+        savings=savingsEnvironment({status}); await flush();
+        assert.equal((await savings.context.__gcAdvanzia.collect(savingsIban)).error,'AUTH');
+    }
+    for (const origin of ['https://id.advanziakonto.com','https://mein.advanziakonto.com.evil.invalid','http://mein.advanziakonto.com']) {
+        savings=savingsEnvironment({origin}); await flush();
+        assert.equal(savings.context.__gcAdvanzia,undefined);assert.equal(savings.calls.length,0);
+    }
+    const savingsStatementId='00000000-0000-4000-8000-000000000022';
+    const savingsPdf=Buffer.concat([Buffer.from('%PDF-1.7'),Buffer.alloc(50000,0xf1)]);
+    savings=savingsEnvironment({statementResponse:url=>url==='/api/deposit/statements'
+        ? new Response(JSON.stringify([{statementId:savingsStatementId,fileReference:'fictional.pdf',forYear:2025,forMonth:2,type:'normal'}]),
+            {headers:{'content-type':'application/json; charset=utf-8'}})
+        : new Response(savingsPdf,{headers:{'content-type':'application/pdf'}})});
+    await flush();
+    const savingsListing=await savings.context.__gcAdvanzia.statement(savingsIban,null);
+    assert.deepEqual(JSON.parse(savingsListing.listing),
+        [{statementId:savingsStatementId,fileReference:'fictional.pdf',forYear:2025,forMonth:2}]);
+    const savingsPdfResult=await savings.context.__gcAdvanzia.statement(savingsIban,savingsStatementId);
+    assert.deepEqual(Buffer.from(savingsPdfResult.pdf,'base64'),savingsPdf);
+    assert.equal((await savings.context.__gcAdvanzia.statement('LU580098765432109876',null)).error,'ACCOUNT');
+
     const loginSource=fs.readFileSync('GiroCrabApp/Sources/GiroCrabUI/AdvanziaLoginAutomation.swift','utf8');
     const methodScript=loginSource.match(/static let method = #"""\n([\s\S]*?)\n    """#/)[1];
     function option(text) {return {textContent:text,children:[],disabled:false,clicked:0,

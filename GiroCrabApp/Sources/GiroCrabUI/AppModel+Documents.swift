@@ -134,7 +134,8 @@ extension AppModel {
         // switched off per connection (bank connection dialog): the core would refuse it
         if let cid = account.connectionId, documentsOffConnectionIDs.contains(cid) { return false }
         if c == .advanzia {
-            return !isDemo && account.connectionId != nil && account.kind == .creditCard && !account.isArchived
+            return !isDemo && account.connectionId != nil
+                && (account.kind == .creditCard || account.kind == .savings) && !account.isArchived
         }
         return [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .easybank, .fordMoney, .opelDirektbank, .bhw, .hanseaticBank, .ffb].contains(c)
     }

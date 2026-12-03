@@ -7,6 +7,7 @@ final class AdvanziaConnectionSettingsState {
     var password = ""
     var storePassword = false
     var authMethod = AdvanziaAuthMethod.sms
+    private(set) var portal = AdvanziaPortal.card
     private(set) var hasSavedPassword = false
     private(set) var busy = false
     private(set) var loaded = false
@@ -35,6 +36,7 @@ final class AdvanziaConnectionSettingsState {
             self.profile = profile
             hasSavedPassword = hasPassword; storePassword = hasPassword
             authMethod = AdvanziaAuthMethod(rawValue: profile.authMethod) ?? .sms
+            portal = profile.portalKind
             loaded = true; error = nil
         } catch {
             self.error = String(localized: "Advanzia-Einstellungen konnten nicht geladen werden. Bitte das Fenster erneut öffnen.")
@@ -103,6 +105,7 @@ struct AdvanziaConnectionFields: View {
     @State private var confirmClear = false
     var body: some View {
         Section {
+            LabeledContent("Portal", value: state.portal.title)
             Toggle("Passwort lokal im Schlüsselbund speichern", isOn: $state.storePassword)
             if state.storePassword {
                 SecureField(state.hasSavedPassword ? String(localized: "Neues Passwort (leer = unverändert)") : String(localized: "Advanzia-Passwort"), text: $state.password)
