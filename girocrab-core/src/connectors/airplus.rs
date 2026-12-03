@@ -117,15 +117,14 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
         result.balances_reported.push(account.external_ref.clone());
     }
     // The credit line (portal: AvailableLimit of the card). Absent keeps the stored line,
-    // a reported 0 replaces it (shown as no line).
-    let limit = &card["creditLimit"];
-    if !limit.is_null() {
-        let cents = crate::money::json_number_to_cents_rounded(limit).map_err(|_| invalid())?;
-        if cents >= 0 {
-            result
-                .credit_limits
-                .push((account.external_ref.clone(), cents));
-        }
+    // a reported 0 replaces it (shown as no line). It is display metadata only: a value that
+    // is no amount is ignored like an absent one and never fails the bookings and the balance.
+    if let Ok(cents) = crate::money::json_number_to_cents_rounded(&card["creditLimit"])
+        && cents >= 0
+    {
+        result
+            .credit_limits
+            .push((account.external_ref.clone(), cents));
     }
     result.transactions = transactions(&root, &account)?;
     result.accounts.push(account);
@@ -378,5 +377,16 @@ mod tests {
             .import_airplus_snapshot(connection, zero.to_string())
             .unwrap();
         assert_eq!(vault.list_accounts().unwrap()[0].credit_limit_cents, None);
+    }
+
+    #[test]
+    fn an_unreadable_credit_line_does_not_fail_the_import() {
+        for bad in [json!("viel"), json!(1e30), json!(-5), json!(null)] {
+            let mut f = fixture();
+            f["card"]["creditLimit"] = bad.clone();
+            let parsed = snapshot(&f.to_string()).unwrap_or_else(|_| panic!("{bad}"));
+            assert!(parsed.credit_limits.is_empty(), "{bad}");
+            assert_eq!(parsed.transactions.len(), 3, "{bad}");
+        }
     }
 }
