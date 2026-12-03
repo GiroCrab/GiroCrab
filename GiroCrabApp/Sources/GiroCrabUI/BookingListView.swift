@@ -2402,8 +2402,8 @@ enum ClickModifiers {
 }
 #endif
 
-/// The parts of a split booking, each with its category and amount (#1662), in an opened
-/// row and in the detail view. Linux: SplitPartList.qml.
+/// The parts of a split booking, each with its category, optional loan link (#2345) and
+/// amount (#1662), in an opened row and in the detail view. Linux: SplitPartList.qml.
 struct SplitPartList: View {
     @Environment(AppModel.self) private var model
     let booking: Booking
@@ -2411,37 +2411,63 @@ struct SplitPartList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             ForEach(Array(booking.parts.enumerated()), id: \.offset) { _, part in
-                HStack(spacing: 6) {
-                    let named = part.categoryId != nil
-                    Image(systemName: named
-                        ? (part.categorySymbol.isEmpty ? SymbolCatalog.defaultCategorySymbol : part.categorySymbol)
-                        : "questionmark.folder")
-                        .appFont(.caption)
-                        .foregroundStyle(named ? Color.readable(hex: part.categoryColorHex) : Theme.tertiary)
-                    Group {
-                        if named {
-                            Text(part.categoryName).sensitive(.labels)
-                        } else {
-                            Text(model.uncategorizedLabel)
+                if model.partLoanAssignable(part, of: booking) {
+                    partRow(part)
+                        .contentShape(Rectangle())
+                        .contextMenu {
+                            SplitPartLoanMenu(model: model, booking: booking, part: part)
                         }
-                    }
-                    .appFont(.callout)
-                    .lineLimit(1)
-                    if !part.note.isEmpty {
-                        Text(part.note)
-                            .sensitive()
-                            .appFont(.callout)
-                            .foregroundStyle(Theme.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
-                    Text(Money.format(part.amountCents, currency: booking.currency))
-                        .sensitive(.amounts)
-                        .appFont(.callout, monospacedDigit: true)
-                        .foregroundStyle(Theme.secondary)
-                        .fixedSize()
+                } else {
+                    partRow(part)
                 }
             }
+        }
+    }
+
+    private func partRow(_ part: BookingPart) -> some View {
+        HStack(spacing: 6) {
+            let named = part.categoryId != nil
+            Image(systemName: named
+                ? (part.categorySymbol.isEmpty ? SymbolCatalog.defaultCategorySymbol : part.categorySymbol)
+                : "questionmark.folder")
+                .appFont(.caption)
+                .foregroundStyle(named ? Color.readable(hex: part.categoryColorHex) : Theme.tertiary)
+            Group {
+                if named {
+                    Text(part.categoryName).sensitive(.labels)
+                } else {
+                    Text(model.uncategorizedLabel)
+                }
+            }
+            .appFont(.callout)
+            .lineLimit(1)
+            if !part.note.isEmpty {
+                Text(part.note)
+                    .sensitive()
+                    .appFont(.callout)
+                    .foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
+            }
+            if part.loanAccountId != nil, !part.loanAccountName.isEmpty {
+                HStack(spacing: 3) {
+                    Image(systemName: "house")
+                        .appFont(.caption2)
+                    Text(part.loanAccountName)
+                        .sensitive()
+                        .appFont(.caption)
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Theme.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(Theme.secondary.opacity(0.12)))
+            }
+            Spacer(minLength: 8)
+            Text(Money.format(part.amountCents, currency: booking.currency))
+                .sensitive(.amounts)
+                .appFont(.callout, monospacedDigit: true)
+                .foregroundStyle(Theme.secondary)
+                .fixedSize()
         }
     }
 }

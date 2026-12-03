@@ -1015,6 +1015,12 @@ struct SplitSheet: View {
     @FocusState private var focusedPart: UUID?
     /// The part the share buttons fill: the one typed in last, else the last part.
     @State private var pickTarget: UUID?
+    /// Removing a split whose parts carry loan links asks first (#2345).
+    @State private var confirmRemoveSplit = false
+
+    private var hasPartLoanLinks: Bool {
+        booking.parts.contains { $0.loanAccountId != nil }
+    }
 
     /// Amount fields hold up to "−1.234.567,89" at every text size (#343).
     private var amountWidth: CGFloat { 120 * textScale }
@@ -1135,8 +1141,12 @@ struct SplitSheet: View {
             HStack {
                 if hasSplits {
                     Button("Aufteilung aufheben", role: .destructive) {
-                        error = model.saveSplits([], for: booking)
-                        if error == nil { dismiss() }
+                        if hasPartLoanLinks {
+                            confirmRemoveSplit = true
+                        } else {
+                            error = model.saveSplits([], for: booking)
+                            if error == nil { dismiss() }
+                        }
                     }
                 }
                 Spacer()
@@ -1155,6 +1165,15 @@ struct SplitSheet: View {
         }
         .padding(22)
         .macFrame(width: 600)
+        .alert("Aufteilung entfernen?", isPresented: $confirmRemoveSplit) {
+            Button("Aufteilung aufheben", role: .destructive) {
+                error = model.saveSplits([], for: booking)
+                if error == nil { dismiss() }
+            }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Mindestens ein Teil dieser Buchung ist einem Darlehen zugeordnet. Wenn Sie die Aufteilung aufheben, fällt die Darlehenszuordnung weg.")
+        }
         // "50 %" becomes the amount once the field is left (#1663)
         .onChange(of: focusedPart) { old, new in
             if let old { settle(old) }

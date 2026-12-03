@@ -1,15 +1,16 @@
 import QtQuick
 import QtQuick.Controls
 
-// ManualLoansUI.swift › LoanAssignMenu: "Darlehen zuordnen" submenu for a booking
-// (context menu and Buchung menu). An inline picker "Keinem Darlehen" / the loans,
-// then "Neues Darlehen aus dieser Buchung …". The menu bar disables it for loan
-// bookings, inflows without a link or without a booking; a context menu leaves it out there (hidesWhenUnavailable).
+// ManualLoansUI.swift › LoanAssignMenu & SplitPartLoanMenu (#2345): "Darlehen zuordnen" submenu
+// for a whole booking or one split part (`part !== null`). An inline picker "Keinem Darlehen" /
+// the loans, then "Neues Darlehen …" / "Neues Darlehen aus dieser Buchung …".
 AppMenu {
     id: menu
     property var booking: null
+    /// Non-null when assigning one part of a split booking (#2345).
+    property var part: null
     // Repayments leave the account: offered for outflows, or to undo an existing link (#429).
-    readonly property bool available: AppModel.loanAssignable(booking)
+    readonly property bool available: part ? AppModel.partLoanAssignable(part, booking) : AppModel.loanAssignable(booking)
     title: qsTr("Darlehen zuordnen")
     enabled: available
 
@@ -21,15 +22,16 @@ AppMenu {
         dynamicItems = []
         if (!available) return
         const loans = AppModel.assignableLoans
-        if (!loans.length) {
+        const current = part
+            ? ((part.loan_account_id !== null && part.loan_account_id !== undefined) ? part.loan_account_id : null)
+            : ((AppModel.loanLink(booking) || {}).loan_account_id ?? null)
+        if (!loans.length && current === null) {
             // Only loans created in GiroCrab (Neues Darlehen) can take bookings; say so (#429).
             const items = [noteItem.createObject(null), separator.createObject(null)]
             items.forEach((it, i) => insertItem(i, it))
             dynamicItems = items
             return
         }
-        const link = AppModel.loanLink(booking)
-        const current = link ? link.loan_account_id : null
         const items = [pickItem.createObject(null, { text: qsTr("Keinem Darlehen"), loanId: null, checked: current === null })]
         for (const l of loans)
             items.push(pickItem.createObject(null, { text: l.setup.name, loanId: l.account_id, checked: current === l.account_id }))
@@ -42,14 +44,14 @@ AppMenu {
         AppMenuItem {
             property var loanId: null
             checkable: true
-            onTriggered: AppModel.assignLoan(loanId, menu.booking)
+            onTriggered: menu.part ? AppModel.assignPartLoan(loanId, menu.part, menu.booking) : AppModel.assignLoan(loanId, menu.booking)
         }
     }
     Component { id: separator; AppMenuSeparator {} }
     Component { id: noteItem; AppMenuItem { text: qsTr("Keine manuellen Darlehen angelegt"); enabled: false } }
 
     AppMenuItem {
-        text: qsTr("Neues Darlehen aus dieser Buchung …")
-        onTriggered: AppModel.openLoanEditorFromBooking(menu.booking)
+        text: menu.part ? qsTr("Neues Darlehen …") : qsTr("Neues Darlehen aus dieser Buchung …")
+        onTriggered: menu.part ? AppModel.openLoanEditor("create", null, null) : AppModel.openLoanEditorFromBooking(menu.booking)
     }
 }
