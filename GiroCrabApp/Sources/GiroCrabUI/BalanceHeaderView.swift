@@ -58,6 +58,17 @@ enum CompactAccountLine {
     }
 }
 
+/// The IBAN the header's copy button puts on the pasteboard: only for one shown account
+/// with an IBAN (`account` is nil for „Alle Konten“, groups and categories), never while the
+/// vault is locked or anything is hidden on screen (privacy mode, bug report capture).
+enum HeaderIBANCopy {
+    static func iban(account: Account?, redaction: ReportRedaction, unlocked: Bool) -> String? {
+        guard unlocked, redaction.isEmpty, let account else { return nil }
+        let iban = account.iban.filter { !$0.isWhitespace }
+        return iban.isEmpty ? nil : iban
+    }
+}
+
 struct StreamHeaderCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
@@ -93,6 +104,21 @@ struct StreamHeaderCard: View {
     /// The folded title row: the subtitle plus the account's own note on one line (#1621).
     private func compactAccountLine(_ a: Account) -> String {
         CompactAccountLine.text(subtitle: accountSubtitle(a), note: model.accountNote(for: a.id))
+    }
+
+    /// Copies the shown account's IBAN in one click (macOS; iOS has the copy menu next to the title).
+    @ViewBuilder
+    private var ibanCopyButton: some View {
+        #if os(macOS)
+        if let iban = HeaderIBANCopy.iban(account: account, redaction: redaction, unlocked: model.isUnlocked) {
+            Button { copyToPasteboard(iban) } label: {
+                Image(systemName: "doc.on.doc").appFont(.caption).foregroundStyle(BandText.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("IBAN kopieren")
+            .accessibilityLabel("IBAN kopieren")
+        }
+        #endif
     }
 
     private var compactHeaderTitle: LocalizedStringKey {
@@ -187,6 +213,7 @@ struct StreamHeaderCard: View {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(model.title).sensitive(.personal).appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
                                 .layoutPriority(1)
+                            ibanCopyButton
                             let line = compactAccountLine(a)
                             Text(line)
                                 .sensitive()
@@ -196,7 +223,10 @@ struct StreamHeaderCard: View {
                                 .help(redaction.masking(line))
                         }
                     } else {
-                        Text(model.title).sensitive(account == nil ? .labels : .personal).appFont(compactHeader ? .subheadline : .title2, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(model.title).sensitive(account == nil ? .labels : .personal).appFont(compactHeader ? .subheadline : .title2, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
+                            ibanCopyButton
+                        }
                     }
                     if !compactHeader {
                     Group {
