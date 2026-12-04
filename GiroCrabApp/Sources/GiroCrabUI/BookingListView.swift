@@ -928,6 +928,8 @@ struct BookingRow: View {
 
     #if os(macOS)
     private var isSelected: Bool { model.selectedBookingIDs.contains(booking.id) }
+    /// The pointer is over the row: it shows its "•••" actions.
+    @State private var isHovered = false
 
     /// Mac, standard and spacious (Golden Gate workbench, #1866): signet · two lines · amount.
     /// Line 1: name with its status icons, the category on the right; line 2: purpose and tags,
@@ -1012,13 +1014,22 @@ struct BookingRow: View {
                     AmountLabel(cents: booking.shownCents ?? booking.amountCents, currency: booking.currency, badge: false, onSelection: sel)
                         .help(balance.map { String(localized: "Saldo nach dieser Buchung: \(redaction.masking($0.text, .amounts))") } ?? "")
                 }
-                if booking.shownCents != nil {
-                    let whole = Money.format(booking.amountCents, currency: booking.currency)
-                    Text("von \(whole)")
-                        .sensitive(.amounts)
-                        .appFont(.caption2, monospacedDigit: true)
-                        .foregroundStyle(sub)
-                        .accessibilityLabel(Text("von \(redaction.masking(whole, .amounts))"))
+                HStack(spacing: 6) {
+                    if booking.shownCents != nil {
+                        let whole = Money.format(booking.amountCents, currency: booking.currency)
+                        Text("von \(whole)")
+                            .sensitive(.amounts)
+                            .appFont(.caption2, monospacedDigit: true)
+                            .foregroundStyle(sub)
+                            .accessibilityLabel(Text("von \(redaction.masking(whole, .amounts))"))
+                    }
+                    // A menu is a control (see `BookingCategoryLabel`): only the row under the pointer
+                    // or a selected one builds it; the others keep its place free.
+                    if sel || isHovered {
+                        BookingActionsMenu(booking: booking, tint: sel ? sub : Theme.tertiary)
+                    } else {
+                        Text(verbatim: "•••").appFont(.caption2, weight: .bold).hidden()
+                    }
                 }
             }
             .lineLimit(1)
@@ -1027,6 +1038,7 @@ struct BookingRow: View {
             .bookingNoteOccupied()
         }
         .frame(minHeight: 32 * textScale)
+        .onHover { isHovered = $0 }
         .padding(.horizontal, ViewLayout.streamRowInset)
         .padding(.vertical, 10)
         .background { rowBackground }
@@ -1595,6 +1607,55 @@ enum SelectionScrollAnchor {
         density != .standard && byKeyboard ? .top : nil
     }
 }
+
+#if os(macOS)
+/// "•••" under the amount of a Mac booking row (Golden Gate workbench, #1866): the frequent actions of
+/// the context menu, for that booking (or the multiple selection containing it, like the context menu).
+private struct BookingActionsMenu: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.reportRedaction) private var redaction
+    let booking: Booking
+    let tint: Color
+
+    var body: some View {
+        Menu {
+            Button(booking.checked ? "Als ungeprüft markieren" : "Als geprüft markieren", systemImage: "checkmark.circle") {
+                model.setChecked(!booking.checked, for: booking)
+            }
+            CategoryAssignMenu(booking: booking)
+            Divider()
+            Button("Regel für diesen Händler erstellen …", systemImage: "wand.and.stars") { model.openRuleEditor(from: booking) }
+            // pending bookings and loan payments linked by hand can't be split (#1662)
+            Button("Umsatz aufteilen …", systemImage: "arrow.triangle.branch") { model.openSplit(booking) }
+                .disabled(model.splitBlockReason(for: booking) != nil)
+            if booking.documentCount > 0 || !booking.counterpartyIban.isEmpty { Divider() }
+            if booking.documentCount > 0 {
+                // as Space in the list and ⌘Y
+                Button("Beleg in Quick Look anzeigen", systemImage: "eye") {
+                    if let d = model.documents(for: booking).first { model.quickLook(d) }
+                }
+            }
+            if !booking.counterpartyIban.isEmpty {
+                Button("IBAN kopieren", systemImage: "doc.on.doc") {
+                    guard redaction.allowsBookingTextCopy, let iban = model.counterpartyIBANToCopy(for: booking) else { return }
+                    copyToPasteboard(iban)
+                }
+                .disabled(!redaction.allowsBookingTextCopy || model.counterpartyIBANToCopy(for: booking) == nil)
+            }
+        } label: {
+            Text(verbatim: "•••")
+                .appFont(.caption2, weight: .bold)
+                .foregroundStyle(tint)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Aktionen")
+        .accessibilityLabel("Aktionen")
+        .bookingRowControl()
+    }
+}
+#endif
 
 /// Category of a booking as in the sidebar: its icon and colour
 /// ("Ohne Kategorie" like the sidebar entry, in the warning colour).

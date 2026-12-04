@@ -35437,6 +35437,17 @@
         }
       }
     },
+    "Umsatz aufteilen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Split Booking …"
+          }
+        }
+      }
+    },
     "Umsatz exportieren" : {
       "extractionState" : "manual",
       "localizations" : {
