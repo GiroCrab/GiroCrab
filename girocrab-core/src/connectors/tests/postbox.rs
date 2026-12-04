@@ -147,6 +147,46 @@ fn postbox_and_statements_are_refused_while_document_retrieval_is_off() {
 }
 
 #[test]
+fn volkswagen_bank_statements_can_be_requested_for_one_account() {
+    let (_dir, v) = vault("vw-statements");
+    let c = connection(&v, "volkswagenbank");
+    store_fetch(
+        &v,
+        ConnectorKind::VolkswagenBank,
+        c,
+        FetchResult {
+            accounts: vec![RemoteAccount {
+                external_ref: "DE00DEMO".into(),
+                name: "Tagesgeld".into(),
+                owner: String::new(),
+                iban: "DE00DEMO".into(),
+                account_number: "123".into(),
+                currency: "EUR".into(),
+                kind: AccountKind::Savings,
+                balance_cents: 0,
+                balance_date: "2026-11-17".into(),
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let account: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM accounts WHERE connection_id = ?1",
+            [c],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        v.clone()
+            .fetch_account_statements(account, "pin".into(), true)
+            .is_ok()
+    );
+}
+
+#[test]
 fn postbox_is_fetched_weekly_with_a_week_of_overlap() {
     let today = day("2026-11-17");
     // never fetched: everything
