@@ -105,7 +105,23 @@ final class BookingListScrollTests: XCTestCase {
         try await scrollSettles()
         XCTAssertEqual(try offset(), position)
         XCTAssertEqual(try picture(), selected) // only the selection makes the difference
+        if selected == unselected { try dumpGeometry() } // DIAG (#2402/#2403), remove before merge
         return selected != unselected
+    }
+
+    /// DIAG (#2402/#2403): where the list sits in the window when the selection is not in its picture.
+    private func dumpGeometry() throws {
+        let view = try list()
+        let content = try XCTUnwrap(window.contentView)
+        func r(_ v: NSView) -> String { "\(v.convert(v.bounds, to: nil))" }
+        print("DIAG window.frame=\(window.frame) screen=\(String(describing: window.screen?.visibleFrame))")
+        print("DIAG content=\(r(content)) fitting=\(content.fittingSize)")
+        print("DIAG list=\(r(view)) clip=\(view.contentView.bounds) doc=\(String(describing: view.documentView?.frame))")
+        func scrollViews(_ v: NSView) -> [NSScrollView] { (v as? NSScrollView).map { [$0] } ?? v.subviews.flatMap(scrollViews) }
+        for sv in scrollViews(content) {
+            print("DIAG scroll \(type(of: sv.documentView as Any)) at \(r(sv)) clip=\(sv.contentView.bounds) doc=\(String(describing: sv.documentView?.frame.size))")
+        }
+        print("DIAG selected=\(String(describing: model.selectedBookingID)) last=\(String(describing: model.visibleBookings.last?.id)) count=\(model.visibleBookings.count)")
     }
 
     func test_new_bookings_scroll_with_selection() async throws {
