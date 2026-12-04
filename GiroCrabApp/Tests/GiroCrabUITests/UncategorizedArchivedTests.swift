@@ -93,6 +93,24 @@ final class UncategorizedArchivedTests: XCTestCase {
         try await waitForBadge(shownCount)
     }
 
+    /// A count published while the toggle's background count still runs is newer (e.g. `reloadCategories()` right
+    /// after a write): the background count must not replace it when it comes back (#2479).
+    func testBackgroundCountKeepsANewerPublishedCount() async throws {
+        _ = try archiveOneAccount()
+        model.showArchivedAccounts = true
+        model.sidebarSelection = .allAccounts
+        model.reloadCategories()
+
+        model.showArchivedAccounts = false
+        // stands in for the newer count: any value the background count cannot produce
+        let newer = model.uncategorizedCount + 1000
+        model.uncategorizedFilteredCount = newer
+        for _ in 0..<50 where model.uncategorizedCount == newer {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(model.uncategorizedCount, newer)
+    }
+
     /// The badge's count loads in the background.
     private func waitForBadge(_ want: Int, line: UInt = #line) async throws {
         for _ in 0..<300 where model.uncategorizedCount != want {

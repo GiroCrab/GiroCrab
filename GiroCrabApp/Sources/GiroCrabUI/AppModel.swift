@@ -133,7 +133,10 @@ public final class AppModel {
     /// Flows of the selected account/group in the selected period; nil = not loaded yet.
     var selectionFlow: (consumption: Int64, invested: Int64, income: Int64)? { didSet { refreshOtherCurrencies() } }
     /// „Ohne Kategorie“ badge while list filters narrow the sums; nil = the accounts' own counts (#357).
-    var uncategorizedFilteredCount: Int?
+    /// Any count published here is newer than the one `reloadUncategorizedCount` may still be loading (#2479).
+    var uncategorizedFilteredCount: Int? { didSet { uncategorizedCountTask?.cancel() } }
+    /// The badge's background count (`reloadUncategorizedCount`).
+    @ObservationIgnored var uncategorizedCountTask: Task<Void, Never>?
     var dashboard: InvestmentDashboard?
     var merchantStats: MerchantStats?
     /// The same history restricted to the booking's own account (#299).
