@@ -86,8 +86,10 @@ struct BookingCommands: Commands {
                 .disabled(!model.canAddManualBooking)
             Button("Buchung bearbeiten …") { if let b = model.selectedBooking { model.editManualBooking(b) } }
                 .disabled(model.selectedBooking.map { !model.isManuallyEditable($0) } ?? true)
-            Button("Buchung löschen …") { if let b = model.selectedBooking { model.offlineStore.deleting = b } }
-                .disabled(model.selectedBooking.map { !model.isManuallyEditable($0) } ?? true)
+            Button(model.selectedBookingIDs.count > 1
+                   ? String(localized: "\(model.selectedBookingIDs.count) Buchungen löschen …")
+                   : String(localized: "Buchung löschen …")) { model.askDeleteSelectedBookings() }
+                .disabled(model.selectedBookingIDs.isEmpty || !model.isUnlocked)
             Divider()
             // In the list, the single keys C and R do the same (kept for speed).
             Button("Kategorisieren …") { if model.selectedBooking != nil { model.showCategorizer = true } }
