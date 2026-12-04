@@ -370,6 +370,22 @@ final class BookingPagingTests: XCTestCase {
         XCTAssertFalse(model.hasMoreBookings)
     }
 
+    /// ⌘A while Ende loads the rest takes over the load: Ende no longer waits for it, so reaching
+    /// the end still loads the rest when ⌘A's own load does not bring it (#2461).
+    func testSelectAllDuringEndTakesOverItsLoad() async throws {
+        let all = try allMatching()
+        loadFirstPage(of: 20)
+        let firstPage = model.bookings.count
+        model.selectedBookingID = model.bookings[5].id
+        model.moveSelectionToEnd()
+        model.selectAllBookings()
+        XCTAssertTrue(model.isSelectingAllBookings)
+        XCTAssertFalse(model.pendingEndMove, "Ende's load was cancelled with its final move")
+        try await awaitCount(above: firstPage)
+        try await awaitSelectAll()
+        XCTAssertEqual(model.selectedBookingIDs, Set(all.map(\.id)), "⌘A wins over the earlier Ende")
+    }
+
     func testASelectionWhileTheRestLoadsIsKept() async throws {
         loadFirstPage(of: 20)
         let firstPage = model.bookings.count
