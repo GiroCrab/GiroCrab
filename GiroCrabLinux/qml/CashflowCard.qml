@@ -33,7 +33,8 @@ Card {
         if (!AppModel.isUnlocked || !visible) return
         loading = true
         AppModel.loadOffMain("cashflow", () => [["cashflow_by_period", { granularity: card.granularity, count: card.granularity === "Year" ? 5 : 6 }]],
-                             r => { card.rows = r[0]; card.loading = false }, () => { card.loading = false })
+                             r => { card.rows = r[0]; card.loading = false },
+                             err => { card.loading = false; AppModel.errorMessage = AppModel.parseCoreError(err).message })
     }
     /// The figures are on their way (a large vault takes a moment): skeleton bars instead of an empty
     /// grid or the previous selection's bars, in the same place, so nothing moves when they arrive.
