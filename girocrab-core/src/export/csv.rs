@@ -385,7 +385,7 @@ mod tests {
         );
         let expenses = BookingCsvRequest {
             direction: BookingDirection::Expense,
-            ..request
+            ..request.clone()
         };
         assert_eq!(vault.count_booking_csv(expenses.clone()).unwrap(), 1);
         assert!(
@@ -395,6 +395,86 @@ mod tests {
                 .text
                 .ends_with(";;-15,00;EUR\r\n")
         );
+        for empty in [
+            BookingCsvRequest {
+                booking_ids: Some(vec![]),
+                ..request.clone()
+            },
+            BookingCsvRequest {
+                filter: BookingFilter {
+                    direction: BookingDirection::Income,
+                    ..request.filter.clone()
+                },
+                direction: BookingDirection::Expense,
+                ..request
+            },
+        ] {
+            assert_eq!(vault.count_booking_csv(empty.clone()).unwrap(), 0);
+            assert_eq!(vault.export_booking_csv(empty).unwrap().booking_count, 0);
+        }
+    }
+
+    #[test]
+    fn booking_csv_balances_follow_the_requested_account_scope() {
+        use crate::offline::ManualBookingSetup;
+        use crate::{AccountKind, Vault};
+        let dir = crate::test_support::TempDir::new("csv-balance-scope");
+        let vault = Vault::open(dir.join("v.db").display().to_string(), vec![7; 32]).unwrap();
+        let account = vault
+            .create_offline_account("Kasse".into(), AccountKind::Cash, "EUR".into(), 10_000)
+            .unwrap();
+        let reserve = vault
+            .create_offline_account("Reserve".into(), AccountKind::Cash, "EUR".into(), 5_000)
+            .unwrap();
+        let booking = vault
+            .save_manual_booking(
+                account,
+                None,
+                ManualBookingSetup {
+                    booking_date: crate::dates::iso(crate::dates::today()),
+                    amount_cents: -1_000,
+                    counterparty: "Kassenprobe".into(),
+                    purpose: String::new(),
+                    category_id: None,
+                    note: String::new(),
+                },
+            )
+            .unwrap();
+        let mut request = BookingCsvRequest {
+            booking_ids: Some(vec![booking]),
+            columns: ExportCsvColumns {
+                daily_balance: true,
+                running_balance: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let all_accounts = vault.export_booking_csv(request.clone()).unwrap();
+        assert_eq!(all_accounts.booking_count, 1);
+        assert!(
+            all_accounts.text.ends_with(";140,00;140,00\r\n"),
+            "{all_accounts:?}"
+        );
+
+        request.filter.account_ids = vec![account];
+        let one_account = vault.export_booking_csv(request.clone()).unwrap();
+        assert!(
+            one_account.text.ends_with(";90,00;90,00\r\n"),
+            "{one_account:?}"
+        );
+
+        request.filter.account_ids = vec![reserve];
+        request.booking_ids = None;
+        request.current_balance = true;
+        let empty_period = vault.export_booking_csv(request).unwrap();
+        assert_eq!(empty_period.booking_count, 0);
+        assert!(
+            empty_period
+                .text
+                .starts_with("\u{FEFF}# Reserve;50,00;EUR;"),
+            "{empty_period:?}"
+        );
+        assert_eq!(empty_period.text.lines().count(), 2);
     }
 
     #[test]

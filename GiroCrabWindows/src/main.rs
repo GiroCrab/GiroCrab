@@ -3561,10 +3561,11 @@ fn wire_batch_actions(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>>) {
                         Ok(file.text)
                     });
                 let _ = weak.upgrade_in_event_loop(move |win| {
-                    with_state(|st| st.marked_export_running = false);
                     if !is_current(&vault) {
                         return;
                     }
+                    // A completion from before lock must leave the new session's export alone.
+                    with_state(|st| st.marked_export_running = false);
                     if privacy_on(&win) {
                         win.set_sync_status("Export im Privatmodus nicht möglich".into());
                         return;

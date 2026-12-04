@@ -2136,7 +2136,9 @@ impl Vault {
         request: crate::export::BookingCsvRequest,
     ) -> Result<u32, CoreError> {
         let db = self.db()?;
-        Ok(self.collect_booking_csv(&db, &request)?.len() as u32)
+        let mut count = 0usize;
+        self.visit_booking_csv(&db, &request, |_| count += 1)?;
+        Ok(count as u32)
     }
 
     /// Renders the standard booking CSV from one vault snapshot.
@@ -2145,27 +2147,28 @@ impl Vault {
         request: crate::export::BookingCsvRequest,
     ) -> Result<crate::export::BookingCsvFile, CoreError> {
         let db = self.db()?;
-        let mut bookings = self.collect_booking_csv(&db, &request)?;
+        let mut bookings = Vec::new();
+        self.visit_booking_csv(&db, &request, |booking| bookings.push(booking))?;
         if request.columns.tags {
             attach_tags(&db, &mut bookings)?;
         }
         if request.columns.category {
             attach_split_categories(&db, &mut bookings)?;
         }
-        let account_ids: std::collections::BTreeSet<_> =
-            bookings.iter().map(|b| b.account_id).collect();
-        let scope: Vec<_> = if request.filter.account_ids.is_empty() {
-            account_ids.iter().copied().collect()
-        } else {
-            request.filter.account_ids.clone()
-        };
         let balances = if request.columns.running_balance || request.columns.daily_balance {
-            super::balances::page_balances(&db, &scope, &bookings)?
+            super::balances::page_balances(&db, &request.filter.account_ids, &bookings)?
         } else {
             Default::default()
         };
+        let mut account_ids = HashSet::new();
+        if request.current_balance {
+            account_ids.extend(bookings.iter().map(|b| b.account_id));
+            if account_ids.is_empty() {
+                account_ids.extend(request.filter.account_ids.iter().copied());
+            }
+        }
         let mut lines = Vec::new();
-        if request.current_balance && !account_ids.is_empty() {
+        if !account_ids.is_empty() {
             lines.extend(
                 Self::list_accounts_locked(&db)?
                     .into_iter()
@@ -2200,11 +2203,12 @@ impl Vault {
 }
 
 impl Vault {
-    fn collect_booking_csv(
+    fn visit_booking_csv(
         &self,
         db: &rusqlite::Connection,
         request: &crate::export::BookingCsvRequest,
-    ) -> Result<Vec<Booking>, CoreError> {
+        mut visit: impl FnMut(Booking),
+    ) -> Result<(), CoreError> {
         let mut filter = request.filter.clone();
         let ids = request.booking_ids.as_deref();
         if ids.is_some_and(<[i64]>::is_empty)
@@ -2212,7 +2216,7 @@ impl Vault {
                 && filter.direction != BookingDirection::All
                 && filter.direction != request.direction)
         {
-            return Ok(Vec::new());
+            return Ok(());
         }
         if request.direction != BookingDirection::All {
             filter.direction = request.direction;
@@ -2224,9 +2228,7 @@ impl Vault {
             sql.part_condition
                 .push_str(&format!(" AND sp.transaction_id IN ({ids})"));
         }
-        let mut bookings = Vec::new();
-        self.visit_bookings_matching(db, &filter, &sql, |_, booking| bookings.push(booking))?;
-        Ok(bookings)
+        self.visit_bookings_matching(db, &filter, &sql, |_, booking| visit(booking))
     }
 }
 
