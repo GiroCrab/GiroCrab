@@ -3110,6 +3110,12 @@ impl Vault {
                 self.newest_document_dates(connection_id)?,
             ));
         }
+        // Opel Direktbank: loads only Postbox documents newer than those in the vault
+        if !demo && kind == ConnectorKind::OpelDirektbank && ctx.documents.enabled() {
+            connector = Box::new(super::opel::OpelDirektbankConnector::with_stored_newest(
+                self.newest_document_dates(connection_id)?,
+            ));
+        }
         if !demo && is_comdirect_fints(&key_str) {
             if let Some(since) = self.postbox_since(connection_id, &ctx, postbox, true)? {
                 connector = Box::new(super::comdirect_postbox::FintsWithPostbox::new(
