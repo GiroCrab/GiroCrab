@@ -5,7 +5,7 @@ main	everyday	BookingListView.swift	--view alltag	macos,ios,ipados	-	1	Alltag & 
 main	search-filter	BookingListView.swift	--demo-filter expense	macos,ios,ipados	-	1	Suche & Filter	list
 main	booking-inspector	BookingDetailView.swift	--pick rewe	macos,ios,ipados	-	1	Buchungsdetails (Inspektor)	inspector
 main	account-overview	BalanceHeaderView.swift	--select girokonto	macos,ios,ipados	-	1	Kontoübersicht	header
-main	sidebar	SidebarView.swift	-	ios,ipados	NavigationTests/testSidebarOpens	1	Seitenleiste	window
+main	sidebar	SidebarView.swift	--view alle --demo-sheet sidebar	macos,ipados	NavigationTests/testSidebarOpens	1	Seitenleiste	window
 main	documents	DocumentsUI.swift	--view belege	macos,ios,ipados	NavigationTests/testDocumentsOpen	1	Belege & Postbox	window
 main	planned	PlannedPaymentsView.swift	--view geplant	macos,ios,ipados	NavigationTests/testPlannedOpens	1	Geplante Zahlungen	window
 main	directDebits	DirectDebitsView.swift	--view lastschriften	macos,ios,ipados	NavigationTests/testDirectDebitsOpen	1	Lastschriften	window
@@ -17,16 +17,17 @@ main	wealth-tangibles	WealthView.swift	--view vermoegen-sachwerte	macos,ios,ipad
 main	savings-plans	InvestmentDashboardView.swift	--view sparplaene	macos,ios,ipados	-	1	Sparpläne	window
 main	depot-detail	DepotDetailView.swift	--select welt-depot	macos,ios,ipados	-	1	Depot-Detail	window
 main	tangible-account	TangibleAccountDetailView.swift	--select sachwerte	macos,ios,ipados	-	1	Sachwert-Konto	window
-settings	general	SettingsView.swift	--demo-settings general	macos	-	1	Einstellungen: Allgemein	window
-settings	banks	SettingsView.swift	--demo-settings banks	macos	-	1	Einstellungen: Banken	window
-settings	merchants	SettingsView.swift	--demo-settings merchants	macos	-	1	Einstellungen: Händler	window
+settings	general	SettingsView.swift	--demo-settings general	macos,ios,ipados	-	1	Einstellungen: Allgemein	window
+settings	banks	SettingsView.swift	--demo-settings banks	macos,ios,ipados	-	1	Einstellungen: Banken	window
+settings	merchants	SettingsView.swift	--demo-settings merchants	macos,ios,ipados	-	1	Einstellungen: Händler	window
 settings	documents	SettingsView.swift	--demo-settings documents	macos	-	1	Einstellungen: Dokumente	window
-settings	security	SettingsView.swift	--demo-settings security	macos	-	1	Einstellungen: Sicherheit	window
+settings	security	SettingsView.swift	--demo-settings security	macos,ios,ipados	-	1	Einstellungen: Sicherheit	window
 settings	external	SettingsView.swift	--demo-settings external	macos	-	1	Einstellungen: Externe Dienste	window
-settings	mobile-sheet	SettingsView.swift	-	ios,ipados	SettingsReachabilityTests/testBookingList	1	Einstellungen (iPhone, iPad)	window
 sheet	split	PlanningUI.swift	--demo-sheet split	macos,ios,ipados	-	2	Umsatz aufteilen	window
 sheet	transfer	TransferSheetView.swift	--demo-sheet transfer	macos,ios,ipados	-	2	Überweisung	window
 sheet	new-category	NewCategoryDialog.swift	--demo-sheet category	macos,ios,ipados	-	2	Neue Unterkategorie	window
-sheet	add-bank	AddBankAssistant.swift	--demo-sheet add-bank	macos,ipados	-	2	Bank hinzufügen	window
-helper	command-palette	CommandPalette.swift	--demo-sheet palette	macos,ipados	-	3	Befehlspalette	window
-helper	icon-color	AccountGroupsUI.swift	--demo-sheet icon-color	macos	-	3	Symbol & Farbe wählen	window
+sheet	add-bank	AddBankAssistant.swift	--demo-sheet add-bank	macos,ios,ipados	-	2	Bank hinzufügen	window
+helper	command-palette	CommandPalette.swift	--demo-sheet palette	macos,ios,ipados	-	3	Befehlspalette	window
+helper	icon-color	AccountGroupsUI.swift	--demo-sheet icon-color	macos,ipados	-	3	Symbol & Farbe wählen	window
+state	pending-booking	BookingListView.swift	--view alle --pick pending	macos,ios,ipados	-	2	Vorgemerkte Buchung	window
+state	split-booking	BookingListView.swift	--view alle --pick split	macos,ios,ipados	-	2	Aufgeteilte Buchung	window

@@ -1249,7 +1249,7 @@ public final class AppModel {
             default: break
             }
             reloadBookings()
-            if let q = options.pickBooking, let b = bookings.first(where: { $0.merchantName.lowercased().contains(q) || $0.counterparty.lowercased().contains(q) }) {
+            if let q = options.pickBooking, let b = bookings.first(where: { Self.pickMatches($0, q) }) {
                 selectedBookingID = b.id
                 // iPhone: the inspector is a sheet that otherwise only a tap opens; UI audits and
                 // simulator screenshots need it (docs/ui-audit.md). Ignored where it is a column.
@@ -1277,7 +1277,15 @@ public final class AppModel {
                 let groups = parts[0] == "groups"   // the group editor is a sheet of the main window now
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 600_000_000)
-                    if groups { self?.showGroupManager = true } else { self?.settingsRequested = true }
+                    if groups {
+                        self?.showGroupManager = true
+                    } else {
+                        #if os(iOS)
+                        self?.showSettings = true   // the settings sheet of RootView (no settings window on iOS)
+                        #else
+                        self?.settingsRequested = true
+                        #endif
+                    }
                 }
             }
             if options.demoSync {
@@ -1286,6 +1294,16 @@ public final class AppModel {
                     self?.requestSyncAll()
                 }
             }
+        }
+    }
+
+    /// `--pick <text>`: the first booking whose merchant or counterparty contains <text>;
+    /// `--pick pending` / `--pick split`: the first pending / split booking (UI screenshots of those states).
+    static func pickMatches(_ b: Booking, _ q: String) -> Bool {
+        switch q {
+        case "pending": return b.isPending
+        case "split": return b.splitCount > 0
+        default: return b.merchantName.lowercased().contains(q) || b.counterparty.lowercased().contains(q)
         }
     }
 

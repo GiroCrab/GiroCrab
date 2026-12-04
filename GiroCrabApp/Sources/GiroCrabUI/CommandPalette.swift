@@ -181,7 +181,14 @@ struct CommandPaletteView: View {
         }
         .macFrame(width: 560)
         .background(Theme.card)
-        .onAppear { focused = true }
+        .onAppear {
+            #if os(iOS)
+            // screenshot inventory (`scripts/ui-shots.py`): the keyboard would cover the list
+            focused = LaunchOptions.current.demoSheetName != "palette"
+            #else
+            focused = true
+            #endif
+        }
         .onChange(of: query) { _, _ in index = 0 }
     }
 
