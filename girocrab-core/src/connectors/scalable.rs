@@ -17,6 +17,8 @@
 //! state (encrypted vault). Requires "Agentic Investing" to be enabled in the
 //! Scalable web profile. See docs/scalable-capital-connector.md.
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -600,6 +602,226 @@ pub(crate) fn map_security_transaction(
     })
 }
 
+fn abs_cents_opt(v: &Value) -> Option<i64> {
+    json_number_to_cents_rounded(v).ok().map(i64::abs)
+}
+
+fn first_positive(values: &[&Value]) -> i64 {
+    values
+        .iter()
+        .filter_map(|v| abs_cents_opt(v))
+        .find(|&c| c > 0)
+        .unwrap_or(0)
+}
+
+/// Reconciles `market_val`, `raw_fees` and `raw_taxes` against `cash_abs` using
+/// the `expected_cash` invariant (`Buy: val + fees + taxes`, `Sell: val - fees - taxes`).
+/// Subsets handle separately booked `TAX`/`FEE` cash items without double-counting.
+fn reconcile_trade_amounts(
+    dir: SecurityDirection,
+    market_val: i64,
+    raw_fees: i64,
+    raw_taxes: i64,
+    cash_abs: i64,
+) -> Option<(i64, i64)> {
+    let try_tol = |tol: i64| -> Option<(i64, i64)> {
+        let fits = |fees: i64, taxes: i64| -> bool {
+            let expected = match dir {
+                SecurityDirection::Buy => market_val.saturating_add(fees).saturating_add(taxes),
+                SecurityDirection::Sell => market_val.saturating_sub(fees).saturating_sub(taxes),
+                _ => return false,
+            };
+            (expected - cash_abs).abs() <= tol
+        };
+        if fits(raw_fees, raw_taxes) {
+            return Some((raw_fees, raw_taxes));
+        }
+        let fees_only = raw_fees > 0 && fits(raw_fees, 0);
+        let taxes_only = raw_taxes > 0 && fits(0, raw_taxes);
+        match (fees_only, taxes_only) {
+            (true, false) => Some((raw_fees, 0)),
+            (false, true) => Some((0, raw_taxes)),
+            (false, false) if fits(0, 0) => Some((0, 0)),
+            _ => None,
+        }
+    };
+    try_tol(0).or_else(|| try_tol(1))
+}
+
+/// Enriches a mapped security transaction with data from GraphQL
+/// `account.brokerPortfolio.transactionDetails(id:)`.
+///
+/// - Trades (`Buy`/`Sell`): `averagePrice` (> 0) becomes `price_cents`;
+///   `marketValuation`, fees (`transactionFee` + `venueFee` + `cryptoSpreadFee`)
+///   and taxes (`taxAmount` / `aggregatedTransactionTaxes.totalTax`) are only
+///   adopted when reconciled against the summary cash amount (`expected_cash`),
+///   avoiding double-counting when taxes or fees are booked as separate cash items.
+/// - Cash items (`Dividend`): `sddiDetails.fee` -> `fees_cents` and
+///   `taxDetails.taxAmount` -> `taxes_cents` only when reconciled against
+///   `grossAmount` and the cash payout via `reconcile_trade_amounts` (Sell
+///   equivalent; nothing adopted without `grossAmount`); `value_cents` stays
+///   the net payout.
+/// - `security` / `linkedTransactions`: informative ISIN/name fallback for
+///   ISIN-less rows; `cash_external_id` stays unchanged (`sc:{id}`).
+// Verdrahtung folgt im Folge-PR
+#[allow(dead_code)]
+pub(crate) fn enrich_security_transaction(
+    tx: &mut RemoteSecurityTransaction,
+    detail: &Value,
+    linked_index: &HashMap<String, (String, String)>,
+    names: &HashMap<String, String>,
+) {
+    if !detail.is_object()
+        || detail["isCancellation"].as_bool().unwrap_or(false)
+        || is_open_status(&str_of(&detail["status"]))
+    {
+        return;
+    }
+
+    // 1. Informative ISIN & name fallback from `security` / `linkedTransactions`.
+    let detail_isin = {
+        let s = str_of(&detail["security"]["isin"]);
+        if s.is_empty() {
+            str_of(&detail["isin"])
+        } else {
+            s
+        }
+    };
+    let detail_name = str_of(&detail["security"]["name"]);
+    let linked = detail["linkedTransactions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| linked_index.get(&str_of(&e["id"])))
+        .find(|(li, ln)| !li.is_empty() || !ln.is_empty());
+
+    if tx.transaction.isin.is_empty() {
+        if !detail_isin.is_empty() {
+            tx.transaction.isin = detail_isin;
+        } else if let Some((li, _)) = linked
+            && !li.is_empty()
+        {
+            tx.transaction.isin = li.clone();
+        }
+    }
+    let generic_name = tx.transaction.name.is_empty()
+        || tx.transaction.name == tr("Gebühr")
+        || tx.transaction.name == tr("Steuer")
+        || tx.transaction.name == tr("Steuererstattung");
+    if generic_name {
+        let resolved = if !detail_name.is_empty() {
+            Some(detail_name)
+        } else if let Some(n) = (!tx.transaction.isin.is_empty())
+            .then(|| names.get(&tx.transaction.isin))
+            .flatten()
+        {
+            Some(n.clone())
+        } else {
+            linked.and_then(|(_, ln)| (!ln.is_empty()).then(|| ln.clone()))
+        };
+        if let Some(name) = resolved {
+            tx.transaction.name = name;
+        }
+    }
+
+    // 2. Multi-currency guard: never mix currencies across summary and detail.
+    let detail_currency = str_of(&detail["currency"]);
+    if !detail_currency.is_empty()
+        && !detail_currency.eq_ignore_ascii_case(&tx.transaction.currency)
+    {
+        return;
+    }
+
+    let cash_abs = tx.transaction.value_cents;
+    match tx.transaction.direction {
+        SecurityDirection::Buy | SecurityDirection::Sell => {
+            let avg_price_val = [
+                &detail["averagePrice"],
+                &detail["nonTradeAveragePrice"],
+                &detail["executionPrice"],
+            ];
+            let avg_price_cents = avg_price_val
+                .iter()
+                .filter_map(|v| json_number_to_cents_rounded(v).ok())
+                .find(|&p| p > 0);
+            if let Some(p) = avg_price_cents {
+                tx.transaction.price_cents = p;
+            }
+            let tta = &detail["tradeTransactionAmounts"];
+            let tta_fees = abs_cents_opt(&tta["transactionFee"])
+                .unwrap_or(0)
+                .saturating_add(abs_cents_opt(&tta["venueFee"]).unwrap_or(0))
+                .saturating_add(abs_cents_opt(&tta["cryptoSpreadFee"]).unwrap_or(0));
+            let raw_fees = if tta_fees > 0 {
+                tta_fees
+            } else {
+                first_positive(&[&detail["fee"], &detail["transactionalFee"]])
+            };
+            let agg = &detail["aggregatedTransactionTaxes"];
+            let raw_taxes = first_positive(&[
+                &tta["taxAmount"],
+                &agg["totalTax"],
+                &agg["financialTransactionTax"],
+                &detail["taxes"],
+            ]);
+            let market_val = first_positive(&[&tta["marketValuation"], &detail["marketValuation"]]);
+            if market_val > 0
+                && cash_abs > 0
+                && let Some((fees, taxes)) = reconcile_trade_amounts(
+                    tx.transaction.direction,
+                    market_val,
+                    raw_fees,
+                    raw_taxes,
+                    cash_abs,
+                )
+            {
+                tx.transaction.value_cents = market_val;
+                tx.transaction.fees_cents = fees;
+                tx.transaction.taxes_cents = taxes;
+                if avg_price_cents.is_none() && tx.transaction.quantity > 0.0 {
+                    tx.transaction.price_cents =
+                        (market_val as f64 / tx.transaction.quantity).round() as i64;
+                }
+            }
+        }
+        SecurityDirection::Dividend => {
+            let sddi_fee = abs_cents_opt(&detail["sddiDetails"]["fee"]).unwrap_or(0);
+            let tax_amt = abs_cents_opt(&detail["taxDetails"]["taxAmount"]).unwrap_or(0);
+            let gross = first_positive(&[
+                &detail["sddiDetails"]["grossAmount"],
+                &detail["taxDetails"]["grossAmount"],
+            ]);
+            if gross > 0
+                && cash_abs > 0
+                && let Some((fees, taxes)) = reconcile_trade_amounts(
+                    SecurityDirection::Sell,
+                    gross,
+                    sddi_fee,
+                    tax_amt,
+                    cash_abs,
+                )
+            {
+                tx.transaction.fees_cents = fees;
+                tx.transaction.taxes_cents = taxes;
+            }
+        }
+        SecurityDirection::Fee | SecurityDirection::Tax | SecurityDirection::TaxRefund => {}
+        SecurityDirection::Other => {
+            let avg_price_cents = [
+                &detail["averagePrice"],
+                &detail["nonTradeAveragePrice"],
+                &detail["executionPrice"],
+            ]
+            .iter()
+            .filter_map(|v| json_number_to_cents_rounded(v).ok())
+            .find(|&p| p > 0);
+            if let Some(p) = avg_price_cents {
+                tx.transaction.price_cents = p;
+            }
+        }
+    }
+}
+
 /// Counts of (type/subtypes, sign) per fetch for the debug log – enum names only.
 pub(crate) fn kind_stats(items: &[Value]) -> String {
     let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
@@ -702,6 +924,36 @@ const Q_TRANSACTIONS: &str = r#"query BrokerTransactions($accountId: ID!, $portf
       ... on BrokerEltifTransactionSummary { isin securityTransactionType eltifQuantity amount side }
     } }
     crypto @include(if: $includeCrypto) { moreTransactions(input: $cryptoInput) { cursor total transactions { __typename id } } }
+  } } }"#;
+
+// Verdrahtung folgt im Folge-PR
+#[allow(dead_code)]
+const Q_TRANSACTION_DETAILS: &str = r#"query BrokerTransactionDetails($accountId: ID!, $portfolioId: ID!, $transactionId: ID!) {
+  account(id: $accountId) { brokerPortfolio(id: $portfolioId) {
+    transactionDetails(id: $transactionId) {
+      currency isCancellation
+      security { isin name }
+      ... on BrokerSecurityTransaction {
+        status averagePrice fee transactionalFee taxes
+        tradeTransactionAmounts { marketValuation taxAmount transactionFee venueFee cryptoSpreadFee }
+        aggregatedTransactionTaxes { totalTax financialTransactionTax }
+        linkedTransactions { id }
+      }
+      ... on BrokerCashTransaction {
+        sddiDetails { fee grossAmount }
+        taxDetails { grossAmount taxAmount }
+        linkedTransactions { id }
+      }
+      ... on BrokerNonTradeSecurityTransaction {
+        isin
+        nonTradeAveragePrice: averagePrice
+        linkedTransactions { id }
+      }
+      ... on BrokerEltifTransaction {
+        status executionPrice marketValuation
+        linkedTransactions { id }
+      }
+    }
   } } }"#;
 
 const Q_OVERNIGHT_ACCOUNTS: &str = r#"query DiscoverOvernightAccounts($accountId: ID!) {
@@ -2051,5 +2303,179 @@ mod tests {
         let session: Session = serde_json::from_value(stored.clone()).unwrap();
         assert_eq!(session.refresh_token.expose(), "rt");
         assert_eq!(serde_json::to_value(&session).unwrap(), stored);
+    }
+
+    #[test]
+    fn enriches_trades_with_real_price_fees_taxes_and_guards_double_counting() {
+        const ISIN: &str = "IE00BK5BQT80";
+        let (names, linked) = (HashMap::new(), HashMap::new());
+        let mk = |id: &str, side: &str, qty: &str, amount: &str| {
+            let item = json!({
+                "id": id, "currency": "EUR", "type": side, "status": "SETTLED",
+                "isCancellation": false, "lastEventDateTime": "2026-11-10T09:00:00Z",
+                "description": "Synthetic World ETF", "isin": ISIN,
+                "securityTransactionType": side, "quantity": qty, "amount": amount, "side": side
+            });
+            map_security_transaction("sc:depot:p1", &item, &names).unwrap()
+        };
+        let tuple = |tx: &RemoteSecurityTransaction| {
+            let t = &tx.transaction;
+            (t.price_cents, t.value_cents, t.fees_cents, t.taxes_cents)
+        };
+
+        // 1. Buy with FTT included in cash (383.56 + 1.54 = 385.10)
+        let mut tx = mk("tx-buy-ftt", "BUY", "3.8356", "385.10");
+        assert_eq!(tx.transaction.price_cents, 100_40);
+        let detail_ftt = json!({
+            "__typename": "BrokerSecurityTransaction", "currency": "EUR", "status": "SETTLED",
+            "averagePrice": "100.00", "totalAmount": "385.10",
+            "tradeTransactionAmounts": { "marketValuation": "383.56", "taxAmount": "1.54", "transactionFee": "0.00", "venueFee": "0.00" },
+            "aggregatedTransactionTaxes": { "financialTransactionTax": "1.54", "totalTax": "1.54" }
+        });
+        enrich_security_transaction(&mut tx, &detail_ftt, &linked, &names);
+        assert_eq!(tuple(&tx), (100_00, 383_56, 0, 1_54));
+        assert_eq!(tx.cash_external_id, "sc:tx-buy-ftt");
+
+        // 2. Buy with transactionFee + venueFee + aggregatedTransactionTaxes.totalTax fallback
+        let mut tx = mk("tx-buy-fees", "BUY", "5", "503.03");
+        let detail_fees = json!({
+            "__typename": "BrokerSecurityTransaction", "currency": "EUR", "status": "SETTLED",
+            "averagePrice": "100.00",
+            "tradeTransactionAmounts": { "marketValuation": "500.00", "transactionFee": "0.99", "venueFee": "0.50" },
+            "aggregatedTransactionTaxes": { "totalTax": "1.54" }
+        });
+        enrich_security_transaction(&mut tx, &detail_fees, &linked, &names);
+        assert_eq!(tuple(&tx), (100_00, 500_00, 1_49, 1_54));
+
+        // 3. Separately booked tax on Sell (cash = 1000.00 - 0.99) -> taxes_cents stays 0
+        let mut tx = mk("tx-sell-sep", "SELL", "10", "999.01");
+        let detail_sell = json!({
+            "__typename": "BrokerSecurityTransaction", "currency": "EUR", "status": "SETTLED",
+            "averagePrice": "100.00",
+            "tradeTransactionAmounts": { "marketValuation": "1000.00", "transactionFee": "0.99", "taxAmount": "25.00" },
+            "aggregatedTransactionTaxes": { "totalTax": "25.00" }
+        });
+        enrich_security_transaction(&mut tx, &detail_sell, &linked, &names);
+        assert_eq!(tuple(&tx), (100_00, 1000_00, 99, 0));
+
+        // 4. Buy where taxAmount is booked separately (cash == marketValuation) -> taxes_cents = 0
+        let mut tx = mk("tx-buy-sep", "BUY", "3.8356", "383.56");
+        enrich_security_transaction(&mut tx, &detail_ftt, &linked, &names);
+        assert_eq!(tuple(&tx), (100_00, 383_56, 0, 0));
+
+        // 5. Missing marketValuation: keep cash as value_cents instead of estimating avg*qty
+        let mut tx_no_mv = mk("tx-no-mv", "BUY", "3.8356", "383.57");
+        let no_mv = json!({ "currency": "EUR", "status": "SETTLED", "averagePrice": "100.00" });
+        enrich_security_transaction(&mut tx_no_mv, &no_mv, &linked, &names);
+        assert_eq!(tuple(&tx_no_mv), (100_00, 383_57, 0, 0));
+
+        // 6. Inconsistent marketValuation and currency mismatch leave monetary fields unchanged
+        let mut tx_bad = mk("tx-bad", "BUY", "3.8356", "385.10");
+        let bad = json!({ "currency": "EUR", "status": "SETTLED", "averagePrice": "100.00",
+            "tradeTransactionAmounts": { "marketValuation": "999.00", "taxAmount": "1.54" } });
+        enrich_security_transaction(&mut tx_bad, &bad, &linked, &names);
+        assert_eq!(tuple(&tx_bad), (100_00, 385_10, 0, 0));
+
+        let mut tx_fx = mk("tx-fx", "BUY", "3.8356", "385.10");
+        let mut usd = detail_ftt.clone();
+        usd["currency"] = json!("USD");
+        enrich_security_transaction(&mut tx_fx, &usd, &linked, &names);
+        assert_eq!(tuple(&tx_fx), (100_40, 385_10, 0, 0));
+    }
+
+    #[test]
+    fn enriches_cash_distributions_and_linked_isin_informatively() {
+        const ISIN: &str = "IE00BK5BQT80";
+        const ETF: &str = "Synthetic World ETF";
+        let names: HashMap<String, String> = [(ISIN.into(), ETF.into())].into();
+        let linked: HashMap<String, (String, String)> =
+            [("tx-sell-1".into(), (ISIN.into(), ETF.into()))].into();
+        let cash = |id: &str, kind: &str, isin: &str, amount: &str| {
+            let item = json!({
+                "__typename": "BrokerCashTransactionSummary", "id": id, "currency": "EUR",
+                "type": "CASH_TRANSACTION", "cashTransactionType": kind, "status": "SETTLED",
+                "isCancellation": false, "lastEventDateTime": "2026-11-14T09:00:00Z",
+                "description": "", "relatedIsin": isin, "amount": amount
+            });
+            map_security_transaction("sc:depot:p1", &item, &names).unwrap()
+        };
+
+        // DISTRIBUTION: sddiDetails.fee + taxDetails.taxAmount; value_cents stays net payout
+        let dist_detail = json!({
+            "currency": "EUR",
+            "sddiDetails": { "fee": "1.00", "grossAmount": "100.00" },
+            "taxDetails": { "grossAmount": "100.00", "taxAmount": "25.37" }
+        });
+        let mut tx = cash("tx-dist-1", "DISTRIBUTION", ISIN, "73.63");
+        enrich_security_transaction(&mut tx, &dist_detail, &linked, &names);
+        assert_eq!(
+            (
+                tx.transaction.value_cents,
+                tx.transaction.fees_cents,
+                tx.transaction.taxes_cents,
+                tx.cash_external_id.as_str()
+            ),
+            (73_63, 1_00, 25_37, "sc:tx-dist-1")
+        );
+
+        // DISTRIBUTION: gross 100, fee 1 in cash (99.00), tax booked separately -> taxes stay 0
+        let mut tx = cash("tx-dist-sep-tax", "DISTRIBUTION", ISIN, "99.00");
+        enrich_security_transaction(&mut tx, &dist_detail, &linked, &names);
+        assert_eq!(
+            (
+                tx.transaction.value_cents,
+                tx.transaction.fees_cents,
+                tx.transaction.taxes_cents
+            ),
+            (99_00, 1_00, 0)
+        );
+
+        // DISTRIBUTION paid gross (fee/tax separate) -> fees/taxes stay 0
+        let mut tx = cash("tx-dist-gross", "DISTRIBUTION", ISIN, "100.00");
+        enrich_security_transaction(&mut tx, &dist_detail, &linked, &names);
+        assert_eq!(
+            (
+                tx.transaction.value_cents,
+                tx.transaction.fees_cents,
+                tx.transaction.taxes_cents
+            ),
+            (100_00, 0, 0)
+        );
+
+        // DISTRIBUTION without grossAmount -> nothing adopted
+        let no_gross = json!({
+            "currency": "EUR",
+            "sddiDetails": { "fee": "1.00" },
+            "taxDetails": { "taxAmount": "25.37" }
+        });
+        let mut tx = cash("tx-dist-nogross", "DISTRIBUTION", ISIN, "73.63");
+        enrich_security_transaction(&mut tx, &no_gross, &linked, &names);
+        assert_eq!(
+            (
+                tx.transaction.value_cents,
+                tx.transaction.fees_cents,
+                tx.transaction.taxes_cents
+            ),
+            (73_63, 0, 0)
+        );
+
+        // ISIN-less TAX resolves ISIN/name via linkedTransactions; cash_external_id stays sc:{id}
+        let mut tx = cash("tx-tax-1", "TAX", "", "-25.00");
+        let tax_detail = json!({
+            "currency": "EUR",
+            "taxDetails": { "grossAmount": "100.00", "taxAmount": "25.00" },
+            "linkedTransactions": [{ "id": "tx-sell-1" }]
+        });
+        enrich_security_transaction(&mut tx, &tax_detail, &linked, &names);
+        assert_eq!(
+            (
+                tx.transaction.isin.as_str(),
+                tx.transaction.name.as_str(),
+                tx.transaction.value_cents,
+                tx.transaction.taxes_cents,
+                tx.cash_external_id.as_str()
+            ),
+            (ISIN, ETF, 25_00, 0, "sc:tx-tax-1")
+        );
     }
 }
