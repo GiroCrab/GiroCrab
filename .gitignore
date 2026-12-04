@@ -149,3 +149,8 @@ GiroCrabAndroid/app/src/main/generated/
 !/.claude/skills/
 !/.claude/skills/**
 **/settings.local.json
+
+# cargo-fuzz
+girocrab-core/fuzz/corpus/
+girocrab-core/fuzz/artifacts/
+girocrab-core/fuzz/Cargo.lock

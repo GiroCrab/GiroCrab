@@ -371,6 +371,11 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str)> {
             "berghaus berghauscie cie wein weine weindepot weininvestment wine fine wine",
         ),
         (
+            ConnectorKind::Raisin,
+            "Raisin / WeltSparen",
+            "raisin weltsparen raisin bank tagesgeld festgeld kuendigungsgeld sparen etf anlage",
+        ),
+        (
             ConnectorKind::SchwaebischHall,
             "Schwäbisch Hall",
             "schwaebisch bsh bausparvertrag bauspar",

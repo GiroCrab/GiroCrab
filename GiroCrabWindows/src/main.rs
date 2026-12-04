@@ -2795,7 +2795,16 @@ fn main() -> Result<(), slint::PlatformError> {
         // Privacy mode: only the rendering changes; the cached rows stay as they are.
         let (weak, vault) = (win.as_weak(), vault.clone());
         win.on_privacy_changed(move || {
-            let (Some(win), Some(v)) = (weak.upgrade(), vault.lock().unwrap().clone()) else {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            // The named result of the last database import leaves the dialog for good, also
+            // while the vault is locked: switching privacy off again must not bring names back.
+            if privacy_on(&win) {
+                win.global::<SettingsImportState>()
+                    .set_db_info_named(slint::SharedString::new());
+            }
+            let Some(v) = vault.lock().unwrap().clone() else {
                 return;
             };
             refunds_ui::privacy_changed(&win, v.clone());

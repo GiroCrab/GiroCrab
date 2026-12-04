@@ -33,7 +33,7 @@ AppMenu {
 
     /// „Neue Kategorie …“ (#366): the new category under `parentID` is assigned to the targets.
     function create(parentID) {
-        AppModel.newCategoryRequest = { parent: parentID, bookingIDs: targets.map(b => b.id) }
+        AppModel.newCategoryRequest = { parent: parentID, bookings: targets }
     }
 
     property Component itemComponent: Component { AppMenuItem { property var categoryID: null } }

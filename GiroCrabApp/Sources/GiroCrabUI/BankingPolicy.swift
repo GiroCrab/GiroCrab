@@ -175,6 +175,7 @@ public struct BankingGate: Equatable, Sendable {
         case "unioninvestment": base = "Union Investment"
         case "airplus": base = "AirPlus"
         case "berghauscie": base = "Berghaus & Cie (Weindepot)"
+        case "raisin": base = "Raisin / WeltSparen"
         case "easybank": base = "easybank"
         case "fin4u": base = "Alte Leipziger"
         case "volkswagenbank": base = "Volkswagen Bank"

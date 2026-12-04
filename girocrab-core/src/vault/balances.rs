@@ -30,12 +30,13 @@ pub(crate) const COUNTED_FROM: &str = "FROM transactions t JOIN accounts a ON a.
      LEFT JOIN opening_balances o ON o.account_id = a.id AND o.opening_cents IS NOT NULL";
 
 /// SQL condition over `COUNTED_FROM`: booking `t` moves the balance of its account.
+/// Only bookings in the account's own currency (or empty currency) ever move its balance (#2335).
 pub(crate) fn counts_sql() -> String {
     format!(
-        "(CASE WHEN {DERIVED_SQL}
-              THEN (t.currency = '' OR upper(t.currency) = upper(a.currency))
-                   AND (o.opening_date IS NULL OR o.opening_date = '' OR t.booking_date >= o.opening_date)
-              ELSE NOT ({PENDING_SQL}) END)"
+        "((t.currency = '' OR upper(t.currency) = upper(a.currency))
+          AND CASE WHEN {DERIVED_SQL}
+                   THEN (o.opening_date IS NULL OR o.opening_date = '' OR t.booking_date >= o.opening_date)
+                   ELSE NOT ({PENDING_SQL}) END)"
     )
 }
 
@@ -52,8 +53,11 @@ pub(crate) fn booked_after(
     }
     Ok(db.query_row(
         &format!(
-            "SELECT COALESCE(SUM(t.amount_cents), 0) FROM transactions t
-              WHERE t.account_id = ?1 AND t.booking_date > ?2 AND t.deleted_ms IS NULL AND NOT ({PENDING_SQL})"
+            "SELECT COALESCE(SUM(t.amount_cents), 0)
+               FROM transactions t JOIN accounts a ON a.id = t.account_id
+              WHERE t.account_id = ?1 AND t.booking_date > ?2 AND t.deleted_ms IS NULL
+                AND NOT ({PENDING_SQL})
+                AND (t.currency = '' OR upper(t.currency) = upper(a.currency))"
         ),
         params![account_id, date],
         |r| r.get(0),

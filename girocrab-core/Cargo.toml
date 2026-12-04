@@ -19,6 +19,8 @@ unsafe_code = "deny"
 # JSON (de)serialisation of the FFI records, for front ends without UniFFI
 # bindings (GiroCrabLinux). Off for the Swift app.
 serde = []
+# Exposes `fuzz_hooks` for `girocrab-core/fuzz` (cargo-fuzz). Off in every shipped build.
+fuzzing = []
 
 [dependencies]
 uniffi = { version = "0.33", features = ["tokio"] }
