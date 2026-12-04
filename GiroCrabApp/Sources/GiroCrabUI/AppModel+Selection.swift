@@ -132,7 +132,12 @@ extension AppModel {
                     self.selectLoadedBookings()
                 }
             }
-            if !started { isSelectingAllBookings = false }
+            if started {
+                // ⌘A took over Ende's load: its completion never runs to clear the flag (#2461)
+                pendingEndMove = false
+            } else {
+                isSelectingAllBookings = false
+            }
             return
         }
         selectLoadedBookings()

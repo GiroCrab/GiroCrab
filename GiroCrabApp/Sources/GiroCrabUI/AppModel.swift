@@ -1101,7 +1101,8 @@ public final class AppModel {
     /// once it is published, not on the rows of the previous one (#1696).
     var selectAllAfterReload = false
     /// Ende waits for the rest of the list (`moveSelectionToEnd`); a newer selection cancels its
-    /// final move, also one that comes back to the same row (#2372).
+    /// final move, also one that comes back to the same row (#2372), and so does ⌘A, which takes
+    /// over its load (#2461).
     @ObservationIgnored var pendingEndMove = false
     /// The filter the list on screen was loaded with: further pages continue that list,
     /// even when `listFilter` already describes the next one (#1696).
