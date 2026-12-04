@@ -20,12 +20,12 @@ import UIKit
 extension View {
     func capturableSheet<Content: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil,
                                         @ViewBuilder content: @escaping () -> Content) -> some View {
-        sheet(isPresented: isPresented, onDismiss: onDismiss) { content().reportCapturable() }
+        modifier(SchemedSheet(isPresented: isPresented, onDismiss: onDismiss) { content().reportCapturable() })
     }
 
     func capturableSheet<Item: Identifiable, Content: View>(item: Binding<Item?>, onDismiss: (() -> Void)? = nil,
                                                             @ViewBuilder content: @escaping (Item) -> Content) -> some View {
-        sheet(item: item, onDismiss: onDismiss) { content($0).reportCapturable() }
+        modifier(SchemedItemSheet(item: item, onDismiss: onDismiss) { content($0).reportCapturable() })
     }
 
     func capturablePopover<Content: View>(isPresented: Binding<Bool>,
@@ -39,6 +39,56 @@ extension View {
 
     /// For content presented some other way (a `UIHostingController`).
     func reportCapturable() -> some View { modifier(ReportDialogContent()) }
+}
+
+/// iOS: a sheet can keep the dark appearance of the brand start screen while
+/// the view that presents it is already light (the window's scheme changes
+/// from dark to the effective one once the vault is open). So every sheet is
+/// pinned to the scheme of its presenter. macOS sheets follow their window.
+private struct SchemedSheet<Sheet: View>: ViewModifier {
+    @Environment(\.schemeOutsideHeaderBand) private var outsideBand
+    @Environment(\.colorScheme) private var scheme
+    let isPresented: Binding<Bool>
+    let onDismiss: (() -> Void)?
+    let sheet: () -> Sheet
+
+    init(isPresented: Binding<Bool>, onDismiss: (() -> Void)?, @ViewBuilder sheet: @escaping () -> Sheet) {
+        self.isPresented = isPresented
+        self.onDismiss = onDismiss
+        self.sheet = sheet
+    }
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: isPresented, onDismiss: onDismiss) { sheet().following(outsideBand ?? scheme) }
+    }
+}
+
+private struct SchemedItemSheet<Item: Identifiable, Sheet: View>: ViewModifier {
+    @Environment(\.schemeOutsideHeaderBand) private var outsideBand
+    @Environment(\.colorScheme) private var scheme
+    let item: Binding<Item?>
+    let onDismiss: (() -> Void)?
+    let sheet: (Item) -> Sheet
+
+    init(item: Binding<Item?>, onDismiss: (() -> Void)?, @ViewBuilder sheet: @escaping (Item) -> Sheet) {
+        self.item = item
+        self.onDismiss = onDismiss
+        self.sheet = sheet
+    }
+
+    func body(content: Content) -> some View {
+        content.sheet(item: item, onDismiss: onDismiss) { sheet($0).following(outsideBand ?? scheme) }
+    }
+}
+
+private extension View {
+    @ViewBuilder func following(_ scheme: ColorScheme) -> some View {
+        #if os(iOS)
+        preferredColorScheme(scheme)
+        #else
+        self
+        #endif
+    }
 }
 
 /// The redaction of a running capture for views outside the main window's
