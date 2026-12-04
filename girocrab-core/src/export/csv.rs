@@ -597,7 +597,8 @@ mod tests {
         assert_eq!(file.booking_count, 1);
         assert_eq!(file.text.lines().count(), 2);
         assert!(
-            file.text.ends_with(";Lebensmittel;-60,00;EUR;;\r\n"),
+            file.text
+                .ends_with(";Lebensmittel;-60,00;EUR;350,00;350,00\r\n"),
             "{file:?}"
         );
 
@@ -605,13 +606,50 @@ mod tests {
         scoped.filter.scope = BookingScope::Investments;
         let file = vault.export_booking_csv(scoped).unwrap();
         assert_eq!(file.text.lines().count(), 2);
-        assert!(file.text.ends_with(";Depot;-100,00;EUR;;\r\n"), "{file:?}");
+        assert!(
+            file.text.ends_with(";Depot;-100,00;EUR;350,00;350,00\r\n"),
+            "{file:?}"
+        );
 
-        let mut uncategorized = request;
+        let mut uncategorized = request.clone();
         uncategorized.filter.uncategorized_only = true;
         let file = vault.export_booking_csv(uncategorized).unwrap();
         assert_eq!(file.text.lines().count(), 2);
-        assert!(file.text.ends_with(";;10,00;EUR;;\r\n"), "{file:?}");
+        assert!(
+            file.text.ends_with(";;10,00;EUR;350,00;350,00\r\n"),
+            "{file:?}"
+        );
+
+        // A filter keeps the balances of ordinary bookings as well.
+        vault
+            .save_manual_booking(
+                account,
+                None,
+                ManualBookingSetup {
+                    booking_date: crate::dates::iso(crate::dates::today() - crate::dates::days(1)),
+                    amount_cents: -2_000,
+                    counterparty: "Bäckerei".into(),
+                    purpose: String::new(),
+                    category_id: Some(groceries),
+                    note: String::new(),
+                },
+            )
+            .unwrap();
+        let mut plain = request;
+        plain.booking_ids = None;
+        plain.filter.category_id = Some(groceries);
+        let file = vault.export_booking_csv(plain).unwrap();
+        let lines: Vec<_> = file.text.lines().collect();
+        assert_eq!(lines.len(), 3, "{file:?}");
+        let line = |name: &str| lines.iter().find(|l| l.contains(name)).unwrap();
+        assert!(
+            line("Kassenprobe").ends_with(";Lebensmittel;-60,00;EUR;330,00;330,00"),
+            "{file:?}"
+        );
+        assert!(
+            line("Bäckerei").ends_with(";Lebensmittel;-20,00;EUR;480,00;480,00"),
+            "{file:?}"
+        );
     }
 
     #[test]

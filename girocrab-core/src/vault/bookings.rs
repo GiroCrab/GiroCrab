@@ -2204,9 +2204,7 @@ impl Vault {
             attach_tags(&db, &mut bookings)?;
         }
         attach_matching_split_parts(&db, &mut bookings, matching.as_ref())?;
-        let balances = if !parts_filtered
-            && (request.columns.running_balance || request.columns.daily_balance)
-        {
+        let balances = if request.columns.running_balance || request.columns.daily_balance {
             super::balances::page_balances(&db, &request.filter.account_ids, &bookings)?
         } else {
             Default::default()
