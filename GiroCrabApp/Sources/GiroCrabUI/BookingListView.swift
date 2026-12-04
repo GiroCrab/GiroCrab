@@ -505,7 +505,7 @@ struct DayHeader: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, density == .compact ? 3 : 6)
-            .background(marked ? Theme.accent.opacity(0.12) : Theme.dayBand)
+            .background(marked ? AnyShapeStyle(Theme.accent.opacity(0.12)) : AnyShapeStyle(Theme.dayBand))
             Divider()
         }
         .modifier(DayCardSegment())
@@ -827,6 +827,7 @@ private struct SpiralNotebook: Shape {
 /// Exactly three elements: signet · name + subtitle · amount.
 struct BookingRow: View {
     @Environment(\.reportRedaction) private var redaction
+    @Environment(\.surfaceStyle) private var surfaceStyle
     @Environment(\.bookingDensity) private var density
     @Environment(\.textScale) private var textScale
     @Environment(AppModel.self) private var model
@@ -1117,7 +1118,9 @@ struct BookingRow: View {
             ZStack {
                 #if os(macOS)
                 // alternating row tints, like a ledger
-                (striped ? Theme.rowAlternate : Theme.row)
+                // a plain colour view, as before the colour styles: a custom `ShapeStyle` fill here
+                // hid the selection from the scroll test's snapshot on CI (#2398)
+                (striped ? Theme.surfaces(surfaceStyle).rowAlternate : Theme.surfaces(surfaceStyle).row).color
                 #endif
                 // not booked yet: diagonal hatching under the whole row
                 if booking.isPending { PendingHatch() }
