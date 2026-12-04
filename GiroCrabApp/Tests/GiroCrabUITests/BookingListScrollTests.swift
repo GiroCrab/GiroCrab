@@ -121,7 +121,7 @@ final class BookingListScrollTests: XCTestCase {
         for sv in scrollViews(content) {
             print("DIAG scroll \(type(of: sv.documentView as Any)) at \(r(sv)) clip=\(sv.contentView.bounds) doc=\(String(describing: sv.documentView?.frame.size))")
         }
-        if let id = model.selectedBookingID { print("DIAG rowFrame(\\(id))=\\(String(describing: ScrollDiag.frames[id])) lastFrame=\\(String(describing: model.visibleBookings.last.flatMap { ScrollDiag.frames[$0.id] })) all=\\(model.visibleBookings.map { "\\($0.id):\\(ScrollDiag.frames[$0.id].map { Int($0.minY) } ?? -1)" })") }
+        if let id = model.selectedBookingID { print("DIAG rowFrame(\(id))=\(String(describing: ScrollDiag.frames[id])) lastFrame=\(String(describing: model.visibleBookings.last.flatMap { ScrollDiag.frames[$0.id] })) all=\(model.visibleBookings.map { "\($0.id):\(ScrollDiag.frames[$0.id].map { Int($0.minY) } ?? -1)" })") }
         print("DIAG selected=\(String(describing: model.selectedBookingID)) last=\(String(describing: model.visibleBookings.last?.id)) count=\(model.visibleBookings.count)")
     }
 
