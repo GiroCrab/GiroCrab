@@ -776,6 +776,12 @@ struct CategoryGridCard: View {
                 Label(title, systemImage: "arrow.triangle.branch").frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered).controlSize(.large)
+            // pending bookings and loan payments linked by hand can't be split (#1662)
+            .disabled(model.splitBlockReason(for: booking) != nil)
+            if let reason = model.splitBlockReason(for: booking) {
+                Text(reason).appFont(.caption2).foregroundStyle(Theme.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Button {
                 model.openRuleEditor(from: booking)
             } label: {

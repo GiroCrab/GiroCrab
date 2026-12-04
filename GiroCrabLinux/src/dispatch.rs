@@ -212,10 +212,15 @@ fn import_key(a: &Value) -> R {
     };
     // Open vault whose key went missing from the keyring meanwhile: without the
     // previous key there is nothing to roll back to, so no rekey – the pasted
-    // key must be the one that opens the vault, and is then just stored.
+    // key must match the open vault, and is then just stored.
     let Ok(previous) = crate::vault_key::unlock(false) else {
-        let _ = own.checkpoint();
-        return restore_key(&key);
+        if !own.matches_key(&key) {
+            return Err(crate::i18n::tr(
+                "Der Schlüssel passt nicht zu diesem Tresor.",
+            ));
+        }
+        crate::vault_key::store(&key)?;
+        return ok(());
     };
     own.rekey(key.to_vec()).map_err(|e| e.to_string())?;
     if let Err(e) = crate::vault_key::store(&key) {
@@ -1719,6 +1724,11 @@ fn fresh_demo_path(setting: Option<&str>) -> std::path::PathBuf {
     }
 }
 
+/// Monotonic suffix so each throw-away demo open gets its own temp file and
+/// never collides on the advisory vault lock with a background worker still
+/// holding an `Arc<Vault>` to the previous demo.
+static DEMO_OPEN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// `AppModel.makeDemoVault`: throw-away vault in the temp dir with fixed key.
 fn open_demo(fresh: bool) -> R {
     // a missing prepared vault is refused before anything is stopped: the own vault stays as it was
@@ -1727,9 +1737,31 @@ fn open_demo(fresh: bool) -> R {
     // the socket never serves the demo (AppModel+LocalApi.swift › localApiTarget)
     crate::local_api::stop();
     remove_quicklook_files();
-    let path = fresh_demo_path(setting.as_deref());
+    if let Some(ref prep) = prepared {
+        let same =
+            |a: &std::path::Path, b: &std::path::Path| match (a.canonicalize(), b.canonicalize()) {
+                (Ok(x), Ok(y)) => x == y,
+                _ => a == b,
+            };
+        let already_open = VAULT.lock().unwrap().as_ref().is_some_and(|active| {
+            same(
+                std::path::Path::new(active.path()),
+                std::path::Path::new(prep),
+            )
+        });
+        if already_open {
+            return ok(());
+        }
+    }
+    let base = fresh_demo_path(setting.as_deref());
+    let seq = DEMO_OPEN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stem = base
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("GiroCrab-Demo");
+    let path = base.with_file_name(format!("{stem}-{}-{seq}.girocrab", std::process::id()));
     if prepared.is_none() {
-        for suffix in ["", "-wal", "-shm"] {
+        for suffix in ["", "-wal", "-shm", ".lock"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
     }
@@ -2109,6 +2141,7 @@ vault_methods! {
     // bookings
     count_transactions(filter) list_transactions(filter)
     set_transaction_category(transaction_id, category_id)
+    replace_split_with_category(transaction_id, category_id)
     set_transaction_checked(transaction_id, checked)
     set_checked_for_ids(ids, checked)
     update_transaction_note(transaction_id, note)
@@ -3357,6 +3390,27 @@ mod tests {
         assert_eq!(saved["parts"][0]["amount_cents"], amounts[0]);
         assert_eq!(saved["parts"][1]["amount_cents"], amounts[1]);
         assert_eq!(saved["stored_parts_differ"], false);
+        // a split booking gets a category only by giving up its split (#1662)
+        assert!(
+            dispatch_vault(
+                &v,
+                "set_transaction_category",
+                &json!({ "transaction_id": b["id"], "category_id": cat["id"] })
+            )
+            .unwrap()
+            .is_err()
+        );
+        call(
+            "replace_split_with_category",
+            json!({ "transaction_id": b["id"], "category_id": cat["id"] }),
+        );
+        assert_eq!(
+            call(
+                "list_transaction_splits",
+                json!({ "transaction_id": b["id"] })
+            ),
+            json!([])
+        );
         call("delete_category", json!({ "id": cat["id"] }));
         assert_eq!(
             call_json("parse_amount_to_cents", r#"{"text":"1.234,56"}"#),

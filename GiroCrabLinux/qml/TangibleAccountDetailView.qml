@@ -72,13 +72,11 @@ AssetAccountFrame {
         // the same chart as the depots (735f8de): the days before the first holding are no values
         chartContent: {
             const r = AppModel.periodRange()
-            let points
-            if (tv.item) {
-                // Trim only zeros before acquisition, even when the period starts after sale.
-                points = DepotValueHistory.inPeriod(DepotValueHistory.assetPoints(AppModel.selectedAssetHistory), r[0], r[1])
-            } else if (!AppModel.isLoadingSelection) points = DepotValueHistory.assetPoints(AppModel.history)
+            let history
+            if (tv.item) history = AppModel.selectedAssetHistory.filter(p => (r[0] === null || p.date >= r[0]) && (r[1] === null || p.date <= r[1]))
+            else if (!AppModel.isLoadingSelection) history = AppModel.history
             else return { kind: "loading" }
-            return { kind: "depot", points: points, from: r[0], to: r[1] }
+            return { kind: "depot", points: DepotValueHistory.assetPoints(history), from: r[0], to: r[1] }
         }
         chartFootnote: DepotValueHistory.footnote
         subtitle: [

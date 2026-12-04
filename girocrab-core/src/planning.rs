@@ -240,8 +240,46 @@ impl Vault {
                 "Eine Splitbuchung braucht mindestens zwei Teilbeträge ungleich 0.",
             )));
         }
+        if !splits.is_empty() {
+            check_splittable(&db, transaction_id)?;
+        }
         let tx = db.transaction()?;
         store_splits(&tx, transaction_id, &splits)?;
+        if !splits.is_empty() {
+            // the parts carry the categories now: the booking keeps no category and no loan
+            // link of its own (#1662); only this booking changed, not every split booking
+            enforce_split_rules_for(&tx, transaction_id)?;
+        } else {
+            // a loan link the split took away comes back
+            crate::loans::apply_loan_rules_for(&tx, transaction_id)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Removes the split of a booking and gives it `category_id` (or none), in one step: a
+    /// booking has either its own category or a split (#1662). For the question the apps ask
+    /// when a split booking gets a category.
+    pub fn replace_split_with_category(
+        &self,
+        transaction_id: i64,
+        category_id: Option<i64>,
+    ) -> Result<(), CoreError> {
+        let mut db = self.db()?;
+        if split_booking_amount(&db, transaction_id)? == 0 {
+            return Err(CoreError::invalid(tr(
+                "Eine Splitbuchung braucht mindestens zwei Teilbeträge ungleich 0.",
+            )));
+        }
+        let tx = db.transaction()?;
+        // checked before the parts go: a failed check leaves the split as it was
+        if let Some(category) = category_id {
+            ensure_live_category(&tx, category)?;
+        }
+        store_splits(&tx, transaction_id, &[])?;
+        crate::vault::bookings::write_manual_category(&tx, transaction_id, category_id)?;
+        // a loan link the split took away comes back (#1662)
+        crate::loans::apply_loan_rules_for(&tx, transaction_id)?;
         tx.commit()?;
         Ok(())
     }
@@ -764,19 +802,8 @@ pub(crate) fn store_splits(
     id: i64,
     lines: &[TransactionSplitInput],
 ) -> Result<(), CoreError> {
-    // a part never names a deleted category: its row stays, so the foreign key alone lets it
-    // pass (CodeRabbit #1855)
     for category in lines.iter().filter_map(|l| l.category_id) {
-        let live: bool = conn
-            .prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM categories WHERE id = ?1 AND deleted_ms IS NULL)",
-            )?
-            .query_row([category], |r| r.get(0))?;
-        if !live {
-            return Err(CoreError::NotFound {
-                what: trf("Kategorie {0}", &[&category]),
-            });
-        }
+        ensure_live_category(conn, category)?;
     }
     let existing = conn
         .prepare_cached("SELECT uuid FROM transaction_splits WHERE transaction_id=?1")?
@@ -878,6 +905,112 @@ pub(crate) fn derive_split_uuids(conn: &rusqlite::Connection, id: i64) -> Result
         )?;
     }
     Ok(())
+}
+
+/// Why `transaction_id` can't be split, if it can't (#1662): a booking the bank has not booked
+/// yet changes or disappears with the booked one, and a payment linked to a loan by hand counts
+/// as one whole loan payment.
+pub(crate) fn check_splittable(
+    conn: &rusqlite::Connection,
+    transaction_id: i64,
+) -> Result<(), CoreError> {
+    let (pending, loan): (bool, bool) = conn.query_row(
+        &format!(
+            "SELECT COALESCE({}, 0), EXISTS(SELECT 1 FROM loan_links l WHERE l.transaction_id = t.id AND l.source = 'manual')
+               FROM transactions t WHERE t.id = ?1",
+            crate::vault::PENDING_SQL
+        ),
+        [transaction_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if pending {
+        return Err(CoreError::invalid(tr(
+            "Vorgemerkte Buchungen lassen sich erst aufteilen, wenn die Bank sie gebucht hat.",
+        )));
+    }
+    if loan {
+        return Err(CoreError::invalid(tr(
+            "Die Buchung ist einem Darlehen zugeordnet. Heben Sie die Zuordnung auf, bevor Sie sie aufteilen.",
+        )));
+    }
+    Ok(())
+}
+
+/// A booking has either its own category or a split, and a split booking no loan link
+/// (#1662). Repairs what device merges, imports and older versions left (called after those,
+/// not after every rules run: a fetch creates neither parts nor categories on split bookings,
+/// and the sweep reads every split booking, ~90 ms on 3,800 of them): a split booking
+/// loses its own category, a link a rule made is dropped (rules skip split bookings, and link
+/// it again once the split is gone), one made by hand becomes an exclusion. The parts decide.
+/// No clock: every device derives the same after a merge. The cleared category is stamped
+/// past both its old stamp and the split's (a tie would let "has a category" win the merge),
+/// so an older copy of it from another device can't come back once the split is removed. The
+/// WHERE clause makes that happen once per booking.
+pub(crate) fn enforce_split_rules(conn: &rusqlite::Connection) -> Result<(), CoreError> {
+    enforce_split_rules_on(conn, "(SELECT transaction_id FROM transaction_splits)")
+}
+
+/// `enforce_split_rules` for one booking, after a write that could break the rules for it only.
+pub(crate) fn enforce_split_rules_for(
+    conn: &rusqlite::Connection,
+    transaction_id: i64,
+) -> Result<(), CoreError> {
+    enforce_split_rules_on(
+        conn,
+        &format!(
+            "(SELECT transaction_id FROM transaction_splits WHERE transaction_id = {transaction_id})"
+        ),
+    )
+}
+
+/// `enforce_split_rules` for the bookings `split` selects (SQL that yields booking ids).
+pub(crate) fn enforce_split_rules_on(
+    conn: &rusqlite::Connection,
+    split: &str,
+) -> Result<(), CoreError> {
+    conn.execute(
+        &format!(
+            "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none',
+                    category_ms = MAX(category_ms + 1, splits_ms)
+              WHERE category_id IS NOT NULL AND id IN {split}"
+        ),
+        [],
+    )?;
+    // vaults from before the loan feature (schema 9 adds the table)
+    if !crate::schema::has_table(conn, "main", "loan_links")? {
+        return Ok(());
+    }
+    let dropped = conn.execute(
+        &format!("DELETE FROM loan_links WHERE source = 'rule' AND transaction_id IN {split}"),
+        [],
+    )?;
+    let excluded = conn.execute(
+        &format!(
+            "UPDATE loan_links SET source = 'excluded' WHERE source = 'manual' AND transaction_id IN {split}"
+        ),
+        [],
+    )?;
+    if dropped + excluded > 0 {
+        crate::loans::refresh_all(conn)?;
+    }
+    Ok(())
+}
+
+/// A part or a booking never gets a deleted category: its row stays, so the foreign key alone
+/// lets it pass (CodeRabbit #1855).
+fn ensure_live_category(conn: &rusqlite::Connection, category: i64) -> Result<(), CoreError> {
+    let live: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM categories WHERE id = ?1 AND deleted_ms IS NULL)",
+        )?
+        .query_row([category], |r| r.get(0))?;
+    if live {
+        Ok(())
+    } else {
+        Err(CoreError::NotFound {
+            what: trf("Kategorie {0}", &[&category]),
+        })
+    }
 }
 
 /// A booking turned into a split booking by an import keeps no category of its
@@ -1316,13 +1449,23 @@ mod tests {
         let cats = v.list_categories(None, None).unwrap();
         let own = |cid| cats.iter().find(|c| c.id == cid).unwrap().own_total_cents;
         assert_eq!((own(a), own(b)), (-1_000, -2_000));
-        // clearing restores the parent category
+        // splitting took the booking's own category (#1662): clearing the split leaves none,
+        // and the category comes back only when it is set again, in one step
         v.set_transaction_splits(id, vec![]).unwrap();
-        let cats = v.list_categories(None, None).unwrap();
-        assert_eq!(
-            cats.iter().find(|c| c.id == a).unwrap().own_total_cents,
-            -3_000
-        );
+        let own_a = |v: &Vault| {
+            v.list_categories(None, None)
+                .unwrap()
+                .iter()
+                .find(|c| c.id == a)
+                .unwrap()
+                .own_total_cents
+        };
+        assert_eq!(own_a(&v), 0);
+        v.set_transaction_splits(id, vec![inp(a, -1_000), inp(b, -2_000)])
+            .unwrap();
+        v.replace_split_with_category(id, Some(a)).unwrap();
+        assert!(v.list_transaction_splits(id).unwrap().is_empty());
+        assert_eq!(own_a(&v), -3_000);
         assert!(v.set_transaction_splits(9_999, vec![]).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }

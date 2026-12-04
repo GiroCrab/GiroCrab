@@ -293,3 +293,51 @@ fn legacy_advanzia_hold_never_changes_a_reported_balance_or_running_history() {
             .is_empty()
     );
 }
+
+#[test]
+fn foreign_currency_booking_on_bank_account_never_moves_its_balance() {
+    let v = vault("rb-fx-bank-balance");
+    let a = account(&v, "Giro", Some((100_000, "2026-03-02")));
+    let earlier = add(&v, a, "eur-0", "2026-03-01", -1_000);
+    let eur = add(&v, a, "eur-1", "2026-03-02", -5_000);
+    let fx_same_day = add(&v, a, "usd-1", "2026-03-02", -9_999);
+    let fx_later = add(&v, a, "usd-2", "2026-03-03", -8_888);
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE transactions SET currency = 'USD' WHERE id IN (?1, ?2)",
+            rusqlite::params![fx_same_day, fx_later],
+        )
+        .unwrap();
+        assert_eq!(super::booked_after(&db, a, "2026-03-02").unwrap(), 0);
+        assert_eq!(
+            super::booked_per_day(&db, &[a], "2026-03-01", None).unwrap(),
+            HashMap::from([("2026-03-02".to_string(), -5_000)])
+        );
+        // card_open_balance also ignores foreign-currency rows on a EUR card
+        assert_eq!(
+            crate::connectors::card_open_balance(&db, a).unwrap(),
+            Some(-5_000 - 1_000)
+        );
+    }
+    let p = page(
+        &v,
+        BookingFilter {
+            account_ids: vec![a],
+            ..Default::default()
+        },
+    );
+    let bal = after(&p);
+    assert_eq!(bal[&fx_later], 100_000);
+    assert_eq!(bal[&fx_same_day], 100_000);
+    assert_eq!(bal[&eur], 100_000);
+    assert_eq!(bal[&earlier], 105_000);
+    assert_eq!(
+        days(&p),
+        vec![
+            ("2026-03-03".into(), 100_000),
+            ("2026-03-02".into(), 100_000),
+            ("2026-03-01".into(), 105_000),
+        ]
+    );
+}

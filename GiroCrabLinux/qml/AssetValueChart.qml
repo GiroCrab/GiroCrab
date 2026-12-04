@@ -53,12 +53,12 @@ ColumnLayout {
         Layout.fillWidth: true; Layout.preferredHeight: 84
         points: vc.drawsChart ? vc.points : []
         currency: vc.currency
-        period: vc.content.kind === "depot" && (vc.content.from || (vc.content.to && vc.points.length > 0))
-                ? [Fmt.date(vc.content.from || vc.points[0].date), vc.content.to ? Fmt.date(vc.content.to) : new Date()] : null
+        period: vc.content.kind === "depot" && vc.content.from
+                ? [Fmt.date(vc.content.from), vc.content.to ? Fmt.date(vc.content.to) : new Date()] : null
         Sensitive { amounts: true }
     }
     readonly property string startNote: drawsChart ? DepotValueHistory.startNote(points, content.from) : ""
-    readonly property string coverageNote: points.length > 0 ? DepotValueHistory.coverageNote(points) : ""
+    readonly property string coverageNote: drawsChart ? DepotValueHistory.coverageNote(points) : ""
     Text { visible: vc.startNote !== ""; text: vc.startNote; font.pixelSize: Theme.caption2; color: Theme.secondary }
     Note { visible: vc.coverageNote !== ""; symbol: "chart.line.uptrend.xyaxis"; text: vc.coverageNote }
     Note { visible: vc.drawsChart && vc.excludedNote !== ""; symbol: "dollarsign.circle"; text: vc.excludedNote }

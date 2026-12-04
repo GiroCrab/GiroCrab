@@ -471,7 +471,14 @@ fun GiroCrabRoot(
                           )
                         }
                         MainTab.Analytics -> AnalyticsScreen(state, vm, onShowBookings = { tab = MainTab.Bookings })
-                        MainTab.Payments -> PaymentsScreen(state = state, onSubmitTransfer = vm::submitTransfer)
+                        MainTab.Payments -> PaymentsScreen(
+                            state = state,
+                            onSubmitTransfer = vm::startTransfer,
+                            onSubmitTransferCode = vm::submitTransferCode,
+                            onConfirmTransferPayee = vm::confirmTransferPayee,
+                            onCancelTransfer = vm::cancelTransfer,
+                            onDismissTransfer = vm::dismissTransfer,
+                        )
                         MainTab.Portfolio -> Column(Modifier.fillMaxSize()) {
                           AccountsWealthToggle(portfolio = true, onSelect = { tab = if (it) MainTab.Portfolio else MainTab.Accounts })
                           PortfolioAndAssetsScreen(

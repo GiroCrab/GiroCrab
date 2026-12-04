@@ -759,6 +759,13 @@ pub trait BankConnector: Send {
         ctx: &ConnectContext,
         response: ChallengeResponse,
     ) -> CoreResult<Phase>;
+    /// The code challenge every login of this connector sends (SMS, e-mail),
+    /// because no session outlives a sync. An automatic sync stops with it
+    /// before `begin`, so the bank sends no code nobody asked for (#2382).
+    /// `None`: a login can get by without the user.
+    fn login_code_challenge(&self) -> Option<Challenge> {
+        None
+    }
     /// Download accounts + transactions (only valid after `Ready`).
     async fn fetch(&mut self, ctx: &ConnectContext) -> CoreResult<FetchResult>;
     /// Close the bank session (FinTS dialog end, logout). Best effort.
