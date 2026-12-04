@@ -188,6 +188,62 @@ fn date_gate(item: &Value, since: &str) -> DateGate {
     }
 }
 
+/// Ergebnis einer abgerufenen Broker-Seite.
+struct PageOutcome {
+    /// Auf der Seite neu gebildete Buchungen.
+    bookings: usize,
+    /// Zeilen mit vorhandenem, aber unlesbarem `lastEventDateTime`.
+    unreadable: usize,
+    /// Alle Zeilen der Seite sind älter als `since` → die Pagination endet.
+    all_older: bool,
+}
+
+/// Mappt eine Seite Broker-Items auf Buchungen und Depot-Zeilen in `out`.
+fn process_broker_page(
+    cash_ref: &str,
+    depot_ref: &str,
+    items: &[Value],
+    since: &str,
+    names: &std::collections::HashMap<String, String>,
+    out: &mut FetchResult,
+) -> PageOutcome {
+    let mut res = PageOutcome {
+        bookings: 0,
+        unreadable: 0,
+        all_older: !items.is_empty(),
+    };
+    for item in items {
+        match date_gate(item, since) {
+            DateGate::Keep => res.all_older = false,
+            DateGate::Old => continue,
+            // Unlesbare Daten hebeln den Abbruch aus: Folgeseiten können noch
+            // gültige Buchungen enthalten.
+            DateGate::Unreadable => {
+                res.all_older = false;
+                res.unreadable += 1;
+                continue;
+            }
+        }
+        if let Some(t) = map_transaction(cash_ref, item, names) {
+            out.transactions.push(t);
+            res.bookings += 1;
+        }
+        if let Some(t) = map_security_transaction(depot_ref, item, names) {
+            out.security_transactions.push(t);
+        }
+    }
+    res
+}
+
+fn push_unreadable_dates_warning(out: &mut FetchResult, count: usize) {
+    if count > 0 {
+        out.warnings.push(trf(
+            "Scalable: {0} Buchung(en) mit unlesbarem Datum wurden nicht übernommen. Falls Umsätze fehlen, bitte melden.",
+            &[&count],
+        ));
+    }
+}
+
 fn fmt_quantity(v: &Value) -> String {
     let q = v
         .as_f64()
@@ -1345,40 +1401,20 @@ impl ScalableConnector {
             if pages == 0 {
                 log(&format!("broker tx kinds: {}", kind_stats(&items)));
             }
-            let mut all_older = !items.is_empty();
-            for item in &items {
-                match date_gate(item, since) {
-                    DateGate::Keep => all_older = false,
-                    DateGate::Old => continue,
-                    DateGate::Unreadable => {
-                        unreadable_dates += 1;
-                        continue;
-                    }
-                }
-                if let Some(t) = map_transaction(&cash_ref, item, &names) {
-                    out.transactions.push(t);
-                    count += 1;
-                }
-                if let Some(t) = map_security_transaction(&depot_ref, item, &names) {
-                    out.security_transactions.push(t);
-                }
-            }
+            let page = process_broker_page(&cash_ref, &depot_ref, &items, since, &names, out);
+            count += page.bookings;
+            unreadable_dates += page.unreadable;
             pages += 1;
             cursor = more["cursor"]
                 .as_str()
                 .filter(|c| !c.is_empty())
                 .map(|c| c.to_string());
-            if cursor.is_none() || items.is_empty() || all_older || pages >= MAX_PAGES {
+            if cursor.is_none() || items.is_empty() || page.all_older || pages >= MAX_PAGES {
                 break;
             }
         }
         log(&format!("portfolio: {count} bookings in {pages} page(s)"));
-        if unreadable_dates > 0 {
-            out.warnings.push(trf(
-                "Scalable: {0} Buchung(en) mit unlesbarem Datum wurden nicht übernommen. Falls Umsätze fehlen, bitte melden.",
-                &[&unreadable_dates],
-            ));
-        }
+        push_unreadable_dates_warning(out, unreadable_dates);
         Ok(())
     }
 
@@ -2044,6 +2080,55 @@ mod tests {
             date_gate(&json!({"lastEventDateTime": null}), "2026-01-01"),
             DateGate::Old
         );
+    }
+
+    #[test]
+    fn broker_pages_keep_paging_past_unreadable_dates_and_warn() {
+        let fee = |id: &str, date: &str| {
+            json!({
+                "id": id, "status": "SETTLED", "isCancellation": false,
+                "lastEventDateTime": date, "type": "CASH_TRANSACTION",
+                "cashTransactionType": "FEE", "side": "DEBIT",
+                "amount": "-4.99", "currency": "EUR", "description": "Prime+"
+            })
+        };
+        let names = std::collections::HashMap::new();
+        let mut out = FetchResult::default();
+        // Seite 1 nur mit unlesbaren Daten: darf die Pagination nicht beenden,
+        // die Zeilen werden für die Warnung gezählt.
+        let page1 = vec![fee("f1", "2026-02-30"), fee("f2", "junk")];
+        let o1 = process_broker_page(
+            "sc:cash:p",
+            "sc:depot:p",
+            &page1,
+            "2026-01-01",
+            &names,
+            &mut out,
+        );
+        assert!(
+            !o1.all_older,
+            "unlesbare Zeilen dürfen die Pagination nicht beenden"
+        );
+        assert_eq!(o1.unreadable, 2);
+        assert_eq!(o1.bookings, 0);
+        // Seite 2 liefert die gültige Gebühr wie gewohnt.
+        let page2 = vec![fee("f3", "2026-02-28")];
+        let o2 = process_broker_page(
+            "sc:cash:p",
+            "sc:depot:p",
+            &page2,
+            "2026-01-01",
+            &names,
+            &mut out,
+        );
+        assert_eq!(o2.bookings, 1);
+        assert_eq!(out.transactions.len(), 1);
+        // Die gezählten Zeilen werden als Abruf-Warnung gemeldet.
+        push_unreadable_dates_warning(&mut out, o1.unreadable);
+        assert_eq!(out.warnings.len(), 1);
+        assert!(out.warnings[0].contains('2'));
+        push_unreadable_dates_warning(&mut out, 0);
+        assert_eq!(out.warnings.len(), 1);
     }
 
     #[tokio::test]
