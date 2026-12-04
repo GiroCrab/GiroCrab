@@ -83,8 +83,11 @@ Sheet {
             SFIcon { Layout.alignment: Qt.AlignHCenter; symbol: "doc.text"; size: 30 }
             Text { Layout.alignment: Qt.AlignHCenter; text: qsTr("Keine Dokumente"); font.pixelSize: Theme.title3 + 1; font.weight: Font.Bold; color: Theme.text }
             Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; color: Theme.secondary
-                   text: !sheet.advanzia && sheet.canFetch ? qsTr("Mit „Kontoauszüge abrufen“ lädt GiroCrab die PDF-Kontoauszüge per FinTS (ggf. mit TAN).")
-                                        : qsTr("Importierte oder abgelegte Dokumente dieses Kontos erscheinen hier.") }
+                   // not every bank with „Kontoauszüge abrufen“ uses FinTS (#2413)
+                   text: !sheet.advanzia && sheet.canFetch ? qsTr("Mit „Kontoauszüge abrufen“ lädt GiroCrab die PDF-Kontoauszüge von der Bank (ggf. mit TAN oder Freigabe).")
+                       : sheet.account !== null && sheet.account.connector === "EnableBanking"
+                           ? qsTr("Die PSD2-Schnittstelle der Banken liefert keine PDF-Kontoauszüge. Importierte oder abgelegte Dokumente dieses Kontos erscheinen hier.")
+                           : qsTr("Importierte oder abgelegte Dokumente dieses Kontos erscheinen hier.") }
             Item { Layout.fillHeight: true }
         }
         ListView {
