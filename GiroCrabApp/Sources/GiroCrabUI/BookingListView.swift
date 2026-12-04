@@ -1295,9 +1295,14 @@ private struct RowSelectionBackground: View {
     let id: Booking.ID
 
     var body: some View {
-        model.selectedBookingIDs.contains(id) ? Theme.selection : Color.clear
+        (model.selectedBookingIDs.contains(id) ? Theme.selection : Color.clear)
+            // DIAG (#2402/#2403), remove before merge: row frame in the list's visible area
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(StreamDayTracker.space)) } action: { ScrollDiag.frames[id] = $0 }
     }
 }
+
+/// DIAG (#2402/#2403), remove before merge.
+@MainActor enum ScrollDiag { static var frames: [Booking.ID: CGRect] = [:] }
 
 /// "Selected" for assistive technologies; like `RowSelectionBackground`, it keeps
 /// the selection out of the day card's dependencies.
