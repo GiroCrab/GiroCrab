@@ -396,6 +396,14 @@ extension BookingDirection: @retroactive Identifiable {
         case .expense: return String(localized: "Nur Ausgaben")
         }
     }
+    /// Label of the toolbar segments (#1866).
+    var segmentTitle: String {
+        switch self {
+        case .all: return String(localized: "Alle Umsätze")
+        case .income: return String(localized: "Eingänge")
+        case .expense: return String(localized: "Ausgänge")
+        }
+    }
 }
 
 enum StatusFilter: String, CaseIterable, Identifiable {
