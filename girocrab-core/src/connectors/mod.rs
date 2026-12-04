@@ -52,6 +52,7 @@ pub mod hanseatic;
 pub mod ibkr;
 pub mod kontist;
 pub mod monefit;
+pub(crate) mod norisbank_postbox;
 pub mod opel;
 pub mod paypal;
 pub mod paypal_nvp;
