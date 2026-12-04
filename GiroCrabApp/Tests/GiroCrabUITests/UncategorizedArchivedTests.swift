@@ -102,12 +102,14 @@ final class UncategorizedArchivedTests: XCTestCase {
         model.reloadCategories()
 
         model.showArchivedAccounts = false
+        // the count starts off the main thread; holding the main thread lets it read first, so its result waits for
+        // the main actor like a count that finished just before a write (a count stopped before reading proves less)
+        await Task.yield()
+        Thread.sleep(forTimeInterval: 0.2)
         // stands in for the newer count: any value the background count cannot produce
         let newer = model.uncategorizedCount + 1000
         model.uncategorizedFilteredCount = newer
-        for _ in 0..<50 where model.uncategorizedCount == newer {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await model.uncategorizedCountTask?.value
         XCTAssertEqual(model.uncategorizedCount, newer)
     }
 
