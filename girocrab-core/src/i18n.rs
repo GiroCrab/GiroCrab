@@ -512,6 +512,8 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Verrechnungskonto" => "Clearing account",
         "Kündigungsgeld" => "Notice deposit",
+        "Tagesgeld" => "Savings account",
+        "Festgeld" => "Time deposit",
         "bis" => "until",
         "Berghaus: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "Berghaus & Cie: Incomplete or invalid portal response. No data was imported."
