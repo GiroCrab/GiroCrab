@@ -640,6 +640,35 @@ struct StreamHeaderCard: View {
         }
     }
 
+    /// One-click filters (Golden Gate, #1866): the „Ohne Kategorie“ list and the status filter „Neu“.
+    @ViewBuilder
+    private var quickFilterPills: some View {
+        // like the sidebar: with a booking filter on there is no „Ohne Kategorie“ list
+        if model.scope == .all {
+            let active = model.sidebarSelection == .uncategorized
+            Button { model.toggleUncategorizedPill() } label: {
+                HStack(spacing: 3) {
+                    Text(model.uncategorizedLabel).sensitive(.labels)
+                    Text(verbatim: "(\(model.uncategorizedCount))")
+                }
+                .appFont(.caption, weight: active ? .semibold : .medium)
+                .lineLimit(1).fixedSize()
+            }
+            .buttonStyle(.plain)
+            .filterPill(active: active, amber: true)
+            .help(active ? "Zurück zur vorherigen Ansicht" : "Nur Buchungen ohne Kategorie zeigen")
+        }
+        let unchecked = model.statusFilter == .new
+        Button { model.toggleUncheckedPill() } label: {
+            Text("Nur ungeprüfte")
+                .appFont(.caption, weight: unchecked ? .semibold : .medium)
+                .lineLimit(1).fixedSize()
+        }
+        .buttonStyle(.plain)
+        .filterPill(active: unchecked)
+        .help("Nur ungeprüfte Buchungen zeigen")
+    }
+
     @ViewBuilder
     private var filterControls: some View {
         @Bindable var model = model
@@ -699,15 +728,21 @@ struct StreamHeaderCard: View {
                     categoryAccountMenu
                 }
                 amountFilterPill
+                quickFilterPills
                 naturalSearchChip
                 if model.hasActiveListFilters {
                     // all list filters at once (#840); the period is a view choice and stays
                     Button { model.resetListFilters(inBackground: true) } label: {
+                        #if os(iOS)
                         Label("Filter zurücksetzen", systemImage: "xmark.circle")
-                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                            #if os(iOS)
                             .labelStyle(.iconOnly)
-                            #endif
+                        #else
+                        // Golden Gate: a quiet underlined text link at the end of the pills
+                        Text("Filter zurücksetzen")
+                            .underline()
+                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                            .opacity(0.8)
+                        #endif
                     }
                     .buttonStyle(.borderless)
                     .help("Alle Buchungsfilter zurücksetzen")
@@ -762,24 +797,32 @@ struct StreamHeaderCard: View {
 
 /// A filter control of the header row as a pill (Golden Gate): a quiet grey rounded tile, filled
 /// with the accent colour and drawn in white while the filter narrows the list.
+/// The amber variant marks „Ohne Kategorie“: amber text on an amber tint, solid amber with dark text while active.
 private struct FilterPill: ViewModifier {
     let active: Bool
+    var amber = false
+
+    private static let amberFill = Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255)
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let text: Color = amber ? (active ? Color(red: 2 / 255, green: 6 / 255, blue: 23 / 255) : Theme.warning)
+            : (active ? .white : Theme.text)
+        let fill: Color = amber ? Self.amberFill.opacity(active ? 1 : 0.18)
+            : (active ? Theme.accent : Color(red: 128 / 255, green: 136 / 255, blue: 150 / 255).opacity(0.16))
         content
             .padding(.horizontal, 8)
             .padding(.vertical, 2)
-            .tint(active ? Color.white : nil)
-            .foregroundStyle(active ? AnyShapeStyle(Color.white) : AnyShapeStyle(Theme.text))
-            .background(shape.fill(active ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Color(red: 128 / 255, green: 136 / 255, blue: 150 / 255).opacity(0.16))))
+            .tint(active || amber ? text : nil)
+            .foregroundStyle(text)
+            .background(shape.fill(fill))
             .contentShape(shape)
             .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 
 private extension View {
-    func filterPill(active: Bool) -> some View { modifier(FilterPill(active: active)) }
+    func filterPill(active: Bool, amber: Bool = false) -> some View { modifier(FilterPill(active: active, amber: amber)) }
 }
 
 /// The period menu of the stream header and the depot view. A depot has no pay cycle, so it hides
