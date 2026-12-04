@@ -298,6 +298,14 @@ fun knownRecipients(state: AppUiState): List<KnownRecipient> {
     return (fromOrders + fromBookings).distinctBy { it.name.lowercase(Locale.ROOT) + it.iban }
 }
 
+/**
+ * One row of the suggestion list under the recipient field. Privacy mode hides the payee's name
+ * and IBAN there like everywhere else (#2499); the last four characters tell the rows apart.
+ */
+fun recipientSuggestionLabel(k: KnownRecipient, masked: Boolean): String =
+    if (masked) "•••••• · •••• •••• ${k.iban.filter { !it.isWhitespace() }.takeLast(4)}"
+    else "${k.name} · ${formatIban(k.iban)}"
+
 /** EPC-QR (GiroCode) payload: BCD/001/…; returns null if it is not a valid EPC payload. */
 data class EpcPayload(val name: String, val iban: String, val amountCents: Long?, val purpose: String)
 
@@ -876,7 +884,7 @@ private fun TransferSheet(
                 )
                 if (suggestOpen) suggestions.forEach { k ->
                     Text(
-                        "${k.name} · ${formatIban(k.iban)}",
+                        recipientSuggestionLabel(k, masked = state.privacyMode),
                         Modifier.fillMaxWidth().clickable { recipient = k.name; iban = formatIban(k.iban); suggestOpen = false }.padding(8.dp),
                         style = MaterialTheme.typography.bodyMedium,
                     )
