@@ -127,7 +127,7 @@ struct DepotDetailView: View {
     /// Anything that can change what the depot shows reloads it: the account's value, a sync, a
     /// classification, the vault itself.
     private var loadKey: String {
-        "\(account.id)-\(account.balanceCents)-\(account.balanceDate)-\(model.assetClassificationVersion)-\(syncStamp)-\(model.vaultRevision)-\(reloadToken)-\(model.cryptoStore.revision)"
+        "\(account.id)-\(account.balanceCents)-\(account.balanceDate)-\(model.assetClassificationVersion)-\(syncStamp)-\(model.vaultRevision)-\(reloadToken)-\(model.cryptoStore.revision)-\(model.manualStore.revision)"
     }
 
     var body: some View {
@@ -414,14 +414,18 @@ extension DepotDetailView {
         let positions = DepotPosition.make(data.assets)
         let shown = shownPositions(data)
         let crypto = model.isCrypto(account.id)
+        let manual = model.isManualDepot(account.id)
         if crypto { CryptoHoldingBar(accountId: account.id) }
+        if manual { ManualDepotBar(accountId: account.id) }
         if data.assets.isEmpty {
             ContentUnavailableView(
                 "Keine Positionen",
                 systemImage: crypto ? "bitcoinsign.circle" : "chart.line.uptrend.xyaxis",
                 description: crypto
                     ? Text("„Position hinzufügen …“ trägt Kürzel und Stückzahl ein.")
-                    : Text("Positionen kommen mit dem nächsten Abruf. Wertpapiergeschäfte stehen unter „Aktivitäten“, Geldbewegungen als Buchungen im Verrechnungskonto.")
+                    : manual
+                        ? Text("„Position hinzufügen …“ trägt ISIN und Stückzahl ein. Den Kurs nimmt GiroCrab aus einem Depot mit derselben ISIN.")
+                        : Text("Positionen kommen mit dem nächsten Abruf. Wertpapiergeschäfte stehen unter „Aktivitäten“, Geldbewegungen als Buchungen im Verrechnungskonto.")
             )
             .padding(.top, 30)
         } else {
@@ -441,10 +445,17 @@ extension DepotDetailView {
                                       guard let v = data.valuePosition(p) else { return }
                                       historyRequest = PositionHistoryRequest(accountId: account.id, position: v)
                                   })
-                if crypto {
+                if crypto || manual {
                     // the positions are kept by hand: their purchase price is part of the position
-                    table.ownPositions(edit: { model.cryptoStore.editor = .edit(accountId: account.id, $0) },
-                                       delete: { model.cryptoStore.deleting = .edit(accountId: account.id, $0) })
+                    let edit = { p in
+                        if manual { model.manualStore.editor = .edit(accountId: account.id, p) }
+                        else { model.cryptoStore.editor = .edit(accountId: account.id, p) }
+                    }
+                    let remove = { p in
+                        if manual { model.manualStore.deleting = .edit(accountId: account.id, p) }
+                        else { model.cryptoStore.deleting = .edit(accountId: account.id, p) }
+                    }
+                    table.ownPositions(edit: edit, delete: remove)
                 } else {
                     table.purchasePrice { p in
                         purchaseRequest = PurchasePriceRequest(accountId: account.id, isin: p.holding.isin, wkn: p.holding.wkn,

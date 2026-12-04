@@ -11688,6 +11688,17 @@
         }
       }
     },
+    "Der Depot-Bestand wurde im zuvor geöffneten Tresor angelegt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The depot holding was created in the vault that was open before."
+          }
+        }
+      }
+    },
     "Der Import wird abgebrochen …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11728,6 +11739,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The balance at the start of the date, e.g. from the oldest statement you have. Bookings from that date on are added, older ones are not. Without a date, all bookings count."
+          }
+        }
+      }
+    },
+    "Der Kurs kommt aus dem Depot mit derselben ISIN" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The price comes from the depot that holds the same ISIN"
           }
         }
       }
@@ -12922,6 +12944,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The position is removed from the holding."
+          }
+        }
+      }
+    },
+    "Die Position wird aus dem Depot entfernt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The position is removed from the depot."
           }
         }
       }
@@ -14621,6 +14654,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A depot without a bank. You enter the positions yourself; prices are fetched on request."
+          }
+        }
+      }
+    },
+    "Ein Depot ohne Bankzugang. Die Stückzahl tragen Sie ein; den Kurs nimmt GiroCrab aus dem Depot, das dieselbe ISIN hat." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A depot without a bank connection. You enter the number of shares; GiroCrab takes the price from the depot holding the same ISIN."
           }
         }
       }
@@ -19358,6 +19402,17 @@
         }
       }
     },
+    "Hat ein verbundenes Depot diese ISIN, ersetzt dessen EUR-Kurs die eigene Eingabe." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If a connected depot has this ISIN, its euro price replaces the one entered here."
+          }
+        }
+      }
+    },
     "Hauptschlüssel" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21679,6 +21734,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No database password set? Set one first in the program that created the database."
+          }
+        }
+      }
+    },
+    "Kein Depot dieses Tresors hat diese Wertpapiere." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No depot in this vault holds these securities."
           }
         }
       }
@@ -24070,6 +24136,17 @@
         }
       }
     },
+    "Kurs pro Stück (EUR, nur ohne Depot mit dieser ISIN)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Price per unit (EUR, only when no depot holds this ISIN)"
+          }
+        }
+      }
+    },
     "Kurs vom %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24121,6 +24198,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Prices could not be loaded: %@"
+          }
+        }
+      }
+    },
+    "Kurse übernehmen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apply prices"
+          }
+        }
+      }
+    },
+    "Kurse übernommen (%u)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prices taken over (%u)"
           }
         }
       }
@@ -27061,6 +27160,28 @@
         }
       }
     },
+    "Neuer Depot-Bestand" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New depot holding"
+          }
+        }
+      }
+    },
+    "Neuer Depot-Bestand …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New depot holding …"
+          }
+        }
+      }
+    },
     "Neuer Einkauf" : {
       "localizations" : {
         "de" : {
@@ -27853,6 +27974,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No accounts yet – add with + or drag here"
+          }
+        }
+      }
+    },
+    "Noch keine Position. „Position hinzufügen …“ trägt ISIN und Stückzahl ein." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No positions yet. \"Add position …\" enters the ISIN and the number of pieces."
           }
         }
       }
@@ -40064,6 +40196,17 @@
         }
       }
     },
+    "optional, sonst aus dem Depot" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "optional, otherwise from the depot"
+          }
+        }
+      }
+    },
     "optional, z. B. 999,9 oder 585" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40338,6 +40481,39 @@
         }
       }
     },
+    "z. B. 12" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "e.g. 12"
+          }
+        }
+      }
+    },
+    "z. B. 150,00" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "e.g. 150.00"
+          }
+        }
+      }
+    },
+    "z. B. 167,96" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "e.g. 167.96"
+          }
+        }
+      }
+    },
     "z. B. 30.000,00" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40415,6 +40591,17 @@
         }
       }
     },
+    "z. B. Depot im Ausland" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "e.g. depot abroad"
+          }
+        }
+      }
+    },
     "z. B. GENODEF1KS2" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40466,6 +40653,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "e.g. dealer, certificate, storage"
+          }
+        }
+      }
+    },
+    "z. B. IE00BK5BQT80" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "e.g. IE00BK5BQT80"
           }
         }
       }
@@ -41587,6 +41785,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“Maximum” goes back as far as the bank and the connection allow. Many banks require a TAN for more than 90 days. A period can be fetched again later in the connection’s settings."
+          }
+        }
+      }
+    },
+    "„Position hinzufügen …“ trägt ISIN und Stückzahl ein. Den Kurs nimmt GiroCrab aus einem Depot mit derselben ISIN." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“Add position …” enters the ISIN and the number of shares. GiroCrab takes the price from a depot holding the same ISIN."
           }
         }
       }

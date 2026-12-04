@@ -44,6 +44,8 @@ public final class AppModel {
     @ObservationIgnored let assetStore = AssetStore()
     /// Crypto holdings (#1836), see CryptoHoldingsUI.swift.
     @ObservationIgnored let cryptoStore = CryptoStore()
+    /// Depot positions kept by hand (#867), see ManualDepotUI.swift.
+    @ObservationIgnored let manualStore = ManualDepotStore()
     /// Offline accounts and manual bookings (#679, #81), see OfflineAccountsUI.swift.
     @ObservationIgnored let offlineStore = OfflineStore()
     var vaultState: VaultState = .locked {
@@ -1355,6 +1357,29 @@ public final class AppModel {
             batchDraft.rows = BatchRow.samples(50)
             openBatchTransfer()
             if name == "batch-transfer-scheduled" { batchDraft.scheduled = true }
+        case "manual-depot", "manual-depot-position":
+            // Depot positions kept by hand (#867): a depot with its own positions,
+            // or the sheet for a new one
+            Task { @MainActor [weak self] in
+                guard let self, let pin = self.pinVault(), self.isCurrent(pin) else { return }
+                guard let id = try? await pin.run({ try $0.createManualDepot(name: "Depot im Ausland") }) else { return }
+                if name == "manual-depot-position" {
+                    self.manualStore.editor = ManualPositionRequest(accountId: id)
+                } else {
+                    // VWCE: the price comes from the demo depot holding the same ISIN; the
+                    // money-market ETF is one no connection reports, so its price is typed in.
+                    try? await pin.run {
+                        try $0.saveManualPosition(accountId: id, previousIsin: nil, isin: "IE00BK5BQT80",
+                                                 name: "", quantity: 12, purchasePriceCents: 96_10, priceCents: nil)
+                        try $0.saveManualPosition(accountId: id, previousIsin: nil, isin: "IE00B3YLTY66",
+                                                 name: "iShares Core S&P 500 UCITS ETF", quantity: 8,
+                                                 purchasePriceCents: 54_50, priceCents: 60_20)
+                    }
+                }
+                // the vault can have been swapped while the demo positions were saved
+                guard self.isCurrent(pin) else { return }
+                self.manualDepotCreated(id)
+            }
         case "standing-order-delete":
             // the demo orders cannot be changed at the bank; the draft only shows what would be deleted
             if let o = try? vault?.listStandingOrders(accountIds: []).first { openStandingDemo(StandingDraft(order: o, action: .delete)) }

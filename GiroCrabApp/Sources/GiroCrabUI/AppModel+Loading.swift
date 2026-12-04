@@ -1665,6 +1665,7 @@ extension AppModel {
         reloadLoans()
         reloadAssets()
         reloadCryptoAccounts()
+        reloadManualDepots()
         reloadOfflineAccounts()
         let accounts = allAccounts
         accountsByID = Dictionary(accounts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
