@@ -1558,11 +1558,9 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(
-            page.transactions.len(),
-            3,
-            "2 own + 1 matching giro booking"
-        );
+        // the loan has bookings of its own, so the matching giro debit stays out (#1783)
+        assert_eq!(page.transactions.len(), 2, "only the 2 own bookings");
+        assert!(page.transactions.iter().all(|b| b.account_id == loan));
         let _ = std::fs::remove_file(p);
     }
 
