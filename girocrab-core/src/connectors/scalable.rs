@@ -143,7 +143,12 @@ fn local_date(v: &Value) -> String {
         if let Ok(ts) = s.parse::<jiff::Timestamp>() {
             return crate::dates::iso(crate::dates::local_date(ts));
         }
-        return s.chars().take(10).collect();
+        let d: String = s.chars().take(10).collect();
+        return if jiff::civil::Date::strptime("%Y-%m-%d", &d).is_ok() {
+            d
+        } else {
+            String::new()
+        };
     }
     if let Some(secs) = v.as_i64()
         && let Ok(ts) = jiff::Timestamp::from_second(secs)
@@ -1984,6 +1989,16 @@ mod tests {
         let c = jwt_claims(&format!("h.{payload}.s"));
         assert_eq!(c["https://de.scalable.capital/person_id"], "p-1");
         assert_eq!(jwt_claims("garbage"), Value::Null);
+    }
+
+    #[test]
+    fn local_date_rejects_invalid_calendar_dates() {
+        // Ungültige Kalenderdaten aus der API werden verworfen, nicht gespeichert.
+        assert_eq!(local_date(&json!("2026-02-30")), "");
+        assert_eq!(local_date(&json!("2026-02-30T09:15:00Z")), "");
+        assert_eq!(local_date(&json!("2026-02-28")), "2026-02-28");
+        assert_eq!(local_date(&json!("2026-02-28T09:15:00Z")), "2026-02-28");
+        assert_eq!(local_date(&json!("garbage")), "");
     }
 
     #[tokio::test]

@@ -9745,17 +9745,6 @@
         }
       }
     },
-    "Brutto · %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gross · %@"
-          }
-        }
-      }
-    },
     "Bruttobetrag" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33758,13 +33747,13 @@
         }
       }
     },
-    "Summe der erfassten Ausschüttungen vor Quellensteuer. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab." : {
+    "Summe der erfassten Ausschüttungen. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sum of the recorded distributions before withholding tax. Applies to the selected period, not to the holdings. Missing entries do not mean there were no distributions."
+            "value" : "Sum of the recorded distributions. Applies to the selected period, not to the holdings. Missing entries do not mean there were no distributions."
           }
         }
       }
