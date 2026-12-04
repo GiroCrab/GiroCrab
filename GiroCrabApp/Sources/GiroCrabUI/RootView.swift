@@ -508,7 +508,9 @@ struct MainSplitView: View {
     #else
     /// The sidebar opens on request (toolbar button): next to the detail column
     /// the booking column needs the width.
-    @State private var columns: NavigationSplitViewVisibility = .detailOnly
+    /// `--demo-sheet sidebar|icon-color…` (screenshot inventory) start with it open: the popover hangs on a row of it.
+    @State private var columns: NavigationSplitViewVisibility =
+        LaunchOptions.current.demoSheetName.map { $0 == "sidebar" || $0.hasPrefix("icon-color") } == true ? .all : .detailOnly
     @Environment(\.horizontalSizeClass) private var hSize
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize

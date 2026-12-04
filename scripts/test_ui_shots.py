@@ -22,12 +22,21 @@ case "$2" in
   launch) if [ -n "$FAIL_LAUNCH" ]; then echo "launch failed" >&2; exit 1; fi; [ -n "$CRASH" ] || touch "$STATE/up";;
   install) if [ -n "$FAIL_INSTALL" ]; then echo "install failed" >&2; exit 1; fi;;
   io) printf '\\211PNG\\r\\n\\032\\n\\000\\000\\000\\rIHDR\\000\\000\\004\\266\\000\\000\\012\\076' > "$5"
-      head -c 6000 /dev/zero >> "$5"; printf 'IEND\\256B`\\202' >> "$5";;
+      head -c 6000 /dev/zero >> "$5"
+      if [ -n "$BLINK" ]; then n=$(cat "$STATE/n" 2>/dev/null || echo 0); echo $((n+1)) > "$STATE/n"; [ $((n % 2)) -eq 1 ] && printf x >> "$5"; fi
+      printf 'IEND\\256B`\\202' >> "$5";;
   spawn) if [ -n "$NOPID" ]; then printf 'PID\\tStatus\\tLabel\\n-\\t0\\tUIKitApplication:de.girocrab.app.uiaudit[abcd][rb-legacy]\\n'
          elif [ -n "$OTHER" ]; then printf '12\\t0\\tUIKitApplication:de.girocrab.app.uiaudit.beta[abcd]\\n'
          elif [ -f "$STATE/up" ]; then printf '12\\t0\\tUIKitApplication:de.girocrab.app.uiaudit[abcd][rb-legacy]\\n'; fi;;
   status_bar) if [ -n "$FAIL_CLEAR" ] && [ "$4" = clear ]; then echo "clear failed" >&2; exit 1; fi;;
 esac
+"""
+# Ersatz für `xcodebuild`: protokolliert die Argumente und legt ein GiroCrab.app an.
+FAKE_XCODEBUILD = """#!/bin/sh
+echo "xcodebuild $@" >> "$LOG"
+while [ $# -gt 0 ]; do case "$1" in -derivedDataPath) dd="$2";; esac; shift; done
+app="$dd/Build/Products/Debug-iphonesimulator/GiroCrab.app"
+mkdir -p "$app" && cp "$PLIST" "$app/Info.plist"
 """
 
 
@@ -50,6 +59,7 @@ class Base(unittest.TestCase):
         os.mkdir(os.path.join(self.d, "bin"))
         script(os.path.join(self.d, "bin/xcrun"), FAKE_XCRUN)
         script(os.path.join(self.d, "GiroCrabMac"), FAKE_MAC)
+        script(os.path.join(self.d, "bin/xcodebuild"), FAKE_XCODEBUILD)
         with open(os.path.join(self.d, "Info.plist"), "wb") as f:  # self.d dient auch als Ersatz für GiroCrab.app
             plistlib.dump({"CFBundleIdentifier": "de.girocrab.app.uiaudit"}, f)
 
@@ -58,7 +68,8 @@ class Base(unittest.TestCase):
 
     def shots(self, *args, env=None):
         e = {"LOG": self.log, "STATE": self.state, "UI_SHOTS_POLL": "0.01",
-             "PATH": os.path.join(self.d, "bin") + os.pathsep + os.environ["PATH"], **(env or {})}
+             "PATH": os.path.join(self.d, "bin") + os.pathsep + os.environ["PATH"],
+             "PLIST": os.path.join(self.d, "Info.plist"), **(env or {})}
         p = subprocess.run([sys.executable, "-I", SCRIPT, *args, "--out", self.out], capture_output=True, text=True, env=e)
         calls = []
         if os.path.exists(self.log):
@@ -140,9 +151,9 @@ class MacTests(Base):
         self.assertFalse(m["shots"][0]["ok"])
 
     def test_unusable_rows_and_images_are_not_accepted(self):
-        p, _, log = self.shots("iphone", "--only", "main-sidebar")  # Zeile ohne Startweg
+        p, _, log = self.shots("iphone", "--only", "main-sidebar")  # Zeile ohne Startweg auf dem iPhone
         self.assertEqual(p.returncode, 1)
-        self.assertIn("ohne Startweg", p.stderr)
+        self.assertIn("keine Zeile für iphone passt", p.stderr)
         self.assertEqual(log, [])  # der Simulator wird gar nicht angefasst
         os.makedirs(self.out)
         os.symlink(os.path.join(self.d, "elsewhere.json"), os.path.join(self.out, "manifest.json"))
@@ -157,6 +168,59 @@ class MacTests(Base):
         self.assertEqual(p.returncode, 1)
         self.assertEqual(os.listdir(self.out), ["manifest.json"])  # das Bild des ersten Laufs gilt nicht weiter
         self.assertTrue(all(s["commit"] and s["device"] == "macOS" for s in m["shots"]))
+
+
+class InterruptTests(Base):
+    def test_ctrl_c_works_even_when_started_in_the_background(self):
+        import signal
+        slow = os.path.join(self.d, "Slow")
+        script(slow, "#!/bin/sh\nsleep 30\n")
+        # wie `cmd &` in einer Shell ohne Jobsteuerung: SIGINT wird an den Prozess vererbt als „ignorieren“
+        p = subprocess.Popen([sys.executable, "-I", SCRIPT, "macos", "--bin", slow, "--only", "main-documents", "--out", self.out],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
+        time.sleep(1.5)
+        p.send_signal(signal.SIGINT)
+        try:
+            p.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            self.fail("SIGINT wurde ignoriert")
+
+
+class FullRunTests(Base):
+    def test_only_a_complete_run_counts_as_full_and_a_single_run_keeps_it(self):
+        p, m, _ = self.mac(env={"GOOD": "1"})
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        full = m["full_run"]
+        self.assertEqual((full["commit"], full["created"]), (m["repo_commit"], m["created"]))
+        time.sleep(1.1)  # die Zeit steht auf die Sekunde genau
+        _, m, _ = self.mac("--only", "main-documents", env={"GOOD": "1"})
+        self.assertEqual(m["full_run"], full)  # der Einzellauf ändert nur „letzter Lauf“
+        self.assertNotEqual(m["created"], full["created"])
+
+    def test_partial_runs_never_make_a_full_run(self):
+        for extra in (["--only", "main-documents"], ["--modes", "light"], ["--rank", "1"], ["--arg=--privacy"]):
+            shutil.rmtree(self.out, ignore_errors=True)
+            _, m, _ = self.mac(*extra, env={"GOOD": "1"})
+            self.assertIsNone(m["full_run"], extra)
+
+    def test_page_names_the_full_run_and_marks_older_images(self):
+        self.mac(env={"GOOD": "1"})
+        path = os.path.join(self.out, "manifest.json")
+        with open(path) as f:
+            m = json.load(f)
+        m["shots"][0]["commit"] = "abc1234"  # dieses Bild stammt von einem anderen Commit
+        with open(path, "w") as f:
+            json.dump(m, f)
+        page = os.path.join(self.d, "page", "i.html")
+        p = subprocess.run([sys.executable, "-I", SCRIPT, "index", self.out, "--out", page], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(page, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("macOS: vollständig", text)
+        self.assertGreaterEqual(text.count('class="old"'), 1)  # erscheint je Ansicht
+        self.assertEqual(text.count('class="old"'), text.count("Bild von Commit abc1234"))  # nur dieses eine Bild ist markiert
 
 
 class PageTests(Base):
@@ -199,8 +263,7 @@ class PageTests(Base):
         self.assertEqual(p.returncode, 0, p.stderr)
         _, text = self.page("index", out, "--out", os.path.join(self.d, "page", "i.html"))
         self.assertIn("Noch nicht erzeugt", text)  # iPhone und iPad wurden nicht aufgenommen
-        self.assertIn("Kein Startweg: nur per UI-Test erreichbar (NavigationTests/testSidebarOpens)", text)  # Seitenleiste auf iPhone
-        self.assertIn("Gibt es auf macOS nicht", text)  # Seitenleiste gibt es nur auf iPhone und iPad
+        self.assertIn("Auf iPhone aktuell nicht möglich: kein Startweg, nur per UI-Test erreichbar (NavigationTests/testSidebarOpens)", text)  # Seitenleiste
         self.assertIn("Startweg funktioniert auf iPhone nicht", text)  # „Bank hinzufügen“ öffnet sich per Startargument nur auf macOS und iPad
 
     def test_failed_shots_show_the_error(self):
@@ -345,13 +408,13 @@ class ServeTests(Base):
     def test_platform_switch_is_always_there(self):
         _, text = self.call("/")
         self.assertIn("Zurücksetzen", text)  # ein Knopf für alle Anzeige-Einstellungen
-        self.assertIn('"nur Ausschnitt"', text)  # eigener Schalter in Zeile 2, nicht im Anzeige-Menü
+        self.assertIn('"nur Ausschnitt"', text)  # eigener Schalter in Zeile 2
         self.assertNotIn('"Ausschnitt statt ganzem Fenster"', text)
         self.assertIn('st={p:"",r:new Set([1,2,3]),m:"light",i:"",z:"",c:"",', text)  # Startzustand: alle Plattformen, hell, kein Ausschnitt
         self.assertIn('<nav id="f3">', text)  # Springen zu steht in einer dritten Zeile
         self.assertIn("Springen zu", text)  # statt einer langen Linkliste ein Menü mit Suche
         self.assertNotIn('id="jump"', text)
-        self.assertIn('<nav id="f2">', text)  # zweite Zeile: Anzeige, Zurücksetzen, Neu erzeugen
+        self.assertIn('<nav id="f2">', text)  # zweite Zeile: Schalter, Zurücksetzen, Neu erzeugen
         for name in ("macOS", "iPhone", "iPad"):
             self.assertIn(name, text)  # auch ohne Bilder, damit klar ist, wo man umschaltet
 
@@ -481,10 +544,58 @@ class IosTests(Base):
         p, m, log = self.iphone()
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertTrue(any("launch U1 de.girocrab.app.uiaudit --demo-seed --view geplant --screenshot /dev/null" in c for c in log))
-        self.assertTrue(any("status_bar U1 override --time 9:41" in c for c in log))
+        self.assertTrue(any("status_bar U1 override --time 17:44" in c for c in log))
         self.assertEqual((m["device"], [s["pixels"] for s in m["shots"]]), ("iPhone 17", [[1206, 2622]] * 2))
         self.assertTrue(log[-1].endswith("status_bar U1 clear") or any(c.endswith("status_bar U1 clear") for c in log))
         self.assertEqual(self.device_state(), ["dark", "extra-large"])  # wie vor dem Lauf
+
+    def ipad(self, *args):
+        return self.shots("ipad", "--device", "iPhone 17", "--only", "main-planned", "--modes", "light", *args)
+
+    def test_ipad_is_built_for_landscape_without_full_screen_mode(self):
+        p, m, log = self.ipad()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        build = next(c for c in log if c.startswith("xcodebuild"))
+        self.assertIn("UISupportedInterfaceOrientations_iPad=UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight", build)
+        self.assertNotIn("UIRequiresFullScreen", build)  # sonst läge das Bild gedreht im Hochformat und die Symbolleiste überdeckte die Statusleiste
+        self.assertFalse(any(c.startswith("sips") for c in log))
+        self.assertTrue(m["landscape"])
+
+    def test_prebuilt_ipad_app_records_the_orientation_it_really_has(self):
+        for orientations, expected in (([], False), (["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft"], False),
+                                       (["UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"], True)):
+            shutil.rmtree(self.out, ignore_errors=True)
+            with open(os.path.join(self.d, "Info.plist"), "wb") as f:
+                plistlib.dump({"CFBundleIdentifier": "de.girocrab.app.uiaudit", "UISupportedInterfaceOrientations~ipad": orientations}, f)
+            p, m, log = self.ipad("--app", self.d)  # Standard ist Querformat; die App entscheidet
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertFalse(any(c.startswith("xcodebuild") for c in log))
+            self.assertEqual(m["landscape"], expected, orientations)
+
+    def test_portrait_ipad_and_the_iphone_are_not_rebuilt_for_landscape(self):
+        for args, platform in ((("--orientation", "portrait"), "ipad"), ((), "iphone")):
+            shutil.rmtree(self.out, ignore_errors=True)
+            if os.path.exists(self.log):
+                os.remove(self.log)
+            if platform == "ipad":
+                p, m, log = self.ipad(*args)
+            else:
+                p, m, log = self.shots("iphone", "--only", "main-planned", "--modes", "light")
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertNotIn("Landscape", next(c for c in log if c.startswith("xcodebuild")))
+            self.assertFalse(m["landscape"])
+
+    def test_a_blinking_cursor_does_not_make_the_screen_unstable(self):
+        p, m, _ = self.iphone("--modes", "light", "--wait", "5", env={"BLINK": "1"})  # jede zweite Aufnahme anders
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue(m["shots"][0]["ok"])
+
+    def test_the_app_is_started_cold_once_before_the_first_image(self):
+        p, _, log = self.iphone("--modes", "light")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        launches = [c for c in log if " launch " in c]
+        self.assertNotIn("--screenshot", launches[0])  # Warmstart ohne Bild; erst danach die Zeilen
+        self.assertIn("--screenshot", launches[1])
 
     def test_failed_launch_makes_no_image(self):
         p, m, log = self.iphone("--modes", "light", env={"FAIL_LAUNCH": "1"})
