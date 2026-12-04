@@ -59,9 +59,7 @@ struct AccountDocumentsSheet: View {
                 ContentUnavailableView(
                     "Keine Dokumente",
                     systemImage: "doc.text",
-                    description: Text(account.connector != .advanzia && model.canFetchStatements(account)
-                        ? "Mit „Kontoauszüge abrufen“ lädt GiroCrab die PDF-Kontoauszüge per FinTS (ggf. mit TAN)."
-                        : "Importierte oder abgelegte Dokumente dieses Kontos erscheinen hier.")
+                    description: Text(Self.emptyHint(account.connector, canFetch: model.canFetchStatements(account)))
                 )
             } else {
                 List(docs) { d in
@@ -86,6 +84,18 @@ struct AccountDocumentsSheet: View {
         .desktopFrame(minWidth: 520, minHeight: 440)
         #endif
         .capturableSheet(item: $preview) { d in DocumentPreviewSheet(doc: d) }
+    }
+
+    /// Empty list: how statements arrive here, or why none can be fetched (#2413).
+    /// Not every bank with "Kontoauszüge abrufen" uses FinTS.
+    static func emptyHint(_ connector: ConnectorKind?, canFetch: Bool) -> String {
+        if connector != .advanzia && canFetch {
+            return String(localized: "Mit „Kontoauszüge abrufen“ lädt GiroCrab die PDF-Kontoauszüge von der Bank (ggf. mit TAN oder Freigabe).")
+        }
+        if connector == .enableBanking {
+            return String(localized: "Die PSD2-Schnittstelle der Banken liefert keine PDF-Kontoauszüge. Importierte oder abgelegte Dokumente dieses Kontos erscheinen hier.")
+        }
+        return String(localized: "Importierte oder abgelegte Dokumente dieses Kontos erscheinen hier.")
     }
 }
 
