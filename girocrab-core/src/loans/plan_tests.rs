@@ -3,10 +3,9 @@ use super::tests::{seed, setup, temp_vault};
 use super::*;
 
 fn input(start: &str, balance: i64, ppm: Option<i64>, payment: i64) -> LoanScheduleInput {
-    let (start_date, balance_cents) = (start.into(), balance);
     LoanScheduleInput {
-        start_date,
-        balance_cents,
+        start_date: start.into(),
+        balance_cents: balance,
         interest_rate_ppm: ppm,
         payment_cents: payment,
     }
@@ -55,29 +54,19 @@ fn a_payment_below_the_interest_never_pays_off() {
     assert_eq!(p.months.len(), 1200);
     assert_eq!(p.payoff_date, None);
     assert!(p.months[1199].balance_cents > 100_000_00);
-    assert_eq!(
-        plan("2027-01-01", i64::MAX / 2, Some(MAX_RATE_PPM), 1).payoff_date,
-        None
-    );
+    let huge = plan("2027-01-01", i64::MAX / 2, Some(MAX_RATE_PPM), 1);
+    assert_eq!(huge.payoff_date, None);
 }
 
 #[test]
 fn principal_adds_up_to_the_start_balance_and_years_to_months() {
     let p = plan("2027-03-10", 5_000_00, Some(49_900), 300_00);
     assert!(p.payoff_date.is_some());
-    assert_eq!(
-        p.months.iter().map(|m| m.principal_cents).sum::<i64>(),
-        5_000_00
-    );
-    assert_eq!(
-        p.months.iter().map(|m| m.interest_cents).sum::<i64>(),
-        p.total_interest_cents
-    );
+    let sum = |f: fn(&LoanSchedulePeriod) -> i64| p.months.iter().map(f).sum::<i64>();
+    assert_eq!(sum(|m| m.principal_cents), 5_000_00);
+    assert_eq!(sum(|m| m.interest_cents), p.total_interest_cents);
     let year_sum = |f: fn(&LoanSchedulePeriod) -> i64| p.years.iter().map(f).sum::<i64>();
-    assert_eq!(
-        year_sum(|y| y.payment_cents),
-        p.months.iter().map(|m| m.payment_cents).sum::<i64>()
-    );
+    assert_eq!(year_sum(|y| y.payment_cents), sum(|m| m.payment_cents));
     assert_eq!(year_sum(|y| y.interest_cents), p.total_interest_cents);
     assert_eq!(p, plan("2027-03-10", 5_000_00, Some(49_900), 300_00));
 }
@@ -100,29 +89,31 @@ fn bad_input_is_rejected() {
 
 #[test]
 fn manual_loan_plan_starts_at_the_stand_and_matches_the_next_booking() {
-    let (v, _dir) = temp_vault();
-    let (giro, _, _) = seed(&v);
-    let loan = v
-        .create_manual_loan(setup("2026-08-01", 8_400_00, None, "Autobank"))
-        .unwrap();
-    let p = v.loan_schedule(loan).unwrap();
-    assert_eq!(
-        (p.start_date.as_str(), p.start_balance_cents),
-        ("2026-10-01", 7_800_00)
-    );
-    assert_eq!(p.months.len(), 26);
-    assert_eq!(p.payoff_date.as_deref(), Some("2028-12-01"));
-    v.db()
-        .unwrap()
-        .execute(
-            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
-             VALUES (?1, 'r3', '2026-11-01', -30000, 'Autobank AG', 'Rate Kreditvertrag 4711')",
-            [giro],
-        )
-        .unwrap();
-    v.apply_rules(false).unwrap();
-    let stand = v.list_manual_loans().unwrap()[0].status.remaining_cents;
-    assert_eq!(stand, p.months[0].balance_cents);
+    for ppm in [None, Some(49_900)] {
+        let (v, _dir) = temp_vault();
+        let (giro, _, _) = seed(&v);
+        let loan = v
+            .create_manual_loan(setup("2026-08-01", 8_400_00, ppm, "Autobank"))
+            .unwrap();
+        let p = v.loan_schedule(loan).unwrap();
+        assert_eq!(p.start_date, "2026-10-01");
+        if ppm.is_none() {
+            assert_eq!(p.start_balance_cents, 7_800_00);
+            assert_eq!(p.months.len(), 26);
+            assert_eq!(p.payoff_date.as_deref(), Some("2028-12-01"));
+        }
+        v.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                 VALUES (?1, 'r3', '2026-11-01', -30000, 'Autobank AG', 'Rate Kreditvertrag 4711')",
+                [giro],
+            )
+            .unwrap();
+        v.apply_rules(false).unwrap();
+        let stand = v.list_manual_loans().unwrap()[0].status.remaining_cents;
+        assert_eq!(stand, p.months[0].balance_cents, "{ppm:?}");
+    }
 }
 
 #[test]
