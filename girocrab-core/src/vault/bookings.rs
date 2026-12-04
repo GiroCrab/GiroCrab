@@ -1287,6 +1287,40 @@ impl Vault {
         Ok(())
     }
 
+    /// Deletes bookings of any account, e.g. duplicates after an import (#2502).
+    /// Soft: the rows stay deleted on other devices and a later fetch of the same
+    /// booking does not bring it back. A computed balance follows its bookings
+    /// (offline accounts as `delete_manual_booking`). Ids that are unknown or
+    /// already deleted are skipped; returns how many bookings went.
+    pub fn delete_bookings(&self, booking_ids: Vec<i64>) -> Result<u32, CoreError> {
+        use rusqlite::OptionalExtension;
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        let mut accounts = Vec::new();
+        let mut deleted = 0;
+        for id in booking_ids {
+            let account: Option<i64> = tx
+                .query_row(
+                    "SELECT account_id FROM transactions WHERE id = ?1 AND deleted_ms IS NULL",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(account) = account else { continue };
+            if !accounts.contains(&account) {
+                crate::offline::anchor_before_delete(&tx, account)?;
+                accounts.push(account);
+            }
+            crate::sync_merge::soft_delete_booking(&tx, id)?;
+            deleted += 1;
+        }
+        for account in accounts {
+            crate::opening_balance::refresh(&tx, account)?;
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
+
     /// Number of bookings matching `filter` (`limit`/`offset` ignored) as one SQL
     /// count, without enriching every row like `list_transactions` (#266). Scope,
     /// merchant and "Ohne Kategorie" (which leaves out detected own transfers,

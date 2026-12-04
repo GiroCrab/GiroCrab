@@ -686,6 +686,18 @@ struct DayCardRow: View {
         exportMenuButton(for: b)
         Divider()
         Button(b.checked ? "Als neu markieren" : "Als geprüft markieren", systemImage: "checkmark.circle") { model.setChecked(!b.checked, for: b) }
+        Divider()
+        deleteMenuButton(for: b)
+    }
+
+    /// #2502: the clicked booking, or the whole selection when the click is in it.
+    @ViewBuilder
+    private func deleteMenuButton(for b: Booking) -> some View {
+        let count = model.bookingsToDelete(clicked: b).count
+        Button(count > 1
+               ? String(localized: "\(count) Buchungen löschen …")
+               : String(localized: "Buchung löschen …"),
+               systemImage: "trash", role: .destructive) { model.askDeleteBookings(clicked: b) }
     }
 
     @ViewBuilder

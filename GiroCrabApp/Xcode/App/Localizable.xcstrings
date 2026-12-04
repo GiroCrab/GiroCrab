@@ -913,6 +913,17 @@
         }
       }
     },
+    "%lld Buchungen gelöscht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld bookings deleted"
+          }
+        }
+      }
+    },
     "%lld Buchungen kategorisieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -931,6 +942,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Categorize %lld Transactions…"
+          }
+        }
+      }
+    },
+    "%lld Buchungen löschen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete %lld Bookings…"
+          }
+        }
+      }
+    },
+    "%lld Buchungen löschen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete %lld bookings?"
           }
         }
       }
@@ -17865,6 +17898,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Occasional news, independent of updates. For this, GiroCrab downloads a signed text file from GitHub – without an identifier and without tracking. Announcements never appear as a pop-up window and can be dismissed at any time. Security warnings are independent of this."
+          }
+        }
+      }
+    },
+    "Gelöschte Buchungen verschwinden auch auf Ihren anderen Geräten und kommen beim nächsten Abruf nicht wieder. Das lässt sich nicht widerrufen. Legen Sie vorher eine Sicherung an: Einstellungen › Sicherheit › „Tresor sichern …“." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deleted bookings also disappear on your other devices and do not come back with the next fetch. This cannot be undone. Make a backup first: Settings › Security › “Back Up Vault…”."
           }
         }
       }

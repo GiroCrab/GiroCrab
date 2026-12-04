@@ -748,3 +748,37 @@ fn repeated_delivery_does_not_shift_the_ids_of_identical_bookings() {
     assert_eq!(s.transactions_imported, 0);
     assert_eq!(ext_ids(&v).len(), 4);
 }
+
+/// #2502: a bank booking deleted by hand (e.g. a duplicate) stays deleted when
+/// the bank delivers it again.
+#[test]
+fn deleted_bank_booking_is_not_fetched_again() {
+    let (v, conn) = setup();
+    let mut coffee = tx("2026-11-05", -350, "Café");
+    coffee.external_id = ContentIds::default().next(&coffee);
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![coffee.clone()]),
+    )
+    .unwrap();
+    let id: i64 = v
+        .db()
+        .unwrap()
+        .query_row("SELECT id FROM transactions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(v.delete_bookings(vec![id]).unwrap(), 1);
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![coffee])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    let live: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(live, 0);
+}
