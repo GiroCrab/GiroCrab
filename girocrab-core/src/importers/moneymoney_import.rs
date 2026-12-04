@@ -328,11 +328,19 @@ fn field_for(header: &str) -> Option<Field> {
         | "empfaengerauftraggeber"
         | "payee"
         | "counterparty"
-        | "payer" => Field::Name,
+        | "payer"
+        // VIMpay: „Absender / Empfänger“, „IBAN des Absenders / Empfängers“.
+        | "absenderempfänger"
+        | "absenderempfaenger" => Field::Name,
         "verwendungszweck" | "purpose" | "zweck" | "reference" => Field::Purpose,
-        "konto" | "iban" | "account" | "kontonummer" | "accountnumber" | "gegenkonto" => {
-            Field::Iban
-        }
+        "konto"
+        | "iban"
+        | "account"
+        | "kontonummer"
+        | "accountnumber"
+        | "gegenkonto"
+        | "ibandesabsendersempfängers"
+        | "ibandesabsendersempfaengers" => Field::Iban,
         "bank" | "bic" | "blz" | "bankcode" | "bankleitzahl" => Field::Bic,
         "betrag" | "amount" | "umsatz" | "value" => Field::Amount,
         "währung" | "waehrung" | "currency" => Field::Currency,
@@ -2435,6 +2443,23 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         assert_eq!((r[0].amount_cents, r[0].note.as_str()), (-123_456, "hi"));
         let tab = "Buchungstag\tBetrag\tName\n03.02.2023\t-5,00\tX\n";
         assert_eq!(parse_export(tab.as_bytes()).unwrap()[0].amount_cents, -500);
+    }
+
+    #[test]
+    fn csv_vimpay_export_keeps_counterparty_and_iban() {
+        // Latin-1 wie die App ihn exportiert; Kartenzahlungen ohne Gegenpartei.
+        let text = "Datum;Kontoinhaber;Verwendungszweck;Absender / Empfänger;IBAN des Absenders / Empfängers;Betrag;Währung\n\
+            01.12.2026;Erika Mustermann;Umbuchung;Erika Mustermann;DE89 3704 0044 0532 0130 00;1.500,00;EUR\n\
+            30.11.2026;Erika Mustermann;ALDI SUED - Groebenzell, DEU;;;-139,07;EUR\n";
+        let latin1: Vec<u8> = text.chars().map(|c| c as u32 as u8).collect();
+        let rows = parse_export(&latin1).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "Erika Mustermann");
+        assert_eq!(rows[0].iban, "DE89370400440532013000");
+        assert_eq!(rows[0].amount_cents, 150_000);
+        assert_eq!(rows[1].name, "");
+        assert_eq!(rows[1].purpose, "ALDI SUED - Groebenzell, DEU");
+        assert_eq!(rows[1].booking_date, "2026-11-30");
     }
 
     #[test]
