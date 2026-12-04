@@ -71,10 +71,9 @@ const MAX_ROWS: usize = 5000;
 const PAGE_ROWS: usize = 50;
 /// Start of the date range for the Postbox lists.
 const POSTBOX_START: &str = "01.01.2010";
-/// Postbox PDFs per sync (the newest, when the vault holds none yet).
+/// Postbox PDFs per sync (the newest when the vault holds none yet,
+/// otherwise the oldest after the newest stored one).
 const MAX_DOCUMENT_DOWNLOADS: usize = 200;
-/// Downloads in a row that bring no PDF before a sync gives up on the rest.
-const MAX_FAILED_DOWNLOADS: usize = 5;
 /// Downloads between two progress steps (each opens the Postbox anew).
 const BATCH_TIME: std::time::Duration = std::time::Duration::from_millis(1500);
 /// The Postbox tabs, read in this order.
@@ -462,12 +461,19 @@ fn document_file_name(row: &PostboxRow) -> String {
 /// newest document of that account in the vault (`stored_newest`, external
 /// ref → date; an import knows no Postbox keys, so it counts by its date).
 /// On the day of the newest known Postbox document, the others of that day
-/// come too. With nothing in the vault, the newest [`MAX_DOCUMENT_DOWNLOADS`].
+/// come too. `catchup` (document fetch switched on again): documents from
+/// that day on come as well, so a gap while it was off is filled even if an
+/// import is newer.
+///
+/// At most [`MAX_DOCUMENT_DOWNLOADS`]: with nothing in the vault the newest
+/// ones, otherwise the oldest ones after the cutoff, so the next sync goes
+/// on from there and none is passed over.
 fn documents_to_fetch(
     rows: Vec<(&'static str, PostboxRow)>,
     wanted: &HashMap<String, String>,
     known: &KnownDocuments,
     stored_newest: &HashMap<String, String>,
+    catchup: Option<&str>,
 ) -> Vec<(&'static str, PostboxRow)> {
     let account = |r: &PostboxRow| r.account_number.as_ref().and_then(|n| wanted.get(n));
     let mut newest_known: HashMap<String, String> = HashMap::new();
@@ -481,7 +487,9 @@ fn documents_to_fetch(
             }
         }
     }
+    let newest = |a: &String| newest_known.get(a).max(stored_newest.get(a));
     let mut seen = HashSet::new();
+    let mut first_fetch = true;
     let mut out: Vec<(&'static str, PostboxRow)> = rows
         .into_iter()
         .filter(|(_, r)| {
@@ -489,15 +497,22 @@ fn documents_to_fetch(
                 return false;
             };
             let known_day = newest_known.get(a);
-            let newest = known_day.max(stored_newest.get(a));
+            let Some(d) = newest(a) else {
+                return !known.contains(&r.key());
+            };
+            first_fetch = false;
             !known.contains(&r.key())
-                && newest.is_none_or(|d| r.date > *d || known_day == Some(&r.date))
+                && (r.date > *d
+                    || known_day == Some(&r.date)
+                    || catchup.is_some_and(|c| r.date.as_str() >= c))
         })
         .filter(|(_, r)| seen.insert(r.key()))
         .collect();
-    out.sort_by(|a, b| b.1.date.cmp(&a.1.date));
+    out.sort_by(|a, b| a.1.date.cmp(&b.1.date));
+    if first_fetch && out.len() > MAX_DOCUMENT_DOWNLOADS {
+        out.drain(..out.len() - MAX_DOCUMENT_DOWNLOADS);
+    }
     out.truncate(MAX_DOCUMENT_DOWNLOADS);
-    out.reverse();
     out
 }
 
@@ -572,8 +587,8 @@ struct PostboxFetch {
     pending: Vec<(&'static str, PostboxRow)>,
     total: usize,
     downloaded: Vec<RemoteDocument>,
-    failed_in_a_row: usize,
-    /// Not everything listed was downloaded (a failure ended the run).
+    /// Not everything listed was downloaded (a failure or a cancel ended the
+    /// run).
     incomplete: bool,
 }
 
@@ -953,7 +968,13 @@ impl OpelDirektbankConnector {
             rows.extend(self.postbox(tab).await?.into_iter().map(|r| (tab, r)));
         }
         let known = KnownDocuments::from_state(&ctx.state);
-        let pending = documents_to_fetch(rows, &wanted, &known, &self.stored_newest);
+        let pending = documents_to_fetch(
+            rows,
+            &wanted,
+            &known,
+            &self.stored_newest,
+            ctx.documents.catchup_since(),
+        );
         self.postbox = Some(PostboxFetch {
             wanted,
             known,
@@ -981,55 +1002,51 @@ impl OpelDirektbankConnector {
     }
 
     /// Downloads PDFs for about [`BATCH_TIME`] and tells how far it is;
-    /// `Ready` once all are there, the bank answered [`MAX_FAILED_DOWNLOADS`]
-    /// times in a row without a PDF, a download failed or the sync was
-    /// cancelled. What was loaded is kept; the rest follows next time.
+    /// `Ready` once all are there, or when a download brought no PDF or the
+    /// sync was cancelled. Oldest first, and a failure ends the run: what was
+    /// loaded is older than the failed document, so the next sync, which goes
+    /// on after the newest stored one, tries it again.
     async fn download_batch(&mut self, ctx: &ConnectContext) -> Phase {
         let Some(mut p) = self.postbox.take() else {
             return Phase::Ready;
         };
         let started = std::time::Instant::now();
         while !p.pending.is_empty() && started.elapsed() < BATCH_TIME {
-            if ctx.cancelled.is_set() || p.failed_in_a_row >= MAX_FAILED_DOWNLOADS {
+            if ctx.cancelled.is_set() {
+                p.incomplete = true;
                 break;
             }
             let (tab, row) = p.pending.remove(0);
-            match self.download(tab, &row).await {
-                Ok(Some(bytes)) => {
-                    p.failed_in_a_row = 0;
-                    p.known.insert(row.key());
-                    let account_ref = row
-                        .account_number
-                        .as_ref()
-                        .and_then(|n| p.wanted.get(n))
-                        .cloned()
-                        .unwrap_or_default();
-                    p.downloaded.push(RemoteDocument {
-                        account_ref,
-                        booking_external_id: None,
-                        title: row.subject.clone(),
-                        doc_type: document_type(&row).into(),
-                        mime_type: "application/pdf".into(),
-                        file_name: document_file_name(&row),
-                        bytes,
-                        source_url: format!("opeldirektbank:postbox:{}", row.key()),
-                        date: row.date.clone(),
-                    });
-                }
-                Ok(None) => p.failed_in_a_row += 1,
-                Err(_) => p.failed_in_a_row = MAX_FAILED_DOWNLOADS,
-            }
+            let Ok(Some(bytes)) = self.download(tab, &row).await else {
+                p.incomplete = true;
+                break;
+            };
+            p.known.insert(row.key());
+            let account_ref = row
+                .account_number
+                .as_ref()
+                .and_then(|n| p.wanted.get(n))
+                .cloned()
+                .unwrap_or_default();
+            p.downloaded.push(RemoteDocument {
+                account_ref,
+                booking_external_id: None,
+                title: row.subject.clone(),
+                doc_type: document_type(&row).into(),
+                mime_type: "application/pdf".into(),
+                file_name: document_file_name(&row),
+                bytes,
+                source_url: format!("opeldirektbank:postbox:{}", row.key()),
+                date: row.date.clone(),
+            });
         }
-        if (ctx.cancelled.is_set() || p.failed_in_a_row >= MAX_FAILED_DOWNLOADS)
-            && !p.pending.is_empty()
-        {
-            p.incomplete = true;
+        if p.incomplete {
             p.pending.clear();
         }
         let phase = if p.pending.is_empty() {
             Phase::Ready
         } else {
-            progress(p.total - p.pending.len(), p.total)
+            progress(p.downloaded.len(), p.total)
         };
         self.postbox = Some(p);
         phase
@@ -1125,8 +1142,9 @@ impl BankConnector for OpelDirektbankConnector {
             out.documents = p.downloaded;
             out.documents_incomplete = p.incomplete;
             out.state = p.known.to_state();
-            if !matches!(ctx.documents, Documents::StatementsOnly(_)) {
-                out.statements_fetched = ctx.documents.due_statements().to_vec();
+            // only the accounts looked at, and only when all their documents came
+            if !p.incomplete && !matches!(ctx.documents, Documents::StatementsOnly(_)) {
+                out.statements_fetched = p.wanted.into_values().collect();
             }
         }
         // "Kontoauszüge abrufen": documents only.
@@ -1367,6 +1385,55 @@ mod tests {
     }
 
     #[test]
+    fn a_later_sync_takes_the_oldest_missing_documents_first() {
+        let wanted: HashMap<String, String> =
+            [("1000000001".to_string(), "opeldirektbank:A".to_string())].into();
+        // 250 statements after the newest one in the vault: this sync loads the
+        // oldest 200, the next one goes on after them, none is passed over
+        let rows: Vec<(&'static str, PostboxRow)> = (0..MAX_DOCUMENT_DOWNLOADS + 50)
+            .map(|i| {
+                let date = format!("2026-{:02}-{:02}", 1 + i / 28 % 12, 1 + i % 28);
+                ("Gelesen", statement(i, &date, "1000000001"))
+            })
+            .collect();
+        let oldest = rows.iter().map(|(_, r)| r.date.clone()).min().unwrap();
+        let stored: HashMap<String, String> =
+            [("opeldirektbank:A".to_string(), "2025-12-31".to_string())].into();
+        let picked = documents_to_fetch(rows, &wanted, &KnownDocuments::default(), &stored, None);
+        assert_eq!(picked.len(), MAX_DOCUMENT_DOWNLOADS);
+        assert_eq!(picked[0].1.date, oldest);
+        assert!(picked.windows(2).all(|w| w[0].1.date <= w[1].1.date));
+    }
+
+    #[test]
+    fn switching_the_fetch_on_again_fills_the_gap() {
+        let wanted: HashMap<String, String> =
+            [("1000000001".to_string(), "opeldirektbank:A".to_string())].into();
+        let rows = vec![
+            ("Gelesen", statement(0, "2026-11-10", "1000000001")),
+            ("Gelesen", statement(1, "2026-10-01", "1000000001")),
+        ];
+        // fetch off since 2026-11-01; an import of 2026-11-20 is the newest
+        // document: the statement of 2026-11-10 still comes
+        let stored: HashMap<String, String> =
+            [("opeldirektbank:A".to_string(), "2026-11-20".to_string())].into();
+        let picked = documents_to_fetch(
+            rows,
+            &wanted,
+            &KnownDocuments::default(),
+            &stored,
+            Some("2026-11-01"),
+        );
+        assert_eq!(
+            picked
+                .iter()
+                .map(|(_, r)| r.date.as_str())
+                .collect::<Vec<_>>(),
+            ["2026-11-10"]
+        );
+    }
+
+    #[test]
     fn a_sync_loads_only_documents_newer_than_the_vault() {
         let wanted: HashMap<String, String> = [
             ("1000000001".to_string(), "opeldirektbank:A".to_string()),
@@ -1400,7 +1467,7 @@ mod tests {
         ]
         .into();
         assert_eq!(
-            dates(documents_to_fetch(rows(), &wanted, &none, &stored)),
+            dates(documents_to_fetch(rows(), &wanted, &none, &stored, None)),
             [
                 ("2026-10-31".to_string(), "1000000001".to_string()),
                 ("2026-11-30".to_string(), "1000000001".to_string()),
@@ -1409,12 +1476,18 @@ mod tests {
         // one account asked for ("Kontoauszüge abrufen" for B): only its own
         let only_b: HashMap<String, String> =
             [("1000000002".to_string(), "opeldirektbank:B".to_string())].into();
-        assert!(documents_to_fetch(rows(), &only_b, &none, &stored).is_empty());
+        assert!(documents_to_fetch(rows(), &only_b, &none, &stored, None).is_empty());
         // remembered as downloaded: not again, and the newest known day decides
         let mut known = KnownDocuments::default();
         known.insert(statement(0, "2026-10-31", "1000000001").key());
         assert_eq!(
-            dates(documents_to_fetch(rows(), &wanted, &known, &HashMap::new())),
+            dates(documents_to_fetch(
+                rows(),
+                &wanted,
+                &known,
+                &HashMap::new(),
+                None
+            )),
             [
                 ("2026-10-31".to_string(), "1000000002".to_string()),
                 ("2026-11-30".to_string(), "1000000001".to_string()),
@@ -1422,7 +1495,7 @@ mod tests {
         );
         // nothing in the vault: all of the wanted accounts, oldest first
         assert_eq!(
-            documents_to_fetch(rows(), &wanted, &none, &HashMap::new()).len(),
+            documents_to_fetch(rows(), &wanted, &none, &HashMap::new(), None).len(),
             5
         );
     }
