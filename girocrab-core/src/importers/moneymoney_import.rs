@@ -2063,6 +2063,7 @@ fn sample(r: &MmRow, i: i64, account_id: i64, merchants: &MerchantRules) -> Book
         merchant_hex_color: String::new(),
         payment_method: String::new(),
         flow: FlowKind::Consumption,
+        transfer_reason: None,
         clean_purpose: String::new(),
         account_kind: AccountKind::Checking,
         document_count: 0,

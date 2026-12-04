@@ -55,3 +55,4 @@ and test results in audits. Use issues for plans and open questions.
 | [0003 – Category roles](0003-category-roles.md) | Proposed |
 | [0004 – Refund links and stable split identities](0004-refund-links.md) | Proposed |
 | [0007 – Application log outside the vault](0007-app-log.md) | Proposed |
+| [0008 – The core names why a booking is a transfer](0008-core-flow-reasons.md) | Proposed |
