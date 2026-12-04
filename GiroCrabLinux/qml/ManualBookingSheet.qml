@@ -120,6 +120,8 @@ Sheet {
                 textRole: "title"
                 currentIndex: Math.max(0, sheet.categoryOptions.findIndex(o => o.id === sheet.categoryId))
                 onActivated: i => sheet.categoryId = sheet.categoryOptions[i].id
+                // a split booking's parts carry the categories (#1662)
+                enabled: !sheet.hasSplits
                 Sensitive { labels: true }
             }
             Text { text: qsTr("Notiz"); font.pixelSize: Theme.body; color: Theme.text; Layout.alignment: Qt.AlignRight | Qt.AlignTop; Layout.topMargin: 6 }

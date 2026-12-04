@@ -64,10 +64,30 @@ impl Vault {
         } else {
             let (cte, where_sql, args, share_sql) = self.filter_clauses(&db, &filter)?;
             let mut stmt = db.prepare(&format!(
-                "{cte}SELECT t.id, {share_sql} {FROM_SQL} WHERE {where_sql}"
+                "{cte}SELECT t.id, {share_sql}, t.currency {FROM_SQL} WHERE {where_sql}"
             ))?;
+            let account_count = if filter.account_ids.len() <= 1 {
+                filter.account_ids.len()
+            } else {
+                filter
+                    .account_ids
+                    .iter()
+                    .copied()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+            };
             let rows = stmt.query_map(params_from_iter(args.iter().map(|b| b.as_ref())), |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                let id: i64 = r.get(0)?;
+                let share: i64 = r.get(1)?;
+                let currency: String = r.get(2)?;
+                // counts stay complete (matching `BookingPage.total_count`); sums skip
+                // non-EUR currencies over multi-account selections (#569, #2335).
+                let sum_share = if crate::planning::counts_in_sums(account_count, &currency) {
+                    share
+                } else {
+                    0
+                };
+                Ok((id, sum_share))
             })?;
             rows.collect::<Result<Vec<_>, _>>()?
         };

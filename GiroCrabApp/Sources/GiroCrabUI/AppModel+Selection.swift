@@ -785,4 +785,19 @@ extension AppModel {
         selectedBookingID = list[move.index].id
         if move.rescroll { keyboardScrollToken &+= 1 }
     }
+
+    /// Ende: the oldest booking of the whole list, not only of the pages loaded so far (#2372).
+    /// The last loaded row is selected at once (the list shows its end, where the footer shows
+    /// the progress); the rest loads like for ⌘A, then the selection moves on to the last row,
+    /// unless another selection came in the meantime.
+    func moveSelectionToEnd() {
+        moveSelection(Int.max)
+        // a new list on its way drops the page anyway
+        guard hasMoreBookings, !isReloadingList else { return }
+        let target = selectedBookingID
+        appendBookings(limit: UInt32(remainingBookingCount)) { [weak self] _ in
+            guard let self, self.selectedBookingID == target else { return }
+            self.moveSelection(Int.max)
+        }
+    }
 }

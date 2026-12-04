@@ -1434,6 +1434,8 @@ fn run(
     }
     // Rows without a MoneyMoney category get the regular rule treatment.
     Vault::apply_rules_inner(conn, true)?;
+    // a category of the export next to an existing split (#1662)
+    crate::planning::enforce_split_rules(conn)?;
     Ok(st)
 }
 

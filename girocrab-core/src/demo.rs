@@ -129,9 +129,13 @@ fn demo_documents(conn: &Connection, today: Date) -> CoreResult<()> {
         ];
         let booking_id = if let Some(cp) = counterparty {
             let (id, booking_date, amount): (i64, String, i64) = conn.query_row(
-                "SELECT id, booking_date, amount_cents FROM transactions
-                 WHERE account_id = ?1 AND counterparty = ?2
-                 ORDER BY booking_date DESC, id DESC LIMIT 1",
+                &format!(
+                    "SELECT t.id, t.booking_date, t.amount_cents FROM transactions t
+                     WHERE t.account_id = ?1 AND t.counterparty = ?2
+                       AND NOT ({})
+                     ORDER BY t.booking_date DESC, t.id DESC LIMIT 1",
+                    crate::vault::PENDING_SQL
+                ),
                 params![account_id, cp],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
@@ -222,6 +226,129 @@ fn demo_orders(conn: &Connection, card: i64, today: Date) -> CoreResult<u32> {
         [account],
     )?;
     Ok(5)
+}
+
+/// Pending card / bank holds (`external_id` with `pending-`, as connectors store them, #2368).
+/// Never split; dated today and yesterday so they sit at the top of the list.
+fn demo_pending_bookings(
+    conn: &Connection,
+    acc_ids: &std::collections::HashMap<&'static str, i64>,
+    today: Date,
+) -> CoreResult<u32> {
+    let entries = [
+        (
+            "demo-giro",
+            "pending-demo-giro-1",
+            0_i64,
+            -34_85_i64,
+            "EDEKA Center",
+            "Kartenzahlung girocard",
+            "KARTENZAHLUNG",
+        ),
+        (
+            "demo-visa",
+            "pending-demo-visa-1",
+            1,
+            -54_90,
+            "Zalando SE",
+            "Online-Einkauf 80412-9910",
+            "KARTENZAHLUNG",
+        ),
+        (
+            "demo-giro",
+            "pending-demo-giro-2",
+            1,
+            -11_40,
+            "Bäckerei Konditorei König",
+            "Kartenzahlung girocard",
+            "KARTENZAHLUNG",
+        ),
+    ];
+    let mut ins = conn.prepare(
+        "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents,
+                                  currency, counterparty, counterparty_iban, purpose, booking_text, checked)
+         VALUES (?1, ?2, ?3, ?3, ?4, 'EUR', ?5, '', ?6, ?7, 0)",
+    )?;
+    for (acc, ext, ago, cents, cp, purpose, bt) in entries {
+        let date = crate::dates::iso(today - crate::dates::days(ago));
+        ins.execute(params![acc_ids[acc], ext, date, cents, cp, purpose, bt])?;
+    }
+    Ok(entries.len() as u32)
+}
+
+/// Booked expenses with split parts (#2368, #1662): no own category and no loan link;
+/// deterministic part UUIDs derived from each booking's identity and part content.
+fn demo_split_bookings(
+    conn: &Connection,
+    acc_ids: &std::collections::HashMap<&'static str, i64>,
+    cats: &std::collections::HashMap<&'static str, i64>,
+    today: Date,
+) -> CoreResult<u32> {
+    type Part = (&'static str, i64, &'static str);
+    let entries: &[(&str, &str, i64, i64, &str, &str, &str, &[Part])] = &[
+        (
+            "demo-giro",
+            "demo-split-1",
+            3,
+            -82_40,
+            "Kaufland",
+            "Kartenzahlung girocard",
+            "KARTENZAHLUNG",
+            &[
+                ("Supermarkt", -58_90, "Lebensmittel"),
+                ("Drogerie", -23_50, "Drogerieartikel"),
+            ],
+        ),
+        (
+            "demo-giro",
+            "demo-split-2",
+            4,
+            -96_00,
+            "Trattoria Bella Vista",
+            "Kartenzahlung girocard",
+            "KARTENZAHLUNG",
+            &[
+                ("Restaurants & Cafés", -48_00, "Eigener Anteil"),
+                ("Umbuchungen", -48_00, "zahlt Anna zurück"),
+            ],
+        ),
+        (
+            "demo-visa",
+            "demo-split-3",
+            6,
+            -74_50,
+            "MediaMarkt",
+            "Online-Bestellung 491028",
+            "KARTENZAHLUNG",
+            &[
+                ("Elektronik", -54_60, "USB-C Hub"),
+                ("Haushalt", -19_90, "Batterien & Leuchtmittel"),
+            ],
+        ),
+    ];
+    let mut ins = conn.prepare(
+        "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents,
+                                  currency, counterparty, counterparty_iban, purpose, booking_text, checked)
+         VALUES (?1, ?2, ?3, ?3, ?4, 'EUR', ?5, '', ?6, ?7, 0)",
+    )?;
+    for (acc, ext, ago, cents, cp, purpose, bt, parts) in entries {
+        let inputs: Vec<crate::models::TransactionSplitInput> = parts
+            .iter()
+            .map(|(cat, amt, note)| crate::models::TransactionSplitInput {
+                uuid: None,
+                category_id: Some(cats[cat]),
+                amount_cents: *amt,
+                note: (*note).into(),
+            })
+            .collect();
+        crate::planning::validate_splits(*cents, &inputs)?;
+        let date = crate::dates::iso(today - crate::dates::days(*ago));
+        ins.execute(params![acc_ids[acc], ext, date, cents, cp, purpose, bt])?;
+        let id = conn.last_insert_rowid();
+        crate::planning::store_splits(conn, id, &inputs)?;
+        crate::planning::derive_split_uuids(conn, id)?;
+    }
+    Ok(entries.len() as u32)
 }
 
 /// Login name that switches a bank connection to the simulated demo bank
@@ -1061,7 +1188,7 @@ fn rules(conn: &Connection, cat: &std::collections::HashMap<&'static str, i64>) 
     Ok(())
 }
 
-/// (account index, days ago, cents, counterparty, purpose, booking text) – exactly 68 invented bookings
+/// (account index, days ago, cents, counterparty, purpose, booking text) – invented bookings
 /// (the car-loan rates of the manual demo loan are followed by PayPal, Amazon orders and second Giro/savings bookings).
 const BOOKINGS: &[(usize, i64, i64, &str, &str, &str)] = &[
     (
@@ -1450,6 +1577,14 @@ const BOOKINGS: &[(usize, i64, i64, &str, &str, &str)] = &[
         "GUTSCHRIFT",
     ),
     (0, 1, -1500, "Tim Hoffmann", "Konzertticket", "ÜBERWEISUNG"),
+    (
+        0,
+        7,
+        -2500,
+        "Abri Jiabowsky",
+        "Anteil Abendessen",
+        "ÜBERWEISUNG",
+    ),
     (
         0,
         54,
@@ -2885,6 +3020,8 @@ impl Vault {
         // bookings, starting with the statement balance at the start of the
         // month three months ago, calibrated to today's balance of the spec.
         let visa = acc_ids["demo-visa"];
+        n += demo_pending_bookings(&tx, &acc_ids, today)?;
+        n += demo_split_bookings(&tx, &acc_ids, &cats, today)?;
         n += demo_orders(&tx, visa, today)?;
         tx.execute(
             "UPDATE accounts SET balance_derived = 1 WHERE id = ?1",
@@ -3454,11 +3591,19 @@ mod tests {
     }
 
     #[test]
-    fn demo_seed_has_fifteen_accounts_and_exactly_seventy_nine_bookings() {
+    fn demo_seed_has_fifteen_accounts_and_all_seeded_bookings() {
         let dir_dir = crate::test_support::TempDir::new("girocrab-test");
         let dir = dir_dir.join("v.db");
         let v = Vault::open(dir.to_string_lossy().to_string(), vec![7u8; 32]).unwrap();
-        assert_eq!(v.seed_demo_data().unwrap(), 79);
+        let seeded = v.seed_demo_data().unwrap();
+        assert!(seeded >= 79, "seeded {seeded} bookings");
+        let all = v
+            .list_transactions(BookingFilter {
+                limit: 1000,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(all.total_count, seeded);
         assert_eq!(v.account_count().unwrap(), 15);
         // #679: the offline cash account takes manual bookings and keeps its computed balance
         let cash = v
@@ -3548,6 +3693,112 @@ mod tests {
         let wrong = Vault::open(dir.to_string_lossy().to_string(), vec![8u8; 32]);
         assert!(matches!(wrong, Err(crate::error::CoreError::WrongKey)));
         let _ = std::fs::remove_file(&dir);
+    }
+
+    #[test]
+    fn demo_seed_includes_pending_and_split_bookings_following_split_rules() {
+        let dir = crate::test_support::TempDir::new("demo-pending-splits");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        v.seed_demo_data().unwrap();
+        let all = v
+            .list_transactions(BookingFilter {
+                limit: 1000,
+                ..Default::default()
+            })
+            .unwrap()
+            .transactions;
+        let pending: Vec<_> = all.iter().filter(|b| b.is_pending).collect();
+        let splits: Vec<_> = all.iter().filter(|b| b.split_count > 0).collect();
+        assert!(
+            pending.len() >= 2,
+            "expected at least 2 pending bookings, got {}",
+            pending.len()
+        );
+        assert!(
+            splits.len() >= 2,
+            "expected at least 2 split bookings, got {}",
+            splits.len()
+        );
+        // Every pending booking uses the connector `pending-` prefix and is never split (#1662, #2368).
+        for b in &pending {
+            assert!(
+                b.external_id.starts_with("pending-"),
+                "pending booking without prefix: {}",
+                b.external_id
+            );
+            assert_eq!(b.split_count, 0, "pending booking must not be split");
+            assert!(
+                v.list_transaction_splits(b.id).unwrap().is_empty(),
+                "pending booking {} has split rows",
+                b.id
+            );
+        }
+        // Every split booking obeys #1662: no own category, no loan link, parts add up and carry categories.
+        for b in &splits {
+            assert!(!b.is_pending, "split booking must not be pending");
+            assert!(
+                b.category_id.is_none(),
+                "split booking {} has own category_id {:?}",
+                b.id,
+                b.category_id
+            );
+            {
+                let db = v.db().unwrap();
+                let (cat_id, rule_id, cat_src): (Option<i64>, Option<i64>, String) = db
+                    .query_row(
+                        "SELECT category_id, rule_id, category_source FROM transactions WHERE id = ?1",
+                        [b.id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .unwrap();
+                assert_eq!(cat_id, None, "split booking {} own category_id in DB", b.id);
+                assert_eq!(rule_id, None, "split booking {} own rule_id in DB", b.id);
+                assert_eq!(cat_src, "none", "split booking {} category_source", b.id);
+                let loan_links: i64 = db
+                    .query_row(
+                        "SELECT count(*) FROM loan_links WHERE transaction_id = ?1",
+                        [b.id],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(loan_links, 0, "split booking {} has loan_links", b.id);
+            }
+            let parts = v.list_transaction_splits(b.id).unwrap();
+            assert!(parts.len() >= 2);
+            assert_eq!(parts.len() as u32, b.split_count);
+            assert_eq!(
+                parts.iter().map(|p| p.amount_cents).sum::<i64>(),
+                b.amount_cents
+            );
+            assert!(parts.iter().all(|p| !p.uuid.is_empty()));
+        }
+        // One split has a neutral share (Umbuchungen) so filtering by that category shows only its share.
+        let neutral_id = v
+            .list_categories(None, None)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.name == "Umbuchungen")
+            .unwrap()
+            .id;
+        let neutral_page = v
+            .list_transactions(BookingFilter {
+                category_id: Some(neutral_id),
+                limit: 100,
+                ..Default::default()
+            })
+            .unwrap();
+        let shared = neutral_page
+            .transactions
+            .iter()
+            .find(|b| b.split_count > 0)
+            .expect("expected a split booking with a neutral share");
+        assert!(shared.shown_cents.is_some());
+        assert_ne!(shared.shown_cents, Some(shared.amount_cents));
+        assert!(shared.parts.iter().any(|p| !p.note.is_empty()));
     }
 
     #[test]

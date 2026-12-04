@@ -4101,6 +4101,8 @@ fn import(
         cx.res.transfer_templates_skipped = skipped;
     }
     Vault::apply_rules_inner(conn, true)?;
+    // a category of the database next to an existing split (#1662)
+    crate::planning::enforce_split_rules(conn)?;
     Ok(cx.res)
 }
 

@@ -1044,6 +1044,17 @@ extension HistoryRange {
     }
 }
 
+/// A category for bookings of which some are split (#1662): a split booking gets no category of
+/// its own, so the app asks before the split is replaced (`AppModel.confirmSplitCategory`).
+struct SplitCategoryRequest {
+    let bookings: [Booking]
+    let categoryID: Int64?
+    /// Split bookings of 0 € left out (they exist only through their parts); said after the answer,
+    /// never as a second alert next to the question.
+    var skippedZero = 0
+    var splitCount: Int { bookings.filter { $0.splitCount > 0 }.count }
+}
+
 extension Vault {
     /// The sidebar's category sums for the period and the filters of `filter` (#621, #1469).
     func categorySums(from: String?, to: String?, filter: CategorySumFilter) throws -> [GiroCrabCore.Category] {

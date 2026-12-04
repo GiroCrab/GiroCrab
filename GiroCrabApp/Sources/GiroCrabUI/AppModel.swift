@@ -1014,6 +1014,8 @@ public final class AppModel {
     var transferUnknown: TransferUnknownNotice?
     /// The user cancelled, but the bank did not confirm it (re-check or retry).
     var transferCancelNotice: UnconfirmedTransferCancel?
+    /// Split bookings that are to get a category (#1662): RootView asks before their split goes.
+    var splitCategoryRequest: SplitCategoryRequest?
     /// The booking whose SplitSheet is open; closing it drops the preset share.
     var splitBooking: Booking? { didSet { if splitBooking == nil { splitPresetPercent = nil } } }
     /// Share of the booking the sheet puts into the second part (#1663, row menu `SplitMath.shares`).
@@ -1482,13 +1484,13 @@ public final class AppModel {
 
     /// Create + seed the throw-away demo vault on a background thread; only the finished
     /// vault is handed back to the main actor.
-    private func openDemoVaultAsync() async {
+    private func openDemoVaultAsync(emptyVaultFallback: Bool = false) async {
         let result: Result<Vault, Error> = await Task.detached(priority: .userInitiated) {
             Result { try Self.makeDemoVault() }
         }.value
         StartupClock.mark("demo vault opened+seeded (background)")
         switch result {
-        case .success(let v): adoptDemoVault(v)
+        case .success(let v): adoptDemoVault(v, emptyVaultFallback: emptyVaultFallback)
         case .failure(let error): vaultState = .failed(describe(error))
         }
         StartupClock.mark("demo data loaded & shown")
@@ -1519,7 +1521,7 @@ public final class AppModel {
             // `<name>-<pid>.girocrab` plus its `-wal` / `-shm` sidecars.
             guard let dash = file.firstIndex(of: "-"),
                   let marker = file.range(of: ".girocrab"),
-                  ["", "-wal", "-shm"].contains(String(file[marker.upperBound...]))
+                  ["", "-wal", "-shm", ".lock"].contains(String(file[marker.upperBound...]))
             else { continue }
             let rest = file[file.index(after: dash)..<marker.lowerBound]
             guard let pid = Int32(rest.split(separator: "-").last ?? "") else { continue }
@@ -1530,8 +1532,10 @@ public final class AppModel {
     }()
 
     nonisolated private static func makeDemoVault() throws -> Vault {
-        let url = Self.tempVaultURL(runningUnitTests ? "GiroCrab-Demo-\(UUID().uuidString)" : "GiroCrab-Demo")
-        for suffix in ["", "-wal", "-shm"] {
+        // Unique temp file per demo open so an in-flight background task holding
+        // a previous demo `Vault` cannot block reopening via the advisory vault lock.
+        let url = Self.tempVaultURL("GiroCrab-Demo-\(UUID().uuidString)", unitTests: true)
+        for suffix in ["", "-wal", "-shm", ".lock"] {
             try? FileManager.default.removeItem(atPath: url.path + suffix)
         }
         // Throw-away demo key (the demo vault holds only fictitious data).
@@ -1541,7 +1545,8 @@ public final class AppModel {
         return v
     }
 
-    private func adoptDemoVault(_ v: Vault) {
+    private func adoptDemoVault(_ v: Vault, emptyVaultFallback: Bool = false) {
+        demoIsEmptyVaultFallback = emptyVaultFallback
         resetSubscriptionState()
         cancelPsd2Enrollment()
         // pairs of the previous vault must not stay on screen
@@ -1575,7 +1580,7 @@ public final class AppModel {
     }
 
     private func openDemoVault() {
-        let url = Self.tempVaultURL(Self.runningUnitTests ? "GiroCrab-Demo-\(UUID().uuidString)" : "GiroCrab-Demo")
+        let url = Self.tempVaultURL("GiroCrab-Demo-\(UUID().uuidString)", unitTests: true)
         let prepared: String?
         do {
             prepared = try Self.preparedDemoVaultPath(ProcessInfo.processInfo.environment)
@@ -1585,15 +1590,23 @@ public final class AppModel {
             return
         }
         if prepared == nil {
-            for suffix in ["", "-wal", "-shm"] {
+            for suffix in ["", "-wal", "-shm", ".lock"] {
                 try? FileManager.default.removeItem(atPath: url.path + suffix)
             }
         }
         // Throw-away demo key (the demo vault holds only fictitious data).
         let key = Data((0..<32).map { UInt8(($0 * 7 + 3) & 0xFF) })
         do {
-            let v = try Vault.open(path: prepared ?? url.path, key: key)
-            if prepared == nil { _ = try v.seedDemoData() }
+            let v: Vault
+            if let prepared, demoActive, let current = vault,
+               URL(fileURLWithPath: current.filePath()).resolvingSymlinksInPath()
+                == URL(fileURLWithPath: prepared).resolvingSymlinksInPath() {
+                v = current
+            } else {
+                v = try Vault.open(path: prepared ?? url.path, key: key)
+                if prepared == nil { _ = try v.seedDemoData() }
+            }
+            demoIsEmptyVaultFallback = false
             resetSubscriptionState()
             cancelPsd2Enrollment()
             // pairs of the own vault must not stay on screen over the demo
@@ -1680,6 +1693,26 @@ public final class AppModel {
         return base.appendingPathComponent(VaultKeyManager.keychainBypassed ? "tresor-dev.girocrab" : "tresor.girocrab")
     }
 
+    /// In-flight backup/restore task holding an `ownVault` reference, awaited before
+    /// `unlock()` opens the vault file again so the exclusive lock is released first.
+    @ObservationIgnored private var pendingBackupTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingBackupID = 0
+
+    func trackBackupWork<T: Sendable>(_ body: @escaping @MainActor () async throws -> T) async throws -> T {
+        let previous = pendingBackupTask
+        pendingBackupID &+= 1
+        let id = pendingBackupID
+        let job = Task<Result<T, Error>, Never> { @MainActor [weak self] in
+            await previous?.value
+            let result: Result<T, Error>
+            do { result = .success(try await body()) } catch { result = .failure(error) }
+            if let self, self.pendingBackupID == id { self.pendingBackupTask = nil }
+            return result
+        }
+        pendingBackupTask = Task { _ = await job.value }
+        return try await job.value.get()
+    }
+
     func unlock() {
         guard vaultState != .unlocking else { return }
         demoDismissedLock = false
@@ -1687,6 +1720,10 @@ public final class AppModel {
         vaultState = .unlocking
         Task {
             do {
+                // Wait for any lock-time cloud flush or backup/restore still holding the
+                // previous `Vault` handle before opening the locked file again.
+                await CloudSyncManager.shared.waitForPendingFlush()
+                while let backup = self.pendingBackupTask { await backup.value }
                 // A new key only while no vault file exists: with a file, a missing
                 // key (e.g. iCloud Keychain not synced yet) is an error, never a
                 // fresh key that would shadow the real one.
@@ -1737,7 +1774,7 @@ public final class AppModel {
             // Nothing synced yet: show demo bookings so the UI can be judged.
             AppDefaults.store.set(false, forKey: Self.realDataKey)
             await hop.value
-            await openDemoVaultAsync()
+            await openDemoVaultAsync(emptyVaultFallback: true)
             toast = String(localized: "Ihr Tresor ist noch leer – Sie sehen Demo-Daten")
         } else {
             await useOwnVaultAfterUnlock(v, hop: hop)
@@ -1960,14 +1997,49 @@ public final class AppModel {
         if keyAdoption == .working { keyAdoption = .idle }
     }
 
+    /// True only while Demo is shown as the automatic empty-vault fallback after unlock
+    /// (cleared on any explicit vault switch or lock).
+    @ObservationIgnored private var demoIsEmptyVaultFallback = false
+
+    /// Active sheet, form draft or bank dialog that an automatic vault switch must not discard.
+    private var hasActiveModalOrDraft: Bool {
+        showSettings || showRuleEditor || showTagManager || showTransferSheet
+            || showBatchSheet || showStandingSheet || refundPickerBooking != nil
+            || webLoginConnection != nil || activeChallenge != nil || pendingLogin != nil
+            || setupRequest != nil || payeeCheck != nil || advanziaWorkflow != nil
+            || newCategoryRequest != nil || splitCategoryRequest != nil || transferBusy
+    }
+
+    private func hasRealVaultData(_ v: Vault) -> Bool {
+        ((try? v.accountCount()) ?? 0) > 0 || connectionsExist(v)
+    }
+
+    /// Adopts the populated `ownVault` when Demo is shown as the automatic empty-vault
+    /// startup fallback and no sheet, draft or bank dialog is open.
+    func adoptPopulatedOwnVaultIfDeferred() {
+        guard demoActive, demoIsEmptyVaultFallback, !hasActiveModalOrDraft,
+              let v = ownVault, hasRealVaultData(v) else { return }
+        useVault(v, demo: false)
+    }
+
+    private func startCloudAutoSync(for v: Vault) {
+        CloudSyncManager.shared.startAutoSync(vault: v) { [weak self] in
+            guard let self else { return }
+            if self.vault === v {
+                self.reloadAllInBackground()
+            } else if self.ownVault === v {
+                self.adoptPopulatedOwnVaultIfDeferred()
+            }
+        }
+    }
+
     /// After a pasted key opened the synced vault: switch from the demo to it and
     /// remember that real data exists, so the next start asks for unlock instead of
     /// showing the welcome/demo screen again (#308).
     func finishKeyAdoption(vault v: Vault) {
-        let hasData = ((try? v.accountCount()) ?? 0) > 0 || connectionsExist(v)
-        if hasData || !demoActive {
+        if hasRealVaultData(v) || !demoActive {
             useVault(v, demo: false)
-            CloudSyncManager.shared.startAutoSync(vault: v) { [weak self] in self?.reloadAllInBackground() }
+            startCloudAutoSync(for: v)
         } else {
             reloadAll()
         }
@@ -1984,7 +2056,7 @@ public final class AppModel {
     }
 
     @discardableResult
-    private func performSyncOrAutoAdopt(vault v: Vault, whenIdle onStart: (@MainActor () -> Void)? = nil) async -> Bool {
+    func performSyncOrAutoAdopt(vault v: Vault, whenIdle onStart: (@MainActor () -> Void)? = nil) async -> Bool {
         // Locked before this task ran: a released vault is never synced.
         guard ownVault === v else { return false }
         let ran: Bool
@@ -2000,18 +2072,16 @@ public final class AppModel {
         // auto sync or reload a released vault. Each unlock opens a new `Vault`, so a
         // stale run never matches the next session's vault.
         guard ownVault === v else { return ran }
-        CloudSyncManager.shared.startAutoSync(vault: v) { [weak self] in self?.reloadAllInBackground() }
+        startCloudAutoSync(for: v)
         if CloudSyncManager.shared.legacyFolderWritten {
             self.toast = String(localized: "Ein anderes Gerät nutzt noch eine ältere GiroCrab-Version und schreibt in den alten Ordner. Bitte alle Geräte aktualisieren.")
         }
-        if ((try? v.accountCount()) ?? 0) > 0 || self.connectionsExist(v) {
-            if self.demoActive {
-                self.useVault(v, demo: false)
-            } else {
-                self.reloadAll()
-            }
-        } else {
-            self.reloadAll()
+        if self.demoActive {
+            // Only auto-switch out of Demo when it is the automatic empty-vault startup
+            // fallback, real data has arrived, and no sheet/draft is open.
+            self.adoptPopulatedOwnVaultIfDeferred()
+        } else if self.vault === v {
+            self.reloadAllInBackground()
         }
         return ran
     }
@@ -2023,6 +2093,7 @@ public final class AppModel {
     /// `useVault(v, demo: false)` for the unlock: the lock screen stays (crab animated)
     /// while the first lists load off the main thread; the main view appears with them.
     func useOwnVaultAfterUnlock(_ v: Vault, hop: Task<Void, Never>) async {
+        demoIsEmptyVaultFallback = false
         // Without a vault the selection reset loads nothing: its `didSet` would
         // otherwise scan the bookings synchronously, before the load below.
         vault = nil
@@ -2057,10 +2128,14 @@ public final class AppModel {
     }
 
     func useVault(_ v: Vault, demo: Bool) {
+        demoIsEmptyVaultFallback = false
         if vault !== v {
             cancelPsd2Enrollment()
             // pairs of the previous vault (demo ↔ own) must not stay on screen
             closeDuplicates()
+            // their bookings are the previous vault's: a confirmation must not write them here
+            newCategoryRequest = nil
+            splitCategoryRequest = nil
         }
         resetSubscriptionState()
         vault = v
@@ -2155,6 +2230,7 @@ public final class AppModel {
     /// Cancels every task, drops the vault and clears what it loaded (shared by `lock()` and the app reset).
     func releaseVaultState() {
         newCategoryRequest = nil
+        splitCategoryRequest = nil
         scheduledBankSyncPaused = false
         reportPick = nil
         // before the reset deletes the keychain items: no upload may recreate them (#962)
@@ -2186,6 +2262,7 @@ public final class AppModel {
         CloudSyncManager.shared.stopAutoSync(flushing: true)
         ownVault = nil
         demoActive = false
+        demoIsEmptyVaultFallback = false
         vault = nil
         resetSubscriptionState()
         accountsLoaded = false

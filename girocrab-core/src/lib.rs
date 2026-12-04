@@ -61,6 +61,7 @@ pub mod payday_periods;
 pub mod payment_input;
 pub mod planned;
 pub mod planning;
+pub mod policy_signature;
 pub mod recipients;
 pub mod recurring;
 pub mod refunds;
@@ -90,6 +91,40 @@ pub mod wealth_optimizer;
 
 #[cfg(test)]
 pub(crate) mod test_support;
+
+/// Entry points for `girocrab-core/fuzz`: pure parsers of external bank and
+/// payment input. Results are discarded; the goal is no panic, no endless loop.
+#[cfg(feature = "fuzzing")]
+pub mod fuzz_hooks {
+    use crate::connectors::fints::{camt, mt940, syntax};
+
+    pub fn fints_syntax(data: &[u8]) {
+        let _ = syntax::parse(data);
+        let _ = syntax::parse_response(data);
+        let _ = syntax::from_latin1(data);
+    }
+
+    pub fn mt940(text: &str) {
+        let _ = mt940::parse(text, "fuzz", "EUR");
+        let _ = mt940::parse_86(text);
+    }
+
+    pub fn camt(xml: &str) {
+        let _ = camt::parse(xml, "fuzz");
+        let _ = camt::parse_notbooked(xml, "fuzz");
+        let _ = camt::unescape(xml);
+    }
+
+    pub fn payment(text: &str) {
+        let _ = crate::payment_input::parse_payment_text(text.to_string());
+        let _ = crate::payment_input::parse_epc_payload(text.to_string());
+        let _ = crate::payment_input::parse_amount_loose(text.to_string());
+        let _ = crate::money::parse_amount_to_cents(text.to_string());
+        let _ = crate::money::parse_cents(text);
+        let _ = crate::money::parse_cents_rounded(text);
+        let _ = crate::money::loose_decimal(text);
+    }
+}
 
 pub use connectors::{
     BankDescriptor, Challenge, ChallengeKind, SyncSession, SyncStep, TransferSession, TransferStep,

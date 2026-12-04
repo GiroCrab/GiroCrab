@@ -371,6 +371,10 @@ public final class CloudSyncManager {
     @ObservationIgnored private var autoBusy = false
     /// The automatic run in progress; a flush waits for it instead of being dropped.
     @ObservationIgnored private var inFlight: Task<Void, Never>?
+    /// Pending lock-time flush started by `stopAutoSync(flushing: true)`, so a quick
+    /// re-unlock waits for its `Vault` reference to drop before reopening the file.
+    @ObservationIgnored private var pendingFlush: Task<Void, Never>?
+    @ObservationIgnored private var pendingFlushID = 0
 
     /// Keeps `vault` in sync while the app runs: writes this device's
     /// snapshot after local changes and merges other devices' snapshots
@@ -413,10 +417,25 @@ public final class CloudSyncManager {
         autoTask?.cancel()
         autoTask = nil
         if flushing, let vault = autoVault {
-            Task { await flush(vault) }
+            let previous = pendingFlush
+            pendingFlushID &+= 1
+            let id = pendingFlushID
+            pendingFlush = Task { [weak self] in
+                await previous?.value
+                await self?.flush(vault)
+                if let self, self.pendingFlushID == id { self.pendingFlush = nil }
+            }
         }
         autoVault = nil
         onMerged = nil
+    }
+
+    /// Waits for any in-flight flush started by `stopAutoSync(flushing: true)` so the
+    /// previous `Vault` handle drops its advisory lock before a new unlock opens the file.
+    public func waitForPendingFlush() async {
+        while let task = pendingFlush {
+            await task.value
+        }
     }
 
     /// The app came to the front or went to the background.

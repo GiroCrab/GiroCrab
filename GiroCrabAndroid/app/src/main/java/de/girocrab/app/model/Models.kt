@@ -119,11 +119,12 @@ data class Rule(
     val hasAction: Boolean get() = categoryId != null || tagIds.isNotEmpty()
 
     /**
-     * A regex keeps its whitespace like the core (`" "` matches a literal space); the keyword list
-     * treats a blank pattern as missing, and an empty list never matches there.
+     * The core's `save_rule` refuses any pattern whose `trim()` is empty — for every kind, regex
+     * included (`vault/rules.rs`), so the editor must not accept one either (#2311 review).
+     * Whitespace *inside* a pattern stays meaningful, which is why the raw pattern is kept.
      */
     val hasCondition: Boolean
-        get() = if (matchKind == MatchKind.Regex) pattern.isNotEmpty() else pattern.isNotBlank()
+        get() = pattern.isNotBlank()
 }
 
 /**

@@ -225,6 +225,33 @@ pub struct Vault {
     /// Bumped when the data is replaced without moving the change count (`cache::DataStamp`).
     data_generation: AtomicU64,
     _open: OpenVault,
+    /// Advisory lock on `<path>.lock` (flock on Unix, LockFileEx on Windows),
+    /// declared after `conn` so SQLite closes before the lock is released.
+    _lock: Option<VaultLock>,
+}
+
+/// Lock files currently held by open `Vault` instances in this process, so a
+/// same-process conflict (e.g. a background task finishing after lock) is
+/// distinguished from another GiroCrab instance.
+static HELD_LOCKS: Mutex<Option<std::collections::HashSet<std::path::PathBuf>>> = Mutex::new(None);
+
+struct VaultLock {
+    path: std::path::PathBuf,
+    file: Option<std::fs::File>,
+}
+
+impl Drop for VaultLock {
+    fn drop(&mut self) {
+        // Close the OS lock descriptor before clearing the in-process marker.
+        self.file.take();
+        if let Some(set) = HELD_LOCKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            set.remove(&self.path);
+        }
+    }
 }
 
 /// Vaults alive in this process (the app's own plus peer copies a merge opens).
@@ -394,12 +421,22 @@ impl Vault {
         let _ = crate::sync_merge::twins::fold_twins(conn);
         // card holds an older „Abrufweg umstellen“ turned into bookings (#1134)
         let _ = connections::drop_switched_holds(conn);
+        // split bookings that older versions left with a category or a loan link (#1662)
+        // in one transaction: the loan balances follow the links it changes, or nothing changes
+        let _ =
+            conn.unchecked_transaction()
+                .and_then(|tx| match crate::planning::enforce_split_rules(&tx) {
+                    Ok(()) => tx.commit(),
+                    Err(_) => Ok(()),
+                });
         // repair "MÃ¼ller" -> "Müller" stored by older versions
         let _ = crate::text::repair_stored_text(conn);
         // one-time purge of favicons that don't belong to a known brand
         let _ = crate::insights::purge_untrusted_logos(conn);
         // offline accounts of an import named a software as their bank (#1467)
         let _ = crate::importers::moneymoney_import::clear_old_import_bank_name(conn);
+        // remove stored loan links whose booking currency disagrees with the loan account (#2335)
+        let _ = crate::loans::unlink_mismatched_currency_links(conn);
     }
 
     fn purge_deleted_connection_secrets(conn: &Connection) -> CoreResult<()> {
@@ -463,6 +500,154 @@ impl Vault {
     pub fn path(&self) -> &str {
         &self.path
     }
+
+    /// Constant-time check against the open vault's master key (e.g. verifying a pasted key
+    /// when the keyring entry vanished while this vault is already open).
+    pub fn matches_key(&self, candidate: &[u8]) -> bool {
+        let current = self.kept_key();
+        if current.len() != candidate.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for (a, b) in current.iter().zip(candidate.iter()) {
+            diff |= a ^ b;
+        }
+        diff == 0
+    }
+
+    /// Decodes percent-encoded bytes (`%XX`) in a SQLite `file:` URI path.
+    fn percent_decode(input: &str) -> String {
+        let hex = |b: u8| match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        };
+        let bytes = input.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%'
+                && i + 2 < bytes.len()
+                && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+            {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// Extracts the filesystem database path from `path`, returning `None` for
+    /// genuine in-memory SQLite targets (`""`, `":memory:"`, or `file:…` with a
+    /// `mode=memory` query parameter).
+    fn resolve_db_path(path: &str) -> Option<std::path::PathBuf> {
+        if path.is_empty() || path == ":memory:" {
+            return None;
+        }
+        if let Some(rest) = path.strip_prefix("file:") {
+            let (uri_path, query) = match rest.split_once('?') {
+                Some((p, q)) => (p, Some(q)),
+                None => (rest, None),
+            };
+            if let Some(q) = query
+                && q.split('&').any(|pair| pair == "mode=memory")
+            {
+                return None;
+            }
+            let stripped = uri_path
+                .strip_prefix("//localhost/")
+                .map(|p| format!("/{p}"))
+                .or_else(|| uri_path.strip_prefix("///").map(|p| format!("/{p}")))
+                .unwrap_or_else(|| uri_path.to_string());
+            let decoded = Self::percent_decode(&stripped);
+            if decoded.is_empty() || decoded == ":memory:" {
+                return None;
+            }
+            return Some(std::path::PathBuf::from(decoded));
+        }
+        Some(std::path::PathBuf::from(path))
+    }
+
+    /// `<canonical-path>.lock` next to the resolved vault file (resolving symlinks
+    /// on the file, or its parent directory for a new vault). Left on disk on close:
+    /// removing a lock file another process may be opening would race, and the kernel
+    /// releases the lock on exit/crash.
+    fn lock_path(db_path: &std::path::Path) -> std::path::PathBuf {
+        let resolved = std::fs::canonicalize(db_path).unwrap_or_else(|_| {
+            let parent = db_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let canon_parent =
+                std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+            match db_path.file_name() {
+                Some(name) => canon_parent.join(name),
+                None => db_path.to_path_buf(),
+            }
+        });
+        let mut name = resolved.into_os_string();
+        name.push(".lock");
+        std::path::PathBuf::from(name)
+    }
+
+    /// Acquires a non-blocking exclusive advisory lock on `<canonical-path>.lock`
+    /// so two GiroCrab instances on the same machine cannot open the same vault
+    /// file simultaneously.
+    fn acquire_lock(path: &str) -> CoreResult<Option<VaultLock>> {
+        let Some(db_path) = Self::resolve_db_path(path) else {
+            return Ok(None);
+        };
+        let lp = Self::lock_path(&db_path);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let file = opts.open(&lp).map_err(|e| CoreError::Database {
+            message: format!("{}: {e}", lp.display()),
+        })?;
+        match file.try_lock() {
+            Ok(()) => {
+                HELD_LOCKS
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_or_insert_with(std::collections::HashSet::new)
+                    .insert(lp.clone());
+                Ok(Some(VaultLock {
+                    path: lp,
+                    file: Some(file),
+                }))
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let same_process = HELD_LOCKS
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(|set| set.contains(&lp));
+                let message = if same_process {
+                    crate::i18n::tr(
+                        "Der Tresor wird gerade noch von einem laufenden Hintergrundvorgang verwendet. Bitte kurz warten und erneut versuchen.",
+                    )
+                } else {
+                    crate::i18n::tr(
+                        "Dieser Tresor ist bereits in einer anderen GiroCrab-Instanz geöffnet.",
+                    )
+                };
+                Err(CoreError::Database {
+                    message: message.to_string(),
+                })
+            }
+            Err(std::fs::TryLockError::Error(e)) => Err(CoreError::Database {
+                message: format!("{}: {e}", lp.display()),
+            }),
+        }
+    }
 }
 
 #[uniffi::export]
@@ -472,6 +657,7 @@ impl Vault {
     #[uniffi::constructor]
     pub fn open(path: String, key: Vec<u8>) -> Result<Arc<Self>, CoreError> {
         let key = Zeroizing::new(key);
+        let lock = Self::acquire_lock(&path)?;
         // Default (SQLCipher 4 settings) first; if the key check fails, retry with
         // explicit compatibility modes for vaults written by older SQLCipher builds.
         // SQLCipher wants cipher_compatibility after the key, so it is set second.
@@ -553,6 +739,7 @@ impl Vault {
             merchant_rules: Mutex::new(crate::merchants::MerchantRules::builtin().clone()),
             data_generation: AtomicU64::new(0),
             _open: OpenVault::new(),
+            _lock: lock,
         }))
     }
 
@@ -820,18 +1007,154 @@ mod stamp_tests {
     fn data_stamp_moves_on_commits_of_another_connection() {
         let dir = crate::test_support::TempDir::new("gc-stamp");
         let path: String = dir.join("v.db").to_string_lossy().into();
-        let a = Vault::open(path.clone(), vec![5u8; 32]).unwrap();
-        let b = Vault::open(path, vec![5u8; 32]).unwrap();
+        let key = vec![5u8; 32];
+        let a = Vault::open(path.clone(), key.clone()).unwrap();
+        let b = Connection::open(&path).unwrap();
+        Vault::apply_key(&b, &key).unwrap();
         let stamp = |v: &Vault| {
             let db = v.db().unwrap();
             v.data_stamp(&db)
         };
         let before = stamp(&a);
         assert_eq!(before, stamp(&a));
-        b.db()
-            .unwrap()
-            .execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+        b.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
             .unwrap();
         assert_ne!(before, stamp(&a));
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use crate::i18n::{Lang, with_language};
+
+    #[test]
+    fn second_open_is_refused_while_vault_is_open_and_allowed_after_drop() {
+        let dir = crate::test_support::TempDir::new("gc-vault-lock");
+        let path: String = dir.join("own.girocrab").to_string_lossy().into();
+        let key = vec![7u8; 32];
+
+        let first = Vault::open(path.clone(), key.clone()).unwrap();
+        let err = match Vault::open(path.clone(), key.clone()) {
+            Ok(_) => panic!("second open must fail while locked"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(err, CoreError::Database { ref message } if message.contains("Hintergrundvorgang")),
+            "unexpected same-process error: {err:?}"
+        );
+
+        let err_en = with_language(Lang::En, || Vault::open(path.clone(), key.clone()).err());
+        assert!(
+            matches!(err_en, Some(CoreError::Database { ref message }) if message.contains("background task")),
+            "unexpected English same-process error: {err_en:?}"
+        );
+
+        drop(first);
+        assert!(Vault::open(path, key).is_ok());
+    }
+
+    #[test]
+    fn external_lock_reports_another_instance() {
+        let dir = crate::test_support::TempDir::new("gc-vault-lock-ext");
+        let db_path = dir.join("own.girocrab");
+        let lock_file_path = dir.join("own.girocrab.lock");
+        let external = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_file_path)
+            .unwrap();
+        external.try_lock().unwrap();
+
+        let path: String = db_path.to_string_lossy().into();
+        let err = Vault::open(path.clone(), vec![7u8; 32]).err();
+        assert!(
+            matches!(err, Some(CoreError::Database { ref message }) if message.contains("anderen GiroCrab-Instanz")),
+            "unexpected external error: {err:?}"
+        );
+
+        let err_en = with_language(Lang::En, || Vault::open(path.clone(), vec![7u8; 32]).err());
+        assert!(
+            matches!(err_en, Some(CoreError::Database { ref message }) if message.contains("another GiroCrab instance")),
+            "unexpected English external error: {err_en:?}"
+        );
+
+        drop(external);
+        assert!(Vault::open(path, vec![7u8; 32]).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_alias_shares_lock_with_target() {
+        let dir = crate::test_support::TempDir::new("gc-vault-lock-sym");
+        let target = dir.join("own.girocrab");
+        let alias = dir.join("alias.girocrab");
+        let key = vec![7u8; 32];
+
+        let first = Vault::open(target.to_string_lossy().into(), key.clone()).unwrap();
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        assert!(
+            Vault::open(alias.to_string_lossy().into(), key.clone()).is_err(),
+            "symlink to an open vault must be refused"
+        );
+        drop(first);
+        assert!(Vault::open(alias.to_string_lossy().into(), key).is_ok());
+    }
+
+    #[test]
+    fn sqlite_file_uri_locks_decoded_path_and_checks_exact_memory_mode() {
+        let dir = crate::test_support::TempDir::new("gc-vault-lock-uri");
+        let db = dir.join("own.girocrab");
+        let key = vec![7u8; 32];
+
+        // A file: URI with an unrelated query param containing "mode=memory" is still file-backed.
+        let fake_mem = format!("file:{}?note=mode=memory", db.display());
+        let first = Vault::open(fake_mem, key.clone()).unwrap();
+        assert!(
+            Vault::open(db.to_string_lossy().into(), key.clone()).is_err(),
+            "plain open must conflict with decoded file: URI lock"
+        );
+        drop(first);
+
+        // Genuine mode=memory URI stays exempt from sidecar locking.
+        let mem = format!(
+            "file:gc_mem_{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let a = Vault::open(mem.clone(), key.clone()).unwrap();
+        let b = Vault::open(mem, key).unwrap();
+        drop((a, b));
+    }
+
+    #[test]
+    fn failed_open_releases_lock() {
+        let dir = crate::test_support::TempDir::new("gc-vault-lock-fail");
+        let path: String = dir.join("own.girocrab").to_string_lossy().into();
+        let good = vec![7u8; 32];
+        let bad = vec![9u8; 32];
+
+        drop(Vault::open(path.clone(), good.clone()).unwrap());
+        assert!(matches!(
+            Vault::open(path.clone(), bad),
+            Err(CoreError::WrongKey)
+        ));
+        assert!(Vault::open(path, good).is_ok());
+    }
+
+    #[test]
+    fn distinct_vaults_do_not_block_each_other() {
+        let dir = crate::test_support::TempDir::new("gc-vault-lock-two");
+        let a = Vault::open(
+            dir.join("a.girocrab").to_string_lossy().into(),
+            vec![7u8; 32],
+        );
+        let b = Vault::open(
+            dir.join("b.girocrab").to_string_lossy().into(),
+            vec![7u8; 32],
+        );
+        assert!(a.is_ok());
+        assert!(b.is_ok());
     }
 }

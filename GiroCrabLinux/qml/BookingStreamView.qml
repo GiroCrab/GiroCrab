@@ -982,6 +982,8 @@ Rectangle {
             id: splitMenu
             title: qsTr("Umsatz aufteilen (Splitbuchung)")
             icon.name: SF.icon("arrow.triangle.branch")
+            // pending bookings and loan payments linked by hand can't be split (#1662)
+            enabled: AppModel.splitBlockReason(stream.menuBooking) === ""
             Instantiator {
                 model: AppModel.splitShares
                 delegate: AppMenuItem {

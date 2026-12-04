@@ -630,6 +630,8 @@ pub struct FetchResult {
     pub balances_unknown: Vec<String>,
     /// Explicit bank-reported balances, including zero; never derive a replacement.
     pub balances_reported: Vec<String>,
+    /// Credit line (cents, positive) of accounts (external ref) whose issuer reports one (#1143).
+    pub credit_limits: Vec<(String, i64)>,
     /// Securities transactions (buy, sell, dividend …) of depots; added or
     /// refreshed by `(account, external_id)`, never removed.
     pub security_transactions: Vec<RemoteSecurityTransaction>,
@@ -719,6 +721,7 @@ impl FetchResult {
         self.balances_unknown.retain(|r| keep(r));
         self.balances_reported.retain(|r| keep(r));
         self.holds_incomplete.retain(|r| keep(r));
+        self.credit_limits.retain(|(r, _)| keep(r));
         self.security_transactions.retain(|t| keep(&t.account_ref));
         self.standing_orders.retain(|o| keep(&o.account_ref));
         self.standing_orders_fetched.retain(|r| keep(r));
@@ -756,6 +759,13 @@ pub trait BankConnector: Send {
         ctx: &ConnectContext,
         response: ChallengeResponse,
     ) -> CoreResult<Phase>;
+    /// The code challenge every login of this connector sends (SMS, e-mail),
+    /// because no session outlives a sync. An automatic sync stops with it
+    /// before `begin`, so the bank sends no code nobody asked for (#2382).
+    /// `None`: a login can get by without the user.
+    fn login_code_challenge(&self) -> Option<Challenge> {
+        None
+    }
     /// Download accounts + transactions (only valid after `Ready`).
     async fn fetch(&mut self, ctx: &ConnectContext) -> CoreResult<FetchResult>;
     /// Close the bank session (FinTS dialog end, logout). Best effort.
