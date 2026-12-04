@@ -668,13 +668,13 @@
         }
       }
     },
-    "%@: keine neuen Kontoauszüge. Falls die Bank keine elektronischen Kontoauszüge anbietet, lassen sie sich hier nicht abrufen." : {
+    "%@: keine neuen Kontoauszüge. Falls die Bank keine elektronischen Kontoauszüge per FinTS anbietet, lassen sie sich hier nicht abrufen." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@: no new statements. If the bank does not offer electronic statements, they cannot be fetched here."
+            "value" : "%@: no new statements. If the bank does not offer electronic statements via FinTS, they cannot be fetched here."
           }
         }
       }
@@ -25862,17 +25862,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“Fetch statements” downloads the PDF statements from the bank (a TAN or an approval may be required)."
-          }
-        }
-      }
-    },
-    "Mit „Kontoauszüge abrufen“ lädt GiroCrab die PDF-Kontoauszüge von der Bank (ggf. mit TAN)." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "“Fetch statements” downloads the PDF statements from the bank (a TAN may be required)."
           }
         }
       }
