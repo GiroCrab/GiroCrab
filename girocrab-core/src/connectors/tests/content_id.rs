@@ -628,6 +628,46 @@ fn reference_given_back_stays_stable_and_spares_an_identical_booking() {
     assert_eq!(ext_ids(&v).len(), 3);
 }
 
+/// Two bookings of the same day and amount for different payees (#2493): the loose content check
+/// fits both, so the reference goes back to the booking the stored row was paid to — the first fit
+/// in fetch order would be another payee, whose booking would then take the stored row's place.
+#[test]
+fn reference_goes_back_to_the_stored_payee_not_the_first_fit() {
+    let (v, conn) = setup();
+    let fee = |date: &str, payee: &str, purpose: &str, id: &str| RemoteTransaction {
+        purpose: purpose.into(),
+        external_id: id.into(),
+        ..tx(date, -90_000, payee)
+    };
+    let dec = fee("2026-12-01", "Vermieter", "Miete", "camt:REF1");
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![dec])).unwrap();
+    // reaching back: November takes the reference, December comes twice without one. The other
+    // payee stands first and its empty purpose counts as the same text.
+    let mut other = fee("2026-12-01", "Falscher", "", "");
+    other.external_id = other.content_id(0);
+    let mut real = fee("2026-12-01", "Vermieter", "", "");
+    real.external_id = real.content_id(1);
+    let back = vec![
+        fee("2026-11-01", "Vermieter", "Miete", "camt:REF1"),
+        other,
+        real,
+    ];
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(back)).unwrap();
+    let db = v.db().unwrap();
+    let rent_rows: i64 = db
+        .query_row(
+            "SELECT count(*) FROM transactions
+              WHERE booking_date = '2026-12-01' AND counterparty = 'Vermieter'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rent_rows, 1, "the December rent must stay one row");
+    // the vault lock is not re-entrant: the count guard goes before the next one
+    drop(db);
+    assert_eq!(ext_ids(&v).len(), 3);
+}
+
 #[test]
 fn reference_comes_back_although_another_account_separated_the_same_content() {
     let (v, conn) = setup();

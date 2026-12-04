@@ -74,7 +74,7 @@ pub(super) fn separate_reused_camt_refs(
         "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
     )?;
     let mut stored = tx.prepare_cached(
-        "SELECT booking_date, amount_cents, purpose FROM transactions
+        "SELECT booking_date, amount_cents, purpose, counterparty FROM transactions
           WHERE account_id = ?1 AND external_id = ?2",
     )?;
     let mut account_ids: HashMap<String, Option<i64>> = HashMap::new();
@@ -94,8 +94,8 @@ pub(super) fn separate_reused_camt_refs(
         }
     }
     let mut separated: HashMap<(String, String, String), String> = HashMap::new();
-    // stored rows whose reference went to another booking of this fetch
-    let mut displaced: Vec<(String, String, Content)> = Vec::new();
+    // stored rows whose reference went to another booking of this fetch, with the payee they hold
+    let mut displaced: Vec<(String, String, Content, String)> = Vec::new();
     let was_camt: Vec<bool> = transactions
         .iter()
         .map(|t| t.external_id.starts_with(CAMT_ID_PREFIX))
@@ -140,18 +140,21 @@ pub(super) fn separate_reused_camt_refs(
                 let row = match account_id {
                     Some(id) => stored
                         .query_row(params![id, t.external_id], |r| {
-                            Ok(Content::of(
-                                &r.get::<_, String>(0)?,
-                                r.get(1)?,
-                                &r.get::<_, String>(2)?,
+                            Ok((
+                                Content::of(
+                                    &r.get::<_, String>(0)?,
+                                    r.get(1)?,
+                                    &r.get::<_, String>(2)?,
+                                ),
+                                r.get::<_, String>(3)?,
                             ))
                         })
                         .optional()?,
                     None => None,
                 };
                 match row {
-                    Some(row) if fetched.differs(&row) => {
-                        displaced.push((key.0, key.1, row));
+                    Some((row, counterparty)) if fetched.differs(&row) => {
+                        displaced.push((key.0, key.1, row, counterparty));
                         true
                     }
                     _ => {
@@ -179,7 +182,7 @@ pub(super) fn separate_reused_camt_refs(
         .map(|((account_ref, _, _), id)| (account_ref, id))
         .collect();
     let mut reclaimed: Vec<(String, String, String)> = Vec::new();
-    for (account_ref, camt_id, row) in &displaced {
+    for (account_ref, camt_id, row, counterparty) in &displaced {
         // the stored booking came under its reference after all
         if transactions
             .iter()
@@ -190,17 +193,24 @@ pub(super) fn separate_reused_camt_refs(
         {
             continue;
         }
-        // the first one only: an identical booking next to it is another one
-        let id = transactions.iter().zip(&was_camt).find_map(|(t, camt)| {
-            (!camt
-                && &t.account_ref == account_ref
-                && !taken.contains(&(account_ref, &t.external_id))
-                && !reclaimed
-                    .iter()
-                    .any(|(a, id, _)| a == account_ref && id == &t.external_id)
-                && !Content::of(&t.booking_date, t.amount_cents, &t.purpose).differs(row))
-            .then(|| t.external_id.clone())
-        });
+        // The loose content check ignores the payee, so several bookings of the day can fit. The one
+        // the stored row was paid to wins; only without such a booking does the first fit do — an
+        // identical booking next to it is another one (#2493).
+        let payee = squash(counterparty);
+        let found = |same_payee: bool| {
+            transactions.iter().zip(&was_camt).find_map(|(t, camt)| {
+                (!camt
+                    && &t.account_ref == account_ref
+                    && !taken.contains(&(account_ref, &t.external_id))
+                    && !reclaimed
+                        .iter()
+                        .any(|(a, id, _)| a == account_ref && id == &t.external_id)
+                    && !Content::of(&t.booking_date, t.amount_cents, &t.purpose).differs(row)
+                    && (!same_payee || squash(&t.counterparty) == payee))
+                    .then(|| t.external_id.clone())
+            })
+        };
+        let id = found(true).or_else(|| found(false));
         if let Some(id) = id {
             reclaimed.push((account_ref.clone(), id, camt_id.clone()));
         }
