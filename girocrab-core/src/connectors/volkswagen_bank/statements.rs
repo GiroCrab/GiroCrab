@@ -17,7 +17,7 @@ use crate::{
     connectors::{KnownDocuments, MAX_DOC_BYTES},
     documents::RemoteDocument,
     error::{CoreError, CoreResult},
-    i18n::trf,
+    i18n::{tr, trf},
 };
 
 /// How far "Kontoauszüge abrufen" goes back, in one-year requests.
@@ -34,7 +34,9 @@ pub(super) trait Archive: Send {
 #[derive(Debug, PartialEq)]
 struct Entry {
     id: String,
+    /// As the archive names the account: possibly only the last ten digits.
     account_number: String,
+    account_ref: String,
     date: Date,
 }
 
@@ -44,6 +46,19 @@ pub(super) struct Statements {
     /// Something could not be listed or downloaded.
     pub incomplete: bool,
     pub warnings: Vec<String>,
+}
+
+/// External ref of the wanted account a document belongs to. As in the
+/// portal's own JavaScript, the archive may name an account by the last ten
+/// characters of the number in the account list.
+fn account_ref<'a>(wanted: &'a HashMap<String, String>, related: &str) -> Option<&'a String> {
+    wanted.get(related).or_else(|| {
+        let mut hits = wanted.iter().filter(|(number, _)| {
+            related.len() == 10 && number.len() > 10 && number.ends_with(related)
+        });
+        let hit = hits.next()?;
+        hits.next().is_none().then_some(hit.1)
+    })
 }
 
 /// Entries of the accounts in `wanted` (account number → external ref), and
@@ -56,9 +71,9 @@ fn parse_list(v: &Value, wanted: &HashMap<String, String>) -> CoreResult<(Vec<En
     let mut out = Vec::new();
     for item in list {
         let account_number = text(item, "RelatedAccountNumber").trim();
-        if !wanted.contains_key(account_number) {
+        let Some(account_ref) = account_ref(wanted, account_number) else {
             continue;
-        }
+        };
         let id = match item.get("Id") {
             Some(Value::String(s)) => s.trim().to_string(),
             Some(Value::Number(n)) => n.to_string(),
@@ -74,6 +89,7 @@ fn parse_list(v: &Value, wanted: &HashMap<String, String>) -> CoreResult<(Vec<En
         out.push(Entry {
             id,
             account_number: account_number.to_string(),
+            account_ref: account_ref.clone(),
             date,
         });
     }
@@ -142,13 +158,13 @@ fn title(e: &Entry) -> String {
     }
 }
 
-fn document(e: &Entry, account_ref: &str, bytes: Vec<u8>) -> RemoteDocument {
+fn document(e: &Entry, bytes: Vec<u8>) -> RemoteDocument {
     let safe: String =
         e.id.chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect();
     RemoteDocument {
-        account_ref: account_ref.to_string(),
+        account_ref: e.account_ref.clone(),
         booking_external_id: None,
         title: title(e),
         doc_type: "statement".into(),
@@ -177,6 +193,7 @@ pub(super) async fn fetch(
     }
     let mut entries: Vec<Entry> = Vec::new();
     let mut to = today;
+    let mut listed_any = false;
     for year in 0..years {
         let from = to.saturating_sub(jiff::Span::new().years(1));
         let listed = match archive.list(from, to).await {
@@ -185,6 +202,7 @@ pub(super) async fn fetch(
         };
         match listed {
             Ok((found, any)) => {
+                listed_any |= any;
                 entries.extend(found);
                 // an empty older year: the archive ends here
                 if !any && year > 0 {
@@ -201,6 +219,13 @@ pub(super) async fn fetch(
         }
         to = from.saturating_sub(crate::dates::days(1));
     }
+    // never end without a word when the archive has documents but none fits
+    if listed_any && entries.is_empty() {
+        out.warnings.push(
+            tr("Volkswagen Bank: Das Archiv enthält Dokumente, aber keines ließ sich dem gewählten Konto zuordnen.")
+                .into(),
+        );
+    }
     let mut failed = 0;
     let mut first_error = None;
     for e in entries {
@@ -215,8 +240,7 @@ pub(super) async fn fetch(
         };
         match pdf {
             Ok(bytes) => {
-                out.documents
-                    .push(document(&e, &wanted[&e.account_number], bytes));
+                out.documents.push(document(&e, bytes));
                 known.insert(key);
             }
             Err(err) => {

@@ -1506,6 +1506,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Volkswagen Bank: Nicht alle Kontoauszüge konnten geladen werden (fehlgeschlagen: {0}). Bitte später erneut abrufen." => {
             "Volkswagen Bank: not all statements could be downloaded (failed: {0}). Please try again later."
         }
+        "Volkswagen Bank: Das Archiv enthält Dokumente, aber keines ließ sich dem gewählten Konto zuordnen." => {
+            "Volkswagen Bank: the archive holds documents, but none could be matched to the chosen account."
+        }
         "Volkswagen Bank: Unerwartete Antwort auf die TAN-Abfrage." => {
             "Volkswagen Bank: unexpected answer to the TAN request."
         }

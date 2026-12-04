@@ -33,6 +33,8 @@ in Jahresschritten; endet beim ersten leeren älteren Jahr) oder automatisch bei
 | `GET MailboxService/archivedocumentinfos?AccountStatementsFrom&AccountStatementsTo&GetOnlyAccountStatements=true` → `ArchiveDocumentInfos` mit `Id`, `RelatedAccountNumber`, `CreationDate` | aus dem Portal-JavaScript, **Antwort nicht mitgeschnitten** |
 | `POST MailboxService/archivedocuments` `{DocumentIds, FileName, SetReadFlag}` → ZIP mit `Kontoauszug-<Id>.pdf` | Mitschnitt (zwei Ids) |
 
+- `RelatedAccountNumber` kann auch nur die letzten zehn Stellen der `AccountNumber` aus der
+  Kontoliste sein (Vergleich im Portal-JavaScript).
 - Jede Id wird einzeln geladen; bereits geladene werden übersprungen.
 - Abweichend vom Portal wird `SetReadFlag: false` gesendet, damit der Abruf nichts als gelesen markiert (nicht live getestet).
 

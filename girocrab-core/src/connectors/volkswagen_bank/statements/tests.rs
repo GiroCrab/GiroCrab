@@ -164,6 +164,35 @@ async fn a_failed_download_is_reported_and_tried_again() {
     );
 }
 
+#[tokio::test]
+async fn the_last_ten_digits_name_the_account_too() {
+    let long = HashMap::from([("990000012345".to_string(), "DE00LONG".to_string())]);
+    let mut archive = Fake {
+        years: vec![vec![item("0000012345", "0000012345-2026-10")]],
+        ..Default::default()
+    };
+    let mut known = KnownDocuments::default();
+    let out = fetch(&mut archive, &long, &mut known, today(), 1)
+        .await
+        .unwrap();
+    assert_eq!(out.documents[0].account_ref, "DE00LONG");
+    assert_eq!(out.documents[0].title, "Kontoauszug 2026-10");
+}
+
+#[tokio::test]
+async fn documents_that_fit_no_account_are_not_dropped_silently() {
+    let mut archive = Fake {
+        years: vec![vec![item("999", "999-2026-10")]],
+        ..Default::default()
+    };
+    let mut known = KnownDocuments::default();
+    let out = fetch(&mut archive, &wanted(), &mut known, today(), 1)
+        .await
+        .unwrap();
+    assert!(out.documents.is_empty());
+    assert_eq!(out.warnings.len(), 1);
+}
+
 #[test]
 fn list_answers_are_read_strictly() {
     let w = wanted();
