@@ -58,17 +58,14 @@ const MAX_PAGES: usize = 500;
 const DEVELOPMENT_START: &str = "01.01.2009";
 /// Start of the document search ("Gesamt" in the Postfach date picker).
 const POSTFACH_START: &str = "01.01.2000";
-/// PDFs per run (the newest, when nothing is stored yet).
+/// PDFs per run (the newest when nothing is stored yet, otherwise the oldest
+/// after the newest stored one).
 const MAX_DOCUMENT_DOWNLOADS: usize = 200;
 /// Downloads between two progress steps: the bank takes 1.5 to 10 s per PDF,
 /// so the app tells how far it is after about every document.
 const BATCH_TIME: std::time::Duration = std::time::Duration::from_millis(1500);
 /// Prefix of the `source_url` of a Postfach document; the FFB document id follows.
 pub(crate) const POSTFACH_SOURCE: &str = "ffb:postfach:";
-/// Downloads in a row that bring no PDF before a run gives up: the bank
-/// answers a document request in seconds, so an unreadable answer must not
-/// repeat for every document of the Postfach.
-const MAX_FAILED_DOWNLOADS: usize = 5;
 
 static DOCUMENT_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"/api/kundenansicht/postfach/document/(\d+)").unwrap());
@@ -538,16 +535,16 @@ fn parse_postfach(html: &str) -> Vec<PostfachRow> {
         .collect()
 }
 
-/// The PDF in a download, from its `%PDF-` header on. The bank sends its
-/// documents with a byte order mark in front (since 2026-12); the format
-/// allows bytes before the header within the first 1024, and the stored
-/// file starts with the header again.
+/// The PDF in a download: the body when it starts with the `%PDF-` header,
+/// or with a UTF-8 byte order mark in front of it, as the bank sends its
+/// documents since 2026-12 (the stored file starts with the header again).
+/// Anything else, an HTML page mentioning `%PDF-` too, is no PDF.
 fn pdf_body(mut body: Vec<u8>) -> Option<Vec<u8>> {
-    let start = body[..body.len().min(1024)]
-        .windows(5)
-        .position(|w| w == b"%PDF-")?;
-    body.drain(..start);
-    Some(body)
+    const BOM: &[u8] = b"\xEF\xBB\xBF";
+    if body.starts_with(BOM) {
+        body.drain(..BOM.len());
+    }
+    body.starts_with(b"%PDF-").then_some(body)
 }
 
 /// The Postfach documents a sync downloads, oldest first: those not
@@ -557,12 +554,18 @@ fn pdf_body(mut body: Vec<u8>) -> Option<Vec<u8>> {
 /// archive. `stored_newest` is the newest document date of the depot in the
 /// vault, whatever brought it (an import knows no Postfach ids): only later
 /// days count. On the day of the newest Postfach document already there,
-/// the others of that day come too. With nothing in the vault, the newest
-/// [`MAX_DOCUMENT_DOWNLOADS`].
+/// the others of that day come too. `catchup` (document fetch switched on
+/// again): documents from that day on come as well, so a gap while it was
+/// off is filled even if an import is newer.
+///
+/// At most [`MAX_DOCUMENT_DOWNLOADS`]: with nothing in the vault the newest
+/// ones, otherwise the oldest ones after the cutoff, so the next sync goes
+/// on from there and none is passed over.
 fn documents_to_fetch(
     rows: Vec<PostfachRow>,
     present: impl Fn(&str) -> bool,
     stored_newest: Option<&str>,
+    catchup: Option<&str>,
 ) -> Vec<PostfachRow> {
     let newest_present = rows
         .iter()
@@ -574,7 +577,11 @@ fn documents_to_fetch(
         .max(stored_newest.map(str::to_string));
     let wanted = |r: &PostfachRow| match &newest {
         None => true,
-        Some(d) => r.date > *d || newest_present.as_ref() == Some(&r.date),
+        Some(d) => {
+            r.date > *d
+                || newest_present.as_ref() == Some(&r.date)
+                || catchup.is_some_and(|c| r.date.as_str() >= c)
+        }
     };
     let mut seen = HashSet::new();
     let mut out: Vec<PostfachRow> = rows
@@ -582,9 +589,11 @@ fn documents_to_fetch(
         .filter(|r| !present(&r.id) && wanted(r))
         .filter(|r| seen.insert(r.id.clone()))
         .collect();
-    out.sort_by(|a, b| b.date.cmp(&a.date));
+    out.sort_by(|a, b| a.date.cmp(&b.date));
+    if newest.is_none() && out.len() > MAX_DOCUMENT_DOWNLOADS {
+        out.drain(..out.len() - MAX_DOCUMENT_DOWNLOADS);
+    }
     out.truncate(MAX_DOCUMENT_DOWNLOADS);
-    out.reverse();
     out
 }
 
@@ -635,8 +644,8 @@ struct PostfachFetch {
     pending: Vec<PostfachRow>,
     total: usize,
     downloaded: Vec<RemoteDocument>,
-    failed_in_a_row: usize,
-    /// Not everything listed was downloaded (a failure ended the run).
+    /// Not everything listed was downloaded (a failure or a cancel ended the
+    /// run).
     incomplete: bool,
 }
 
@@ -774,6 +783,7 @@ impl FfbConnector {
             rows,
             |id| known.contains(id) || self.stored.contains(id),
             self.stored_newest.get(&depot_ref).map(String::as_str),
+            ctx.documents.catchup_since(),
         );
         self.postfach = Some(PostfachFetch {
             depot_ref,
@@ -786,48 +796,45 @@ impl FfbConnector {
     }
 
     /// Downloads PDFs for about [`BATCH_TIME`] and tells how far it is;
-    /// `Ready` once all are there, the bank answered [`MAX_FAILED_DOWNLOADS`]
-    /// times in a row without a PDF, a download failed or the sync was
-    /// cancelled. What was loaded is kept; the rest follows next time.
+    /// `Ready` once all are there, or when a download brought no PDF or the
+    /// sync was cancelled. Oldest first, and a failure ends the run: what was
+    /// loaded is older than the failed document, so the next sync, which goes
+    /// on after the newest stored one, tries it again.
     async fn download_batch(&mut self, ctx: &ConnectContext) -> Phase {
         let Some(mut p) = self.postfach.take() else {
             return Phase::Ready;
         };
         let started = std::time::Instant::now();
         while !p.pending.is_empty() && started.elapsed() < BATCH_TIME {
-            if ctx.cancelled.is_set() || p.failed_in_a_row >= MAX_FAILED_DOWNLOADS {
+            if ctx.cancelled.is_set() {
+                p.incomplete = true;
                 break;
             }
             let row = p.pending.remove(0);
-            match self.download(&row.id).await {
-                Ok(Some(bytes)) => {
-                    p.failed_in_a_row = 0;
-                    p.known.insert(row.id.clone());
-                    p.downloaded.push(RemoteDocument {
-                        account_ref: p.depot_ref.clone(),
-                        booking_external_id: None,
-                        title: row.kind.clone(),
-                        doc_type: document_type(&row).into(),
-                        mime_type: "application/pdf".into(),
-                        file_name: document_file_name(&row),
-                        bytes,
-                        source_url: format!("{POSTFACH_SOURCE}{}", row.id),
-                        date: row.date.clone(),
-                    });
-                }
-                Ok(None) => p.failed_in_a_row += 1,
-                Err(_) => p.failed_in_a_row = MAX_FAILED_DOWNLOADS,
-            }
+            let Ok(Some(bytes)) = self.download(&row.id).await else {
+                p.incomplete = true;
+                break;
+            };
+            p.known.insert(row.id.clone());
+            p.downloaded.push(RemoteDocument {
+                account_ref: p.depot_ref.clone(),
+                booking_external_id: None,
+                title: row.kind.clone(),
+                doc_type: document_type(&row).into(),
+                mime_type: "application/pdf".into(),
+                file_name: document_file_name(&row),
+                bytes,
+                source_url: format!("{POSTFACH_SOURCE}{}", row.id),
+                date: row.date.clone(),
+            });
         }
-        let stop = ctx.cancelled.is_set() || p.failed_in_a_row >= MAX_FAILED_DOWNLOADS;
-        if stop && !p.pending.is_empty() {
-            p.incomplete = true;
+        if p.incomplete {
             p.pending.clear();
         }
         let phase = if p.pending.is_empty() {
             Phase::Ready
         } else {
-            progress(p.total - p.pending.len(), p.total)
+            progress(p.downloaded.len(), p.total)
         };
         self.postfach = Some(p);
         phase
@@ -1000,8 +1007,9 @@ impl BankConnector for FfbConnector {
             out.documents = p.downloaded;
             out.documents_incomplete = p.incomplete;
             out.state = p.known.to_state();
-            if !matches!(ctx.documents, Documents::StatementsOnly(_)) {
-                out.statements_fetched = ctx.documents.due_statements().to_vec();
+            // only the depot whose documents all came
+            if !p.incomplete && !matches!(ctx.documents, Documents::StatementsOnly(_)) {
+                out.statements_fetched = vec![p.depot_ref];
             }
         }
         // "Kontoauszüge abrufen": documents only.
@@ -1651,7 +1659,12 @@ mod tests {
         assert_eq!(pdf_body(b"<html><body>Fehler</body></html>".to_vec()), None);
         let mut late = vec![b' '; 1024];
         late.extend_from_slice(b"%PDF-1.4");
-        assert_eq!(pdf_body(late), None, "a header after 1024 bytes is none");
+        assert_eq!(pdf_body(late), None, "only the header itself counts");
+        assert_eq!(
+            pdf_body(b"<html>Fehler beim Laden von %PDF-1.4</html>".to_vec()),
+            None,
+            "an error page mentioning a PDF is none"
+        );
         assert_eq!(pdf_body(Vec::new()), None);
     }
 
@@ -1680,26 +1693,29 @@ mod tests {
         // "3" came from the Postfach and is the newest one: only what is newer,
         // oldest first; "1" and "2" missing from the vault are not loaded
         assert_eq!(
-            ids(documents_to_fetch(rows(), |id| id == "3", None)),
+            ids(documents_to_fetch(rows(), |id| id == "3", None, None)),
             ["4", "5"]
         );
         // a Postfach document of the same day as the newest one still comes
         let mut same_day = rows();
         same_day.push(row("6", "2026-11-03"));
         assert_eq!(
-            ids(documents_to_fetch(same_day, |id| id == "3", None)),
+            ids(documents_to_fetch(same_day, |id| id == "3", None, None)),
             ["6", "4", "5"]
         );
-        assert!(documents_to_fetch(rows(), |id| id == "5", None).is_empty());
+        assert!(documents_to_fetch(rows(), |id| id == "5", None, None).is_empty());
         // nothing in the vault: everything, oldest first
         assert_eq!(
-            ids(documents_to_fetch(rows(), |_| false, None)),
+            ids(documents_to_fetch(rows(), |_| false, None, None)),
             ["1", "2", "3", "4", "5"]
         );
         // a row listed twice is downloaded once
         let mut twice = rows();
         twice.push(row("5", "2026-12-02"));
-        assert_eq!(ids(documents_to_fetch(twice, |id| id == "4", None)), ["5"]);
+        assert_eq!(
+            ids(documents_to_fetch(twice, |id| id == "4", None, None)),
+            ["5"]
+        );
     }
 
     #[test]
@@ -1717,7 +1733,12 @@ mod tests {
         // newest of 2026-10-08: only later days come, not the whole Postfach
         // (a real sync wanted 200 of them, 2026-12).
         assert_eq!(
-            ids(documents_to_fetch(rows(), |_| false, Some("2026-10-08"))),
+            ids(documents_to_fetch(
+                rows(),
+                |_| false,
+                Some("2026-10-08"),
+                None
+            )),
             ["3", "4"]
         );
         // a Postfach document newer than the import decides
@@ -1725,11 +1746,12 @@ mod tests {
             ids(documents_to_fetch(
                 rows(),
                 |id| id == "3",
-                Some("2026-10-08")
+                Some("2026-10-08"),
+                None
             )),
             ["4"]
         );
-        assert!(documents_to_fetch(rows(), |_| false, Some("2026-12-24")).is_empty());
+        assert!(documents_to_fetch(rows(), |_| false, Some("2026-12-24"), None).is_empty());
     }
 
     #[test]
@@ -1743,12 +1765,52 @@ mod tests {
             })
             .collect();
         let newest = rows.iter().map(|r| r.date.clone()).max().unwrap();
-        let picked = documents_to_fetch(rows, |_| false, None);
+        let picked = documents_to_fetch(rows, |_| false, None, None);
         assert_eq!(picked.len(), MAX_DOCUMENT_DOWNLOADS);
         assert_eq!(picked.last().unwrap().date, newest);
         assert!(
             picked.windows(2).all(|w| w[0].date <= w[1].date),
             "oldest first"
+        );
+    }
+
+    #[test]
+    fn a_later_fetch_takes_the_oldest_missing_documents_first() {
+        // 250 documents after the newest one in the vault: this sync loads the
+        // oldest 200, the next one goes on after them, none is passed over.
+        let rows: Vec<PostfachRow> = (0..MAX_DOCUMENT_DOWNLOADS + 50)
+            .map(|i| {
+                row(
+                    &i.to_string(),
+                    &format!("2026-{:02}-{:02}", 1 + i / 28 % 12, 1 + i % 28),
+                )
+            })
+            .collect();
+        let oldest = rows.iter().map(|r| r.date.clone()).min().unwrap();
+        let picked = documents_to_fetch(rows, |_| false, Some("2025-12-31"), None);
+        assert_eq!(picked.len(), MAX_DOCUMENT_DOWNLOADS);
+        assert_eq!(picked[0].date, oldest);
+        assert!(picked.windows(2).all(|w| w[0].date <= w[1].date));
+    }
+
+    #[test]
+    fn switching_the_fetch_on_again_fills_the_gap() {
+        let ids = |rows: Vec<PostfachRow>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        let rows = vec![
+            row("3", "2026-11-20"),
+            row("2", "2026-11-10"),
+            row("1", "2026-10-01"),
+        ];
+        // fetch off since 2026-11-01; an import of 2026-11-20 is the newest
+        // document: the one of 2026-11-10 still comes
+        assert_eq!(
+            ids(documents_to_fetch(
+                rows,
+                |id| id == "3",
+                Some("2026-11-20"),
+                Some("2026-11-01")
+            )),
+            ["2"]
         );
     }
 
