@@ -1405,6 +1405,10 @@ public final class AppModel {
         case "categorizer":
             if selectedBookingID == nil { selectedBookingID = bookings.first?.id }
             showCategorizer = true
+        case "delete-bookings":
+            // the question before deleting two bookings (#2502)
+            selectedBookingIDs = Set(bookings.prefix(2).map(\.id))
+            askDeleteSelectedBookings()
         case "error":
             if let c = connections.first {
                 showError(String(localized: "Abruf von „\(c.displayName)“ fehlgeschlagen"),
