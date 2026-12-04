@@ -533,7 +533,11 @@ fn loan_rules_preview_and_manual_links_skip_other_currencies() {
     }
     assert_eq!(balance(&v, loan).0, -7_300_00);
     drop(v);
-    let v = Vault::open(p.join("loans.db").to_string_lossy().to_string(), vec![7u8; 32]).unwrap();
+    let v = Vault::open(
+        p.join("loans.db").to_string_lossy().to_string(),
+        vec![7u8; 32],
+    )
+    .unwrap();
     let remaining: i64 = v
         .db()
         .unwrap()
