@@ -660,7 +660,10 @@ public final class AppModel {
     var showArchivedAccounts: Bool = AppDefaults.store.object(forKey: "sidebar.showArchived") as? Bool ?? true {
         didSet {
             AppDefaults.store.set(showArchivedAccounts, forKey: "sidebar.showArchived")
-            if showArchivedAccounts != oldValue, showsCategoryView { reloadAfterFilterChange() }
+            guard showArchivedAccounts != oldValue else { return }
+            // „Ohne Kategorie“ counts only the shown accounts (#2317): in the category views the list and badge
+            // reload, elsewhere just the badge, which the sidebar always shows (#2431)
+            if showsCategoryView { reloadAfterFilterChange() } else { reloadUncategorizedCount() }
         }
     }
     /// Explicit per-device choice; `nil` = "Nach Gruppe" once groups exist.
