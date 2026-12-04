@@ -97,6 +97,16 @@ der Liste und scrollen mit ihr weg (#1526). So bleibt auch bei großer Schrift P
 eine Zeile öffnet die Vorschau als Blatt und markiert das Dokument als gelesen. Die Auswahl wird danach zurückgesetzt,
 damit dasselbe Dokument erneut geöffnet werden kann.
 
+## Postfach im Browserfenster (#2379)
+
+Bei Banken, deren Kontoauszüge nur im Postfach des Online-Bankings liegen (bisher norisbank,
+`docs/norisbank-postfach.md`), zeigt „Dokumente / Kontoauszüge“ eines Kontos statt „Kontoauszüge abrufen“
+den Knopf **„Aus dem Postfach abrufen“** (`AccountDocumentsSheet`). Er öffnet `PostboxDownloadSheet`
+(`PostboxDownloadUI.swift`): das Online-Banking im Browserfenster, oben ein Hinweis und danach der Zähler
+„n Dokumente übernommen, m schon vorhanden“, unten „Fertig“. Anmelden, Postfach öffnen und Herunterladen
+macht die Nutzerin oder der Nutzer selbst; jedes heruntergeladene PDF landet im Tresor statt im
+Download-Ordner. Die Webansicht deckt der Problembericht selbst ab.
+
 ## Regeln für Änderungen
 
 - **Schrift:** `.appFont(...)`, nicht `.font(...)` (`scripts/lint-fonts.sh`); feste Maße mit Text über `textScale`.

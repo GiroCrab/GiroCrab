@@ -309,6 +309,8 @@ private final class PortalNavigationGuard: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+        // `<a download>` (blob links included) when the sheet takes downloads (#2379)
+        if navigationAction.shouldPerformDownload, browser?.onDownload != nil { decisionHandler(.download); return }
         guard navigationAction.targetFrame?.isMainFrame ?? true else { decisionHandler(.allow); return }
         let url = navigationAction.request.url
         if ConsentRedirect.allowsMainFrame(url) {
@@ -320,6 +322,73 @@ private final class PortalNavigationGuard: NSObject, WKNavigationDelegate {
         browser?.blockedHost = what
         AppModel.debugLog("portal: blocked non-https main-frame navigation (\(url?.scheme ?? "?"))")
         decisionHandler(.cancel)
+    }
+
+    /// Attachments and files the view cannot show become downloads when the sheet takes them.
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void) {
+        let disposition = (navigationResponse.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
+        let file = disposition.lowercased().hasPrefix("attachment") || !navigationResponse.canShowMIMEType
+        decisionHandler(file && browser?.onDownload != nil ? .download : .allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = browser?.downloads
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = browser?.downloads
+    }
+}
+
+/// Downloads of a portal page (#2379): written to a private temporary folder, read, deleted,
+/// and handed to `PortalBrowser.onDownload`. Only files from the portal's own https domains.
+@MainActor
+final class PortalDownloads: NSObject, WKDownloadDelegate {
+    weak var browser: PortalBrowser?
+    private var files: [ObjectIdentifier: (folder: URL, name: String)] = [:]
+
+    /// A download the portal itself serves: https from its domains, or a `blob:` URL of such a page
+    /// (`blob:https://host/…` carries the page's origin). data:, http and other hosts are refused.
+    nonisolated static func fromPortal(_ url: URL?, domains: PortalDomains) -> Bool {
+        guard var url else { return false }
+        if url.scheme?.lowercased() == "blob" {
+            guard let inner = URL(string: String(url.absoluteString.dropFirst(5))) else { return false }
+            url = inner
+        }
+        return url.scheme?.lowercased() == "https" && domains.allows(url.host)
+    }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
+                  completionHandler: @escaping @MainActor @Sendable (URL?) -> Void) {
+        guard let browser, browser.onDownload != nil,
+              Self.fromPortal(download.originalRequest?.url, domains: browser.domains) else {
+            AppModel.debugLog("portal: download refused (not from the portal)")
+            completionHandler(nil)
+            return
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("girocrab-download-\(UUID().uuidString)")
+        let name = (suggestedFilename as NSString).lastPathComponent
+        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) } catch {
+            completionHandler(nil)
+            return
+        }
+        files[ObjectIdentifier(download)] = (folder, name.isEmpty ? "Dokument.pdf" : name)
+        completionHandler(folder.appendingPathComponent(name.isEmpty ? "Dokument.pdf" : name))
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let file = files.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        let data = try? Data(contentsOf: file.folder.appendingPathComponent(file.name))
+        try? FileManager.default.removeItem(at: file.folder)
+        if let data { browser?.onDownload?(file.name, data) }
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        if let file = files.removeValue(forKey: ObjectIdentifier(download)) {
+            try? FileManager.default.removeItem(at: file.folder)
+        }
+        AppModel.debugLog("portal: download failed")
     }
 }
 
@@ -349,6 +418,10 @@ final class PortalBrowser {
     @ObservationIgnored private let navigationGuard: PortalNavigationGuard
     /// Host (or scheme) of the last main-frame navigation refused as not https.
     fileprivate(set) var blockedHost: String?
+    /// Gets each finished download of the portal (file name, bytes); nil = the page's downloads
+    /// are not taken, as before (#2379).
+    @ObservationIgnored var onDownload: ((String, Data) -> Void)?
+    @ObservationIgnored fileprivate let downloads = PortalDownloads()
 
     /// The page shown is the portal itself (https, one of its domains): only
     /// then are its tables read or its bookings imported.
@@ -432,6 +505,7 @@ final class PortalBrowser {
         }
         ucc.add(WeakHandler(self, domains: domains), name: "girocrab")
         navigationGuard.browser = self
+        downloads.browser = self
         webView.navigationDelegate = navigationGuard
         observation = webView.observe(\.isLoading) { [weak self] w, _ in
             Task { @MainActor in self?.loading = w.isLoading }

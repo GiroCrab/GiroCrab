@@ -1154,6 +1154,17 @@
         }
       }
     },
+    "%lld Dokumente übernommen, %lld schon vorhanden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld documents taken over, %lld already there."
+          }
+        }
+      }
+    },
     "%lld Kategorien: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6559,6 +6570,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Calculated from the cost price"
+          }
+        }
+      }
+    },
+    "Aus dem Postfach abrufen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch from mailbox"
           }
         }
       }
@@ -12567,6 +12589,17 @@
         }
       }
     },
+    "Die Bank bietet Kontoauszüge nur im Postfach ihres Online-Bankings an. „Aus dem Postfach abrufen“ öffnet es; jedes dort heruntergeladene PDF landet hier." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The bank offers statements only in the mailbox of its online banking. “Fetch from mailbox” opens it; every PDF downloaded there lands here."
+          }
+        }
+      }
+    },
     "Die Bank hat abgelehnt (%@): %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13915,6 +13948,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fetch documents"
+          }
+        }
+      }
+    },
+    "Dokumente aus dem Postfach" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Documents from the mailbox"
           }
         }
       }
@@ -25341,6 +25385,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Most Bookings First"
+          }
+        }
+      }
+    },
+    "Melden Sie sich an, öffnen Sie das Postfach und laden Sie die gewünschten Dokumente herunter. GiroCrab übernimmt jedes heruntergeladene PDF." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in, open the mailbox and download the documents you want. GiroCrab takes over every downloaded PDF."
           }
         }
       }

@@ -18,6 +18,9 @@ struct AccountDocumentsSheet: View {
     @Environment(\.dismiss) private var dismiss
     let account: Account
     @State private var preview: DocumentInfo?
+    /// Online banking whose Postfach holds this account's statements (norisbank, #2379).
+    @State private var postboxURL: URL?
+    @State private var showPostbox = false
 
     var body: some View {
         let docs = model.accountDocuments(account.id)
@@ -29,7 +32,11 @@ struct AccountDocumentsSheet: View {
                     Text(account.name).appFont(.caption).foregroundStyle(Theme.secondary).sensitive()
                 }
                 Spacer()
-                if account.connector == .advanzia && model.canFetchStatements(account) {
+                if postboxURL != nil {
+                    Button { showPostbox = true } label: {
+                        Label("Aus dem Postfach abrufen", systemImage: "arrow.down.doc")
+                    }
+                } else if account.connector == .advanzia && model.canFetchStatements(account) {
                     Menu {
                         Button("Letzte 12 Monate") { model.fetchStatements(for: account, months: 12); dismiss() }
                         Button("Alle Kontoauszüge laden") { model.fetchStatements(for: account); dismiss() }
@@ -49,7 +56,7 @@ struct AccountDocumentsSheet: View {
                 Button("Fertig") { dismiss() }.keyboardShortcut(.defaultAction)
             }
             .padding()
-            if account.connector != .advanzia && model.canFetchStatements(account) {
+            if postboxURL == nil && account.connector != .advanzia && model.canFetchStatements(account) {
                 AutoStatementsToggle(account: account)
                     .padding(.horizontal)
                     .padding(.bottom, 10)
@@ -59,7 +66,9 @@ struct AccountDocumentsSheet: View {
                 ContentUnavailableView(
                     "Keine Dokumente",
                     systemImage: "doc.text",
-                    description: Text(Self.emptyHint(account.connector, canFetch: model.canFetchStatements(account)))
+                    description: Text(postboxURL != nil
+                        ? String(localized: "Die Bank bietet Kontoauszüge nur im Postfach ihres Online-Bankings an. „Aus dem Postfach abrufen“ öffnet es; jedes dort heruntergeladene PDF landet hier.")
+                        : Self.emptyHint(account.connector, canFetch: model.canFetchStatements(account)))
                 )
             } else {
                 List(docs) { d in
@@ -84,6 +93,14 @@ struct AccountDocumentsSheet: View {
         .desktopFrame(minWidth: 520, minHeight: 440)
         #endif
         .capturableSheet(item: $preview) { d in DocumentPreviewSheet(doc: d) }
+        .capturableSheet(isPresented: $showPostbox) {
+            if let postboxURL, let id = account.connectionId { PostboxDownloadSheet(connectionID: id, url: postboxURL) }
+        }
+        .task(id: account.connectionId) {
+            guard let id = account.connectionId,
+                  let url = try? await model.vaultOffMain({ try $0.postboxWebUrl(connectionId: id) }) else { return }
+            postboxURL = url.flatMap(URL.init(string:))
+        }
     }
 
     /// Empty list: how statements arrive here, or why none can be fetched (#2413).
