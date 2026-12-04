@@ -959,6 +959,18 @@ struct MainSplitView: View {
                 Text(String(format: String(localized: "Der Auftrag hat die Bank erreicht, aber die Antwort ist nicht eindeutig. Die Überweisung wurde möglicherweise bereits ausgeführt.\n\nBitte prüfen Sie zuerst Ihr Konto (Umsätze oder Online-Banking), bevor Sie sie erneut senden. In GiroCrab ist sie als „Status unklar“ vorgemerkt.\n\nReferenz (EndToEnd-ID): %@\nBank: %@"), u.endToEndId, u.reason))
             }
         }
+        // a split booking gets no category of its own (#1662)
+        // `presenting`: the alert clears the binding before the button runs, the request comes along
+        .alert("Aufteilung entfernen?", isPresented: Binding(get: { model.splitCategoryRequest != nil }, set: { if !$0 { model.splitCategoryRequest = nil } }),
+               presenting: model.splitCategoryRequest) { request in
+            Button("Aufteilung entfernen", role: .destructive) { model.confirmSplitCategory(request) }
+            Button("Abbrechen", role: .cancel) { model.splitCategoryRequest = nil }
+        } message: { r in
+            let name = model.categories.first { $0.id == r.categoryID }?.name ?? ""
+            Text(r.bookings.count == 1
+                ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt."), name)
+                : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt."), r.splitCount, r.bookings.count, name))
+        }
         .alert("Stornierung nicht bestätigt", isPresented: Binding(get: { model.transferCancelNotice != nil }, set: { if !$0 { model.transferCancelNotice = nil } })) {
             Button("Status erneut prüfen") { model.recheckTransferCancel() }
             Button("Schließen", role: .cancel) { model.transferCancelNotice = nil }

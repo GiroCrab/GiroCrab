@@ -496,8 +496,17 @@ pub(crate) fn fold_twins(conn: &Connection) -> CoreResult<u32> {
         .iter()
         .try_for_each(|&(twin, bank)| fold(conn, twin, bank));
     let detached = conn.execute_batch("DETACH DATABASE other");
+    // a fold merges the twin's category and parts like a device merge (#1662); also after a
+    // failed fold (the ones before it are committed), in one transaction with the loan balances
+    let swept = (|| -> CoreResult<()> {
+        let tx = conn.unchecked_transaction()?;
+        crate::planning::enforce_split_rules(&tx)?;
+        tx.commit()?;
+        Ok(())
+    })();
     res?;
     detached?;
+    swept?;
     Ok(pairs.len() as u32)
 }
 

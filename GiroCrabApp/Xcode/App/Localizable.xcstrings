@@ -1749,6 +1749,16 @@
         }
       }
     },
+    "%lld neu" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld new"
+          }
+        }
+      }
+    },
     "%lld neue Buchungen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1891,6 +1901,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$lld of %2$lld bookings loaded – older bookings are not shown yet."
+          }
+        }
+      }
+    },
+    "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld of %lld bookings are split, and their parts have their own categories. Giving them the category “%@” removes their split."
           }
         }
       }
@@ -6372,6 +6393,16 @@
         }
       }
     },
+    "Aufteilen …" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Split …"
+          }
+        }
+      }
+    },
     "Aufteilung aufheben" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6401,6 +6432,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Remove Split"
+          }
+        }
+      }
+    },
+    "Aufteilung entfernen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove split?"
           }
         }
       }
@@ -9734,17 +9776,6 @@
         }
       }
     },
-    "Brutto · %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gross · %@"
-          }
-        }
-      }
-    },
     "Bruttobetrag" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12574,6 +12605,28 @@
         }
       }
     },
+    "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This booking is split, and its parts have their own categories. Giving it the category “%@” removes the split."
+          }
+        }
+      }
+    },
+    "Die Buchung ist einem Darlehen zugeordnet. Heben Sie die Zuordnung auf, bevor Sie sie aufteilen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This booking is assigned to a loan. Remove the assignment before splitting it."
+          }
+        }
+      }
+    },
     "Die Buchung ist schon aufgeteilt, deshalb wurde „%@“ nicht eingetragen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14775,6 +14828,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show"
+          }
+        }
+      }
+    },
+    "Eine Buchung über 0 € besteht nur aus ihren Teilen und bekommt keine eigene Kategorie." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A booking of 0 € consists only of its parts and gets no category of its own."
           }
         }
       }
@@ -21243,6 +21307,16 @@
         }
       }
     },
+    "Kategorie filtern …" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filter categories …"
+          }
+        }
+      }
+    },
     "Kategorie in der Buchungszeile anzeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25188,6 +25262,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sign in to FNZ and approve with FNZsecure."
+          }
+        }
+      }
+    },
+    "Melden Sie sich bei Raisin an (E-Mail, Passwort und SMS-Code)." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in to Raisin (e-mail, password and SMS code)."
           }
         }
       }
@@ -30577,6 +30662,28 @@
         }
       }
     },
+    "Raisin: %u Konten aktualisiert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Raisin: %u accounts updated."
+          }
+        }
+      }
+    },
+    "Raisin: Die Portalantwort konnte nicht gelesen werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Raisin: The portal response could not be read."
+          }
+        }
+      }
+    },
     "Raten automatisch zuordnen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33290,6 +33397,17 @@
         }
       }
     },
+    "Steuererstattung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tax refund"
+          }
+        }
+      }
+    },
     "Steuern" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33747,13 +33865,13 @@
         }
       }
     },
-    "Summe der erfassten Ausschüttungen vor Quellensteuer. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab." : {
+    "Summe der erfassten Ausschüttungen. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sum of the recorded distributions before withholding tax. Applies to the selected period, not to the holdings. Missing entries do not mean there were no distributions."
+            "value" : "Sum of the recorded distributions. Applies to the selected period, not to the holdings. Missing entries do not mean there were no distributions."
           }
         }
       }
@@ -34557,6 +34675,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Keyboard shortcuts (macOS)"
+          }
+        }
+      }
+    },
+    "Taste C" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Key C"
           }
         }
       }
@@ -36878,6 +37006,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pending Bookings Skipped"
+          }
+        }
+      }
+    },
+    "Vorgemerkte Buchungen lassen sich erst aufteilen, wenn die Bank sie gebucht hat." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A pending booking can only be split once the bank has booked it."
           }
         }
       }

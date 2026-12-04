@@ -310,7 +310,7 @@ struct NoteCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("Notiz", systemImage: "note.text").appFont(.caption, weight: .semibold).foregroundStyle(Theme.tertiary)
+            Text("Notiz").paneCaption()
             TextEditor(text: $draft)
                 .id(editorID)
                 .appFont(.callout)
@@ -620,7 +620,7 @@ struct MerchantHistoryCard: View {
         // The heading opens the list of this merchant's bookings (#495).
         Button { model.focusMerchant(of: booking) } label: {
             HStack(spacing: 4) {
-                Text("Händler-Historie").appFont(.caption, weight: .semibold).foregroundStyle(Theme.tertiary)
+                Text("Händler-Historie").paneCaption()
                 Image(systemName: "chevron.right")
                     .appFont(.caption, weight: .semibold)
                     .foregroundStyle(Theme.secondary)
@@ -708,6 +708,8 @@ struct CategoryGridCard: View {
     @State private var openPath: [Int64]?
     /// Live filter over the whole tree; non-empty shows the matches flat.
     @State private var query = ""
+    /// A hidden receipt card would take „Geprüft“ and the actions with it: they come here then.
+    @AppStorage(InspectorLayout.defaultsKey) private var layoutValue = ""
 
     /// The booking's category's ancestors, plus the category itself when it
     /// has sub-categories.
@@ -736,10 +738,14 @@ struct CategoryGridCard: View {
         }
     }
 
+    /// Two equal columns, as in the Golden Gate workbench.
+    private static let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
+
     /// A match: a leaf is assigned, a parent opens its branch; either ends the search.
     private func pickMatch(_ node: CategoryNode) {
         if node.children == nil {
             model.setCategory(node.id, for: booking)
+            openPath = nil   // show the assigned category's branch, not one opened before
         } else {
             openPath = ancestry(of: node.id)
         }
@@ -759,19 +765,18 @@ struct CategoryGridCard: View {
         let path = openPath ?? currentPath
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Kategorie").appFont(.caption, weight: .semibold).foregroundStyle(Theme.tertiary)
+                Text("Kategorie").paneCaption()
                 Spacer()
-                Text(booking.categoryPath.isEmpty ? model.uncategorizedLabel : booking.categoryPath)
-                    .appFont(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
-                    .sensitive(.labels)
+                // the list's shortcut for this picker
+                Text("Taste C").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
             }
             #if !os(macOS)
             suggestionBox
             #endif
-            PillSearchField(placeholder: "Suchen", text: $query)
+            PillSearchField(placeholder: "Kategorie filtern …", text: $query)
                 .sensitive(.labels)
             if !query.isEmpty {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150 * textScale), spacing: 6)], spacing: 6) {
+                LazyVGrid(columns: Self.columns, spacing: 6) {
                     ForEach(matches(model.categoryTree)) { node in
                         CategoryChip(category: node.category, selected: node.id == booking.categoryId, usesSystemSurface: true) {
                             pickMatch(node)
@@ -779,7 +784,7 @@ struct CategoryGridCard: View {
                     }
                 }
             } else {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104 * textScale), spacing: 6)], spacing: 6) {
+            LazyVGrid(columns: Self.columns, spacing: 6) {
                 ForEach(model.categoryTree) { node in
                     CategoryChip(category: node.category, selected: node.id == path.first, usesSystemSurface: true) {
                         pick(node, level: 0, in: path)
@@ -790,7 +795,7 @@ struct CategoryGridCard: View {
                 if let kids = model.categoryTree.node(id)?.children {
                     let selected = level + 1 < path.count ? path[level + 1] : booking.categoryId
                     Divider()
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150 * textScale), spacing: 6)], spacing: 6) {
+                    LazyVGrid(columns: Self.columns, spacing: 6) {
                         ForEach(kids) { kid in
                             CategoryChip(category: kid.category, selected: kid.id == selected, usesSystemSurface: true) {
                                 pick(kid, level: level + 1, in: path)
@@ -807,8 +812,9 @@ struct CategoryGridCard: View {
             if !booking.parts.isEmpty {
                 SplitPartList(booking: booking)
             }
-            Text("In der Liste: C kategorisieren · R Regel erstellen")
-                .appFont(.caption2).foregroundStyle(Theme.tertiary)
+            if InspectorLayout(storageValue: layoutValue).hiddenSections.contains(.receipt) {
+                ReceiptControls(booking: booking)
+            }
         }
         .flatSection()
         .onChange(of: booking.id) { _, _ in openPath = nil; query = "" }
@@ -904,11 +910,16 @@ struct CategoryChip: View {
     let action: () -> Void
 
     var body: some View {
-        let fill = usesSystemSurface ? Theme.systemSurface : Theme.card
+        // inspector (Golden Gate): no fill, a hairline; selected in the category's own colour
+        let fill = usesSystemSurface ? Color.clear : Theme.card
         let border = usesSystemSurface ? Theme.systemSeparator : Theme.border
+        let tint = category.colorHex.isEmpty ? Theme.accent : Color(hex: category.colorHex)
+        let selectedFill = usesSystemSurface ? tint.opacity(0.14) : Theme.selection
+        let selectedBorder = usesSystemSurface ? tint : Theme.accent
         Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: category.sfSymbol).appFont(.subheadline)
+                    .foregroundStyle(usesSystemSurface ? AnyShapeStyle(Color.readable(hex: category.colorHex.isEmpty ? "#64748B" : category.colorHex)) : AnyShapeStyle(Theme.text))
                 // two lines instead of shrinking: long names stay at the text size (#343)
                 Text(title ?? category.name).appFont(.caption).lineLimit(2).sensitive(.labels)
                 Spacer(minLength: 0)
@@ -924,8 +935,8 @@ struct CategoryChip: View {
             #else
             .fontWeight(selected ? .semibold : nil)
             #endif
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(selected ? Theme.selection : fill))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(selected ? Theme.accent : border, lineWidth: selected ? 1.5 : 1))
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(selected ? selectedFill : fill))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(selected ? selectedBorder : border, lineWidth: selected && !usesSystemSurface ? 1.5 : 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -952,9 +963,7 @@ struct RawDataCard: View {
                 expanded.toggle()
             } label: {
                 HStack(spacing: 6) {
-                    Label("SEPA & Bank-Rohdaten", systemImage: "doc.plaintext")
-                        .appFont(.caption, weight: .semibold)
-                        .foregroundStyle(Theme.tertiary)
+                    Text("SEPA & Bank-Rohdaten").paneCaption()
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
                         .appFont(.caption, weight: .semibold)
@@ -1078,24 +1087,49 @@ struct ReceiptControls: View {
     let booking: Booking
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle("Geprüft", isOn: Binding(get: { booking.checked }, set: { model.setChecked($0, for: booking) }))
+        VStack(alignment: .leading, spacing: 10) {
+            Divider()
+            // Golden Gate: a native checkbox with its shortcut, the pending state on the right
+            HStack(spacing: 8) {
+                Toggle(isOn: Binding(get: { booking.checked }, set: { model.setChecked($0, for: booking) })) {
+                    HStack(spacing: 6) {
+                        Text("Geprüft").appFont(.callout, weight: .medium)
+                        Text(verbatim: "⇧⌘U").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
+                            .accessibilityHidden(true)
+                    }
+                }
+                #if os(macOS)
+                .toggleStyle(.checkbox)
+                #else
                 .toggleStyle(.switch)
-                .controlSize(.small)
-                .appFont(.caption)
+                #endif
+                Spacer()
+            }
+            // an overlay: the badge must not change the height, or the cards below move between bookings
+            .overlay(alignment: .trailing) {
+                if booking.isPending {
+                    Text("Vorgemerkt")
+                        .appFont(.caption2, weight: .medium)
+                        .foregroundStyle(Theme.warning)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Theme.warning.opacity(0.16)))
+                }
+            }
+            // two equal buttons with their symbols
             HStack(spacing: 8) {
                 Button { model.openSplit(booking) } label: {
                     let title: LocalizedStringKey = booking.splitCount > 0 ? "Aufteilung bearbeiten …" : "Aufteilen …"
                     Label(title, systemImage: "arrow.triangle.branch").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                // pending bookings and loan payments linked by hand can't be split (#1662)
+                .disabled(model.splitBlockReason(for: booking) != nil)
+                .help(model.splitBlockReason(for: booking) ?? "")
                 Button { model.openRuleEditor(from: booking) } label: {
                     Label("Regel erstellen", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.accent)
                 .help("Regel für diesen Händler erstellen …")
             }
+            .buttonStyle(.bordered)
             .buttonBorderShape(.roundedRectangle(radius: 8))
             .appFont(.callout)
         }

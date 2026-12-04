@@ -123,6 +123,7 @@ CONNECTOR_DOCS = {
     "miles-and-more": ("Miles & More Kreditkarte (Deutsche Bank)", "Deutsche Bank / Miles & More"),
     "monefit": ("Monefit SmartSaver", "Monefit"),
     "quirion": ("quirion", "quirion"),
+    "raisin": ("Raisin / WeltSparen", "Raisin"),
     "scalable-capital": ("Scalable Capital", "Scalable Capital"),
     "schwaebisch-hall": ("Schwäbisch Hall (Bausparen)", "Schwäbisch Hall"),
     "sharinbox": ("Sharinbox (Société Générale)", "Société Générale"),

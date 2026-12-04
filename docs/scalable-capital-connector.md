@@ -356,6 +356,26 @@ Decisions that differ from the original plan:
   `REINVESTMENT`, or `side = BUY`) are negated; already-signed amounts are kept.
   Open statuses (`CREATED`, `REQUESTED`, `PENDING`, `PARTIAL_FILLED`, `CANCELLED`,
   `CANCEL_REQUESTED`, `EXPIRED`, `REJECTED`) and `isCancellation` rows are skipped.
+- **Security transactions (`map_security_transaction`)**: in addition to trades and
+  `NON_TRADE` rows, `BrokerCashTransactionSummary` (`type = CASH_TRANSACTION`) is
+  classified via `cashTransactionType`:
+  - `DISTRIBUTION` / `DIVIDEND` with `isin` or `relatedIsin` → `SecurityDirection::Dividend`
+    (`value_cents = abs(amount)`; rows without ISIN are skipped).
+  - `FEE` → `SecurityDirection::Fee`, `TAX` → `SecurityDirection::Tax`,
+    `TAX_RETURN` / `TAX_REFUND` → `SecurityDirection::TaxRefund`
+    (also without ISIN; fallback name from `kind_label`: "Gebühr" / "Steuer" / "Steuererstattung";
+    zero-amount rows are skipped; `price_cents = 0`).
+    All three store `value_cents = abs(amount)` (direction carries the semantics:
+    `Fee`/`Tax` expect a negative cash booking, `TaxRefund` e.g. `+42.00` → `4200`
+    links against the positive cash credit via `expected_cash = +value`).
+    `TaxRefund` is shown in depot activities (under the costs filter) but excluded
+    from cost/tax totals, because a refund can also cover interest tax.
+  - `INTEREST`, `DEPOSIT`, `CASH_TRANSFER_IN`/`OUT` remain plain cash bookings (`None`).
+  - `REINVESTMENT` trades (`quantity > 0`) map to `SecurityDirection::Buy`.
+  - **Known limitations**: distributions from `BrokerCashTransactionSummary` carry only
+    the net payout amount (no separate withholding-tax breakdown yet). Existing vaults
+    need a full re-fetch ("Vollabruf") to backfill historical rows because regular
+    incremental syncs only query back to roughly the newest booking minus 10 days.
 - **Overnight accounts** with a `state` other than `ACTIVE` are skipped; Fixed-Term
   accounts only in `PENDING` / `ACTIVE` / `CANCELLATION_REQUESTED`.
 - **Debug log**: every step logs to the depot debug log with the prefix `scalable:`;
@@ -447,3 +467,4 @@ First live run on 2026-11-11 (macOS, GiroCrab debug build):
 - 2026-11-11 – First sync loads the full history instead of the 90-day window.
 - 2026-11-11 – Fix: deposits/withdrawals classified as transfers via language-independent booking text.
 - 2026-11-11 – Connector merged upstream (#54). README (DE/EN) and CONTRIBUTING updated: Scalable Capital moved from "Help wanted" to supported (⚠️ unofficial client of the official CLI API, read-only, Agentic Investing required).
+- 2026-12-03 – Fix: classify `BrokerCashTransactionSummary` distributions (`DISTRIBUTION` with `relatedIsin`), fees (`FEE`), taxes (`TAX`) and tax refunds (`TAX_RETURN`/`TAX_REFUND` → `SecurityDirection::TaxRefund`, excluded from cost totals) as `security_transactions` with positive `value_cents = abs(amount)`, optional ISIN for fees/taxes/refunds, and zero-amount filtering.

@@ -1,0 +1,22 @@
+[package]
+name = "girocrab-core-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+girocrab-core = { path = "..", features = ["fuzzing"] }
+
+# Own workspace: keeps the fuzz crate out of the root Cargo.lock, Flatpak sources and notices.
+[workspace]
+
+[[bin]]
+name = "bank_parsers"
+path = "fuzz_targets/bank_parsers.rs"
+test = false
+doc = false
+bench = false

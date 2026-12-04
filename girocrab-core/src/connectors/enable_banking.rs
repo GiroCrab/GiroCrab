@@ -536,6 +536,26 @@ fn with_auth_diag(e: CoreError, diag: &str) -> CoreError {
     }
 }
 
+/// The fallback listing failed too: name the error of the first attempt
+/// (`strategy=longest`) as well, so a report shows both causes, not only the
+/// last one.
+fn with_first_attempt(second: CoreError, first: &CoreError) -> CoreError {
+    let note = format!(" [strategy=longest: {first}]");
+    match second {
+        CoreError::Bank { code, message } => CoreError::Bank {
+            code,
+            message: format!("{message}{note}"),
+        },
+        CoreError::Network { message } => CoreError::Network {
+            message: format!("{message}{note}"),
+        },
+        CoreError::Protocol { message } => CoreError::Protocol {
+            message: format!("{message}{note}"),
+        },
+        other => other,
+    }
+}
+
 /// Balance of a bank account (not a card): booked balances first, the sign
 /// from `credit_debit_indicator` when the amount itself is unsigned.
 fn pick_account_balance(balances: &[Value]) -> (i64, Option<String>) {
@@ -1056,7 +1076,8 @@ impl EnableBankingConnector {
                         "enable_banking strategy=longest failed ({e}); falling back to {since_query}"
                     ));
                     self.list_transactions(&acc.uid, &since_query, TX_MAX_PAGES)
-                        .await?
+                        .await
+                        .map_err(|second| with_first_attempt(second, &e))?
                 }
             }
         };
@@ -2286,6 +2307,37 @@ impl EnableBankingEnrollment {
 
 #[cfg(test)]
 mod tests {
+    use super::with_first_attempt;
+
+    #[test]
+    fn a_failed_fallback_names_the_first_attempt_too() {
+        let first = CoreError::Bank {
+            code: "WRONG_REQUEST_PARAMETERS".into(),
+            message: "strategy not supported".into(),
+        };
+        let second = CoreError::Bank {
+            code: "ASPSP_ERROR".into(),
+            message: "upstream failed".into(),
+        };
+        let CoreError::Bank { code, message } = with_first_attempt(second, &first) else {
+            panic!("the error kind must stay");
+        };
+        assert_eq!(code, "ASPSP_ERROR");
+        assert!(message.starts_with("upstream failed"), "{message}");
+        assert!(message.contains("strategy not supported"), "{message}");
+    }
+
+    #[test]
+    fn the_first_attempt_is_not_added_to_kinds_that_are_matched_on() {
+        let first = CoreError::Protocol {
+            message: "x".into(),
+        };
+        assert!(matches!(
+            with_first_attempt(CoreError::SessionClosed, &first),
+            CoreError::SessionClosed
+        ));
+    }
+
     use super::*;
 
     #[test]

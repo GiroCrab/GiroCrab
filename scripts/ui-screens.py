@@ -2,26 +2,30 @@
 """Hauptscreens der Apple-App (macOS, iOS, iPadOS) mit Rang und Startweg im Simulator.
 
 `docs/ui-screens.tsv` hält je Screen:
-  kind       main (Hauptbereich der App), settings (Einstellungs-Tab oder -Sheet)
+  kind       main (Hauptbereich der App), settings (Einstellungs-Tab oder -Sheet), sheet (Dialog einer Aufgabe, Rang 2), helper (Hilfsmittel, Rang 3)
   view       Name der Ansicht, je Art einmalig; bei `main` heißen die Bereiche wie die `MainColumn`-Fälle (AppModelTypes.swift)
   source     Swift-Datei in GiroCrabApp/Sources/GiroCrabUI, in der der Screen lebt
   launch     Startargumente nach `--demo-seed`, z. B. `--view geplant`; `-` = keiner
   platforms  wo der Startweg funktioniert (bei `-`: wo es den Screen gibt)
   test       XCUITest (läuft auf iPhone/iPad), der den Screen öffnet, oder `-`
+  title      Name der Seite für Menschen (so heißt sie in der App oder im Menü)
+  focus      Ausschnitt des macOS-Fensters für die Bildübersicht: window (ganz), list, inspector, header, sidebar
   rank       Review-Priorität, kleinere Zahl = wichtiger (kein Maß für Nutzungshäufigkeit):
              1 Hauptscreen: immer prüfen und im Simulator erreichbar (Startweg oder XCUITest)
              2 Aufgabe, die Daten ändert, Geld bewegt oder anmeldet: prüfen, wenn die Änderung ihren Bereich berührt
              3 Hilfsmittel (Picker, Popover, Vorschau): nur prüfen, wenn berührt
-Die Tabelle führt bewusst nur Rang 1. Ob ein Startweg den Screen wirklich öffnet, zeigt nur ein Lauf auf der Plattform.
+Die Tabelle führt Rang 1 vollständig (`check` prüft die `MainColumn`-Fälle), Rang 2 und 3 nur als Beispiele (keine vollständige Liste). Ob ein Startweg den Screen wirklich öffnet, zeigt nur ein Lauf auf der Plattform.
 
   python3 -I scripts/ui-screens.py list [--platform macos|ios|ipados] [--rank N] [--json]
+  python3 -I scripts/ui-screens.py check     # jeder `MainColumn`-Fall hat eine `main`-Zeile (CI und verify-fast)
 """
-import argparse, json, os, shlex, sys
+import argparse, json, os, re, shlex, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TABLE = os.path.join(ROOT, "docs/ui-screens.tsv")
 PLATFORMS = {"macos", "ios", "ipados"}
-HEADER = "kind\tview\tsource\tlaunch\tplatforms\ttest\trank"
+FOCUS = {"window", "list", "inspector", "header", "sidebar"}
+HEADER = "kind\tview\tsource\tlaunch\tplatforms\ttest\trank\ttitle\tfocus"
 
 
 def rows():
@@ -38,8 +42,8 @@ def table():
         sys.exit(f"docs/ui-screens.tsv: {e.strerror}")
     errors = [] if header == HEADER else [f"docs/ui-screens.tsv:1: Kopfzeile muss lauten: {HEADER!r}"]
     for n, c in data:
-        if len(c) != 7 or not all(x.strip() for x in c) or c[6] not in ("1", "2", "3"):
-            errors.append(f"docs/ui-screens.tsv:{n}: 7 Spalten ohne leere Werte und Rang 1 bis 3 erwartet")
+        if len(c) != 9 or not all(x.strip() for x in c) or c[6] not in ("1", "2", "3") or c[8] not in FOCUS:
+            errors.append(f"docs/ui-screens.tsv:{n}: 9 Spalten ohne leere Werte, Rang 1 bis 3 und einen bekannten Ausschnitt erwartet")
             continue
         try:
             shlex.split(c[3])
@@ -54,10 +58,10 @@ def table():
 
 def listing(platform, rank, as_json):
     out = []
-    for _, (kind, view, source, launch, platforms, test, r) in table():
+    for _, (kind, view, source, launch, platforms, test, r, title, focus) in table():
         if (platform and platform not in platforms.split(",")) or int(r) > rank:
             continue
-        out.append({"kind": kind, "rank": int(r), "view": view, "source": source, "platforms": platforms.split(","),
+        out.append({"kind": kind, "rank": int(r), "view": view, "title": title, "focus": focus, "source": source, "platforms": platforms.split(","),
                     "source_path": f"GiroCrabApp/Sources/GiroCrabUI/{source}",
                     "launch": None if launch == "-" else ["--demo-seed"] + shlex.split(launch),
                     "test": None if test == "-" else test, "test_platforms": [] if test == "-" else ["ios", "ipados"]})
@@ -72,6 +76,34 @@ def listing(platform, rank, as_json):
     return 0
 
 
+def check():
+    """Jeder `case` von `MainColumn` braucht eine `main`-Zeile; ein nicht lesbares Enum ist ein Fehler."""
+    path = os.path.join(ROOT, "GiroCrabApp/Sources/GiroCrabUI/AppModelTypes.swift")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    head = re.search(r"enum MainColumn\b[^{]*\{", text)
+    cases, depth = [], 1
+    if head:  # nur `case`-Zeilen auf oberster Ebene des Enums; Leer-, Kommentar- und Code-Zeilen beenden nichts
+        for line in text[head.end():].splitlines():
+            line = line.split("//")[0].strip()
+            if depth == 1 and re.match(r"(indirect\s+)?case\s", line):
+                body = re.sub(r"^(indirect\s+)?case\s+", "", line)
+                body = re.sub(r"\([^)]*\)", "", body)  # zugehörige Werte
+                body = re.sub(r"\s*=\s*(\"[^\"]*\"|[^,]+)", "", body)  # Rohwerte
+                cases += [m.group(0) for part in body.split(",") if (m := re.match(r"[A-Za-z_]\w*", part.strip()))]
+            depth += line.count("{") - line.count("}")
+            if depth <= 0:
+                break
+    if not cases:
+        sys.exit(f"{path}: Fälle von MainColumn nicht lesbar")
+    have = {c[1] for _, c in table() if c[0] == "main"}
+    missing = [c for c in cases if c not in have]
+    if missing:
+        sys.exit("MainColumn-Fall ohne `main`-Zeile in docs/ui-screens.tsv: " + ", ".join(missing))
+    print(f"{len(cases)} MainColumn-Fälle haben eine Zeile")
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -79,7 +111,10 @@ def main(argv=None):
     ls.add_argument("--platform", choices=sorted(PLATFORMS))
     ls.add_argument("--rank", type=int, choices=(1, 2, 3), default=3)
     ls.add_argument("--json", action="store_true")
+    sub.add_parser("check", help="MainColumn-Fälle gegen die Tabelle prüfen")
     a = ap.parse_args(argv)
+    if a.cmd == "check":
+        return check()
     return listing(a.platform, a.rank, a.json)
 
 

@@ -85,7 +85,7 @@ final class BookingDensityTests: XCTestCase {
 
     func testExpandedRowHasCategoryControlForUncategorizedBooking() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
-        var booking = try XCTUnwrap(model.bookings.first)
+        var booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
         booking.categoryId = nil
         booking.categoryName = ""
         booking.categoryPath = ""
@@ -141,7 +141,7 @@ final class BookingDensityTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
-        var booking = try XCTUnwrap(model.bookings.first)
+        var booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
         model.selectedBookingID = nil
         booking.merchant.name = "Fiktive Gartenwerkstatt am langen Beispielweg"
         booking.counterparty = booking.merchant.name

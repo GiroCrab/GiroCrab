@@ -12,9 +12,11 @@ extension AppModel {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("GiroCrab-Sicherung-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: url) }
         do {
-            return try await Self.offMain {
-                try v.writeBackup(destPath: url.path, password: password)
-                return try Data(contentsOf: url)
+            return try await trackBackupWork {
+                try await Self.offMain {
+                    try v.writeBackup(destPath: url.path, password: password)
+                    return try Data(contentsOf: url)
+                }
             }
         } catch {
             toast = describe(error)
@@ -33,11 +35,13 @@ extension AppModel {
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("GiroCrab-Wiederherstellung-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: copy) }
         do {
-            try await Self.offMain {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                try FileManager.default.copyItem(at: url, to: copy)
-                try v.restoreBackup(backupPath: copy.path, password: password)
+            try await trackBackupWork {
+                try await Self.offMain {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    try FileManager.default.copyItem(at: url, to: copy)
+                    try v.restoreBackup(backupPath: copy.path, password: password)
+                }
             }
         } catch {
             toast = describe(error)

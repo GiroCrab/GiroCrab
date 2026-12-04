@@ -73,6 +73,45 @@ final class BookingPagingTests: XCTestCase {
         XCTAssertFalse(model.isLoadingMoreBookings, "nothing left to load")
     }
 
+    /// A row near the end of the loaded rows starts the next page before the footer comes into
+    /// view, so scrolling on does not stop at the page boundary (#2372).
+    func testARowNearTheEndFetchesTheNextPage() async throws {
+        loadFirstPage(of: 20)
+        let loaded = model.bookings.count
+        // a page of 7: the last third of it, 2 rows, starts the next one
+        model.bookingRowAppeared(loaded - 4)
+        XCTAssertFalse(model.isLoadingMoreBookings, "not near the end yet")
+        model.bookingRowAppeared(loaded - 2)
+        XCTAssertTrue(model.isLoadingMoreBookings)
+        try await awaitCount(above: loaded)
+        XCTAssertTrue(model.hasMoreBookings, "one page, not the rest")
+    }
+
+    /// Scrolled to the very end by a jump (scroll bar): the whole rest loads at once and the
+    /// stream is asked to stay at its end (#2372).
+    func testReachingTheEndLoadsTheRestAndStaysThere() async throws {
+        let all = try allMatching()
+        loadFirstPage(of: 20)
+        let loaded = model.bookings.count
+        let request = model.streamEndRequest
+        model.loadRestOfStream()
+        try await awaitCount(above: loaded)
+        XCTAssertFalse(model.hasMoreBookings)
+        XCTAssertEqual(model.bookings.map(\.id), all.map(\.id))
+        XCTAssertEqual(model.streamEndRequest, request &+ 1)
+    }
+
+    /// ⌘A still loading the rest when the end is reached: its load stays, so it still selects.
+    func testReachingTheEndKeepsAPendingSelectAll() async throws {
+        let all = try allMatching()
+        loadFirstPage(of: 20)
+        model.selectAllBookings()
+        XCTAssertTrue(model.isSelectingAllBookings)
+        model.loadRestOfStream()
+        try await awaitSelectAll()
+        XCTAssertEqual(model.selectedBookingIDs, Set(all.map(\.id)))
+    }
+
     func testAnEditReloadsWhatIsOnScreen() async throws {
         loadFirstPage(of: 20)
         let first = model.bookings.count
@@ -283,5 +322,76 @@ final class BookingPagingTests: XCTestCase {
         XCTAssertEqual(model.selectedBookingID, oldest.id)
         XCTAssertEqual(model.selectedBooking?.id, oldest.id, "the booking is loaded")
         XCTAssertTrue(model.dayGroups.contains { $0.date == oldest.bookingDate })
+    }
+
+    /// Ende reaches the oldest booking of the whole list in one press, not the last of the
+    /// first page (#2372).
+    func testEndLoadsTheRestAndSelectsTheOldestBooking() async throws {
+        let all = try allMatching()
+        loadFirstPage(of: 20)
+        let firstPage = model.bookings.count
+        XCTAssertTrue(model.hasMoreBookings)
+        let before = model.selectedBookingID
+        let request = model.streamEndRequest
+        model.moveSelectionToEnd()
+        XCTAssertEqual(model.selectedBookingID, before, "no row on the way is selected")
+        XCTAssertEqual(model.streamEndRequest, request &+ 1, "the list shows its end at once")
+        try await awaitCount(above: firstPage)
+        XCTAssertFalse(model.hasMoreBookings, "one press loads the whole rest")
+        XCTAssertEqual(model.bookings.map(\.id), all.map(\.id))
+        XCTAssertEqual(model.selectedBookingID, all.last?.id)
+    }
+
+    /// Scrolled away from the end and back while Ende loads the rest: Ende's load stays, so it
+    /// still selects the oldest booking (#2436).
+    func testReachingTheEndWhileEndLoadsKeepsItsSelection() async throws {
+        let all = try allMatching()
+        loadFirstPage(of: 20)
+        let firstPage = model.bookings.count
+        model.moveSelectionToEnd()
+        model.loadRestOfStream()
+        try await awaitCount(above: firstPage)
+        XCTAssertFalse(model.hasMoreBookings)
+        XCTAssertEqual(model.selectedBookingID, all.last?.id)
+    }
+
+    /// A reload drops Ende's load before it is in: reaching the end afterwards loads the rest
+    /// again instead of waiting for an Ende that never finishes (#2436).
+    func testAReloadDuringEndLetsTheEndLoadTheRestAgain() async throws {
+        loadFirstPage(of: 20)
+        model.moveSelectionToEnd()
+        model.reloadBookings()
+        XCTAssertFalse(model.isLoadingMoreBookings, "the reload dropped Ende's load")
+        let loaded = model.bookings.count
+        XCTAssertTrue(model.hasMoreBookings)
+        model.loadRestOfStream()
+        XCTAssertTrue(model.isLoadingMoreBookings)
+        try await awaitCount(above: loaded)
+        XCTAssertFalse(model.hasMoreBookings)
+    }
+
+    func testASelectionWhileTheRestLoadsIsKept() async throws {
+        loadFirstPage(of: 20)
+        let firstPage = model.bookings.count
+        model.selectedBookingID = model.bookings[5].id
+        model.moveSelectionToEnd()
+        model.moveSelection(-1)
+        let chosen = try XCTUnwrap(model.selectedBookingID)
+        try await awaitCount(above: firstPage)
+        XCTAssertEqual(model.selectedBookingID, chosen, "no jump away from the newer selection")
+    }
+
+    /// ↑ then ↓ while the rest loads ends on the row selected before Ende: still a newer selection.
+    func testUpAndDownWhileTheRestLoadsCancelsTheEndMove() async throws {
+        loadFirstPage(of: 20)
+        let firstPage = model.bookings.count
+        let row = model.bookings[5].id
+        model.selectedBookingID = row
+        model.moveSelectionToEnd()
+        model.moveSelection(-1)
+        model.moveSelection(1)
+        XCTAssertEqual(model.selectedBookingID, row, "back on the same row")
+        try await awaitCount(above: firstPage)
+        XCTAssertEqual(model.selectedBookingID, row, "the newer key presses win over the pending Ende")
     }
 }

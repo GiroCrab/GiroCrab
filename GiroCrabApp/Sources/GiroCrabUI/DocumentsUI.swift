@@ -117,7 +117,7 @@ struct DocumentsCard: View {
         let docs = model.documents(for: booking)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Belege & Abrechnungen", systemImage: "paperclip").appFont(.subheadline, weight: .semibold)
+                Text("Belege & Abrechnungen").paneCaption()
                 Spacer()
                 if !docs.isEmpty {
                     Text("\(docs.count)").appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)

@@ -48,6 +48,8 @@ pub enum ConnectorKind {
     UnionInvestment,
     /// Berghaus & Cie wine investment portal, authenticated inside the embedded browser.
     BerghausCie,
+    /// Raisin / WeltSparen portal (call and fixed-term deposits, investments), authenticated inside the embedded browser.
+    Raisin,
     /// easybank (formerly Barclays Deutschland) credit cards and statements, see #209.
     Easybank,
     /// Alte Leipziger (Bauspar) via the fin4u customer portal API
@@ -127,6 +129,7 @@ impl ConnectorKind {
             ConnectorKind::AxaShareplan => "axashareplan",
             ConnectorKind::UnionInvestment => "unioninvestment",
             ConnectorKind::BerghausCie => "berghauscie",
+            ConnectorKind::Raisin => "raisin",
             ConnectorKind::Easybank => "easybank",
             ConnectorKind::AlteLeipziger => "fin4u",
             ConnectorKind::VolkswagenBank => "volkswagenbank",
@@ -202,6 +205,7 @@ impl ConnectorKind {
             ConnectorKind::AxaShareplan,
             ConnectorKind::UnionInvestment,
             ConnectorKind::BerghausCie,
+            ConnectorKind::Raisin,
             ConnectorKind::Easybank,
             ConnectorKind::AlteLeipziger,
             ConnectorKind::VolkswagenBank,
@@ -370,6 +374,7 @@ pub enum SecurityDirection {
     Dividend,
     Fee,
     Tax,
+    TaxRefund,
     #[default]
     Other,
 }
@@ -382,6 +387,7 @@ impl SecurityDirection {
             Self::Dividend => "dividend",
             Self::Fee => "fee",
             Self::Tax => "tax",
+            Self::TaxRefund => "tax_refund",
             Self::Other => "other",
         }
     }
@@ -393,6 +399,7 @@ impl SecurityDirection {
             "dividend" => Self::Dividend,
             "fee" => Self::Fee,
             "tax" => Self::Tax,
+            "tax_refund" => Self::TaxRefund,
             _ => Self::Other,
         }
     }
@@ -749,6 +756,10 @@ pub struct Booking {
     /// "Kartenzahlung", "Lastschrift", "Sparplan", …
     pub payment_method: String,
     pub flow: crate::merchants::FlowKind,
+    /// Why the core counts this booking as a transfer (#2211); `None` for every other flow.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub transfer_reason: Option<crate::merchants::TransferReason>,
     /// Purpose without SEPA keys / terminal codes.
     pub clean_purpose: String,
     pub account_kind: AccountKind,
@@ -945,6 +956,10 @@ pub struct BookingFilter {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub respect_in_total: bool,
+    /// Exclude bookings owned by archived accounts, including cross-account loan matches.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub exclude_archived_accounts: bool,
 }
 
 /// Serde default of [`Account::include_in_total`].
