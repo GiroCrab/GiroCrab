@@ -1931,6 +1931,8 @@ fn english(de: &str) -> Option<&'static str> {
         "FFB-Fondsdepot: Fondsbestände (auch VL-Sparverträge) und Depotumsätze wie Sparplankäufe, Erträge und Entgelte. Das Abwicklungskonto wird nicht abgerufen. Depot- und Kontoauszüge, Abrechnungen und Steuerunterlagen aus dem Postfach lassen sich abrufen; ungelesene Dokumente können danach bei der FFB als gelesen gelten. Nur Lesezugriff. Inoffiziell: liest die Seiten des Kundenbereichs, Änderungen sind möglich." => {
             "FFB fund depot: fund positions (including VL savings contracts) and depot transactions such as savings plan purchases, income and fees. The settlement account is not fetched. Depot and account statements, settlements and tax documents from the mailbox can be fetched; unread documents may then count as read at FFB. Read-only. Unofficial: reads the pages of the customer area, changes are possible."
         }
+        "FFB-Postfach wird geladen" => "Loading the FFB mailbox",
+        "{0} von {1} Dokumenten geladen." => "{0} of {1} documents loaded.",
         "FFB: Anmeldeseite nicht erkannt (Webseite geändert?)." => {
             "FFB: login page not recognised (website changed?)."
         }

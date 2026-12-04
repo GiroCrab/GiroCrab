@@ -39,12 +39,13 @@ use super::html::{
     text,
 };
 use super::{
-    BankConnector, ChallengeResponse, ConnectContext, Documents, FetchResult, KnownDocuments,
-    Phase, RemoteAccount, RemoteHolding, RemoteSecurityTransaction, http_client_same_host,
+    BankConnector, Challenge, ChallengeKind, ChallengeResponse, ConnectContext, Documents,
+    FetchResult, KnownDocuments, Phase, RemoteAccount, RemoteHolding, RemoteSecurityTransaction,
+    http_client_same_host,
 };
 use crate::documents::RemoteDocument;
 use crate::error::{CoreError, CoreResult};
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use crate::models::{AccountKind, Holding, SecurityDirection, SecurityTransaction};
 
 const HOST: &str = "www.ffb.de";
@@ -57,8 +58,17 @@ const MAX_PAGES: usize = 500;
 const DEVELOPMENT_START: &str = "01.01.2009";
 /// Start of the document search ("Gesamt" in the Postfach date picker).
 const POSTFACH_START: &str = "01.01.2000";
-/// PDFs per run; the rest follows with the next fetch.
+/// PDFs per run (the newest, when nothing is stored yet).
 const MAX_DOCUMENT_DOWNLOADS: usize = 200;
+/// Downloads between two progress steps: the bank takes 1.5 to 10 s per PDF,
+/// so the app tells how far it is after about every document.
+const BATCH_TIME: std::time::Duration = std::time::Duration::from_millis(1500);
+/// Prefix of the `source_url` of a Postfach document; the FFB document id follows.
+pub(crate) const POSTFACH_SOURCE: &str = "ffb:postfach:";
+/// Downloads in a row that bring no PDF before a run gives up: the bank
+/// answers a document request in seconds, so an unreadable answer must not
+/// repeat for every document of the Postfach.
+const MAX_FAILED_DOWNLOADS: usize = 5;
 
 static DOCUMENT_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"/api/kundenansicht/postfach/document/(\d+)").unwrap());
@@ -528,6 +538,70 @@ fn parse_postfach(html: &str) -> Vec<PostfachRow> {
         .collect()
 }
 
+/// The PDF in a download, from its `%PDF-` header on. The bank sends its
+/// documents with a byte order mark in front (since 2026-12); the format
+/// allows bytes before the header within the first 1024, and the stored
+/// file starts with the header again.
+fn pdf_body(mut body: Vec<u8>) -> Option<Vec<u8>> {
+    let start = body[..body.len().min(1024)]
+        .windows(5)
+        .position(|w| w == b"%PDF-")?;
+    body.drain(..start);
+    Some(body)
+}
+
+/// The Postfach documents a sync downloads, oldest first: those not
+/// `present` (stored from the Postfach or remembered as downloaded) and newer
+/// than the newest document of the depot in the vault, so a sync goes on
+/// where the documents in the vault end instead of loading the whole
+/// archive. `stored_newest` is the newest document date of the depot in the
+/// vault, whatever brought it (an import knows no Postfach ids): only later
+/// days count. On the day of the newest Postfach document already there,
+/// the others of that day come too. With nothing in the vault, the newest
+/// [`MAX_DOCUMENT_DOWNLOADS`].
+fn documents_to_fetch(
+    rows: Vec<PostfachRow>,
+    present: impl Fn(&str) -> bool,
+    stored_newest: Option<&str>,
+) -> Vec<PostfachRow> {
+    let newest_present = rows
+        .iter()
+        .filter(|r| present(&r.id))
+        .map(|r| r.date.clone())
+        .max();
+    let newest = newest_present
+        .clone()
+        .max(stored_newest.map(str::to_string));
+    let wanted = |r: &PostfachRow| match &newest {
+        None => true,
+        Some(d) => r.date > *d || newest_present.as_ref() == Some(&r.date),
+    };
+    let mut seen = HashSet::new();
+    let mut out: Vec<PostfachRow> = rows
+        .into_iter()
+        .filter(|r| !present(&r.id) && wanted(r))
+        .filter(|r| seen.insert(r.id.clone()))
+        .collect();
+    out.sort_by(|a, b| b.date.cmp(&a.date));
+    out.truncate(MAX_DOCUMENT_DOWNLOADS);
+    out.reverse();
+    out
+}
+
+/// The step the app shows while the Postfach PDFs download.
+fn progress(done: usize, total: usize) -> Phase {
+    Phase::Pending(Challenge {
+        kind: ChallengeKind::Progress,
+        title: tr("FFB-Postfach wird geladen").into(),
+        message: trf("{0} von {1} Dokumenten geladen.", &[&done, &total]),
+        method_name: String::new(),
+        redirect_url: None,
+        image: None,
+        expires_in_seconds: None,
+        poll_interval_seconds: 1,
+    })
+}
+
 fn document_type(row: &PostfachRow) -> &'static str {
     let kind = row.kind.to_lowercase();
     if row.category == "Steuerunterlagen" || kind.contains("steuer") {
@@ -551,15 +625,49 @@ fn document_file_name(row: &PostfachRow) -> String {
 
 // ------------------------------------------------------------------ connector
 
+/// The Postfach download of one sync, prepared right after the login.
+#[derive(Default)]
+struct PostfachFetch {
+    /// External ref of the depot the documents go to.
+    depot_ref: String,
+    known: KnownDocuments,
+    /// Still to download, oldest first; `total` = how many there were.
+    pending: Vec<PostfachRow>,
+    total: usize,
+    downloaded: Vec<RemoteDocument>,
+    failed_in_a_row: usize,
+    /// Not everything listed was downloaded (a failure ended the run).
+    incomplete: bool,
+}
+
 #[derive(Default)]
 pub struct FfbConnector {
     client: Option<reqwest::Client>,
     session: String,
+    /// Ids of the Postfach documents already in the vault.
+    stored: HashSet<String>,
+    /// Newest document date (`YYYY-MM-DD`) per account (external ref) in the vault.
+    stored_newest: HashMap<String, String>,
+    /// `Some` once this sync's documents were listed.
+    postfach: Option<PostfachFetch>,
 }
 
 impl FfbConnector {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A connector that knows the documents in the vault: the Postfach ids
+    /// and the newest document date per account (external ref).
+    pub(crate) fn with_stored(
+        stored: HashSet<String>,
+        stored_newest: HashMap<String, String>,
+    ) -> Self {
+        Self {
+            stored,
+            stored_newest,
+            ..Self::default()
+        }
     }
 
     /// `path` with the session id and `query` appended.
@@ -610,17 +718,11 @@ impl FfbConnector {
         if !status.is_success() {
             return Err(rejected(status));
         }
-        Ok(body.starts_with(b"%PDF").then_some(body))
+        Ok(pdf_body(body))
     }
 
-    /// Postfach PDFs not in `known`, newest first. A failed download ends the
-    /// run; what was loaded until then is kept and the rest follows next time.
-    async fn documents(
-        &self,
-        depot_ref: &str,
-        today: &str,
-        known: &mut KnownDocuments,
-    ) -> CoreResult<Vec<RemoteDocument>> {
+    /// All rows of the Postfach (every page).
+    async fn list_postfach(&self, today: &str) -> CoreResult<Vec<PostfachRow>> {
         self.page("/api/kundenansicht/postfach/overview", &[])
             .await?;
         let end = de_date(today).unwrap_or_default();
@@ -643,29 +745,92 @@ impl FfbConnector {
                 next = next_page(&html).map(|href| format!("{BASE}{href}"));
             }
         }
-        rows.retain(|r| !known.contains(&r.id));
-        rows.truncate(MAX_DOCUMENT_DOWNLOADS);
-        let mut out = Vec::new();
-        for row in rows {
-            let bytes = match self.download(&row.id).await {
-                Ok(Some(bytes)) => bytes,
-                Ok(None) => continue,
-                Err(_) => break,
-            };
-            known.insert(row.id.clone());
-            out.push(RemoteDocument {
-                account_ref: depot_ref.to_string(),
-                booking_external_id: None,
-                title: row.kind.clone(),
-                doc_type: document_type(&row).into(),
-                mime_type: "application/pdf".into(),
-                file_name: document_file_name(&row),
-                bytes,
-                source_url: format!("ffb:postfach:{}", row.id),
-                date: row.date.clone(),
-            });
+        Ok(rows)
+    }
+
+    /// Lists the Postfach when this sync fetches the depot's documents
+    /// ("Kontoauszüge abrufen" for it, or its automatic statement fetch is due).
+    async fn prepare_postfach(&mut self, ctx: &ConnectContext) -> CoreResult<()> {
+        let wanted = |r: &str| match &ctx.documents {
+            Documents::StatementsOnly(only) => only == r,
+            d => d.due_statements().iter().any(|x| x == r),
+        };
+        if !matches!(ctx.documents, Documents::StatementsOnly(_))
+            && ctx.documents.due_statements().is_empty()
+        {
+            return Ok(());
         }
-        Ok(out)
+        let overview = self
+            .page("/api/kundenansicht/depotuebersicht/single/overview", &[])
+            .await?;
+        let (depot_no, _) = parse_overview(&overview)?;
+        let depot_ref = format!("{REF_PREFIX}depot:{depot_no}");
+        if !wanted(&depot_ref) || ctx.skipped_accounts.contains(&depot_ref) {
+            return Ok(());
+        }
+        let known = KnownDocuments::from_state(&ctx.state);
+        let rows = self.list_postfach(&super::today()).await?;
+        let pending = documents_to_fetch(
+            rows,
+            |id| known.contains(id) || self.stored.contains(id),
+            self.stored_newest.get(&depot_ref).map(String::as_str),
+        );
+        self.postfach = Some(PostfachFetch {
+            depot_ref,
+            known,
+            total: pending.len(),
+            pending,
+            ..Default::default()
+        });
+        Ok(())
+    }
+
+    /// Downloads PDFs for about [`BATCH_TIME`] and tells how far it is;
+    /// `Ready` once all are there, the bank answered [`MAX_FAILED_DOWNLOADS`]
+    /// times in a row without a PDF, a download failed or the sync was
+    /// cancelled. What was loaded is kept; the rest follows next time.
+    async fn download_batch(&mut self, ctx: &ConnectContext) -> Phase {
+        let Some(mut p) = self.postfach.take() else {
+            return Phase::Ready;
+        };
+        let started = std::time::Instant::now();
+        while !p.pending.is_empty() && started.elapsed() < BATCH_TIME {
+            if ctx.cancelled.is_set() || p.failed_in_a_row >= MAX_FAILED_DOWNLOADS {
+                break;
+            }
+            let row = p.pending.remove(0);
+            match self.download(&row.id).await {
+                Ok(Some(bytes)) => {
+                    p.failed_in_a_row = 0;
+                    p.known.insert(row.id.clone());
+                    p.downloaded.push(RemoteDocument {
+                        account_ref: p.depot_ref.clone(),
+                        booking_external_id: None,
+                        title: row.kind.clone(),
+                        doc_type: document_type(&row).into(),
+                        mime_type: "application/pdf".into(),
+                        file_name: document_file_name(&row),
+                        bytes,
+                        source_url: format!("{POSTFACH_SOURCE}{}", row.id),
+                        date: row.date.clone(),
+                    });
+                }
+                Ok(None) => p.failed_in_a_row += 1,
+                Err(_) => p.failed_in_a_row = MAX_FAILED_DOWNLOADS,
+            }
+        }
+        let stop = ctx.cancelled.is_set() || p.failed_in_a_row >= MAX_FAILED_DOWNLOADS;
+        if stop && !p.pending.is_empty() {
+            p.incomplete = true;
+            p.pending.clear();
+        }
+        let phase = if p.pending.is_empty() {
+            Phase::Ready
+        } else {
+            progress(p.total - p.pending.len(), p.total)
+        };
+        self.postfach = Some(p);
+        phase
     }
 
     async fn fetch_depot(
@@ -809,46 +974,41 @@ impl BankConnector for FfbConnector {
             .ok_or_else(|| CoreError::protocol(tr("FFB: Anmeldung nicht abgeschlossen. Die FFB verlangt möglicherweise eine zusätzliche Bestätigung, die GiroCrab noch nicht unterstützt.")))?;
         self.client = Some(client);
         self.session = session;
-        Ok(Phase::Ready)
+        match self.prepare_postfach(ctx).await {
+            Ok(()) => {}
+            // asked for: the failure is the answer
+            Err(e) if matches!(ctx.documents, Documents::StatementsOnly(_)) => return Err(e),
+            // optional: a failed document list never fails the sync
+            Err(_) => self.postfach = None,
+        }
+        Ok(match &self.postfach {
+            Some(p) if !p.pending.is_empty() => progress(0, p.total),
+            _ => Phase::Ready,
+        })
     }
 
-    async fn respond(&mut self, _ctx: &ConnectContext, _r: ChallengeResponse) -> CoreResult<Phase> {
-        Ok(Phase::Ready)
+    async fn respond(&mut self, ctx: &ConnectContext, _r: ChallengeResponse) -> CoreResult<Phase> {
+        Ok(self.download_batch(ctx).await)
     }
 
     async fn fetch(&mut self, ctx: &ConnectContext) -> CoreResult<FetchResult> {
         let today = super::today();
-        let mut known = KnownDocuments::from_state(&ctx.state);
 
-        // "Kontoauszüge abrufen": documents only.
-        if let Documents::StatementsOnly(only) = &ctx.documents {
-            let overview = self
-                .page("/api/kundenansicht/depotuebersicht/single/overview", &[])
-                .await?;
-            let (depot_no, _) = parse_overview(&overview)?;
-            if *only != format!("{REF_PREFIX}depot:{depot_no}") {
-                return Ok(FetchResult::default());
-            }
-            let documents = self.documents(only, &today, &mut known).await?;
-            return Ok(FetchResult {
-                documents,
-                state: known.to_state(),
-                ..Default::default()
-            });
-        }
-
+        // The Postfach PDFs were downloaded after the login (with progress).
         let mut out = FetchResult::default();
-        self.fetch_depot(ctx, &today, &mut out).await?;
-        let due = ctx.documents.due_statements();
-        let depot_ref = out.accounts.first().map(|a| a.external_ref.clone());
-        if let Some(depot_ref) = depot_ref.filter(|r| due.contains(r)) {
-            // Optional: a failed document list never fails the sync.
-            if let Ok(documents) = self.documents(&depot_ref, &today, &mut known).await {
-                out.documents = documents;
-                out.statements_fetched = due.to_vec();
-                out.state = known.to_state();
+        if let Some(p) = self.postfach.take() {
+            out.documents = p.downloaded;
+            out.documents_incomplete = p.incomplete;
+            out.state = p.known.to_state();
+            if !matches!(ctx.documents, Documents::StatementsOnly(_)) {
+                out.statements_fetched = ctx.documents.due_statements().to_vec();
             }
         }
+        // "Kontoauszüge abrufen": documents only.
+        if matches!(ctx.documents, Documents::StatementsOnly(_)) {
+            return Ok(out);
+        }
+        self.fetch_depot(ctx, &today, &mut out).await?;
         Ok(out)
     }
 
@@ -1476,6 +1636,137 @@ mod tests {
     }
 
     #[test]
+    fn pdfs_with_bytes_before_the_header_are_kept_from_the_header_on() {
+        // The Postfach sends its PDFs with a byte order mark in front (2026-12).
+        let mut bom = b"\xEF\xBB\xBF".to_vec();
+        bom.extend_from_slice(b"%PDF-1.4\n1 0 obj\n%%EOF");
+        assert_eq!(
+            pdf_body(bom).as_deref(),
+            Some(&b"%PDF-1.4\n1 0 obj\n%%EOF"[..])
+        );
+        assert_eq!(
+            pdf_body(b"%PDF-1.7 body".to_vec()).as_deref(),
+            Some(&b"%PDF-1.7 body"[..])
+        );
+        assert_eq!(pdf_body(b"<html><body>Fehler</body></html>".to_vec()), None);
+        let mut late = vec![b' '; 1024];
+        late.extend_from_slice(b"%PDF-1.4");
+        assert_eq!(pdf_body(late), None, "a header after 1024 bytes is none");
+        assert_eq!(pdf_body(Vec::new()), None);
+    }
+
+    fn row(id: &str, date: &str) -> PostfachRow {
+        PostfachRow {
+            id: id.into(),
+            date: date.into(),
+            category: "Depot".into(),
+            kind: "Fondsabrechnung".into(),
+        }
+    }
+
+    #[test]
+    fn a_sync_goes_on_where_the_stored_documents_end() {
+        let ids = |rows: Vec<PostfachRow>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        // newest first, as the Postfach lists them
+        let rows = || {
+            vec![
+                row("5", "2026-12-02"),
+                row("4", "2026-12-01"),
+                row("3", "2026-11-03"),
+                row("2", "2026-10-08"),
+                row("1", "2025-06-30"),
+            ]
+        };
+        // "3" came from the Postfach and is the newest one: only what is newer,
+        // oldest first; "1" and "2" missing from the vault are not loaded
+        assert_eq!(
+            ids(documents_to_fetch(rows(), |id| id == "3", None)),
+            ["4", "5"]
+        );
+        // a Postfach document of the same day as the newest one still comes
+        let mut same_day = rows();
+        same_day.push(row("6", "2026-11-03"));
+        assert_eq!(
+            ids(documents_to_fetch(same_day, |id| id == "3", None)),
+            ["6", "4", "5"]
+        );
+        assert!(documents_to_fetch(rows(), |id| id == "5", None).is_empty());
+        // nothing in the vault: everything, oldest first
+        assert_eq!(
+            ids(documents_to_fetch(rows(), |_| false, None)),
+            ["1", "2", "3", "4", "5"]
+        );
+        // a row listed twice is downloaded once
+        let mut twice = rows();
+        twice.push(row("5", "2026-12-02"));
+        assert_eq!(ids(documents_to_fetch(twice, |id| id == "4", None)), ["5"]);
+    }
+
+    #[test]
+    fn imported_documents_count_by_their_date() {
+        let ids = |rows: Vec<PostfachRow>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        let rows = || {
+            vec![
+                row("4", "2026-12-01"),
+                row("3", "2026-10-09"),
+                row("2", "2026-10-08"),
+                row("1", "2026-06-30"),
+            ]
+        };
+        // The vault holds hundreds of imported PDFs without Postfach ids, the
+        // newest of 2026-10-08: only later days come, not the whole Postfach
+        // (a real sync wanted 200 of them, 2026-12).
+        assert_eq!(
+            ids(documents_to_fetch(rows(), |_| false, Some("2026-10-08"))),
+            ["3", "4"]
+        );
+        // a Postfach document newer than the import decides
+        assert_eq!(
+            ids(documents_to_fetch(
+                rows(),
+                |id| id == "3",
+                Some("2026-10-08")
+            )),
+            ["4"]
+        );
+        assert!(documents_to_fetch(rows(), |_| false, Some("2026-12-24")).is_empty());
+    }
+
+    #[test]
+    fn a_first_fetch_takes_the_newest_documents() {
+        let rows: Vec<PostfachRow> = (0..MAX_DOCUMENT_DOWNLOADS + 50)
+            .map(|i| {
+                row(
+                    &i.to_string(),
+                    &format!("2026-{:02}-{:02}", 1 + i / 28 % 12, 1 + i % 28),
+                )
+            })
+            .collect();
+        let newest = rows.iter().map(|r| r.date.clone()).max().unwrap();
+        let picked = documents_to_fetch(rows, |_| false, None);
+        assert_eq!(picked.len(), MAX_DOCUMENT_DOWNLOADS);
+        assert_eq!(picked.last().unwrap().date, newest);
+        assert!(
+            picked.windows(2).all(|w| w[0].date <= w[1].date),
+            "oldest first"
+        );
+    }
+
+    #[test]
+    fn downloads_tell_how_far_they_are() {
+        let Phase::Pending(c) = progress(3, 12) else {
+            panic!("progress is a pending step");
+        };
+        assert_eq!(c.kind, ChallengeKind::Progress);
+        assert!(
+            c.message.contains('3') && c.message.contains("12"),
+            "{}",
+            c.message
+        );
+        assert_eq!(c.poll_interval_seconds, 1);
+    }
+
+    #[test]
     fn numbers_and_dates() {
         assert_eq!(parse_decimal("1.234,567"), Some(1234.567));
         assert_eq!(parse_decimal(" 0,042 "), Some(0.042));
@@ -1492,8 +1783,8 @@ mod tests {
     #[test]
     fn urls_carry_the_session_id_before_the_query() {
         let c = FfbConnector {
-            client: None,
             session: "S1".into(),
+            ..FfbConnector::default()
         };
         assert_eq!(
             c.url(
