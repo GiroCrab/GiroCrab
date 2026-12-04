@@ -167,6 +167,27 @@ fn since_epoch(since: &str) -> Option<i64> {
     Some(local.timestamp().as_second())
 }
 
+/// Ergebnis der Datums-Prüfung beim Abruf. `Unreadable` = `lastEventDateTime`
+/// ist vorhanden, aber nicht lesbar: die Zeile wird gemeldet statt wie ein
+/// älterer Eintrag still verworfen.
+#[derive(Debug, PartialEq)]
+enum DateGate {
+    Keep,
+    Old,
+    Unreadable,
+}
+
+fn date_gate(item: &Value, since: &str) -> DateGate {
+    let date = local_date(&item["lastEventDateTime"]);
+    if !date.is_empty() && date.as_str() >= since {
+        DateGate::Keep
+    } else if date.is_empty() && !item["lastEventDateTime"].is_null() {
+        DateGate::Unreadable
+    } else {
+        DateGate::Old
+    }
+}
+
 fn fmt_quantity(v: &Value) -> String {
     let q = v
         .as_f64()
@@ -1299,6 +1320,7 @@ impl ScalableConnector {
         let mut cursor: Option<String> = None;
         let mut pages = 0usize;
         let mut count = 0usize;
+        let mut unreadable_dates = 0usize;
         loop {
             let broker_input = json!({
                 "pageSize": PAGE_SIZE,
@@ -1325,12 +1347,13 @@ impl ScalableConnector {
             }
             let mut all_older = !items.is_empty();
             for item in &items {
-                let date = local_date(&item["lastEventDateTime"]);
-                if date.as_str() >= since {
-                    all_older = false;
-                }
-                if date.as_str() < since {
-                    continue;
+                match date_gate(item, since) {
+                    DateGate::Keep => all_older = false,
+                    DateGate::Old => continue,
+                    DateGate::Unreadable => {
+                        unreadable_dates += 1;
+                        continue;
+                    }
                 }
                 if let Some(t) = map_transaction(&cash_ref, item, &names) {
                     out.transactions.push(t);
@@ -1350,6 +1373,12 @@ impl ScalableConnector {
             }
         }
         log(&format!("portfolio: {count} bookings in {pages} page(s)"));
+        if unreadable_dates > 0 {
+            out.warnings.push(trf(
+                "Scalable: {0} Buchung(en) mit unlesbarem Datum wurden nicht übernommen. Falls Umsätze fehlen, bitte melden.",
+                &[&unreadable_dates],
+            ));
+        }
         Ok(())
     }
 
@@ -1999,6 +2028,22 @@ mod tests {
         assert_eq!(local_date(&json!("2026-02-28")), "2026-02-28");
         assert_eq!(local_date(&json!("2026-02-28T09:15:00Z")), "2026-02-28");
         assert_eq!(local_date(&json!("garbage")), "");
+    }
+
+    #[test]
+    fn date_gate_reports_unreadable_dates_in_the_fetch_loop() {
+        let gate = |v: &str| date_gate(&json!({"lastEventDateTime": v}), "2026-01-01");
+        assert_eq!(gate("2026-02-28"), DateGate::Keep);
+        assert_eq!(gate("2025-12-31"), DateGate::Old);
+        // vorhandenes, aber unlesbares Datum → wird gemeldet, nicht still übersprungen
+        assert_eq!(gate("2026-02-30"), DateGate::Unreadable);
+        assert_eq!(gate("junk"), DateGate::Unreadable);
+        // Feld fehlt ganz → anderer Skip-Grund, keine Meldung
+        assert_eq!(date_gate(&json!({}), "2026-01-01"), DateGate::Old);
+        assert_eq!(
+            date_gate(&json!({"lastEventDateTime": null}), "2026-01-01"),
+            DateGate::Old
+        );
     }
 
     #[tokio::test]

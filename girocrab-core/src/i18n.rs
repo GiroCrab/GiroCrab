@@ -1286,6 +1286,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Scalable Capital: Ratenlimit erreicht – bitte später erneut abrufen." => {
             "Scalable Capital: rate limit reached – please try again later."
         }
+        "Scalable: {0} Buchung(en) mit unlesbarem Datum wurden nicht übernommen. Falls Umsätze fehlen, bitte melden." => {
+            "Scalable: {0} booking(s) with an unreadable date were not imported. Please report if transactions are missing."
+        }
         "Scalable Capital: Anmeldung konnte nicht gestartet werden ({0}: {1})." => {
             "Scalable Capital: could not start the login ({0}: {1})."
         }
