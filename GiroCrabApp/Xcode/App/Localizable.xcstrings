@@ -657,6 +657,17 @@
         }
       }
     },
+    "%@: keine neuen Kontoauszüge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@: no new statements"
+          }
+        }
+      }
+    },
     "%@: keine neuen Kontoauszüge. Falls die Bank keine elektronischen Kontoauszüge per FinTS anbietet, lassen sie sich hier nicht abrufen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12943,6 +12954,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The PIN is stored encrypted in the vault."
+          }
+        }
+      }
+    },
+    "Die PSD2-Schnittstelle der Banken liefert keine PDF-Kontoauszüge. Importierte oder abgelegte Dokumente dieses Kontos erscheinen hier." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The banks’ PSD2 interface does not provide PDF statements. Imported or filed documents of this account appear here."
           }
         }
       }
@@ -25833,13 +25855,13 @@
         }
       }
     },
-    "Mit „Kontoauszüge abrufen“ lädt GiroCrab die PDF-Kontoauszüge per FinTS (ggf. mit TAN)." : {
+    "Mit „Kontoauszüge abrufen“ lädt GiroCrab die PDF-Kontoauszüge von der Bank (ggf. mit TAN oder Freigabe)." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“Fetch statements” downloads the PDF statements via FinTS (a TAN may be required)."
+            "value" : "“Fetch statements” downloads the PDF statements from the bank (a TAN or an approval may be required)."
           }
         }
       }
