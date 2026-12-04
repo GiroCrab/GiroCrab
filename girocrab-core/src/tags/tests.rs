@@ -945,3 +945,110 @@ fn a_peers_tag_gets_the_local_name_and_colour_rules() {
     assert_eq!(cut.color_hex, "", "an invalid colour is reset");
     assert_eq!(get("Mit Lücken").unwrap().color_hex, "#ABCDEF");
 }
+
+#[test]
+fn tag_totals_keeps_count_and_skips_other_currencies_in_sum() {
+    use crate::models::{AccountKind, BookingScope, TransactionSplitInput};
+    let dir = TempDir::new("tags-currency");
+    let v = open(&dir, "a.db");
+    let eur = v
+        .create_offline_account("Giro".into(), AccountKind::Checking, "EUR".into(), 0)
+        .unwrap();
+    let usd = v
+        .create_offline_account("Dollar".into(), AccountKind::Checking, "USD".into(), 0)
+        .unwrap();
+    let food = category(&v, "Lebensmittel");
+    let trip = v.create_tag("Urlaub".into(), String::new()).unwrap().id;
+    let only_usd = v.create_tag("USA".into(), String::new()).unwrap().id;
+    let book = |acc: i64, cents: i64| {
+        v.save_manual_booking(
+            acc,
+            None,
+            crate::offline::ManualBookingSetup {
+                booking_date: "2026-10-10".into(),
+                amount_cents: cents,
+                counterparty: "Shop".into(),
+                purpose: String::new(),
+                category_id: Some(food),
+                note: String::new(),
+            },
+        )
+        .unwrap()
+    };
+    let eur_tx = book(eur, -10_00);
+    let usd_whole = book(usd, -40_00);
+    let usd_split = book(usd, -30_00);
+    v.set_transaction_splits(
+        usd_split,
+        vec![
+            TransactionSplitInput {
+                uuid: None,
+                category_id: Some(food),
+                amount_cents: -20_00,
+                note: String::new(),
+            },
+            TransactionSplitInput {
+                uuid: None,
+                category_id: None,
+                amount_cents: -10_00,
+                note: String::new(),
+            },
+        ],
+    )
+    .unwrap();
+    v.set_booking_tags(eur_tx, vec![trip]).unwrap();
+    v.set_booking_tags(usd_whole, vec![trip, only_usd]).unwrap();
+    v.set_booking_tags(usd_split, vec![trip]).unwrap();
+
+    // SQL path (BookingScope::All): booking_count stays complete, sum_cents is EUR only
+    assert_eq!(
+        totals(&v, BookingFilter::default()),
+        vec![(Some(trip), 3, -10_00), (Some(only_usd), 1, 0)]
+    );
+    // Class-filtered path (`kept_shares`, BookingScope::Everyday): same rule
+    assert_eq!(
+        totals(
+            &v,
+            BookingFilter {
+                scope: BookingScope::Everyday,
+                ..Default::default()
+            }
+        ),
+        vec![(Some(trip), 3, -10_00), (Some(only_usd), 1, 0)]
+    );
+    // Single USD account (even when its id is repeated): its own currency counts in sums
+    for ids in [vec![usd], vec![usd, usd]] {
+        assert_eq!(
+            totals(
+                &v,
+                BookingFilter {
+                    account_ids: ids.clone(),
+                    ..Default::default()
+                }
+            ),
+            vec![(Some(trip), 2, -70_00), (Some(only_usd), 1, -40_00)]
+        );
+        assert_eq!(
+            totals(
+                &v,
+                BookingFilter {
+                    account_ids: ids,
+                    scope: BookingScope::Everyday,
+                    ..Default::default()
+                }
+            ),
+            vec![(Some(trip), 2, -70_00), (Some(only_usd), 1, -40_00)]
+        );
+    }
+    // Two distinct accounts (EUR + USD): EUR only
+    assert_eq!(
+        totals(
+            &v,
+            BookingFilter {
+                account_ids: vec![eur, usd],
+                ..Default::default()
+            }
+        ),
+        vec![(Some(trip), 3, -10_00), (Some(only_usd), 1, 0)]
+    );
+}

@@ -1414,6 +1414,8 @@ impl Vault {
     /// apply (`keeps`) taken from `booking_classes`; for aggregates over a filter that
     /// `filters_by_class` (tag totals, #228). A split booking is kept when one of its
     /// parts passes, and its share is the sum of those parts (#1662), like in the list.
+    /// Bookings in other currencies stay kept (for `booking_count`) with share `0` when
+    /// `counts_in_sums` excludes them (#569, #2335).
     pub(crate) fn kept_shares(
         &self,
         db: &rusqlite::Connection,
@@ -1422,7 +1424,7 @@ impl Vault {
         let classes = self.booking_classes(db)?;
         let f = self.filter_sql(db, filter)?;
         let sql = format!(
-            "{}SELECT t.id, {} {BOOKING_FROM_SQL} WHERE {}",
+            "{}SELECT t.id, {}, t.currency {BOOKING_FROM_SQL} WHERE {}",
             f.cte, f.share_sql, f.where_sql
         );
         let split = if f.parts_as_stored {
@@ -1432,18 +1434,33 @@ impl Vault {
         };
         let mut stmt = db.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(f.args.iter().map(|b| b.as_ref())), |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
         })?;
+        let account_count = if filter.account_ids.len() <= 1 {
+            filter.account_ids.len()
+        } else {
+            filter
+                .account_ids
+                .iter()
+                .copied()
+                .collect::<HashSet<_>>()
+                .len()
+        };
         let mut out = Vec::new();
         for row in rows {
-            let (id, share) = row?;
+            let (id, share, currency) = row?;
             // the classes cover every live booking of this connection's data
             let Some(c) = classes.get(&id) else {
                 continue;
             };
+            let counts = crate::planning::counts_in_sums(account_count, &currency);
             if c.parts.is_empty() {
                 if keeps(filter, c.flow, &c.merchant) {
-                    out.push((id, share));
+                    out.push((id, if counts { share } else { 0 }));
                 }
                 continue;
             }
@@ -1460,7 +1477,7 @@ impl Vault {
                 .map(|(_, share)| share)
                 .collect();
             if !kept.is_empty() {
-                out.push((id, kept.iter().sum()));
+                out.push((id, if counts { kept.iter().sum() } else { 0 }));
             }
         }
         Ok(out)
@@ -2512,7 +2529,9 @@ mod paging_tests {
         let open: Vec<_> = all
             .transactions
             .iter()
-            .filter(|b| b.category_id.is_none() && b.flow != FlowKind::Transfer)
+            .filter(|b| {
+                b.category_id.is_none() && b.split_count == 0 && b.flow != FlowKind::Transfer
+            })
             .collect();
         let unc = BookingFilter {
             uncategorized_only: true,
@@ -3252,7 +3271,7 @@ mod list_cache_tests {
         id
     }
 
-    /// The newest EUR purchase over 10 € that counts as spending and is not split yet.
+    /// The newest booked EUR purchase over 10 € that counts as spending and is not split yet.
     fn purchase(v: &Vault) -> Booking {
         v.list_transactions(BookingFilter::default())
             .unwrap()
@@ -3263,6 +3282,7 @@ mod list_cache_tests {
                     && b.flow == FlowKind::Consumption
                     && b.currency == "EUR"
                     && b.split_count == 0
+                    && !b.is_pending
             })
             .unwrap()
     }

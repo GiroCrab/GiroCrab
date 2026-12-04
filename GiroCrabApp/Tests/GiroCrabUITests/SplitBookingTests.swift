@@ -8,7 +8,7 @@ import GiroCrabCore
 final class SplitBookingTests: XCTestCase {
     func testSplitSavesInvalidateTotalsOnlyOnSuccess() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
-        let booking = try XCTUnwrap(model.bookings.first { $0.amountCents < 0 })
+        let booking = try XCTUnwrap(model.bookings.first { $0.amountCents < 0 && !$0.isPending && $0.splitCount == 0 })
         let half = booking.amountCents / 2
         let parts = [
             TransactionSplitInput(uuid: nil, categoryId: booking.categoryId, amountCents: half, note: "a"),
@@ -26,7 +26,7 @@ final class SplitBookingTests: XCTestCase {
 
     func testSaveSplitsRoundTrips() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
-        let booking = try XCTUnwrap(model.bookings.first { $0.amountCents < 0 })
+        let booking = try XCTUnwrap(model.bookings.first { $0.amountCents < 0 && !$0.isPending && $0.splitCount == 0 })
         let half = booking.amountCents / 2
         let parts = [
             TransactionSplitInput(uuid: nil, categoryId: booking.categoryId, amountCents: half, note: "a"),
@@ -41,7 +41,7 @@ final class SplitBookingTests: XCTestCase {
     /// #427: +59 EUR split into +200 EUR and a counter part of -141 EUR.
     func testMixedSignSplitIsValidAndRoundTrips() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
-        let booking = try XCTUnwrap(model.bookings.first { $0.amountCents < 0 })
+        let booking = try XCTUnwrap(model.bookings.first { $0.amountCents < 0 && !$0.isPending && $0.splitCount == 0 })
         let big = booking.amountCents * 3
         let parts = [
             TransactionSplitInput(uuid: nil, categoryId: booking.categoryId, amountCents: big, note: "a"),
@@ -62,7 +62,7 @@ final class SplitBookingTests: XCTestCase {
     /// #1663: „Umsatz aufteilen“ › „19 %“ hands the share to the sheet; closing it drops the share.
     func testRowMenuShareReachesTheSheet() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
-        let booking = try XCTUnwrap(model.bookings.first { $0.amountCents < 0 })
+        let booking = try XCTUnwrap(model.bookings.first { $0.amountCents < 0 && !$0.isPending && $0.splitCount == 0 })
         model.openSplit(booking, percent: 19)
         XCTAssertEqual(model.splitBooking?.id, booking.id)
         XCTAssertEqual(model.splitPresetPercent, 19)
@@ -285,7 +285,7 @@ final class SplitBookingTests: XCTestCase {
         XCTAssertNil(model.splitBlockReason(for: byRule))
 
         // both halves non-zero, so only the hand-made link can make the core refuse
-        var booking = try XCTUnwrap(model.bookings.first { $0.amountCents <= -2 && !$0.isPending && model.loanLink(for: $0) == nil })
+        var booking = try XCTUnwrap(model.bookings.first { $0.amountCents <= -2 && !$0.isPending && $0.splitCount == 0 && model.loanLink(for: $0) == nil })
         XCTAssertNil(model.splitBlockReason(for: booking))
         booking.isPending = true
         XCTAssertNotNil(model.splitBlockReason(for: booking))
@@ -306,7 +306,7 @@ final class SplitBookingTests: XCTestCase {
     /// #1662: the day header adds the share shown in the row, else the whole booking.
     func testDaySumCountsTheShownShare() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
-        var split = try XCTUnwrap(model.bookings.first { $0.amountCents < -1_000 })
+        var split = try XCTUnwrap(model.bookings.first { $0.amountCents < -1_000 && !$0.isPending && $0.splitCount == 0 })
         let whole = try XCTUnwrap(model.bookings.first { $0.id != split.id })
         XCTAssertNil(split.shownCents)
         XCTAssertEqual(DayGroup(date: "2026-01-01", bookings: [split, whole]).sum, split.amountCents + whole.amountCents)
@@ -318,9 +318,10 @@ final class SplitBookingTests: XCTestCase {
     func testCategoryShowsTheSplitPartThatBelongsThere() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         model.reloadLoansNow()
-        // splittable: not pending, no loan link made by hand (#1662)
+        // splittable: not pending, not yet split, no loan link made by hand (#1662)
         let booking = try XCTUnwrap(model.bookings.first {
-            $0.amountCents < -1_000 && $0.categoryId != nil && !$0.isPending && model.loanLink(for: $0) == nil
+            $0.amountCents < -1_000 && $0.categoryId != nil && !$0.isPending && $0.splitCount == 0
+                && model.loanLink(for: $0) == nil
         })
         let vault = try XCTUnwrap(model.vault)
         let neutral = try vault.createCategory(name: "Auslage", parentId: nil, sfSymbol: "arrow.left.arrow.right", colorHex: "#888888")

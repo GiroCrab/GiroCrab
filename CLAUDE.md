@@ -94,6 +94,9 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
   the simulator via `launch` = arguments after `--demo-seed`, or an XCUITest), the platforms where the route works and the covering test. Use it to
   list what a UI review or an Impeccable pass must cover. A new main screen (`MainColumn` case, sidebar entry, settings tab) gets a row in the same PR.
   Only a run on the platform shows that a route opens the screen it names.
+  Screenshot inventory for UI reviews (local, not CI): `python3 -I scripts/ui-shots.py macos|iphone|ipad [--only <view|kind-view>]` writes every row with
+  a launch route, light and dark, to `build/ui-shots/<platform>/` with a `manifest.json`; exit 1 if an image is missing. macOS needs `swift build -q`;
+  iPhone/iPad build the app (xcframework with the simulator slice) under a separate bundle id with announcements off and a fixed status bar.
 - **iOS/iPadOS navigation & simulator** (XCUITests in `GiroCrabApp/Xcode/UITests/`, not part of `swift test` and not in CI):
   - Run `scripts/ui-nav-check.sh [iphone|ipad|both] [NavigationTests/<test>]` after every change to the iOS/iPadOS root structure
     (`RootView.swift`: tab bar, split view, sidebar, detail sheet; `SidebarView.swift`; toolbar menus). It checks that the booking list, wealth, documents,
