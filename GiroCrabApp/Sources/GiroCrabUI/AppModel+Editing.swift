@@ -255,6 +255,14 @@ extension AppModel {
         return iban.isEmpty ? nil : iban
     }
 
+    /// The check circle of a Mac booking row: flips the state the list holds now (the row's copy
+    /// may be older), like `setChecked` for a multiple selection that contains it. The selection stays.
+    func toggleChecked(_ booking: Booking) {
+        let current = self.booking(withID: booking.id)
+            ?? (stickyBooking?.id == booking.id ? stickyBooking : nil) ?? booking
+        setChecked(!current.checked, for: current)
+    }
+
     /// "Alle Buchungen als gelesen markieren" (GitHub #236): everything new in the list as
     /// filtered now, or – with `accountIDs`, from a sidebar entry – in those
     /// accounts regardless of period, search and scope. One SQL update off the

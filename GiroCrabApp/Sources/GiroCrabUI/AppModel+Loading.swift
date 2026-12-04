@@ -1488,6 +1488,8 @@ extension AppModel {
     var consumptionThisMonth: Int64 { selectionFlow?.consumption ?? dashboard?.monthly.last?.consumptionCents ?? 0 }
     var investedThisMonth: Int64 { selectionFlow?.invested ?? dashboard?.monthly.last?.investmentCents ?? 0 }
     var incomeThisMonth: Int64 { selectionFlow?.income ?? dashboard?.monthly.last?.incomeCents ?? 0 }
+    /// „Frei verfügbar“: what income leaves after consumption and investments (EUR only, #569).
+    var freeThisMonth: Int64 { FreeCash.cents(income: incomeThisMonth, consumption: consumptionThisMonth, invested: investedThisMonth) }
 
     /// Number of bookings matching the list filter (the list itself loads them page by page).
     var bookingCountLabel: Int {

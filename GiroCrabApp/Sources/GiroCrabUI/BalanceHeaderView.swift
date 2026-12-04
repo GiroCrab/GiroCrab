@@ -58,6 +58,17 @@ enum CompactAccountLine {
     }
 }
 
+/// The IBAN the header's copy button puts on the pasteboard: only for one shown account
+/// with an IBAN (`account` is nil for „Alle Konten“, groups and categories), never while the
+/// vault is locked or anything is hidden on screen (privacy mode, bug report capture).
+enum HeaderIBANCopy {
+    static func iban(account: Account?, redaction: ReportRedaction, unlocked: Bool) -> String? {
+        guard unlocked, redaction.isEmpty, let account else { return nil }
+        let iban = account.iban.filter { !$0.isWhitespace }
+        return iban.isEmpty ? nil : iban
+    }
+}
+
 struct StreamHeaderCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
@@ -93,6 +104,21 @@ struct StreamHeaderCard: View {
     /// The folded title row: the subtitle plus the account's own note on one line (#1621).
     private func compactAccountLine(_ a: Account) -> String {
         CompactAccountLine.text(subtitle: accountSubtitle(a), note: model.accountNote(for: a.id))
+    }
+
+    /// Copies the shown account's IBAN in one click (macOS; iOS has the copy menu next to the title).
+    @ViewBuilder
+    private var ibanCopyButton: some View {
+        #if os(macOS)
+        if let iban = HeaderIBANCopy.iban(account: account, redaction: redaction, unlocked: model.isUnlocked) {
+            Button { copyToPasteboard(iban) } label: {
+                Image(systemName: "doc.on.doc").appFont(.caption).foregroundStyle(BandText.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("IBAN kopieren")
+            .accessibilityLabel("IBAN kopieren")
+        }
+        #endif
     }
 
     private var compactHeaderTitle: LocalizedStringKey {
@@ -187,6 +213,7 @@ struct StreamHeaderCard: View {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(model.title).sensitive(.personal).appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
                                 .layoutPriority(1)
+                            ibanCopyButton
                             let line = compactAccountLine(a)
                             Text(line)
                                 .sensitive()
@@ -196,7 +223,10 @@ struct StreamHeaderCard: View {
                                 .help(redaction.masking(line))
                         }
                     } else {
-                        Text(model.title).sensitive(account == nil ? .labels : .personal).appFont(compactHeader ? .subheadline : .title2, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(model.title).sensitive(account == nil ? .labels : .personal).appFont(compactHeader ? .subheadline : .title2, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
+                            ibanCopyButton
+                        }
                     }
                     if !compactHeader {
                     Group {
@@ -385,6 +415,8 @@ struct StreamHeaderCard: View {
                 incomeKPI()
                 kpiDivider
                 fixedCostsKPI()
+                kpiDivider
+                freeKPI()
             }
             }
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 4) {
@@ -396,12 +428,16 @@ struct StreamHeaderCard: View {
                     incomeKPI()
                     fixedCostsKPI()
                 }
+                GridRow {
+                    freeKPI()
+                }
             }
             VStack(spacing: 4) {
                 consumptionKPI(keepsAmountsVisible: false)
                 investmentKPI(keepsAmountsVisible: false)
                 incomeKPI(keepsAmountsVisible: false)
                 fixedCostsKPI(keepsAmountsVisible: false)
+                freeKPI(keepsAmountsVisible: false)
             }
         }
         .frame(maxWidth: .infinity)
@@ -426,6 +462,17 @@ struct StreamHeaderCard: View {
     private func incomeKPI(keepsAmountsVisible: Bool = true) -> some View {
         KPI(title: "Einnahmen", subtitle: LocalizedStringKey(model.periodSubtitle), value: kpiValue(model.incomeThisMonth), tint: Theme.inflow,
             extra: kpiExtra { $0.incomeCents }, keepsAmountsVisible: keepsAmountsVisible)
+    }
+
+    /// Income less consumption and investments; other currencies only in their own „Zusätzlich“ line (#569).
+    private func freeKPI(keepsAmountsVisible: Bool = true) -> some View {
+        let cents = model.freeThisMonth
+        return KPI(title: "Frei verfügbar", subtitle: LocalizedStringKey(model.periodSubtitle),
+                   value: model.selectionFiguresMissing ? "–" : Money.signed(cents, currency: model.balanceCurrency),
+                   tint: cents >= 0 ? Theme.inflow : Theme.outflow,
+                   extra: kpiExtra { FreeCash.cents(income: $0.incomeCents, consumption: $0.consumptionCents, invested: $0.investedCents) },
+                   keepsAmountsVisible: keepsAmountsVisible)
+            .help("Einnahmen abzüglich Konsumausgaben und Investitionen im Zeitraum")
     }
 
     /// Hairline between the flat KPI columns (instead of a bordered tile each).
@@ -816,6 +863,14 @@ struct PeriodMenuButton: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
+    }
+}
+
+/// „Frei verfügbar“ in the header KPIs: income less consumption and investments, all three
+/// positive sums of one currency (`SelectionFlow` / `CurrencyFlow`).
+enum FreeCash {
+    static func cents(income: Int64, consumption: Int64, invested: Int64) -> Int64 {
+        income - consumption - invested
     }
 }
 
