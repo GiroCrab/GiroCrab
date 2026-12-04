@@ -100,8 +100,7 @@ struct AccountsSectionHeader: View {
                     .accessibilityLabel(open ? "Konten einklappen" : "Konten ausklappen")
                     .accessibilityValue(open ? "Ausgeklappt" : "Eingeklappt")
                 Text("Konten")
-                    .appFont(.caption, weight: .semibold)
-                    .foregroundStyle(Theme.secondary)
+                    .paneCaption()
                     .onTapGesture(perform: toggle)
                 Spacer()
                 // grouping as a compact icon menu instead of a wide segmented control

@@ -276,7 +276,7 @@ struct TagsCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("Tags", systemImage: "number").appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.text)
+                Text("Tags").paneCaption()
                 Spacer()
                 #if os(macOS)
                 // the tag sheet (rename, merge, delete); also Konten › Tags verwalten …
@@ -350,7 +350,7 @@ struct MultiSelectionTags: View {
         let usage = model.tagUsage(of: bookings)
         let ids = bookings.map(\.id)
         VStack(alignment: .leading, spacing: 8) {
-            Label("Tags", systemImage: "number").appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.text)
+            Text("Tags").paneCaption()
             if !usage.isEmpty {
                 TagFlow {
                     ForEach(usage, id: \.tag.id) { u in
