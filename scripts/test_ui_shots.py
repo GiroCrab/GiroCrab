@@ -298,7 +298,7 @@ class ServeTests(Base):
         super().setUp()
         self.dir = os.path.join(self.d, "serve")
         e = {**os.environ, "GOOD": "1", "LOG": self.log, "PATH": os.path.join(self.d, "bin") + os.pathsep + os.environ["PATH"], "UI_SHOTS_POLL": "0.01"}
-        self.proc = subprocess.Popen([sys.executable, "-I", SCRIPT, "serve", "--port", "0", "--dir", self.dir, "--bin", os.path.join(self.d, "GiroCrabMac")],
+        self.proc = subprocess.Popen([sys.executable, "-I", SCRIPT, "serve", "--port", "0", "--dir", self.dir, "--bin", os.path.join(self.d, "GiroCrabMac"), "--app", self.d],
                                      stdout=subprocess.PIPE, text=True, env=e)
         self.addCleanup(self.stop)
         self.url = self.proc.stdout.readline().strip().rstrip("/")
@@ -327,6 +327,11 @@ class ServeTests(Base):
             f.write(text[text.index("<script>") + 8:text.index("</script>")])
         p = subprocess.run([node, "--check", js], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_page_shows_api_errors_instead_of_failing_silently(self):
+        _, text = self.call("/")
+        self.assertIn("Nicht gestartet:", text)  # 403/404 haben keinen Laufstatus, sondern nur eine Fehlermeldung
+        self.assertEqual(text.count(".then(handle)"), 2)
 
     def test_status_reports_how_long_a_full_run_took(self):
         h = {"X-UI-Shots": "1"}
@@ -405,7 +410,8 @@ class ServeTests(Base):
         code, body = self.call("/api/run?platform=iphone&only=main-bookings", "POST", h)
         self.assertEqual((code, json.loads(body)["total"]), (200, 2), body)
         self.call("/api/cancel", "POST", h)
-        self.wait_done()
+        st = self.wait_done()
+        self.assertLess(st["done"], st["total"], "Abbrechen gleich nach dem Start muss wirken")
         code, body = self.call("/api/run?platform=all&only=", "POST", h)
         self.assertEqual(code, 200, body)
         total = json.loads(body)["total"]

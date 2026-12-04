@@ -404,12 +404,13 @@ const k={ArrowLeft:()=>step(-1),ArrowRight:()=>step(1),ArrowUp:()=>jump(-1),Arro
 /* Neu erzeugen: nur wenn die Seite von `ui-shots.py serve` kommt */
 const J={"Content-Type":"application/json","X-UI-Shots":"1"};let was=false,lastp=null;
 function live(s){const stx=document.getElementById("st");
+function handle(r){return r.json().then(s=>{if(r.ok||r.status===409)poll(s);else stx.textContent="Nicht gestartet: "+(s.error||("HTTP "+r.status))}).catch(()=>{stx.textContent="Nicht gestartet: keine Antwort vom Server"})}
 const g=menu("Neu erzeugen ▾"),note=document.createElement("div");note.className="s";note.textContent="Zeiten auf einem Apple M4 gemessen";g.append(note);
 const est={all:"etwa 15 bis 17 Min",macos:"etwa 4 Min",iphone:"etwa 5 bis 6 Min, beim ersten Mal länger (App wird gebaut)",ipad:"etwa 5 bis 6 Min, beim ersten Mal länger (App wird gebaut)"},names={all:"Alle drei",macos:"macOS",iphone:"iPhone",ipad:"iPad"};
-Object.keys(names).forEach(v=>{const b=document.createElement("button");b.dataset.run=v;b.onclick=()=>{g.parentNode.open=false;fetch("/api/run?platform="+v,{method:"POST",headers:J}).then(r=>r.json()).then(poll)};g.append(b)});
+Object.keys(names).forEach(v=>{const b=document.createElement("button");b.dataset.run=v;b.onclick=()=>{g.parentNode.open=false;fetch("/api/run?platform="+v,{method:"POST",headers:J}).then(handle)};g.append(b)});
 const c=document.createElement("button");c.textContent="Abbrechen";c.hidden=true;c.className="cancel";c.onclick=()=>fetch("/api/cancel",{method:"POST",headers:J});bar2.append(c);
 document.querySelectorAll("section[data-p] .scr").forEach(sc=>{const p=sc.closest("section").dataset.p,b=document.createElement("button");b.textContent="↻";b.title="nur diesen Screen neu erzeugen ("+p+")";b.className="re";b.dataset.run="1";
-b.onclick=()=>fetch("/api/run?platform="+p+"&only="+encodeURIComponent(sc.id.slice(p.length+1)),{method:"POST",headers:J}).then(r=>r.json()).then(poll);sc.querySelector("h2").append(" ",b)});
+b.onclick=()=>fetch("/api/run?platform="+p+"&only="+encodeURIComponent(sc.id.slice(p.length+1)),{method:"POST",headers:J}).then(handle);sc.querySelector("h2").append(" ",b)});
 function show(s){g.querySelectorAll("button[data-run]").forEach(b=>{const t=(s.took||{})[b.dataset.run];b.textContent=names[b.dataset.run]+" · "+est[b.dataset.run]+(t?" · zuletzt hier "+t+" Min":"")});document.querySelectorAll("[data-run]").forEach(b=>b.disabled=s.running);c.hidden=!s.running;
 if(s.running){was=true;if(lastp&&s.platform!==lastp){location.reload();return}lastp=s.platform;stx.textContent=s.done+" von "+s.total+" Bildern · "+s.platform+" · "+s.line}
 else if(was&&s.exit===0){stx.textContent="fertig, Seite wird neu geladen";setTimeout(()=>location.reload(),600)}
@@ -617,34 +618,43 @@ def serve(port, passthrough, root=None, open_page=False):
         dirs = [os.path.join(root, n) for n in ("macos", "iphone", "ipad") if os.path.isfile(os.path.join(root, n, "manifest.json"))]
         try:
             index(dirs, os.path.join(root, "index.html"), empty_ok=True)
-        except SystemExit:
-            pass
+        except (SystemExit, Exception) as e:  # eine kaputte Tabelle darf weder den Server noch einen Lauf beenden
+            print(f"Seite nicht neu gebaut: {e}", file=sys.stderr)
 
     def runner(platforms, only):
         codes = []
-        for platform in platforms:
+        try:
+            for platform in platforms:
+                if box.get("cancel"):
+                    break
+                with lock:
+                    job["platform"] = platform
+                started = time.monotonic()
+                p = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), platform, "--out", os.path.join(root, platform)]
+                                     + (["--only", only] if only else []) + passthrough, cwd=ROOT,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+                box["p"] = p
+                if box.get("cancel"):  # Abbrechen kam, bevor der Prozess lief
+                    p.send_signal(signal.SIGINT)
+                for line in p.stdout:
+                    line = line.rstrip()
+                    with lock:
+                        job["line"] = line
+                        job["tail"] = (job["tail"] + [line])[-12:]
+                        job["done"] += line.startswith(("ok   ", "FEHLT"))
+                codes.append(p.wait())
+                if not only and not codes[-1]:  # nur ein vollständiger Lauf sagt etwas über die Dauer
+                    with lock:
+                        job["took"][platform] = round((time.monotonic() - started) / 60, 1)
+                rebuild()  # die Seite zeigt jede fertige Plattform sofort
+        except Exception as e:  # der Lauf darf nie als „läuft noch“ hängen bleiben
+            codes.append(1)
             with lock:
-                job["platform"] = platform
-            started = time.monotonic()
-            p = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), platform, "--out", os.path.join(root, platform)]
-                                 + (["--only", only] if only else []) + passthrough, cwd=ROOT,
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-            box["p"] = p
-            for line in p.stdout:
-                line = line.rstrip()
-                with lock:
-                    job["line"] = line
-                    job["tail"] = (job["tail"] + [line])[-12:]
-                    job["done"] += line.startswith(("ok   ", "FEHLT"))
-            codes.append(p.wait())
-            if not only and not codes[-1]:  # nur ein vollständiger Lauf sagt etwas über die Dauer
-                with lock:
-                    job["took"][platform] = round((time.monotonic() - started) / 60, 1)
-            rebuild()  # die Seite zeigt jede fertige Plattform sofort
-            if box.get("cancel"):
-                break
-        with lock:
-            job.update(running=False, exit=next((c for c in codes if c), 0))
+                job["tail"] = (job["tail"] + [f"Fehler im Server: {e}"])[-12:]
+        finally:
+            rebuild()
+            with lock:
+                job.update(running=False, exit=next((c for c in codes if c), 0))
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *a, **k):
@@ -681,10 +691,14 @@ def serve(port, passthrough, root=None, open_page=False):
             if not self.host_ok() or self.headers.get("X-UI-Shots") != "1" or (origin and origin != f"http://{self.headers.get('Host')}"):
                 return self.reply(403, {"error": "nicht erlaubt"})
             if url.path == "/api/cancel":
-                if box.get("p") and job["running"]:
-                    box["cancel"] = True
-                    box["p"].send_signal(signal.SIGINT)  # wie Strg-C: der Lauf räumt den Simulator auf
-                return self.reply(200, dict(job))
+                with lock:
+                    if job["running"]:
+                        box["cancel"] = True
+                        p = box.get("p")
+                        if p and p.poll() is None:  # nur ein noch laufender Prozess; wie Strg-C räumt er den Simulator auf
+                            p.send_signal(signal.SIGINT)
+                    status = dict(job)
+                return self.reply(200, status)
             q = urllib.parse.parse_qs(url.query)
             platform, only = q.get("platform", [""])[0], q.get("only", [""])[0]
             platforms = list(TABLE_NAME) if platform == "all" else [platform]
@@ -697,6 +711,7 @@ def serve(port, passthrough, root=None, open_page=False):
                 if job["running"]:
                     return self.reply(409, dict(job))
                 box["cancel"] = False
+                box["p"] = None
                 job.update(running=True, platform=platforms[0], done=0, total=2 * len(todo), line="startet …", exit=None, tail=[])
             threading.Thread(target=runner, args=(platforms, only), daemon=True).start()
             return self.reply(200, dict(job))

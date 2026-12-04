@@ -82,15 +82,18 @@ def check():
     with open(path, encoding="utf-8") as f:
         text = f.read()
     head = re.search(r"enum MainColumn\b[^{]*\{", text)
-    cases = []
-    if head:
+    cases, depth = [], 1
+    if head:  # nur `case`-Zeilen auf oberster Ebene des Enums; Leer-, Kommentar- und Code-Zeilen beenden nichts
         for line in text[head.end():].splitlines():
             line = line.split("//")[0].strip()
-            if not line.startswith("case "):
-                if cases:
-                    break
-                continue
-            cases += [c.strip() for c in line[5:].split(",") if c.strip()]
+            if depth == 1 and re.match(r"(indirect\s+)?case\s", line):
+                body = re.sub(r"^(indirect\s+)?case\s+", "", line)
+                body = re.sub(r"\([^)]*\)", "", body)  # zugehörige Werte
+                body = re.sub(r"\s*=\s*(\"[^\"]*\"|[^,]+)", "", body)  # Rohwerte
+                cases += [m.group(0) for part in body.split(",") if (m := re.match(r"[A-Za-z_]\w*", part.strip()))]
+            depth += line.count("{") - line.count("}")
+            if depth <= 0:
+                break
     if not cases:
         sys.exit(f"{path}: Fälle von MainColumn nicht lesbar")
     have = {c[1] for _, c in table() if c[0] == "main"}

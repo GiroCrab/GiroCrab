@@ -49,10 +49,13 @@ class MainColumnCheckTests(unittest.TestCase):
     def test_case_without_row_is_reported(self):
         self.assertIn("planned", check_with("enum MainColumn: Equatable {\n    case bookings, planned\n}\n", ["bookings"]))
 
-    def test_cases_on_several_lines_and_with_comments_count(self):
-        src = "enum MainColumn {\n    case bookings // Liste\n    case a, b\n\n    var x: Int { 1 }\n    case notACase\n}\n"
-        self.assertEqual(check_with(src, ["bookings", "a", "b"]), "")
-        self.assertIn("b", check_with(src, ["bookings", "a"]))
+    def test_cases_after_blank_lines_comments_and_code_count(self):
+        src = ("enum MainColumn {\n    case bookings // Liste\n\n    /// Neuer Bereich\n    case a, b\n    case c = \"x, y\"\n    case d(Int, String)\n\n"
+               "    var x: Int { 1 }\n    case e\n\n    init(_ i: Int?) {\n        switch i {\n        case .bookings?: self = .bookings\n        default: self = .a\n        }\n    }\n}\n")
+        names = ["bookings", "a", "b", "c", "d", "e"]
+        self.assertEqual(check_with(src, names), "")
+        self.assertIn("e", check_with(src, names[:-1]))
+        self.assertEqual(check_with(src, names + ["extra"]), "")  # Zeilen ohne Enum-Fall gehören nicht dazu
 
     def test_unreadable_enum_is_an_error(self):
         self.assertIn("nicht lesbar", check_with("struct Other {}\n", ["bookings"]))
