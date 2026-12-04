@@ -536,7 +536,22 @@ jobs:
           cp -a /var/lib/flatpak /var/lib/flatpak.rw
           rm -rf /var/lib/flatpak
           mv /var/lib/flatpak.rw /var/lib/flatpak
-      - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
+      # Flathub answers now and then with HTTP 503 while the SDK extensions are installed
+      # (before any of our code is built). One more try; a second failure stays red.
+      - name: Flatpak bauen
+        id: build
+        continue-on-error: true
+        uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
+        with:
+          manifest-path: GiroCrabLinux/packaging/flatpak/de.girocrab.GiroCrab.yml
+          bundle: girocrab.flatpak
+          arch: ${{ matrix.arch }}
+          cache: true
+          cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
+          upload-artifact: true
+      - name: Flatpak bauen (zweiter Versuch)
+        if: steps.build.outcome == 'failure'
+        uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
         with:
           manifest-path: GiroCrabLinux/packaging/flatpak/de.girocrab.GiroCrab.yml
           bundle: girocrab.flatpak
