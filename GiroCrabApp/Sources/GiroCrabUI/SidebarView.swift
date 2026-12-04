@@ -43,8 +43,13 @@ struct SidebarView: View {
                 SidebarNavigationIcon(systemName: "tray.full")
                 Text("Neue Umsätze").fontWeight(.medium).appDefaultFont()
                 Spacer()
+                #if os(macOS)
+                if model.newCount > 0 { AccentCountBadge(count: model.newCount) }
+                #endif
             }
+            #if !os(macOS)
             .badge(model.newCount)
+            #endif
             .tag(SidebarItem.newBookings)
             .listRowInsets(Self.rowInsets)
             .contextMenu {
@@ -1419,7 +1424,7 @@ private struct SidebarCaption: View {
                 .accessibilityLabel(open ? Text("\(Text(title)) einklappen") : Text("\(Text(title)) ausklappen"))
                 .accessibilityValue(open ? "Ausgeklappt" : "Eingeklappt")
             Text(title)
-                .appFont(.caption, weight: .semibold)
+                .paneCaption()
                 .accessibilityAddTraits(.isHeader)
             Spacer()
         }
@@ -1455,7 +1460,7 @@ private struct CategoriesHeader: View {
             .accessibilityValue(open ? "Ausgeklappt" : "Eingeklappt")
             // caption style like „Konten“, „Zahlungen“ and „Dokumente“ (#676); „+“ lives in the bottom bar
             Text("Kategorien").lineLimit(1)
-                .appFont(.caption, weight: .semibold)
+                .paneCaption()
                 .accessibilityAddTraits(.isHeader)
             Spacer()
         }
@@ -1529,3 +1534,30 @@ extension SidebarView {
         return AnyShapeStyle(Theme.sidebar)
     }
 }
+
+extension View {
+    /// Section caption of the sidebar and the inspector (Golden Gate): small semibold capitals in the tertiary colour.
+    func paneCaption() -> some View {
+        appFont(.caption2, weight: .semibold)
+            .textCase(.uppercase)
+            .tracking(0.6)
+            .foregroundStyle(Theme.tertiary)
+    }
+}
+
+#if os(macOS)
+/// The count of new bookings: accent digits on a light accent capsule.
+struct AccentCountBadge: View {
+    let count: Int
+
+    var body: some View {
+        Text(count, format: .number)
+            .appFont(.caption2, weight: .semibold, monospacedDigit: true)
+            .foregroundStyle(Theme.accent)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(Capsule().fill(Theme.accent.opacity(0.18)))
+            .accessibilityLabel(Text("\(count) neu"))
+    }
+}
+#endif

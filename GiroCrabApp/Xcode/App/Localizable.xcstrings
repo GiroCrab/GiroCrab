@@ -1749,6 +1749,16 @@
         }
       }
     },
+    "%lld neu" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld new"
+          }
+        }
+      }
+    },
     "%lld neue Buchungen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6396,6 +6406,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ascending"
+          }
+        }
+      }
+    },
+    "Aufteilen …" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Split …"
           }
         }
       }
@@ -21388,6 +21408,16 @@
         }
       }
     },
+    "Kategorie filtern …" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filter categories …"
+          }
+        }
+      }
+    },
     "Kategorie in der Buchungszeile anzeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34827,6 +34857,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Keyboard shortcuts (macOS)"
+          }
+        }
+      }
+    },
+    "Taste C" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Key C"
           }
         }
       }

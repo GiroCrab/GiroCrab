@@ -213,15 +213,6 @@ enum AccountSidebarMode: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Short label for the segmented control in the sidebar.
-    var shortTitle: LocalizedStringKey {
-        switch self {
-        case .byGroup: "Gruppen"
-        case .byBank: "Banken"
-        case .byKind: "Kontoart"
-        }
-    }
-
     /// Command-palette / menu title for switching to this mode.
     var switchTitle: String {
         switch self {
