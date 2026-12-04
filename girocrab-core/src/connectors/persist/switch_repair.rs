@@ -204,9 +204,10 @@ fn group_rows(conn: &Connection, ids: &[i64]) -> CoreResult<Vec<GroupRow>> {
                 purpose: r.get(7)?,
                 ..Default::default()
             };
-            // ids name few identical bookings; a larger count stays unproven
+            // Each identical booking of a document is a row of the group, so
+            // an id names no occurrence beyond the group's row count.
             let occurrence = is_content_id(&external_id, CONTENT_ID_PREFIX)
-                .then(|| (0..64).find(|n| content.content_id(*n) == external_id))
+                .then(|| (0..ids.len() as u32).find(|n| content.content_id(*n) == external_id))
                 .flatten();
             Ok(GroupRow {
                 id,
@@ -834,10 +835,15 @@ mod tests {
         let second = parsed(&conn, "2026-11-01", Err(1), "");
         parsed(&conn, "2026-11-02", Ok("P2"), "E-A");
         let other_ref = parsed(&conn, "2026-11-02", Err(0), "E-B");
+        // 65 identical bookings, the last one removed
+        parsed(&conn, "2026-11-05", Ok("P5"), "");
+        let last = (1..=64)
+            .map(|n| parsed(&conn, "2026-11-05", Err(n), ""))
+            .last();
         let copies = copies(&conn);
         conn.execute(
-            "UPDATE transactions SET deleted_ms = 1 WHERE id IN (?1, ?2, ?3, ?4, ?5)",
-            params![second, other_ref, copies[0], copies[1], copies[2]],
+            "UPDATE transactions SET deleted_ms = 1 WHERE id IN (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![second, other_ref, last, copies[0], copies[1], copies[2]],
         )
         .unwrap();
         restore_separate_bookings(&conn).unwrap();

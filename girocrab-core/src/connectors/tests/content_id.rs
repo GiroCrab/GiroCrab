@@ -675,10 +675,11 @@ fn period_entry(end_to_end_id: &str) -> String {
 /// them, though all but the first carry a content id as MT940 rows do.
 #[test]
 fn identical_camt_bookings_survive_the_switch_repair() {
-    let cases: [&[&str]; 3] = [
+    let cases: [&[&str]; 4] = [
         &["NOTPROVIDED", "NOTPROVIDED", "NOTPROVIDED"],
         &["E-1", "E-1"],
         &["E-A", "E-B"],
+        &["NOTPROVIDED"; 65],
     ];
     for refs in cases {
         let (v, conn) = setup();
