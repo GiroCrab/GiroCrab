@@ -1319,6 +1319,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Scalable: {0} Buchung(en) mit unlesbarem Datum wurden nicht übernommen. Falls Umsätze fehlen, bitte melden." => {
             "Scalable: {0} booking(s) with an unreadable date were not imported. Please report if transactions are missing."
         }
+        "Scalable Capital: Ratenlimit beim Laden der Transaktionsdetails erreicht – fehlende Details werden beim nächsten Abruf nachgeladen." => {
+            "Scalable Capital: rate limit reached while loading transaction details – missing details will be fetched on the next sync."
+        }
         "Scalable Capital: Anmeldung konnte nicht gestartet werden ({0}: {1})." => {
             "Scalable Capital: could not start the login ({0}: {1})."
         }

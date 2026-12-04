@@ -372,10 +372,53 @@ Decisions that differ from the original plan:
     from cost/tax totals, because a refund can also cover interest tax.
   - `INTEREST`, `DEPOSIT`, `CASH_TRANSFER_IN`/`OUT` remain plain cash bookings (`None`).
   - `REINVESTMENT` trades (`quantity > 0`) map to `SecurityDirection::Buy`.
-  - **Known limitations**: distributions from `BrokerCashTransactionSummary` carry only
-    the net payout amount (no separate withholding-tax breakdown yet). Existing vaults
-    need a full re-fetch ("Vollabruf") to backfill historical rows because regular
-    incremental syncs only query back to roughly the newest booking minus 10 days.
+  - **Transaction detail enrichment (`BrokerTransactionDetails` / `transactionDetails(id:)`)**:
+    - Sequentially fetches `account.brokerPortfolio.transactionDetails(id:)` (no batching
+      or query aliasing) for new broker security transactions in the sync window, capped at
+      `DETAIL_BATCH = 50` calls per sync.
+    - **Trades (`Buy`/`Sell`)**: `averagePrice > 0` becomes the execution price
+      (`price_cents`); `marketValuation` → `value_cents`,
+      `tradeTransactionAmounts.transactionFee + venueFee + cryptoSpreadFee` → `fees_cents`,
+      and `tradeTransactionAmounts.taxAmount` (falling back to
+      `aggregatedTransactionTaxes.totalTax` / `financialTransactionTax`) → `taxes_cents`.
+      Monetary fields are only adopted when reconciled against the summary cash amount via
+      `expected_cash` (`Buy: value + fees + taxes`, `Sell: value - fees - taxes`, 1-cent
+      rounding tolerance only without an exact match), preventing double-counting when
+      `TAX`/`FEE` rows are booked separately. When `marketValuation` is missing,
+      `value_cents` stays the cash amount instead of estimating `averagePrice * quantity`.
+    - **Cash items (`DISTRIBUTION` / `Dividend`)**: `sddiDetails.fee` → `fees_cents` and
+      `taxDetails.taxAmount` → `taxes_cents` are only adopted when reconciled against
+      `grossAmount` and the cash payout using the same Sell-equivalent `expected_cash`
+      check (nothing is adopted without `grossAmount`). **Limitation**: `value_cents` stays
+      the net payout (`abs(amount)`), not `grossAmount` — `cash_external_id` (`sc:{id}`)
+      links directly by ID, and summary metrics combine net payouts with reported taxes and
+      fees.
+    - **`security` / `linkedTransactions`**: used only as an informative ISIN/name fallback
+      for ISIN-less rows (`TAX`/`FEE`/`TAX_RETURN`); `cash_external_id` remains `sc:{id}`.
+    - **Budget, state, and impoverishment protection**: bare summary rows are emitted
+      immediately only for IDs not previously enriched (so the first sync delivers all
+      depot rows right away, while later syncs — including full fetches — never overwrite
+      already-enriched rows with bare summaries via `upsert`). `enriched_detail_ids` is
+      capped at `MAX_ENRICHED_IDS` (20,000) without evicting existing IDs (once full,
+      further new rows are emitted bare without fetching details). Pending retry IDs are
+      stored compactly in `detail_retry` (`portfolio_id`, `id`, `attempts`, plus optional
+      `was_enriched` for full-fetch reloads; pruned when portfolios disappear, skipped on
+      an empty portfolio list, preserved across 7-day re-logins); each ID gives up after 3
+      failed attempts (new IDs stay bare, previously enriched IDs return to
+      `enriched_detail_ids` without emitting bare), and a pass stops after 5 consecutive
+      errors or on rate-limit (`HTTP 429` or GraphQL `extensions.code` / `message`, mapped
+      uniformly in `graphql()` for all operations). Auth errors during the detail pass
+      propagate out of `fetch()`. Overnight and Fixed-Term accounts are fetched before the
+      broker portfolio loop so a rate limit during `transactionDetails` does not affect
+      them.
+    - **Full fetch & backfill**: on `first_sync` or a full fetch (`ctx.full_fetch`),
+      window IDs are removed from `enriched_detail_ids` so details are reloaded; IDs that
+      were already enriched carry `was_enriched = true` in `detail_retry` whenever they
+      are not re-enriched in the same pass (budget exhausted, rate limit, or error), so
+      they are retried on subsequent syncs without ever being emitted bare. While
+      `detail_retry` has entries for a portfolio, `BrokerTransactions` paging reaches past
+      `since` until all pending IDs are found, and `history_incomplete` enables continuing
+      in batches of 50.
 - **Overnight accounts** with a `state` other than `ACTIVE` are skipped; Fixed-Term
   accounts only in `PENDING` / `ACTIVE` / `CANCELLATION_REQUESTED`.
 - **Debug log**: every step logs to the depot debug log with the prefix `scalable:`;
@@ -468,3 +511,4 @@ First live run on 2026-11-11 (macOS, GiroCrab debug build):
 - 2026-11-11 – Fix: deposits/withdrawals classified as transfers via language-independent booking text.
 - 2026-11-11 – Connector merged upstream (#54). README (DE/EN) and CONTRIBUTING updated: Scalable Capital moved from "Help wanted" to supported (⚠️ unofficial client of the official CLI API, read-only, Agentic Investing required).
 - 2026-12-03 – Fix: classify `BrokerCashTransactionSummary` distributions (`DISTRIBUTION` with `relatedIsin`), fees (`FEE`), taxes (`TAX`) and tax refunds (`TAX_RETURN`/`TAX_REFUND` → `SecurityDirection::TaxRefund`, excluded from cost totals) as `security_transactions` with positive `value_cents = abs(amount)`, optional ISIN for fees/taxes/refunds, and zero-amount filtering.
+- 2026-12-03 – Feat: enrich broker `security_transactions` sequentially via `BrokerTransactionDetails` (`transactionDetails(id:)`): real `averagePrice`, `marketValuation`, fees and taxes reconciled via `expected_cash` (preventing double-counting with separate `TAX`/`FEE` rows), `sddiDetails`/`taxDetails` on distributions (net `value_cents` kept), informative `linkedTransactions` ISIN/name fallback, per-sync budget (50), state tracking (`enriched_detail_ids` + `detail_retry`), HTTP 429 stop with warning, and `history_incomplete` retry without overwriting enriched rows.
