@@ -201,6 +201,8 @@ impl SyncSession {
         let Some(State::Login(active)) = st.as_mut() else {
             return Err(CoreError::SessionClosed);
         };
+        // a connector that downloads while it reports progress sees a cancel
+        active.ctx.cancelled = self.cancelled.clone();
         let phase = call(active).await;
         let close = |st: &mut Option<State>| match st.take() {
             Some(State::Login(a)) => a,
