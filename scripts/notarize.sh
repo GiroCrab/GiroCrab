@@ -264,6 +264,16 @@ if [ -n "$UPLOAD_TAG" ]; then
       exit 2
     fi
   fi
+  # The Linux and Windows release builds run `cargo … --locked` on the tag: their lockfiles must
+  # already carry the bumped girocrab-core version (v0.9.1 shipped without Linux/Windows packages).
+  # ALLOW_VERSION_MISMATCH=1 (re-upload of an old tag) skips it like the version check above.
+  [ "${ALLOW_VERSION_MISMATCH:-0}" = "1" ] || for m in GiroCrabLinux GiroCrabWindows; do
+    if ! cargo metadata -q --locked --format-version 1 --manifest-path "$m/Cargo.toml" >/dev/null; then
+      echo "error: $m/Cargo.lock does not match the workspace; run" \
+        "\`cargo update -w --manifest-path $m/Cargo.toml\` and commit it before tagging $UPLOAD_TAG." >&2
+      exit 2
+    fi
+  done
   PBXPROJ="GiroCrabApp/Xcode/GiroCrab.xcodeproj/project.pbxproj"
   # One multiplatform target shares MARKETING_VERSION with iOS. With --ios the pbxproj value
   # is the iOS version: it is only rewritten when IOS_MARKETING_VERSION is passed explicitly
