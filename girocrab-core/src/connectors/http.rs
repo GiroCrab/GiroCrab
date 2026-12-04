@@ -5,9 +5,11 @@
 //! ClientHello, while keeping classical `X25519` / `secp256r1` / `secp384r1`
 //! fallbacks for legacy FinTS and bank servers.
 
+#[cfg(not(target_os = "android"))]
+use std::io::{self, Write};
 use std::sync::Arc;
 #[cfg(not(target_os = "android"))]
-use std::sync::OnceLock;
+use std::sync::{Mutex, PoisonError};
 
 use rustls::NamedGroup;
 use rustls::crypto::{CryptoProvider, aws_lc_rs};
@@ -37,33 +39,62 @@ pub(crate) fn ensure_pqc_provider() {
 /// Shared `ClientConfig` backed by [`pqc_provider`] and the OS certificate verifier.
 #[cfg(not(target_os = "android"))]
 pub(crate) fn shared_tls_config() -> CoreResult<Arc<ClientConfig>> {
-    static CONFIG: OnceLock<Result<Arc<ClientConfig>, String>> = OnceLock::new();
-    let res = CONFIG.get_or_init(|| {
+    static CONFIG: Mutex<Option<Arc<ClientConfig>>> = Mutex::new(None);
+    cached_tls_config(&CONFIG, || {
         ensure_pqc_provider();
         let provider = Arc::new(pqc_provider());
         ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
-            .map_err(|e| format!("TLS protocol versions: {e}"))?
+            .map_err(|e| CoreError::Network {
+                message: format!("TLS protocol versions: {e}"),
+            })?
             .with_platform_verifier()
-            .map_err(|e| format!("TLS platform verifier: {e}"))
-            .map(|cfg| Arc::new(cfg.with_no_client_auth()))
-    });
+            .map_err(|e| CoreError::Network {
+                message: format!("TLS platform verifier: {e}"),
+            })
+            .map(|cfg| cfg.with_no_client_auth())
+    })
+}
 
-    res.as_ref()
-        .map(Arc::clone)
-        .map_err(|msg| CoreError::Network {
-            message: msg.clone(),
-        })
+/// Serialize initialization and leave the cache empty when the verifier fails.
+#[cfg(not(target_os = "android"))]
+fn cached_tls_config(
+    cache: &Mutex<Option<Arc<ClientConfig>>>,
+    build: impl FnOnce() -> CoreResult<ClientConfig>,
+) -> CoreResult<Arc<ClientConfig>> {
+    let mut cached = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(config) = cached.as_ref() {
+        return Ok(Arc::clone(config));
+    }
+    let config = Arc::new(build()?);
+    *cached = Some(Arc::clone(&config));
+    Ok(config)
 }
 
 /// Attaches the shared PQC `ClientConfig` to a `reqwest::ClientBuilder`.
 pub(crate) fn configure_reqwest(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     ensure_pqc_provider();
     #[cfg(not(target_os = "android"))]
-    if let Ok(cfg) = shared_tls_config() {
-        return builder.tls_backend_preconfigured((*cfg).clone());
-    }
+    let builder = apply_reqwest_tls(builder, shared_tls_config(), io::stderr());
     builder
+}
+
+#[cfg(not(target_os = "android"))]
+fn apply_reqwest_tls(
+    builder: reqwest::ClientBuilder,
+    config: CoreResult<Arc<ClientConfig>>,
+    mut diagnostics: impl Write,
+) -> reqwest::ClientBuilder {
+    match config {
+        Ok(cfg) => builder.tls_backend_preconfigured((*cfg).clone()),
+        Err(_) => {
+            let _ = writeln!(
+                diagnostics,
+                "connectors: shared TLS configuration unavailable; falling back to reqwest TLS defaults"
+            );
+            builder
+        }
+    }
 }
 
 /// Returns the shared rustls connector for WebSocket connections.
@@ -101,5 +132,53 @@ mod tests {
             groups.contains(&NamedGroup::X25519) && groups.contains(&NamedGroup::secp256r1),
             "classical fallback groups must remain enabled for legacy bank servers"
         );
+    }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod fallback_tests {
+    use super::*;
+
+    #[test]
+    fn shared_tls_cache_retries_after_failure_and_reuses_success() {
+        let cache = Mutex::new(None);
+        let failed = cached_tls_config(&cache, || {
+            Err(CoreError::Network {
+                message: "simulated platform verifier failure".into(),
+            })
+        });
+        assert!(matches!(failed, Err(CoreError::Network { .. })));
+
+        let recovered = cached_tls_config(&cache, || {
+            Ok(
+                ClientConfig::builder_with_provider(Arc::new(pqc_provider()))
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
+                    .with_root_certificates(rustls::RootCertStore::empty())
+                    .with_no_client_auth(),
+            )
+        })
+        .expect("a later initialization can recover");
+        let reused = cached_tls_config(&cache, || panic!("the successful config is cached"))
+            .expect("reuse the successful TLS config");
+        assert!(Arc::ptr_eq(&recovered, &reused));
+    }
+
+    #[test]
+    fn reqwest_tls_fallback_logs_warning_without_error_details() {
+        let mut diagnostics = Vec::new();
+        let builder = apply_reqwest_tls(
+            reqwest::Client::builder(),
+            Err(CoreError::Network {
+                message: "simulated platform verifier failure".into(),
+            }),
+            &mut diagnostics,
+        );
+
+        assert_eq!(
+            String::from_utf8(diagnostics).unwrap(),
+            "connectors: shared TLS configuration unavailable; falling back to reqwest TLS defaults\n"
+        );
+        builder.build().expect("fallback client can still be built");
     }
 }
