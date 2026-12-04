@@ -335,6 +335,28 @@ extension AppModel {
         appendBookings(limit: appendPageSize)
     }
 
+    /// A row of the stream was built (scrolled into view): within a third of a page of the end
+    /// of the loaded rows, the next page starts, so scrolling on does not stop at the page
+    /// boundary (#2372). `ordinal`: the row's position in the stream.
+    func bookingRowAppeared(_ ordinal: Int) {
+        guard ordinal >= bookings.count - Int(appendPageSize / 3) else { return }
+        loadMoreBookings()
+    }
+
+    /// The user scrolled to the very end of the stream while more bookings exist. Rows near
+    /// the end fetch the next page early, so only a jump gets here (scroll bar dragged down,
+    /// a fast swipe): load the whole rest, replacing a page on its way, and stay at the end
+    /// (`streamEndRequest`) instead of leaving the user in the middle of the longer list (#2372).
+    func loadRestOfStream() {
+        // a new list on its way drops the page anyway; „Neue Umsätze“ sorts appended bookings
+        // into its account cards, not below them, and keeps loading page by page (footer);
+        // a pending ⌘A loads the rest already: replacing its load would lose its selection
+        guard !isReloadingList, !showsNewBookings, !isSelectingAllBookings else { return }
+        appendBookings(limit: UInt32(remainingBookingCount)) { [weak self] error in
+            if error == nil { self?.streamEndRequest &+= 1 }
+        }
+    }
+
     /// Appends up to `limit` further bookings in the background, then runs `done` with
     /// the error, if any (only when the page belongs to the list still on screen).
     /// False: nothing to fetch.

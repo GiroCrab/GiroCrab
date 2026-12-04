@@ -278,6 +278,9 @@ public final class AppModel {
     /// Bumped when the booking stream should scroll back to its top for a new selection
     /// (`requestStreamTop`).
     var streamTopRequest = 0
+    /// Bumped when the booking stream should scroll to its end: the rest of the list arrived
+    /// after a jump to the end (`loadRestOfStream`, #2372).
+    var streamEndRequest = 0
     /// A background selection load still has to bring the stream to the top when it publishes.
     @ObservationIgnored var streamTopPending = false
     /// Set while a vault is adopted: `reloadAll()` follows at once, so the selection's own
@@ -547,7 +550,7 @@ public final class AppModel {
         didSet {
             if stickyBooking?.id != selectedBookingID { stickyBooking = nil }
             // a newer selection (click, arrow keys) supersedes a pending ⌘A (#1696)
-            if selectedBookingID != oldValue { isSelectingAllBookings = false; selectAllAfterReload = false }
+            if selectedBookingID != oldValue { isSelectingAllBookings = false; selectAllAfterReload = false; pendingEndMove = false }
             if let id = lingeringBookingID, id != selectedBookingID {
                 lingeringBookingID = nil
                 bookings.removeAll { $0.id == id }
@@ -1094,6 +1097,9 @@ public final class AppModel {
     /// ⌘A came while a new list was on its way (edit, search, scope): it runs on that list
     /// once it is published, not on the rows of the previous one (#1696).
     var selectAllAfterReload = false
+    /// Ende waits for the rest of the list (`moveSelectionToEnd`); a newer selection cancels its
+    /// final move, also one that comes back to the same row (#2372).
+    @ObservationIgnored var pendingEndMove = false
     /// The filter the list on screen was loaded with: further pages continue that list,
     /// even when `listFilter` already describes the next one (#1696).
     @ObservationIgnored var shownListFilter: BookingFilter?

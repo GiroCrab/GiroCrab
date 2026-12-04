@@ -787,17 +787,28 @@ extension AppModel {
     }
 
     /// Ende: the oldest booking of the whole list, not only of the pages loaded so far (#2372).
-    /// The last loaded row is selected at once (the list shows its end, where the footer shows
-    /// the progress); the rest loads like for ⌘A, then the selection moves on to the last row,
-    /// unless another selection came in the meantime.
+    /// With bookings still missing, the list scrolls to its end at once (the footer there shows
+    /// the progress), the rest loads like for ⌘A, and only then the oldest booking is selected,
+    /// unless another selection came in the meantime. Selecting the last loaded row first could
+    /// check it automatically (automatic review); that edit reloads the list and drops the page,
+    /// so Ende stopped there again.
     func moveSelectionToEnd() {
-        moveSelection(Int.max)
         // a new list on its way drops the page anyway
-        guard hasMoreBookings, !isReloadingList else { return }
-        let target = selectedBookingID
-        appendBookings(limit: UInt32(remainingBookingCount)) { [weak self] _ in
-            guard let self, self.selectedBookingID == target else { return }
+        guard hasMoreBookings, !isReloadingList else { moveSelection(Int.max); return }
+        // the selection is about to move on: the row it leaves is not checked meanwhile
+        autoReviewTask?.cancel()
+        autoReviewTask = nil
+        // any selection change before the rest is in clears it (`selectedBookingID`)
+        pendingEndMove = true
+        streamEndRequest &+= 1
+        let started = appendBookings(limit: UInt32(remainingBookingCount)) { [weak self] _ in
+            guard let self, self.pendingEndMove else { return }
+            self.pendingEndMove = false
             self.moveSelection(Int.max)
+        }
+        if !started {
+            pendingEndMove = false
+            moveSelection(Int.max)
         }
     }
 }

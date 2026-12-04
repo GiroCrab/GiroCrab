@@ -108,6 +108,7 @@ struct BookingStreamView: View {
                                 case .row(let b, let isLast, let n):
                                     DayCardRow(booking: b, isLast: isLast, balance: model.listBalances.bookings[b.id], striped: n % 2 == 1)
                                         .trackScrollDay(b.bookingDate)
+                                        .onAppear { model.bookingRowAppeared(n) }
                                 }
                             }
                         }
@@ -115,6 +116,8 @@ struct BookingStreamView: View {
                             LoadMoreBookingsFooter()
                                 .padding(.top, 14)
                         }
+                        // target of `streamEndRequest`: the very end, below the last row
+                        Color.clear.frame(height: 0).id(Self.endID)
                     }
                     .padding(.horizontal, 16)
                     #if os(iOS)
@@ -131,6 +134,17 @@ struct BookingStreamView: View {
                     #endif
                 }
                 .coordinateSpace(name: StreamDayTracker.space)
+                .onScrollPhaseChange { _, phase in scrollPhase = phase }
+                // Scrolled or dragged to the very end with bookings still missing: a jump past the
+                // rows that fetch the next page early, load the rest and stay at the end (#2372).
+                // Only while the user scrolls: a shorter new list also ends where the old one was.
+                .onScrollGeometryChange(for: Bool.self) { g in
+                    g.visibleRect.maxY >= g.contentSize.height - 1
+                } action: { _, atEnd in
+                    if atEnd, scrollPhase == .interacting || scrollPhase == .decelerating, model.hasMoreBookings {
+                        model.loadRestOfStream()
+                    }
+                }
                 // anchor for the navigation UI tests (GiroCrabApp/Xcode/UITests)
                 .accessibilityIdentifier("bookings.list")
                 .frame(minHeight: 0, maxHeight: .infinity)
@@ -154,6 +168,7 @@ struct BookingStreamView: View {
             // another account, group, period or view: back to the newest day; for a sidebar
             // selection or a period once its data is in (`AppModel.requestStreamTop`)
             .onChange(of: model.streamTopRequest) { _, _ in proxy.scrollTo(Self.topID, anchor: .top) }
+            .onChange(of: model.streamEndRequest) { _, _ in proxy.scrollTo(Self.endID, anchor: .bottom) }
             .onChange(of: model.scope) { _, _ in scrollToTop(proxy) }
             .onChange(of: model.scrollToDay) { _, jump in
                 guard let day = jump?.day else { return }
@@ -298,8 +313,11 @@ struct BookingStreamView: View {
     /// macOS: width a scroller takes from the scroll area; the pinned header
     /// (outside the ScrollView) gets the same trailing inset to stay aligned.
     @State private var scrollerInset: CGFloat = 0
+    /// Whether the user is scrolling the stream now (`loadRestOfStream` only then).
+    @State private var scrollPhase: ScrollPhase = .idle
 
     private static let topID = "stream-top"
+    private static let endID = "stream-end"
     #if !os(iOS)
     /// Gap between the fixed header and the first card of the scroll content.
     static let topGap: CGFloat = ViewLayout.cardGap
