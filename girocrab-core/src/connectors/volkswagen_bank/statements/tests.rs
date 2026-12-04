@@ -132,6 +132,8 @@ async fn only_new_statements_of_the_chosen_account_are_loaded() {
     assert_eq!(d.title, "Kontoauszug 2026-10");
     assert_eq!(d.date, "2026-11-01");
     assert_eq!(d.file_name, "Kontoauszug-111-2026-10.pdf");
+    // the type every other connector stores statements under
+    assert_eq!(d.doc_type, "kontoauszug");
     assert!(known.contains("111:111-2026-10"));
 }
 

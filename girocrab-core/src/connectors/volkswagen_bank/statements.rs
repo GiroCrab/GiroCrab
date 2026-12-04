@@ -169,7 +169,7 @@ fn document(e: &Entry, bytes: Vec<u8>) -> RemoteDocument {
         account_ref: e.account_ref.clone(),
         booking_external_id: None,
         title: title(e),
-        doc_type: "statement".into(),
+        doc_type: "kontoauszug".into(),
         mime_type: "application/pdf".into(),
         file_name: format!("Kontoauszug-{safe}.pdf"),
         bytes,
