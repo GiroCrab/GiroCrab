@@ -101,6 +101,17 @@ final class BookingPagingTests: XCTestCase {
         XCTAssertEqual(model.streamEndRequest, request &+ 1)
     }
 
+    /// ⌘A still loading the rest when the end is reached: its load stays, so it still selects.
+    func testReachingTheEndKeepsAPendingSelectAll() async throws {
+        let all = try allMatching()
+        loadFirstPage(of: 20)
+        model.selectAllBookings()
+        XCTAssertTrue(model.isSelectingAllBookings)
+        model.loadRestOfStream()
+        try await awaitSelectAll()
+        XCTAssertEqual(model.selectedBookingIDs, Set(all.map(\.id)))
+    }
+
     func testAnEditReloadsWhatIsOnScreen() async throws {
         loadFirstPage(of: 20)
         let first = model.bookings.count

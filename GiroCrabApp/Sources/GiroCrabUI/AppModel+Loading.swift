@@ -349,8 +349,9 @@ extension AppModel {
     /// (`streamEndRequest`) instead of leaving the user in the middle of the longer list (#2372).
     func loadRestOfStream() {
         // a new list on its way drops the page anyway; „Neue Umsätze“ sorts appended bookings
-        // into its account cards, not below them, and keeps loading page by page (footer)
-        guard !isReloadingList, !showsNewBookings else { return }
+        // into its account cards, not below them, and keeps loading page by page (footer);
+        // a pending ⌘A loads the rest already: replacing its load would lose its selection
+        guard !isReloadingList, !showsNewBookings, !isSelectingAllBookings else { return }
         appendBookings(limit: UInt32(remainingBookingCount)) { [weak self] error in
             if error == nil { self?.streamEndRequest &+= 1 }
         }
