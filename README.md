@@ -54,6 +54,14 @@ zu Ihren Banken per **FinTS 3.0 / HBCI** und **PSD2 (Enable Banking)** – ohne 
 
 GiroCrab ist eine freie, quelloffene Banking-App (GPLv3) für macOS, Linux (Qt 6 / QML) und – derzeit als Beta über TestFlight – für iPhone und iPad. Alle Daten liegen verschlüsselt auf deinem Gerät. GiroCrab ist ein junges Community-Projekt: Die Bankenabdeckung wächst noch (siehe Bank-Tabelle), und PSD2-Zugänge laufen über einen eigenen, kostenlosen Enable-Banking-Zugang.
 
+### ✨ Neu in v0.9.2
+
+- 🧾 **Splitbuchungen (#1662):** Teile einer Splitbuchung erscheinen in Liste und Details und zählen in Kategoriesummen, Tags, Sparplan-Übersicht und lokaler Schnittstelle nach den Kategorien ihrer Teile.
+- 🏦 **Banken & Konnektoren (#2084, #2364, #2336, #2399, #2379, #2244):** BW-Bank-Kreditkarte über den Kartenservice, Raisin / WeltSparen als Portal-Anbindung, automatische Saveback-Gutschrift bei Trade Republic, Wertpapierumsätze und Ausschüttungen bei Scalable, norisbank-Postfach-Downloads sowie gespeicherte AirPlus-Anmeldedaten. Europäische PSD2-Banken lassen sich ohne eigene Zugangsdaten in der Banksuche finden.
+- 🔧 **FinTS & Abruf (#2276, #2280, #2326, #2343, #2278, #2283, #2382):** Stabilere TAN-Anmeldung, klare Meldung, wenn eine Bank keine Kontoauszüge per FinTS anbietet, Kartensaldo auch bei 0, keine verlorenen ING-Buchungen bei wiederverwendeter camt-Referenz, sauberer Wechsel MT940 → camt und kein Einmal-Code mehr beim automatischen Abruf von Ayvens und BHW.
+- 🖥️ **macOS & iOS:** Überarbeitete Buchungsliste mit Zeilenfarben und Kategorie-Etikett, neue Seitenleiste und Inspektor, wählbare Farbe des Kopfbereichs, Kreditlimit und verfügbarer Betrag bei Karten (#1143), Cashflow-Balken mit Buchungsdetails sowie Schutz des Tresors vor parallelem Öffnen.
+- 🐧 **Linux, Windows & Android (#1140, #1632, #578, #761, #1846, #1430, #1880):** Linux mit Abrufintervall je Bankzugang, Vermögen nach Liquiditätsgrad und Wertverlauf der Depots; PayPal-Zugangsdaten je Verbindung auf allen Plattformen; Android-Regeln, Schreibpfade und Überweisungen laufen über den gemeinsamen Kern. Die Windows-, Linux- und Android-Pakete hängen wieder vollständig am Release.
+
 ### ✨ Neu in v0.9.1
 
 - 🏦 **Neue Konnektoren, Advanzia-PDFs & Sachwerte (#1977, #2066, #2231, #2237):** Neuer Konnektor für die **Ayvens Bank** (ehem. LeasePlan Bank), automatischer & manueller **PDF-Kontoauszugsabruf für Advanzia** (macOS & Linux), optionale **Depot-Logos** für ETFs, Fonds & Aktien (macOS) sowie Sachwerte für **Silber, Platin und Palladium**.
@@ -362,6 +370,14 @@ recognition, savings-plan view, loan repayment progress and direct connections t
 ### Who is GiroCrab for?
 
 GiroCrab is a free, open-source banking app (GPLv3) for macOS, Linux (Qt 6 / QML) and – currently in beta via TestFlight – for iPhone and iPad. All data stays encrypted on your device. GiroCrab is a young community project: bank coverage is still growing (see the bank table), and PSD2 access works through your own free Enable Banking account.
+
+### ✨ What's new in v0.9.2
+
+- 🧾 **Split transactions (#1662):** The parts of a split transaction appear in the list and details and count towards category totals, tags, the savings-plan overview and the local API by the categories of their parts.
+- 🏦 **Banks & connectors (#2084, #2364, #2336, #2399, #2379, #2244):** BW-Bank credit card via the card service, Raisin / WeltSparen as a portal connection, automatic Saveback credits for Trade Republic, securities transactions and distributions for Scalable, norisbank mailbox downloads, and stored AirPlus login data. European PSD2 banks can be found in the bank search without own credentials.
+- 🔧 **FinTS & fetching (#2276, #2280, #2326, #2343, #2278, #2283, #2382):** More reliable TAN login, a clear message when a bank offers no statements via FinTS, card balance taken over even at 0, no lost ING bookings with a reused camt reference, clean MT940 → camt transition, and no more one-time code on automatic fetches for Ayvens and BHW.
+- 🖥️ **macOS & iOS:** Reworked booking list with row colours and category label, new sidebar and inspector, selectable header colour, credit limit and available amount for cards (#1143), cashflow bars with booking details, and protection of the vault against being opened twice in parallel.
+- 🐧 **Linux, Windows & Android (#1140, #1632, #578, #761, #1846, #1430, #1880):** Linux gains a fetch interval per bank login, wealth grouped by liquidity and portfolio value history; PayPal credentials per connection on all platforms; Android rules, write paths and transfers go through the shared core. The Windows, Linux and Android packages are attached to the release again.
 
 ### ✨ What's new in v0.9.1
 
