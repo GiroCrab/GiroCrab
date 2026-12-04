@@ -183,36 +183,22 @@ QtObject {
                  created_at: (created || new Date()).toISOString().replace(/\.\d{3}Z$/, "Z") }
     }
 
-    /// Excel CSV with optional IBAN, Tags (#831), Tagessaldo and Saldo (#577) columns; formatting and formula
-    /// guard live in the core.
-    function csv(report, o) {
-        const rows = PrintReport.rows(report.rows, asPrintOptions(o))
-        let lines = []
-        if (o.showCurrentBalance) {
-            lines = usedAccounts(report.accounts, rows).map(a => ({ name: a.name, balance_cents: a.balance_cents,
-                                                                     currency: a.currency, date: a.balance_date }))
-        }
-        const balances = o.showDailyBalance ? (report.daily_balances[0] || {}) : null
-        // PrintReport.runningBalances: balance after each booking (key = booking id, #577)
-        const running = report.running_balances || {}
-        const out = rows.map((r, i) => {
-            let day = null
-            if (balances) {
-                // Balance on the last row of a day (in output order).
-                const next = i + 1 < rows.length ? rows[i + 1].date : null
-                const prev = i > 0 ? rows[i - 1].date : null
-                const edge = o.newestFirst ? prev !== r.date : next !== r.date
-                day = edge && balances[r.date] !== undefined ? balances[r.date] : null
-            }
-            return { date: r.date, account_name: r.account_name, counterparty: r.counterparty,
-                     counterparty_iban: r.counterparty_iban || "", tags: (r.tag_names || []).join(", "),
-                     purpose: PrintReport.displayPurpose(r, o.firstLineOnly), category: r.category || "",
-                     note: r.note || "", amount_cents: r.amount_cents, currency: r.currency, day_balance_cents: day,
-                     balance_cents: running[r.id] !== undefined ? running[r.id] : null }
-        })
-        return AppModel.core("export_csv", { rows: out, balance_lines: lines,
+    function loadCsv(accountIDs, preset, bookingIDs, o, done, failed, countOnly) {
+        const generation = AppModel.vaultGeneration
+        const request = {
+            filter: exportFilter(accountIDs, preset, o, false),
+            booking_ids: bookingIDs,
+            direction: o.direction === "income" ? "Income" : o.direction === "expenses" ? "Expense" : "All",
             columns: { category: o.showCategory, note: o.showNote, daily_balance: o.showDailyBalance,
-                       running_balance: o.showRunningBalance, iban: o.showIban, tags: o.showTags } })
+                       running_balance: o.showRunningBalance, iban: o.showIban, tags: o.showTags },
+            current_balance: o.showCurrentBalance,
+            first_line_only: o.firstLineOnly,
+            newest_first: o.newestFirst
+        }
+        AppModel.coreAsync(countOnly ? "count_booking_csv" : "export_booking_csv", { request: request }, file => {
+            if (generation !== AppModel.vaultGeneration) { failed(""); return }
+            done(file)
+        }, e => failed(generation !== AppModel.vaultGeneration ? "" : e))
     }
 
     // MARK: - AppModel+Printing (export queries)
@@ -300,6 +286,12 @@ QtObject {
     /// `done(null)` when there are no bookings, or `failed(message)`.
     function buildFile(accountIDs, bookingIDs, o, done, failed) {
         const preset = o.scope === "selection" ? "current" : o.periodPreset
+        if (o.format === "csv") {
+            loadCsv(accountIDs, preset, bookingIDs, o, file => {
+                done(file.booking_count ? { format: "csv", filename: file.filename, text: file.text } : null)
+            }, failed)
+            return
+        }
         const camt = isCamt(o.format)
         loadExportBookings(accountIDs.length ? accountIDs : null, preset, bookingIDs, o, camt, (bookings, balances, tagNote) => {
             if (!bookings.length) { done(null); return }
@@ -309,7 +301,7 @@ QtObject {
                 report.generated_at = new Date()
                 report = prepareStatement(report)
                 // CAMT.053: the core reads the booked balances itself (#483)
-                const needsDaily = o.format === "pdf" || (o.showDailyBalance && !camt)
+                const needsDaily = o.format === "pdf"
                 if (needsDaily && report.rows.length) {
                     const earliest = report.rows.map(r => r.date).reduce((a, b) => (a < b ? a : b))
                     const ids = Object.keys(report.rows.reduce((m, r) => { m[r.account_id] = true; return m }, {}))
@@ -319,9 +311,7 @@ QtObject {
                 const range = camtRange(accountIDs, preset, bookingIDs, o)
                 const filename = defaultFilename(report.accounts, report.rows, o.format, report.title,
                                                  range ? range.from : null, range ? range.to : null)
-                if (o.format === "csv") {
-                    done({ format: o.format, filename: filename, text: csv(report, o) })
-                } else if (camt) {
+                if (camt) {
                     done({ format: o.format, filename: filename, text: camtXML(accountIDs, preset, bookingIDs, o) })
                 } else {
                     renderPdf(report, o, path => done({ format: o.format, filename: filename, from_path: path }), failed)

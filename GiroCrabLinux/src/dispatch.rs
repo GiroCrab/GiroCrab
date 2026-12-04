@@ -2170,7 +2170,7 @@ vault_methods! {
     set_category_budget(category_id, budget_cents) set_category_role(category_id, role)
     list_transaction_splits(transaction_id)
     // --- import / export ---
-    export_bookings_csv(filter)
+    export_bookings_csv(filter) count_booking_csv(request) export_booking_csv(request)
     // --- transfer ---
     suggest_recipients(query, limit) list_known_recipients(query) set_recipient_hidden(iban, hidden)
     list_transfer_templates() save_transfer_template(template) delete_transfer_template(id)
@@ -4889,6 +4889,16 @@ mod tests {
         let bookings =
             call("list_transactions", json!({ "filter": filter }))["transactions"].clone();
         let first = &bookings.as_array().unwrap()[0];
+        let request = girocrab_core::export::BookingCsvRequest {
+            filter: serde_json::from_value(filter).unwrap(),
+            booking_ids: Some(vec![first["id"].as_i64().unwrap()]),
+            ..Default::default()
+        };
+        let expected = v.export_booking_csv(request.clone()).unwrap();
+        let file = call("export_booking_csv", json!({ "request": request }));
+        assert_eq!(file["text"], expected.text);
+        assert_eq!(file["booking_count"], 1);
+        assert_eq!(call("count_booking_csv", json!({ "request": request })), 1);
         let rows = json!([{ "date": first["booking_date"], "account_name": account["name"],
             "counterparty": "=SUMME(A1)", "purpose": "Miete; März", "category": "Wohnen",
             "note": "", "amount_cents": -123456, "currency": "EUR", "day_balance_cents": 50 }]);

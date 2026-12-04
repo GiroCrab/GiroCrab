@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use girocrab_core::export::{ExportCsvRow, esc};
+use girocrab_core::export::esc;
 use girocrab_core::iban::has_iban_shape;
 use girocrab_core::importers::amazon_orders::{
     Capture, bookings, is_asin, parse_date, price_cents,
@@ -19,7 +19,7 @@ use girocrab_core::importers::moneymoney_import::{
     parse_mt940_statement, parse_xml_export, split_category,
 };
 use girocrab_core::sync_log::{SyncLogEntry, SyncLogOutcome, SyncLogSource};
-use girocrab_core::{Booking, MoneyMoneyImportPreview, MoneyMoneyImportResult, SettingEntry};
+use girocrab_core::{MoneyMoneyImportPreview, MoneyMoneyImportResult, SettingEntry};
 
 /// One list line of the dialog.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -394,29 +394,6 @@ pub fn per_account_file_names(
             }
             taken.insert(ntfs_key(&name));
             name
-        })
-        .collect()
-}
-
-/// `balances`: running balance per booking id (`BookingPage.running_balances`), empty when not wanted.
-pub fn export_rows(
-    list: &[Booking],
-    balances: &std::collections::HashMap<i64, i64>,
-) -> Vec<ExportCsvRow> {
-    list.iter()
-        .map(|b| ExportCsvRow {
-            date: b.booking_date.chars().take(10).collect(),
-            account_name: b.account_name.clone(),
-            counterparty: b.counterparty.clone(),
-            counterparty_iban: b.counterparty_iban.clone(),
-            purpose: b.purpose.clone(),
-            category: b.category_path.clone(),
-            note: b.note.clone(),
-            tags: crate::planning::tag_summary(&b.tags),
-            amount_cents: b.amount_cents,
-            currency: b.currency.clone(),
-            day_balance_cents: None,
-            balance_cents: balances.get(&b.id).copied(),
         })
         .collect()
 }

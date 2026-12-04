@@ -1820,7 +1820,7 @@ mod tests {
         );
         let csv = v.export_bookings_csv(f).unwrap();
         assert!(csv.starts_with(
-            "\u{FEFF}Datum;Konto;Name;IBAN;Verwendungszweck;Kategorie;Betrag;Währung;Tags\r\n"
+            "\u{FEFF}Datum;Konto;Name;IBAN;Verwendungszweck;Kategorie;Tags;Betrag;Währung\r\n"
         ));
         assert!(csv.contains(";-30,00;"));
         std::fs::remove_dir_all(dir).ok();
