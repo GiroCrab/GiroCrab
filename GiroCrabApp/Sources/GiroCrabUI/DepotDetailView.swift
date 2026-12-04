@@ -306,7 +306,7 @@ extension DepotDetailView {
                         .appFont(.callout)
                     if progress.total > 0 {
                         ProgressView(value: progress.fraction).tint(Theme.warning)
-                        Text(progress.text).appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
+                        Text(progress.text).appFont(.caption, monospacedDigit: true).foregroundStyle(BandText.secondary)
                     }
                 }
                 Spacer(minLength: 8)
@@ -342,11 +342,11 @@ extension DepotDetailView {
             valueHelp: "Depotwert laut Bank. Das Guthaben des Verrechnungskontos ist nicht enthalten.",
             subtitle: {
                 if !account.bankName.isEmpty {
-                    Text(account.bankName).appFont(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
+                    Text(account.bankName).appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(1)
                 }
                 statusLine
                 if !positionCountText.isEmpty {
-                    Text(positionCountText).appFont(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
+                    Text(positionCountText).appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(1)
                 }
             },
             valueNote: {
@@ -379,7 +379,7 @@ extension DepotDetailView {
             syncStamp > 0 ? String(localized: "Abruf \(DepotFormat.relative(syncStamp))") : nil,
         ].compactMap { $0 }
         Text(parts.isEmpty ? String(localized: "Noch kein Abruf") : parts.joined(separator: " · "))
-            .appFont(.caption).foregroundStyle(Theme.secondary).lineLimit(2)
+            .appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(2)
     }
 
     // MARK: four figures
@@ -461,7 +461,7 @@ extension DepotDetailView {
     @ViewBuilder
     private func analysisSection(_ data: DepotData) -> some View {
         Text("Aktueller Bestand · unabhängig vom gewählten Zeitraum")
-            .appFont(.caption).foregroundStyle(Theme.secondary)
+            .appFont(.caption).foregroundStyle(BandText.secondary)
             .padding(.horizontal, 4)
         analysis(data)
     }
@@ -495,7 +495,7 @@ extension DepotDetailView {
                 .accessibilityLabel(Text("Frühere Monate"))
             if let first = months.first, let last = months.last {
                 Text("\(DateText.monthLabel(first)) – \(DateText.monthLabel(last))")
-                    .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
+                    .appFont(.caption, monospacedDigit: true).foregroundStyle(BandText.secondary)
             }
             Button { planPage -= 1 } label: { Image(systemName: "chevron.right") }
                 .disabled(planPage == 0)
