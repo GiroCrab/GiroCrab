@@ -307,6 +307,7 @@ pub fn direction_label(d: SecurityDirection) -> &'static str {
         SecurityDirection::Dividend => "Ausschüttung",
         SecurityDirection::Fee => "Gebühr",
         SecurityDirection::Tax => "Steuer",
+        SecurityDirection::TaxRefund => "Steuererstattung",
         SecurityDirection::Other => "Sonstiges",
     }
 }
@@ -643,9 +644,13 @@ pub fn activity_row(
     date: &dyn Fn(&str) -> String,
 ) -> Cells {
     let amount = match t.direction {
-        SecurityDirection::Buy => -t.value_cents.abs(),
-        SecurityDirection::Fee | SecurityDirection::Tax => -t.value_cents.abs(),
-        _ => t.value_cents.abs(),
+        SecurityDirection::Buy | SecurityDirection::Fee | SecurityDirection::Tax => {
+            -t.value_cents.abs()
+        }
+        SecurityDirection::Sell
+        | SecurityDirection::Dividend
+        | SecurityDirection::TaxRefund
+        | SecurityDirection::Other => t.value_cents.abs(),
     };
     Cells {
         id: t.id,
@@ -1330,6 +1335,17 @@ mod tests {
         // Transactions exist but none in the period: a real zero, not "n/a".
         let later = Period::Month.start("2027-06-01");
         assert_eq!(distributions(&txs, &later), Some(0));
+    }
+
+    #[test]
+    fn tax_refund_is_excluded_from_fees_and_taxes_and_shows_as_inflow() {
+        let tax = tx(1, "2026-11-02", SecurityDirection::Tax, 1_840);
+        let refund = tx(2, "2026-11-03", SecurityDirection::TaxRefund, 4_200);
+        assert_eq!(fees_and_taxes(&[tax, refund.clone()], &None), Some(1_840));
+        let row = activity_row(&refund, &eur, &plain);
+        assert_eq!(row.cells[1], "Steuererstattung");
+        assert_eq!(row.cells[4], "4200€");
+        assert!(!row.negative);
     }
 
     #[test]

@@ -4613,8 +4613,16 @@ mod tests {
                     assert!(t[key].is_i64(), "transaction.{key}");
                 }
                 assert!(
-                    ["Buy", "Sell", "Dividend", "Fee", "Tax", "Other"]
-                        .contains(&t["direction"].as_str().unwrap())
+                    [
+                        "Buy",
+                        "Sell",
+                        "Dividend",
+                        "Fee",
+                        "Tax",
+                        "TaxRefund",
+                        "Other"
+                    ]
+                    .contains(&t["direction"].as_str().unwrap())
                 );
                 assert!(t["cash_transaction_id"].is_null() || t["cash_transaction_id"].is_i64());
                 if t["cash_transaction_id"].is_i64() {

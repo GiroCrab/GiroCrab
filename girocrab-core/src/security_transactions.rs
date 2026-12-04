@@ -1,4 +1,4 @@
-//! Securities transactions of depots (#314): buy, sell, dividend, fee, tax.
+//! Securities transactions of depots (#314): buy, sell, dividend, fee, tax, tax_refund.
 //!
 //! They live beside the cash bookings, never in `transactions`: no category,
 //! no rules, no cash flow. The cash side of a trade is the booking on the
@@ -119,8 +119,9 @@ pub(crate) fn list(conn: &Connection, account_id: i64) -> CoreResult<Vec<Securit
 }
 
 /// The cash amount (in the cash booking's sign) a transaction settles to, or
-/// `None` for rows without a cash side of their own (fee/tax/other lines are
-/// matched only when they carry their own value).
+/// `None` for rows without a cash side of their own (fee/tax/tax-refund/other
+/// lines are matched only when they carry their own value; `Fee` and `Tax`
+/// expect a negative cash booking, `TaxRefund` a positive cash credit).
 fn expected_cash(
     d: SecurityDirection,
     value: i64,
@@ -133,6 +134,7 @@ fn expected_cash(
         SecurityDirection::Sell => Some(value - fees - taxes + accrued),
         SecurityDirection::Dividend => Some(value - taxes),
         SecurityDirection::Fee | SecurityDirection::Tax => Some(-(value.abs())),
+        SecurityDirection::TaxRefund => Some(value),
         SecurityDirection::Other => None,
     }
 }
@@ -702,6 +704,46 @@ mod tests {
             expected_cash(SecurityDirection::Dividend, 100, 0, 26, 0),
             Some(74)
         );
+        assert_eq!(
+            expected_cash(SecurityDirection::Fee, 499, 0, 0, 0),
+            Some(-499)
+        );
+        assert_eq!(
+            expected_cash(SecurityDirection::Tax, 1_840, 0, 0, 0),
+            Some(-1_840)
+        );
+        assert_eq!(
+            expected_cash(SecurityDirection::TaxRefund, 4_200, 0, 0, 0),
+            Some(4_200)
+        );
         assert_eq!(expected_cash(SecurityDirection::Other, 100, 0, 0, 0), None);
+    }
+
+    #[test]
+    fn tax_refund_links_to_positive_cash_credit() {
+        let dir = crate::test_support::TempDir::new("sectx-tax-refund");
+        let v = open(&dir, "v.db");
+        let c = v
+            .add_bank_connection(ConnectorKind::Comdirect, String::new(), "l".into())
+            .unwrap();
+        let mut refund = sec("tr1", SecurityDirection::TaxRefund, 4_200, 0);
+        refund.transaction.isin.clear();
+        refund.transaction.quantity = 0.0;
+        refund.transaction.price_cents = 0;
+        store_fetch(
+            &v,
+            ConnectorKind::Comdirect,
+            c,
+            fetch(vec![refund], vec![cash_tx("c-tr1", "2026-11-05", 4_200)]),
+        )
+        .unwrap();
+        let list = v.list_security_transactions(depot_id(&v)).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].direction, SecurityDirection::TaxRefund);
+        assert_eq!(list[0].value_cents, 4_200);
+        assert!(
+            list[0].cash_transaction_id.is_some(),
+            "TaxRefund must link to the positive cash credit"
+        );
     }
 }

@@ -52,7 +52,8 @@ Positionen eines Depots **zum Zeitpunkt des letzten Abrufs**.
 Umsätze eines Depots, getrennt von den Geldbuchungen (`transactions`).
 - Eindeutig je Depot: `UNIQUE(account_id, external_id)`.
 - `booking_date`, `settlement_date`, `isin`, `wkn`, `name`.
-- `direction`: `buy | sell | dividend | fee | tax | other`.
+- `direction`: `buy | sell | dividend | fee | tax | tax_refund | other` (`tax_refund`: Steuererstattung,
+  positiver Wert, nicht in Kostensummen).
 - `quantity`, `price_cents`, `currency`, `value_cents`, `fees_cents`, `taxes_cents`, `accrued_interest_cents`,
   `fx_rate` (NULL = keine Fremdwährung), `booking_text`.
 - `cash_transaction_id` verweist (`ON DELETE SET NULL`) auf die zugehörige Geldbuchung (`link_cash_bookings`).
