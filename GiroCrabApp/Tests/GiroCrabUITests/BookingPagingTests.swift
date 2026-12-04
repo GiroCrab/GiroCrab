@@ -342,6 +342,19 @@ final class BookingPagingTests: XCTestCase {
         XCTAssertEqual(model.selectedBookingID, all.last?.id)
     }
 
+    /// Scrolled away from the end and back while Ende loads the rest: Ende's load stays, so it
+    /// still selects the oldest booking (#2436).
+    func testReachingTheEndWhileEndLoadsKeepsItsSelection() async throws {
+        let all = try allMatching()
+        loadFirstPage(of: 20)
+        let firstPage = model.bookings.count
+        model.moveSelectionToEnd()
+        model.loadRestOfStream()
+        try await awaitCount(above: firstPage)
+        XCTAssertFalse(model.hasMoreBookings)
+        XCTAssertEqual(model.selectedBookingID, all.last?.id)
+    }
+
     func testASelectionWhileTheRestLoadsIsKept() async throws {
         loadFirstPage(of: 20)
         let firstPage = model.bookings.count
