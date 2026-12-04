@@ -501,6 +501,15 @@ struct SecuritySettings: View {
     @State private var requireBiometrics = VaultKeyManager.shared.requireBiometrics
     /// Read once per vault: the core call takes the vault mutex, so not in `body`.
     @State private var vaultPath = "–"
+    /// iOS/iPadOS: the file name only. The sandbox path is long, changes with every
+    /// install and tells the user nothing; macOS shows where the file lies.
+    private var vaultFileLabel: String {
+        #if os(iOS)
+        vaultPath == "–" ? vaultPath : URL(fileURLWithPath: vaultPath).lastPathComponent
+        #else
+        vaultPath
+        #endif
+    }
     @State private var confirmReset = false
     @Binding var showKeySheet: Bool
 
@@ -529,7 +538,7 @@ struct SecuritySettings: View {
                     if requireBiometrics { MacAutoLockRows().disabled(model.isDemo || !model.isUnlocked) }
                 }
                 #endif
-                LabeledContent("Datei") { Text(vaultPath).sensitive() } // the path names the user
+                LabeledContent("Datei") { Text(vaultFileLabel).sensitive() } // the path names the user
                     .textSelection(.enabled)
                 LabeledContent("Version", value: AppVersionDisplay.current(core: coreVersion()))
                     .textSelection(.enabled)
