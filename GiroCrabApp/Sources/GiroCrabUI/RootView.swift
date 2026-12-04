@@ -800,6 +800,7 @@ struct MainSplitView: View {
         .openingBalanceSheet(model)
         .offlineAccountSheets(model)
         .cryptoHoldingSheets(model)
+        .manualDepotSheets(model)
         .tangibleAssetSheets(model)
         .modifier(AdvanziaBackgroundModifier())
         #if os(macOS)

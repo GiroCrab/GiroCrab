@@ -104,6 +104,8 @@
 //! - 55: crypto purchase prices unrounded (#1836): `crypto_positions.purchase_price_eur`
 //!   replaces the whole cents of `purchase_price_cents`.
 //! - 56: credit line of a card (#1143): `accounts.credit_limit_cents`, device-local.
+//! - 57: depot positions kept by hand (#867): `manual_positions` (ISIN, name, quantity, purchase
+//!   price, last EUR price with its time and the depot that gave it), see [`crate::manual_depot`]
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -176,6 +178,7 @@ const STEPS: &[Step] = &[
     Step::Hook(advanzia_hold_stamp), // 54 (#2284)
     Step::Hook(crate::crypto::unrounded_purchase_price), // 55 (#1836)
     Step::Hook(account_credit_limit), // 56 (#1143)
+    Step::Sql(crate::manual_depot::SCHEMA), // 57: depot positions kept by hand (#867)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1411,7 +1414,7 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 56);
+        assert_eq!(SCHEMA_VERSION, 57);
     }
 
     /// #2164: step 49 adds the three account stamps at 0 and leaves the category roles of

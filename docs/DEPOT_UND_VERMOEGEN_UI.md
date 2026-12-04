@@ -46,6 +46,11 @@ gleich anfühlen:
    im Abruf-Protokoll (nur Anzahlen, keine Kürzel).
    Der Einstandskurs eines Crypto-Bestands nimmt beliebig viele Nachkommastellen an und wird ungerundet
    gespeichert; der Core rechnet Gewinn und Verlust mit diesem Wert.
+   Ein manuelles Depot (#867, `ManualDepotUI.swift`, angelegt über Ablage und Sidebar › „Neuer Depot-Bestand …“)
+   ist dasselbe Muster für Wertpapiere mit ISIN: „Position hinzufügen …“ und „Kurse übernehmen“ über der
+   Tabelle, „Position bearbeiten …“ und „Position löschen …“ im Kontextmenü. Gefragt werden ISIN
+   (Luhn-Prüfung), Name (optional), Stückzahl, Einstandskurs und – nur wenn kein Depot die ISIN hat – der
+   Kurs pro Stück; sonst übernehmen Depotkurs und Depotname. Geladen wird dafür nichts von außen.
 
 **Reihenfolge:** Kopf → Kennzahlen → Zusammensetzung → Tabelle gilt für Einzeldepot und Sachwerte-Konto. In `Vermögen › Wertpapiere / Sachwerte` steht die Zusammensetzung direkt unter dem Kopf, die Kennzahlen folgen darunter; bei Wertpapieren kommt vor der Tabelle die Depotübersicht (Karte „Wertpapiere“, jede Zeile öffnet das Depot, Chevron `›`). Im Kopf von `Wertpapiere` wählt ein Zeitraum-Picker den Zeitraum von Ausschüttungen sowie Gebühren & Steuern.
 

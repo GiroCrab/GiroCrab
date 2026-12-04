@@ -69,6 +69,7 @@ impl Vault {
         crate::opening_balance::merge_attached(&tx, &acc_map)?;
         crate::assets::merge_attached(&tx, &acc_map)?;
         crate::crypto::merge_attached(&tx, &acc_map)?;
+        crate::manual_depot::merge_attached(&tx, &acc_map)?;
         crate::security_transactions::merge_attached(&tx, &acc_map)?;
         crate::depot_values::merge_attached(&tx, &acc_map)?;
         // kind, owner, original amount (#2164) – after the values a new kind recomputes

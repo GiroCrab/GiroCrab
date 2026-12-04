@@ -51,6 +51,7 @@ pub mod institutions;
 pub mod loans;
 pub mod local_api;
 pub mod mandates;
+pub mod manual_depot;
 pub mod merchants;
 pub mod models;
 pub mod money;

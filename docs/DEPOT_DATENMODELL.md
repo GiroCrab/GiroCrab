@@ -33,6 +33,13 @@ Beobachtungen zugeordneter Konten übernimmt `depot_values::merge_attached` aus 
 Kürzel der Kurs, entsteht kein Depotwert, und der Wertverlauf schreibt die
 letzte Summe nicht fort (der Saldoverlauf behält sie, ohne sie als bewertet zu zählen).
 
+Manuelle Depots (#867, Schritt 57, `girocrab-core/src/manual_depot.rs`) sind Depots ohne Bankzugang
+(`external_ref = 'manual-<uuid>'`): der Nutzer trägt ISIN, Stückzahl und optional den Einstandskurs in
+`manual_positions` ein. `apply_prices` übernimmt jeden Kurs, den ein verbundenes Depot für dieselbe ISIN in
+EUR meldet (andere Währungen nicht, #569); `refresh_manual_prices` holt den letzten Stand aller Depots auf
+Zuruf. Ein selbst eingetragener Preis gilt nur, solange kein Depot die ISIN kennt. `materialize` schreibt –
+wie beim Crypto-Bestand – `holdings`, Saldo und Depotgeschichte, Beobachtungen nur bei geändertem Kurs.
+
 ## Tabellen
 
 ### `holdings` (Basis, Schritt 14 ergänzt Spalten)
@@ -87,7 +94,8 @@ keine Kurse je Stück (außer Menge und Kurs eines Abrufs), keine berechneten We
 die man den Wert zurückrechnen könnte, und die angebundenen Banken melden nur den aktuellen Wert. Der Verlauf entsteht
 deshalb aus Punkten: je Abruf der gemeldete Depotwert mit seinem Stichtag, dazu die Historie eines Datenbank-Imports.
 Eine Kursquelle gibt es nicht und ist nicht geplant (ein Verlauf aus Kursen bräuchte Kursserien je Handelsplatz und
-Währung, die Menge je Tag und eine Weitergabe von Kennungen an Dritte).
+Währung, die Menge je Tag und eine Weitergabe von Kennungen an Dritte). Manuelle Depots (#867) brauchen dafür
+keine neue Quelle: sie übernehmen den Kurs, den ein verbundenes Depot für dieselbe ISIN gemeldet hat.
 
 Zwei Schichten (`girocrab-core/src/depot_values.rs`, `depot_values/`):
 

@@ -65,6 +65,7 @@ GiroCrab ist eine freie, quelloffene Banking-App (GPLv3) für macOS, Linux (Qt 6
 ### ✨ Neu in v0.9.0
 
 - **Import stabilisiert:** Eigene Kategorien und Regeln bleiben beim Datenbank-Import erhalten (`#1992`), namenlose Buchungen gleichen Betrags am selben Tag gehen beim Import von CSV-Umsatzexporten (Prüfung auf bereits vorhandene Buchungen) nicht mehr verloren (`#1995`).
+- 📈 **Depot-Bestände von Hand (#867):** Wertpapiere mit ISIN, die keine verbundene Bank meldet – ein ETF im Auslandsdepot, ein Fonds ohne GiroCrab-Zugang – tragen Nutzer als Stückzahl ein; den Kurs übernimmt GiroCrab von einem verbundenen Depot mit derselben ISIN. Es wird dafür nichts von außen geladen.
 - **Debitkarten & FinTS/Konnektoren:** Karten mit Kartenumsatz-Abruf wie *Mastercard direkt* werden als Debitkarte behandelt (`#967`), Festgeld-Konten bei FordMoney sauber erfasst (`#1766`) und Zeitstempel/Fehlerkontext bei der VW Bank verbessert (`#1081`).
 - **Android-Snapshot:** Mandate und Daueraufträge aus dem Rust-Core werden in den Android-Snapshot übernommen (`#1429`).
 
@@ -374,6 +375,7 @@ GiroCrab is a free, open-source banking app (GPLv3) for macOS, Linux (Qt 6 / QML
 ### ✨ What's new in v0.9.0
 
 - **Safer imports:** Custom categories and rules are preserved during database imports (`#1992`), and unnamed transactions with identical amounts on the same day are no longer dropped when importing CSV transaction exports (duplicate matching) (`#1995`).
+- 📈 **Depot holdings kept by hand (#867):** securities with an ISIN that no connected bank reports — an ETF in a foreign depot, a fund without a GiroCrab connection — are entered as a number of shares; GiroCrab takes the price from a connected depot holding the same ISIN. Nothing is fetched from outside for this.
 - **Debit cards & connectors:** Card accounts with statement/card-turnover feeds such as *Mastercard direkt* are handled as debit cards (`#967`), FordMoney fixed-term accounts are supported (`#1766`), and Volkswagen Bank timestamps/error context are refined (`#1081`).
 - **Android snapshot:** Core mandates and standing orders are mapped into the Android snapshot (`#1429`).
 
