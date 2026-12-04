@@ -331,8 +331,11 @@ final class BookingPagingTests: XCTestCase {
         loadFirstPage(of: 20)
         let firstPage = model.bookings.count
         XCTAssertTrue(model.hasMoreBookings)
+        let before = model.selectedBookingID
+        let request = model.streamEndRequest
         model.moveSelectionToEnd()
-        XCTAssertEqual(model.selectedBookingID, model.bookings.last?.id, "the end of the loaded rows at once")
+        XCTAssertEqual(model.selectedBookingID, before, "no row on the way is selected")
+        XCTAssertEqual(model.streamEndRequest, request &+ 1, "the list shows its end at once")
         try await awaitCount(above: firstPage)
         XCTAssertFalse(model.hasMoreBookings, "one press loads the whole rest")
         XCTAssertEqual(model.bookings.map(\.id), all.map(\.id))
@@ -342,6 +345,7 @@ final class BookingPagingTests: XCTestCase {
     func testASelectionWhileTheRestLoadsIsKept() async throws {
         loadFirstPage(of: 20)
         let firstPage = model.bookings.count
+        model.selectedBookingID = model.bookings[5].id
         model.moveSelectionToEnd()
         model.moveSelection(-1)
         let chosen = try XCTUnwrap(model.selectedBookingID)
@@ -349,16 +353,17 @@ final class BookingPagingTests: XCTestCase {
         XCTAssertEqual(model.selectedBookingID, chosen, "no jump away from the newer selection")
     }
 
-    /// ↑ then ↓ while the rest loads ends on the row Ende chose: still a newer selection.
+    /// ↑ then ↓ while the rest loads ends on the row selected before Ende: still a newer selection.
     func testUpAndDownWhileTheRestLoadsCancelsTheEndMove() async throws {
         loadFirstPage(of: 20)
         let firstPage = model.bookings.count
+        let row = model.bookings[5].id
+        model.selectedBookingID = row
         model.moveSelectionToEnd()
-        let end = try XCTUnwrap(model.selectedBookingID)
         model.moveSelection(-1)
         model.moveSelection(1)
-        XCTAssertEqual(model.selectedBookingID, end, "back on the same row")
+        XCTAssertEqual(model.selectedBookingID, row, "back on the same row")
         try await awaitCount(above: firstPage)
-        XCTAssertEqual(model.selectedBookingID, end, "the newer key presses win over the pending Ende")
+        XCTAssertEqual(model.selectedBookingID, row, "the newer key presses win over the pending Ende")
     }
 }
