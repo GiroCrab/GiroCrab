@@ -1858,6 +1858,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Opel Direktbank: Tagesgeld- und Festgeldkonten mit Saldo und Umsätzen. Die Anmeldung wird in der TwoVerify-App bestätigt. Kontoauszüge und weitere Dokumente aus der Postbox lassen sich abrufen; ungelesene Dokumente gelten danach bei der Bank als gelesen. Inoffiziell: liest die Seiten des Online-Bankings, Änderungen sind möglich." => {
             "Opel Direktbank: instant-access and fixed-term savings accounts with balance and transactions. The login is approved in the TwoVerify app. Statements and other Postbox documents can be fetched; unread documents then count as read at the bank. Unofficial: reads the pages of the online banking, changes are possible."
         }
+        "Opel Direktbank: Postbox wird geladen" => "Opel Direktbank: loading the Postbox",
         "Opel Direktbank: Seite nicht erkannt (Online-Banking geändert?)." => {
             "Opel Direktbank: page not recognised (online banking changed?)."
         }
@@ -1931,6 +1932,8 @@ fn english(de: &str) -> Option<&'static str> {
         "FFB-Fondsdepot: Fondsbestände (auch VL-Sparverträge) und Depotumsätze wie Sparplankäufe, Erträge und Entgelte. Das Abwicklungskonto wird nicht abgerufen. Depot- und Kontoauszüge, Abrechnungen und Steuerunterlagen aus dem Postfach lassen sich abrufen; ungelesene Dokumente können danach bei der FFB als gelesen gelten. Nur Lesezugriff. Inoffiziell: liest die Seiten des Kundenbereichs, Änderungen sind möglich." => {
             "FFB fund depot: fund positions (including VL savings contracts) and depot transactions such as savings plan purchases, income and fees. The settlement account is not fetched. Depot and account statements, settlements and tax documents from the mailbox can be fetched; unread documents may then count as read at FFB. Read-only. Unofficial: reads the pages of the customer area, changes are possible."
         }
+        "FFB-Postfach wird geladen" => "Loading the FFB mailbox",
+        "{0} von {1} Dokumenten geladen." => "{0} of {1} documents loaded.",
         "FFB: Anmeldeseite nicht erkannt (Webseite geändert?)." => {
             "FFB: login page not recognised (website changed?)."
         }

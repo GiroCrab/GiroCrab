@@ -361,3 +361,56 @@ fn consorsbank_archive_switch_and_known_documents() {
     known.sort();
     assert_eq!(known, ["1111111111", "2222222222"]);
 }
+
+#[test]
+fn ffb_postfach_documents_in_the_vault_are_known_by_id() {
+    let (_dir, v) = vault("girocrab-ffb-stored");
+    let c = connection(&v, "ffb");
+    let depot = RemoteAccount {
+        external_ref: "ffb:depot:1000001".into(),
+        name: "FFB Depot".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: "1000001".into(),
+        currency: "EUR".into(),
+        kind: AccountKind::Brokerage,
+        balance_cents: 0,
+        balance_date: "2026-12-01".into(),
+    };
+    let ffb_doc = |source: &str| RemoteDocument {
+        source_url: source.into(),
+        ..doc("ffb:depot:1000001", source)
+    };
+    let data = FetchResult {
+        accounts: vec![depot],
+        documents: vec![
+            ffb_doc("ffb:postfach:900000001"),
+            ffb_doc("ffb:postfach:900000002"),
+            // other sources with a similar start are not Postfach documents
+            ffb_doc("ffb:postfachx:900000003"),
+            ffb_doc("comdirect:postbox:900000004"),
+        ],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, data).unwrap();
+    let mut stored: Vec<String> = v.ffb_stored_documents().unwrap().into_iter().collect();
+    stored.sort();
+    assert_eq!(stored, ["900000001", "900000002"]);
+    // an imported PDF without a Postfach id counts by its date
+    let newest = |c| v.newest_document_dates(c).unwrap();
+    assert_eq!(newest(c)["ffb:depot:1000001"], "2026-11-10");
+    let imported = RemoteDocument {
+        source_url: "moneymoney:1:abcdef".into(),
+        date: "2026-11-20".into(),
+        ..doc("ffb:depot:1000001", "imported")
+    };
+    let data = FetchResult {
+        documents: vec![imported],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, data).unwrap();
+    assert_eq!(newest(c)["ffb:depot:1000001"], "2026-11-20");
+    // documents of another login do not count
+    let other = connection(&v, "ffb");
+    assert!(newest(other).is_empty());
+}
