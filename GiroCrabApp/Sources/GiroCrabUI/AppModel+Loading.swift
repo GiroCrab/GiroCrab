@@ -304,6 +304,8 @@ extension AppModel {
         loadMoreTask = nil
         isLoadingMoreBookings = false
         isSelectingAllBookings = false
+        // Ende's load is cancelled with the page: its completion never clears the flag
+        pendingEndMove = false
     }
 
     /// More bookings match the current filter than are loaded (list limit reached).
@@ -350,8 +352,9 @@ extension AppModel {
     func loadRestOfStream() {
         // a new list on its way drops the page anyway; „Neue Umsätze“ sorts appended bookings
         // into its account cards, not below them, and keeps loading page by page (footer);
-        // a pending ⌘A loads the rest already: replacing its load would lose its selection
-        guard !isReloadingList, !showsNewBookings, !isSelectingAllBookings else { return }
+        // a pending ⌘A or Ende loads the rest already: replacing its load would lose its
+        // selection (#2436)
+        guard !isReloadingList, !showsNewBookings, !isSelectingAllBookings, !pendingEndMove else { return }
         appendBookings(limit: UInt32(remainingBookingCount)) { [weak self] error in
             if error == nil { self?.streamEndRequest &+= 1 }
         }
