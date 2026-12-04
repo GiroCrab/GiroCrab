@@ -173,7 +173,11 @@ pub(super) fn separate_reused_camt_refs(
                 .clone();
         }
     }
-    let taken: HashSet<&String> = separated.values().collect();
+    // content ids carry no account: taken is per account
+    let taken: HashSet<(&String, &String)> = separated
+        .iter()
+        .map(|((account_ref, _, _), id)| (account_ref, id))
+        .collect();
     let mut reclaimed: Vec<(String, String, String)> = Vec::new();
     for (account_ref, camt_id, row) in &displaced {
         // the stored booking came under its reference after all
@@ -190,7 +194,7 @@ pub(super) fn separate_reused_camt_refs(
         let id = transactions.iter().zip(&was_camt).find_map(|(t, camt)| {
             (!camt
                 && &t.account_ref == account_ref
-                && !taken.contains(&t.external_id)
+                && !taken.contains(&(account_ref, &t.external_id))
                 && !reclaimed
                     .iter()
                     .any(|(a, id, _)| a == account_ref && id == &t.external_id)
