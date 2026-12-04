@@ -49,11 +49,15 @@ pub(crate) fn shared_tls_config() -> CoreResult<Arc<ClientConfig>> {
             .map(|cfg| Arc::new(cfg.with_no_client_auth()))
     });
 
-    res.as_ref()
+    let config = res
+        .as_ref()
         .map(Arc::clone)
         .map_err(|msg| CoreError::Network {
             message: msg.clone(),
-        })
+        })?;
+    #[cfg(test)]
+    let config = tests::with_loopback_ca(config);
+    Ok(config)
 }
 
 /// Attaches the shared PQC `ClientConfig` to a `reqwest::ClientBuilder`.
@@ -81,24 +85,24 @@ pub(crate) fn ws_connector() -> CoreResult<Option<tokio_tungstenite::Connector>>
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[cfg(all(test, not(target_os = "android")))]
+mod tests;
 
-    #[test]
-    fn pqc_provider_prefers_hybrid_mlkem768_with_classical_fallback() {
-        ensure_pqc_provider();
-        let provider = pqc_provider();
-        let groups: Vec<NamedGroup> = provider.kx_groups.iter().map(|g| g.name()).collect();
-
-        assert_eq!(
-            groups.first().copied(),
-            Some(NamedGroup::X25519MLKEM768),
-            "hybrid PQC group X25519MLKEM768 must be preferred first, got: {groups:?}"
-        );
-        assert!(
-            groups.contains(&NamedGroup::X25519) && groups.contains(&NamedGroup::secp256r1),
-            "classical fallback groups must remain enabled for legacy bank servers"
-        );
+#[test]
+fn active_providers_prefer_hybrid_mlkem768_with_classical_fallback() {
+    fn assert_groups(provider: &CryptoProvider) {
+        let groups: Vec<_> = provider
+            .kx_groups
+            .iter()
+            .map(|group| group.name())
+            .collect();
+        assert_eq!(groups.first(), Some(&NamedGroup::X25519MLKEM768));
+        assert!(groups.contains(&NamedGroup::X25519) && groups.contains(&NamedGroup::secp256r1));
     }
+
+    ensure_pqc_provider();
+    assert_groups(CryptoProvider::get_default().expect("process TLS provider"));
+
+    #[cfg(not(target_os = "android"))]
+    assert_groups(shared_tls_config().unwrap().crypto_provider());
 }
