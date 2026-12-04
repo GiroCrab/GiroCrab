@@ -473,15 +473,24 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     private fun storedChecked(id: String): Boolean =
         _state.value.data.bookings.firstOrNull { it.id == id }?.checked ?: true
 
-    /** Books a SEPA transfer as an outgoing booking and reduces the account balance (Demo/Own). */
+    /**
+     * Books a SEPA transfer as an outgoing booking and reduces the account balance (Demo/Own).
+     *
+     * Demo and Own have no bank to answer, so the app names the cause itself: a recipient IBAN that
+     * belongs to one of the loaded accounts is an own-account transfer, every other recipient stays
+     * a plain transfer without a banner (#2211).
+     */
     fun submitTransfer(draft: SepaTransferDraft) {
         val date = draft.executionDate ?: java.time.LocalDate.now()
         val amount = -kotlin.math.abs(draft.amountCents)
         editData { d ->
+            val ownAccount = d.accounts.any { it.iban?.equals(draft.iban, ignoreCase = true) == true }
             val booking = Booking(
                 id = "b_tr_${System.nanoTime()}", accountId = draft.accountId, bookingDate = date,
                 amountCents = amount, counterparty = draft.recipient, purpose = draft.purpose,
-                isTransfer = true, transferReason = draft.purpose, counterpartyIban = draft.iban,
+                isTransfer = true,
+                transferCause = if (ownAccount) TransferCause.OwnAccount else null,
+                transferReason = draft.purpose, counterpartyIban = draft.iban,
             )
             d.copy(
                 bookings = (d.bookings + booking).sortedByDescending { it.bookingDate },
