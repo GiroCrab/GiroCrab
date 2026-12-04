@@ -130,6 +130,7 @@ struct Entry {
     amount: String,
     currency: String,
     indicator: String,
+    reversal: String,
     status: String,
     booking_date: String,
     value_date: String,
@@ -318,6 +319,8 @@ fn parse_doc(
                     e.currency = pending_ccy.clone();
                 } else if ends_with(&stack, &["Ntry", "CdtDbtInd"]) {
                     e.indicator = text;
+                } else if ends_with(&stack, &["Ntry", "RvslInd"]) {
+                    e.reversal = text;
                 } else if ends_with(&stack, &["Ntry", "Sts"])
                     || ends_with(&stack, &["Ntry", "Sts", "Cd"])
                 {
@@ -463,6 +466,23 @@ fn parse_doc(
             creditor_id: e.creditor_id.clone(),
             ..Default::default()
         };
+        let diagnostic_status = if all_pending {
+            "Vormerkungssegment"
+        } else {
+            super::card_diagnostic::code(status, &["BOOK", "PDNG", "INFO"])
+        };
+        super::card_diagnostic::entry(
+            "camt.052",
+            &t.booking_date,
+            amount,
+            &t.currency,
+            [
+                diagnostic_status,
+                super::card_diagnostic::code(&e.indicator, &["CRDT", "DBIT"]),
+                super::card_diagnostic::code(&e.reversal, &["true", "false", "1", "0"]),
+                &e.reference,
+            ],
+        );
         if pending {
             // Not booked yet: banks give holds no stable reference, and often no
             // date (comdirect). The id is content-based and leaves a missing date

@@ -222,8 +222,13 @@ impl FinTsConnector {
         // never ask for more than the bank keeps: an older start ends in a partial reply (3997)
         // This account's own start, not the login's earliest: a dormant savings account must
         // not pull a current account's request beyond the 90 days banks serve without a TAN.
-        let since = stored_since(ctx.since_for(label), &today(), self.st.caz_storage_days);
+        let since = stored_since(
+            super::card_diagnostic::since(ctx, label).unwrap_or(ctx.since_for(label)),
+            &today(),
+            self.st.caz_storage_days,
+        );
         let (from, to) = request_period(&since);
+        super::card_diagnostic::request("HKCAZ/camt.052", &from);
         let mut touchdown: Option<String> = None;
         let mut txs = Vec::new();
         let mut closing = None;
@@ -337,7 +342,14 @@ impl FinTsConnector {
         let v = self.version(tx);
         // HIKKU / DIKKU
         let reply_id = format!("{}I{}", &tx[..1], &tx[2..]);
-        let from = self.card_since(ctx).replace('-', "");
+        let from = match super::card_diagnostic::since(ctx, label) {
+            Some(d) if !self.st.kku_no_date_range => {
+                stored_since(d, &today(), self.st.kku_storage_days)
+            }
+            _ => self.card_since(ctx),
+        }
+        .replace('-', "");
+        super::card_diagnostic::request(tx, &from);
         let to = if self.st.kku_no_date_range {
             String::new()
         } else {
@@ -406,8 +418,13 @@ impl FinTsConnector {
         } else {
             Self::ktv(acc)
         };
-        let since = stored_since(ctx.since_for(label), &today(), self.st.kaz_storage_days);
+        let since = stored_since(
+            super::card_diagnostic::since(ctx, label).unwrap_or(ctx.since_for(label)),
+            &today(),
+            self.st.kaz_storage_days,
+        );
         let (from, to) = request_period(&since);
+        super::card_diagnostic::request("HKKAZ/MT940", &from);
         let mut touchdown: Option<String> = None;
         let mut data = Vec::<u8>::new();
         for _page in 0..50 {

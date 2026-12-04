@@ -45,6 +45,7 @@ mod accounts;
 pub mod bank_keys;
 mod bpd;
 pub mod camt;
+mod card_diagnostic;
 mod debit;
 mod dialog;
 pub mod keyfile;

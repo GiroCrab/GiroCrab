@@ -229,14 +229,14 @@ pub fn parse(
                     booking_date = entry_date(mmdd, value_date).unwrap_or(value_date);
                     rest = &rest[4..];
                 }
-                let (sign, rest) = if let Some(r) = rest.strip_prefix("RC") {
-                    (-1, r)
+                let (sign, direction, rest) = if let Some(r) = rest.strip_prefix("RC") {
+                    (-1, "RC", r)
                 } else if let Some(r) = rest.strip_prefix("RD") {
-                    (1, r)
+                    (1, "RD", r)
                 } else if let Some(r) = rest.strip_prefix('C') {
-                    (1, r)
+                    (1, "C", r)
                 } else if let Some(r) = rest.strip_prefix('D') {
-                    (-1, r)
+                    (-1, "D", r)
                 } else {
                     continue;
                 };
@@ -260,6 +260,27 @@ pub fn parse(
                     continue;
                 };
                 let reference = rest[amount_end..].to_string();
+                super::card_diagnostic::entry(
+                    "MT940",
+                    &iso(booking_date),
+                    sign * amount,
+                    &stmt.currency,
+                    [
+                        "fehlt",
+                        direction,
+                        if direction.starts_with('R') {
+                            "ja"
+                        } else {
+                            "nein"
+                        },
+                        reference
+                            .split("//")
+                            .next()
+                            .unwrap_or("")
+                            .get(4..)
+                            .unwrap_or(""),
+                    ],
+                );
                 skip_86 = false;
                 txs.push(RemoteTransaction {
                     account_ref: account_ref.to_string(),

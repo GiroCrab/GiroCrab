@@ -247,6 +247,35 @@ pub(crate) fn parse<'a>(
             if !t.external_id.is_empty() {
                 t.external_id = format!("{}{}", super::camt::HOLD_PREFIX, read.hold_ids.next(&t));
             }
+            let field = |i| c.get(i).map(String::as_str).unwrap_or("");
+            let (format, billed, reference) = if s.id() == "DIKKU" {
+                ("DIKKU", 20, 21)
+            } else {
+                ("HIKKU", 23, 24)
+            };
+            let direction_index = if amount_cents(field(l.booked).trim()).is_some() {
+                l.booked + 2
+            } else {
+                l.original + 2
+            };
+            let status = match field(billed).trim() {
+                "J" => "abgerechnet",
+                "N" => "nicht abgerechnet",
+                "" => "fehlt",
+                _ => "unbekannt",
+            };
+            super::card_diagnostic::entry(
+                format,
+                &t.booking_date,
+                t.amount_cents,
+                &t.currency,
+                [
+                    status,
+                    super::card_diagnostic::code(field(direction_index), &["C", "D"]),
+                    "fehlt",
+                    field(reference),
+                ],
+            );
             txs.push(t);
         }
     }
