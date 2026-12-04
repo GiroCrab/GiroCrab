@@ -155,10 +155,10 @@ const CAMT_ID_PREFIX: &str = "camt:";
 /// A stored row with another end-to-end id than the fetched booking is another
 /// booking (#2404): a camt document gives content ids to bookings whose bank
 /// reference it already used, and MT940 rows carry no end-to-end id.
-/// Users cannot delete bank bookings, and the other deleted MT940 rows
-/// (pending, pre-booked or no-movement entries an older version stored) have
-/// no matching camt booking, so excluding them suppresses nothing that a fetch
-/// would bring back.
+/// An MT940 row the user deleted comes back anyway, as the new camt row (#2502),
+/// and the other deleted MT940 rows (pending, pre-booked or no-movement entries
+/// an older version stored) have no matching camt booking, so excluding them
+/// suppresses nothing that a fetch would bring back.
 /// The other way round is no switch: a stored `camt:<AcctSvcrRef>` is the
 /// only copy of the bank reference (the camt export writes it from there), so a
 /// fetched MT940 booking must not rename that row. A camt row matching a fetched
@@ -1961,7 +1961,16 @@ pub(crate) fn store_fetch(
                             if !super::advanzia::report_open_hold(&tx, stored.id, observed_ms)? {
                                 continue;
                             }
-                        } else if stored.deleted {
+                        } else if stored.deleted
+                            // a bank booking the user deleted comes back (#2502),
+                            // any other deletion stays
+                            && (hold
+                                || !crate::sync_merge::restore_withdrawn_booking(
+                                    &tx,
+                                    stored.id,
+                                    observed_ms,
+                                )?)
+                        {
                             continue;
                         }
                         let tr_transfer_reference = kind == ConnectorKind::TradeRepublic
