@@ -1509,6 +1509,15 @@ fn english(de: &str) -> Option<&'static str> {
         "Volkswagen Bank: Das Archiv enthält Dokumente, aber keines ließ sich dem gewählten Konto zuordnen." => {
             "Volkswagen Bank: the archive holds documents, but none could be matched to the chosen account."
         }
+        "Volkswagen Bank: Das gewählte Konto fehlt in der Kontoliste der Bank." => {
+            "Volkswagen Bank: the chosen account is missing from the bank's account list."
+        }
+        "Volkswagen Bank: Das Online-Archiv der Bank hat für den angefragten Zeitraum keine Kontoauszüge gemeldet." => {
+            "Volkswagen Bank: the bank's online archive reported no statements for the requested period."
+        }
+        "Volkswagen Bank: Keine neuen Kontoauszüge; bereits früher geladen: {0}." => {
+            "Volkswagen Bank: no new statements; already downloaded earlier: {0}."
+        }
         "Volkswagen Bank: Unerwartete Antwort auf die TAN-Abfrage." => {
             "Volkswagen Bank: unexpected answer to the TAN request."
         }

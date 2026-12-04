@@ -361,6 +361,7 @@ impl Portal for HttpPortal {
                 documents: fetched.documents,
                 documents_incomplete: fetched.incomplete,
                 warnings: fetched.warnings,
+                hints: fetched.hints,
                 state: known.to_state(),
                 ..Default::default()
             });

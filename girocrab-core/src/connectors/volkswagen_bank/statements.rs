@@ -46,6 +46,8 @@ pub(super) struct Statements {
     /// Something could not be listed or downloaded.
     pub incomplete: bool,
     pub warnings: Vec<String>,
+    /// Why nothing new came, where that is no failure.
+    pub hints: Vec<String>,
 }
 
 /// External ref of the wanted account a document belongs to. As in the
@@ -189,6 +191,9 @@ pub(super) async fn fetch(
 ) -> CoreResult<Statements> {
     let mut out = Statements::default();
     if wanted.is_empty() {
+        out.hints.push(
+            tr("Volkswagen Bank: Das gewählte Konto fehlt in der Kontoliste der Bank.").into(),
+        );
         return Ok(out);
     }
     let mut entries: Vec<Entry> = Vec::new();
@@ -225,6 +230,21 @@ pub(super) async fn fetch(
             tr("Volkswagen Bank: Das Archiv enthält Dokumente, aber keines ließ sich dem gewählten Konto zuordnen.")
                 .into(),
         );
+    }
+    if !listed_any {
+        out.hints.push(
+            tr("Volkswagen Bank: Das Online-Archiv der Bank hat für den angefragten Zeitraum keine Kontoauszüge gemeldet.")
+                .into(),
+        );
+    } else if !entries.is_empty()
+        && entries
+            .iter()
+            .all(|e| known.contains(&format!("{}:{}", e.account_number, e.id)))
+    {
+        out.hints.push(trf(
+            "Volkswagen Bank: Keine neuen Kontoauszüge; bereits früher geladen: {0}.",
+            &[&entries.len()],
+        ));
     }
     let mut failed = 0;
     let mut first_error = None;

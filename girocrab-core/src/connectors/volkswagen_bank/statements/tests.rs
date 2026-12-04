@@ -193,6 +193,27 @@ async fn documents_that_fit_no_account_are_not_dropped_silently() {
     assert_eq!(out.warnings.len(), 1);
 }
 
+/// The hints of a fetch that brings nothing.
+async fn hint(archive: &mut Fake, known: &mut KnownDocuments) -> String {
+    let out = fetch(archive, &wanted(), known, today(), 1).await.unwrap();
+    assert!(out.documents.is_empty() && out.warnings.is_empty());
+    out.hints.join(" ")
+}
+
+#[tokio::test]
+async fn an_empty_result_says_why() {
+    let mut known = KnownDocuments::default();
+    let empty = hint(&mut Fake::default(), &mut known).await;
+    assert!(empty.contains("Online-Archiv"), "{empty}");
+    known.insert("111:111-2026-10".into());
+    let mut archive = Fake {
+        years: vec![vec![item("111", "111-2026-10")]],
+        ..Default::default()
+    };
+    let old = hint(&mut archive, &mut known).await;
+    assert!(old.contains(": 1."), "{old}");
+}
+
 #[test]
 fn list_answers_are_read_strictly() {
     let w = wanted();
