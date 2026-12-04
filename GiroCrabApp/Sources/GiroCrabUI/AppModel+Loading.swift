@@ -304,6 +304,8 @@ extension AppModel {
         loadMoreTask = nil
         isLoadingMoreBookings = false
         isSelectingAllBookings = false
+        // Ende's load is cancelled with the page: its completion never clears the flag
+        pendingEndMove = false
     }
 
     /// More bookings match the current filter than are loaded (list limit reached).
