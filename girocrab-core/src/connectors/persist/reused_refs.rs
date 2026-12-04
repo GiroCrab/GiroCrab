@@ -56,6 +56,8 @@ impl Content {
 /// repeats within the fetch (on a second page) gets the same content id again.
 /// A booking the parser of another document already gave a content id (the
 /// reference came twice there) takes that id, so it is stored once.
+/// The stored booking itself, delivered under its content id by a fetch that
+/// gives the reference to an older booking, gets the reference back (#2343).
 pub(super) fn separate_reused_camt_refs(
     tx: &Connection,
     connection_id: i64,
@@ -92,6 +94,12 @@ pub(super) fn separate_reused_camt_refs(
         }
     }
     let mut separated: HashMap<(String, String, String), String> = HashMap::new();
+    // stored rows whose reference went to another booking of this fetch
+    let mut displaced: Vec<(String, String, Content)> = Vec::new();
+    let was_camt: Vec<bool> = transactions
+        .iter()
+        .map(|t| t.external_id.starts_with(CAMT_ID_PREFIX))
+        .collect();
     for t in transactions.iter_mut() {
         // Every booking counts, so an id is the same whichever of them got the
         // reference; a delivery repeated on a second page counts once.
@@ -141,11 +149,16 @@ pub(super) fn separate_reused_camt_refs(
                         .optional()?,
                     None => None,
                 };
-                let other = row.is_some_and(|row| fetched.differs(&row));
-                if !other {
-                    first.insert(key, fetched);
+                match row {
+                    Some(row) if fetched.differs(&row) => {
+                        displaced.push((key.0, key.1, row));
+                        true
+                    }
+                    _ => {
+                        first.insert(key, fetched);
+                        false
+                    }
                 }
-                other
             }
         };
         if other {
@@ -158,6 +171,42 @@ pub(super) fn separate_reused_camt_refs(
                         .unwrap_or(content_id)
                 })
                 .clone();
+        }
+    }
+    let taken: HashSet<&String> = separated.values().collect();
+    let mut reclaimed: Vec<(String, String, String)> = Vec::new();
+    for (account_ref, camt_id, row) in &displaced {
+        // the stored booking came under its reference after all
+        if transactions
+            .iter()
+            .any(|t| &t.account_ref == account_ref && &t.external_id == camt_id)
+            || reclaimed
+                .iter()
+                .any(|(a, _, c)| a == account_ref && c == camt_id)
+        {
+            continue;
+        }
+        // the first one only: an identical booking next to it is another one
+        let id = transactions.iter().zip(&was_camt).find_map(|(t, camt)| {
+            (!camt
+                && &t.account_ref == account_ref
+                && !taken.contains(&t.external_id)
+                && !reclaimed
+                    .iter()
+                    .any(|(a, id, _)| a == account_ref && id == &t.external_id)
+                && !Content::of(&t.booking_date, t.amount_cents, &t.purpose).differs(row))
+            .then(|| t.external_id.clone())
+        });
+        if let Some(id) = id {
+            reclaimed.push((account_ref.clone(), id, camt_id.clone()));
+        }
+    }
+    for (account_ref, id, camt_id) in reclaimed {
+        for t in transactions
+            .iter_mut()
+            .filter(|t| t.account_ref == account_ref && t.external_id == id)
+        {
+            t.external_id = camt_id.clone();
         }
     }
     Ok(())
