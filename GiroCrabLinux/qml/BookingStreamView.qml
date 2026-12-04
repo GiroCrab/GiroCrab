@@ -333,6 +333,7 @@ Rectangle {
             // so nothing moves when the list fades in.
             Column {
                 visible: AppModel.isLoadingSelection
+                parent: list
                 z: 10
                 // in the list's view (not its scrolling content): below the header as it stands now
                 y: (list.headerItem ? list.headerItem.y + list.headerItem.height : 0) - list.contentY + 6
