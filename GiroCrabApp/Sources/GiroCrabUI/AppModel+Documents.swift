@@ -136,7 +136,7 @@ extension AppModel {
         if c == .advanzia {
             return !isDemo && account.connectionId != nil && account.kind == .creditCard && !account.isArchived
         }
-        return [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .easybank, .fordMoney, .opelDirektbank, .bhw, .hanseaticBank, .ffb].contains(c)
+        return [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .easybank, .fordMoney, .opelDirektbank, .bhw, .hanseaticBank, .ffb, .volkswagenBank].contains(c)
     }
 
     /// BHW mailbox PDFs whose mailbox entry names no listed contract are stored without
