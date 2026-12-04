@@ -29,8 +29,8 @@ final class UncategorizedArchivedTests: XCTestCase {
         return account.id
     }
 
-    func testHiddenArchivedAccountIsLeftOutOfUncategorizedListAndBadge() throws {
-        let archived = try archiveOneAccount()
+    /// Takes the category off a booking of the archived account, so the badge counts it only while the account is shown.
+    private func uncategorizeInstallment(of archived: Int64) throws -> Booking {
         let vault = try XCTUnwrap(model.vault)
         var owned = model.currentFilter
         owned.accountIds = [archived]
@@ -38,6 +38,13 @@ final class UncategorizedArchivedTests: XCTestCase {
             $0.purpose.contains("4009988")
         })
         try vault.setTransactionCategory(transactionId: installment.id, categoryId: nil)
+        return installment
+    }
+
+    func testHiddenArchivedAccountIsLeftOutOfUncategorizedListAndBadge() throws {
+        let archived = try archiveOneAccount()
+        let vault = try XCTUnwrap(model.vault)
+        let installment = try uncategorizeInstallment(of: archived)
         model.showArchivedAccounts = true
         model.sidebarSelection = .uncategorized
         XCTAssertTrue(model.bookings.contains { $0.id == installment.id })
@@ -65,6 +72,33 @@ final class UncategorizedArchivedTests: XCTestCase {
         model.showArchivedAccounts = true
         XCTAssertTrue(model.bookings.contains { $0.accountId == archived })
         XCTAssertEqual(model.uncategorizedFilteredCount, shownCount)
+    }
+
+    /// The sidebar shows the badge in every view: toggling the archived accounts elsewhere reloads it, too (#2431).
+    func testBadgeFollowsTheToggleOutsideTheCategoryViews() async throws {
+        let archived = try archiveOneAccount()
+        _ = try uncategorizeInstallment(of: archived)
+        model.showArchivedAccounts = true
+        model.sidebarSelection = .allAccounts
+        model.reloadCategories()
+        let shownCount = model.uncategorizedCount
+
+        model.showArchivedAccounts = false
+        let hiddenCount = Int(try XCTUnwrap(model.vault).countTransactions(
+            filter: model.uncategorizedCountFilter(model.categorySumsRequest)))
+        XCTAssertLessThan(hiddenCount, shownCount)
+        try await waitForBadge(hiddenCount)
+
+        model.showArchivedAccounts = true
+        try await waitForBadge(shownCount)
+    }
+
+    /// The badge's count loads in the background.
+    private func waitForBadge(_ want: Int, line: UInt = #line) async throws {
+        for _ in 0..<300 where model.uncategorizedCount != want {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(model.uncategorizedCount, want, line: line)
     }
 
     func testShownArchivedAccountsStayInUncategorized() throws {

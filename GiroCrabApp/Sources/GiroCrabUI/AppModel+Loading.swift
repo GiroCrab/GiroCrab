@@ -1453,6 +1453,17 @@ extension AppModel {
         return uncategorizedCountFilter(CategorySumQuery(from: from, to: to, filter: sums))
     }
 
+    /// Loads the badge alone, off the main thread, for a change that moves only its count (archived accounts hidden or
+    /// shown outside the category views, #2431). A newer query by then publishes its own count.
+    func reloadUncategorizedCount() {
+        let query = uncategorizedCountFilter(categorySumsRequest)
+        Task { [weak self] in
+            guard let self, let count = try? await self.vaultOffMain({ Int(try $0.countTransactions(filter: query)) }),
+                  self.uncategorizedCountFilter(self.categorySumsRequest) == query else { return }
+            self.uncategorizedFilteredCount = count
+        }
+    }
+
     /// The badge's query for the request: „Ohne Kategorie“ counts by its own filters where the categories do.
     func uncategorizedCountFilter(_ request: CategorySumsRequest) -> BookingFilter {
         uncategorizedCountFilter(request.uncategorized ?? request.base)

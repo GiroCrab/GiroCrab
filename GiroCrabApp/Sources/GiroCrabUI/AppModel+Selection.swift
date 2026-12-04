@@ -383,7 +383,10 @@ extension AppModel {
                 // categories reloads it. Edits reload it themselves.
                 let categoriesChanged = self.categories.map(\.id) != loaded.categories.map(\.id)
                 self.categories = loaded.categories
-                self.uncategorizedFilteredCount = loaded.uncategorized
+                // archived accounts hidden or shown meanwhile: `reloadUncategorizedCount` counts by the new query (#2431)
+                if self.uncategorizedCountFilter(self.categorySumsRequest) == uncategorizedQuery {
+                    self.uncategorizedFilteredCount = loaded.uncategorized
+                }
                 self.categoryTree = Self.buildTree(loaded.categories)
                 if self.scopeCategoriesAwaitRefresh || categoriesChanged { self.loadScopeCategories() }
                 self.history = Self.trimmedHistory(loaded.history, from: from, to: to)
