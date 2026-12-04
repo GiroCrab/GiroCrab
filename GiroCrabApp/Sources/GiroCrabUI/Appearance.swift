@@ -28,3 +28,34 @@ enum AppAppearance: String, CaseIterable, Identifiable {
         }
     }
 }
+
+/// Colour style of the main column surfaces (rows, day bands, sidebar, inspector, header band),
+/// in light and dark: neutral graphite/paper or the slate-blue accent. A header band colour the
+/// user picked (`HeaderBand.defaultsKey`) still wins over the style's.
+enum AppSurfaceStyle: String, CaseIterable, Identifiable {
+    case neutral
+    case tinted
+
+    static let defaultsKey = "surfaceStyle"
+    var id: String { rawValue }
+
+    /// The style shown: `--surface-style` wins (screenshots of both styles).
+    var effective: AppSurfaceStyle {
+        LaunchOptions.current.surfaceStyle.flatMap(AppSurfaceStyle.init) ?? self
+    }
+
+    var title: String {
+        switch self {
+        case .neutral: String(localized: "Neutral (Graphit / Papier)")
+        case .tinted: String(localized: "Akzent (Schieferblau)")
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var surfaceStyle: AppSurfaceStyle = .tinted
+    /// The app's own „Transparenz reduzieren“ switch (`ViewLayout.reduceTransparencyKey`).
+    @Entry var appReduceTransparency = false
+    /// Opaque fills instead of materials: the system setting or the app's switch.
+    var effectiveReduceTransparency: Bool { accessibilityReduceTransparency || appReduceTransparency }
+}

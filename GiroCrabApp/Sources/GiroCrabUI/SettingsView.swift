@@ -75,6 +75,8 @@ struct GeneralSettings: View {
     @AppStorage(NaturalSearch.defaultsKey) private var naturalSearch = false
     @AppStorage(PrivacyMode.scopeKey) private var privacyScope = PrivacyMode.defaultScope
     @AppStorage(AppAppearance.defaultsKey) private var appearance: AppAppearance = .system
+    @AppStorage(AppSurfaceStyle.defaultsKey) private var surfaceStyle: AppSurfaceStyle = .tinted
+    @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
     @AppStorage(BookingDensity.defaultsKey) private var bookingDensity: BookingDensity = .standard
     @AppStorage(SidebarDensity.defaultsKey) private var sidebarDensity: SidebarDensity = .defaultValue
 
@@ -106,6 +108,15 @@ struct GeneralSettings: View {
                     ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
                 }
                 Text("Hell oder Dunkel gilt nur für GiroCrab; „System“ folgt der Einstellung des Systems.")
+                    .appFont(.caption).foregroundStyle(.secondary)
+                Picker("Farbstil", selection: $surfaceStyle) {
+                    ForEach(AppSurfaceStyle.allCases) { Text($0.title).appFont(.body).tag($0) }
+                }
+                Text("Flächen der Buchungsliste, Seitenleiste und Informationen in Hell und Dunkel. Eine eigene Farbe des Kopfbereichs bleibt erhalten.")
+                    .appFont(.caption).foregroundStyle(.secondary)
+                Toggle("Transparenz reduzieren", isOn: $reduceTransparency)
+                    .appFont(.body)
+                Text("Deckende Flächen statt durchscheinender Hintergründe. Gilt auch, wenn die Option in den Bedienungshilfen des Systems eingeschaltet ist.")
                     .appFont(.caption).foregroundStyle(.secondary)
                 Picker("Buchungsdichte", selection: $bookingDensity) {
                     ForEach(BookingDensity.allCases) { Text($0.title).appFont(.body).tag($0) }

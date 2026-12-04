@@ -1895,6 +1895,17 @@
         }
       }
     },
+    "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld of %lld bookings are split, and their parts have their own categories. Giving them the category “%@” removes their split."
+          }
+        }
+      }
+    },
     "%lld von %lld Dokumenten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4124,6 +4135,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Current instrument"
+          }
+        }
+      }
+    },
+    "Aktuelles Konto" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current account"
+          }
+        }
+      }
+    },
+    "Akzent (Schieferblau)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accent (slate blue)"
           }
         }
       }
@@ -6379,6 +6412,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Remove Split"
+          }
+        }
+      }
+    },
+    "Aufteilung entfernen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove split?"
           }
         }
       }
@@ -11215,6 +11259,17 @@
         }
       }
     },
+    "Deckende Flächen statt durchscheinender Hintergründe. Gilt auch, wenn die Option in den Bedienungshilfen des Systems eingeschaltet ist." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opaque surfaces instead of translucent backgrounds. Also applies when the option is on in the system's accessibility settings."
+          }
+        }
+      }
+    },
     "Demo" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12541,6 +12596,28 @@
         }
       }
     },
+    "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This booking is split, and its parts have their own categories. Giving it the category “%@” removes the split."
+          }
+        }
+      }
+    },
+    "Die Buchung ist einem Darlehen zugeordnet. Heben Sie die Zuordnung auf, bevor Sie sie aufteilen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This booking is assigned to a loan. Remove the assignment before splitting it."
+          }
+        }
+      }
+    },
     "Die Buchung ist schon aufgeteilt, deshalb wurde „%@“ nicht eingetragen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12669,6 +12746,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The refund is netted against the booking in reports when both are in the accounts shown. Bookings and balances stay unchanged."
+          }
+        }
+      }
+    },
+    "Die Filter gehören nur zu dieser Kategorie und bleiben erhalten. Zum Lösen klicken: Dann gelten die Filter der Hauptkategorie, sonst die aller Kategorien." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The filters belong to this category only and are kept. Click to release: the filters of the main category apply, else those of all categories."
           }
         }
       }
@@ -14317,6 +14405,28 @@
         }
       }
     },
+    "Eigene Filter" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Own filters"
+          }
+        }
+      }
+    },
+    "Eigene Filter: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Own filters: %@"
+          }
+        }
+      }
+    },
     "Eigene Händler" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14709,6 +14819,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show"
+          }
+        }
+      }
+    },
+    "Eine Buchung über 0 € besteht nur aus ihren Teilen und bekommt keine eigene Kategorie." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A booking of 0 € consists only of its parts and gets no category of its own."
           }
         }
       }
@@ -16426,6 +16547,17 @@
         }
       }
     },
+    "Farbstil" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Colour style"
+          }
+        }
+      }
+    },
     "Favorit" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16598,6 +16730,94 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Filter (%lld)"
+          }
+        }
+      }
+    },
+    "Filter an diese Kategorie binden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bind the filters to this category"
+          }
+        }
+      }
+    },
+    "Filter an diese Kategorie binden: Sie gelten hier, für ihre Summe in der Seitenleiste und für ihre Unterkategorien, bis eine selbst gebunden wird. Ohne Stecknadel gelten die Filter der Hauptkategorie, sonst die aller Kategorien." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bind the filters to this category: they apply here, to its total in the sidebar and to its subcategories until one is bound itself. Without the pin the filters of the main category apply, else those of all categories."
+          }
+        }
+      }
+    },
+    "Filter auch in den Kategorien anwenden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apply the filters to the categories, too"
+          }
+        }
+      }
+    },
+    "Filter der Hauptkategorie" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filter of the main category"
+          }
+        }
+      }
+    },
+    "Filter der Kategorie" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "category filters"
+          }
+        }
+      }
+    },
+    "Filter der Kategorien, global" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filter of the categories, global"
+          }
+        }
+      }
+    },
+    "Filter des Kontos" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filter of the account"
+          }
+        }
+      }
+    },
+    "Filter dieser Kategorie, individuell" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filter of this category, individual"
           }
         }
       }
@@ -16868,6 +17088,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Aircraft"
+          }
+        }
+      }
+    },
+    "Flächen der Buchungsliste, Seitenleiste und Informationen in Hell und Dunkel. Eine eigene Farbe des Kopfbereichs bleibt erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Surfaces of the booking list, sidebar and info pane in light and dark. A header colour of your own is kept."
           }
         }
       }
@@ -25016,6 +25247,17 @@
         }
       }
     },
+    "Melden Sie sich bei Raisin an (E-Mail, Passwort und SMS-Code)." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in to Raisin (e-mail, password and SMS code)."
+          }
+        }
+      }
+    },
     "Melden Sie sich bei Sharinbox an (E-Mail, Passwort und Authenticator-App)." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27084,6 +27326,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Neutral"
+          }
+        }
+      }
+    },
+    "Neutral (Graphit / Papier)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neutral (graphite / paper)"
           }
         }
       }
@@ -30390,6 +30643,28 @@
         }
       }
     },
+    "Raisin: %u Konten aktualisiert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Raisin: %u accounts updated."
+          }
+        }
+      }
+    },
+    "Raisin: Die Portalantwort konnte nicht gelesen werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Raisin: The portal response could not be read."
+          }
+        }
+      }
+    },
     "Raten automatisch zuordnen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33070,6 +33345,17 @@
         }
       }
     },
+    "Status, Buchungsart, Betrag, Tags, Konten und Zeitraum gelten auch für die Summen in der Seitenleiste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Status, type, amount, tags, accounts and period also apply to the totals in the sidebar"
+          }
+        }
+      }
+    },
     "Status: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33648,13 +33934,24 @@
         }
       }
     },
-    "Summen gefiltert – %@" : {
+    "Summen gefiltert (%@) – %@" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Totals filtered – %@"
+            "value" : "Totals filtered (%1$@) – %2$@"
+          }
+        }
+      }
+    },
+    "Summen gefiltert (Filter der Kategorien) – je Kategorie individuell" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Totals filtered (filters of the categories) – individual per category"
           }
         }
       }
@@ -34633,6 +34930,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Trade Republic session taken over"
+          }
+        }
+      }
+    },
+    "Transparenz reduzieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reduce transparency"
           }
         }
       }
@@ -35826,6 +36134,17 @@
         }
       }
     },
+    "Verfügbar %@ von %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Available %1$@ of %2$@"
+          }
+        }
+      }
+    },
     "Verfügbar (Giro, Tagesgeld, Karten)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36647,6 +36966,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pending Bookings Skipped"
+          }
+        }
+      }
+    },
+    "Vorgemerkte Buchungen lassen sich erst aufteilen, wenn die Bank sie gebucht hat." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A pending booking can only be split once the bank has booked it."
           }
         }
       }

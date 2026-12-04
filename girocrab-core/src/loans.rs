@@ -253,24 +253,44 @@ pub(crate) fn compute_status(setup: &LoanSetup, bookings: &[(String, i64)]) -> L
     st
 }
 
+/// Whether a booking currency matches a loan's currency (#569, #2335).
+/// Empty currency defaults to the other side (EUR).
+fn same_currency(booking: &str, loan: &str) -> bool {
+    booking.is_empty() || loan.is_empty() || booking.eq_ignore_ascii_case(loan)
+}
+
+/// SQL predicate: booking `t` (on account `ta`) has the same effective currency as
+/// loan account `la` (blank booking currency inherits `ta.currency`, like balance queries).
+const SAME_CURRENCY_SQL: &str = "(COALESCE(NULLIF(t.currency, ''), ta.currency) = '' \
+    OR la.currency = '' \
+    OR upper(COALESCE(NULLIF(t.currency, ''), ta.currency)) = upper(la.currency))";
+
 /// Bookings of non-loan accounts. `unlinked_only` skips bookings that already
 /// have a link row (except exclusions, which only block their own loan).
-fn candidates(conn: &Connection, unlinked_only: bool) -> CoreResult<Vec<(RuleRow, Option<i64>)>> {
+/// `only`: just that booking (a split removed, #1662), else all.
+fn candidates(
+    conn: &Connection,
+    unlinked_only: bool,
+    only: Option<i64>,
+) -> CoreResult<Vec<(RuleRow, Option<i64>, String)>> {
     let sql = format!(
-        "SELECT {}, CASE WHEN l.source = 'excluded' THEN l.loan_account_id END
+        "SELECT {}, CASE WHEN l.source = 'excluded' THEN l.loan_account_id END,
+                COALESCE(NULLIF(t.currency, ''), a.currency)
            FROM transactions t JOIN accounts a ON a.id = t.account_id
            LEFT JOIN loan_links l ON l.transaction_id = t.id
-          WHERE a.kind != 'loan' AND a.deleted_ms IS NULL AND t.deleted_ms IS NULL {}",
+          WHERE a.kind != 'loan' AND a.deleted_ms IS NULL AND t.deleted_ms IS NULL
+            AND NOT EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id = t.id) {} {}",
         RuleRow::COLUMNS,
         if unlinked_only {
             "AND (l.transaction_id IS NULL OR l.source = 'excluded')"
         } else {
             ""
-        }
+        },
+        only.map(|id| format!("AND t.id = {id}")).unwrap_or_default()
     );
     let mut st = conn.prepare(&sql)?;
     let rows = st.query_map([], |r| {
-        Ok((RuleRow::read(r)?, r.get::<_, Option<i64>>(12)?))
+        Ok((RuleRow::read(r)?, r.get::<_, Option<i64>>(12)?, r.get(13)?))
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -306,10 +326,15 @@ fn require_setup(conn: &Connection, account_id: i64) -> CoreResult<LoanSetup> {
 }
 
 fn linked_bookings(conn: &Connection, loan_id: i64) -> CoreResult<Vec<(String, i64)>> {
-    let mut st = conn.prepare(
-        "SELECT t.booking_date, t.amount_cents FROM loan_links l JOIN transactions t ON t.id = l.transaction_id
-          WHERE l.loan_account_id = ?1 AND l.source != 'excluded' AND t.deleted_ms IS NULL",
-    )?;
+    let mut st = conn.prepare(&format!(
+        "SELECT t.booking_date, t.amount_cents
+           FROM loan_links l
+           JOIN transactions t ON t.id = l.transaction_id
+           JOIN accounts ta ON ta.id = t.account_id
+           JOIN accounts la ON la.id = l.loan_account_id
+          WHERE l.loan_account_id = ?1 AND l.source != 'excluded' AND t.deleted_ms IS NULL
+            AND {SAME_CURRENCY_SQL}"
+    ))?;
     let rows = st.query_map([loan_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -344,6 +369,56 @@ fn manual_loan_ids(conn: &Connection) -> CoreResult<Vec<i64>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Removes stored loan links (keeping `'excluded'` markers) whose effective booking
+/// currency disagrees with the loan account's currency, refreshes affected manual
+/// loans atomically in one transaction, and returns the number of removed links (#2335).
+pub(crate) fn unlink_mismatched_currency_links(conn: &Connection) -> CoreResult<u32> {
+    if !has_table(conn, "main", "loan_links")? || !has_table(conn, "main", "loan_terms")? {
+        return Ok(0);
+    }
+    let tx = conn.unchecked_transaction()?;
+    let affected: Vec<i64> = {
+        let mut st = tx.prepare(&format!(
+            "SELECT DISTINCT l.loan_account_id
+               FROM loan_links l
+               JOIN transactions t ON t.id = l.transaction_id
+               JOIN accounts ta ON ta.id = t.account_id
+               JOIN accounts la ON la.id = l.loan_account_id
+              WHERE l.source != 'excluded'
+                AND NOT {SAME_CURRENCY_SQL}"
+        ))?;
+        let rows = st.query_map([], |r| r.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    if affected.is_empty() {
+        return Ok(0);
+    }
+    let removed = tx.execute(
+        &format!(
+            "DELETE FROM loan_links
+              WHERE source != 'excluded'
+                AND EXISTS (
+                    SELECT 1 FROM transactions t
+                      JOIN accounts ta ON ta.id = t.account_id
+                      JOIN accounts la ON la.id = loan_links.loan_account_id
+                     WHERE t.id = loan_links.transaction_id
+                       AND NOT {SAME_CURRENCY_SQL}
+                )"
+        ),
+        [],
+    )? as u32;
+    for loan_id in affected {
+        if load_setup(&tx, loan_id)?.is_some() {
+            refresh(&tx, loan_id)?;
+        }
+    }
+    tx.commit()?;
+    if removed > 0 {
+        eprintln!("loans: unlinked {removed} booking(s) with mismatched currency");
+    }
+    Ok(removed)
+}
+
 /// Links unlinked bookings to the first manual loan (by id) whose expression
 /// matches, then refreshes every manual loan's balance. Called after every
 /// import (via `apply_rules_inner`) and after loan edits.
@@ -351,27 +426,51 @@ pub(crate) fn apply_loan_rules(conn: &Connection) -> CoreResult<u32> {
     if !has_table(conn, "main", "loan_terms")? {
         return Ok(0);
     }
-    let loans: Vec<(i64, SearchExpr)> = {
+    let linked = link_by_rules(conn, None)?;
+    for id in manual_loan_ids(conn)? {
+        refresh(conn, id)?;
+    }
+    Ok(linked.len() as u32)
+}
+
+/// `apply_loan_rules` for one booking whose split was removed (#1662): the link the split took
+/// away comes back at once, not only with the next rules run.
+pub(crate) fn apply_loan_rules_for(conn: &Connection, transaction_id: i64) -> CoreResult<()> {
+    if !has_table(conn, "main", "loan_terms")? {
+        return Ok(());
+    }
+    for loan in link_by_rules(conn, Some(transaction_id))? {
+        refresh(conn, loan)?;
+    }
+    Ok(())
+}
+
+/// Links the unlinked candidates (`only`: just that booking) to the first loan whose search
+/// expression matches them; the loans it linked to.
+fn link_by_rules(conn: &Connection, only: Option<i64>) -> CoreResult<Vec<i64>> {
+    let loans: Vec<(i64, SearchExpr, String)> = {
         let mut st = conn.prepare(
-            "SELECT l.account_id, l.match_expr FROM loan_terms l JOIN accounts a ON a.id = l.account_id
+            "SELECT l.account_id, l.match_expr, a.currency FROM loan_terms l JOIN accounts a ON a.id = l.account_id
               WHERE l.match_expr != '' AND a.kind = 'loan' AND a.archived_unix IS NULL AND a.deleted_ms IS NULL
               ORDER BY l.account_id",
         )?;
-        let rows: Vec<(i64, String)> = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        let rows: Vec<(i64, String, String)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<Result<_, _>>()?;
         // A stored expression that no longer parses links nothing.
         rows.into_iter()
-            .filter_map(|(id, e)| compile_expr(&e).ok().flatten().map(|x| (id, x)))
+            .filter_map(|(id, e, curr)| compile_expr(&e).ok().flatten().map(|x| (id, x, curr)))
             .collect()
     };
-    let mut linked = 0u32;
+    let mut linked = Vec::new();
     if !loans.is_empty() {
-        for (c, excluded_from) in candidates(conn, true)? {
-            let Some((loan, _)) = loans
+        for (c, excluded_from, currency) in candidates(conn, true, only)? {
+            let Some((loan, _, _)) = loans
                 .iter()
-                .filter(|(id, _)| Some(*id) != excluded_from)
-                .find(|(_, e)| c.matches_expr(e))
+                .filter(|(id, _, curr)| {
+                    Some(*id) != excluded_from && same_currency(&currency, curr)
+                })
+                .find(|(_, e, _)| c.matches_expr(e))
             else {
                 continue;
             };
@@ -379,11 +478,8 @@ pub(crate) fn apply_loan_rules(conn: &Connection) -> CoreResult<u32> {
                 "INSERT OR REPLACE INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, 'rule')",
                 params![c.id, loan],
             )?;
-            linked += 1;
+            linked.push(*loan);
         }
-    }
-    for id in manual_loan_ids(conn)? {
-        refresh(conn, id)?;
     }
     Ok(linked)
 }
@@ -457,17 +553,31 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
                 }
             }
         };
-        let loan_live: bool = conn.query_row(
+        let (loan_live, loan_currency): (bool, String) = conn.query_row(
             // includes soft-deleted rows
-            "SELECT deleted_ms IS NULL FROM accounts WHERE id = ?1",
+            "SELECT deleted_ms IS NULL, currency FROM accounts WHERE id = ?1",
             [loan],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         if let (Some(tx), true) = (tx, loan_live) {
-            conn.execute(
-                "INSERT OR IGNORE INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, ?3)",
-                params![tx, loan, source],
-            )?;
+            let currency_ok = if source == "excluded" {
+                true
+            } else {
+                let tx_currency: String = conn.query_row(
+                    "SELECT COALESCE(NULLIF(t.currency, ''), a.currency)
+                       FROM transactions t JOIN accounts a ON a.id = t.account_id
+                      WHERE t.id = ?1",
+                    [tx],
+                    |r| r.get(0),
+                )?;
+                same_currency(&tx_currency, &loan_currency)
+            };
+            if currency_ok {
+                conn.execute(
+                    "INSERT OR IGNORE INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, ?3)",
+                    params![tx, loan, source],
+                )?;
+            }
         }
     }
     drop(st);
@@ -618,10 +728,21 @@ impl Vault {
     ) -> Result<LoanPreview, CoreError> {
         let expr = compile_expr(&setup.match_expr)?;
         let db = self.db()?;
+        let loan_currency: String = match account_id {
+            Some(id) => db
+                .query_row("SELECT currency FROM accounts WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .unwrap_or_else(|| "EUR".into()),
+            None => "EUR".into(),
+        };
         let mut ids = HashSet::new();
         if let Some(expr) = &expr {
-            for (c, excluded_from) in candidates(&db, false)? {
-                if (excluded_from.is_none() || excluded_from != account_id) && c.matches_expr(expr)
+            for (c, excluded_from, currency) in candidates(&db, false, None)? {
+                if (excluded_from.is_none() || excluded_from != account_id)
+                    && same_currency(&currency, &loan_currency)
+                    && c.matches_expr(expr)
                 {
                     ids.insert(c.id);
                 }
@@ -659,13 +780,18 @@ impl Vault {
             "SELECT t.id, t.booking_date, t.amount_cents
                FROM transactions t JOIN accounts a ON a.id = t.account_id
               WHERE {LIVE_BOOKINGS_SQL} AND t.id IN ({})
+                AND (COALESCE(NULLIF(t.currency, ''), a.currency) = ''
+                     OR ?1 = ''
+                     OR upper(COALESCE(NULLIF(t.currency, ''), a.currency)) = upper(?1))
               ORDER BY t.booking_date DESC, t.id DESC",
             sql_int_list(&wanted)
         ))?;
         let n = limit.max(1) as usize;
         let mut shown = Vec::new();
         let mut pairs: Vec<(String, i64)> = Vec::new();
-        for row in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, (r.get(1)?, r.get(2)?))))? {
+        for row in st.query_map([&loan_currency], |r| {
+            Ok((r.get::<_, i64>(0)?, (r.get(1)?, r.get(2)?)))
+        })? {
             let (id, pair) = row?;
             if shown.len() < n {
                 shown.push(id);
@@ -682,12 +808,14 @@ impl Vault {
     /// All bookings currently linked to a manual loan (exclusions left out).
     pub fn list_loan_links(&self) -> Result<Vec<LoanLink>, CoreError> {
         let db = self.db()?;
-        let mut st = db.prepare(
+        let mut st = db.prepare(&format!(
             "SELECT l.transaction_id, l.loan_account_id, l.source = 'rule' FROM loan_links l
               JOIN transactions t ON t.id = l.transaction_id AND t.deleted_ms IS NULL
-              JOIN accounts a ON a.id = l.loan_account_id AND a.deleted_ms IS NULL
-             WHERE l.source != 'excluded'",
-        )?;
+              JOIN accounts ta ON ta.id = t.account_id
+              JOIN accounts la ON la.id = l.loan_account_id AND la.deleted_ms IS NULL
+             WHERE l.source != 'excluded'
+               AND {SAME_CURRENCY_SQL}"
+        ))?;
         let rows = st.query_map([], |r| {
             Ok(LoanLink {
                 transaction_id: r.get(0)?,
@@ -707,27 +835,28 @@ impl Vault {
     ) -> Result<(), CoreError> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        let kind: Option<String> = tx
+        let booking_info: Option<(String, String)> = tx
             .query_row(
-                "SELECT a.kind FROM transactions t JOIN accounts a ON a.id = t.account_id
+                "SELECT a.kind, COALESCE(NULLIF(t.currency, ''), a.currency)
+                   FROM transactions t JOIN accounts a ON a.id = t.account_id
                   WHERE t.id = ?1 AND t.deleted_ms IS NULL AND a.deleted_ms IS NULL",
                 [transaction_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        match kind.as_deref() {
+        let tx_currency = match booking_info {
             None => {
                 return Err(CoreError::NotFound {
                     what: trf("Buchung {0}", &[&transaction_id]),
                 });
             }
-            Some("loan") => {
+            Some((kind, _)) if kind == "loan" => {
                 return Err(CoreError::invalid(tr(
                     "Buchungen eines Darlehenskontos lassen sich keinem anderen Darlehen zuordnen.",
                 )));
             }
-            _ => {}
-        }
+            Some((_, curr)) => curr,
+        };
         let previous: Option<(i64, String)> = tx
             .query_row(
                 "SELECT loan_account_id, source FROM loan_links WHERE transaction_id = ?1",
@@ -738,6 +867,26 @@ impl Vault {
         match loan_account_id {
             Some(loan) => {
                 require_setup(&tx, loan)?;
+                let loan_currency: String =
+                    tx.query_row("SELECT currency FROM accounts WHERE id = ?1", [loan], |r| {
+                        r.get(0)
+                    })?;
+                if !same_currency(&tx_currency, &loan_currency) {
+                    return Err(CoreError::invalid(tr(
+                        "Buchung und Darlehenskonto müssen dieselbe Währung haben.",
+                    )));
+                }
+                // a split booking counts by its parts, not as one loan payment (#1662)
+                let split: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)",
+                    [transaction_id],
+                    |r| r.get(0),
+                )?;
+                if split {
+                    return Err(CoreError::invalid(tr(
+                        "Aufgeteilte Buchungen lassen sich keinem Darlehen zuordnen. Entfernen Sie zuerst die Aufteilung.",
+                    )));
+                }
                 tx.execute(
                     "INSERT OR REPLACE INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, 'manual')",
                     params![transaction_id, loan],
@@ -769,9 +918,14 @@ impl Vault {
 
 /// Booking id → manual loan for the loan view and flow classification.
 pub(crate) fn link_map(conn: &Connection) -> CoreResult<HashMap<i64, i64>> {
-    let mut st = conn.prepare(
-        "SELECT transaction_id, loan_account_id FROM loan_links WHERE source != 'excluded'",
-    )?;
+    let mut st = conn.prepare(&format!(
+        "SELECT l.transaction_id, l.loan_account_id FROM loan_links l
+           JOIN transactions t ON t.id = l.transaction_id
+           JOIN accounts ta ON ta.id = t.account_id
+           JOIN accounts la ON la.id = l.loan_account_id
+          WHERE l.source != 'excluded'
+            AND {SAME_CURRENCY_SQL}"
+    ))?;
     let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }

@@ -99,6 +99,7 @@ fn rows(lines: Vec<Line>) -> ModelRc<SiRow> {
 pub fn on_lock(win: &MainWindow) {
     let gs = win.global::<SettingsImportState>();
     gs.set_open(false);
+    gs.set_db_info_named(SharedString::new());
     gs.set_db_password(SharedString::new());
     gs.set_backup_password(SharedString::new());
     gs.set_backup_repeat(SharedString::new());
@@ -520,6 +521,7 @@ fn wire_import(win: &MainWindow) {
             |win, (location, text)| {
                 with_ui(|u| u.db_path = Some(location));
                 let gs = win.global::<SettingsImportState>();
+                gs.set_db_info_named(SharedString::new());
                 gs.set_db_info(text.into());
                 gs.set_db_ready(true);
             },
@@ -531,6 +533,11 @@ fn wire_import(win: &MainWindow) {
         let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) else {
             return;
         };
+        if privacy_on(&win) {
+            win.global::<SettingsImportState>()
+                .set_status("Im Privatmodus ist der Import gesperrt.".into());
+            return;
+        }
         let Some(location) = with_ui(|u| u.db_path.clone()) else {
             return;
         };
@@ -569,15 +576,26 @@ fn wire_import(win: &MainWindow) {
                 let r = v
                     .import_moneymoney_database_with_progress(location, password, options, observer)
                     .map_err(|e| e.to_string())?;
-                Ok(view::db_result_text(&r) + &view::db_left_out_text(left_out))
+                let left = view::db_left_out_text(left_out);
+                Ok((
+                    view::db_result_text(&r, true) + &left,
+                    view::db_result_text(&r, false) + &left,
+                ))
             },
-            move |win, text| {
+            move |win, (named, counted)| {
                 refresh_main(win, &vault);
                 let gs = win.global::<SettingsImportState>();
                 gs.set_db_ready(false);
                 gs.set_db_password(SharedString::new());
-                gs.set_db_info(text.clone().into());
-                gs.set_status(text.into());
+                let counted = SharedString::from(counted);
+                gs.set_db_info(counted.clone());
+                gs.set_status(counted);
+                let named = if gs.get_open() && !privacy_on(win) {
+                    named.into()
+                } else {
+                    SharedString::new()
+                };
+                gs.set_db_info_named(named);
                 with_ui(|u| u.cancel = None);
             },
         );

@@ -997,6 +997,7 @@ mod legacy_adoption_tests;
 
 mod switch_repair;
 pub(crate) use switch_repair::merge_switched_duplicates;
+mod reused_refs;
 
 /// The row stored under a fetched booking's `(account_id, external_id)`,
 /// soft-deleted ones included: the one read that decides whether the booking
@@ -1222,6 +1223,8 @@ pub(crate) fn store_fetch(
                 params![connection_id, old, new],
             )?;
         }
+        // after the account renames: the lookup goes by the new ref (#2343)
+        reused_refs::separate_reused_camt_refs(&tx, connection_id, &mut data.transactions)?;
         for (r, old_name, new_name) in &data.name_updates {
             if new_name.trim().is_empty() || old_name == new_name {
                 continue;
@@ -1472,6 +1475,16 @@ pub(crate) fn store_fetch(
                     id
                 }
             };
+            if let Some((_, cents)) = data
+                .credit_limits
+                .iter()
+                .find(|(r, _)| *r == acc.external_ref)
+            {
+                tx.execute(
+                    "UPDATE accounts SET credit_limit_cents = ?1 WHERE id = ?2",
+                    params![cents, id],
+                )?;
+            }
             accounts_updated += 1;
             account_ids.insert(acc.external_ref.clone(), id);
             if is_new && had_accounts > 0 {
@@ -4079,14 +4092,18 @@ fn is_amex_name(s: &str) -> bool {
     l.contains("amex") || l.contains("american express")
 }
 
-/// `open_card_balance` of an account's live bookings; `None` without bookings.
+/// `open_card_balance` of an account's live bookings in the account's own currency;
+/// `None` without matching bookings.
 pub(crate) fn card_open_balance(
     conn: &rusqlite::Connection,
     account_id: i64,
 ) -> CoreResult<Option<i64>> {
     let mut st = conn.prepare_cached(
-        "SELECT booking_date, amount_cents, counterparty || ' ' || purpose || ' ' || booking_text
-         FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL ORDER BY booking_date, id",
+        "SELECT t.booking_date, t.amount_cents, t.counterparty || ' ' || t.purpose || ' ' || t.booking_text
+         FROM transactions t JOIN accounts a ON a.id = t.account_id
+         WHERE t.account_id = ?1 AND t.deleted_ms IS NULL
+           AND (t.currency = '' OR upper(t.currency) = upper(a.currency))
+         ORDER BY t.booking_date, t.id",
     )?;
     let rows: Vec<(String, i64, String)> = st
         .query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?

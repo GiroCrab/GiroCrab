@@ -144,6 +144,7 @@ impl BankConnector for DemoConnector {
             | ConnectorKind::UnionInvestment
             | ConnectorKind::AirPlus
             | ConnectorKind::BerghausCie
+            | ConnectorKind::Raisin
             | ConnectorKind::SchwaebischHall
             | ConnectorKind::Fnz
             | ConnectorKind::EnableBanking => Challenge {

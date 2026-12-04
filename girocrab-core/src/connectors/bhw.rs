@@ -1222,6 +1222,11 @@ impl BankConnector for BhwConnector {
         Ok(Phase::Challenge(code_challenge(method)))
     }
 
+    fn login_code_challenge(&self) -> Option<Challenge> {
+        // the bank picks e-mail or SMS at login; nobody answers this one
+        Some(code_challenge(CodeMethod::Phone))
+    }
+
     async fn respond(&mut self, _ctx: &ConnectContext, r: ChallengeResponse) -> CoreResult<Phase> {
         let Some(pending) = self.pending.as_ref() else {
             return Err(CoreError::SessionClosed);

@@ -720,7 +720,12 @@ Rectangle {
             }
             SplitPartList { booking: cg.booking; Layout.fillWidth: true }
             Button { Layout.fillWidth: true; icon.name: SF.icon("arrow.triangle.branch"); onClicked: AppModel.openSplit(cg.booking)
-                     text: cg.booking.split_count > 0 ? qsTr("Aufteilung bearbeiten …") : qsTr("Umsatz aufteilen (Splitbuchung) …") }
+                     text: cg.booking.split_count > 0 ? qsTr("Aufteilung bearbeiten …") : qsTr("Umsatz aufteilen (Splitbuchung) …")
+                     // pending bookings and loan payments linked by hand can't be split (#1662)
+                     enabled: AppModel.splitBlockReason(cg.booking) === "" }
+            Text { readonly property string blocked: AppModel.splitBlockReason(cg.booking)
+                   visible: blocked !== ""; text: blocked; wrapMode: Text.Wrap; Layout.fillWidth: true
+                   font.pixelSize: Theme.caption2; color: Theme.tertiary }
             Button { Layout.fillWidth: true; text: qsTr("Regel für diesen Händler erstellen …"); icon.name: SF.icon("wand.and.stars"); highlighted: true
                      onClicked: AppModel.openRuleEditor(cg.booking) }
             Text { text: qsTr("In der Liste: C kategorisieren · R Regel erstellen"); font.pixelSize: Theme.caption2; color: Theme.tertiary }

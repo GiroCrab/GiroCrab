@@ -28,6 +28,8 @@ enum ViewLayout {
     /// Header chart folded to its title row; balance, KPIs and filters stay (#634).
     /// Independent of the statistics switch (GitHub #1760).
     static let headerChartCollapsedKey = "headerChartCollapsed"
+    /// Opaque fills instead of translucent materials, on top of the system setting.
+    static let reduceTransparencyKey = "reduceTransparency"
     /// Flat sections of the main columns: tighter than the old cards, but with
     /// enough air for labels and controls. The card constants stay for the
     /// unrelated screens that still use `.card()`.

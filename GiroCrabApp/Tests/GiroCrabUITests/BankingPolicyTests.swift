@@ -6,6 +6,15 @@ import GiroCrabCore
 /// Security lock for bank connections (signed banking-policy.json).
 @MainActor
 final class BankingPolicyTests: XCTestCase {
+    func testHybridCoreVerifierRejectsMissingPQSignatureOncePQKeyIsConfigured() {
+        let data = policyJSON(sequence: 9)
+        let (_, edSig) = signed(data)
+        // Fake 1952-byte ML-DSA-65 public key triggers strict hybrid enforcement in girocrab-core
+        let dummyPQPub = Data(repeating: 0xAA, count: 1952).base64EncodedString()
+        XCTAssertTrue(BankingPolicyEvaluation.verify(json: data, signature: edSig, keys: [key.publicKey], pqSignature: nil, pqKeys: []))
+        XCTAssertFalse(BankingPolicyEvaluation.verify(json: data, signature: edSig, keys: [key.publicKey], pqSignature: nil, pqKeys: [dummyPQPub]))
+    }
+
     // Throwaway keys, generated per run – never a real policy key.
     private let key = Curve25519.Signing.PrivateKey()
     private let otherKey = Curve25519.Signing.PrivateKey()
@@ -488,6 +497,30 @@ final class BankingPolicyTests: XCTestCase {
         XCTAssertNil(p.bundledPolicyValidUntil)
         XCTAssertNil(p.gate)
         XCTAssertFalse(isBankingBlocked(key: "comdirect"))
+    }
+
+    func testUnverifiableStoredPolicyCannotRestoreOnlineAuthority() async {
+        let store = MemoryStore()
+        let (json, signature) = signed(policyJSON(sequence: 1, rules: blockAll))
+        store.value = StoredBankingPolicy(json: json, signature: signature, verifiedOnline: true)
+        let policy = BankingPolicy(
+            publicKeys: [pub(key)],
+            pqPublicKeys: [Data(repeating: 0xAA, count: 1952).base64EncodedString()],
+            store: store,
+            fetcher: FakeFetcher(result: .failure(URLError(.timedOut))),
+            bundled: (json, signature),
+            distribution: .developerID,
+            bundleVersion: "9.9.9",
+            buildDate: Date()
+        )
+
+        XCTAssertNil(policy.document)
+        XCTAssertNil(policy.bundledPolicyValidUntil)
+        XCTAssertFalse(policy.verifiedOnline)
+        XCTAssertTrue(isBankingBlocked(key: "comdirect"))
+        await policy.refresh(force: true)
+        XCTAssertEqual(policy.gate?.reason, .checkUnavailable)
+        XCTAssertTrue(isBankingBlocked(key: "comdirect"))
     }
 
     func testStoredStateKeepsWorkingWhenGitHubIsDown() async {

@@ -115,6 +115,15 @@ struct StreamHeaderCard: View {
                 .fixedSize(horizontal: false, vertical: stacked)
             if !compactHeader {
                 Text(hb.label).appFont(.caption).foregroundStyle(BandText.secondary)
+                // credit line the issuer reports (#1143): available of the whole line
+                if let a = account, let limit = a.creditLimitCents {
+                    Text("Verfügbar \(Money.format(max(0, limit + a.balanceCents), currency: a.currency)) von \(Money.format(limit, currency: a.currency))")
+                        .sensitive(.amounts)
+                        .appFont(.caption, monospacedDigit: true)
+                        .foregroundStyle(BandText.secondary)
+                        .lineLimit(stacked ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: stacked)
+                }
                 if showLastFetch, let a = account, let fetch = model.lastFetchText(for: a) {
                     Text(fetch.text)
                         .sensitive()
@@ -519,6 +528,45 @@ struct StreamHeaderCard: View {
         }
     }
 
+    /// Left of the period menu (#1469): in the category views the pin that binds the filters to this category (without
+    /// it they are the global ones of all categories); in „Alle Konten“, groups, banks and accounts the switch that
+    /// applies the account's filters to the sidebar's sums.
+    @ViewBuilder
+    private var categorySumsControl: some View {
+        if model.showsCategorySumsPin {
+            sumsToggle(isOn: model.shownCategoryPinned, symbol: "pin", filledSymbol: "pin.fill",
+                       label: "Filter an diese Kategorie binden",
+                       help: model.shownCategoryPinned
+                           ? "Die Filter gehören nur zu dieser Kategorie und bleiben erhalten. Zum Lösen klicken: Dann gelten die Filter der Hauptkategorie, sonst die aller Kategorien."
+                           : "Filter an diese Kategorie binden: Sie gelten hier, für ihre Summe in der Seitenleiste und für ihre Unterkategorien, bis eine selbst gebunden wird. Ohne Stecknadel gelten die Filter der Hauptkategorie, sonst die aller Kategorien.") {
+                model.toggleCategoryPin()
+            }
+        } else if model.showsCategorySumsSwitch {
+            sumsToggle(isOn: model.categorySumsFollowAccountFilter, symbol: "sidebar.left", filledSymbol: "sidebar.left",
+                       label: "Filter auch in den Kategorien anwenden",
+                       help: "Status, Buchungsart, Betrag, Tags, Konten und Zeitraum gelten auch für die Summen in der Seitenleiste") {
+                model.categorySumsFollowAccountFilter.toggle()
+            }
+        }
+    }
+
+    /// The button at the size of the filter labels, set off from the filters by a straight line.
+    private func sumsToggle(isOn: Bool, symbol: String, filledSymbol: String, label: LocalizedStringKey,
+                            help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 12) {
+            Button(action: action) {
+                Image(systemName: isOn ? filledSymbol : symbol)
+                    .appFont(.body)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(isOn ? Color.accentColor : Theme.secondary)
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(isOn ? .isSelected : [])
+            .help(help)
+            Divider().frame(height: 20)
+        }
+    }
+
     /// Amount range (#357): the pill opens the popover and shows the range while one is set;
     /// the cross next to it resets it with one click.
     @ViewBuilder
@@ -590,6 +638,7 @@ struct StreamHeaderCard: View {
         @Bindable var model = model
         let account = self.account
         HStack(spacing: 12) {
+                categorySumsControl
                 periodMenu
                 // One filter menu keeps the row narrow.
                 Menu {
@@ -1630,6 +1679,7 @@ enum DepotChartSeries {
 struct AmountFilterForm: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.effectiveReduceTransparency) private var reduceTransparency
     @Binding var isPresented: Bool
     @State private var minText = ""
     @State private var maxText = ""
@@ -1694,7 +1744,7 @@ struct AmountFilterForm: View {
         .background {
             if colorScheme == .dark {
                 ZStack {
-                    Rectangle().fill(.ultraThinMaterial)
+                    if reduceTransparency { Theme.card } else { Rectangle().fill(.ultraThinMaterial) }
                     Color(red: 0.62, green: 0.70, blue: 0.92).opacity(0.16) // the menu's blue-grey
                 }
             }
