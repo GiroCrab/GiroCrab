@@ -1957,10 +1957,13 @@ struct MainToolbar: ViewModifier {
         #else
         let layout = ToolbarLayoutStore.shared.layout
         content.toolbar {
-            if layout.showsScope {
-                ToolbarItem(placement: .principal) { ScopeToolbarControl() }
+            // one centred item: two separate ones touch and read as a single segmented control
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 12) {
+                    if layout.showsScope { ScopeToolbarControl() }
+                    DirectionToolbarControl()
+                }
             }
-            ToolbarItem(placement: .principal) { DirectionToolbarControl() }
             if #available(macOS 26, *) {
                 ToolbarItemGroup(placement: .primaryAction) { MainToolbarButtons(items: layout.leading) }
                 ToolbarSpacer(.flexible, placement: .primaryAction)
