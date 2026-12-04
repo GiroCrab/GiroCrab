@@ -25,6 +25,7 @@ import uniffi.girocrab_core.Rule as CoreRule
 import uniffi.girocrab_core.RuleField as CoreRuleField
 import uniffi.girocrab_core.StandingOrderInfo as CoreStandingOrder
 import uniffi.girocrab_core.Tag as CoreTag
+import uniffi.girocrab_core.TransferReason as CoreTransferReason
 
 /**
  * Translates the core's own types into the app's [VaultSnapshot] (#1429, 3.1).
@@ -189,7 +190,19 @@ object VaultSnapshotMapper {
         tagIds = row.tags.map { it.id.toString() }.toSet(),
         documentCount = row.documentCount.toInt(),
         isTransfer = row.flow == CoreFlowKind.TRANSFER,
+        transferCause = transferCause(row.transferReason),
     )
+
+    /** #2211: the core names the mechanism, the app only translates it. */
+    private fun transferCause(reason: CoreTransferReason?): TransferCause? = when (reason) {
+        null -> null
+        CoreTransferReason.NEUTRAL_CATEGORY -> TransferCause.NeutralCategory
+        CoreTransferReason.OWN_ACCOUNT -> TransferCause.OwnAccount
+        CoreTransferReason.CARD_SETTLEMENT -> TransferCause.CardSettlement
+        CoreTransferReason.PAYMENT_SERVICE_PAIR -> TransferCause.PaymentServicePair
+        CoreTransferReason.LOAN_OUTSIDE_VIEW -> TransferCause.LoanOutsideView
+        CoreTransferReason.TEXT_HINT -> TransferCause.TextHint
+    }
 
     private fun category(row: CoreCategory): Category = Category(
         id = row.id.toString(),
