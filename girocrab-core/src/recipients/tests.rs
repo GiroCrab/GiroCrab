@@ -17,8 +17,8 @@ fn open(dir: &TempDir, file: &str) -> Arc<Vault> {
     Vault::open(dir.join(file).to_string_lossy().into(), KEY.to_vec()).unwrap()
 }
 
-/// A booking on the one account (created on first use).
-fn book(v: &Vault, name: &str, iban: &str, date: &str, amount_cents: i64) -> i64 {
+/// The one account of these tests, created on first use.
+fn account(v: &Vault) {
     let c = v.db().unwrap();
     c.execute(
         "INSERT OR IGNORE INTO account_groups(name) VALUES ('G')",
@@ -31,6 +31,12 @@ fn book(v: &Vault, name: &str, iban: &str, date: &str, amount_cents: i64) -> i64
         [],
     )
     .unwrap();
+}
+
+/// A booking on the one account.
+fn book(v: &Vault, name: &str, iban: &str, date: &str, amount_cents: i64) -> i64 {
+    account(v);
+    let c = v.db().unwrap();
     c.execute(
         "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, counterparty_iban) \
          VALUES ((SELECT id FROM accounts LIMIT 1), lower(hex(randomblob(8))), ?1, ?2, ?3, ?4)",
@@ -84,6 +90,49 @@ fn one_entry_per_iban_newest_first_under_the_most_used_name() {
 }
 
 /// One name under both spellings of an IBAN counts once: 3 + 3 uses beat a rival's 4.
+/// A standing order whose payment has not been booked yet (#2401): the payee is a known recipient
+/// like one from a booking, and hiding works on its IBAN too.
+fn order(v: &Vault, name: &str, iban: &str, first: &str) {
+    account(v);
+    let c = v.db().unwrap();
+    c.execute(
+        "INSERT INTO standing_orders(account_id, key, recipient_name, recipient_iban, amount_cents, \
+         first_date, time_unit, interval, exec_day, fetched_ms) \
+         VALUES ((SELECT id FROM accounts LIMIT 1), ?1, ?2, ?3, 5000, ?4, 'M', 1, 1, 0)",
+        params![format!("k{iban}{first}"), name, iban, first],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_standing_order_payee_is_known_before_its_first_booking() {
+    let dir = TempDir::new("recipients-standing-order");
+    let v = open(&dir, "v.db");
+    martin(&v);
+    order(
+        &v,
+        "Stadtwerke Spandau",
+        "DE44500105175407324931",
+        "2026-12-01",
+    );
+    let s = v.suggest_recipients("stadtwerke".into(), 5).unwrap();
+    assert_eq!(ibans(&s), ["DE44500105175407324931"]);
+    assert_eq!(s[0].name, "Stadtwerke Spandau");
+    // the order alone counts no booking, so it does not outrank a paid payee
+    assert_eq!(s[0].times_used, 0);
+    // all recipients, orders included, come in the same order
+    let all = v.list_known_recipients(String::new()).unwrap();
+    assert!(ibans(&all).contains(&"DE44500105175407324931"));
+    // hidden like any other IBAN
+    v.set_recipient_hidden("DE44500105175407324931".into(), true)
+        .unwrap();
+    assert!(
+        v.suggest_recipients("stadtwerke".into(), 5)
+            .unwrap()
+            .is_empty()
+    );
+}
+
 #[test]
 fn a_name_under_both_iban_spellings_sums_its_uses() {
     let dir = TempDir::new("recipients-spellings");
