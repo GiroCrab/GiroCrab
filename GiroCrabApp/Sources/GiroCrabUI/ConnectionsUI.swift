@@ -44,6 +44,7 @@ struct PinSheet: View {
                     .disabled(isRah10)
                     .textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled()
+                    .sensitive() // login names and card numbers
                     #if os(iOS)
                     .keyboardType(isTR ? .phonePad : .default)
                     #endif
@@ -444,6 +445,7 @@ struct ConnectionEditSheet: View {
                                     TextField("Benutzername", text: $portalUser)
                                         .autocorrectionDisabled()
                                         .textContentType(.username)
+                                        .sensitive()
                                 }
                                 SecureField(status?.hasPin == true ? "Gespeichertes Passwort (leer = unverändert)" : "Passwort", text: $pin)
                                     .textContentType(.password)
@@ -479,6 +481,7 @@ struct ConnectionEditSheet: View {
                                 TextField(connection.connector == .airPlus ? "E-Mail" : "Benutzername", text: $portalUser)
                                     .autocorrectionDisabled()
                                     .textContentType(.username)
+                                    .sensitive()
                                 SecureField(status?.hasPin == true ? "Gespeichertes Passwort (leer = unverändert)" : "Passwort", text: $pin)
                                     .textContentType(.password)
                                 Text("GiroCrab trägt beide verschlüsselt gespeichert ins Anmeldeformular ein. „Anmelden“ und den Bestätigungscode bestätigen Sie selbst.")

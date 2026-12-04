@@ -441,7 +441,8 @@ impl Vault {
                 }
                 if old.0 != setup.category_id {
                     tx.execute(
-                        "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_ms = ?3,
+                        // never below the stored stamp: a split's sweep may have stamped a peer's clock (#1662)
+                        "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_ms = MAX(category_ms + 1, ?3),
                                 category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END
                           WHERE id = ?2",
                         params![setup.category_id, id, ms],
@@ -451,8 +452,18 @@ impl Vault {
             }
         };
         if let Some(parts) = &splits {
+            // the same rules as `set_transaction_splits` (#1662)
+            if !parts.is_empty() {
+                crate::planning::check_splittable(&tx, id)?;
+            }
             crate::planning::store_splits(&tx, id, parts)?;
+            if parts.is_empty() {
+                // a loan link the split took away comes back
+                crate::loans::apply_loan_rules_for(&tx, id)?;
+            }
         }
+        // a category chosen together with the parts (#1662)
+        crate::planning::enforce_split_rules_for(&tx, id)?;
         // amount and parts sync as one unit (`splits_ms`), the date on its own (`date_ms`)
         if amount_changed {
             tx.execute(

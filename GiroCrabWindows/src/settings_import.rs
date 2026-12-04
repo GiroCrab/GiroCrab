@@ -204,7 +204,9 @@ pub fn db_left_out_text(count: usize) -> String {
     }
 }
 
-pub fn db_result_text(r: &MoneyMoneyDbImportResult) -> String {
+/// `names`: list the accounts whose check failed; `false` gives counts only (privacy mode and
+/// the status line, which stays on screen when privacy mode is switched on).
+pub fn db_result_text(r: &MoneyMoneyDbImportResult, names: bool) -> String {
     let line = format!(
         "Datenimport: {} neue Umsätze, {} Duplikate, {} ergänzt, {} Konten neu, {} zusammengeführt, {} Kategorien angelegt.",
         r.bookings_new,
@@ -214,13 +216,13 @@ pub fn db_result_text(r: &MoneyMoneyDbImportResult) -> String {
         r.accounts_merged,
         r.categories_created
     );
-    line + &db_checks_text(&r.account_checks)
+    line + &db_checks_text(&r.account_checks, names)
 }
 
 /// Warning for the accounts whose check after the import failed (`ok == false`, #2216).
 /// The core already treats a difference to a balance kept by the bank as fine, so only
-/// `ok` decides. Empty when every check passed.
-fn db_checks_text(checks: &[MoneyMoneyDbAccountCheck]) -> String {
+/// `ok` decides. Empty when every check passed. Without `names` a count only.
+fn db_checks_text(checks: &[MoneyMoneyDbAccountCheck], names: bool) -> String {
     let bad: Vec<&str> = checks
         .iter()
         .filter(|c| !c.ok)
@@ -229,12 +231,17 @@ fn db_checks_text(checks: &[MoneyMoneyDbAccountCheck]) -> String {
     if bad.is_empty() {
         return String::new();
     }
-    format!(
-        " Achtung: {} von {} Konten weichen von den importierten Daten ab: {}.",
+    let mut s = format!(
+        " Achtung: {} von {} Konten weichen von den importierten Daten ab",
         bad.len(),
-        checks.len(),
-        bad.join(", ")
-    )
+        checks.len()
+    );
+    if names {
+        s.push_str(": ");
+        s.push_str(&bad.join(", "));
+    }
+    s.push('.');
+    s
 }
 
 pub fn progress_text(p: &MoneyMoneyDbImportProgress) -> String {
@@ -1029,10 +1036,26 @@ mod tests {
             ],
             ..Default::default()
         };
-        let text = db_result_text(&r);
+        let text = db_result_text(&r, true);
         assert!(text.starts_with("Datenimport:"));
         assert!(text.contains("1 von 2 Konten weichen"));
         assert!(text.contains("Tagesgeld Test"));
+        assert!(!text.contains("Girokonto Test"));
+    }
+
+    #[test]
+    fn a_failed_account_check_shows_only_a_count_without_names() {
+        // privacy mode / status line: the warning stays, the account names do not
+        let r = MoneyMoneyDbImportResult {
+            account_checks: vec![
+                db_check("Girokonto Test", true, false),
+                db_check("Tagesgeld Test", false, false),
+            ],
+            ..Default::default()
+        };
+        let text = db_result_text(&r, false);
+        assert!(text.contains("Achtung: 1 von 2 Konten weichen von den importierten Daten ab."));
+        assert!(!text.contains("Tagesgeld Test"));
         assert!(!text.contains("Girokonto Test"));
     }
 
@@ -1046,9 +1069,13 @@ mod tests {
             ],
             ..Default::default()
         };
-        let text = db_result_text(&r);
+        let text = db_result_text(&r, true);
         assert!(!text.contains("Achtung"));
         assert!(!text.contains("weichen"));
-        assert_eq!(text, db_result_text(&MoneyMoneyDbImportResult::default()));
+        assert_eq!(
+            text,
+            db_result_text(&MoneyMoneyDbImportResult::default(), true)
+        );
+        assert_eq!(text, db_result_text(&r, false));
     }
 }

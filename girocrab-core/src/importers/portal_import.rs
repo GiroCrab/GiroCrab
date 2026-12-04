@@ -1546,8 +1546,8 @@ fn eref_of(purpose: &str) -> Option<&str> {
 /// least two imported parts carry the reference of exactly one portal booking and add
 /// up to it exactly, the portal booking becomes a split booking (`transaction_splits`:
 /// the parts' categories, amounts and notes; tags carried over; checked when all parts
-/// were) and the parts are deleted (tombstones, iCloud-safe). Its own category goes
-/// unless set by hand: a split booking is shown by the categories of its parts.
+/// were) and the parts are deleted (tombstones, iCloud-safe). Its own category and its
+/// loan link go, also ones set by hand: a split booking is shown by its parts (#1662).
 /// Parts with splits or documents and parts that don't add up stay as they are,
 /// and so does a whole group with a linked receipt (#590) on one of its parts:
 /// the others could add up by chance without it.
@@ -1701,7 +1701,8 @@ pub(crate) fn merge_imported_split_parts(
         if linked {
             crate::refunds::move_endpoints(db, &endpoints)?;
         }
-        crate::planning::clear_split_category(db, bank_id)?;
+        // the parts carry the categories: no category or loan link of its own, also one set by hand (#1662)
+        crate::planning::enforce_split_rules_for(db, bank_id)?;
         if !bank_checked && parts.iter().all(|p| p.4) {
             db.execute(
                 "UPDATE transactions SET checked = 1, checked_ms = ?2 WHERE id = ?1",
@@ -1846,6 +1847,8 @@ impl Vault {
                 n += resolve_holds(&tx, a, kind == ConnectorKind::AmericanExpress)?;
             }
         }
+        // a hold's category handed to a booking that is split (#1662)
+        crate::planning::enforce_split_rules(&tx)?;
         tx.commit()?;
         if n > 0 {
             crate::depot_debug::log(&format!("portal import: settled {n} pending charge(s)"));
@@ -1879,6 +1882,8 @@ impl Vault {
             } else {
                 0
             };
+            // a hold's category or a manual one next to the merged parts (#1662)
+            crate::planning::enforce_split_rules(&tx)?;
             tx.commit()?;
             if n > 0 {
                 crate::depot_debug::log(&format!("portal import: settled {n} pending charge(s)"));
@@ -2819,6 +2824,59 @@ mod hold_tests {
         let first = uuids(false);
         assert_eq!(first.len(), 2);
         assert_eq!(first, uuids(true));
+    }
+
+    /// #1662: the booking the imported parts merge into keeps no category of its own, also not
+    /// one set by hand: the parts carry the categories.
+    #[test]
+    fn merged_parts_take_the_place_of_a_category_set_by_hand() {
+        let (v, _, _dir) = vault();
+        let account = v
+            .create_offline_account(
+                "Karte".into(),
+                crate::models::AccountKind::Cash,
+                "EUR".into(),
+                0,
+            )
+            .unwrap();
+        let category = v
+            .create_category("Hand".into(), None, "tag".into(), "#123456".into())
+            .unwrap();
+        let db = v.db().unwrap();
+        db.execute_batch(&format!(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, purpose) VALUES
+               ({account}, 'id:REF1234567---1', '2026-01-02', -1000, ''),
+               ({account}, 'mm-1', '2026-01-02', -400, 'EREF: REF1234567'),
+               ({account}, 'mm-2', '2026-01-02', -600, 'EREF: REF1234567');"
+        ))
+        .unwrap();
+        let bank: i64 = db
+            .query_row(
+                "SELECT id FROM transactions WHERE external_id = 'id:REF1234567---1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        drop(db);
+        v.set_transaction_category(bank, Some(category)).unwrap();
+        let db = v.db().unwrap();
+        assert_eq!(merge_imported_split_parts(&db, account).unwrap(), 1);
+        let (own, source): (Option<i64>, String) = db
+            .query_row(
+                "SELECT category_id, category_source FROM transactions WHERE id = ?1",
+                [bank],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((own, source.as_str()), (None, "none"));
+        let parts: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM transaction_splits WHERE transaction_id = ?1",
+                [bank],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(parts, 2);
     }
 
     fn sync(v: &Arc<Vault>, conn: i64, body: &str) -> Result<SyncSummary, CoreError> {

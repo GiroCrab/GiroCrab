@@ -2160,6 +2160,18 @@ fn english(de: &str) -> Option<&'static str> {
             "A split booking needs at least two non-zero parts."
         }
         "Die Teilbeträge sind zu groß." => "The split amounts are too large.",
+        "Vorgemerkte Buchungen lassen sich erst aufteilen, wenn die Bank sie gebucht hat." => {
+            "A pending booking can only be split once the bank has booked it."
+        }
+        "Die Buchung ist einem Darlehen zugeordnet. Heben Sie die Zuordnung auf, bevor Sie sie aufteilen." => {
+            "This booking is assigned to a loan. Remove the assignment before splitting it."
+        }
+        "Die Buchung ist aufgeteilt; ihre Teile haben eigene Kategorien. Entfernen Sie die Aufteilung, um ihr eine Kategorie zu geben." => {
+            "This booking is split; its parts have their own categories. Remove the split to give it a category."
+        }
+        "Aufgeteilte Buchungen lassen sich keinem Darlehen zuordnen. Entfernen Sie zuerst die Aufteilung." => {
+            "A split booking can't be assigned to a loan. Remove the split first."
+        }
         "Diese Erstattungszuordnung ist nicht möglich." => {
             "This refund assignment is not possible."
         }
@@ -2528,6 +2540,12 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Eine andere GiroCrab-Instanz verwendet diesen Socket bereits." => {
             "Another GiroCrab instance already uses this socket."
+        }
+        "Dieser Tresor ist bereits in einer anderen GiroCrab-Instanz geöffnet." => {
+            "This vault is already open in another GiroCrab instance."
+        }
+        "Der Tresor wird gerade noch von einem laufenden Hintergrundvorgang verwendet. Bitte kurz warten und erneut versuchen." => {
+            "The vault is still in use by a running background task. Please wait a moment and try again."
         }
         "Am Socket-Pfad liegt bereits eine andere Datei." => {
             "Another file already exists at the socket path."

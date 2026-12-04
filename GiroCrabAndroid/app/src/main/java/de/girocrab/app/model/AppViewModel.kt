@@ -3,9 +3,19 @@ package de.girocrab.app.model
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.ChallengeKind
+import de.girocrab.app.security.PayeeCheck
+import de.girocrab.app.security.TransferCancel
+import de.girocrab.app.security.TransferChallenge
+import de.girocrab.app.security.TransferOutcome
+import de.girocrab.app.security.TransferRequest
+import de.girocrab.app.security.TransferRun
+import de.girocrab.app.security.TransferStep
+import de.girocrab.app.security.TransferUnknown
 import de.girocrab.app.ui.screens.SepaTransferDraft
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -13,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -61,6 +72,26 @@ data class AppUiState(
      * [error]: the preview runs on every keystroke, and a half-typed pattern is not an app failure.
      */
     val rulePreviewError: String? = null,
+
+    /** A transfer is running: bank roundtrip, TAN wait or polling. */
+    val transferBusy: Boolean = false,
+    /** The bank wants a code, a push approval or a redirect before the order goes out. */
+    val transferChallenge: TransferChallenge? = null,
+    /** Name check (Verification of Payee): the recipient did not confirm. */
+    val transferPayee: PayeeCheck? = null,
+    /** SEPA Instant was declined; nothing was sent and the draft stays in the form. */
+    val transferInstantDeclined: String? = null,
+    /** The order may have been executed and the result is unknown — never resend it. */
+    val transferUnknown: TransferUnknown? = null,
+    /** A cancellation the bank did not confirm; `cancel` again re-checks before anything is resent. */
+    val transferCancelNotice: TransferCancel? = null,
+    /**
+     * The bank took the order but the core could not store the booking. Own field instead of
+     * [error]: the reload after the transfer clears the error line, and this one has to stay (#2311).
+     */
+    val transferSentNotBooked: String? = null,
+    /** One line about the last finished transfer. */
+    val transferDone: String? = null,
 ) {
     val demoActive get() = vaultState == VaultState.Demo
     val isUnlocked get() = vaultState != VaultState.Locked
@@ -218,6 +249,10 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     }
 
     fun lock() {
+        // A running transfer belongs to the vault that is about to be closed: drop the session with
+        // it, and let no late answer of it land in the fresh state (#2311 review). Closing is not a
+        // cancellation — the bank is told nothing here.
+        retireTransfer()
         // Order matters: the handle has to go before the state, because closing fails when the
         // core no longer answers and the lock must not depend on it. The vault file is replaced by
         // "Wiederherstellen" right after this call — an open handle would still hold it.
@@ -264,6 +299,7 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     /** The activity is gone for good; the session handle must not outlive it. */
     override fun onCleared() {
         cleared = true
+        retireTransfer()
         closeOwnVault()
         super.onCleared()
     }
@@ -327,13 +363,17 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
      * (import after an unlock) or the app locked, the result belongs to nobody and is dropped —
      * the same `pinVault`/`isCurrent` shape the Apple client uses.
      */
-    private suspend fun runWrite(what: String, vault: OwnVault, write: (OwnVault) -> Unit): Boolean =
+    private suspend fun runWrite(what: String, vault: OwnVault, write: (OwnVault) -> Unit): WriteOutcome =
         writeLock.withLock {
             _state.update { it.copy(saving = true, error = null) }
             try {
+                // The write and the reload are separate steps (#2311 review): the core can commit and
+                // the snapshot still fail, and telling the user "failed" then invites a second write.
+                var committed = false
                 val outcome: Result<VaultSnapshot> = withContext(Dispatchers.IO) {
                     try {
                         write(vault)
+                        committed = true
                         Result.success(vault.snapshot())
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
@@ -342,18 +382,23 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
                     }
                 }
                 // A lock or a second adoption happened meanwhile: this snapshot belongs to nobody.
-                if (cleared || ownVault !== vault) return@withLock false
+                if (cleared || ownVault !== vault) return@withLock WriteOutcome.Dropped
                 outcome.fold(
                     onSuccess = { snapshot ->
                         ownSnapshot = snapshot
                         // The demo may have replaced the screen while the write ran (`showDemo`):
                         // own data must not land under the demo banner.
                         _state.update { if (it.vaultState == VaultState.Own) it.copy(data = snapshot) else it }
-                        true
+                        WriteOutcome.Written
                     },
                     onFailure = { e ->
-                        _state.update { it.copy(error = errorText(what, e)) }
-                        false
+                        if (committed) {
+                            _state.update { it.copy(error = staleText(what, e)) }
+                            WriteOutcome.WrittenStaleSnapshot
+                        } else {
+                            _state.update { it.copy(error = errorText(what, e)) }
+                            WriteOutcome.Failed
+                        }
                     },
                 )
             } finally {
@@ -363,12 +408,32 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
             }
         }
 
+    /** What became of one core write, so a caller can tell "saved, list stale" from "not saved". */
+    private enum class WriteOutcome {
+        /** Written and reloaded: `data` is the core's current state. */
+        Written,
+
+        /** The core committed, only the reload failed: the visible list is stale. */
+        WrittenStaleSnapshot,
+
+        /** Written, but the vault was locked or replaced meanwhile — dropped on purpose. */
+        Dropped,
+
+        /** The write itself failed; the reason is in `state.error`. */
+        Failed,
+    }
+
     /** Core ids are numeric; a demo id here would write to the wrong row, so it fails loudly. */
     private fun coreId(id: String): Long =
         id.toLongOrNull() ?: throw IllegalStateException("„$id“ ist keine Kern-Id")
 
     private fun errorText(what: String, e: Throwable): String =
         "$what fehlgeschlagen: " + (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
+
+    /** The write landed, only the reload did not — a retry would write a second time. */
+    private fun staleText(what: String, e: Throwable): String =
+        "$what: gespeichert, aber die Liste ist veraltet — " +
+            (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
 
     fun setCategory(bookingId: String, categoryId: String?) = writeThrough(
         "Kategorie speichern",
@@ -423,6 +488,297 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
                 accounts = d.accounts.map { if (it.id == draft.accountId) it.copy(balanceCents = it.balanceCents + amount) else it },
             )
         }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // SEPA-Überweisung über den Kern (#1430). Der Kern führt die Zustandsmaschine
+    // (`begin_transfer` → `start` → `submit_code`/`poll`/`confirm_payee`), prüft die Eingaben
+    // selbst und bucht am Ende; die App zeigt nur die Schritte und lädt neu.
+    // ---------------------------------------------------------------------------------------
+
+    private var activeTransfer: TransferRun? = null
+
+    /**
+     * Counts up on every start, on a lock and on teardown. A late answer of an older run therefore
+     * finds no open run and writes nothing into the fresh state (#2311 review).
+     */
+    private var transferGeneration = 0
+
+    /** Der laufende Überweisungslauf; die Tests warten darauf wie auf [lastWrite]. */
+    var lastTransfer: Job? = null
+
+    /**
+     * Starts a transfer. Without a vault (demo) the booking is only marked locally, as before — the
+     * demo has no core and therefore no bank. The core validates the request itself; its message is
+     * what the user sees when something is wrong with IBAN, amount or purpose.
+     */
+    fun startTransfer(draft: SepaTransferDraft, pin: String = "") {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            submitTransfer(draft)
+            _state.update {
+                it.copy(transferDone = "Demo-Tresor: Überweisung nur vorgemerkt — es wurde nichts gesendet.")
+            }
+            return
+        }
+        // `transferBusy` alone is too little (#2311 review): after an unconfirmed cancel, or while a
+        // code or the name check waits for the user, the run is open without the app being busy. A
+        // second start would replace its handle and leave the bank's order unreachable.
+        if (_state.value.transferBusy || activeTransfer != null) {
+            _state.update { it.copy(error = "Es läuft bereits eine Überweisung.") }
+            return
+        }
+        val accountId = draft.accountId.toLongOrNull()
+        if (accountId == null) {
+            _state.update { it.copy(error = "Diese Überweisung braucht ein Konto aus dem Tresor.") }
+            return
+        }
+        val request = TransferRequest(
+            accountId = accountId,
+            recipientName = draft.recipient.trim(),
+            recipientIban = draft.iban.filter { !it.isWhitespace() },
+            // The BIC is optional since IBAN-only SEPA; the core derives it when the bank can.
+            recipientBic = null,
+            amountCents = draft.amountCents,
+            purpose = draft.purpose.trim(),
+            instant = draft.instant,
+            executionDate = draft.executionDate?.toString(),
+        )
+        _state.update {
+            it.copy(
+                transferBusy = true,
+                error = null,
+                transferDone = null,
+                transferChallenge = null,
+                transferPayee = null,
+                transferInstantDeclined = null,
+                transferUnknown = null,
+                transferSentNotBooked = null,
+            )
+        }
+        val generation = ++transferGeneration
+        lastTransfer = viewModelScope.launch {
+            try {
+                val run = withContext(Dispatchers.IO) { vault.beginTransfer(request, pin, demo = false) }
+                activeTransfer = run
+                // The earlier "cancel not confirmed" notice only ends when this run really began: a
+                // refused start leaves it standing (#2311 review).
+                _state.update { it.copy(transferCancelNotice = null) }
+                driveTransfer(run, run.start(), vault, generation)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == transferGeneration) failTransfer(e)
+            }
+        }
+    }
+
+    /** The TAN (or the pasted redirect result) the user typed. */
+    fun submitTransferCode(code: String) {
+        val run = activeTransfer ?: return
+        if (code.isBlank()) return
+        _state.update { it.copy(transferBusy = true, error = null) }
+        val generation = transferGeneration
+        lastTransfer = viewModelScope.launch {
+            try {
+                driveTransfer(run, run.submitCode(code), ownVault, generation)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == transferGeneration) failTransfer(e)
+            }
+        }
+    }
+
+    /** Name check said "no match": send anyway (the bank then asks for the approval). */
+    fun confirmTransferPayee() {
+        val run = activeTransfer ?: return
+        _state.update { it.copy(transferBusy = true, transferPayee = null) }
+        val generation = transferGeneration
+        lastTransfer = viewModelScope.launch {
+            try {
+                driveTransfer(run, run.confirmPayee(), ownVault, generation)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == transferGeneration) failTransfer(e)
+            }
+        }
+    }
+
+    /**
+     * Cancels the running transfer. Only a confirmed cancellation means nothing was sent; every other
+     * answer only says "retry" — the core re-checks with the bank before it would resend anything.
+     */
+    fun cancelTransfer() {
+        val run = activeTransfer ?: return
+        _state.update { it.copy(transferBusy = true) }
+        val generation = transferGeneration
+        lastTransfer = viewModelScope.launch {
+            try {
+                when (val outcome = run.cancel()) {
+                    is TransferCancel.Cancelled -> {
+                        closeTransfer()
+                        _state.update {
+                            it.copy(
+                                transferBusy = false,
+                                transferChallenge = null,
+                                transferPayee = null,
+                                transferCancelNotice = null,
+                                transferDone = "Überweisung abgebrochen — es wurde nichts gesendet.",
+                            )
+                        }
+                    }
+                    else -> _state.update {
+                        it.copy(transferBusy = false, transferCancelNotice = outcome, transferChallenge = null)
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == transferGeneration) failTransfer(e)
+            }
+        }
+    }
+
+    /** Closes the sheet without touching a running session (the transfer keeps its own state). */
+    fun dismissTransfer() = _state.update {
+        it.copy(
+            transferChallenge = null,
+            transferPayee = null,
+            transferInstantDeclined = null,
+            transferCancelNotice = null,
+            transferUnknown = null,
+            transferSentNotBooked = null,
+            transferDone = null,
+        )
+    }
+
+    /**
+     * Walks the core's state machine until it reaches something the user has to see. Polling steps
+     * (push approval, longer downloads) wait for the bank instead of asking the user to do anything.
+     */
+    private suspend fun driveTransfer(
+        run: TransferRun,
+        first: TransferStep,
+        vault: OwnVault?,
+        generation: Int,
+    ) {
+        var step = first
+        while (true) {
+            // The vault was locked or the ViewModel torn down meanwhile: this run belongs to nobody
+            // any more and must not paint its steps into the fresh state (#2311 review).
+            if (generation != transferGeneration) return
+            when (val current = step) {
+                is TransferStep.NeedsChallenge -> {
+                    _state.update { it.copy(transferChallenge = current.challenge, transferPayee = null) }
+                    if (current.challenge.kind != ChallengeKind.PUSH && current.challenge.kind != ChallengeKind.PROGRESS) {
+                        _state.update { it.copy(transferBusy = false) }
+                        return
+                    }
+                    step = pollUntilAnswered(run, current.challenge)
+                }
+                is TransferStep.StillWaiting -> step = pollUntilAnswered(run, current.challenge)
+                is TransferStep.NeedsPayeeConfirmation -> {
+                    _state.update {
+                        it.copy(transferBusy = false, transferChallenge = null, transferPayee = current.check)
+                    }
+                    return
+                }
+                is TransferStep.Finished -> {
+                    finishTransfer(current.outcome, vault)
+                    return
+                }
+                is TransferStep.InstantDeclined -> {
+                    // Nothing was sent: the draft stays, the form can offer a normal transfer.
+                    closeTransfer()
+                    _state.update {
+                        it.copy(transferBusy = false, transferChallenge = null, transferInstantDeclined = current.reason)
+                    }
+                    return
+                }
+                is TransferStep.OutcomeUnknown -> {
+                    closeTransfer()
+                    _state.update {
+                        it.copy(
+                            transferBusy = false,
+                            transferChallenge = null,
+                            transferUnknown = TransferUnknown(current.reason, current.endToEndId),
+                        )
+                    }
+                    // The core stored a booking marked "Status unklar" unless that write failed too.
+                    if (vault != null) runWrite("Überweisung laden", vault) { }
+                    return
+                }
+            }
+        }
+    }
+
+    /** Waits the interval the bank asked for, then polls until the answer is not "still waiting". */
+    private suspend fun pollUntilAnswered(run: TransferRun, challenge: TransferChallenge): TransferStep {
+        val interval = challenge.pollIntervalSeconds.coerceIn(1, 30) * 1_000L
+        val expiresAt = challenge.expiresInSeconds?.let { System.currentTimeMillis() + it * 1_000L }
+        while (true) {
+            delay(interval)
+            // Ask before looking at the clock (#2311 review): the core's last poll is where an
+            // approval becomes Finished, InstantDeclined or OutcomeUnknown. Expiring before it would
+            // tell the user to start again although the bank may have taken the order.
+            val step = run.poll()
+            if (step !is TransferStep.StillWaiting) return step
+            if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
+                // Not a success and not a failure of the app: the bank stopped waiting.
+                throw IllegalStateException("Die Freigabe ist abgelaufen. Bitte die Überweisung neu starten.")
+            }
+            _state.update { it.copy(transferChallenge = step.challenge) }
+        }
+    }
+
+    private suspend fun finishTransfer(outcome: TransferOutcome, vault: OwnVault?) {
+        closeTransfer()
+        val booked = outcome.recordError == null
+        _state.update {
+            it.copy(
+                transferBusy = false,
+                transferChallenge = null,
+                transferPayee = null,
+                transferCancelNotice = null,
+                // A booked transfer gets the success line; an unbooked one must not look like it.
+                transferDone = when {
+                    !booked -> null
+                    outcome.instant -> "Echtzeitüberweisung freigegeben und vorgemerkt"
+                    else -> "Überweisung freigegeben und vorgemerkt"
+                },
+                // The order went out but storing it failed: no booking exists, and it must not be sent
+                // again — the core says so in `record_error`. Own field, because the reload below
+                // clears `error` (#2311 review).
+                transferSentNotBooked = outcome.recordError?.let { reason -> "Gesendet, aber nicht gebucht: $reason" },
+            )
+        }
+        if (vault != null) runWrite("Überweisung laden", vault) { }
+    }
+
+    private fun failTransfer(e: Throwable) {
+        closeTransfer()
+        _state.update {
+            it.copy(transferBusy = false, transferChallenge = null, transferPayee = null, error = errorText("Überweisung", e))
+        }
+    }
+
+    private fun closeTransfer() {
+        runCatching { activeTransfer?.close() }
+        activeTransfer = null
+    }
+
+    /**
+     * Gives up the running session without asking the bank anything: a lock or a dead ViewModel must
+     * not report a cancellation it never received (#2311 review). The generation bump makes every
+     * late answer of that run write nothing, and the cancelled job stops the polling loop.
+     */
+    private fun retireTransfer() {
+        transferGeneration++
+        lastTransfer?.cancel()
+        lastTransfer = null
+        closeTransfer()
     }
 
     /**
@@ -502,12 +858,13 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
             }
             return
         }
-        val draft = withNextPriorityIfNew(rule)
         lastWrite = viewModelScope.launch {
             var savedId: Long? = null
             var applyFailure: Throwable? = null
             runWrite("Regel speichern", vault) { v ->
-                val id = v.saveRule(VaultSnapshotMapper.coreRule(draft))
+                // The priority is allocated inside the write lock (#2311 review): two queued new rules
+                // would otherwise read the same maximum and both end up on `max + 10`.
+                val id = v.saveRule(VaultSnapshotMapper.coreRule(withNextPriorityIfNew(rule)))
                 savedId = id
                 applyFailure = applyQuietly(v, id, onlyUncategorized = false)
             }
@@ -547,14 +904,18 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
             _state.update { it.copy(error = "Regeln anwenden braucht den eigenen Tresor") }
             return
         }
-        val draft = withNextPriorityIfNew(rule)
         val session = ruleEditorSession
+        // A new attempt starts from nothing (#2311 review): the count of the previous one must not
+        // stand next to the error of this one.
+        _state.update { it.copy(ruleApplied = null) }
         lastWrite = viewModelScope.launch {
             var savedId: Long? = null
             var changed = 0
             var applyFailure: Throwable? = null
-            val ok = runWrite("Regel anwenden", vault) { v ->
-                val id = v.saveRule(VaultSnapshotMapper.coreRule(draft))
+            val outcome = runWrite("Regel anwenden", vault) { v ->
+                // Priority inside the write lock (#2311 review): two queued drafts would otherwise
+                // both read the same maximum.
+                val id = v.saveRule(VaultSnapshotMapper.coreRule(withNextPriorityIfNew(rule)))
                 savedId = id
                 applyFailure = try {
                     changed = v.applyRule(id, onlyUncategorized = true)
@@ -565,15 +926,19 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
                     e
                 }
             }
-            // The core committed the save even when the reload behind it failed (`ok` false): the
-            // editor still needs the id, or the next apply would create the rule a second time.
+            // The core committed the save even when the reload behind it failed: the editor still
+            // needs the id, or the next apply would create the rule a second time (#2311 review).
             val id = savedId
-            if (id == null || !isCurrent(vault)) return@launch
+            if (id == null || !isCurrent(vault) || outcome == WriteOutcome.Dropped) return@launch
             reportApplyFailure(applyFailure)
             // The editor was closed meanwhile: the next one must not adopt this rule.
             if (session != ruleEditorSession) return@launch
             _state.update { it.copy(ruleSavedId = id.toString()) }
-            if (ok && applyFailure == null) _state.update { it.copy(ruleApplied = changed) }
+            // The count is the core's answer to the apply, so a stale snapshot does not spoil it —
+            // only a failed write or a failed apply leaves it empty.
+            if (outcome != WriteOutcome.Failed && applyFailure == null) {
+                _state.update { it.copy(ruleApplied = changed) }
+            }
         }
     }
 
@@ -591,6 +956,9 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         previewJob?.cancel()
         _state.update { it.copy(rulePreviewLoading = true, rulePreviewError = null) }
         previewJob = viewModelScope.launch {
+            // The native call cannot be interrupted, so a superseded preview still returns here. It
+            // must not paint its error over the newer preview or stop its spinner (#2311 review).
+            suspend fun stillCurrent(): Boolean = kotlinx.coroutines.currentCoroutineContext().isActive
             // Inside the write lock: a preview must not read the vault while a write is reloading it.
             val rows = withContext(Dispatchers.IO) {
                 writeLock.withLock {
@@ -600,15 +968,17 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
                         throw e
                     } catch (e: Exception) {
                         // A half-typed regex is not an app failure: the editor says why, quietly.
-                        _state.update {
-                            it.copy(rulePreviewError = errorText("Vorschau", e), rulePreviewLoading = false)
+                        if (stillCurrent()) {
+                            _state.update {
+                                it.copy(rulePreviewError = errorText("Vorschau", e), rulePreviewLoading = false)
+                            }
                         }
                         null
                     }
                 }
             }
             if (rows == null) return@launch
-            if (cleared || ownVault !== vault) return@launch
+            if (cleared || ownVault !== vault || !stillCurrent()) return@launch
             _state.update { it.copy(rulePreview = rows, rulePreviewLoading = false, rulePreviewError = null) }
         }
     }

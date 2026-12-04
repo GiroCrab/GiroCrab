@@ -1,5 +1,6 @@
 [workspace]
 members = ["girocrab-core", "girocrab-mcp", "uniffi-bindgen", "tools/gen-bic-directory"]
+exclude = ["girocrab-core/fuzz"]
 resolver = "3"
 
 [workspace.package]

@@ -466,6 +466,105 @@ final class CloudSyncTests: XCTestCase {
         XCTAssertFalse(sync.hasAutoVaultForTesting, "automatic sync must not hold the locked vault")
     }
 
+    /// Runs `body` with iCloud Sync enabled against `folder` and restores shared defaults afterwards.
+    @MainActor
+    private func withCloudSyncTestEnv(folder: URL, _ body: () async throws -> Void) async throws {
+        let sync = CloudSyncManager.shared
+        let wasEnabled = sync.isEnabled
+        if !wasEnabled { sync.isEnabled = true }
+        sync.setFolderForTesting(folder)
+        let realDataKey = "girocrab.hasRealData"
+        let savedRealData = AppDefaults.store.object(forKey: realDataKey)
+        defer {
+            sync.setFolderForTesting(nil)
+            sync.stopAutoSync()
+            if sync.isEnabled != wasEnabled { sync.isEnabled = wasEnabled }
+            if let savedRealData {
+                AppDefaults.store.set(savedRealData, forKey: realDataKey)
+            } else {
+                AppDefaults.store.removeObject(forKey: realDataKey)
+            }
+        }
+        try await body()
+    }
+
+    /// Background sync completing while the user explicitly switched to Demo
+    /// must not yank them back to the own vault.
+    @MainActor
+    func test_sync_does_not_switch_back_from_explicit_demo() async throws {
+        let folder = try tempDir()
+        let (v, _) = try device(folder, seeded: true)
+        try await withCloudSyncTestEnv(folder: folder) {
+            let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+            defer { model.stopAutoSync() }
+            model.vaultState = .unlocking
+            await model.adoptOpenedOwnVault(v, isEmpty: false)
+            model.stopAutoSync()
+            model.showDemo()
+            XCTAssertTrue(model.demoActive)
+
+            let ran = await model.performSyncOrAutoAdopt(vault: v)
+            XCTAssertTrue(ran)
+
+            XCTAssertTrue(model.demoActive, "explicit Demo must stay active after background sync")
+            XCTAssertTrue(model.vault !== v)
+        }
+    }
+
+    /// Empty-vault startup fallback to Demo must not switch vaults while a sheet
+    /// is open, and should adopt once Settings closes (`settingsDismissed()`).
+    @MainActor
+    func test_sync_defers_empty_fallback_adoption_while_sheet_is_open() async throws {
+        let folder = try tempDir()
+        let peer = try device(folder, seeded: true)
+        XCTAssertTrue(try peer.1.write(vault: peer.0).wrote)
+        let (v, _) = try device(folder, seeded: false)
+        try await withCloudSyncTestEnv(folder: folder) {
+            let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+            defer { model.stopAutoSync() }
+            model.vaultState = .unlocking
+            await model.adoptOpenedOwnVault(v, isEmpty: true)
+            XCTAssertTrue(model.demoActive)
+            model.showSettings = true
+
+            let ran = await model.performSyncOrAutoAdopt(vault: v)
+            XCTAssertTrue(ran)
+
+            XCTAssertGreaterThan(try v.accountCount(), 0, "peer data should still be merged into ownVault")
+            XCTAssertTrue(model.demoActive, "must not force-switch while a sheet is open")
+            XCTAssertTrue(model.showSettings)
+
+            model.showSettings = false
+            model.settingsDismissed()
+
+            XCTAssertFalse(model.demoActive, "once Settings closes, deferred fallback adoption should proceed")
+            XCTAssertTrue(model.vault === v)
+        }
+    }
+
+    /// Secondary device: empty-vault startup fallback still auto-adopts when iCloud
+    /// brings real data and the user is not in a sheet/draft.
+    @MainActor
+    func test_sync_auto_adopts_empty_fallback_when_idle() async throws {
+        let folder = try tempDir()
+        let peer = try device(folder, seeded: true)
+        XCTAssertTrue(try peer.1.write(vault: peer.0).wrote)
+        let (v, _) = try device(folder, seeded: false)
+        try await withCloudSyncTestEnv(folder: folder) {
+            let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+            defer { model.stopAutoSync() }
+            model.vaultState = .unlocking
+            await model.adoptOpenedOwnVault(v, isEmpty: true)
+            XCTAssertTrue(model.demoActive)
+
+            let ran = await model.performSyncOrAutoAdopt(vault: v)
+            XCTAssertTrue(ran)
+
+            XCTAssertFalse(model.demoActive, "idle empty-vault fallback should auto-adopt synced ownVault")
+            XCTAssertTrue(model.vault === v)
+        }
+    }
+
     /// Holds the next automatic run inside `inFlight` until released; turns
     /// iCloud Sync on for the test (the manager reads it from its defaults).
     @MainActor

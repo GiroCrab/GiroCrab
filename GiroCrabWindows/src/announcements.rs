@@ -8,6 +8,7 @@ use serde_json::Value;
 
 const BUNDLED_JSON: &[u8] = include_bytes!("../../policy/announcements.json");
 const BUNDLED_SIG: &[u8] = include_bytes!("../../policy/announcements.json.sig");
+const BUNDLED_PQ_SIG: &[u8] = include_bytes!("../../policy/announcements.json.mldsa65.sig");
 #[allow(dead_code)]
 pub const DISMISSED_KEY: &str = "announcements.dismissed";
 
@@ -57,8 +58,15 @@ fn localized(v: &Value, lang: &str) -> String {
 }
 
 /// Applicable announcements for `version` on `today` (`YYYY-MM-DD`), in file order.
-fn evaluate(json: &[u8], sig: &[u8], version: &str, today: &str, lang: &str) -> Vec<Announcement> {
-    if !crate::policy::verify(json, sig) {
+fn evaluate(
+    json: &[u8],
+    sig: &[u8],
+    pq_sig: &[u8],
+    version: &str,
+    today: &str,
+    lang: &str,
+) -> Vec<Announcement> {
+    if !crate::policy::verify(json, sig, pq_sig) {
         return vec![];
     }
     let Some(doc) = serde_json::from_slice::<Document>(json)
@@ -93,7 +101,14 @@ fn evaluate(json: &[u8], sig: &[u8], version: &str, today: &str, lang: &str) -> 
 }
 
 pub fn current(version: &str, today: &str, lang: &str) -> Vec<Announcement> {
-    evaluate(BUNDLED_JSON, BUNDLED_SIG, version, today, lang)
+    evaluate(
+        BUNDLED_JSON,
+        BUNDLED_SIG,
+        BUNDLED_PQ_SIG,
+        version,
+        today,
+        lang,
+    )
 }
 
 pub fn dismissed_ids(setting: &str) -> Vec<String> {
@@ -124,6 +139,11 @@ mod tests {
 
     #[test]
     fn bundled_file_verifies_and_filters_by_date_and_version() {
+        assert!(crate::policy::verify(
+            BUNDLED_JSON,
+            BUNDLED_SIG,
+            BUNDLED_PQ_SIG
+        ));
         let v = current("0.8.0", "2026-11-20", "de");
         assert!(v.iter().all(|a| !a.title.is_empty()));
         assert!(current("0.8.0", "2030-01-01", "de").is_empty());
@@ -134,7 +154,7 @@ mod tests {
     fn tampered_file_shows_nothing() {
         let mut j = BUNDLED_JSON.to_vec();
         j.push(b' ');
-        assert!(evaluate(&j, BUNDLED_SIG, "0.8.0", "2026-11-20", "de").is_empty());
+        assert!(evaluate(&j, BUNDLED_SIG, BUNDLED_PQ_SIG, "0.8.0", "2026-11-20", "de").is_empty());
     }
 
     #[test]

@@ -209,6 +209,7 @@ fn main() {
     // the parts of one booking count differently.
     let every = env_usize("SPLITS", 0);
     let mut split = 0;
+    let mut split_ids = std::collections::HashSet::new();
     if every > 0 {
         let neutral = cats
             .iter()
@@ -233,7 +234,8 @@ fn main() {
                 amount_cents,
                 note: String::new(),
             };
-            vault
+            // pending bookings and loan payments linked by hand can't be split (#1662)
+            if vault
                 .set_transaction_splits(
                     b.id,
                     vec![
@@ -241,8 +243,11 @@ fn main() {
                         part(neutral, b.amount_cents - half),
                     ],
                 )
-                .unwrap();
-            split += 1;
+                .is_ok()
+            {
+                split += 1;
+                split_ids.insert(b.id);
+            }
         }
     }
     println!(
@@ -256,7 +261,13 @@ fn main() {
         println!("vault written: {out}");
         return;
     }
-    let b = all.transactions[0].clone();
+    // the newest booking that is not split: a split one gets no category of its own (#1662)
+    let b = all
+        .transactions
+        .iter()
+        .find(|t| !split_ids.contains(&t.id))
+        .unwrap()
+        .clone();
     let (c1, c2) = (cats[3].id, cats[5].id);
 
     // The UI's list filter: newest 3000 bookings, all accounts, current period.

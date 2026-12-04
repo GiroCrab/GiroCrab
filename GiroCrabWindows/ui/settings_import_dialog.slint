@@ -29,6 +29,7 @@ export global SettingsImportState {
     callback run-import();
     in-out property <string> db-password;
     in property <string> db-info;
+    in-out property <string> db-info-named;
     in property <bool> db-ready: false;
     callback pick-db();
     callback run-db();
@@ -165,6 +166,7 @@ component Rows inherits Rectangle {
 }
 
 export component SettingsImportPanel inherits VerticalLayout {
+    in property <bool> privacy;
     in property <color> ink;
     in property <color> muted;
     in property <color> line;
@@ -204,7 +206,10 @@ export component SettingsImportPanel inherits VerticalLayout {
             Button { text: "Importieren"; primary: true; enabled: !SettingsImportState.busy && SettingsImportState.db-ready; clicked => { SettingsImportState.run-db(); } }
             Button { text: "Abbrechen"; enabled: SettingsImportState.busy && SettingsImportState.show-progress; clicked => { SettingsImportState.cancel-db(); } }
         }
-        Info { text: SettingsImportState.db-info; ink: root.muted; }
+        Info {
+            text: root.privacy || SettingsImportState.db-info-named == "" ? SettingsImportState.db-info : SettingsImportState.db-info-named;
+            ink: root.muted;
+        }
         if SettingsImportState.show-progress: Rectangle {
             height: 8px;
             border-radius: 4px;
