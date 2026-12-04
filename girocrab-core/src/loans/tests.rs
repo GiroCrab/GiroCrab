@@ -1,6 +1,6 @@
 use super::*;
 
-fn setup(anchor: &str, balance: i64, ppm: Option<i64>, expr: &str) -> LoanSetup {
+pub(super) fn setup(anchor: &str, balance: i64, ppm: Option<i64>, expr: &str) -> LoanSetup {
     LoanSetup {
         name: "Autokredit".into(),
         original_cents: Some(15_000_00),
@@ -11,7 +11,7 @@ fn setup(anchor: &str, balance: i64, ppm: Option<i64>, expr: &str) -> LoanSetup 
     }
 }
 
-fn temp_vault() -> (Arc<Vault>, crate::test_support::TempDir) {
+pub(super) fn temp_vault() -> (Arc<Vault>, crate::test_support::TempDir) {
     let dir = crate::test_support::TempDir::new("girocrab-loans");
     let p = dir.join("loans.db");
     let v = Vault::open(p.to_string_lossy().to_string(), vec![7u8; 32]).unwrap();
@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 /// Giro account with three car-loan rates, a supermarket booking and a
 /// salary; returns (giro id, [rate ids], rewe id).
-fn seed(v: &Vault) -> (i64, Vec<i64>, i64) {
+pub(super) fn seed(v: &Vault) -> (i64, Vec<i64>, i64) {
     let db = v.db().unwrap();
     db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
         .unwrap();

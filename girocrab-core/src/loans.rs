@@ -24,6 +24,8 @@ use crate::schema::has_table;
 use crate::search_expr::SearchExpr;
 use crate::vault::{LIVE_BOOKINGS_SQL, Vault, sql_int_list};
 
+pub use plan::{LoanSchedule, LoanScheduleInput, LoanSchedulePeriod, loan_schedule_for};
+
 pub(crate) const LOAN_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS loan_terms (
     account_id           INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
@@ -930,5 +932,8 @@ pub(crate) fn link_map(conn: &Connection) -> CoreResult<HashMap<i64, i64>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+mod plan;
+#[cfg(test)]
+mod plan_tests;
 #[cfg(test)]
 mod tests;
