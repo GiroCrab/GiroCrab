@@ -770,7 +770,8 @@ struct WealthView: View {
                     Text(Money.format(total)).sensitive(.amounts).appFont(.headline).monospacedDigit()
                 }
                 Divider()
-                ForEach(accounts.sorted { abs($0.balanceCents) > abs($1.balanceCents) }, id: \.id) { a in
+                VStack(spacing: 0) {
+                ForEach(Array(accounts.sorted { abs($0.balanceCents) > abs($1.balanceCents) }.enumerated()), id: \.element.id) { i, a in
                     Button { model.interactiveSidebarSelection = .account(a.id) } label: {
                         HStack {
                             Image(systemName: a.sfSymbol).foregroundStyle(tint).frame(width: 20)
@@ -790,9 +791,13 @@ struct WealthView: View {
                             Image(systemName: "chevron.right").appFont(.caption, weight: .semibold)
                                 .foregroundStyle(Theme.tertiary)
                         }
+                        .padding(.vertical, 5).padding(.horizontal, 6)
+                        // alternating row tints of the colour style, like the booking list
+                        .background(i % 2 == 1 ? Theme.rowAlternate : Theme.row, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                }
                 }
             }
             .card(padding: 18)

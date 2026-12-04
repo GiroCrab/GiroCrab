@@ -52,6 +52,16 @@ gleich anfühlen:
 Der Seitenrahmen (`AssetAccountFrame`) gibt die Slots vor (Kopf, Kennzahlen, Analyse, Inhalt) und entscheidet
 anhand der verfügbaren Breite zwischen breitem und kompaktem Layout – nicht anhand der Plattform.
 
+**Farbgebung (macOS, wie die Buchungsliste, `docs/BUCHUNGSLISTE_UI.md` › Kopfbereich):** Kopf, Kennzahlen und
+Zusammensetzung von Depot und Sachwerte-Konto liegen auf dem farbigen Kopfband (`.headerBand()`, Farbstil bzw. die
+Farbe aus dem Paletten-Symbol rechts in der Fußzeile des Kopfs; dieselbe Einstellung wie in der Buchungsliste). Der
+Kopf liegt flach auf dem Band; Kennzahlen und Zusammensetzung sind ein leichter Schleier im Ton des Bands
+(`bandCardSurface`), keine deckenden Karten. Texte auf dem Band nehmen die kontrastreichen Band-Farben (`BandText`),
+der Wertverlauf ist auf dunklem Band weiß. Darunter folgt der graue Fenstergrund (`Theme.systemBackground`) mit der
+Tabelle. Tabellenzeilen (Positionen, verkaufte Positionen, Aktivitäten, Depotliste in `Vermögen › Wertpapiere`)
+wechseln zwischen `Theme.row` und `Theme.rowAlternate`; Spaltenkopf und Summenzeile liegen im Tagesband
+(`Theme.dayBand`). iPhone/iPad: kein Kopfband, die Zeilenfarben gelten.
+
 ## Rechenlogik (rein, getestet)
 
 Alle Zahlen kommen aus `DepotMetrics.swift` und werden in `DepotMetricsTests` geprüft; Views rechnen nicht selbst.

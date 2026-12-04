@@ -146,14 +146,15 @@ struct DepotActivitiesView: View {
                     Color.clear.frame(width: linkW)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 8)
+                // column row in the day band's colour, like the booking list's day headers
+                .background(Theme.dayBand)
                 Rectangle().fill(Theme.border).frame(height: 1)
             }
             LazyVStack(spacing: 0) {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { i, t in
-                    if wide { wideRow(t) } else { narrowRow(t) }
-                    if i < shown.count - 1 {
-                        Rectangle().fill(Theme.border.opacity(0.7)).frame(height: 1).padding(.leading, 14)
-                    }
+                    Group { if wide { wideRow(t) } else { narrowRow(t) } }
+                        // alternating row tints of the colour style, like the booking list
+                        .background(i % 2 == 1 ? Theme.rowAlternate : Theme.row)
                 }
             }
         }
