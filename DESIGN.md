@@ -202,6 +202,8 @@ Nur noch in Ansichten außerhalb der Hauptspalten. `.card()` (`Formatting.swift`
 
 Seitenleiste: Zeilen mindestens `34 * scale` hoch; Salden rechts in `subheadline` mit
 `monospacedDigit`, Name kürzt sich. Gruppen- und Bereichssummen in derselben Spalte.
+Konten stehen in jeder Gruppierung („Gruppen“, „Banken“, „Kontoart“) eine Stufe (`DisclosureChevron.indentStep`,
+12 pt) rechts vom Symbol ihres Ordners, wie Untergruppen unter ihrer Gruppe; die Ordnerzeilen selbst bleiben links.
 
 ### Sensible Inhalte
 

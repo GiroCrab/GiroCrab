@@ -335,8 +335,8 @@ struct SidebarView: View {
                 #endif
             ForEach(open ? listed : []) { account in
                 accountRow(account)
-                    // icon on the section header's icon axis, as under „Gruppen“ (#1534)
-                    .padding(.leading, DisclosureChevron.iconInset)
+                    // one step in from the section header's icon, as under „Gruppen“ and „Banken“
+                    .padding(.leading, DisclosureChevron.accountInset)
             }
             }
         }
@@ -374,8 +374,8 @@ struct SidebarView: View {
                 #endif
                 ForEach(open ? listed : []) { account in
                     accountRow(account)
-                        // icon on the bank header's icon axis, as under „Gruppen“ (#1534)
-                        .padding(.leading, DisclosureChevron.iconInset)
+                        // one step in from the bank header's icon, as under „Gruppen“ and „Kontoart“
+                        .padding(.leading, DisclosureChevron.accountInset)
                 }
             }
         }
@@ -420,9 +420,9 @@ struct SidebarView: View {
                     Text(emptyHint)
                         .appFont(.caption)
                         .foregroundStyle(Theme.tertiary)
-                        .padding(.leading, 33 + indent)
+                        .padding(.leading, emptyHintInset + indent)
                         // an account goes here; a group into the group (header lights up)
-                        .modifier(DropSlot(key: "e:" + group.uuid, inset: 33 + indent, line: $dropLine, edge: { _ in
+                        .modifier(DropSlot(key: "e:" + group.uuid, inset: emptyHintInset + indent, line: $dropLine, edge: { _ in
                             if let dragged = GroupDrag.draggedGroup {
                                 return model.canDropGroup(dragged, on: group, into: true) ? .into : nil
                             }
@@ -444,13 +444,16 @@ struct SidebarView: View {
                     }, perform: { items, edge in
                         handleDrop(items, into: group, row: i, edge: edge)
                     }, intoKey: "g:" + group.uuid))
-                        // icon on the group header's icon axis (behind the chevron column)
-                        .padding(.leading, DisclosureChevron.iconInset + indent)
+                        // one step in from the group header's icon, like a subgroup
+                        .padding(.leading, DisclosureChevron.accountInset + indent)
                         .draggable(GroupDrag.account(account.id))
                 }
             }
         }
     }
+
+    /// Leading offset of the „no accounts“ hint of an empty group: on the accounts' indent, like the rows it stands for.
+    private var emptyHintInset: CGFloat { DisclosureChevron.accountInset + 4 }
 
     /// The account a confirmation dialog is about: its row stays highlighted (#668).
     private var dialogAccountID: Int64? {
@@ -761,8 +764,12 @@ struct DisclosureChevron: View {
     static let width: CGFloat = leadingSlotWidth
     /// Gap between the chevron column and the icon (HStack spacing of the headers).
     static let gap: CGFloat = 5
-    /// Leading offset of an account row: its icon sits on the headers' icon axis.
+    /// Leading offset of a row whose icon sits on the headers' icon axis.
     static let iconInset: CGFloat = width + gap
+    /// Leading offset of an account under its folder (group, bank or kind section): one
+    /// `indentStep` in from the header's icon, so it reads as that folder's child, like a
+    /// subgroup under „Gruppen“. Fixed like `indentStep`: it holds no text.
+    static let accountInset: CGFloat = iconInset + indentStep
     let open: Bool
     var body: some View {
         Image(systemName: open ? "chevron.down" : "chevron.right")
