@@ -288,6 +288,19 @@ Sheet {
         actionTitle: qsTr("Umstellen")
         onConfirmed: { const id = sheet.connection.id; sheet.close(); AppModel.switchComdirectAccess(id) }
     }
+    // ConnectionsUI.swift › „Dokumente neu einsortieren?“
+    property bool resorting: false
+    ConfirmDialog {
+        id: confirmResort
+        destructive: false
+        heading: qsTr("Dokumente neu einsortieren?")
+        message: qsTr("GiroCrab prüft die vorhandenen Belege dieses Bankzugangs erneut. Dabei können sich Dokumenttypen und manuell gewählte Ablagekonten ändern. Bestehende Buchungsverknüpfungen bleiben erhalten. Offene Belege können eine neue Verknüpfung erhalten, auch wenn Sie diese zuvor gelöst haben.")
+        actionTitle: qsTr("Neu einsortieren")
+        onConfirmed: {
+            sheet.resorting = true
+            AppModel.resortPortalDocuments(sheet.connection.id, () => sheet.resorting = false)
+        }
+    }
     ConfirmDialog {
         id: confirmClear
         /// "portal" (web-portal cookies) or "tradeRepublic" (stored session + browser cookies).
@@ -589,6 +602,13 @@ Sheet {
                     }
                     SettingsFormRow { visible: sheet.connection !== null && sheet.connection.last_sync_unix !== null; label: qsTr("Letzter Abruf")
                               value: sheet.connection && sheet.connection.last_sync_unix !== null ? Fmt.relative(sheet.connection.last_sync_unix) : "" }
+                    // ConnectionsUI.swift: logins whose documents GiroCrab files itself
+                    Button {
+                        visible: sheet.connection !== null && (sheet.isTR || sheet.isComdirect || sheet.kind === "Fnz" || sheet.kind === "Quirion")
+                        text: qsTr("Dokumente neu einsortieren …")
+                        enabled: !sheet.resorting && AppModel.syncingConnectionID === null && AppModel.webLoginConnection === null
+                        onClicked: confirmResort.open()
+                    }
                     IconButton {
                         visible: sheet.isTR
                         symbol: "safari"; text: qsTr("Im Browser-Fenster anmelden …"); tint: Theme.accent

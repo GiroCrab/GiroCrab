@@ -2094,6 +2094,8 @@ vault_methods! {
     set_document_account(doc_id, account_id)
     fints_product_id_mode() set_fints_product_id_mode(mode) fints_product_id_source()
     list_holdings(account_id) balance_history(account_ids, days)
+    // ConnectionEditSheet › „Dokumente neu einsortieren …“ (AppModel+Documents.swift)
+    resort_portal_documents(connection_id)
     rename_account(account_id, name)
     // --- depot / loans / dashboard ---
     set_account_initial_balance(account_id, cents) investment_dashboard(months)
@@ -4300,6 +4302,37 @@ mod tests {
             file_url(std::path::Path::new("/tmp/Bericht ä.html")),
             "file:///tmp/Bericht%20%C3%A4.html"
         );
+    }
+
+    /// „Dokumente neu einsortieren …“ (ConnectionEditSheet): the call answers with the counts the
+    /// toast and the sync log show, for a login of the demo and for one that is gone.
+    #[test]
+    fn resort_portal_documents_call() {
+        let path =
+            std::env::temp_dir().join(format!("girocrab-resort-{}.girocrab", std::process::id()));
+        let v = Vault::open(path.display().to_string(), vec![9; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let tr = dispatch_vault(&v, "list_bank_connections", &json!({}))
+            .unwrap()
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["connector"] == json!("TradeRepublic"))
+            .unwrap()["id"]
+            .clone();
+        for id in [tr, json!(-1)] {
+            let r = dispatch_vault(
+                &v,
+                "resort_portal_documents",
+                &json!({ "connection_id": id }),
+            )
+            .unwrap()
+            .unwrap_or_else(|e| panic!("{e}"));
+            assert!(r["resorted"].is_u64() && r["linked"].is_u64(), "{r}");
+        }
+        drop(v);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
