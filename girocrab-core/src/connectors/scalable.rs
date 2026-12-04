@@ -136,8 +136,31 @@ struct OAuthError {
 
 enum DetailFetchError {
     RateLimited,
+    /// HTTP 401 trotz erfolgreichem Token-Refresh: Detail-Pass stoppen ohne
+    /// Basisdaten oder den rotierten Refresh-Token zu verwerfen.
+    UnauthorizedRetry,
     Auth(CoreError),
     Other(String),
+}
+
+fn classify_detail_error(e: CoreError) -> DetailFetchError {
+    if is_rate_limited(&e) {
+        DetailFetchError::RateLimited
+    } else if matches!(e, CoreError::Authentication { .. }) {
+        DetailFetchError::Auth(e)
+    } else if matches!(&e, CoreError::Bank { code, .. } if code == "401") {
+        DetailFetchError::UnauthorizedRetry
+    } else {
+        DetailFetchError::Other(e.to_string())
+    }
+}
+
+/// Ergebnis von [`enrich_security_transaction`]: akzeptierte Detailantwort oder
+/// abgelehntes Payload (z. B. leer, storniert oder noch offen).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EnrichOutcome {
+    Accepted,
+    Rejected,
 }
 
 fn rate_limit_error() -> CoreError {
@@ -186,8 +209,20 @@ struct DetailPassOutcome {
     fetched_count: usize,
     total_queued: usize,
     remaining: usize,
+    error_count: usize,
     rate_limited_now: bool,
+    unauthorized_retry_now: bool,
     auth_error: Option<CoreError>,
+}
+
+/// Gesammelte Basisdaten eines Broker-Portfolios für den separaten
+/// Detail-Anreicherungs-Pass.
+struct PortfolioDetailInput {
+    pid: String,
+    sec_candidates: Vec<(String, RemoteSecurityTransaction)>,
+    linked_index: HashMap<String, (String, String)>,
+    names: HashMap<String, String>,
+    unscanned_pending: HashSet<String>,
 }
 
 struct QueuedDetail {
@@ -215,15 +250,20 @@ struct DetailPass {
     queue: std::collections::VecDeque<QueuedDetail>,
     total_queued: usize,
     emitted: Vec<RemoteSecurityTransaction>,
-    newly_enriched: Vec<String>,
+    /// `(id, was_enriched)` – vorab angereicherte IDs behalten ihren Schutz-Slot
+    /// und dürfen beim Zurückschreiben niemals durch das Cap verdrängt werden.
+    newly_enriched: Vec<(String, bool)>,
     enriched_count: usize,
     existing_enriched_count: usize,
     max_enriched: usize,
     retries: Vec<PendingDetail>,
     other_count: usize,
     fetched_count: usize,
+    error_count: usize,
     consecutive_errors: usize,
+    cap_skipped_new: bool,
     rate_limited_now: bool,
+    unauthorized_retry_now: bool,
     stopped: bool,
     auth_error: Option<CoreError>,
     current: Option<QueuedDetail>,
@@ -237,6 +277,7 @@ impl DetailPass {
         retry_queue: &mut Vec<PendingDetail>,
         ignore_enriched: bool,
         max_enriched: usize,
+        unscanned_pending: &HashSet<String>,
     ) -> Self {
         let mut retries = Vec::new();
         let mut prev_retries = Vec::new();
@@ -269,22 +310,27 @@ impl DetailPass {
         let enriched: HashSet<&str> = enriched_ids.iter().map(String::as_str).collect();
         let existing_enriched_count = enriched_ids.len();
         let mut queue = std::collections::VecDeque::new();
+        let mut newly_enriched = Vec::new();
         for p in prev_retries {
-            if !enriched.contains(p.id.as_str())
-                && let Some(tx) = window_by_id.remove(&p.id)
-            {
-                let attempts = if ignore_enriched { 0 } else { p.attempts };
-                debug_assert!(
-                    attempts < MAX_DETAIL_ATTEMPTS,
-                    "detail_retry darf keine erschöpften Einträge enthalten"
-                );
-                let was_enriched = p.was_enriched || prev_enriched.contains(&p.id);
-                queue.push_back(QueuedDetail {
-                    id: p.id,
-                    tx,
-                    attempts,
-                    was_enriched,
-                });
+            if !enriched.contains(p.id.as_str()) {
+                if let Some(tx) = window_by_id.remove(&p.id) {
+                    let attempts = if ignore_enriched { 0 } else { p.attempts };
+                    debug_assert!(
+                        attempts < MAX_DETAIL_ATTEMPTS,
+                        "detail_retry darf keine erschöpften Einträge enthalten"
+                    );
+                    let was_enriched = p.was_enriched || prev_enriched.contains(&p.id);
+                    queue.push_back(QueuedDetail {
+                        id: p.id,
+                        tx,
+                        attempts,
+                        was_enriched,
+                    });
+                } else if p.was_enriched && unscanned_pending.contains(&p.id) {
+                    // Am Page-Limit nicht mehr gescannt: Schutz-Marker wiederherstellen,
+                    // statt den Schutz zu verlieren oder endlos MAX_PAGES abzurufen.
+                    newly_enriched.push((p.id, true));
+                }
             }
         }
         for id in window_order {
@@ -306,43 +352,70 @@ impl DetailPass {
             queue,
             total_queued,
             emitted: Vec::new(),
-            newly_enriched: Vec::new(),
+            newly_enriched,
             enriched_count: 0,
             existing_enriched_count,
             max_enriched,
             retries,
             other_count,
             fetched_count: 0,
+            error_count: 0,
             consecutive_errors: 0,
+            cap_skipped_new: false,
             rate_limited_now: false,
+            unauthorized_retry_now: false,
             stopped: false,
             auth_error: None,
             current: None,
         }
     }
 
-    fn remaining_enriched_slots(&self) -> usize {
+    /// Freie Slots für *neue* (`!was_enriched`) IDs. Bereits angereicherte IDs in
+    /// Warteschlange oder Retry reservieren ihren bestehenden Slot, damit ein
+    /// Reload-Scheduling ihn nicht an neue Zeilen freigibt.
+    fn remaining_new_slots(&self) -> usize {
+        let reserved = self
+            .current
+            .iter()
+            .chain(self.queue.iter())
+            .filter(|item| item.was_enriched)
+            .count()
+            + self.retries.iter().filter(|p| p.was_enriched).count();
         self.max_enriched
-            .saturating_sub(self.existing_enriched_count + self.newly_enriched.len())
+            .saturating_sub(self.existing_enriched_count + self.newly_enriched.len() + reserved)
     }
 
-    fn next_id(&mut self, budget: usize, rate_limited: bool, cancelled: bool) -> Option<String> {
-        if self.stopped
-            || rate_limited
-            || budget == 0
-            || cancelled
-            || self.remaining_enriched_slots() == 0
-        {
+    fn next_id(&mut self, budget: usize, halted: bool, cancelled: bool) -> Option<String> {
+        if self.stopped || halted || budget == 0 || cancelled {
             return None;
         }
-        let item = self.queue.pop_front()?;
-        self.fetched_count += 1;
-        let out = item.id.clone();
-        self.current = Some(item);
-        Some(out)
+        while let Some(item) = self.queue.pop_front() {
+            if !item.was_enriched && self.remaining_new_slots() == 0 {
+                self.emitted.push(item.tx);
+                self.cap_skipped_new = true;
+                continue;
+            }
+            self.fetched_count += 1;
+            let out = item.id.clone();
+            self.current = Some(item);
+            return Some(out);
+        }
+        None
     }
 
-    fn record_failure(&mut self, item: QueuedDetail) {
+    fn requeue_without_attempt(&mut self, item: QueuedDetail) {
+        if !item.was_enriched {
+            self.emitted.push(item.tx);
+        }
+        self.retries.push(PendingDetail {
+            portfolio_id: self.pid.clone(),
+            id: item.id,
+            attempts: item.attempts,
+            was_enriched: item.was_enriched,
+        });
+    }
+
+    fn record_failure(&mut self, item: QueuedDetail, count_consecutive: bool) {
         if !item.was_enriched {
             self.emitted.push(item.tx);
         }
@@ -353,7 +426,7 @@ impl DetailPass {
             } else {
                 log("transactionDetails reached max attempts, marking done with bare row");
             }
-            self.newly_enriched.push(item.id);
+            self.newly_enriched.push((item.id, item.was_enriched));
         } else {
             self.retries.push(PendingDetail {
                 portfolio_id: self.pid.clone(),
@@ -362,10 +435,13 @@ impl DetailPass {
                 was_enriched: item.was_enriched,
             });
         }
-        self.consecutive_errors += 1;
-        if self.consecutive_errors >= MAX_CONSECUTIVE_DETAIL_ERRORS {
-            log("transactionDetails hit consecutive error limit, stopping detail pass");
-            self.stopped = true;
+        self.error_count += 1;
+        if count_consecutive {
+            self.consecutive_errors += 1;
+            if self.consecutive_errors >= MAX_CONSECUTIVE_DETAIL_ERRORS {
+                log("transactionDetails hit consecutive error limit, stopping detail pass");
+                self.stopped = true;
+            }
         }
     }
 
@@ -374,59 +450,57 @@ impl DetailPass {
         res: Result<Value, DetailFetchError>,
         linked_index: &HashMap<String, (String, String)>,
         names: &HashMap<String, String>,
-        rate_limited: &mut bool,
+        halted: &mut bool,
     ) {
         let Some(mut item) = self.current.take() else {
             return;
         };
         match res {
-            Ok(detail) if detail.is_object() => {
-                enrich_security_transaction(&mut item.tx, &detail, linked_index, names);
-                self.emitted.push(item.tx);
-                self.newly_enriched.push(item.id);
-                self.enriched_count += 1;
-                self.consecutive_errors = 0;
-            }
-            Ok(_) => {
-                log("transactionDetails returned empty payload, keeping previous row");
-                self.record_failure(item);
+            Ok(detail) => {
+                match enrich_security_transaction(&mut item.tx, &detail, linked_index, names) {
+                    EnrichOutcome::Accepted => {
+                        self.emitted.push(item.tx);
+                        self.newly_enriched.push((item.id, item.was_enriched));
+                        self.enriched_count += 1;
+                        self.consecutive_errors = 0;
+                    }
+                    EnrichOutcome::Rejected => {
+                        // Dauerzustand (z. B. storniert/offen), kein Systemfehler:
+                        // attempts begrenzen den Retry, consecutive_errors bleibt unverändert.
+                        log("transactionDetails rejected payload, keeping previous row");
+                        self.record_failure(item, false);
+                    }
+                }
             }
             Err(DetailFetchError::RateLimited) => {
                 log("transactionDetails rate-limited (HTTP 429), stopping detail pass");
                 self.stopped = true;
-                if !*rate_limited {
-                    *rate_limited = true;
+                if !*halted {
+                    *halted = true;
                     self.rate_limited_now = true;
                 }
-                if !item.was_enriched {
-                    self.emitted.push(item.tx);
+                self.requeue_without_attempt(item);
+            }
+            Err(DetailFetchError::UnauthorizedRetry) => {
+                log("transactionDetails HTTP 401 nach Refresh, stoppe Detail-Pass");
+                self.stopped = true;
+                if !*halted {
+                    *halted = true;
+                    self.unauthorized_retry_now = true;
                 }
-                self.retries.push(PendingDetail {
-                    portfolio_id: self.pid.clone(),
-                    id: item.id,
-                    attempts: item.attempts,
-                    was_enriched: item.was_enriched,
-                });
+                self.requeue_without_attempt(item);
             }
             Err(DetailFetchError::Auth(e)) => {
                 log(&format!("transactionDetails auth error, stopping: {e}"));
                 self.stopped = true;
                 self.auth_error = Some(e);
-                if !item.was_enriched {
-                    self.emitted.push(item.tx);
-                }
-                self.retries.push(PendingDetail {
-                    portfolio_id: self.pid.clone(),
-                    id: item.id,
-                    attempts: item.attempts,
-                    was_enriched: item.was_enriched,
-                });
+                self.requeue_without_attempt(item);
             }
             Err(DetailFetchError::Other(msg)) => {
                 log(&format!(
                     "transactionDetails failed, keeping previous row: {msg}"
                 ));
-                self.record_failure(item);
+                self.record_failure(item, true);
             }
         }
     }
@@ -436,32 +510,48 @@ impl DetailPass {
         enriched_ids: &mut Vec<String>,
         retry_queue: &mut Vec<PendingDetail>,
     ) -> DetailPassOutcome {
-        let cap_full = self.remaining_enriched_slots() == 0;
+        let cap_full = self.remaining_new_slots() == 0;
         for item in self.current.into_iter().chain(self.queue) {
-            if !item.was_enriched {
-                self.emitted.push(item.tx);
-            }
-            if !cap_full {
+            if item.was_enriched {
                 self.retries.push(PendingDetail {
                     portfolio_id: self.pid.clone(),
                     id: item.id,
                     attempts: item.attempts,
-                    was_enriched: item.was_enriched,
+                    was_enriched: true,
                 });
+            } else {
+                self.emitted.push(item.tx);
+                if !cap_full {
+                    self.retries.push(PendingDetail {
+                        portfolio_id: self.pid.clone(),
+                        id: item.id,
+                        attempts: item.attempts,
+                        was_enriched: false,
+                    });
+                } else {
+                    self.cap_skipped_new = true;
+                }
             }
         }
         if cap_full {
-            if self.retries.len() > self.other_count {
-                self.retries.truncate(self.other_count);
+            let before = self.retries.len();
+            let mut idx = 0;
+            self.retries.retain(|p| {
+                let keep = idx < self.other_count || p.was_enriched;
+                idx += 1;
+                keep
+            });
+            if self.retries.len() < before {
+                self.cap_skipped_new = true;
             }
-            if self.total_queued > self.fetched_count {
+            if self.cap_skipped_new {
                 log("enriched_detail_ids cap reached; emitting remaining new rows bare");
             }
         }
         let mut seen: HashSet<String> = enriched_ids.iter().cloned().collect();
-        for id in self.newly_enriched {
-            if enriched_ids.len() >= self.max_enriched {
-                break;
+        for (id, was_enriched) in self.newly_enriched {
+            if !was_enriched && enriched_ids.len() >= self.max_enriched {
+                continue;
             }
             if seen.insert(id.clone()) {
                 enriched_ids.push(id);
@@ -475,8 +565,63 @@ impl DetailPass {
             fetched_count: self.fetched_count,
             total_queued: self.total_queued,
             remaining,
+            error_count: self.error_count,
             rate_limited_now: self.rate_limited_now,
+            unauthorized_retry_now: self.unauthorized_retry_now,
             auth_error: self.auth_error,
+        }
+    }
+}
+
+/// Gemeinsamer Laufzustand über alle Broker-Portfolios eines Detail-Passes.
+#[derive(Default)]
+struct DetailRun {
+    halted: bool,
+    remaining: usize,
+    total_queued: usize,
+    error_count: usize,
+}
+
+impl DetailRun {
+    fn absorb(&mut self, mut outcome: DetailPassOutcome, out: &mut FetchResult) -> CoreResult<()> {
+        if let Some(err) = outcome.auth_error.take() {
+            return Err(err);
+        }
+        if outcome.rate_limited_now {
+            out.warnings.push(
+                tr("Scalable Capital: Ratenlimit beim Laden der Transaktionsdetails erreicht – offene Details werden in späteren Abrufen portionsweise nachgeladen.")
+                    .into(),
+            );
+        }
+        if outcome.unauthorized_retry_now {
+            out.warnings.push(
+                tr("Scalable Capital: Anmeldung vorübergehend abgelehnt – offene Details werden später nachgeladen.")
+                    .into(),
+            );
+        }
+        log(&format!(
+            "portfolio details: {} enriched, {} emitted, {} queued for retry (fetched {}/{}, {} errors)",
+            outcome.enriched_count,
+            outcome.emitted.len(),
+            outcome.remaining,
+            outcome.fetched_count,
+            outcome.total_queued,
+            outcome.error_count
+        ));
+        out.security_transactions
+            .extend(std::mem::take(&mut outcome.emitted));
+        self.remaining += outcome.remaining;
+        self.total_queued += outcome.total_queued;
+        self.error_count += outcome.error_count;
+        Ok(())
+    }
+
+    fn finish(self, out: &mut FetchResult) {
+        push_detail_errors_warning(out, self.error_count);
+        if self.remaining > 0 {
+            out.history_incomplete = true;
+            out.history_remaining = self.remaining as u32;
+            out.history_total = self.total_queued as u32;
         }
     }
 }
@@ -661,11 +806,16 @@ fn push_unreadable_dates_warning(out: &mut FetchResult, count: usize) {
     }
 }
 
-fn fmt_quantity(v: &Value) -> String {
-    let q = v
-        .as_f64()
-        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-        .unwrap_or(0.0);
+fn push_detail_errors_warning(out: &mut FetchResult, count: usize) {
+    if count > 0 {
+        out.warnings.push(trf(
+            "Scalable Capital: {0} Transaktionsdetail(s) konnten nicht geladen werden – offene Details werden in späteren Abrufen erneut versucht.",
+            &[&count],
+        ));
+    }
+}
+
+fn fmt_quantity(q: f64) -> String {
     if q == 0.0 {
         return String::new();
     }
@@ -677,6 +827,16 @@ fn f64_of(v: &Value) -> f64 {
     v.as_f64()
         .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
         .unwrap_or(0.0)
+}
+
+/// Stückzahl einer Broker-Transaktion (`quantity` hat Vorrang vor `eltifQuantity`).
+fn summary_quantity(item: &Value) -> f64 {
+    let q = f64_of(&item["quantity"]).abs();
+    if q > 0.0 {
+        q
+    } else {
+        f64_of(&item["eltifQuantity"]).abs()
+    }
 }
 
 /// Statuses that are not (yet) a booking.
@@ -806,7 +966,7 @@ pub(crate) fn map_transaction(
     } else {
         isin
     };
-    let qty = fmt_quantity(&item["quantity"]);
+    let qty = fmt_quantity(summary_quantity(item));
     let description = str_of(&item["description"]);
     let mut purpose = description.clone();
     if !isin.is_empty() {
@@ -930,7 +1090,7 @@ pub(crate) fn map_security_transaction(
     .filter(|s| !s.is_empty())
     .collect();
     let has = |w: &str| kinds.iter().any(|k| k.contains(w));
-    let quantity = f64_of(&item["quantity"]).abs();
+    let quantity = summary_quantity(item);
     let signed = json_number_to_cents_rounded(&item["amount"]).unwrap_or(0);
     let kind_refs: Vec<&str> = kinds.iter().map(String::as_str).collect();
     let direction = if has("DIVIDEND") || has("DISTRIBUTION") {
@@ -1039,26 +1199,26 @@ fn reconcile_trade_amounts(
     raw_taxes: i64,
     cash_abs: i64,
 ) -> Option<(i64, i64)> {
+    let candidates = [(raw_fees, raw_taxes), (raw_fees, 0), (0, raw_taxes), (0, 0)];
     let try_tol = |tol: i64| -> Option<(i64, i64)> {
-        let fits = |fees: i64, taxes: i64| -> bool {
+        let mut matched: Option<(i64, i64)> = None;
+        for (i, &(fees, taxes)) in candidates.iter().enumerate() {
+            if candidates[..i].contains(&(fees, taxes)) {
+                continue;
+            }
             let expected = match dir {
                 SecurityDirection::Buy => market_val.saturating_add(fees).saturating_add(taxes),
                 SecurityDirection::Sell => market_val.saturating_sub(fees).saturating_sub(taxes),
-                _ => return false,
+                _ => return None,
             };
-            (expected - cash_abs).abs() <= tol
-        };
-        if fits(raw_fees, raw_taxes) {
-            return Some((raw_fees, raw_taxes));
+            if (expected - cash_abs).abs() <= tol {
+                if matched.is_some() {
+                    return None;
+                }
+                matched = Some((fees, taxes));
+            }
         }
-        let fees_only = raw_fees > 0 && fits(raw_fees, 0);
-        let taxes_only = raw_taxes > 0 && fits(0, raw_taxes);
-        match (fees_only, taxes_only) {
-            (true, false) => Some((raw_fees, 0)),
-            (false, true) => Some((0, raw_taxes)),
-            (false, false) if fits(0, 0) => Some((0, 0)),
-            _ => None,
-        }
+        matched
     };
     try_tol(0).or_else(|| try_tol(1))
 }
@@ -1071,11 +1231,14 @@ fn reconcile_trade_amounts(
 ///   and taxes (`taxAmount` / `aggregatedTransactionTaxes.totalTax`) are only
 ///   adopted when reconciled against the summary cash amount (`expected_cash`),
 ///   avoiding double-counting when taxes or fees are booked as separate cash items.
-/// - Cash items (`Dividend`): `sddiDetails.fee` -> `fees_cents` and
-///   `taxDetails.taxAmount` -> `taxes_cents` only when reconciled against
-///   `grossAmount` and the cash payout via `reconcile_trade_amounts` (Sell
-///   equivalent; nothing adopted without `grossAmount`); `value_cents` stays
-///   the net payout.
+/// - Cash-Buchungen (`Dividend`): `grossAmount` -> `value_cents`,
+///   `sddiDetails.fee` -> `fees_cents` und `taxDetails.taxAmount` -> `taxes_cents`
+///   werden nur übernommen, wenn sie über `reconcile_trade_amounts` (wie `Sell`:
+///   `gross - fees - taxes == cash`) gegen die Barauszahlung aufgehen (ohne
+///   `grossAmount` keine Übernahme). `expected_cash(Dividend)` in
+///   `security_transactions` berechnet `value - taxes` und ignoriert `fees_cents`,
+///   matcht also nur ohne Gebühr (`fees_cents == 0`) exakt; die Konsistenz zur
+///   Bar-Buchung trägt der direkte Link über `cash_external_id` (`sc:{id}`).
 /// - `security` / `linkedTransactions`: informative ISIN/name fallback for
 ///   ISIN-less rows; `cash_external_id` stays unchanged (`sc:{id}`).
 pub(crate) fn enrich_security_transaction(
@@ -1083,12 +1246,12 @@ pub(crate) fn enrich_security_transaction(
     detail: &Value,
     linked_index: &HashMap<String, (String, String)>,
     names: &HashMap<String, String>,
-) {
+) -> EnrichOutcome {
     if !detail.is_object()
         || detail["isCancellation"].as_bool().unwrap_or(false)
         || is_open_status(&str_of(&detail["status"]))
     {
-        return;
+        return EnrichOutcome::Rejected;
     }
 
     // 1. Informative ISIN & name fallback from `security` / `linkedTransactions`.
@@ -1101,12 +1264,17 @@ pub(crate) fn enrich_security_transaction(
         }
     };
     let detail_name = str_of(&detail["security"]["name"]);
-    let linked = detail["linkedTransactions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|e| linked_index.get(&str_of(&e["id"])))
-        .find(|(li, ln)| !li.is_empty() || !ln.is_empty());
+    let linked_entries = || {
+        detail["linkedTransactions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| linked_index.get(&str_of(&e["id"])))
+    };
+    let linked = linked_entries()
+        .find(|(li, ln)| !li.is_empty() && !ln.is_empty())
+        .or_else(|| linked_entries().find(|(li, _)| !li.is_empty()))
+        .or_else(|| linked_entries().find(|(_, ln)| !ln.is_empty()));
 
     if tx.transaction.isin.is_empty() {
         if !detail_isin.is_empty() {
@@ -1142,7 +1310,7 @@ pub(crate) fn enrich_security_transaction(
     if !detail_currency.is_empty()
         && !detail_currency.eq_ignore_ascii_case(&tx.transaction.currency)
     {
-        return;
+        return EnrichOutcome::Accepted;
     }
 
     let cash_abs = tx.transaction.value_cents;
@@ -1214,6 +1382,7 @@ pub(crate) fn enrich_security_transaction(
                     cash_abs,
                 )
             {
+                tx.transaction.value_cents = gross;
                 tx.transaction.fees_cents = fees;
                 tx.transaction.taxes_cents = taxes;
             }
@@ -1233,6 +1402,7 @@ pub(crate) fn enrich_security_transaction(
             }
         }
     }
+    EnrichOutcome::Accepted
 }
 
 /// Counts of (type/subtypes, sign) per fetch for the debug log – enum names only.
@@ -1602,9 +1772,7 @@ impl ScalableConnector {
             .await
         {
             Ok(data) => Ok(data["account"]["brokerPortfolio"]["transactionDetails"].clone()),
-            Err(e) if is_rate_limited(&e) => Err(DetailFetchError::RateLimited),
-            Err(e @ CoreError::Authentication { .. }) => Err(DetailFetchError::Auth(e)),
-            Err(e) => Err(DetailFetchError::Other(e.to_string())),
+            Err(e) => Err(classify_detail_error(e)),
         }
     }
 
@@ -1966,17 +2134,14 @@ impl ScalableConnector {
 
     // ---------------------------------------------------------- fetch helpers
 
-    async fn fetch_broker(
+    async fn fetch_broker_base(
         &mut self,
         ctx: &ConnectContext,
         since: &str,
         account_id: &str,
         pid: &str,
-        reload_details: bool,
-        detail_budget: &mut usize,
-        rate_limited: &mut bool,
         out: &mut FetchResult,
-    ) -> CoreResult<(usize, usize)> {
+    ) -> CoreResult<Option<PortfolioDetailInput>> {
         let vars = json!({"accountId": account_id, "portfolioId": pid});
         let overview = self
             .graphql(
@@ -2089,6 +2254,7 @@ impl ScalableConnector {
         let mut unreadable_dates = 0usize;
         let mut linked_index: HashMap<String, (String, String)> = HashMap::new();
         let mut sec_candidates: Vec<(String, RemoteSecurityTransaction)> = Vec::new();
+        let mut page_limit_reached = false;
         loop {
             let broker_input = json!({
                 "pageSize": PAGE_SIZE,
@@ -2134,8 +2300,11 @@ impl ScalableConnector {
             if cursor.is_none()
                 || items.is_empty()
                 || (page.all_older && remaining_pending.is_empty())
-                || pages >= MAX_PAGES
             {
+                break;
+            }
+            if pages >= MAX_PAGES {
+                page_limit_reached = true;
                 break;
             }
         }
@@ -2143,47 +2312,60 @@ impl ScalableConnector {
         push_unreadable_dates_warning(out, unreadable_dates);
 
         if !depot_active {
-            return Ok((0, 0));
+            return Ok(None);
         }
-
-        let mut pass = DetailPass::start(
-            pid,
+        let unscanned_pending = if page_limit_reached {
+            remaining_pending
+        } else {
+            HashSet::new()
+        };
+        Ok(Some(PortfolioDetailInput {
+            pid: pid.to_string(),
             sec_candidates,
+            linked_index,
+            names,
+            unscanned_pending,
+        }))
+    }
+
+    async fn enrich_broker_details(
+        &mut self,
+        ctx: &ConnectContext,
+        account_id: &str,
+        input: PortfolioDetailInput,
+        reload_details: bool,
+        detail_budget: &mut usize,
+        detail_run: &mut DetailRun,
+        out: &mut FetchResult,
+    ) -> CoreResult<()> {
+        let mut pass = DetailPass::start(
+            &input.pid,
+            input.sec_candidates,
             &mut self.session.enriched_detail_ids,
             &mut self.session.detail_retry,
             reload_details,
             MAX_ENRICHED_IDS,
+            &input.unscanned_pending,
         );
-        while let Some(tx_id) = pass.next_id(*detail_budget, *rate_limited, ctx.cancelled.is_set())
+        while let Some(tx_id) =
+            pass.next_id(*detail_budget, detail_run.halted, ctx.cancelled.is_set())
         {
             *detail_budget -= 1;
-            let res = self.fetch_transaction_detail(account_id, pid, &tx_id).await;
-            pass.apply(res, &linked_index, &names, rate_limited);
+            let res = self
+                .fetch_transaction_detail(account_id, &input.pid, &tx_id)
+                .await;
+            pass.apply(
+                res,
+                &input.linked_index,
+                &input.names,
+                &mut detail_run.halted,
+            );
         }
         let outcome = pass.finish(
             &mut self.session.enriched_detail_ids,
             &mut self.session.detail_retry,
         );
-        if let Some(err) = outcome.auth_error {
-            return Err(err);
-        }
-
-        if outcome.rate_limited_now {
-            out.warnings.push(
-                tr("Scalable Capital: Ratenlimit beim Laden der Transaktionsdetails erreicht – fehlende Details werden beim nächsten Abruf nachgeladen.")
-                    .into(),
-            );
-        }
-        log(&format!(
-            "portfolio details: {} enriched, {} emitted, {} queued for retry (fetched {}/{})",
-            outcome.enriched_count,
-            outcome.emitted.len(),
-            outcome.remaining,
-            outcome.fetched_count,
-            outcome.total_queued
-        ));
-        out.security_transactions.extend(outcome.emitted);
-        Ok((outcome.remaining, outcome.total_queued))
+        detail_run.absorb(outcome, out)
     }
 
     async fn fetch_overnight(
@@ -2448,31 +2630,37 @@ impl BankConnector for ScalableConnector {
         if let Err(e) = self.fetch_fixed_term(&account_id, &mut out).await {
             log(&format!("fixed-term fetch failed: {e}"));
         }
-        let mut detail_budget = DETAIL_BATCH;
-        let mut rate_limited = false;
-        let mut detail_remaining = 0usize;
-        let mut detail_total = 0usize;
+        // Erst Basisdaten aller Broker-Portfolios abrufen; Detail-Anreicherung folgt
+        // in einem separaten Pass, damit ein 429 bei transactionDetails kein späteres
+        // Portfolio verdrängt.
+        let mut broker_inputs = Vec::new();
         for pid in &portfolios {
-            let (rem, tot) = self
-                .fetch_broker(
-                    ctx,
-                    since,
-                    &account_id,
-                    pid,
-                    reload_details,
-                    &mut detail_budget,
-                    &mut rate_limited,
-                    &mut out,
-                )
-                .await?;
-            detail_remaining += rem;
-            detail_total += tot;
+            if ctx.cancelled.is_set() {
+                log("fetch cancelled before broker portfolio");
+                break;
+            }
+            if let Some(input) = self
+                .fetch_broker_base(ctx, since, &account_id, pid, &mut out)
+                .await?
+            {
+                broker_inputs.push(input);
+            }
         }
-        if detail_remaining > 0 {
-            out.history_incomplete = true;
-            out.history_remaining = detail_remaining as u32;
-            out.history_total = detail_total as u32;
+        let mut detail_budget = DETAIL_BATCH;
+        let mut detail_run = DetailRun::default();
+        for input in broker_inputs {
+            self.enrich_broker_details(
+                ctx,
+                &account_id,
+                input,
+                reload_details,
+                &mut detail_budget,
+                &mut detail_run,
+                &mut out,
+            )
+            .await?;
         }
+        detail_run.finish(&mut out);
         out.state = SecretJson::encode(&self.session).ok();
         Ok(out)
     }
@@ -2827,7 +3015,7 @@ mod tests {
         // Die gezählten Zeilen werden als Abruf-Warnung gemeldet.
         push_unreadable_dates_warning(&mut out, o1.unreadable);
         assert_eq!(out.warnings.len(), 1);
-        assert!(out.warnings[0].contains('2'));
+        assert!(out.warnings[0].contains('2') && out.warnings[0].contains("unlesbarem Datum"));
         push_unreadable_dates_warning(&mut out, 0);
         assert_eq!(out.warnings.len(), 1);
     }
@@ -3036,14 +3224,17 @@ mod tests {
             map_security_transaction("sc:depot:p1", &item, &names).unwrap()
         };
 
-        // DISTRIBUTION: sddiDetails.fee + taxDetails.taxAmount; value_cents stays net payout
+        // DISTRIBUTION: grossAmount -> value_cents, sddiDetails.fee + taxDetails.taxAmount
         let dist_detail = json!({
             "currency": "EUR",
             "sddiDetails": { "fee": "1.00", "grossAmount": "100.00" },
             "taxDetails": { "grossAmount": "100.00", "taxAmount": "25.37" }
         });
         let mut tx = cash("tx-dist-1", "DISTRIBUTION", ISIN, "73.63");
-        enrich_security_transaction(&mut tx, &dist_detail, &linked, &names);
+        assert_eq!(
+            enrich_security_transaction(&mut tx, &dist_detail, &linked, &names),
+            EnrichOutcome::Accepted
+        );
         assert_eq!(
             (
                 tx.transaction.value_cents,
@@ -3051,7 +3242,7 @@ mod tests {
                 tx.transaction.taxes_cents,
                 tx.cash_external_id.as_str()
             ),
-            (73_63, 1_00, 25_37, "sc:tx-dist-1")
+            (100_00, 1_00, 25_37, "sc:tx-dist-1")
         );
 
         // DISTRIBUTION: gross 100, fee 1 in cash (99.00), tax booked separately -> taxes stay 0
@@ -3063,7 +3254,7 @@ mod tests {
                 tx.transaction.fees_cents,
                 tx.transaction.taxes_cents
             ),
-            (99_00, 1_00, 0)
+            (100_00, 1_00, 0)
         );
 
         // DISTRIBUTION paid gross (fee/tax separate) -> fees/taxes stay 0
@@ -3095,14 +3286,25 @@ mod tests {
             (73_63, 0, 0)
         );
 
-        // ISIN-less TAX resolves ISIN/name via linkedTransactions; cash_external_id stays sc:{id}
+        // ISIN-less TAX resolves ISIN/name via linkedTransactions; bevorzugt ISIN+Name
+        // vor ISIN-only und Name-only als Fallback; cash_external_id bleibt sc:{id}.
+        let linked_multi: HashMap<String, (String, String)> = [
+            ("tx-name-only".into(), (String::new(), "Nur Name".into())),
+            ("tx-isin-only".into(), (ISIN.into(), String::new())),
+            ("tx-sell-1".into(), (ISIN.into(), ETF.into())),
+        ]
+        .into();
         let mut tx = cash("tx-tax-1", "TAX", "", "-25.00");
         let tax_detail = json!({
             "currency": "EUR",
             "taxDetails": { "grossAmount": "100.00", "taxAmount": "25.00" },
-            "linkedTransactions": [{ "id": "tx-sell-1" }]
+            "linkedTransactions": [
+                { "id": "tx-name-only" },
+                { "id": "tx-isin-only" },
+                { "id": "tx-sell-1" }
+            ]
         });
-        enrich_security_transaction(&mut tx, &tax_detail, &linked, &names);
+        enrich_security_transaction(&mut tx, &tax_detail, &linked_multi, &HashMap::new());
         assert_eq!(
             (
                 tx.transaction.isin.as_str(),
@@ -3112,6 +3314,25 @@ mod tests {
                 tx.cash_external_id.as_str()
             ),
             (ISIN, ETF, 25_00, 0, "sc:tx-tax-1")
+        );
+
+        let mut tx_fallback = cash("tx-tax-2", "TAX", "", "-10.00");
+        let name_only_detail = json!({
+            "currency": "EUR",
+            "linkedTransactions": [{ "id": "tx-name-only" }]
+        });
+        enrich_security_transaction(
+            &mut tx_fallback,
+            &name_only_detail,
+            &linked_multi,
+            &HashMap::new(),
+        );
+        assert_eq!(
+            (
+                tx_fallback.transaction.isin.as_str(),
+                tx_fallback.transaction.name.as_str()
+            ),
+            ("", "Nur Name")
         );
     }
 
@@ -3137,7 +3358,12 @@ mod tests {
 
     #[test]
     fn detail_pass_emits_bare_rows_protects_enriched_and_reloads_on_full_fetch() {
-        let (names, linked, ok_detail) = (HashMap::new(), HashMap::new(), synth_buy_detail());
+        let (names, linked, ok_detail, no_unscanned) = (
+            HashMap::new(),
+            HashMap::new(),
+            synth_buy_detail(),
+            HashSet::new(),
+        );
 
         let mut enriched = vec!["tx-done".to_string()];
         let mut retries = Vec::new();
@@ -3152,6 +3378,7 @@ mod tests {
             &mut retries,
             false,
             MAX_ENRICHED_IDS,
+            &no_unscanned,
         );
         while let Some(id) = p1.next_id(budget, rl, false) {
             budget -= 1;
@@ -3167,6 +3394,7 @@ mod tests {
         let out1 = p1.finish(&mut enriched, &mut retries);
         assert_eq!(calls, vec!["tx-ok", "tx-err", "tx-429"]);
         assert!(out1.rate_limited_now && rl && out1.auth_error.is_none());
+        assert_eq!(out1.error_count, 1);
         // tx-done is suppressed; tx-ok enriched, tx-err/tx-429/tx-after emitted bare immediately
         assert_eq!(
             (out1.enriched_count, out1.emitted.len(), out1.remaining),
@@ -3205,6 +3433,7 @@ mod tests {
             &mut retries,
             false,
             MAX_ENRICHED_IDS,
+            &no_unscanned,
         );
         while let Some(id) = p2.next_id(budget2, rl2, false) {
             budget2 -= 1;
@@ -3229,6 +3458,7 @@ mod tests {
             &mut retries,
             false,
             MAX_ENRICHED_IDS,
+            &no_unscanned,
         );
         while p3.next_id(budget3, rl3, false).is_some() {
             budget3 -= 1;
@@ -3251,6 +3481,7 @@ mod tests {
             &mut retries,
             true,
             MAX_ENRICHED_IDS,
+            &no_unscanned,
         );
         while let Some(id) = p4.next_id(budget4, rl4, false) {
             budget4 -= 1;
@@ -3278,7 +3509,12 @@ mod tests {
 
     #[test]
     fn detail_pass_never_emits_previously_enriched_row_bare_across_retries_and_max_attempts() {
-        let (names, linked, ok_detail) = (HashMap::new(), HashMap::new(), synth_buy_detail());
+        let (names, linked, ok_detail, no_unscanned) = (
+            HashMap::new(),
+            HashMap::new(),
+            synth_buy_detail(),
+            HashSet::new(),
+        );
 
         // 1. Vollabruf mit Budget 0: vorher angereicherte IDs werden NICHT nackt emittiert,
         //    fliegen aus enriched und stehen mit was_enriched=true im Retry.
@@ -3294,6 +3530,7 @@ mod tests {
             &mut retries,
             true,
             MAX_ENRICHED_IDS,
+            &no_unscanned,
         );
         let out0 = p0.finish(&mut enriched, &mut retries);
         assert!(
@@ -3332,6 +3569,7 @@ mod tests {
             &mut retries,
             false,
             MAX_ENRICHED_IDS,
+            &no_unscanned,
         );
         assert_eq!(
             p_rl.next_id(DETAIL_BATCH, rl, false).as_deref(),
@@ -3357,6 +3595,7 @@ mod tests {
             &mut retries,
             false,
             MAX_ENRICHED_IDS,
+            &no_unscanned,
         );
         while let Some(id) = p_mix.next_id(DETAIL_BATCH, rl, false) {
             let res = match id.as_str() {
@@ -3393,6 +3632,7 @@ mod tests {
                 &mut retries,
                 false,
                 MAX_ENRICHED_IDS,
+                &no_unscanned,
             );
             assert_eq!(
                 p.next_id(DETAIL_BATCH, rl, false).as_deref(),
@@ -3417,7 +3657,12 @@ mod tests {
 
     #[test]
     fn detail_pass_retries_cap_consecutive_errors_and_auth_propagation() {
-        let (names, linked, ok_detail) = (HashMap::new(), HashMap::new(), synth_buy_detail());
+        let (names, linked, ok_detail, no_unscanned) = (
+            HashMap::new(),
+            HashMap::new(),
+            synth_buy_detail(),
+            HashSet::new(),
+        );
 
         // 1. After 3 failed attempts, ID is marked done (bare row emitted, no infinite retry)
         let (mut enriched, mut retries) = (Vec::new(), Vec::new());
@@ -3430,6 +3675,7 @@ mod tests {
                 &mut retries,
                 false,
                 MAX_ENRICHED_IDS,
+                &no_unscanned,
             );
             assert_eq!(
                 p.next_id(DETAIL_BATCH, rl, false).as_deref(),
@@ -3455,6 +3701,7 @@ mod tests {
             &mut retries,
             false,
             MAX_ENRICHED_IDS,
+            &no_unscanned,
         );
         while p.next_id(DETAIL_BATCH, rl, false).is_some() {
             calls += 1;
@@ -3479,6 +3726,7 @@ mod tests {
             &mut retries,
             false,
             MAX_ENRICHED_IDS,
+            &no_unscanned,
         );
         assert_eq!(p.next_id(DETAIL_BATCH, rl, false).as_deref(), Some("tx-a"));
         p.apply(
@@ -3509,6 +3757,7 @@ mod tests {
             &mut retries,
             false,
             2,
+            &no_unscanned,
         );
         while let Some(id) = p.next_id(DETAIL_BATCH, rl, false) {
             calls.push(id);
@@ -3613,5 +3862,545 @@ mod tests {
             "message": "internal error",
             "extensions": { "code": "INTERNAL_SERVER_ERROR" }
         })]));
+    }
+
+    #[test]
+    fn classify_detail_error_maps_401_auth_rate_limit_and_other() {
+        assert!(matches!(
+            classify_detail_error(CoreError::Bank {
+                code: "401".into(),
+                message: "BrokerTransactionDetails: HTTP 401".into(),
+            }),
+            DetailFetchError::UnauthorizedRetry
+        ));
+        assert!(matches!(
+            classify_detail_error(CoreError::Authentication {
+                message: "expired".into(),
+            }),
+            DetailFetchError::Auth(CoreError::Authentication { .. })
+        ));
+        assert!(matches!(
+            classify_detail_error(rate_limit_error()),
+            DetailFetchError::RateLimited
+        ));
+        assert!(matches!(
+            classify_detail_error(CoreError::Bank {
+                code: "403".into(),
+                message: "BrokerTransactionDetails: HTTP 403".into(),
+            }),
+            DetailFetchError::Other(_)
+        ));
+        assert!(matches!(
+            classify_detail_error(CoreError::Bank {
+                code: "500".into(),
+                message: "boom".into(),
+            }),
+            DetailFetchError::Other(_)
+        ));
+    }
+
+    #[test]
+    fn detail_pass_stops_on_401_after_refresh_without_dropping_data_or_attempts() {
+        let (names, linked, no_unscanned) = (HashMap::new(), HashMap::new(), HashSet::new());
+        let (mut enriched, mut retries) = (Vec::new(), Vec::new());
+        let mut detail_run = DetailRun::default();
+        let mut out = FetchResult::default();
+
+        let mut pass = DetailPass::start(
+            "p1",
+            vec![synth_buy("tx-a"), synth_buy("tx-b")],
+            &mut enriched,
+            &mut retries,
+            false,
+            MAX_ENRICHED_IDS,
+            &no_unscanned,
+        );
+        assert_eq!(
+            pass.next_id(DETAIL_BATCH, detail_run.halted, false)
+                .as_deref(),
+            Some("tx-a")
+        );
+        let err = classify_detail_error(CoreError::Bank {
+            code: "401".into(),
+            message: "BrokerTransactionDetails: HTTP 401".into(),
+        });
+        pass.apply(Err(err), &linked, &names, &mut detail_run.halted);
+        assert!(
+            pass.next_id(DETAIL_BATCH, detail_run.halted, false)
+                .is_none()
+        );
+
+        let outcome = pass.finish(&mut enriched, &mut retries);
+        assert!(outcome.auth_error.is_none());
+        assert!(outcome.unauthorized_retry_now && !outcome.rate_limited_now);
+        assert_eq!(outcome.error_count, 0);
+        assert!(detail_run.halted);
+
+        detail_run
+            .absorb(outcome, &mut out)
+            .expect("HTTP 401 nach Refresh darf keinen Fetch-Abbruch auslösen");
+        detail_run.finish(&mut out);
+
+        assert_eq!(
+            retries
+                .iter()
+                .map(|p| (p.id.as_str(), p.attempts))
+                .collect::<Vec<_>>(),
+            vec![("tx-a", 0), ("tx-b", 0)]
+        );
+        assert_eq!(
+            out.security_transactions
+                .iter()
+                .map(|r| r.external_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["sc:tx-a", "sc:tx-b"]
+        );
+        assert!(out.history_incomplete && out.history_remaining == 2);
+        assert_eq!(out.warnings.len(), 1);
+        assert!(out.warnings[0].contains("Anmeldung vorübergehend abgelehnt"));
+    }
+
+    #[test]
+    fn two_portfolio_detail_pass_preserves_second_portfolio_base_data_and_retries_on_rate_limit() {
+        let make_item = |id: &str| {
+            json!({
+                "id": id,
+                "status": "SETTLED",
+                "isCancellation": false,
+                "lastEventDateTime": "2026-11-10T12:00:00Z",
+                "type": "SECURITY_TRANSACTION",
+                "currency": "EUR",
+                "isin": "IE00BK5BQT80",
+                "securityTransactionType": "BUY",
+                "quantity": "3.8356",
+                "amount": "385.10",
+                "side": "BUY"
+            })
+        };
+        let mut out = FetchResult::default();
+        let names = HashMap::new();
+
+        // Pass 1: Basisdaten beider Portfolios einsammeln, bevor Details abgerufen werden.
+        let mut inputs = Vec::new();
+        for (pid, ids) in [
+            ("p1", ["tx-p1-1", "tx-p1-2"]),
+            ("p2", ["tx-p2-1", "tx-p2-2"]),
+        ] {
+            let cash_ref = format!("sc:cash:{pid}");
+            let depot_ref = format!("sc:depot:{pid}");
+            let items: Vec<Value> = ids.into_iter().map(make_item).collect();
+            let (mut linked_index, mut sec_candidates, mut pending) =
+                (HashMap::new(), Vec::new(), HashSet::new());
+            process_broker_page(
+                &cash_ref,
+                &depot_ref,
+                &items,
+                "2026-11-01",
+                &names,
+                &mut linked_index,
+                &mut sec_candidates,
+                &mut pending,
+                &mut out,
+            );
+            inputs.push(PortfolioDetailInput {
+                pid: pid.to_string(),
+                sec_candidates,
+                linked_index,
+                names: names.clone(),
+                unscanned_pending: HashSet::new(),
+            });
+        }
+
+        // Pass 2: Rate-Limit gleich beim ersten Detail-Aufruf in p1.
+        let (mut enriched, mut retries) = (Vec::new(), Vec::new());
+        let mut budget = DETAIL_BATCH;
+        let mut detail_run = DetailRun::default();
+        let mut detail_calls = Vec::new();
+        for input in inputs {
+            let mut pass = DetailPass::start(
+                &input.pid,
+                input.sec_candidates,
+                &mut enriched,
+                &mut retries,
+                false,
+                MAX_ENRICHED_IDS,
+                &input.unscanned_pending,
+            );
+            while let Some(tx_id) = pass.next_id(budget, detail_run.halted, false) {
+                budget -= 1;
+                detail_calls.push((input.pid.clone(), tx_id));
+                pass.apply(
+                    Err(DetailFetchError::RateLimited),
+                    &input.linked_index,
+                    &input.names,
+                    &mut detail_run.halted,
+                );
+            }
+            let outcome = pass.finish(&mut enriched, &mut retries);
+            detail_run.absorb(outcome, &mut out).unwrap();
+        }
+        detail_run.finish(&mut out);
+
+        assert_eq!(detail_calls, vec![("p1".into(), "tx-p1-1".into())]);
+        // Beide Portfolios behalten ihre Basis-Barbuchungen und nackten Wertpapierzeilen.
+        assert_eq!(
+            out.transactions
+                .iter()
+                .map(|t| (t.account_ref.as_str(), t.external_id.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("sc:cash:p1", "sc:tx-p1-1"),
+                ("sc:cash:p1", "sc:tx-p1-2"),
+                ("sc:cash:p2", "sc:tx-p2-1"),
+                ("sc:cash:p2", "sc:tx-p2-2"),
+            ]
+        );
+        assert_eq!(
+            out.security_transactions
+                .iter()
+                .map(|r| (r.account_ref.as_str(), r.external_id.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("sc:depot:p1", "sc:tx-p1-1"),
+                ("sc:depot:p1", "sc:tx-p1-2"),
+                ("sc:depot:p2", "sc:tx-p2-1"),
+                ("sc:depot:p2", "sc:tx-p2-2"),
+            ]
+        );
+        assert_eq!(
+            retries
+                .iter()
+                .map(|p| (p.portfolio_id.as_str(), p.id.as_str(), p.attempts))
+                .collect::<Vec<_>>(),
+            vec![
+                ("p1", "tx-p1-1", 0),
+                ("p1", "tx-p1-2", 0),
+                ("p2", "tx-p2-1", 0),
+                ("p2", "tx-p2-2", 0),
+            ]
+        );
+        assert!(out.history_incomplete && (out.history_remaining, out.history_total) == (4, 4));
+        assert_eq!(out.warnings.len(), 1);
+        assert!(out.warnings[0].contains("Ratenlimit"));
+    }
+
+    #[test]
+    fn reconcile_trade_amounts_requires_unique_match_in_tolerance_pass() {
+        use SecurityDirection as D;
+        // Exakt-Pass inkl. Sell mit nur Fee (Steuer separat gebucht) bleibt unverändert.
+        assert_eq!(
+            reconcile_trade_amounts(D::Sell, 1000_00, 99, 25_00, 999_01),
+            Some((99, 0))
+        );
+        // Eindeutiger 1-Cent-Toleranz-Treffer wird akzeptiert.
+        assert_eq!(
+            reconcile_trade_amounts(D::Buy, 100_00, 1_00, 1_50, 102_51),
+            Some((1_00, 1_50))
+        );
+        // Mehrdeutige Toleranz-Treffer: (100, 2) -> 101_02 und (100, 0) -> 101_00 liegen beide ±1 Cent.
+        assert_eq!(
+            reconcile_trade_amounts(D::Buy, 100_00, 1_00, 2, 101_01),
+            None
+        );
+        // Mehrdeutige Toleranz-Treffer zwischen (100, 0) -> 101_00 und (0, 102) -> 101_02.
+        assert_eq!(
+            reconcile_trade_amounts(D::Buy, 100_00, 1_00, 1_02, 101_01),
+            None
+        );
+    }
+
+    #[test]
+    fn rejected_detail_payload_routes_to_failure_and_emits_detail_warning() {
+        let (names, linked, no_unscanned) = (HashMap::new(), HashMap::new(), HashSet::new());
+        let mut tx = synth_buy("tx-open").1;
+        assert_eq!(
+            enrich_security_transaction(
+                &mut tx,
+                &json!({ "status": "PENDING", "averagePrice": "99.00" }),
+                &linked,
+                &names,
+            ),
+            EnrichOutcome::Rejected
+        );
+        assert_eq!(
+            enrich_security_transaction(
+                &mut tx,
+                &json!({ "status": "SETTLED", "isCancellation": true }),
+                &linked,
+                &names,
+            ),
+            EnrichOutcome::Rejected
+        );
+        assert_eq!(
+            enrich_security_transaction(&mut tx, &Value::Null, &linked, &names),
+            EnrichOutcome::Rejected
+        );
+
+        // Abgelehntes Payload bei was_enriched=true: kein Bare-Emit, kein enriched-Marker, Retry + Fehlerzähler.
+        let mut enriched = vec!["tx-prev".to_string()];
+        let mut retries = Vec::new();
+        let mut rl = false;
+        let mut pass = DetailPass::start(
+            "p1",
+            vec![synth_buy("tx-prev")],
+            &mut enriched,
+            &mut retries,
+            true,
+            MAX_ENRICHED_IDS,
+            &no_unscanned,
+        );
+        assert_eq!(
+            pass.next_id(DETAIL_BATCH, rl, false).as_deref(),
+            Some("tx-prev")
+        );
+        pass.apply(Ok(json!({ "status": "PENDING" })), &linked, &names, &mut rl);
+        let outcome = pass.finish(&mut enriched, &mut retries);
+        assert!(outcome.emitted.is_empty());
+        assert!(enriched.is_empty());
+        assert_eq!(
+            (
+                outcome.enriched_count,
+                outcome.error_count,
+                outcome.remaining
+            ),
+            (0, 1, 1)
+        );
+        assert_eq!(retries[0].attempts, 1);
+        assert!(retries[0].was_enriched);
+
+        let mut fetch_out = FetchResult::default();
+        push_detail_errors_warning(&mut fetch_out, 0);
+        assert!(fetch_out.warnings.is_empty());
+        push_detail_errors_warning(&mut fetch_out, outcome.error_count);
+        assert_eq!(fetch_out.warnings.len(), 1);
+        assert!(
+            fetch_out.warnings[0].contains('1')
+                && fetch_out.warnings[0].contains("Transaktionsdetail")
+        );
+
+        // 6 abgelehnte Payloads in Folge (über MAX_CONSECUTIVE_DETAIL_ERRORS = 5) stoppen den
+        // Pass nicht, sodass eine nachfolgende gültige Buchung trotzdem angereichert wird.
+        let (mut enriched, mut retries, mut rl, mut calls) =
+            (Vec::new(), Vec::new(), false, Vec::new());
+        let ok_detail = synth_buy_detail();
+        let mut candidates: Vec<_> = (1..=6).map(|i| synth_buy(&format!("tx-rej-{i}"))).collect();
+        candidates.push(synth_buy("tx-valid"));
+        let mut pass = DetailPass::start(
+            "p1",
+            candidates,
+            &mut enriched,
+            &mut retries,
+            false,
+            MAX_ENRICHED_IDS,
+            &no_unscanned,
+        );
+        while let Some(id) = pass.next_id(DETAIL_BATCH, rl, false) {
+            calls.push(id.clone());
+            let payload = if id == "tx-valid" {
+                ok_detail.clone()
+            } else {
+                json!({ "status": "SETTLED", "isCancellation": true })
+            };
+            pass.apply(Ok(payload), &linked, &names, &mut rl);
+        }
+        let outcome = pass.finish(&mut enriched, &mut retries);
+        assert_eq!(calls.len(), 7);
+        assert_eq!(
+            (
+                outcome.enriched_count,
+                outcome.error_count,
+                outcome.remaining
+            ),
+            (1, 6, 6)
+        );
+        assert!(enriched == vec!["tx-valid"]);
+        assert!(retries.iter().all(|r| r.attempts == 1));
+    }
+
+    #[test]
+    fn detail_pass_cap_full_preserves_was_enriched_and_unscanned_page_limit_protection() {
+        let (names, linked, ok_detail) = (HashMap::new(), HashMap::new(), synth_buy_detail());
+
+        // 1. Volles Cap (max_enriched = 2): Reload bereits angereicherter IDs behält reservierte
+        //    Slots und Retries, während neue IDs nackt emittiert werden ohne Slots zu stehlen.
+        let mut enriched = vec!["tx-1".to_string(), "tx-2".to_string()];
+        let mut retries = Vec::new();
+        let no_unscanned = HashSet::new();
+        let (mut budget, mut rl, mut calls) = (1, false, Vec::new());
+        let mut pass = DetailPass::start(
+            "p1",
+            ["tx-1", "tx-2", "tx-new"]
+                .into_iter()
+                .map(synth_buy)
+                .collect(),
+            &mut enriched,
+            &mut retries,
+            true,
+            2,
+            &no_unscanned,
+        );
+        while let Some(id) = pass.next_id(budget, rl, false) {
+            budget -= 1;
+            calls.push(id);
+            pass.apply(Ok(ok_detail.clone()), &linked, &names, &mut rl);
+        }
+        let out = pass.finish(&mut enriched, &mut retries);
+        assert_eq!(calls, vec!["tx-1"]);
+        assert_eq!(enriched, vec!["tx-1"]);
+        assert_eq!(
+            out.emitted
+                .iter()
+                .map(|r| r.external_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["sc:tx-1", "sc:tx-new"]
+        );
+        assert_eq!(
+            retries,
+            vec![PendingDetail {
+                portfolio_id: "p1".into(),
+                id: "tx-2".into(),
+                attempts: 0,
+                was_enriched: true,
+            }]
+        );
+
+        // 2. Am Page-Limit nicht mehr gescannte was_enriched-Retries behalten Schutz in enriched,
+        //    gescannte+abgelehnte (nicht in unscanned) und nicht-geschützte Retries werden verworfen.
+        let mut retries = vec![
+            PendingDetail {
+                portfolio_id: "p1".into(),
+                id: "tx-deep-protected".into(),
+                attempts: 0,
+                was_enriched: true,
+            },
+            PendingDetail {
+                portfolio_id: "p1".into(),
+                id: "tx-scanned-rejected".into(),
+                attempts: 0,
+                was_enriched: true,
+            },
+            PendingDetail {
+                portfolio_id: "p1".into(),
+                id: "tx-deep-new".into(),
+                attempts: 0,
+                was_enriched: false,
+            },
+        ];
+        let unscanned: HashSet<String> = ["tx-deep-protected".into(), "tx-deep-new".into()].into();
+        let pass = DetailPass::start(
+            "p1",
+            Vec::new(),
+            &mut enriched,
+            &mut retries,
+            false,
+            1, // selbst bei vollem Cap darf der Schutz nicht verworfen werden
+            &unscanned,
+        );
+        let out = pass.finish(&mut enriched, &mut retries);
+        assert_eq!(out.remaining, 0);
+        assert!(retries.is_empty());
+        assert!(enriched.iter().any(|id| id == "tx-deep-protected"));
+        assert!(!enriched.iter().any(|id| id == "tx-scanned-rejected"));
+        assert!(!enriched.iter().any(|id| id == "tx-deep-new"));
+
+        // 3. Abbruch (cancelled = true) stoppt DetailPass ohne Rate-Limit-Flag zu setzen.
+        let rl = false;
+        let mut pass = DetailPass::start(
+            "p1",
+            vec![synth_buy("tx-cancel")],
+            &mut enriched,
+            &mut retries,
+            false,
+            MAX_ENRICHED_IDS,
+            &no_unscanned,
+        );
+        assert!(pass.next_id(DETAIL_BATCH, rl, true).is_none());
+        let out = pass.finish(&mut enriched, &mut retries);
+        assert!(!out.rate_limited_now && !rl);
+        assert_eq!(out.remaining, 1);
+    }
+
+    #[test]
+    fn maps_and_enriches_eltif_transaction_with_eltif_quantity() {
+        let item = json!({
+            "__typename": "BrokerEltifTransactionSummary",
+            "id": "tx-eltif-1",
+            "currency": "EUR",
+            "type": "SECURITY_TRANSACTION",
+            "securityTransactionType": "BUY",
+            "status": "SETTLED",
+            "isCancellation": false,
+            "lastEventDateTime": "2026-11-12T09:00:00Z",
+            "description": "Synthetic ELTIF",
+            "isin": "LU0000000001",
+            "eltifQuantity": "4.0",
+            "amount": "-198.00",
+            "side": "BUY"
+        });
+        let mut tx = map_security_transaction("sc:depot:p1", &item, &HashMap::new())
+            .expect("ELTIF mit eltifQuantity muss gemappt werden");
+        assert_eq!(tx.transaction.direction, SecurityDirection::Buy);
+        assert!((tx.transaction.quantity - 4.0).abs() < 1e-9);
+        assert_eq!(
+            (tx.transaction.value_cents, tx.transaction.price_cents),
+            (198_00, 49_50)
+        );
+        let cash = map_transaction("sc:cash:p1", &item, &HashMap::new())
+            .expect("ELTIF-Cash-Buchung muss gemappt werden");
+        assert_eq!(cash.booking_text, "Wertpapierkauf");
+        assert!(cash.purpose.contains("LU0000000001 × 4"));
+
+        // 4 × 49,50 = 198,00 (konsistente Fixture).
+        let detail = json!({
+            "__typename": "BrokerEltifTransaction",
+            "currency": "EUR",
+            "status": "SETTLED",
+            "executionPrice": "49.50",
+            "marketValuation": "198.00"
+        });
+        assert_eq!(
+            enrich_security_transaction(&mut tx, &detail, &HashMap::new(), &HashMap::new()),
+            EnrichOutcome::Accepted
+        );
+        assert_eq!(
+            (tx.transaction.price_cents, tx.transaction.value_cents),
+            (49_50, 198_00)
+        );
+
+        // executionPrice wird auch übernommen, wenn Cash-Betrag von marketValuation abweicht.
+        let mut item_with_fee = item.clone();
+        item_with_fee["amount"] = json!("-200.00");
+        let mut tx_fee = map_security_transaction("sc:depot:p1", &item_with_fee, &HashMap::new())
+            .expect("ELTIF-Summary mit abweichendem Cash-Betrag");
+        assert_eq!(
+            (
+                tx_fee.transaction.value_cents,
+                tx_fee.transaction.price_cents
+            ),
+            (200_00, 50_00)
+        );
+        assert_eq!(
+            enrich_security_transaction(&mut tx_fee, &detail, &HashMap::new(), &HashMap::new()),
+            EnrichOutcome::Accepted
+        );
+        assert_eq!(
+            (
+                tx_fee.transaction.price_cents,
+                tx_fee.transaction.value_cents
+            ),
+            (49_50, 200_00)
+        );
+
+        // Vorrang: quantity schlägt eltifQuantity in beiden Mappern.
+        let mut both = item.clone();
+        both["quantity"] = json!("5.0");
+        both["amount"] = json!("-250.00");
+        let tx_both = map_security_transaction("sc:depot:p1", &both, &HashMap::new())
+            .expect("Summary mit quantity und eltifQuantity");
+        assert!((tx_both.transaction.quantity - 5.0).abs() < 1e-9);
+        assert_eq!(tx_both.transaction.price_cents, 50_00);
+        let cash_both = map_transaction("sc:cash:p1", &both, &HashMap::new())
+            .expect("Cash-Buchung mit quantity und eltifQuantity");
+        assert!(cash_both.purpose.contains("LU0000000001 × 5"));
     }
 }

@@ -376,41 +376,56 @@ Decisions that differ from the original plan:
     - Sequentially fetches `account.brokerPortfolio.transactionDetails(id:)` (no batching
       or query aliasing) for new broker security transactions in the sync window, capped at
       `DETAIL_BATCH = 50` calls per sync.
-    - **Trades (`Buy`/`Sell`)**: `averagePrice > 0` becomes the execution price
-      (`price_cents`); `marketValuation` → `value_cents`,
-      `tradeTransactionAmounts.transactionFee + venueFee + cryptoSpreadFee` → `fees_cents`,
-      and `tradeTransactionAmounts.taxAmount` (falling back to
+    - **Trades (`Buy`/`Sell`)**: `averagePrice > 0` (or `nonTradeAveragePrice` /
+      `executionPrice`) becomes the execution price (`price_cents`); `marketValuation` →
+      `value_cents`, `tradeTransactionAmounts.transactionFee + venueFee + cryptoSpreadFee`
+      → `fees_cents`, and `tradeTransactionAmounts.taxAmount` (falling back to
       `aggregatedTransactionTaxes.totalTax` / `financialTransactionTax`) → `taxes_cents`.
-      Monetary fields are only adopted when reconciled against the summary cash amount via
-      `expected_cash` (`Buy: value + fees + taxes`, `Sell: value - fees - taxes`, 1-cent
-      rounding tolerance only without an exact match), preventing double-counting when
-      `TAX`/`FEE` rows are booked separately. When `marketValuation` is missing,
+      Reconciliation gates `value_cents`, `fees_cents`, and `taxes_cents` (plus the
+      derived fallback price when no positive execution price is reported) against the
+      summary cash amount via `expected_cash` (`Buy: value + fees + taxes`, `Sell: value
+      - fees - taxes`, 1-cent rounding tolerance only when no unique exact match exists,
+      requiring a unique match in both passes), preventing double-counting when
+      `TAX`/`FEE` rows are booked separately. A positive execution price (`price_cents`)
+      is adopted independently and can therefore change even when `value_cents`,
+      `fees_cents`, and `taxes_cents` remain unchanged. When `marketValuation` is missing,
       `value_cents` stays the cash amount instead of estimating `averagePrice * quantity`.
-    - **Cash items (`DISTRIBUTION` / `Dividend`)**: `sddiDetails.fee` → `fees_cents` and
-      `taxDetails.taxAmount` → `taxes_cents` are only adopted when reconciled against
-      `grossAmount` and the cash payout using the same Sell-equivalent `expected_cash`
-      check (nothing is adopted without `grossAmount`). **Limitation**: `value_cents` stays
-      the net payout (`abs(amount)`), not `grossAmount` — `cash_external_id` (`sc:{id}`)
-      links directly by ID, and summary metrics combine net payouts with reported taxes and
-      fees.
+    - **Cash items (`DISTRIBUTION` / `Dividend`)**: `grossAmount` → `value_cents`,
+      `sddiDetails.fee` → `fees_cents`, and `taxDetails.taxAmount` → `taxes_cents` are
+      only adopted when reconciled against the cash payout using the Sell-equivalent
+      check (`gross - fees - taxes == cash`; nothing is adopted without `grossAmount`),
+      following `SecurityTransaction`'s gross convention. Note that
+      `security_transactions::expected_cash(Dividend)` computes `value - taxes` and
+      ignores `fees_cents`, so it matches the cash payout exactly only when
+      `fees_cents == 0`; the direct `cash_external_id` (`sc:{id}`) link carries the
+      consistency even when a fee is present. Un-enriched or un-reconciled rows keep the
+      net summary `amount` with zero fees and taxes.
     - **`security` / `linkedTransactions`**: used only as an informative ISIN/name fallback
-      for ISIN-less rows (`TAX`/`FEE`/`TAX_RETURN`); `cash_external_id` remains `sc:{id}`.
+      for ISIN-less rows (`TAX`/`FEE`/`TAX_RETURN`), preferring linked rows with an ISIN
+      over name-only links; `cash_external_id` remains `sc:{id}`.
     - **Budget, state, and impoverishment protection**: bare summary rows are emitted
       immediately only for IDs not previously enriched (so the first sync delivers all
       depot rows right away, while later syncs — including full fetches — never overwrite
       already-enriched rows with bare summaries via `upsert`). `enriched_detail_ids` is
       capped at `MAX_ENRICHED_IDS` (20,000) without evicting existing IDs (once full,
-      further new rows are emitted bare without fetching details). Pending retry IDs are
+      further new rows are emitted bare without fetching details, while reloads of
+      previously enriched rows keep their reserved slot). Pending retry IDs are
       stored compactly in `detail_retry` (`portfolio_id`, `id`, `attempts`, plus optional
       `was_enriched` for full-fetch reloads; pruned when portfolios disappear, skipped on
       an empty portfolio list, preserved across 7-day re-logins); each ID gives up after 3
       failed attempts (new IDs stay bare, previously enriched IDs return to
       `enriched_detail_ids` without emitting bare), and a pass stops after 5 consecutive
-      errors or on rate-limit (`HTTP 429` or GraphQL `extensions.code` / `message`, mapped
-      uniformly in `graphql()` for all operations). Auth errors during the detail pass
-      propagate out of `fetch()`. Overnight and Fixed-Term accounts are fetched before the
-      broker portfolio loop so a rate limit during `transactionDetails` does not affect
-      them.
+      transport/server errors or on rate-limit (`HTTP 429` or GraphQL `extensions.code` /
+      `message`, mapped uniformly in `graphql()` for all operations). Rejected payloads
+      (empty, `isCancellation`, or non-settled status) also count as a failed attempt
+      (bounded by 3 and surfaced via `FetchResult.warnings`) without incrementing
+      `consecutive_errors`. Isolated detail failures, rate limits, and HTTP 401 after a
+      successful token refresh are surfaced via `FetchResult.warnings`: an HTTP 401 after
+      refresh stops the detail pass cleanly (preserving base data, the rotated refresh
+      token, and queued retries without consuming attempts), whereas
+      `CoreError::Authentication` (e.g. failed refresh) propagates out of `fetch()`.
+      Overnight, Fixed-Term, and base data of all broker portfolios are fetched before the
+      detail pass so a stop during `transactionDetails` does not affect other portfolios.
     - **Full fetch & backfill**: on `first_sync` or a full fetch (`ctx.full_fetch`),
       window IDs are removed from `enriched_detail_ids` so details are reloaded; IDs that
       were already enriched carry `was_enriched = true` in `detail_retry` whenever they
@@ -418,7 +433,10 @@ Decisions that differ from the original plan:
       they are retried on subsequent syncs without ever being emitted bare. While
       `detail_retry` has entries for a portfolio, `BrokerTransactions` paging reaches past
       `since` until all pending IDs are found, and `history_incomplete` enables continuing
-      in batches of 50.
+      in batches of 50. If paging reaches `MAX_PAGES` before all pending IDs are seen,
+      unseen `was_enriched` retries restore their `enriched_detail_ids` protection marker
+      (avoiding impoverishment or endless full scans), while unseen new (`!was_enriched`)
+      retries are dropped because their bare rows were already emitted.
 - **Overnight accounts** with a `state` other than `ACTIVE` are skipped; Fixed-Term
   accounts only in `PENDING` / `ACTIVE` / `CANCELLATION_REQUESTED`.
 - **Debug log**: every step logs to the depot debug log with the prefix `scalable:`;
