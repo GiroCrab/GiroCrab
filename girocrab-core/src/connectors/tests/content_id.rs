@@ -572,6 +572,98 @@ fn booking_with_its_reference_in_two_documents_stays_one() {
 }
 
 #[test]
+fn older_booking_under_the_reference_does_not_duplicate_the_stored_one() {
+    let (v, conn) = setup();
+    let rent = |date: &str| RemoteTransaction {
+        purpose: "Miete".into(),
+        ..tx(date, -90_000, "Vermieter")
+    };
+    // first fetch: December alone, it holds the reference
+    let mut dec = rent("2026-12-01");
+    dec.external_id = "camt:REF1".into();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![dec])).unwrap();
+    // a fetch reaching further back: the parser gives the reference to November now
+    let mut nov = rent("2026-11-01");
+    nov.external_id = "camt:REF1".into();
+    let mut dec = rent("2026-12-01");
+    dec.external_id = dec.content_id(0);
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![nov, dec])).unwrap();
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare("SELECT booking_date FROM transactions ORDER BY booking_date")
+        .unwrap();
+    let dates: Vec<String> = st
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(dates, ["2026-11-01", "2026-12-01"]);
+}
+
+#[test]
+fn reference_given_back_stays_stable_and_spares_an_identical_booking() {
+    let (v, conn) = setup();
+    let rent = |date: &str| RemoteTransaction {
+        purpose: "Miete".into(),
+        ..tx(date, -90_000, "Vermieter")
+    };
+    let mut dec = rent("2026-12-01");
+    dec.external_id = "camt:REF1".into();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![dec.clone()])).unwrap();
+    // reaching back: November takes the reference, December came twice
+    let mut nov = rent("2026-11-01");
+    nov.external_id = "camt:REF1".into();
+    let (mut dec0, mut dec1) = (rent("2026-12-01"), rent("2026-12-01"));
+    dec0.external_id = dec0.content_id(0);
+    dec1.external_id = dec1.content_id(1);
+    let back = vec![nov, dec0, dec1];
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(back.clone())).unwrap();
+    // November and the second December payment are new
+    assert_eq!(s.transactions_imported, 2);
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(back)).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    // the window moves on: December alone under its reference again
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![dec])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v).len(), 3);
+}
+
+#[test]
+fn reference_comes_back_although_another_account_separated_the_same_content() {
+    let (v, conn) = setup();
+    let rent = |account: &str, date: &str, id: &str| RemoteTransaction {
+        account_ref: account.into(),
+        purpose: "Miete".into(),
+        external_id: id.into(),
+        ..tx(date, -90_000, "Vermieter")
+    };
+    let two = |txs| {
+        let mut f = fetch(txs);
+        let mut other = f.accounts[0].clone();
+        other.external_ref = "ACC2".into();
+        f.accounts.push(other);
+        f
+    };
+    let first = vec![
+        rent("ACC", "2026-10-01", "camt:RA"),
+        rent("ACC2", "2026-12-01", "camt:RB"),
+    ];
+    store_fetch(&v, ConnectorKind::Comdirect, conn, two(first)).unwrap();
+    // the first account separates December, which gets the content id the
+    // second account delivers its stored December under
+    let mut dec = rent("ACC2", "2026-12-01", "");
+    dec.external_id = dec.content_id(0);
+    let back = vec![
+        rent("ACC", "2026-12-01", "camt:RA"),
+        rent("ACC2", "2026-11-01", "camt:RB"),
+        dec,
+    ];
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, two(back)).unwrap();
+    assert_eq!(s.transactions_imported, 2);
+    assert_eq!(ext_ids(&v).len(), 4);
+}
+
+#[test]
 fn reference_of_a_stored_booking_keeps_the_new_one() {
     let (v, conn) = setup();
     let rent = |date: &str, cents| RemoteTransaction {
