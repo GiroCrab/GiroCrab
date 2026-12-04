@@ -10,6 +10,14 @@ extension AppModel {
         return isTangible(accountId) ? .tangible : .securities
     }
 
+    /// The detail column (inspector) belongs to a booking list. A depot, a Sachwerte account and
+    /// the savings-plan dashboard list no bookings, so the column would only say "no booking selected".
+    var showsBookingInspector: Bool {
+        guard mainColumn.hasInspector, !showsInvestmentDashboard else { return false }
+        if case .bookings = presentation { return true }
+        return false
+    }
+
     /// How the shown selection is presented: bookings, a securities depot or a Sachwerte account.
     var presentation: AccountPresentation {
         guard case .account(let id)? = shownSelection else { return .bookings }

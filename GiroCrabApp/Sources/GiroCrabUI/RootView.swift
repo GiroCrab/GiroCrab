@@ -562,7 +562,7 @@ struct MainSplitView: View {
                 bookingColumn
                 // Belege & Postbox has its own preview and Vermögen no booking list (#1808): the booking
                 // inspector has nothing to show there.
-                if showInspector, model.mainColumn.hasInspector {
+                if showInspector, model.showsBookingInspector {
                     inspectorSplitter
                         .zIndex(1) // the grab zone overlaps the inspector's edge
                     InspectorView()
@@ -574,8 +574,8 @@ struct MainSplitView: View {
             // min widths: 240 (sidebar) + 560 + 280 (inspector) keep the minimum window size.
             // Must not depend on `inspectorWidth`: the split view re-lays out whenever these
             // change, which made the column jump while the splitter was dragged (#828).
-            .macColumnWidth(min: showInspector && model.mainColumn.hasInspector ? 560 + InspectorWidth.minimum * textScale : 560,
-                            ideal: showInspector && model.mainColumn.hasInspector ? 700 + InspectorWidth.standard * textScale : 700)
+            .macColumnWidth(min: showInspector && model.showsBookingInspector ? 560 + InspectorWidth.minimum * textScale : 560,
+                            ideal: showInspector && model.showsBookingInspector ? 700 + InspectorWidth.standard * textScale : 700)
         }
         .navigationSplitViewStyle(.balanced)
         .sidebarDividerToTop()
@@ -724,10 +724,11 @@ struct MainSplitView: View {
     }
 
     /// Room for the booking column (about a phone's width) next to the detail
-    /// column. The documents view has its own preview, and „Vermögen“ has nothing to
-    /// select: the column would show the booking picked last in another list.
+    /// column. The documents view has its own preview, and „Vermögen“, a depot, a
+    /// Sachwerte account and the savings plans have nothing to select: the column would show the
+    /// booking picked last in another list (`AppModel.showsBookingInspector`).
     private var inspectorFits: Bool {
-        model.mainColumn != .documents && model.mainColumn != .wealth && span.full >= 760 * textScale
+        model.showsBookingInspector && span.full >= 760 * textScale
     }
 
     /// The detail column is on screen: there is room for it and the user has not
