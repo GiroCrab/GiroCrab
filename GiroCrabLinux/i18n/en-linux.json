@@ -330,5 +330,6 @@
   "Druck wird vorbereitet …": "Preparing the printout …",
   "PDF wird erstellt …": "Creating the PDF …",
   "Summen gefiltert – %1": "Totals filtered – %1",
-  "Steuererstattung": "Tax refund"
+  "Steuererstattung": "Tax refund",
+  "Buchungen werden geladen …": "Loading transactions…"
 }
