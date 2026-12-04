@@ -47,7 +47,7 @@ struct CategoryAssignMenu: View {
                 current: assigned.count == 1 ? assigned.first ?? nil : nil,
                 pick: { model.setCategory($0, for: targets) },
                 create: { parent in
-                    model.newCategoryRequest = NewCategoryRequest(parent: parent, bookingIDs: targets.map(\.id))
+                    model.newCategoryRequest = NewCategoryRequest(parent: parent, bookings: targets)
                 }
             )
             Divider()

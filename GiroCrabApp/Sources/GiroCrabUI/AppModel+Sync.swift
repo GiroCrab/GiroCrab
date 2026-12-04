@@ -66,11 +66,16 @@ extension AppModel {
         }
     }
 
-    /// The Einstellungen sheet is gone (its `onDismiss`): starts the sync that waited for it.
+    /// The Einstellungen sheet is gone (its `onDismiss`): starts the sync that waited for it,
+    /// or completes an empty-vault fallback adoption that waited for the sheet to close.
     func settingsDismissed() {
         let next = afterSettingsDismiss
         afterSettingsDismiss = nil
-        next?()
+        if let next {
+            next()
+        } else {
+            adoptPopulatedOwnVaultIfDeferred()
+        }
     }
 
     private func requestSyncChecked(_ connection: BankConnection) {

@@ -69,13 +69,16 @@ AssetAccountFrame {
         currency: tv.currency
         valueCents: tv.item ? tv.item.holding.value_cents : (tv.account ? tv.account.balance_cents : 0)
         valueLabel: tv.item && tv.item.sold ? qsTr("Verkauft") : qsTr("Wert heute")
+        // the same chart as the depots (735f8de): the days before the first holding are no values
         chartContent: {
-            if (tv.item) {
-                const r = AppModel.periodRange()
-                return { kind: "points", points: AppModel.selectedAssetHistory.filter(p => (r[0] === null || p.date >= r[0]) && (r[1] === null || p.date <= r[1])) }
-            }
-            return AppModel.isLoadingSelection ? { kind: "loading" } : { kind: "points", points: AppModel.history }
+            const r = AppModel.periodRange()
+            let history
+            if (tv.item) history = AppModel.selectedAssetHistory.filter(p => (r[0] === null || p.date >= r[0]) && (r[1] === null || p.date <= r[1]))
+            else if (!AppModel.isLoadingSelection) history = AppModel.history
+            else return { kind: "loading" }
+            return { kind: "depot", points: DepotValueHistory.assetPoints(history), from: r[0], to: r[1] }
         }
+        chartFootnote: DepotValueHistory.footnote
         subtitle: [
             Text { readonly property string line: tv.account ? [tv.account.bank_name, tv.account.iban ? Fmt.iban(tv.account.iban) : ""].filter(s => s).join(" · ") : ""
                    visible: line !== ""; text: line; font.pixelSize: Theme.caption; color: Theme.secondary; Sensitive {} },
@@ -307,6 +310,17 @@ AssetAccountFrame {
         readonly property bool selected: AppModel.selectedAssetItemID === it.id
         implicitHeight: Math.max(44, rowLayout.implicitHeight) + 10
         color: selected ? Theme.selection : "transparent"
+        // Tab reaches it, Space / Return selects it (its history shows), Return again opens the editor
+        function activate() {
+            if (AppModel.selectedAssetItemID !== row.it.id) AppModel.selectAssetItem(row.it.id)
+            else AppModel.openAssetEditor(tv.account.id, row.it.id)
+        }
+        activeFocusOnTab: true
+        Keys.onSpacePressed: AppModel.selectAssetItem(row.it.id)
+        Keys.onReturnPressed: activate()
+        Keys.onEnterPressed: activate()
+        Rectangle { visible: row.activeFocus; anchors.fill: parent; anchors.margins: 2
+                    radius: 6; color: "transparent"; border.width: 2; border.color: Theme.accent }
         RowLayout {
             id: rowLayout
             anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
@@ -348,6 +362,7 @@ AssetAccountFrame {
         }
         Accessible.role: Accessible.Button
         Accessible.name: AppModel.masking(row.it.setup.name)
+        Accessible.onPressAction: AppModel.selectAssetItem(row.it.id)
         AppMenu {
             id: menu
             AppMenuItem { text: qsTr("Klassifizierung bearbeiten"); visible: row.classification !== null; height: visible ? implicitHeight : 0

@@ -3,15 +3,16 @@
 //! (`banking_gate`). The file can only restrict. A bundle whose signature does not verify blocks
 //! all banks (fail closed). Online refresh (as on Linux/macOS) is not part of the MVP.
 
-use base64::Engine as _;
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::Deserialize;
 
 pub const DISTRIBUTION: &str = "windows";
 /// `BankingPolicy.publicKeys` (raw 32-byte Ed25519 keys, base64).
 const PUBLIC_KEYS: &[&str] = &["sy8puSCv1QXXl0hU5cYaPaaShIltXDIXiKLRXLuNW+A="];
+/// Optional ML-DSA-65 public keys (raw 1952 bytes, base64); enforced once populated.
+const PQ_PUBLIC_KEYS: &[&str] = &[];
 const BUNDLED_JSON: &[u8] = include_bytes!("../../policy/banking-policy.json");
 const BUNDLED_SIG: &[u8] = include_bytes!("../../policy/banking-policy.json.sig");
+const BUNDLED_PQ_SIG: &[u8] = include_bytes!("../../policy/banking-policy.json.mldsa65.sig");
 
 #[derive(Debug, Deserialize)]
 struct Rule {
@@ -40,17 +41,14 @@ impl Block {
     }
 }
 
-pub(crate) fn verify(json: &[u8], sig: &[u8]) -> bool {
-    let Ok(sig) = <[u8; 64]>::try_from(sig) else {
-        return false;
-    };
-    let sig = Signature::from_bytes(&sig);
-    PUBLIC_KEYS
-        .iter()
-        .filter_map(|k| base64::engine::general_purpose::STANDARD.decode(k).ok())
-        .filter_map(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
-        .filter_map(|b| VerifyingKey::from_bytes(&b).ok())
-        .any(|k| k.verify(json, &sig).is_ok())
+pub(crate) fn verify(json: &[u8], sig: &[u8], pq_sig: &[u8]) -> bool {
+    girocrab_core::policy_signature::verify_hybrid_policy(
+        json,
+        sig,
+        PUBLIC_KEYS,
+        (!pq_sig.is_empty()).then_some(pq_sig),
+        PQ_PUBLIC_KEYS,
+    )
 }
 
 /// Numeric dotted comparison; anything after the first `-` is ignored.
@@ -85,8 +83,8 @@ fn channel(version: &str) -> &'static str {
 }
 
 /// Block for `version` according to a signed document; `None` = document invalid.
-fn evaluate(json: &[u8], sig: &[u8], version: &str) -> Option<Block> {
-    if !verify(json, sig) {
+fn evaluate(json: &[u8], sig: &[u8], pq_sig: &[u8], version: &str) -> Option<Block> {
+    if !verify(json, sig, pq_sig) {
         return None;
     }
     let doc: Document = serde_json::from_slice(json)
@@ -110,7 +108,7 @@ fn evaluate(json: &[u8], sig: &[u8], version: &str) -> Option<Block> {
 
 /// Evaluates the bundled policy and applies it to the core's process-wide banking gate.
 pub fn apply(version: &str) -> Block {
-    let block = evaluate(BUNDLED_JSON, BUNDLED_SIG, version).unwrap_or(Block {
+    let block = evaluate(BUNDLED_JSON, BUNDLED_SIG, BUNDLED_PQ_SIG, version).unwrap_or(Block {
         all: true,
         connector_ids: vec![],
     });
@@ -134,14 +132,24 @@ mod tests {
 
     #[test]
     fn bundled_policy_verifies_and_does_not_block_current_version() {
-        let b = evaluate(BUNDLED_JSON, BUNDLED_SIG, env!("CARGO_PKG_VERSION"));
+        let b = evaluate(
+            BUNDLED_JSON,
+            BUNDLED_SIG,
+            BUNDLED_PQ_SIG,
+            env!("CARGO_PKG_VERSION"),
+        );
         assert_eq!(b, Some(Block::default()));
     }
 
     #[test]
     fn tampered_policy_fails_closed() {
         assert_eq!(
-            evaluate(b"{\"schema\":1,\"rules\":[]}", BUNDLED_SIG, "1.0.0"),
+            evaluate(
+                b"{\"schema\":1,\"rules\":[]}",
+                BUNDLED_SIG,
+                BUNDLED_PQ_SIG,
+                "1.0.0"
+            ),
             None
         );
     }

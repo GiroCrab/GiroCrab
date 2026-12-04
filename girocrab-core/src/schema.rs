@@ -103,6 +103,7 @@
 //!   open (positive) or withdrawn (negative) Advanzia reservation state.
 //! - 55: crypto purchase prices unrounded (#1836): `crypto_positions.purchase_price_eur`
 //!   replaces the whole cents of `purchase_price_cents`.
+//! - 56: credit line of a card (#1143): `accounts.credit_limit_cents`, device-local.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -174,6 +175,7 @@ const STEPS: &[Step] = &[
     Step::Hook(booking_amount_stamp), // 53 (#337)
     Step::Hook(advanzia_hold_stamp), // 54 (#2284)
     Step::Hook(crate::crypto::unrounded_purchase_price), // 55 (#1836)
+    Step::Hook(account_credit_limit), // 56 (#1143)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1139,6 +1141,15 @@ fn account_total_flag(conn: &Connection) -> CoreResult<()> {
 
 /// Step 36 (#1467): what the sidebar shows in place of the bank name, with
 /// its sync stamp; NULL keeps the bank name.
+/// Step 47 (#1143): the credit line a card issuer reports (cents), shown next to the
+/// balance. Device-local: every fetch refreshes it, so it is not part of the sync merge.
+fn account_credit_limit(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "accounts", "credit_limit_cents")? {
+        conn.execute_batch("ALTER TABLE accounts ADD COLUMN credit_limit_cents INTEGER;")?;
+    }
+    Ok(())
+}
+
 fn account_bank_label(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "accounts", "bank_label")? {
         conn.execute_batch("ALTER TABLE accounts ADD COLUMN bank_label TEXT;")?;
@@ -1400,7 +1411,7 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 55);
+        assert_eq!(SCHEMA_VERSION, 56);
     }
 
     /// #2164: step 49 adds the three account stamps at 0 and leaves the category roles of

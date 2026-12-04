@@ -29,9 +29,19 @@ lesend — und zeigt acht Compose-Oberflächen (sieben Screens plus Buchungsdeta
   einen Wert, den der Tresor nicht hat; ein abgelehnter Schreibzugriff erscheint als Meldung, und
   die Notiz geht beim Verlassen des Feldes an den Kern (wie im Apple-Client), nicht pro Tastendruck.
   Die Demo-Sicherung (`core.demoSnapshot()`) bleibt der einzige Pfad ohne Kern-Handle.
-- **Offen.** Überweisungen über die Kern-Zustandsmaschine, Splits, manuelle
-  Buchungen/Loans/Sachwerte (nur Demo), dazu 3.2b (Daueraufträge, Mandate, Kredite),
-  die Ankündigungen aus der signierten Policy-Datei, 3.3 Cursor-Paging,
+- **Überweisungen.** Seit #1430 (Teil 4) laufen sie über die Kern-Zustandsmaschine, nicht mehr über
+  den Speicherabzug: `begin_transfer` prüft Betrag, IBAN, BIC, Name, Verwendungszwecklänge und
+  Ausführungsdatum selbst, danach führt die App `start`/`submit_code`/`poll`/`confirm_payee` aus und
+  lädt nach dem Ende neu. `start`, `poll`, `submit_code`, `confirm_payee` und `cancel` sind in den
+  Bindings `suspend` und deshalb **nicht** über die Reflection-Schicht erreichbar; `NativeVault`
+  gibt die typisierte `TransferSession` als `TransferRun` (eigene Typen in `security/TransferFlow.kt`)
+  zurück, und ein schlanker Adapter bildet jeden `TransferStep` ab. Die App kennt damit alle
+  Ausgänge: Code/photoTAN/Redirect, Push-Freigabe mit Polling, Namensprüfung (Verification of Payee),
+  abgelehnte Echtzeitüberweisung (nichts gesendet, Entwurf bleibt) und „Status unklar" (nicht erneut
+  senden, Ende-zu-Ende-Kennung zeigen). Der Demo-Tresor hat keinen Kern und bucht weiter lokal — die
+  Zeile danach sagt das auch.
+- **Offen.** Splits, manuelle Buchungen/Loans/Sachwerte (nur Demo), Daueraufträge/Mandate/Kredite
+  über den Kern (3.2b), die Ankündigungen aus der signierten Policy-Datei, 3.3 Cursor-Paging,
   3.4 Analysesummen und das Lesen des Snapshots außerhalb des Main-Threads.
 - **Alpha.** Debug-APK als CI-Artefakt; die Release-APK baut derselbe Job nur als
   R8-Smoke-Test und lädt sie nicht hoch. Instrumentierte Tests im Job `android-instrumented`. Das Alpha-Label fällt nach Stufe 2.
@@ -92,11 +102,12 @@ Mapper entscheidet nichts über Geld.
 
 **Schreibpfade.** Buchungsfelder (Kategorie, Notiz, Geprüft-Häkchen, Tags), Tags, Kategorien und
 Regeln gehen über den Kern und werden nach jedem Schreibzugriff neu gelesen; ein Fehlschlag
-erscheint als Meldung (Snackbar, im Detailblatt als Banner über dem Inhalt). Überweisungen, Splits,
-manuelle Buchungen und Einstellungen mutieren weiterhin nur den Snapshot im Speicher — und **der
-nächste Schreibzugriff auf den Kern ersetzt den Snapshot**, solche Änderungen verschwinden also
-sichtbar beim nächsten über den Kern gespeicherten Edit. Sie sind bis zur Umstellung (unten, Stufe 2)
-nur zum Ausprobieren im eigenen Tresor geeignet.
+erscheint als Meldung (Snackbar, im Detailblatt als Banner über dem Inhalt). Überweisungen laufen
+über die Kern-Zustandsmaschine (siehe oben) und buchen im Kern. Splits, manuelle Buchungen und
+Einstellungen mutieren weiterhin nur den Snapshot im Speicher — und **der nächste Schreibzugriff auf
+den Kern ersetzt den Snapshot**, solche Änderungen verschwinden also sichtbar beim nächsten über den
+Kern gespeicherten Edit. Sie sind bis zur Umstellung (unten, Stufe 2) nur zum Ausprobieren im eigenen
+Tresor geeignet.
 
 ## Stufenplan
 
@@ -107,10 +118,10 @@ Vier Stufen statt „Android wie macOS" als ein Ziel. Jede Stufe ist für sich b
 NDK/UniFFI in der CI, CI-Gate gegen APKs ohne `.so`, Keystore-umhüllter Tresorschlüssel,
 `openOwnVault()` über die Bindings, Mapper auf `VaultSnapshot`, Import der Desktop-Sicherung.
 
-**Stufe 2 — Schreibpfade.** *In Arbeit (#1430).* Buchungsfelder, Tag-/Kategorieverwaltung und
-Regeln gehen über die Kern-API und werden nach jedem Schreibzugriff neu gelesen (Reload-Disziplin,
-sichtbare Fehler). Offen: Überweisungen über die Kern-Zustandsmaschine statt Snapshot-Mutation,
-Splits und die Einstellungen. Ergebnis: die Alpha-Kennzeichnung fällt.
+**Stufe 2 — Schreibpfade.** *In Arbeit (#1430).* Buchungsfelder, Tag-/Kategorieverwaltung, Regeln
+und Überweisungen gehen über die Kern-API und werden nach jedem Schreibzugriff neu gelesen
+(Reload-Disziplin, sichtbare Fehler). Offen: Splits und die Einstellungen. Ergebnis: die
+Alpha-Kennzeichnung fällt.
 
 **Stufe 3 — Konten.** *Offen.*
 Bankzugänge über die bestehenden Konnektoren in `girocrab-core/src/connectors/` (FinTS, comdirect,
@@ -194,8 +205,8 @@ Die 23 Aufgaben standen mit Belegkriterium in vier übernehmbaren Blöcken; Stan
 - **Stufe 1a — native Schicht** (5 Aufgaben): erledigt. → Issue #1427
 - **Stufe 1b — Tresor und Schlüssel** (6 Aufgaben): erledigt. → Issue #1428
 - **Stufe 1c — Datenabbildung** (5 Aufgaben): erledigt bis auf 3.2b, 3.3 und 3.4. → Issue #1429
-- **Stufe 2 — Schreibpfade** (4 Aufgaben): in Arbeit — Buchungsfelder, Tag-/Kategorieverwaltung und
-  Regeln laufen über den Kern. Offen: Überweisungen, Splits, Einstellungen. → Issue #1430
+- **Stufe 2 — Schreibpfade** (4 Aufgaben): in Arbeit — Buchungsfelder, Tag-/Kategorieverwaltung,
+  Regeln und Überweisungen laufen über den Kern. Offen: Splits, Einstellungen. → Issue #1430
 - **Abschluss Stufe 1/2:** `SECURITY.md` nennt Android jetzt mit Schlüsselablage und Import; der
   Alpha-Hinweis im README fällt nach Stufe 2; diese Seite wird bei Abschluss von Stufe 2 erneut auf den
   dann aktuellen Stand gezogen.

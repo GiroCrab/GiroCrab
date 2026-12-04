@@ -11,10 +11,11 @@ fn setup(anchor: &str, balance: i64, ppm: Option<i64>, expr: &str) -> LoanSetup 
     }
 }
 
-fn temp_vault() -> (Arc<Vault>, std::path::PathBuf) {
-    let p = std::env::temp_dir().join(format!("girocrab-loans-{}.db", uuid::Uuid::new_v4()));
+fn temp_vault() -> (Arc<Vault>, crate::test_support::TempDir) {
+    let dir = crate::test_support::TempDir::new("girocrab-loans");
+    let p = dir.join("loans.db");
     let v = Vault::open(p.to_string_lossy().to_string(), vec![7u8; 32]).unwrap();
-    (v, p)
+    (v, dir)
 }
 
 use std::sync::Arc;
@@ -173,7 +174,7 @@ fn validation() {
 
 #[test]
 fn rule_links_rates_and_drives_the_account_balance() {
-    let (v, p) = temp_vault();
+    let (v, _dir) = temp_vault();
     let (giro, rates, rewe) = seed(&v);
     let s = setup("2026-08-01", 8_400_00, None, "Autobank");
     let preview = v.preview_manual_loan(None, s.clone(), 10).unwrap();
@@ -283,12 +284,11 @@ fn rule_links_rates_and_drives_the_account_balance() {
     assert_eq!(v.list_loan_links().unwrap().len(), 1);
 
     drop(v);
-    let _ = std::fs::remove_file(p);
 }
 
 #[test]
 fn bookings_of_loan_accounts_cannot_be_linked() {
-    let (v, p) = temp_vault();
+    let (v, _dir) = temp_vault();
     let (_, rates, _) = seed(&v);
     let loan = v
         .create_manual_loan(setup("2026-08-01", 1_000_00, None, ""))
@@ -315,12 +315,11 @@ fn bookings_of_loan_accounts_cannot_be_linked() {
     assert_eq!(balance(&v, loan).0, -1_000_00);
     assert_eq!(balance(&v, other).0, -700_00);
     drop(v);
-    let _ = std::fs::remove_file(p);
 }
 
 #[test]
 fn deleting_the_paying_account_refreshes_the_loan() {
-    let (v, p) = temp_vault();
+    let (v, _dir) = temp_vault();
     let (giro, _, _) = seed(&v);
     let loan = v
         .create_manual_loan(setup("2026-07-31", 8_400_00, None, "Autobank"))
@@ -337,12 +336,12 @@ fn deleting_the_paying_account_refreshes_the_loan() {
     v.delete_account(loan).unwrap();
     assert!(v.list_manual_loans().unwrap().is_empty());
     drop(v);
-    let _ = std::fs::remove_file(p);
 }
 
 #[test]
 fn merge_takes_over_manual_loans_and_hand_made_links() {
-    let (a, pa) = temp_vault();
+    let (a, dir_a) = temp_vault();
+    let pa = dir_a.join("loans.db");
     let (_, rates, rewe) = seed(&a);
     let loan = a
         .create_manual_loan(setup("2026-07-31", 8_400_00, Some(49_900), "Autobank"))
@@ -352,7 +351,7 @@ fn merge_takes_over_manual_loans_and_hand_made_links() {
     let expected = a.list_manual_loans().unwrap()[0].status.clone();
     drop(a);
 
-    let (b, pb) = temp_vault();
+    let (b, _dir_b) = temp_vault();
     b.merge_other_vault(pa.to_string_lossy().to_string(), vec![7u8; 32])
         .unwrap();
     let loans = b.list_manual_loans().unwrap();
@@ -372,15 +371,13 @@ fn merge_takes_over_manual_loans_and_hand_made_links() {
     assert_eq!(b.list_manual_loans().unwrap()[0].status, expected);
     assert_eq!(b.list_manual_loans().unwrap().len(), 1);
     drop(b);
-    let _ = std::fs::remove_file(pa);
-    let _ = std::fs::remove_file(pb);
 }
 
 /// A manual loan turned into a cash account is valued by its opening balance
 /// and bookings from then on; turned back, it is a loan again.
 #[test]
 fn loan_changed_to_cash_is_an_ordinary_account_until_changed_back() {
-    let (v, p) = temp_vault();
+    let (v, _dir) = temp_vault();
     seed(&v);
     let loan = v
         .create_manual_loan(setup("2026-08-01", 8_400_00, None, "Autobank"))
@@ -399,12 +396,12 @@ fn loan_changed_to_cash_is_an_ordinary_account_until_changed_back() {
     assert_eq!(balance(&v, loan).0, -7_800_00);
     assert_eq!(v.list_manual_loans().unwrap().len(), 1);
     drop(v);
-    let _ = std::fs::remove_file(p);
 }
 
 #[test]
 fn vault_without_loan_tables_is_migrated() {
-    let (v, p) = temp_vault();
+    let (v, dir) = temp_vault();
+    let p = dir.join("loans.db");
     {
         let db = v.db().unwrap();
         // a schema-8 vault from before the loan feature (schema 9 repairs it)
@@ -417,6 +414,141 @@ fn vault_without_loan_tables_is_migrated() {
     let v = Vault::open(p.to_string_lossy().to_string(), vec![7u8; 32]).unwrap();
     assert!(v.list_manual_loans().unwrap().is_empty());
     assert!(v.list_loan_links().unwrap().is_empty());
+    drop(v);
+}
+
+#[test]
+fn loan_rules_preview_and_manual_links_skip_other_currencies() {
+    let (v, p) = temp_vault();
+    seed(&v);
+    let usd = v
+        .create_offline_account("Dollar".into(), AccountKind::Checking, "USD".into(), 0)
+        .unwrap();
+    let usd_tx = v
+        .save_manual_booking(
+            usd,
+            None,
+            crate::offline::ManualBookingSetup {
+                booking_date: "2026-09-01".into(),
+                amount_cents: -500_00,
+                counterparty: "Autobank".into(),
+                purpose: "Rate USD".into(),
+                category_id: None,
+                note: String::new(),
+            },
+        )
+        .unwrap();
+
+    // A booking with a blank currency on a USD account resolves to USD and must not link to a EUR loan.
+    let blank_on_usd: i64 = {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, currency, counterparty, purpose)
+             VALUES (?1, 'blank-cur-usd', '2026-09-02', -50000, '', 'Autobank', 'Rate blank')",
+            [usd],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+
+    let s = setup("2026-08-01", 8_400_00, None, "Autobank");
+    let preview = v.preview_manual_loan(None, s.clone(), 20).unwrap();
+    assert_eq!(preview.status.remaining_cents, 7_800_00);
+    assert!(
+        preview
+            .matches
+            .iter()
+            .all(|b| b.id != usd_tx && b.id != blank_on_usd)
+    );
+
+    let loan = v.create_manual_loan(s).unwrap();
+    assert_eq!(balance(&v, loan).0, -7_800_00);
+    assert!(
+        v.list_loan_links()
+            .unwrap()
+            .iter()
+            .all(|l| l.transaction_id != usd_tx && l.transaction_id != blank_on_usd)
+    );
+    assert!(
+        v.set_booking_loan(usd_tx, Some(loan)).is_err(),
+        "manual cross-currency link must be rejected"
+    );
+    assert!(
+        v.set_booking_loan(blank_on_usd, Some(loan)).is_err(),
+        "blank currency on a USD account resolves to USD and must be rejected for a EUR loan"
+    );
+
+    // Pre-existing mismatched link rows (from before #2335) are ignored immediately by
+    // `list_loan_links` and `link_map`, removed explicitly by `unlink_mismatched_currency_links`,
+    // and also repaired (including stale balance) on vault open (`Vault::repair`).
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, 'rule')",
+            rusqlite::params![usd_tx, loan],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, 'rule')",
+            rusqlite::params![blank_on_usd, loan],
+        )
+        .unwrap();
+        let links = link_map(&db).unwrap();
+        assert!(!links.contains_key(&usd_tx));
+        assert!(!links.contains_key(&blank_on_usd));
+    }
+    assert!(
+        v.list_loan_links()
+            .unwrap()
+            .iter()
+            .all(|l| l.transaction_id != usd_tx && l.transaction_id != blank_on_usd)
+    );
+    {
+        let db = v.db().unwrap();
+        assert_eq!(unlink_mismatched_currency_links(&db).unwrap(), 2);
+        assert_eq!(unlink_mismatched_currency_links(&db).unwrap(), 0);
+        let remaining: i64 = db
+            .query_row(
+                "SELECT count(*) FROM loan_links WHERE transaction_id IN (?1, ?2)",
+                rusqlite::params![usd_tx, blank_on_usd],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0, "mismatched loan link rows removed");
+    }
+    // Re-insert a stale mismatched link AND seed the old corrupted balance (-7_300_00) before
+    // closing, to verify Vault::open repairs both the link and the stored balance atomically.
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, 'manual')",
+            rusqlite::params![usd_tx, loan],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE accounts SET balance_cents = -730000 WHERE id = ?1",
+            [loan],
+        )
+        .unwrap();
+    }
+    assert_eq!(balance(&v, loan).0, -7_300_00);
+    drop(v);
+    let v = Vault::open(p.to_string_lossy().to_string(), vec![7u8; 32]).unwrap();
+    let remaining: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM loan_links WHERE transaction_id = ?1",
+            [usd_tx],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0, "Vault::open repairs mismatched loan links");
+    assert_eq!(
+        balance(&v, loan).0,
+        -7_800_00,
+        "Vault::open refreshes the stale loan balance after removing mismatched links"
+    );
     drop(v);
     let _ = std::fs::remove_file(p);
 }
