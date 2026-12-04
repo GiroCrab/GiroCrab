@@ -705,6 +705,11 @@ struct MainSplitView: View {
             .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
             .presentationDragIndicator(.visible)
         }
+        // A booking tapped while the column was showing left the flag set; the savings-plan
+        // dashboard (a scope switch changes no selection) must not inherit it.
+        .onChange(of: model.showsBookingInspector) { _, shows in
+            if !shows { model.showBookingSheet = false }
+        }
         // Unfolding or widening the window (compact → regular) would otherwise
         // bring the sidebar back as an overlay on top of the booking column.
         .onChange(of: hSize) { _, new in
@@ -751,7 +756,9 @@ struct MainSplitView: View {
     /// The list in the booking column has a selection the detail sheet can show.
     private var hasDetailSelection: Bool {
         switch model.mainColumn {
-        case .bookings: model.selectedBookingID != nil
+        // Not over a depot, a Sachwerte account or the savings-plan dashboard: no booking is
+        // shown there, an old selection must not open a sheet on its own.
+        case .bookings: model.showsBookingInspector && model.selectedBookingID != nil
         case .planned: model.selectedPlannedID != nil
         case .directDebits: model.selectedMandateID != nil
         case .subscriptions: model.selectedSubscriptionID != nil
