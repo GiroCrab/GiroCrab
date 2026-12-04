@@ -4678,6 +4678,23 @@
         }
       }
     },
+    "Alle Umsätze" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle Umsätze"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All transactions"
+          }
+        }
+      }
+    },
     "Alle Verbindungen sind belegt. Versuchen Sie es gleich noch einmal." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6886,6 +6903,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Export Selected Tag …"
+          }
+        }
+      }
+    },
+    "Ausgänge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ausgänge"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outgoing"
           }
         }
       }
@@ -15006,6 +15040,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Collapsed"
+          }
+        }
+      }
+    },
+    "Eingänge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eingänge"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incoming"
+          }
+        }
+      }
+    },
+    "Eingänge oder Ausgänge zeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eingänge oder Ausgänge zeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show incoming or outgoing transactions"
           }
         }
       }

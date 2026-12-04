@@ -1960,6 +1960,7 @@ struct MainToolbar: ViewModifier {
             if layout.showsScope {
                 ToolbarItem(placement: .principal) { ScopeToolbarControl() }
             }
+            ToolbarItem(placement: .principal) { DirectionToolbarControl() }
             if #available(macOS 26, *) {
                 ToolbarItemGroup(placement: .primaryAction) { MainToolbarButtons(items: layout.leading) }
                 ToolbarSpacer(.flexible, placement: .primaryAction)
@@ -1993,6 +1994,27 @@ private struct ScopeToolbarControl: View {
             case .tangible: Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
             case .bookings: BookingScopePicker().disabled(model.sidebarRowSelection(for: .newBookings).isSelected)
             }
+        }
+    }
+}
+
+/// „Alle Umsätze | Eingänge | Ausgänge“ (Golden Gate, #1866): the direction filter of the booking list as
+/// native segments (Liquid Glass on macOS 26+). Shares `directionFilter` with the header's filter menu.
+private struct DirectionToolbarControl: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if model.mainColumn == .bookings && model.presentation == .bookings {
+            @Bindable var model = model
+            Picker("Buchungsart", selection: $model.interactiveDirectionFilter) {
+                ForEach(BookingDirection.ordered) { Text($0.segmentTitle).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .help("Eingänge oder Ausgänge zeigen")
+        } else {
+            Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
         }
     }
 }
