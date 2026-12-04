@@ -492,6 +492,29 @@ fn english(de: &str) -> Option<&'static str> {
             "AXA employee share plan: the funds of the employee savings plan (PEEG) with quantity, average purchase price and value, one position per fund. Sign in in the browser window with an SMS code. Internal portal interface; subject to change."
         }
         "Weindepot" => "Wine depot",
+        "Raisin: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
+            "Raisin: Incomplete or invalid portal response. No data was imported."
+        }
+        "Raisin: Das Portfolio „{0}“ wurde übersprungen, weil die Positionen nicht zum Portfoliowert passen. Der bisherige Bestand bleibt erhalten." => {
+            "Raisin: The portfolio \"{0}\" was skipped because its positions do not match the portfolio value. The existing holdings are kept."
+        }
+        "Raisin: Das Portfolio „{0}“ wurde übersprungen, weil die Positionen nicht abgerufen werden konnten. Der bisherige Bestand bleibt erhalten." => {
+            "Raisin: The portfolio \"{0}\" was skipped because its positions could not be fetched. The existing holdings are kept."
+        }
+        "Bitte bei Raisin im Browserfenster anmelden und die Daten abrufen." => {
+            "Please sign in to Raisin in the browser window and fetch your data."
+        }
+        "Bitte bei Raisin im Browserfenster abrufen." => {
+            "Please fetch your data in the Raisin browser window."
+        }
+        "Raisin / WeltSparen: Salden und gebuchte Umsätze von Verrechnungskonto, Tages- und Festgeldern bei den Partnerbanken sowie Salden und Positionen von Investment-Portfolios. Anmeldung im Browserfenster mit E-Mail, Passwort und SMS-TAN. Interne Portal-Schnittstelle; Änderungen sind möglich." => {
+            "Raisin / WeltSparen: balances and booked transactions for the clearing account and deposits at partner banks, plus balances and holdings for investment portfolios. Sign in in the browser window with e-mail, password and SMS code. Internal portal interface; changes are possible."
+        }
+        "Verrechnungskonto" => "Clearing account",
+        "Kündigungsgeld" => "Notice deposit",
+        "Tagesgeld" => "Savings account",
+        "Festgeld" => "Time deposit",
+        "bis" => "until",
         "Berghaus: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "Berghaus & Cie: Incomplete or invalid portal response. No data was imported."
         }
