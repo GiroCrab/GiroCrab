@@ -606,7 +606,7 @@ Sheet {
                     Button {
                         visible: sheet.connection !== null && (sheet.isTR || sheet.isComdirect || sheet.kind === "Fnz" || sheet.kind === "Quirion")
                         text: qsTr("Dokumente neu einsortieren …")
-                        enabled: !sheet.resorting && AppModel.syncingConnectionID === null
+                        enabled: !sheet.resorting && AppModel.syncingConnectionID === null && AppModel.webLoginConnection === null
                         onClicked: confirmResort.open()
                     }
                     IconButton {
