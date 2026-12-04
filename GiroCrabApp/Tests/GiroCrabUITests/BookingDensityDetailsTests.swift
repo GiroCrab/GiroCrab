@@ -3,8 +3,9 @@ import XCTest
 
 /// Inline details of the selected booking per list density (#1748).
 final class BookingDensityDetailsTests: XCTestCase {
-    func testStandardExpandsSelectedRow() {
-        XCTAssertTrue(BookingDensity.standard.showsDetails(isActive: true))
+    func testStandardKeepsSelectedRowAtTwoLines() {
+        // the inspector shows the details of the selected booking
+        XCTAssertFalse(BookingDensity.standard.showsDetails(isActive: true))
     }
 
     func testStandardKeepsUnselectedRowsCollapsed() {

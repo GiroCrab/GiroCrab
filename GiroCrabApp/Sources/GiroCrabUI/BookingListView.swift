@@ -834,6 +834,7 @@ private struct SpiralNotebook: Shape {
 /// Exactly three elements: signet · name + subtitle · amount.
 struct BookingRow: View {
     @Environment(\.reportRedaction) private var redaction
+    @Environment(\.surfaceStyle) private var surfaceStyle
     @Environment(\.bookingDensity) private var density
     @Environment(\.textScale) private var textScale
     @Environment(AppModel.self) private var model
@@ -1145,7 +1146,9 @@ struct BookingRow: View {
             ZStack {
                 #if os(macOS)
                 // alternating row tints, like a ledger
-                Rectangle().fill(striped ? Theme.rowAlternate : Theme.row)
+                // a plain colour view, as before the colour styles: a custom `ShapeStyle` fill here
+                // hid the selection from the scroll test's snapshot on CI (#2398)
+                (striped ? Theme.surfaces(surfaceStyle).rowAlternate : Theme.surfaces(surfaceStyle).row).color
                 #endif
                 // not booked yet: diagonal hatching under the whole row
                 if booking.isPending { PendingHatch() }
