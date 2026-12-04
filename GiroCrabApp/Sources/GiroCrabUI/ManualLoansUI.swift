@@ -568,8 +568,9 @@ struct LoanAssignMenu: View {
     }
 
     /// Repayments leave the account: offered for outflows, or to undo an existing link (#429).
+    /// A split booking counts by its parts, never as one loan payment (#1662).
     private var isAvailable: Bool {
-        guard let b = booking, b.accountKind != .loan else { return false }
+        guard let b = booking, b.accountKind != .loan, b.splitCount == 0 else { return false }
         return b.amountCents < 0 || model.loanLink(for: b) != nil
     }
 

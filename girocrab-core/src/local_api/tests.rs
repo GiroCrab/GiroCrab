@@ -326,7 +326,12 @@ fn summary_matches_the_app_tiles() {
         .unwrap()
         .transactions
         .into_iter()
-        .find(|t| t.amount_cents < -1000 && t.flow == FlowKind::Consumption)
+        .find(|t| {
+            t.amount_cents < -1000
+                && t.flow == FlowKind::Consumption
+                && !t.is_pending
+                && t.split_count == 0
+        })
         .unwrap();
     let lent = v
         .create_category("Ausgelegt".into(), None, String::new(), String::new())
