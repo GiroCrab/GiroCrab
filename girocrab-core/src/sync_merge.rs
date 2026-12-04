@@ -410,6 +410,37 @@ pub(crate) fn soft_delete_booking(conn: &Connection, id: i64) -> CoreResult<()> 
     Ok(())
 }
 
+/// Soft-deletes one booking reversibly: a withdrawn Advanzia hold (#2284) or a
+/// bank booking the user deleted (#2502). The negative `advanzia_hold_ms` stamp
+/// marks the deletion as one a later [`restore_withdrawn_booking`] may undo, on
+/// this device and through the iCloud merge (`BookingFields::merge`).
+pub(crate) fn withdraw_booking(conn: &Connection, id: i64, observed_ms: i64) -> CoreResult<()> {
+    conn.execute("DELETE FROM loan_links WHERE transaction_id = ?1", [id])?;
+    conn.execute(
+        "UPDATE transactions SET advanzia_hold_ms = -MAX(?2, ABS(advanzia_hold_ms) + 1),
+                                 deleted_ms = MAX(?2, ABS(advanzia_hold_ms) + 1)
+          WHERE id = ?1 AND deleted_ms IS NULL",
+        params![id, observed_ms],
+    )?;
+    Ok(())
+}
+
+/// Brings back a booking [`withdraw_booking`] deleted; a live booking only gets
+/// the newer stamp. False for a permanent deletion, which stays.
+pub(crate) fn restore_withdrawn_booking(
+    conn: &Connection,
+    id: i64,
+    observed_ms: i64,
+) -> CoreResult<bool> {
+    Ok(conn.execute(
+        "UPDATE transactions
+            SET deleted_ms = NULL, advanzia_hold_ms = MAX(?2, ABS(advanzia_hold_ms) + 1)
+          WHERE id = ?1 AND (deleted_ms IS NULL
+             OR (advanzia_hold_ms < 0 AND deleted_ms = -advanzia_hold_ms))",
+        params![id, observed_ms],
+    )? != 0)
+}
+
 /// Soft-deletes an account and its bookings (what the FK cascade did).
 pub(crate) fn soft_delete_account(conn: &Connection, id: i64) -> CoreResult<()> {
     soft_delete_account_at(conn, id, now_ms())

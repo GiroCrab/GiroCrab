@@ -66,7 +66,7 @@ private struct BookingDeletionAlert: ViewModifier {
             }
             Button("Abbrechen", role: .cancel) { model.bookingsToDelete = [] }
         } message: {
-            Text("Gelöschte Buchungen verschwinden auch auf Ihren anderen Geräten und kommen beim nächsten Abruf nicht wieder. Das lässt sich nicht widerrufen. Legen Sie vorher eine Sicherung an: Einstellungen › Sicherheit › „Tresor sichern …“.")
+            Text("Gelöschte Buchungen verschwinden auch auf Ihren anderen Geräten. Buchungen, die Ihre Bank liefert, kommen beim nächsten Abruf wieder; importierte und selbst angelegte bleiben gelöscht. Das lässt sich nicht widerrufen. Legen Sie vorher eine Sicherung an: Einstellungen › Sicherheit › „Tresor sichern …“.")
         }
     }
 }

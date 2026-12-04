@@ -17902,13 +17902,13 @@
         }
       }
     },
-    "Gelöschte Buchungen verschwinden auch auf Ihren anderen Geräten und kommen beim nächsten Abruf nicht wieder. Das lässt sich nicht widerrufen. Legen Sie vorher eine Sicherung an: Einstellungen › Sicherheit › „Tresor sichern …“." : {
+    "Gelöschte Buchungen verschwinden auch auf Ihren anderen Geräten. Buchungen, die Ihre Bank liefert, kommen beim nächsten Abruf wieder; importierte und selbst angelegte bleiben gelöscht. Das lässt sich nicht widerrufen. Legen Sie vorher eine Sicherung an: Einstellungen › Sicherheit › „Tresor sichern …“." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Deleted bookings also disappear on your other devices and do not come back with the next fetch. This cannot be undone. Make a backup first: Settings › Security › “Back Up Vault…”."
+            "value" : "Deleted bookings also disappear on your other devices. Bookings your bank delivers come back with the next fetch; imported and self-created ones stay deleted. This cannot be undone. Make a backup first: Settings › Security › “Back Up Vault…”."
           }
         }
       }

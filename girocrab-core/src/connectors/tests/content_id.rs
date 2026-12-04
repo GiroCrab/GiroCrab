@@ -749,36 +749,104 @@ fn repeated_delivery_does_not_shift_the_ids_of_identical_bookings() {
     assert_eq!(ext_ids(&v).len(), 4);
 }
 
-/// #2502: a bank booking deleted by hand (e.g. a duplicate) stays deleted when
-/// the bank delivers it again.
-#[test]
-fn deleted_bank_booking_is_not_fetched_again() {
-    let (v, conn) = setup();
+fn live_rows(v: &Vault) -> Vec<(i64, String)> {
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare("SELECT id, note FROM transactions WHERE deleted_ms IS NULL ORDER BY id")
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// Stores one fetched booking and returns it with its row id.
+fn fetched_coffee(v: &Vault, conn: i64) -> (RemoteTransaction, i64) {
     let mut coffee = tx("2026-11-05", -350, "Café");
     coffee.external_id = ContentIds::default().next(&coffee);
     store_fetch(
-        &v,
+        v,
         ConnectorKind::Comdirect,
         conn,
         fetch(vec![coffee.clone()]),
     )
     .unwrap();
-    let id: i64 = v
+    let id = v
         .db()
         .unwrap()
         .query_row("SELECT id FROM transactions", [], |r| r.get(0))
         .unwrap();
+    (coffee, id)
+}
+
+/// #2502: a bank booking deleted by hand comes back, with what the user had
+/// set on it, when the bank delivers it again.
+#[test]
+fn deleted_bank_booking_comes_back_with_the_next_fetch() {
+    let (v, conn) = setup();
+    let (coffee, id) = fetched_coffee(&v, conn);
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET note = 'Termin' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    assert_eq!(v.delete_bookings(vec![id]).unwrap(), 1);
+    assert!(live_rows(&v).is_empty());
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![coffee])).unwrap();
+    assert_eq!(live_rows(&v), vec![(id, "Termin".to_string())]);
+}
+
+/// #2502: a deleted booking that came from an import (here a MoneyMoney row a
+/// fetch had taken over, so it carries the bank's id) stays deleted.
+#[test]
+fn deleted_imported_booking_is_not_fetched_again() {
+    let (v, conn) = setup();
+    let (coffee, id) = fetched_coffee(&v, conn);
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET import_fp = 'fp' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
     assert_eq!(v.delete_bookings(vec![id]).unwrap(), 1);
     let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![coffee])).unwrap();
     assert_eq!(s.transactions_imported, 0);
-    let live: i64 = v
-        .db()
-        .unwrap()
-        .query_row(
-            "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(live, 0);
+    assert!(live_rows(&v).is_empty());
+}
+
+/// #2502: the comeback reaches another device: the iCloud merge lets the
+/// fetch that brought the booking back win over the earlier deletion.
+#[test]
+fn comeback_of_a_deleted_bank_booking_survives_the_merge() {
+    let dir = crate::test_support::TempDir::new("girocrab-cid-merge");
+    let open = |name: &str| {
+        let path = dir.join(name).to_string_lossy().into_owned();
+        let v = Vault::open(path.clone(), vec![5u8; 32]).unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+            .unwrap();
+        (v, conn, path)
+    };
+    let (a, a_conn, a_path) = open("a.db");
+    let (b, b_conn, b_path) = open("b.db");
+    let (coffee, id) = fetched_coffee(&a, a_conn);
+    store_fetch(
+        &b,
+        ConnectorKind::Comdirect,
+        b_conn,
+        fetch(vec![coffee.clone()]),
+    )
+    .unwrap();
+    a.delete_bookings(vec![id]).unwrap();
+    b.merge_other_vault(a_path.clone(), vec![5u8; 32]).unwrap();
+    assert!(live_rows(&b).is_empty());
+
+    store_fetch(&b, ConnectorKind::Comdirect, b_conn, fetch(vec![coffee])).unwrap();
+    a.merge_other_vault(b_path, vec![5u8; 32]).unwrap();
+    b.merge_other_vault(a_path, vec![5u8; 32]).unwrap();
+    assert_eq!(live_rows(&a).len(), 1);
+    assert_eq!(live_rows(&b).len(), 1);
 }
