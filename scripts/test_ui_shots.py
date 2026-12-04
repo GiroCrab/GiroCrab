@@ -1,4 +1,4 @@
-import json, os, plistlib, shutil, stat, subprocess, sys, tempfile, time, unittest, urllib.error, urllib.request
+import json, os, plistlib, shutil, stat, struct, subprocess, sys, tempfile, time, unittest, urllib.error, urllib.request, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "scripts/ui-shots.py")
@@ -356,6 +356,64 @@ class RankTests(Base):
         self.assertIn("--demo-sheet split --window-width 1440 --window-height 900", log[0])
 
 
+def real_png(path, w=40, h=25):
+    """Ein echtes PNG (die Ersatz-Bilder der Tests sind nur Rümpfe, `sips` kann sie nicht lesen)."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    raw = b"".join(b"\x00" + bytes([200, 100, 50]) * w for _ in range(h))
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+class PdfTests(Base):
+    def pdf(self, *args, env=None):
+        e = {**os.environ, **(env or {})}
+        return subprocess.run([sys.executable, "-I", SCRIPT, "pdf", *args], capture_output=True, text=True, env=e)
+
+    def run_with_real_images(self):
+        out = os.path.join(self.d, "run")
+        self.out = out
+        p, m, _ = self.mac("--only", "main-documents", env={"GOOD": "1"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        for s in m["shots"]:
+            real_png(os.path.join(out, s["file"]))
+        return out
+
+    @unittest.skipUnless(shutil.which("sips"), "sips gibt es nur auf macOS")
+    def test_one_landscape_page_per_screen_with_both_modes(self):
+        out = self.run_with_real_images()
+        pdf = os.path.join(self.d, "r.pdf")
+        p = self.pdf(out, "--out", pdf)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(pdf, "rb") as f:
+            data = f.read()
+        self.assertTrue(data.startswith(b"%PDF-1.4") and data.rstrip().endswith(b"%%EOF"))
+        self.assertEqual(data.count(b"/Type /Page "), 1)  # eine Zeile der Tabelle, ein Screen: eine Seite
+        self.assertIn(b"/MediaBox [0 0 1600 900]", data)  # Querformat
+        self.assertEqual(data.count(b"/Subtype /Image"), 2)  # hell und dunkel
+        self.assertIn(b"/DCTDecode", data)
+
+    @unittest.skipUnless(shutil.which("sips"), "sips gibt es nur auf macOS")
+    def test_screens_without_any_image_get_no_page(self):
+        out = self.run_with_real_images()
+        pdf = os.path.join(self.d, "r.pdf")
+        self.assertEqual(self.pdf(out, "--out", pdf).returncode, 0)
+        with open(pdf, "rb") as f:
+            self.assertEqual(f.read().count(b"/Type /Page "), 1)  # die übrigen Zeilen der Tabelle haben kein Bild
+
+    def test_without_sips_it_says_so_instead_of_crashing(self):
+        p = self.pdf(self.d, "--out", os.path.join(self.d, "r.pdf"), env={"PATH": os.path.join(self.d, "bin")})
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("braucht macOS", p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "r.pdf")))
+
+    @unittest.skipUnless(shutil.which("sips"), "sips gibt es nur auf macOS")
+    def test_folder_without_manifest_fails_clearly(self):
+        p = self.pdf(self.d, "--out", os.path.join(self.d, "r.pdf"))
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("kein lesbares manifest.json", p.stderr)
+
+
 class ServeTests(Base):
     def setUp(self):
         super().setUp()
@@ -422,6 +480,14 @@ class ServeTests(Base):
         _, text = self.call("/")
         self.assertIn("body.showinfo .info", text)  # `body.info` hätte die ganze Seite ausgeblendet
         self.assertNotIn('classList.toggle("info"', text)
+
+    def test_pdf_button_calls_a_guarded_endpoint(self):
+        self.assertIn("Review-PDF", self.call("/")[1])
+        self.assertEqual(self.call("/api/pdf", "POST")[0], 403)  # ohne Kopfzeile
+        code, body = self.call("/api/pdf", "POST", {"X-UI-Shots": "1"})  # noch kein Lauf (oder kein sips): Fehlertext, kein Absturz
+        self.assertEqual(code, 500)
+        self.assertTrue(json.loads(body)["error"])
+        self.assertEqual(self.call("/api/status")[0], 200)  # der Server lebt weiter
 
     def test_idle_status_and_empty_page(self):
         code, body = self.call("/api/status")
