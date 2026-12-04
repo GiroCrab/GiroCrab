@@ -67,7 +67,7 @@ struct AccountDocumentsSheet: View {
                     "Keine Dokumente",
                     systemImage: "doc.text",
                     description: Text(postboxURL != nil
-                        ? String(localized: "Die Bank bietet Kontoauszüge nur im Postfach ihres Online-Bankings an. „Aus dem Postfach abrufen“ öffnet es; jedes dort heruntergeladene PDF landet hier.")
+                        ? String(localized: "Die Bank bietet Kontoauszüge nur im Postfach ihres Online-Bankings an. „Aus dem Postfach abrufen“ öffnet es; jedes dort heruntergeladene PDF landet beim Konto, zu dem es gehört.")
                         : Self.emptyHint(account.connector, canFetch: model.canFetchStatements(account)))
                 )
             } else {
@@ -96,6 +96,8 @@ struct AccountDocumentsSheet: View {
         .capturableSheet(isPresented: $showPostbox) {
             if let postboxURL, let id = account.connectionId { PostboxDownloadSheet(connectionID: id, url: postboxURL) }
         }
+        // The login belongs to this vault: another vault (lock, demo switch) closes the Postfach.
+        .onChange(of: model.vaultRevision) { showPostbox = false }
         .task(id: account.connectionId) {
             guard let id = account.connectionId,
                   let url = try? await model.vaultOffMain({ try $0.postboxWebUrl(connectionId: id) }) else { return }

@@ -28,9 +28,9 @@ struct PostboxDownloadSheet: View {
                     if let notice {
                         Text(notice).appFont(.caption).foregroundStyle(Theme.warning)
                     } else if imported + known > 0 {
-                        Text("\(imported) Dokumente übernommen, \(known) schon vorhanden.").appFont(.caption)
+                        Text("Übernommen: \(imported), schon vorhanden: \(known)").appFont(.caption)
                     } else {
-                        Text("Melden Sie sich an, öffnen Sie das Postfach und laden Sie die gewünschten Dokumente herunter. GiroCrab übernimmt jedes heruntergeladene PDF.")
+                        Text("Melden Sie sich an, öffnen Sie das Postfach und laden Sie die gewünschten Dokumente herunter. GiroCrab übernimmt jedes PDF, dessen Download fertig ist, solange dieses Fenster offen ist.")
                             .appFont(.caption)
                             .fixedSize(horizontal: false, vertical: true)
                     }

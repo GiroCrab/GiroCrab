@@ -1154,17 +1154,6 @@
         }
       }
     },
-    "%lld Dokumente übernommen, %lld schon vorhanden." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld documents taken over, %lld already there."
-          }
-        }
-      }
-    },
     "%lld Kategorien: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12589,13 +12578,13 @@
         }
       }
     },
-    "Die Bank bietet Kontoauszüge nur im Postfach ihres Online-Bankings an. „Aus dem Postfach abrufen“ öffnet es; jedes dort heruntergeladene PDF landet hier." : {
+    "Die Bank bietet Kontoauszüge nur im Postfach ihres Online-Bankings an. „Aus dem Postfach abrufen“ öffnet es; jedes dort heruntergeladene PDF landet beim Konto, zu dem es gehört." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The bank offers statements only in the mailbox of its online banking. “Fetch from mailbox” opens it; every PDF downloaded there lands here."
+            "value" : "The bank offers statements only in the mailbox of its online banking. “Fetch from mailbox” opens it; every PDF downloaded there lands on the account it belongs to."
           }
         }
       }
@@ -25389,13 +25378,13 @@
         }
       }
     },
-    "Melden Sie sich an, öffnen Sie das Postfach und laden Sie die gewünschten Dokumente herunter. GiroCrab übernimmt jedes heruntergeladene PDF." : {
+    "Melden Sie sich an, öffnen Sie das Postfach und laden Sie die gewünschten Dokumente herunter. GiroCrab übernimmt jedes PDF, dessen Download fertig ist, solange dieses Fenster offen ist." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sign in, open the mailbox and download the documents you want. GiroCrab takes over every downloaded PDF."
+            "value" : "Sign in, open the mailbox and download the documents you want. GiroCrab takes over every PDF whose download has finished while this window is open."
           }
         }
       }
@@ -41230,6 +41219,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Imported"
+          }
+        }
+      }
+    },
+    "Übernommen: %lld, schon vorhanden: %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Taken over: %lld, already there: %lld"
           }
         }
       }

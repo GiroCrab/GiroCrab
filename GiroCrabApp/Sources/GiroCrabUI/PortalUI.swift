@@ -346,7 +346,7 @@ private final class PortalNavigationGuard: NSObject, WKNavigationDelegate {
 @MainActor
 final class PortalDownloads: NSObject, WKDownloadDelegate {
     weak var browser: PortalBrowser?
-    private var files: [ObjectIdentifier: (folder: URL, name: String)] = [:]
+    private var files: [ObjectIdentifier: (download: WKDownload, folder: URL, name: String)] = [:]
 
     /// A download the portal itself serves: https from its domains, or a `blob:` URL of such a page
     /// (`blob:https://host/…` carries the page's origin). data:, http and other hosts are refused.
@@ -361,8 +361,10 @@ final class PortalDownloads: NSObject, WKDownloadDelegate {
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
                   completionHandler: @escaping @MainActor @Sendable (URL?) -> Void) {
+        // the request and, after redirects, the response must both come from the portal
         guard let browser, browser.onDownload != nil,
-              Self.fromPortal(download.originalRequest?.url, domains: browser.domains) else {
+              Self.fromPortal(download.originalRequest?.url, domains: browser.domains),
+              Self.fromPortal(response.url, domains: browser.domains) else {
             AppModel.debugLog("portal: download refused (not from the portal)")
             completionHandler(nil)
             return
@@ -373,8 +375,24 @@ final class PortalDownloads: NSObject, WKDownloadDelegate {
             completionHandler(nil)
             return
         }
-        files[ObjectIdentifier(download)] = (folder, name.isEmpty ? "Dokument.pdf" : name)
+        files[ObjectIdentifier(download)] = (download, folder, name.isEmpty ? "Dokument.pdf" : name)
         completionHandler(folder.appendingPathComponent(name.isEmpty ? "Dokument.pdf" : name))
+    }
+
+    func download(_ download: WKDownload, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                  decisionHandler: @escaping @MainActor @Sendable (WKDownload.RedirectPolicy) -> Void) {
+        let allowed = browser.map { Self.fromPortal(request.url, domains: $0.domains) } ?? false
+        if !allowed { AppModel.debugLog("portal: download redirect refused (not to the portal)") }
+        decisionHandler(allowed ? .allow : .cancel)
+    }
+
+    /// Sheet closed: running downloads are cancelled and their folders removed.
+    func cancelAll() {
+        for file in files.values {
+            file.download.cancel(nil)
+            try? FileManager.default.removeItem(at: file.folder)
+        }
+        files.removeAll()
     }
 
     func downloadDidFinish(_ download: WKDownload) {
@@ -1127,6 +1145,7 @@ final class PortalBrowser {
     func teardown() {
         webView.stopLoading()
         webView.navigationDelegate = nil
+        downloads.cancelAll()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "girocrab")
         observation = nil
         urlObservation = nil

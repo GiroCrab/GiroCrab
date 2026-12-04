@@ -103,7 +103,7 @@ Bei Banken, deren Kontoauszüge nur im Postfach des Online-Bankings liegen (bish
 `docs/norisbank-postfach.md`), zeigt „Dokumente / Kontoauszüge“ eines Kontos statt „Kontoauszüge abrufen“
 den Knopf **„Aus dem Postfach abrufen“** (`AccountDocumentsSheet`). Er öffnet `PostboxDownloadSheet`
 (`PostboxDownloadUI.swift`): das Online-Banking im Browserfenster, oben ein Hinweis und danach der Zähler
-„n Dokumente übernommen, m schon vorhanden“, unten „Fertig“. Anmelden, Postfach öffnen und Herunterladen
+„Übernommen: n, schon vorhanden: m“, unten „Fertig“. Anmelden, Postfach öffnen und Herunterladen
 macht die Nutzerin oder der Nutzer selbst; jedes heruntergeladene PDF landet im Tresor statt im
 Download-Ordner. Die Webansicht deckt der Problembericht selbst ab.
 
