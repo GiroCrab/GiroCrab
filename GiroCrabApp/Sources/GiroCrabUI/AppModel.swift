@@ -655,7 +655,10 @@ public final class AppModel {
     }
     /// Archived accounts stay in their group; this hides their sidebar rows.
     var showArchivedAccounts: Bool = AppDefaults.store.object(forKey: "sidebar.showArchived") as? Bool ?? true {
-        didSet { AppDefaults.store.set(showArchivedAccounts, forKey: "sidebar.showArchived") }
+        didSet {
+            AppDefaults.store.set(showArchivedAccounts, forKey: "sidebar.showArchived")
+            if showArchivedAccounts != oldValue, showsCategoryView { reloadAfterFilterChange() }
+        }
     }
     /// Explicit per-device choice; `nil` = "Nach Gruppe" once groups exist.
     var accountViewChoice: AccountSidebarMode? = AppDefaults.store.string(forKey: "sidebar.accountView").flatMap(AccountSidebarMode.init) {

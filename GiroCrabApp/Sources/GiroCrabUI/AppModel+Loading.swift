@@ -817,6 +817,7 @@ extension AppModel {
         var accountIDs: [Int64] = []
         var category: Int64?
         var uncategorized = false
+        var excludeArchivedAccounts = false
         // Chosen accounts (#357); within a group they narrow its accounts, empty = all of them.
         let chosen = categoryAccountIDs
         switch sidebarSelection {
@@ -825,7 +826,9 @@ extension AppModel {
         case .bank(let key): accountIDs = chosen.isEmpty ? bankGroup(for: key)?.accounts.map(\.id) ?? [] : chosen
         case .userGroup(let uuid): accountIDs = chosen.isEmpty ? userGroupAccountIDs(uuid) : chosen
         case .category(let id): category = id; accountIDs = chosen
-        case .uncategorized: uncategorized = true; accountIDs = chosen
+        case .uncategorized:
+            uncategorized = true
+            (accountIDs, excludeArchivedAccounts) = uncategorizedAccountScope(chosen)
         case .allAccounts: accountIDs = chosen
         case .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth, .none: break
         }
@@ -860,7 +863,8 @@ extension AppModel {
             // Overall money contexts (#337) — overview, kind / bank / user
             // group, also with exactly one account — sum the effective total
             // set; single account, category and proof views keep their sums.
-            respectInTotal: sidebarSelection?.usesTotalsContext ?? true
+            respectInTotal: sidebarSelection?.usesTotalsContext ?? true,
+            excludeArchivedAccounts: excludeArchivedAccounts
         )
     }
 
@@ -960,6 +964,11 @@ extension AppModel {
             let shown = Set(p.transactions.map(\.id))
             if let id = lingeringBookingID, !shown.contains(id) { lingeringBookingID = nil }
             if let sticky = stickyBooking, !shown.contains(sticky.id) { stickyBooking = nil }
+        }
+        if filter.excludeArchivedAccounts, let sticky = stickyBooking, account(for: sticky.accountId)?.isArchived == true {
+            // A row kept after an edit still has to respect archived account visibility.
+            if lingeringBookingID == sticky.id { lingeringBookingID = nil }
+            stickyBooking = nil
         }
         var balances = ListBalances(currency: balanceCurrency)
         balances.merge(p)
@@ -1406,7 +1415,8 @@ extension AppModel {
     /// selected period and the same status, type, amount and account filters as the category sums (#1439).
     /// Until the first count has loaded, the accounts' own counts (all time) stand in.
     var uncategorizedCount: Int {
-        uncategorizedFilteredCount ?? allAccounts.filter { $0.kind != .loan }.reduce(0) { $0 + Int($1.uncategorizedCount) }
+        uncategorizedFilteredCount ?? allAccounts.filter { $0.kind != .loan && (showArchivedAccounts || !$0.isArchived) }
+            .reduce(0) { $0 + Int($1.uncategorizedCount) }
     }
 
     /// The query behind the badge: what the „Ohne Kategorie“ list loads (`currentFilter`, which leaves out detected own
@@ -1425,12 +1435,24 @@ extension AppModel {
 
     func uncategorizedCountFilter(_ query: CategorySumQuery) -> BookingFilter {
         let (from, to, sums) = (query.from, query.to, query.filter)
+        let (accountIDs, excludeArchivedAccounts) = uncategorizedAccountScope(sums.accounts)
         return BookingFilter(
-            accountIds: sums.accounts, categoryId: nil, includeSubcategories: true, uncategorizedOnly: true,
+            accountIds: accountIDs, categoryId: nil, includeSubcategories: true, uncategorizedOnly: true,
             search: nil, dateFrom: from, dateTo: to, limit: 1, offset: 0, scope: .all,
             merchantKey: nil, direction: sums.direction, checked: sums.checked, wholeDays: true,
             tagIds: sums.tagIDs, untaggedOnly: sums.untaggedOnly,
-            amountMinCents: sums.amount.minCents, amountMaxCents: sums.amount.maxCents)
+            amountMinCents: sums.amount.minCents, amountMaxCents: sums.amount.maxCents,
+            excludeArchivedAccounts: excludeArchivedAccounts)
+    }
+
+    /// The accounts „Ohne Kategorie“ lists and counts: the chosen ones; with none chosen, while the sidebar
+    /// hides archived accounts (switched off, no longer fetched), only the active ones (#2317).
+    /// Empty = all accounts, as before, also when every account is archived.
+    private func uncategorizedAccountScope(_ chosen: [Int64]) -> ([Int64], Bool) {
+        guard chosen.isEmpty, !showArchivedAccounts, hasArchivedAccounts else { return (chosen, false) }
+        let active = allAccounts.filter { !$0.isArchived }.map(\.id)
+        // The owner check also excludes archived bookings matched through an active loan.
+        return (active, !active.isEmpty)
     }
 
     /// Everyday spending this month (never includes ETF plans / perks).

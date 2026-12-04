@@ -198,7 +198,11 @@ extension AppModel {
                 // the sums follow their own request: a changed one (the switch, a pin) loads them again by itself (#1469)
                 if nowFrom == from, nowTo == to, nowSums == sums {
                     self.categories = r.categories
-                    self.uncategorizedFilteredCount = r.uncategorized
+                    let currentCountFilter = self.uncategorizedCountFilter(nowSums)
+                    if currentCountFilter.accountIds == uncategorizedQuery.accountIds,
+                       currentCountFilter.excludeArchivedAccounts == uncategorizedQuery.excludeArchivedAccounts {
+                        self.uncategorizedFilteredCount = r.uncategorized
+                    }
                     self.categoryTree = Self.buildTree(r.categories)
                     // the edit may have put a booking of the filter into another category
                     self.loadScopeCategories()
