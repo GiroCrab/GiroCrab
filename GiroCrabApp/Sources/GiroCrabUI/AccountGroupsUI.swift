@@ -302,6 +302,14 @@ enum ColorChoices {
 /// "Symbol & Farbe …" of an account, group or category: colour palette and
 /// symbol grid in one popover, like MoneyMoney. A click applies immediately.
 struct IconColorPopover: View {
+    /// Where the popover hangs on a sidebar row: right of it. On iPadOS `.trailing`
+    /// puts it to the left, over the sidebar, where only its width is free.
+    #if os(iOS)
+    static let arrowEdge = Edge.leading
+    #else
+    static let arrowEdge = Edge.trailing
+    #endif
+
     @Environment(AppModel.self) private var model
     let target: IconColorTarget
 
