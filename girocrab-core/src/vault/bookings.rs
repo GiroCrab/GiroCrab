@@ -11,7 +11,8 @@ use crate::error::CoreError;
 use crate::i18n::{tr, trf};
 use crate::iban::normalize_iban;
 use crate::merchants::{
-    FlowKind, MerchantResolver, MerchantRules, classify_by_kind, clean_purpose, payment_method,
+    FlowKind, MerchantResolver, MerchantRules, TransferReason, classify_with_reason, clean_purpose,
+    payment_method,
 };
 use crate::models::*;
 use crate::money::parse_cents;
@@ -141,7 +142,7 @@ pub(crate) fn enrich(
     t.merchant_hex_color = t.merchant.color_hex.clone();
     // Only the category role classifies (#931): a custom category named like a built-in
     // defaults to Consumption unless the user assigns it a role.
-    t.flow = classify_by_kind(
+    let (flow, transfer_reason) = classify_with_reason(
         t.amount_cents,
         &t.counterparty,
         &t.purpose,
@@ -150,6 +151,8 @@ pub(crate) fn enrich(
         category_role,
         t.account_kind,
     );
+    t.flow = flow;
+    t.transfer_reason = transfer_reason;
     t.payment_method = payment_method(
         &t.booking_text,
         &t.purpose,
@@ -227,6 +230,7 @@ fn booking_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, Booking)> {
             merchant_hex_color: String::new(),
             payment_method: String::new(),
             flow: FlowKind::Consumption,
+            transfer_reason: None,
             clean_purpose: String::new(),
             account_kind: AccountKind::from_str(&r.get::<_, String>(15)?),
             document_count: r.get::<_, i64>(16)? as u32,
@@ -462,6 +466,7 @@ impl BookingFinisher {
         // (comdirect: "Übertrag / Überweisung"); a transfer category still wins.
         if t.is_salary && t.flow == FlowKind::Transfer {
             t.flow = FlowKind::Income;
+            t.transfer_reason = None;
         }
         // An explicit category also beats the transfer wording of the booking
         // text: MoneyMoney types internal transfers "Umbuchung" (Issue #94), so
@@ -474,6 +479,7 @@ impl BookingFinisher {
             } else {
                 FlowKind::Consumption
             };
+            t.transfer_reason = None;
         }
         // MoneyMoney imports can retain their category names without a built-in
         // GiroCrab category role. Recognise the specific security-purchase category
@@ -490,13 +496,21 @@ impl BookingFinisher {
                     && is_security_sale_category(&t.category_path)))
         {
             t.flow = FlowKind::Investment;
+            t.transfer_reason = None;
         }
-        if is_own_transfer(t, &self.own_ibans, transfer_category)
-            || (self.pair_transfers.contains(&t.id)
-                && t.category_id.is_none()
-                && !matches!(t.flow, FlowKind::Investment | FlowKind::Perk))
-        {
+        let own_transfer = is_own_transfer(t, &self.own_ibans, transfer_category);
+        let pair_transfer = self.pair_transfers.contains(&t.id)
+            && t.category_id.is_none()
+            && !matches!(t.flow, FlowKind::Investment | FlowKind::Perk);
+        if own_transfer || pair_transfer {
             t.flow = FlowKind::Transfer;
+            t.transfer_reason = Some(if transfer_category {
+                TransferReason::NeutralCategory
+            } else if own_transfer {
+                TransferReason::OwnAccount
+            } else {
+                TransferReason::PaymentServicePair
+            });
         }
         // a logo domain set by hand, unless the recognition (and with it every logo) is off
         if let Some(d) = self
@@ -514,6 +528,8 @@ impl BookingFinisher {
                 Some(v) if !v.contains(loan) => FlowKind::Transfer,
                 _ => FlowKind::Loan,
             };
+            t.transfer_reason =
+                (t.flow == FlowKind::Transfer).then_some(TransferReason::LoanOutsideView);
         }
         if t.flow == FlowKind::Investment
             && self.merchants.enabled()
@@ -2770,6 +2786,16 @@ mod own_transfer_tests {
             .flow
     }
 
+    fn transfer_reason_of(v: &Vault, id: i64) -> Option<TransferReason> {
+        v.list_transactions(BookingFilter::default())
+            .unwrap()
+            .transactions
+            .into_iter()
+            .find(|b| b.id == id)
+            .unwrap()
+            .transfer_reason
+    }
+
     #[test]
     fn imported_moneymoney_security_purchases_are_investments_on_read() {
         let (_dir, v, ids) = vault_with(&[
@@ -2950,9 +2976,86 @@ mod own_transfer_tests {
     fn uncategorised_booking_between_own_accounts_is_a_transfer() {
         let (_d, v, ids) = vault_with(&[("Papa", 500_00, "Taschengeld", None)]);
         assert_eq!(flow_of(&v, ids[0]), FlowKind::Transfer);
+        assert_eq!(
+            transfer_reason_of(&v, ids[0]),
+            Some(TransferReason::OwnAccount)
+        );
         let page = v.list_transactions(BookingFilter::default()).unwrap();
         assert_eq!(page.income_cents, 0);
         assert_eq!(page.flow.income_cents, 0);
+    }
+
+    /// #2211 pilot: the reason names the mechanism, not the words on screen. Renaming a
+    /// category that carries the neutral role must change neither the flow nor the reason —
+    /// so every front end can render `NeutralCategory` without reading the category's name.
+    #[test]
+    fn renamed_neutral_category_keeps_flow_and_reason() {
+        let (_d, v, ids) = vault_with(&[("Papa", 500_00, "x", Some("Umbuchung"))]);
+        let cat = v
+            .list_categories(None, None)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.name == "Umbuchung")
+            .unwrap();
+        v.set_category_role(cat.id, Some(CategoryRole::Neutral))
+            .unwrap();
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Transfer);
+        assert_eq!(
+            transfer_reason_of(&v, ids[0]),
+            Some(TransferReason::NeutralCategory)
+        );
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE categories SET name = 'Hin und Her' WHERE id = ?1",
+                rusqlite::params![cat.id],
+            )
+            .unwrap();
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Transfer);
+        assert_eq!(
+            transfer_reason_of(&v, ids[0]),
+            Some(TransferReason::NeutralCategory)
+        );
+    }
+
+    /// A foreign IBAN and no category: only the booking's words make it a transfer, and that
+    /// mechanism is what the front end gets to render.
+    #[test]
+    fn transfer_wording_alone_reports_a_text_hint() {
+        let (_d, v, ids) = vault_with(&[("Vermieter", -900_00, "Umbuchung Miete", None)]);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET counterparty_iban = 'DE75512108001245126199' \
+                 WHERE id = ?1",
+                rusqlite::params![ids[0]],
+            )
+            .unwrap();
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Transfer);
+        assert_eq!(
+            transfer_reason_of(&v, ids[0]),
+            Some(TransferReason::TextHint)
+        );
+    }
+
+    /// "Kreditkartenabrechnung" is a transfer for a different reason than "Umbuchung": the
+    /// settled card. The variants stay apart so the UI can say which one it is.
+    #[test]
+    fn card_settlement_reports_its_own_reason() {
+        let (_d, v, ids) = vault_with(&[("Visa", -1200_00, "Kreditkartenabrechnung 12/26", None)]);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET counterparty_iban = 'DE75512108001245126199' \
+                 WHERE id = ?1",
+                rusqlite::params![ids[0]],
+            )
+            .unwrap();
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Transfer);
+        assert_eq!(
+            transfer_reason_of(&v, ids[0]),
+            Some(TransferReason::CardSettlement)
+        );
     }
 
     #[test]
@@ -2960,6 +3063,7 @@ mod own_transfer_tests {
         let (_d, v, ids) =
             vault_with(&[("Papa", 500_00, "Taschengeld", Some("Sonstige Einnahmen"))]);
         assert_eq!(flow_of(&v, ids[0]), FlowKind::Income);
+        assert_eq!(transfer_reason_of(&v, ids[0]), None);
         let f = v.selection_flow(vec![], None, None).unwrap();
         assert_eq!(f.income_cents, 500_00);
         let page = v.list_transactions(BookingFilter::default()).unwrap();

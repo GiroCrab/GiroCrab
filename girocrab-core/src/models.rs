@@ -749,6 +749,10 @@ pub struct Booking {
     /// "Kartenzahlung", "Lastschrift", "Sparplan", …
     pub payment_method: String,
     pub flow: crate::merchants::FlowKind,
+    /// Why the core counts this booking as a transfer (#2211); `None` for every other flow.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub transfer_reason: Option<crate::merchants::TransferReason>,
     /// Purpose without SEPA keys / terminal codes.
     pub clean_purpose: String,
     pub account_kind: AccountKind,
