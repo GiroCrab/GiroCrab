@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.AppViewModel
 import de.girocrab.app.model.Booking
+import de.girocrab.app.model.TransferCause
 import de.girocrab.app.model.Category
 import de.girocrab.app.model.SplitPart
 import java.time.format.DateTimeFormatter
@@ -137,17 +138,20 @@ fun BookingDetailSheet(
     val account = state.data.accounts.firstOrNull { it.id == booking.accountId }
     val sepa = remember(booking.purpose) { parseSepaFields(booking.purpose) }
 
-    // #574: a booking is a transfer when the counterparty is one of the user's own accounts.
-    val transferTarget = remember(booking, state.data.accounts) {
-        val cp = booking.counterparty.trim().lowercase()
-        state.data.accounts.firstOrNull { a ->
-            a.id != booking.accountId && (
-                (cp.isNotEmpty() && (cp == a.name.lowercase() || cp.contains(a.name.lowercase()))) ||
-                    (a.iban != null && booking.purpose.replace(" ", "").contains(a.iban.replace(" ", ""), true))
-                )
+    // #2211: the core says whether and why a booking is a transfer. The sheet renders that
+    // cause and only resolves the account *name* for display — it no longer decides anything.
+    val transferCause = booking.transferCause
+    val transferTarget = remember(booking, state.data.accounts, transferCause) {
+        if (transferCause != TransferCause.OwnAccount) {
+            null
+        } else {
+            state.data.accounts.firstOrNull { a ->
+                a.id != booking.accountId && a.iban != null &&
+                    a.iban.filterNot(Char::isWhitespace) ==
+                    booking.counterpartyIban.filterNot(Char::isWhitespace)
+            }
         }
     }
-    val transferByText = booking.purpose.contains("umbuchung", true) || booking.purpose.contains("eigenübertrag", true)
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -222,14 +226,10 @@ fun BookingDetailSheet(
             }
             RecurringSection(booking.id)
 
-            if (transferTarget != null || transferByText) {
+            transferCause?.let { cause ->
                 TransferBanner(
-                    reason = when {
-                        transferTarget != null ->
-                            "Gegenkonto „${transferTarget.name}“ gehört zu Ihren eigenen Konten" +
-                                (transferTarget.iban?.let { " (${formatIban(it)})" } ?: "") + "."
-                        else -> "Der Verwendungszweck enthält einen Umbuchungs-Hinweis."
-                    },
+                    cause = cause,
+                    ownAccountName = transferTarget?.name,
                     masked = masked,
                 )
             }
@@ -369,7 +369,16 @@ private fun CategorySuggestion(booking: Booking, state: AppUiState, onApply: (St
 }
 
 @Composable
-private fun TransferBanner(reason: String, masked: Boolean) {
+private fun TransferBanner(cause: TransferCause, ownAccountName: String?, masked: Boolean) {
+    val reason = when (cause) {
+        TransferCause.OwnAccount -> ownAccountName?.let { "Gegenkonto „$it“ gehört zu Ihren eigenen Konten." }
+            ?: "Die Gegenpartei ist eines Ihrer eigenen Konten."
+        TransferCause.NeutralCategory -> "Die Kategorie hat die Rolle „neutral“."
+        TransferCause.CardSettlement -> "Kreditkartenabrechnung — der Betrag gleicht die Karte aus."
+        TransferCause.PaymentServicePair -> "Aufladung oder Auszahlung zu einem Zahlungsdienst."
+        TransferCause.LoanOutsideView -> "Gehört zu einem Darlehen, das gerade ausgeblendet ist."
+        TransferCause.TextHint -> "Der Verwendungszweck enthält einen Umbuchungs-Hinweis."
+    }
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Filled.SwapHoriz, contentDescription = null)

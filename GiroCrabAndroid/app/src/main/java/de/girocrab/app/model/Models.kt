@@ -55,12 +55,29 @@ data class Booking(
     val checked: Boolean = true,
     val documentCount: Int = 0,
     val isTransfer: Boolean = false,
+    /** Why the core counts this as a transfer (#2211); `null` for every other booking. */
+    val transferCause: TransferCause? = null,
     val transferReason: String = "",
     val counterpartyIban: String = "",
     /** Separate from [purpose] in the core; rules can match it on its own. */
     val bookingText: String = "",
 ) {
     val isIncome get() = amountCents > 0
+}
+
+/**
+ * The core's [TransferReason] translated into the app's own vocabulary (#2211).
+ *
+ * The app does not decide what a transfer is any more: it renders this cause. Keeping the
+ * uniffi type out of the UI models is #1429's rule (androidTest stays free of native types).
+ */
+enum class TransferCause {
+    NeutralCategory,
+    OwnAccount,
+    CardSettlement,
+    PaymentServicePair,
+    LoanOutsideView,
+    TextHint,
 }
 
 data class Category(

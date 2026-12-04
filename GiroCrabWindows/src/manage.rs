@@ -332,6 +332,7 @@ mod tests {
     fn modal_order() {
         let m = Modals {
             transfer: true,
+            transfer_cause: None,
             add_bank: true,
             ..Modals::default()
         };

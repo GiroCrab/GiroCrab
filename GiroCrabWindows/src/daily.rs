@@ -140,6 +140,8 @@ pub struct Row {
     pub reference: String,
     /// Classified as a transfer between own accounts / settlement (#574).
     pub transfer: bool,
+    /// Why the core counts it as a transfer (#2211); `None` only if `transfer` is false.
+    pub transfer_cause: Option<girocrab_core::TransferReason>,
     /// Attached documents (paperclip).
     pub documents: u32,
 }
@@ -196,6 +198,7 @@ impl From<&Booking> for Row {
             .collect::<Vec<_>>()
             .join("\n"),
             transfer: b.flow == girocrab_core::merchants::FlowKind::Transfer,
+            transfer_cause: b.transfer_reason,
             documents: b.document_count,
         }
     }
@@ -572,17 +575,21 @@ mod bank_line_tests {
     }
 }
 
-/// Why a booking counts as transfer, from its own texts.
+/// Why a booking counts as transfer: the core's verdict (#2211), translated here.
+///
+/// The wording no longer comes from the booking's own texts — the core decides and names the
+/// mechanism, so the same booking reads the same on every platform.
 pub fn transfer_reason(r: &Row) -> String {
-    let t = format!("{} {} {}", r.counterparty, r.purpose, r.booking_text).to_lowercase();
-    let why = if t.contains("kreditkarte") || t.contains("abrechnung") || t.contains("visa") {
-        "Kartenabrechnung"
-    } else if t.contains("aufladung") || t.contains("paypal") {
-        "Aufladung / Zahlungsdienst"
-    } else if t.contains("depot") || t.contains("sparplan") {
-        "Übertrag auf ein Depot"
-    } else {
-        "Zahlung zwischen eigenen Konten"
+    use girocrab_core::TransferReason as Cause;
+    let why = match r.transfer_cause {
+        Some(Cause::NeutralCategory) => "Kategorie mit der Rolle neutral",
+        Some(Cause::OwnAccount) => "Zahlung zwischen eigenen Konten",
+        Some(Cause::CardSettlement) => "Kartenabrechnung",
+        Some(Cause::PaymentServicePair) => "Aufladung / Zahlungsdienst",
+        Some(Cause::LoanOutsideView) => "gehört zu einem ausgeblendeten Darlehen",
+        Some(Cause::TextHint) => "Hinweis im Buchungstext",
+        // `transfer` without a cause cannot come out of the core; keep the generic line.
+        None => "Zahlung zwischen eigenen Konten",
     };
     format!("Als Umbuchung erkannt ({why}): zählt nicht als Einnahme oder Ausgabe.")
 }
@@ -730,6 +737,7 @@ mod tests {
             tags: Vec::new(),
             reference: String::new(),
             transfer: false,
+            transfer_cause: None,
             documents: 0,
         }
     }
