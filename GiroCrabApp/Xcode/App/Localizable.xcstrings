@@ -28343,6 +28343,23 @@
         }
       }
     },
+    "Nur Buchungen ohne Kategorie zeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur Buchungen ohne Kategorie zeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show only uncategorised bookings"
+          }
+        }
+      }
+    },
     "Nur Dokumente dieses Kalenderjahres" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28653,6 +28670,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Unread only"
+          }
+        }
+      }
+    },
+    "Nur ungeprüfte" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur ungeprüfte"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unchecked only"
+          }
+        }
+      }
+    },
+    "Nur ungeprüfte Buchungen zeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur ungeprüfte Buchungen zeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show only unchecked bookings"
           }
         }
       }
@@ -39419,6 +39470,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Back to Demo"
+          }
+        }
+      }
+    },
+    "Zurück zur vorherigen Ansicht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zurück zur vorherigen Ansicht"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back to the previous view"
           }
         }
       }
