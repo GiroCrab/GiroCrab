@@ -377,3 +377,39 @@ async fn a_failed_fetch_without_news_leaves_the_stored_state_alone() {
     assert!(s.start().await.is_err());
     assert_eq!(stored_state(&vault, connection_id), "{}");
 }
+
+/// A login of `kind` with neither login name nor password: `begin` refuses it
+/// before it sends anything, so a test sees whether the session called it.
+fn code_login(kind: ConnectorKind) -> (Arc<Vault>, i64) {
+    let (vault, _) = test_vault();
+    let id = vault
+        .add_bank_connection(kind, String::new(), String::new())
+        .unwrap();
+    (vault, id)
+}
+
+#[tokio::test]
+async fn an_automatic_sync_does_not_log_in_where_every_login_sends_a_code() {
+    // #2382: the bank's SMS for a sync nobody can answer
+    for kind in [ConnectorKind::AyvensBank, ConnectorKind::Bhw] {
+        let (vault, id) = code_login(kind);
+        let s = vault.begin_quiet_sync(id, String::new(), false).unwrap();
+        assert!(
+            matches!(s.start().await, Ok(SyncStep::NeedsChallenge { .. })),
+            "{kind:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_manual_sync_logs_in_where_every_login_sends_a_code() {
+    for kind in [ConnectorKind::AyvensBank, ConnectorKind::Bhw] {
+        let (vault, id) = code_login(kind);
+        let s = vault.begin_sync(id, String::new(), false).unwrap();
+        // `begin` ran and refused the empty login
+        assert!(
+            matches!(s.start().await, Err(CoreError::Authentication { .. })),
+            "{kind:?}"
+        );
+    }
+}

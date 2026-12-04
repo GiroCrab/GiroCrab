@@ -107,6 +107,27 @@ pub enum FlowKind {
     Loan,
 }
 
+/// Why the core reads a booking as a transfer between the user's own pockets (#2211).
+///
+/// The variant names the *mechanism* that decided it, not a finished sentence: every
+/// front end translates it itself, so the same booking reads the same everywhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum TransferReason {
+    /// The category's role is `Neutral` (#931) - chosen, not guessed.
+    NeutralCategory,
+    /// The counterparty IBAN is one of the user's own accounts (#94).
+    OwnAccount,
+    /// A card settlement ("Kreditkartenabrechnung").
+    CardSettlement,
+    /// The other leg of a bank <-> payment service transfer (#302).
+    PaymentServicePair,
+    /// The linked loan account is not visible in the current view.
+    LoanOutsideView,
+    /// The booking's own words name an internal transfer ("Umbuchung", "Uebertrag", ...).
+    TextHint,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MerchantInfo {
@@ -1694,13 +1715,38 @@ pub(crate) fn classify_by_kind(
     category_role: Option<crate::models::CategoryRole>,
     account_kind: AccountKind,
 ) -> FlowKind {
+    classify_with_reason(
+        amount_cents,
+        counterparty,
+        purpose,
+        booking_text,
+        merchant_kind,
+        category_role,
+        account_kind,
+    )
+    .0
+}
+
+/// [`classify_by_kind`] plus the reason a booking was read as a transfer (#2211).
+///
+/// The reason names the mechanism, the front ends translate it. `None` for every
+/// flow other than [`FlowKind::Transfer`].
+pub(crate) fn classify_with_reason(
+    amount_cents: i64,
+    counterparty: &str,
+    purpose: &str,
+    booking_text: &str,
+    merchant_kind: MerchantKind,
+    category_role: Option<crate::models::CategoryRole>,
+    account_kind: AccountKind,
+) -> (FlowKind, Option<TransferReason>) {
     use crate::models::CategoryRole;
     let t = normalise(&format!("{counterparty} {purpose} {booking_text}"));
     if contains_any(
         &t,
         &["saveback", "round up", "roundup", "round-up", "aufrunden"],
     ) {
-        return FlowKind::Perk;
+        return (FlowKind::Perk, None);
     }
     if category_role == Some(CategoryRole::Investment)
         || matches!(merchant_kind, K::Etf | K::Crypto | K::Stock)
@@ -1718,35 +1764,38 @@ pub(crate) fn classify_by_kind(
             ],
         )
     {
-        return FlowKind::Investment;
+        return (FlowKind::Investment, None);
     }
     if category_role == Some(CategoryRole::Loan)
         || account_kind == AccountKind::Loan
         || contains_any(&t, &["darlehen", "tilgung", "kreditrate"])
     {
-        return FlowKind::Loan;
+        return (FlowKind::Loan, None);
     }
-    if category_role == Some(CategoryRole::Neutral)
-        || contains_any(
-            &t,
-            &[
-                "umbuchung",
-                "eigenes konto",
-                "eigene konten",
-                "kreditkartenabrechnung",
-                "zahlung erhalten",
-                "einzahlung",
-                "bankeinzug",
-                "übertrag",
-            ],
-        )
-    {
-        return FlowKind::Transfer;
+    if category_role == Some(CategoryRole::Neutral) {
+        return (FlowKind::Transfer, Some(TransferReason::NeutralCategory));
+    }
+    if contains_any(&t, &["kreditkartenabrechnung"]) {
+        return (FlowKind::Transfer, Some(TransferReason::CardSettlement));
+    }
+    if contains_any(
+        &t,
+        &[
+            "umbuchung",
+            "eigenes konto",
+            "eigene konten",
+            "zahlung erhalten",
+            "einzahlung",
+            "bankeinzug",
+            "übertrag",
+        ],
+    ) {
+        return (FlowKind::Transfer, Some(TransferReason::TextHint));
     }
     if amount_cents > 0 {
-        FlowKind::Income
+        (FlowKind::Income, None)
     } else {
-        FlowKind::Consumption
+        (FlowKind::Consumption, None)
     }
 }
 

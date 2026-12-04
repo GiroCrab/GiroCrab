@@ -375,8 +375,8 @@ struct StreamHeaderCard: View {
     #else
     private var kpis: some View {
         ViewThatFits(in: .horizontal) {
-            // Larger text (×1.15/×1.3): straight to 2×2, four columns would cut titles and amounts.
-            if textScale <= 1.0 {
+            // Text ×1.3: straight to 2×2, four columns would cut titles and amounts.
+            if textScale < 1.25 {
             HStack(spacing: 0) {
                 consumptionKPI()
                 kpiDivider
@@ -760,19 +760,20 @@ struct StreamHeaderCard: View {
     }
 }
 
-/// A filter control of the header row as a pill: a 1-pt capsule outline, filled and drawn in the
-/// accent colour while the filter narrows the list.
+/// A filter control of the header row as a pill (Golden Gate): a quiet grey rounded tile, filled
+/// with the accent colour and drawn in white while the filter narrows the list.
 private struct FilterPill: ViewModifier {
     let active: Bool
 
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         content
             .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .tint(active ? Theme.accent : nil)
-            .background(Capsule().fill(active ? Theme.accent.opacity(0.14) : Color.clear))
-            .overlay(Capsule().strokeBorder(active ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(BandText.tertiary.opacity(0.5)), lineWidth: 1))
-            .contentShape(Capsule())
+            .padding(.vertical, 2)
+            .tint(active ? Color.white : nil)
+            .foregroundStyle(active ? AnyShapeStyle(Color.white) : AnyShapeStyle(Theme.text))
+            .background(shape.fill(active ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Color(red: 128 / 255, green: 136 / 255, blue: 150 / 255).opacity(0.16))))
+            .contentShape(shape)
             .accessibilityAddTraits(active ? .isSelected : [])
     }
 }

@@ -328,6 +328,8 @@ struct ManualBookingSheet: View {
                     ForEach(model.categories, id: \.id) { c in Text(c.path).tag(Int64?.some(c.id)) }
                 }
                 .sensitive(.labels)
+                // a split booking's parts carry the categories (#1662)
+                .disabled((request.booking?.splitCount ?? 0) > 0)
                 TextField("Notiz", text: $note, axis: .vertical)
                     .lineLimit(1...4)
                     .sensitive()

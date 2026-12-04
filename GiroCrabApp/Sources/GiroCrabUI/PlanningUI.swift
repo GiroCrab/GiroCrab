@@ -22,6 +22,17 @@ extension AppModel {
         return try? await vaultOffMain { try $0.listTransactionSplits(transactionId: id) }
     }
 
+    /// Why `booking` can't be split, or `nil` (#1662); the core refuses the same.
+    func splitBlockReason(for booking: Booking) -> String? {
+        if booking.isPending {
+            return String(localized: "Vorgemerkte Buchungen lassen sich erst aufteilen, wenn die Bank sie gebucht hat.")
+        }
+        if let link = loanLink(for: booking), !link.byRule {
+            return String(localized: "Die Buchung ist einem Darlehen zugeordnet. Heben Sie die Zuordnung auf, bevor Sie sie aufteilen.")
+        }
+        return nil
+    }
+
     /// Opens „Umsatz aufteilen“; `percent` (#1663) puts that share of the booking into the second
     /// part of a booking that is not split yet.
     func openSplit(_ booking: Booking, percent: Int64? = nil) {
@@ -34,6 +45,8 @@ extension AppModel {
         do { try vault.setTransactionSplits(transactionId: booking.id, splits: parts) } catch { return "\(error)" }
         invalidateTotals()
         reloadBookings(); reloadCategories(); reloadAccounts()
+        // splitting drops a loan link a rule made (#1662)
+        reloadLoans()
         return nil
     }
 

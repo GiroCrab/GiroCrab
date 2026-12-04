@@ -111,7 +111,8 @@ für jede Variante. Ein neues Text-Token gehört in `Theme.textSpecs`, sonst pr�
 ### Primary
 
 Akzent: das App-Blau aus dem Asset-Katalog (`AccentColor`). Wählt jemand in den Systemeinstellungen einen
-anderen Akzent, gilt dieser. Auswahlflächen (`Theme.selection`) sind der Akzent mit geringer Deckkraft.
+anderen Akzent, gilt dieser. Auswahlflächen (`Theme.selection`) sind der Akzent mit geringer Deckkraft;
+ausgewählte Buchungszeilen auf dem Mac sind voll gefüllt (`SurfacePalette.rowSelection`, Text weiß).
 
 ### Neutral
 
@@ -121,7 +122,8 @@ Bedienungshilfen des Systems. Übrige Ansichten: `canvas` (Hintergrund), `card` 
 `border` (1-pt-Haarlinie).
 Farbstil (Einstellungen › Allgemein, `AppSurfaceStyle`): Zeilen, Tagesband, Seitenleiste, Inspektor und
 Kopfbereich gibt es als „Neutral“ (Graphit/Papier) und „Akzent“ (Schieferblau, Standard; die Werte oben),
-Hex-Werte in `Theme.surfaces`. Alle Text-Tokens erreichen 4,5:1 auf beiden Stilen (`ThemeContrastTests`).
+Hex-Werte in `Theme.surfaces`, übernommen aus der Golden-Gate-Workbench (#1866): im Hellmodus für beide
+Stile dieselben ruhigen hellen Flächen, im Dunkelmodus Graphit bzw. Schieferblau. Alle Text-Tokens erreichen 4,5:1 auf beiden Stilen (`ThemeContrastTests`).
 Text in drei Stufen: `text` → `secondary` (Beschriftungen) → `tertiary` (Metadaten, Symbole).
 Die Stufen müssen unterscheidbar bleiben.
 
@@ -205,6 +207,8 @@ Nur noch in Ansichten außerhalb der Hauptspalten. `.card()` (`Formatting.swift`
 
 Seitenleiste: Zeilen mindestens `34 * scale` hoch; Salden rechts in `subheadline` mit
 `monospacedDigit`, Name kürzt sich. Gruppen- und Bereichssummen in derselben Spalte.
+Konten stehen in jeder Gruppierung („Gruppen“, „Banken“, „Kontoart“) eine Stufe (`DisclosureChevron.indentStep`,
+12 pt) rechts vom Symbol ihres Ordners, wie Untergruppen unter ihrer Gruppe; die Ordnerzeilen selbst bleiben links.
 
 ### Sensible Inhalte
 

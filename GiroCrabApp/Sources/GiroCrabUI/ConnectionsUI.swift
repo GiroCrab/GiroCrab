@@ -44,6 +44,7 @@ struct PinSheet: View {
                     .disabled(isRah10)
                     .textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled()
+                    .sensitive() // login names and card numbers
                     #if os(iOS)
                     .keyboardType(isTR ? .phonePad : .default)
                     #endif
@@ -228,7 +229,7 @@ struct ConnectionEditSheet: View {
         case .bunq: return ["bunq.environment"]
         case .bitcoinCore: return ["bitcoin_core.datadir", "bitcoin_core.rpc_url"]
         case .enableBanking: return ["enablebanking.application_id", "enablebanking.private_key_pem", "enablebanking.redirect_url"]
-        case .scalableCapital, .amazonOrders, .fnz, .ibkr, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard: return []
+        case .scalableCapital, .amazonOrders, .fnz, .ibkr, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard: return []
         }
     }
 
@@ -444,6 +445,7 @@ struct ConnectionEditSheet: View {
                                     TextField("Benutzername", text: $portalUser)
                                         .autocorrectionDisabled()
                                         .textContentType(.username)
+                                        .sensitive()
                                 }
                                 SecureField(status?.hasPin == true ? "Gespeichertes Passwort (leer = unverändert)" : "Passwort", text: $pin)
                                     .textContentType(.password)
@@ -479,6 +481,7 @@ struct ConnectionEditSheet: View {
                                 TextField(connection.connector == .airPlus ? "E-Mail" : "Benutzername", text: $portalUser)
                                     .autocorrectionDisabled()
                                     .textContentType(.username)
+                                    .sensitive()
                                 SecureField(status?.hasPin == true ? "Gespeichertes Passwort (leer = unverändert)" : "Passwort", text: $pin)
                                     .textContentType(.password)
                                 Text("GiroCrab trägt beide verschlüsselt gespeichert ins Anmeldeformular ein. „Anmelden“ und den Bestätigungscode bestätigen Sie selbst.")

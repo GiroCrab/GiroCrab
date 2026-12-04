@@ -959,6 +959,18 @@ struct MainSplitView: View {
                 Text(String(format: String(localized: "Der Auftrag hat die Bank erreicht, aber die Antwort ist nicht eindeutig. Die Überweisung wurde möglicherweise bereits ausgeführt.\n\nBitte prüfen Sie zuerst Ihr Konto (Umsätze oder Online-Banking), bevor Sie sie erneut senden. In GiroCrab ist sie als „Status unklar“ vorgemerkt.\n\nReferenz (EndToEnd-ID): %@\nBank: %@"), u.endToEndId, u.reason))
             }
         }
+        // a split booking gets no category of its own (#1662)
+        // `presenting`: the alert clears the binding before the button runs, the request comes along
+        .alert("Aufteilung entfernen?", isPresented: Binding(get: { model.splitCategoryRequest != nil }, set: { if !$0 { model.splitCategoryRequest = nil } }),
+               presenting: model.splitCategoryRequest) { request in
+            Button("Aufteilung entfernen", role: .destructive) { model.confirmSplitCategory(request) }
+            Button("Abbrechen", role: .cancel) { model.splitCategoryRequest = nil }
+        } message: { r in
+            let name = model.categories.first { $0.id == r.categoryID }?.name ?? ""
+            Text(r.bookings.count == 1
+                ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt."), name)
+                : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt."), r.splitCount, r.bookings.count, name))
+        }
         .alert("Stornierung nicht bestätigt", isPresented: Binding(get: { model.transferCancelNotice != nil }, set: { if !$0 { model.transferCancelNotice = nil } })) {
             Button("Status erneut prüfen") { model.recheckTransferCancel() }
             Button("Schließen", role: .cancel) { model.transferCancelNotice = nil }
@@ -1100,7 +1112,7 @@ struct ToolbarSearchField: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(Theme.tertiary)
                 .accessibilityHidden(true)
-            TextField("Händler, Zweck, IBAN …", text: $text)
+            TextField("Suchen (Händler, Tag, IBAN) …", text: $text)
                 .textFieldStyle(.plain)
                 .focused($focused)
                 .onExitCommand {
@@ -1120,13 +1132,24 @@ struct ToolbarSearchField: View {
         }
         .appFont(.callout)
         .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .frame(width: 220 * textScale)
-        .background(Theme.systemSurface, in: Capsule())
-        .overlay {
-            Capsule().strokeBorder(Theme.border, lineWidth: 1)
-        }
+        .padding(.vertical, 4)
+        .frame(width: 208 * textScale)
+        .modifier(SearchCapsule())
         .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.focusRequest)) { _ in focused = true }
+    }
+}
+
+/// The search field's capsule: from macOS 26 the toolbar item's Liquid Glass (the system draws
+/// it, and opaque with "Transparenz reduzieren"); before, a plain capsule with a hairline.
+private struct SearchCapsule: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content
+        } else {
+            content
+                .background(Theme.systemSurface, in: Capsule())
+                .overlay { Capsule().strokeBorder(Theme.border, lineWidth: 1) }
+        }
     }
 }
 #endif

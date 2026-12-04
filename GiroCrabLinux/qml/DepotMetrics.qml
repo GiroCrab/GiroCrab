@@ -385,8 +385,8 @@ QtObject {
         case "buys": return t.direction === "Buy"
         case "sells": return t.direction === "Sell"
         case "distributions": return t.direction === "Dividend"
-        // own fee/tax lines and every activity that carries fees or taxes
-        case "costs": return t.direction === "Fee" || t.direction === "Tax" || t.fees_cents !== 0 || t.taxes_cents !== 0
+        // own fee/tax/tax-refund lines and every activity that carries fees or taxes
+        case "costs": return t.direction === "Fee" || t.direction === "Tax" || t.direction === "TaxRefund" || t.fees_cents !== 0 || t.taxes_cents !== 0
         default: return true
         }
     }
@@ -398,6 +398,7 @@ QtObject {
         case "Dividend": return qsTr("Ausschüttung")
         case "Fee": return qsTr("Gebühr")
         case "Tax": return qsTr("Steuer")
+        case "TaxRefund": return qsTr("Steuererstattung")
         default: return qsTr("Sonstige")
         }
     }
@@ -458,9 +459,9 @@ QtObject {
               value: totals.isEmpty ? null : Fmt.money(totals.distributionsCents, currency),
               detail: totals.isEmpty ? null : qsTr("%1 Zahlungen").arg(totals.distributionCount),
               tint: Theme.inflow,
-              footnote: qsTr("Brutto · %1").arg(period) + otherCurrencyNote(totals),
+              footnote: qsTr("Zeitraum: %1").arg(period) + otherCurrencyNote(totals),
               missing: qsTr("Keine Aktivitäten im Zeitraum erfasst"),
-              help: qsTr("Summe der erfassten Ausschüttungen vor Quellensteuer. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab.") },
+              help: qsTr("Summe der erfassten Ausschüttungen. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab.") },
             { title: qsTr("Gebühren & Steuern"),
               value: totals.isEmpty ? null : Fmt.money(-totals.costsCents, currency),
               detail: totals.isEmpty ? null : qsTr("Gebühren %1 · Steuern %2").arg(Fmt.money(totals.feesCents, currency)).arg(Fmt.money(totals.taxesCents, currency)),

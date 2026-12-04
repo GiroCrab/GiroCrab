@@ -144,20 +144,23 @@ enum Theme {
 
     static func surfaces(_ style: AppSurfaceStyle) -> SurfacePalette {
         switch style {
+        // Golden Gate workbench (#1866): one calm light mode for both styles, graphite or slate in dark mode
         case .neutral:
             SurfacePalette(row: ThemeShade(light: "#FFFFFF", dark: "#1E2024"),
-                           rowAlternate: ThemeShade(light: "#F8F9FB", dark: "#24272C"),
-                           dayBand: ThemeShade(light: "#ECEEF2", dark: "#2A2E35"),
-                           sidebar: ThemeShade(light: "#F3F4F6", dark: "#1A1C20"),
-                           inspectorBackground: ThemeShade(light: "#F7F8FA", dark: "#1F2126"),
-                           headerBand: ThemeShade(light: "#F6F7F9", dark: "#22252B"))
+                           rowAlternate: ThemeShade(light: "#FAFBFC", dark: "#22252A"),
+                           dayBand: ThemeShade(light: "#F1F4F8", dark: "#282C33"),
+                           sidebar: ThemeShade(light: "#F2F3F6", dark: "#18191C"),
+                           inspectorBackground: ThemeShade(light: "#FBFCFD", dark: "#202226"),
+                           headerBand: ThemeShade(light: "#F6F8FA", dark: "#202227"),
+                           rowSelection: ThemeShade(light: "#0058D0", dark: "#0A58CA"))
         case .tinted:
-            SurfacePalette(row: ThemeShade(light: "#FCFDFF", dark: "#152033"),
-                           rowAlternate: ThemeShade(light: "#F2F6FA", dark: "#1B2840"),
-                           dayBand: ThemeShade(light: "#E2E8F0", dark: "#21304D"),
-                           sidebar: ThemeShade(light: "#EEF2F7", dark: "#121B2D"),
-                           inspectorBackground: ThemeShade(light: "#F4F7FB", dark: "#162236"),
-                           headerBand: ThemeShade(light: "#E4ECF5", dark: "#1C2A42"))
+            SurfacePalette(row: ThemeShade(light: "#FFFFFF", dark: "#18202D"),
+                           rowAlternate: ThemeShade(light: "#FAFBFC", dark: "#1C2534"),
+                           dayBand: ThemeShade(light: "#F1F4F8", dark: "#222D3E"),
+                           sidebar: ThemeShade(light: "#F2F3F6", dark: "#131923"),
+                           inspectorBackground: ThemeShade(light: "#FBFCFD", dark: "#192230"),
+                           headerBand: ThemeShade(light: "#F6F8FA", dark: "#1D2636"),
+                           rowSelection: ThemeShade(light: "#0058D0", dark: "#1D4ED8"))
         }
     }
     /// Wide diagonal stripes behind a booking that is not booked yet.
@@ -168,6 +171,8 @@ enum Theme {
 /// in dark mode, so its text follows the window's scheme (`HeaderBand.isDark`).
 struct SurfacePalette {
     let row, rowAlternate, dayBand, sidebar, inspectorBackground, headerBand: ThemeShade
+    /// Solid fill of a selected booking row; its text turns white (`BookingRow`).
+    let rowSelection: ThemeShade
 
     /// Surfaces text is drawn on, for the contrast audit.
     var textSurfaces: [(name: String, shade: ThemeShade)] {
@@ -621,6 +626,7 @@ extension ConnectorKind {
         case .axaShareplan: return "AXA Mitarbeiter Shareplan"
         case .unionInvestment: return "Union Investment"
         case .berghausCie: return "Berghaus & Cie (Weindepot)"
+        case .raisin: return "Raisin / WeltSparen"
         case .easybank: return "easybank"
         case .alteLeipziger: return "Alte Leipziger"
         case .volkswagenBank: return "Volkswagen Bank"
@@ -668,6 +674,7 @@ extension ConnectorKind {
         case .axaShareplan: return "#00008F"
         case .unionInvestment: return "#003F7D"
         case .berghausCie: return "#7B1E3A"
+        case .raisin: return "#E5004C"
         case .easybank: return "#00AEEF"
         case .alteLeipziger: return "#BE0D3E"
         case .volkswagenBank: return "#001E50"
@@ -722,6 +729,7 @@ extension ConnectorKind {
         case .axaShareplan: return "AX"
         case .unionInvestment: return "UI"
         case .berghausCie: return "BC"
+        case .raisin: return "RA"
         case .easybank: return "EB"
         case .alteLeipziger: return "AL"
         case .volkswagenBank: return "VW"

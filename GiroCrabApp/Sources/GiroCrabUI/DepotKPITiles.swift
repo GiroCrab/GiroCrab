@@ -105,9 +105,9 @@ enum DepotKPIs {
                 value: totals.isEmpty ? nil : Money.format(totals.distributionsCents, currency: currency),
                 detail: totals.isEmpty ? nil : String(localized: "\(totals.distributionCount) Zahlungen"),
                 tint: Theme.inflow,
-                footnote: String(localized: "Brutto · \(period)") + otherCurrencyNote(totals),
+                footnote: String(localized: "Zeitraum: \(period)") + otherCurrencyNote(totals),
                 missing: String(localized: "Keine Aktivitäten im Zeitraum erfasst"),
-                help: String(localized: "Summe der erfassten Ausschüttungen vor Quellensteuer. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab.")),
+                help: String(localized: "Summe der erfassten Ausschüttungen. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab.")),
             DepotMetricTile(
                 title: "Gebühren & Steuern",
                 value: totals.isEmpty ? nil : Money.format(-totals.costsCents, currency: currency),
