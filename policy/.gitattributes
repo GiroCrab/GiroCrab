@@ -1,2 +1,6 @@
 # Signed files: byte-exact, never normalised by git (diffs stay readable).
 banking-policy.json* -text merge=binary
+announcements.json* -text merge=binary
+# Empty until PQ activation. Replace each placeholder with the raw signature
+# over its matching JSON before configuring a PQ public key.
+*.mldsa65.sig binary

@@ -2,6 +2,8 @@ package de.girocrab.app.model
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.TransferRequest
+import de.girocrab.app.security.TransferRun
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -28,10 +30,13 @@ class AppViewModelRuleTest {
         private val reloaded: (String) -> VaultSnapshot = { VaultSnapshot() },
         private val failOn: String? = null,
         private val previewFails: Boolean = false,
+        private val failApplyOnCall: Int? = null,
+        private val snapshotFails: Boolean = false,
     ) : OwnVault {
         val calls = mutableListOf<String>()
         var reloads = 0
             private set
+        private var applies = 0
         private var stored = VaultSnapshot()
 
         override val accountCount: Int get() = 0
@@ -39,12 +44,17 @@ class AppViewModelRuleTest {
         override fun writeBackup(destPath: String, password: String) = Unit
         override fun restoreBackup(backupPath: String, password: String) = Unit
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
+        override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =
+            throw UnsupportedOperationException("Überweisungen laufen hier nicht über den Kern")
+
         override fun checkpoint() = Unit
         override fun close() = Unit
         override fun seedDemoData(): Int = 0
 
         override fun snapshot(): VaultSnapshot {
             reloads++
+            // The core committed, the reload does not: "saved, list stale" (#2311 review).
+            if (snapshotFails) throw IllegalStateException("Snapshot nicht lesbar")
             return stored
         }
 
@@ -67,6 +77,8 @@ class AppViewModelRuleTest {
         }
 
         override fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int {
+            applies++
+            if (failApplyOnCall == applies) throw IllegalStateException("Regelfehler im Test")
             record("applyRule($ruleId, $onlyUncategorized)")
             return appliedCount
         }
@@ -313,6 +325,99 @@ class AppViewModelRuleTest {
         vm.applyRules()
 
         assertEquals("Regeln anwenden braucht den eigenen Tresor", vm.state.value.error)
+    }
+
+    /**
+     * #2311 review: two new rules queued before the first reload both read the same maximum and land
+     * on the same priority. The allocation belongs inside the write lock.
+     */
+    @Test
+    fun twoQueuedNewRulesGetDifferentPriorities() {
+        val vm = AppViewModel()
+        val saved = rule(id = "77", priority = 10)
+        // Every reload answers with the saved rule — also the one after `apply_rule`, or the fake
+        // would hand back an empty vault and the second draft would look like the first.
+        val vault = RuleVault(reloaded = { VaultSnapshot(rules = listOf(saved)) })
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.saveRule(rule(id = "0"))
+        vm.saveRule(rule(id = "0"))
+        await(vm)
+
+        val saves = vault.calls.filter { it.startsWith("saveRule") }
+        assertEquals("both drafts reached the core: $saves", 2, saves.size)
+        assertTrue("the first new rule starts at 10: $saves", saves[0].contains(", p10,"))
+        assertTrue("the second must not reuse 10: $saves", saves[1].contains(", p20,"))
+    }
+
+    /**
+     * #2311 review: after a successful apply the count stayed on screen while the next attempt
+     * failed, so the old number described the wrong action.
+     */
+    @Test
+    fun aFailedSecondApplyDropsTheOldCount() {
+        val vm = AppViewModel()
+        val vault = RuleVault(appliedCount = 2, failApplyOnCall = 2)
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.applyRuleToUncategorized(rule(id = "0"))
+        await(vm)
+        assertEquals("the first attempt reports its count", 2, vm.state.value.ruleApplied ?: -1)
+
+        vm.applyRuleToUncategorized(rule(id = vm.state.value.ruleSavedId!!))
+        await(vm)
+
+        assertNull("the old count must not sit next to the new error", vm.state.value.ruleApplied)
+        assertNotNull("the failed apply is reported", vm.state.value.error)
+    }
+
+    /**
+     * #2311 review: a failed reload after a committed save used to read as "save failed" — and a
+     * retry then wrote the rule a second time. Now it says what is true: saved, list stale.
+     */
+    @Test
+    fun aStaleSnapshotSaysSavedNotFailed() {
+        val vm = AppViewModel()
+        val vault = RuleVault(snapshotFails = true)
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.saveRule(rule(id = "0"))
+        await(vm)
+
+        val error = vm.state.value.error
+        assertNotNull("the stale list is reported", error)
+        assertFalse("a committed save must not read as failed: $error", error!!.contains("fehlgeschlagen"))
+        assertTrue("unexpected message: $error", error.contains("gespeichert, aber die Liste ist veraltet"))
+        assertEquals("the rule did reach the core", 1, vault.calls.count { it.startsWith("saveRule") })
+    }
+
+    /** The same for the editor's apply: the id still comes back, so no second rule is created. */
+    @Test
+    fun aStaleSnapshotStillHandsTheIdToTheEditor() {
+        val vm = AppViewModel()
+        val vault = RuleVault(snapshotFails = true)
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.applyRuleToUncategorized(rule(id = "0"))
+        await(vm)
+
+        assertEquals("the editor can edit the saved rule", "77", vm.state.value.ruleSavedId)
+    }
+
+    /**
+     * #2311 review: the core refuses a blank pattern for every kind (`vault/rules.rs`), so the editor
+     * must not enable "Speichern" for a regex of spaces.
+     */
+    @Test
+    fun aWhitespaceOnlyRegexIsNoCondition() {
+        assertFalse(
+            "a blank pattern is no condition, also for regex",
+            rule(id = "0").copy(matchKind = MatchKind.Regex, pattern = "   ").hasCondition,
+        )
+        assertTrue(
+            "whitespace inside a pattern stays meaningful",
+            rule(id = "0").copy(matchKind = MatchKind.Regex, pattern = "a b").hasCondition,
+        )
     }
 
     private fun rule(id: String = "0", priority: Int = 0) = Rule(

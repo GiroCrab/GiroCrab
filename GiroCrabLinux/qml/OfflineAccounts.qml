@@ -115,6 +115,8 @@ QtObject {
         { id: "TimeDeposit", title: qsTr("Festgeld") }, { id: "Loan", title: qsTr("Darlehen / Kredit") }
     ]
     function kindTitle(kind) { const k = kinds.find(k => k.id === kind); return k ? k.title : kinds[0].title }
+    /// OfflineAccountOptions.subtitle: "Sparkonto · USD" in the account header
+    function subtitle(a) { return kindTitle(a.kind) + " · " + (a.currency ? a.currency.toUpperCase() : "EUR") }
 
     /// "Neues Offline-Konto …" with its account note (#980). A loan (#1981) keeps the original
     /// amount (`originalLoanCents`) and starts at the remaining debt (`openingCents`, positive).

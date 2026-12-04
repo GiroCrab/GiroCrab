@@ -6,25 +6,25 @@ colors:
   canvas-dark: "#0F172A"
   card: "#FFFFFF"
   card-dark: "#1E293B"
-  sidebar: "#F3F4F6"
-  sidebar-dark: "#0B1220"
+  sidebar: "#EEF2F7"
+  sidebar-dark: "#121B2D"
   border: "#E2E8F0"
   border-dark: "#334155"
   text: "#0F172A"
   text-dark: "#F1F5F9"
   secondary: "#4B5A70"
   secondary-dark: "#A3B1C4"
-  tertiary: "#64748B"
-  tertiary-dark: "#8494AA"
-  inflow: "#047857"
+  tertiary: "#5A697E"
+  tertiary-dark: "#8A99AE"
+  inflow: "#047655"
   inflow-dark: "#34D399"
   negative: "#B91C1C"
   negative-dark: "#F87171"
-  warning: "#B45309"
+  warning: "#A84D08"
   warning-dark: "#F59E0B"
-  invest: "#1F7A5C"
+  invest: "#1D7457"
   invest-dark: "#5EC79F"
-  loan: "#64748B"
+  loan: "#5A697E"
   loan-dark: "#94A3B8"
 typography:
   large-title:
@@ -119,6 +119,9 @@ Hauptspalten: Systemfarben `Theme.systemBackground` (Spaltenhintergrund), `Theme
 (Eingabe- und Diagrammflächen), `Theme.systemSeparator` (Trennlinien); sie folgen Hell/Dunkel und den
 Bedienungshilfen des Systems. Übrige Ansichten: `canvas` (Hintergrund), `card` (Karten), `sidebar`,
 `border` (1-pt-Haarlinie).
+Farbstil (Einstellungen › Allgemein, `AppSurfaceStyle`): Zeilen, Tagesband, Seitenleiste, Inspektor und
+Kopfbereich gibt es als „Neutral“ (Graphit/Papier) und „Akzent“ (Schieferblau, Standard; die Werte oben),
+Hex-Werte in `Theme.surfaces`. Alle Text-Tokens erreichen 4,5:1 auf beiden Stilen (`ThemeContrastTests`).
 Text in drei Stufen: `text` → `secondary` (Beschriftungen) → `tertiary` (Metadaten, Symbole).
 Die Stufen müssen unterscheidbar bleiben.
 

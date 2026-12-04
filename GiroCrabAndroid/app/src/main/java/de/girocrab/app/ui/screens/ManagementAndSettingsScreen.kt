@@ -353,7 +353,10 @@ fun RuleEditorDialog(
                 }
                 state.rulePreview.take(5).forEach {
                     Text(
-                        "${it.counterparty} – ${"%.2f".format(it.amountCents / 100.0)} €",
+                        // The rows carry their own currency: a USD booking must not read as "10,00 €"
+                        // (#2311 review). The euro sign stays only for EUR.
+                        "${it.counterparty} – ${"%.2f".format(it.amountCents / 100.0)} " +
+                            if (it.currency == "EUR") "€" else it.currency,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.alpha(if (state.privacyMode) 0f else 1f),
                     )

@@ -212,10 +212,15 @@ fn import_key(a: &Value) -> R {
     };
     // Open vault whose key went missing from the keyring meanwhile: without the
     // previous key there is nothing to roll back to, so no rekey – the pasted
-    // key must be the one that opens the vault, and is then just stored.
+    // key must match the open vault, and is then just stored.
     let Ok(previous) = crate::vault_key::unlock(false) else {
-        let _ = own.checkpoint();
-        return restore_key(&key);
+        if !own.matches_key(&key) {
+            return Err(crate::i18n::tr(
+                "Der Schlüssel passt nicht zu diesem Tresor.",
+            ));
+        }
+        crate::vault_key::store(&key)?;
+        return ok(());
     };
     own.rekey(key.to_vec()).map_err(|e| e.to_string())?;
     if let Err(e) = crate::vault_key::store(&key) {
@@ -585,6 +590,11 @@ fn call(method: &str, a: &Value) -> R {
         // --- account groups / AccountCopyMenu ---
         "bic_for_iban" => ok(girocrab_core::connectors::fints_directory::bic_for_iban(
             arg(a, "iban")?,
+        )),
+        // --- Depot-Wertverlauf (DepotDetailView.swift, #578): the key of a held position ---
+        "holding_position_key" => ok(holding_position_key(
+            &arg::<String>(a, "isin")?,
+            &arg::<String>(a, "name")?,
         )),
         // the recipient's bank under the IBAN field and in the recipient lists (#1584)
         "bank_name_for_iban" => {
@@ -1714,6 +1724,11 @@ fn fresh_demo_path(setting: Option<&str>) -> std::path::PathBuf {
     }
 }
 
+/// Monotonic suffix so each throw-away demo open gets its own temp file and
+/// never collides on the advisory vault lock with a background worker still
+/// holding an `Arc<Vault>` to the previous demo.
+static DEMO_OPEN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// `AppModel.makeDemoVault`: throw-away vault in the temp dir with fixed key.
 fn open_demo(fresh: bool) -> R {
     // a missing prepared vault is refused before anything is stopped: the own vault stays as it was
@@ -1722,9 +1737,31 @@ fn open_demo(fresh: bool) -> R {
     // the socket never serves the demo (AppModel+LocalApi.swift › localApiTarget)
     crate::local_api::stop();
     remove_quicklook_files();
-    let path = fresh_demo_path(setting.as_deref());
+    if let Some(ref prep) = prepared {
+        let same =
+            |a: &std::path::Path, b: &std::path::Path| match (a.canonicalize(), b.canonicalize()) {
+                (Ok(x), Ok(y)) => x == y,
+                _ => a == b,
+            };
+        let already_open = VAULT.lock().unwrap().as_ref().is_some_and(|active| {
+            same(
+                std::path::Path::new(active.path()),
+                std::path::Path::new(prep),
+            )
+        });
+        if already_open {
+            return ok(());
+        }
+    }
+    let base = fresh_demo_path(setting.as_deref());
+    let seq = DEMO_OPEN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stem = base
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("GiroCrab-Demo");
+    let path = base.with_file_name(format!("{stem}-{}-{seq}.girocrab", std::process::id()));
     if prepared.is_none() {
-        for suffix in ["", "-wal", "-shm"] {
+        for suffix in ["", "-wal", "-shm", ".lock"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
     }
@@ -1837,6 +1874,26 @@ fn read_invoice(a: &Value) -> R {
         String::new()
     };
     ok(json!({ "xml": xml, "epc": epc, "text": text }))
+}
+
+/// `holding_position_key` of the core (ffi.rs, not reachable from Rust): the key under which
+/// `depot_value_positions` lists a held position. A valid ISIN, else `cash` for the liquidity
+/// line, else `name:` and the lower-cased name with single spaces
+/// (`depot_values::observations::position_key`).
+fn holding_position_key(isin: &str, name: &str) -> Option<String> {
+    if let Some(isin) = girocrab_core::asset_classification::normalized_isin(isin) {
+        return Some(isin);
+    }
+    let low = name
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    match low.as_str() {
+        "" => None,
+        "liquidität" | "liquiditaet" | "liquidity" | "cash" => Some("cash".into()),
+        _ => Some(format!("name:{low}")),
+    }
 }
 
 /// Vault methods, plus the ones whose errors the sheet shows differently.
@@ -2084,6 +2141,7 @@ vault_methods! {
     // bookings
     count_transactions(filter) list_transactions(filter)
     set_transaction_category(transaction_id, category_id)
+    replace_split_with_category(transaction_id, category_id)
     set_transaction_checked(transaction_id, checked)
     set_checked_for_ids(ids, checked)
     update_transaction_note(transaction_id, note)
@@ -2172,6 +2230,9 @@ vault_methods! {
     suggest_categories(booking_ids)
     // --- Anlageklassen (AssetClassificationUI, DepotMetrics) ---
     classified_assets(account_id)
+    // --- Depot-Wertverlauf (DepotValueHistory.swift, PositionHistorySheet.swift, #578/#761) ---
+    depot_value_history(account_ids, days) depot_value_positions(account_id)
+    position_value_history(account_id, position)
     set_asset_class_override(security_key, value) set_instrument_override(security_key, value)
     // --- Händler-Logos (AppModel+Logos, MerchantLogoSettingsSection); logos: `merchant_logo` ---
     online_logo_provider() clear_logo_cache() set_merchant_domain(merchant_key, domain)
@@ -3329,6 +3390,27 @@ mod tests {
         assert_eq!(saved["parts"][0]["amount_cents"], amounts[0]);
         assert_eq!(saved["parts"][1]["amount_cents"], amounts[1]);
         assert_eq!(saved["stored_parts_differ"], false);
+        // a split booking gets a category only by giving up its split (#1662)
+        assert!(
+            dispatch_vault(
+                &v,
+                "set_transaction_category",
+                &json!({ "transaction_id": b["id"], "category_id": cat["id"] })
+            )
+            .unwrap()
+            .is_err()
+        );
+        call(
+            "replace_split_with_category",
+            json!({ "transaction_id": b["id"], "category_id": cat["id"] }),
+        );
+        assert_eq!(
+            call(
+                "list_transaction_splits",
+                json!({ "transaction_id": b["id"] })
+            ),
+            json!([])
+        );
         call("delete_category", json!({ "id": cat["id"] }));
         assert_eq!(
             call_json("parse_amount_to_cents", r#"{"text":"1.234,56"}"#),
@@ -4531,8 +4613,16 @@ mod tests {
                     assert!(t[key].is_i64(), "transaction.{key}");
                 }
                 assert!(
-                    ["Buy", "Sell", "Dividend", "Fee", "Tax", "Other"]
-                        .contains(&t["direction"].as_str().unwrap())
+                    [
+                        "Buy",
+                        "Sell",
+                        "Dividend",
+                        "Fee",
+                        "Tax",
+                        "TaxRefund",
+                        "Other"
+                    ]
+                    .contains(&t["direction"].as_str().unwrap())
                 );
                 assert!(t["cash_transaction_id"].is_null() || t["cash_transaction_id"].is_i64());
                 if t["cash_transaction_id"].is_i64() {
@@ -4549,6 +4639,113 @@ mod tests {
         {
             assert!(c["asset_item_id"].is_i64());
         }
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Depot value history (DepotValueHistory.qml, PositionHistorySheet.qml, #578/#761): the demo
+    /// depots have a history, held positions find theirs by `holding_position_key`, and every
+    /// point carries the fields the chart reads.
+    #[test]
+    fn depot_value_history_calls() {
+        let path =
+            std::env::temp_dir().join(format!("girocrab-values-{}.girocrab", std::process::id()));
+        let v = Vault::open(path.display().to_string(), vec![6; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let call = |m: &str, a: Value| {
+            dispatch_vault(&v, m, &a)
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{m}: {e}"))
+        };
+        let point_fields = |p: &Value| {
+            let date = p["date"].as_str().expect("date");
+            assert_eq!(date.len(), 10, "ISO day");
+            assert!(p["value_cents"].is_i64());
+            assert!(p["covered_depots"].as_u64().unwrap() <= p["total_depots"].as_u64().unwrap());
+        };
+        let tangible = call("list_tangible_account_ids", json!({}));
+        let depots: Vec<i64> = call("list_accounts", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| {
+                a["kind"] == "Brokerage" && !tangible.as_array().unwrap().contains(&a["id"])
+            })
+            .map(|a| a["id"].as_i64().unwrap())
+            .collect();
+        // all depots in the total, then one by one
+        let all = call(
+            "depot_value_history",
+            json!({ "account_ids": [], "days": 3650 }),
+        );
+        assert!(
+            all.as_array().unwrap().len() > 1,
+            "demo depots have a history"
+        );
+        all.as_array().unwrap().iter().for_each(point_fields);
+        let back: Vec<girocrab_core::DepotValuePoint> =
+            serde_json::from_value(all.clone()).expect("points round trip");
+        assert_eq!(serde_json::to_value(&back).unwrap(), all);
+        let mut matched = 0;
+        for depot in &depots {
+            for p in call(
+                "depot_value_history",
+                json!({ "account_ids": [depot], "days": 3650 }),
+            )
+            .as_array()
+            .unwrap()
+            {
+                point_fields(p);
+            }
+            let positions = call("depot_value_positions", json!({ "account_id": depot }));
+            for p in positions.as_array().unwrap() {
+                for key in ["position", "name", "currency", "first_date", "last_date"] {
+                    assert!(p[key].is_string(), "position.{key}");
+                }
+                assert!(p["last_value_cents"].is_i64() && p["held"].is_boolean());
+                let history = call(
+                    "position_value_history",
+                    json!({ "account_id": depot, "position": p["position"] }),
+                );
+                history.as_array().unwrap().iter().for_each(point_fields);
+            }
+            // DepotDetailView.qml: a held position's key is one `depot_value_positions` lists
+            let held: Vec<Value> = positions
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|p| p["held"] == json!(true))
+                .map(|p| p["position"].clone())
+                .collect();
+            for c in call("classified_assets", json!({ "account_id": depot }))
+                .as_array()
+                .unwrap()
+            {
+                let key: Value = serde_json::from_str::<Value>(&call_json(
+                    "holding_position_key",
+                    &json!({ "isin": c["holding"]["isin"], "name": c["holding"]["name"] })
+                        .to_string(),
+                ))
+                .unwrap()["ok"]
+                    .clone();
+                if held.contains(&key) {
+                    matched += 1;
+                }
+            }
+        }
+        assert!(matched > 0, "held demo positions find their history");
+        assert_eq!(
+            holding_position_key(" de0005557508 ", "x"),
+            Some("DE0005557508".into())
+        );
+        assert_eq!(
+            holding_position_key("-", "  Liquidität "),
+            Some("cash".into())
+        );
+        assert_eq!(
+            holding_position_key("", "Gold  Bar"),
+            Some("name:gold bar".into())
+        );
+        assert_eq!(holding_position_key("", " "), None);
         let _ = std::fs::remove_file(path);
     }
 

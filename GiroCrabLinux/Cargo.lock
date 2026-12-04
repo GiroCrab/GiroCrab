@@ -1389,6 +1389,7 @@ version = "0.9.1"
 dependencies = [
  "aes 0.9.4",
  "async-trait",
+ "aws-lc-rs",
  "base64 0.23.1",
  "cbc 0.2.1",
  "crypto-primes",
@@ -1413,6 +1414,8 @@ dependencies = [
  "rsa",
  "rusqlite",
  "rust_decimal",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sha1 0.11.0",

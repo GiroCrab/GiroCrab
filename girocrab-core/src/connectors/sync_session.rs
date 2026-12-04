@@ -369,8 +369,15 @@ impl SyncSession {
 impl SyncSession {
     /// Phase 1: log in. Returns a challenge or finishes the sync.
     pub async fn start(&self) -> Result<SyncStep, CoreError> {
-        self.login_step(async |s| s.connector.begin(&s.ctx).await)
-            .await
+        let quiet = !self.interactive.load(Ordering::SeqCst);
+        self.login_step(async |s| {
+            // an automatic sync asks nobody: no login that sends a code (#2382)
+            match s.connector.login_code_challenge() {
+                Some(challenge) if quiet => Ok(Phase::Challenge(challenge)),
+                _ => s.connector.begin(&s.ctx).await,
+            }
+        })
+        .await
     }
 
     /// Phase 2a: submit the code / redirect URL the user typed, at login or

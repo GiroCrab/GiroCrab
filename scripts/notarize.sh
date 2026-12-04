@@ -334,10 +334,6 @@ POLICY_DIR="$(mktemp -d)"
 echo "==> Banking policy: fetch + verify (aborts on an invalid signature)"
 scripts/banking-policy.sh fetch "$POLICY_DIR"
 export GIROCRAB_BANKING_POLICY_DIR="$POLICY_DIR"
-POLICY_FILES=()
-if [ -f "$POLICY_DIR/banking-policy.json" ]; then
-  POLICY_FILES=("$POLICY_DIR/banking-policy.json" "$POLICY_DIR/banking-policy.json.sig")
-fi
 
 if [ "$NIGHTLY" -eq 1 ]; then
   CHANNEL="nightly"
@@ -471,9 +467,12 @@ fi
 
 echo "--- banking policy in the build"
 scripts/banking-policy.sh check-app "$VAPP"
-if [ ${#POLICY_FILES[@]} -gt 0 ]; then
-  cmp -s "$VAPP/Contents/Resources/banking-policy.json" "$POLICY_DIR/banking-policy.json" \
-    || { echo "error: bundled banking-policy.json missing or not the verified one" >&2; exit 1; }
+if [ -f "$POLICY_DIR/banking-policy.json" ]; then
+  for file in banking-policy.json banking-policy.json.sig banking-policy.json.mldsa65.sig; do
+    if [ "$file" = banking-policy.json.mldsa65.sig ] && [ ! -f "$POLICY_DIR/$file" ]; then continue; fi
+    cmp -s "$VAPP/Contents/Resources/$file" "$POLICY_DIR/$file" \
+      || { echo "error: bundled $file missing or not the verified one" >&2; exit 1; }
+  done
   # without it the app gets no 90-day allowance for the bundled policy
   /usr/libexec/PlistBuddy -c "Print :GiroCrabBuildDate" "$VAPP/Contents/Info.plist" >/dev/null 2>&1 \
     || { echo "error: GiroCrabBuildDate missing in Info.plist" >&2; exit 1; }

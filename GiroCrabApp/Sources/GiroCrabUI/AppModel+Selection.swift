@@ -319,7 +319,7 @@ extension AppModel {
                 let (from, to) = self.periodRange
                 let chart = self.historyRequest
                 let categoryChart = self.categoryHistoryRequest
-                let sums = self.categorySumFilter
+                let sums = self.categorySumsRequest
                 let uncategorizedQuery = self.uncategorizedCountFilter(sums)
                 // order evidence for a pure order selection (single account or
                 // a group of only order accounts, #337): per currency, and no
@@ -340,7 +340,7 @@ extension AppModel {
                     }
                     try Task.checkCancellation()
                     let recurring = try vault.recurringSnapshot(accountIds: ids, year: Int32(month.year ?? 2026), month: UInt32(month.month ?? 1))
-                    let categories = try vault.listCategoriesFilteredAmount(dateFrom: from, dateTo: to, accountIds: sums.accounts, checked: sums.checked, direction: sums.direction, amountMinCents: sums.amount.minCents, amountMaxCents: sums.amount.maxCents, tagIds: [], untaggedOnly: false)
+                    let categories = try vault.categorySums(sums)
                     let uncategorized = Int(try vault.countTransactions(filter: uncategorizedQuery))
                     try Task.checkCancellation()
                     let history = try vault.balanceHistory(accountIds: chart.ids, days: chart.days)
@@ -457,6 +457,11 @@ extension AppModel {
         merchantFocus = MerchantFocus(key: key, name: booking.merchantName)
         merchantFocusReturn = back
         if allPeriods { period = .all; amountFilter = AmountFilter() }
+        // leaving a category view restores the filters parked from the account views: the merchant list counts by none (#1469)
+        parkedAccountFilters.status = .all
+        parkedAccountFilters.direction = .all
+        parkedAccountFilters.tags = BookingTagFilter()
+        if allPeriods { parkedAccountFilters.amount = AmountFilter(); parkedAccountFilters.period = .all }
         applyMerchantFocusSelection(account.map { .account($0) } ?? .allAccounts)
         #if os(iOS)
         showBookingSheet = false
@@ -779,5 +784,31 @@ extension AppModel {
         keyboardSelectedBookingID = list[move.index].id
         selectedBookingID = list[move.index].id
         if move.rescroll { keyboardScrollToken &+= 1 }
+    }
+
+    /// Ende: the oldest booking of the whole list, not only of the pages loaded so far (#2372).
+    /// With bookings still missing, the list scrolls to its end at once (the footer there shows
+    /// the progress), the rest loads like for ⌘A, and only then the oldest booking is selected,
+    /// unless another selection came in the meantime. Selecting the last loaded row first could
+    /// check it automatically (automatic review); that edit reloads the list and drops the page,
+    /// so Ende stopped there again.
+    func moveSelectionToEnd() {
+        // a new list on its way drops the page anyway
+        guard hasMoreBookings, !isReloadingList else { moveSelection(Int.max); return }
+        // the selection is about to move on: the row it leaves is not checked meanwhile
+        autoReviewTask?.cancel()
+        autoReviewTask = nil
+        // any selection change before the rest is in clears it (`selectedBookingID`)
+        pendingEndMove = true
+        streamEndRequest &+= 1
+        let started = appendBookings(limit: UInt32(remainingBookingCount)) { [weak self] _ in
+            guard let self, self.pendingEndMove else { return }
+            self.pendingEndMove = false
+            self.moveSelection(Int.max)
+        }
+        if !started {
+            pendingEndMove = false
+            moveSelection(Int.max)
+        }
     }
 }

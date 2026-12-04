@@ -33,6 +33,8 @@ import Foundation
 ///                         income or expenses (PR screenshots, #53)
 ///  --dark                 (macOS) force the Dark Aqua appearance (README screenshots)
 ///  --light                (macOS, `swift run`) force the light Aqua appearance
+///  --surface-style neutral|tinted
+///                         colour style for this launch (`AppSurfaceStyle`), also with --screenshot
 ///  --text-size standard|large|larger
 ///                         (macOS) text size for this launch, also with --screenshot
 ///                         (which otherwise always uses standard, #343)
@@ -62,6 +64,8 @@ public struct LaunchOptions: Sendable {
     public var dark: Bool
     /// raw value of `AppTextSize`, see `--text-size`
     public var textSize: String?
+    /// raw value of `AppSurfaceStyle`, see `--surface-style`
+    public var surfaceStyle: String?
     public var demoSync: Bool
     /// "alle" (default), "alltag" or "sparplaene"
     public var initialView: String
@@ -199,6 +203,7 @@ public struct LaunchOptions: Sendable {
         } else {
             textSize = nil
         }
+        surfaceStyle = arguments.firstIndex(of: "--surface-style").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1].lowercased() : nil }
         if let i = arguments.firstIndex(of: "--simulate-system-language"), i + 1 < arguments.count {
             simulateSystemLanguage = arguments[i + 1]
         } else {

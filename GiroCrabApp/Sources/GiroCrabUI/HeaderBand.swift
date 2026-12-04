@@ -4,15 +4,16 @@ import AppKit
 #endif
 
 /// Colour of the booking list's header band on the Mac (title, balance chart, figures, filters,
-/// cash flow and budgets): slate by default, or a colour the user picks with the palette button
-/// in the chart row. A dark band gets light text and a white chart; a light band keeps the
-/// normal colours. Design page: `docs/BUCHUNGSLISTE_UI.md`.
+/// cash flow and budgets): the colour style's band by default (`AppSurfaceStyle`, light in light
+/// mode, dark in dark mode), or a colour the user picks with the palette button in the chart row.
+/// A dark band gets light text and a white chart; a light band keeps the normal colours. Design page: `docs/BUCHUNGSLISTE_UI.md`.
 enum HeaderBand {
     static let defaultsKey = "list.headerBandColor"
 
-    /// Suggestions in the picker; "" is the default slate.
+    /// Suggestions in the picker; "" is the colour style's band.
     static let presets: [(name: LocalizedStringKey, hex: String)] = [
-        ("Schieferblau", ""),
+        ("Standard", ""),
+        ("Schieferblau", "#52627A"),
         ("Anthrazit", "#3F4651"),
         ("Petrol", "#2F6670"),
         ("Tannengrün", "#3E6152"),
@@ -21,14 +22,16 @@ enum HeaderBand {
     ]
 
     /// White text reads on the band (WCAG relative luminance below 0.18 ≈ contrast ≥ 4.5 with white).
-    static func isDark(hex: String) -> Bool {
-        hex.isEmpty || ReadableColor.luminance(hex: hex) < 0.18
+    /// The style's band ("") is dark exactly in dark mode.
+    static func isDark(hex: String, scheme: ColorScheme) -> Bool {
+        hex.isEmpty ? scheme == .dark : ReadableColor.luminance(hex: hex) < 0.18
     }
 
     /// The band's fill: the chosen colour, moved just enough that all band text reaches 4.5:1
     /// (`ReadableColor.bandFill`).
-    static func color(hex: String) -> Color {
-        hex.isEmpty ? Theme.headerBand : Color(hex: ReadableColor.bandFill(hex: hex, darkBand: isDark(hex: hex)))
+    static func color(hex: String, style: AppSurfaceStyle) -> Color {
+        hex.isEmpty ? Theme.surfaces(style).headerBandFill
+            : Color(hex: ReadableColor.bandFill(hex: hex, darkBand: isDark(hex: hex, scheme: .light)))
     }
 }
 
@@ -71,18 +74,19 @@ struct BandText: ShapeStyle {
 struct HeaderBandStyle: ViewModifier {
     @AppStorage(HeaderBand.defaultsKey) private var hex = ""
     @Environment(\.colorScheme) private var outside
+    @Environment(\.surfaceStyle) private var style
     @State private var frameID = UUID()
     var horizontalBleed: CGFloat = 0
     var topBleed: CGFloat = 0
 
     func body(content: Content) -> some View {
-        let dark = HeaderBand.isDark(hex: hex)
+        let dark = HeaderBand.isDark(hex: hex, scheme: outside)
         content
             .environment(\.colorScheme, dark ? .dark : .light)
             .environment(\.headerBandTone, dark ? .dark : .light)
             .environment(\.onHeaderBand, dark)
             .environment(\.schemeOutsideHeaderBand, outside)
-            .background(HeaderBand.color(hex: hex).padding(.horizontal, -horizontalBleed).padding(.top, -topBleed))
+            .background(HeaderBand.color(hex: hex, style: style).padding(.horizontal, -horizontalBleed).padding(.top, -topBleed))
             #if os(macOS)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { HeaderBandFrames.frames[frameID] = $0 }
             .onDisappear { HeaderBandFrames.frames[frameID] = nil }
@@ -120,6 +124,8 @@ struct HeaderBandColorButton: View {
 
 private struct HeaderBandColorPicker: View {
     @AppStorage(HeaderBand.defaultsKey) private var hex = ""
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.surfaceStyle) private var style
     /// The colour well's own colour. Only it writes the setting; it is never fed back from the
     /// rounded `#RRGGBB`, which would move the colour panel while the user drags.
     @State private var picked: Color = .clear
@@ -131,17 +137,17 @@ private struct HeaderBandColorPicker: View {
                 ForEach(HeaderBand.presets, id: \.hex) { preset in
                     Button {
                         hex = preset.hex
-                        picked = HeaderBand.color(hex: preset.hex)
+                        picked = HeaderBand.color(hex: preset.hex, style: style)
                     } label: {
                         Circle()
-                            .fill(HeaderBand.color(hex: preset.hex))
+                            .fill(HeaderBand.color(hex: preset.hex, style: style))
                             .frame(width: 22, height: 22)
                             .overlay(Circle().strokeBorder(Theme.border))
                             .overlay {
                                 if preset.hex == hex {
                                     Image(systemName: "checkmark")
                                         .appFont(.caption2, weight: .bold)
-                                        .foregroundStyle(HeaderBand.isDark(hex: preset.hex) ? .white : Theme.text)
+                                        .foregroundStyle(HeaderBand.isDark(hex: preset.hex, scheme: scheme) ? .white : Theme.text)
                                 }
                             }
                     }
@@ -154,7 +160,7 @@ private struct HeaderBandColorPicker: View {
                 .appFont(.callout)
                 .onChange(of: picked) { _, color in
                     // opening the popover or a preset sets `picked` too: only the user's own pick is stored
-                    guard color != HeaderBand.color(hex: hex), let h = color.hexRGB else { return }
+                    guard color != HeaderBand.color(hex: hex, style: style), let h = color.hexRGB else { return }
                     hex = h
                 }
             Text("Bei hellen Farben wird die Schrift dunkel.")
@@ -163,7 +169,7 @@ private struct HeaderBandColorPicker: View {
         }
         .padding(14)
         .frame(width: 260, alignment: .leading)
-        .onAppear { picked = HeaderBand.color(hex: hex) }
+        .onAppear { picked = HeaderBand.color(hex: hex, style: style) }
     }
 }
 

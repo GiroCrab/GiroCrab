@@ -1539,13 +1539,15 @@ impl TradeRepublicConnector {
             "Accept-Language",
             HeaderValue::from_static("de-DE,de;q=0.9"),
         );
-        let c = reqwest::Client::builder()
-            .cookie_provider(self.jar.clone())
-            .default_headers(h)
-            .timeout(std::time::Duration::from_secs(30))
-            .redirect(redirect)
-            .referer(false)
-            .build()?;
+        let c = super::http::configure_reqwest(
+            reqwest::Client::builder()
+                .cookie_provider(self.jar.clone())
+                .default_headers(h)
+                .timeout(std::time::Duration::from_secs(30))
+                .redirect(redirect)
+                .referer(false),
+        )
+        .build()?;
         Ok(c)
     }
 
@@ -1843,7 +1845,7 @@ impl BankConnector for TradeRepublicConnector {
             h.insert("Origin", HeaderValue::from_static(APP_ORIGIN));
             h.insert("User-Agent", HeaderValue::from_static(BROWSER_UA));
         }
-        let (mut ws, _) = tokio_tungstenite::connect_async(req).await.map_err(|e| {
+        let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(req, None, false, super::http::ws_connector()?).await.map_err(|e| {
             let detail = match &e {
                 tokio_tungstenite::tungstenite::Error::Http(resp) => format!(
                     "HTTP {} {}",

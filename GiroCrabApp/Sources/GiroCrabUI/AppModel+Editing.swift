@@ -37,21 +37,62 @@ extension AppModel {
     /// The write is cheap; the reloads behind it are not (~0.5 s on 30k bookings).
     /// So the rows show the new category at once and everything derived from it
     /// (totals, counts, KPIs) follows from a background refresh.
+    /// A split booking gets no category of its own (#1662): with one among `bookings` the app
+    /// asks first (`splitCategoryRequest`).
     func setCategory(_ categoryID: Int64?, for bookings: [Booking]) {
+        var bookings = bookings
+        var skippedZero = 0
+        if categoryID != nil {
+            // a booking of 0 € exists only through its parts: it never gets a category of its own
+            let zero = Set(bookings.filter { $0.splitCount > 0 && $0.amountCents == 0 }.map(\.id))
+            skippedZero = zero.count
+            bookings.removeAll { zero.contains($0.id) }
+            if bookings.contains(where: { $0.splitCount > 0 }) {
+                splitCategoryRequest = SplitCategoryRequest(bookings: bookings, categoryID: categoryID,
+                                                            skippedZero: skippedZero)
+                return
+            }
+        }
+        // the note first: a failed write replaces it, never the other way round
+        if skippedZero > 0 { errorMessage = Self.zeroSplitNote }
         setCategory(categoryID, forBookingIDs: bookings.map(\.id))
     }
 
-    private func setCategory(_ categoryID: Int64?, forBookingIDs bookingIDs: [Booking.ID]) {
+    /// The answer to `splitCategoryRequest`: the split bookings lose their parts and get the category.
+    func confirmSplitCategory(_ request: SplitCategoryRequest) {
+        splitCategoryRequest = nil
+        let split = Set(request.bookings.filter { $0.splitCount > 0 }.map(\.id))
+        if request.skippedZero > 0 { errorMessage = Self.zeroSplitNote }
+        setCategory(request.categoryID, forBookingIDs: request.bookings.map(\.id), replacingSplitsOf: split)
+    }
+
+    private static var zeroSplitNote: String {
+        String(localized: "Eine Buchung über 0 € besteht nur aus ihren Teilen und bekommt keine eigene Kategorie.")
+    }
+
+    private func setCategory(_ categoryID: Int64?, forBookingIDs bookingIDs: [Booking.ID],
+                             replacingSplitsOf split: Set<Booking.ID> = []) {
         guard let vault, !bookingIDs.isEmpty else { return }
         do {
-            for id in bookingIDs { try vault.setTransactionCategory(transactionId: id, categoryId: categoryID) }
+            for id in bookingIDs {
+                if split.contains(id) {
+                    try vault.replaceSplitWithCategory(transactionId: id, categoryId: categoryID)
+                } else {
+                    try vault.setTransactionCategory(transactionId: id, categoryId: categoryID)
+                }
+            }
         } catch {
             // Partly written: show the database state as before (synchronous).
             errorMessage = describe(error)
             reloadAfterCategoryChange()
             return
         }
-        showCategory(categoryID, on: Set(bookingIDs))
+        if split.isEmpty {
+            showCategory(categoryID, on: Set(bookingIDs))
+        } else {
+            // the parts are gone: the rows need the real data, not only the new category
+            reloadAfterCategoryChange()
+        }
         // Merchant histories count categories: keep the shown one until the new one is in.
         refreshSelectedBookingHistory()
         // Rule counts and the investment dashboard: reload only when on screen,
@@ -110,7 +151,7 @@ extension AppModel {
         let generation = listGeneration
         let filter = listFilter
         let (from, to) = periodRange
-        let sums = categorySumFilter
+        let sums = categorySumsRequest
         let uncategorizedQuery = uncategorizedCountFilter(sums)
         let listHasFlow = filter.listHasFlow || kpiFollowsList
         categoryRefreshTask = Task { [weak self] in
@@ -131,7 +172,7 @@ extension AppModel {
                     return CategoryRefresh(
                         page: page,
                         flow: flow,
-                        categories: try vault.listCategoriesFilteredAmount(dateFrom: from, dateTo: to, accountIds: sums.accounts, checked: sums.checked, direction: sums.direction, amountMinCents: sums.amount.minCents, amountMaxCents: sums.amount.maxCents, tagIds: [], untaggedOnly: false),
+                        categories: try vault.categorySums(sums),
                         uncategorized: Int(try vault.countTransactions(filter: uncategorizedQuery)),
                         groups: try vault.listAccountGroups(),
                         userGroups: try vault.listUserGroups()
@@ -144,8 +185,8 @@ extension AppModel {
                     self.publish(r.page, filter: filter)
                 }
                 let (nowFrom, nowTo) = self.periodRange
-                let nowSums = self.categorySumFilter
-                if nowFrom == from, nowTo == to, nowSums.accounts == sums.accounts, nowSums.checked == sums.checked, nowSums.direction == sums.direction, nowSums.amount == sums.amount {
+                let nowSums = self.categorySumsRequest
+                if nowFrom == from, nowTo == to {
                     // same calculation context as the captured filter, not only
                     // the same accounts: the totals switch changes the KPIs
                     // without changing the account list (#337)
@@ -153,8 +194,15 @@ extension AppModel {
                        self.currentFilter.respectInTotal == filter.respectInTotal {
                         self.selectionFlow = (r.flow.consumptionCents, r.flow.investedCents, r.flow.incomeCents)
                     }
+                }
+                // the sums follow their own request: a changed one (the switch, a pin) loads them again by itself (#1469)
+                if nowFrom == from, nowTo == to, nowSums == sums {
                     self.categories = r.categories
-                    self.uncategorizedFilteredCount = r.uncategorized
+                    let currentCountFilter = self.uncategorizedCountFilter(nowSums)
+                    if currentCountFilter.accountIds == uncategorizedQuery.accountIds,
+                       currentCountFilter.excludeArchivedAccounts == uncategorizedQuery.excludeArchivedAccounts {
+                        self.uncategorizedFilteredCount = r.uncategorized
+                    }
                     self.categoryTree = Self.buildTree(r.categories)
                     // the edit may have put a booking of the filter into another category
                     self.loadScopeCategories()
@@ -323,12 +371,14 @@ extension AppModel {
     }
 
     func createCategory(name: String, parent: Int64?, symbol: String, color: String,
-                        assigning bookingIDs: [Booking.ID] = []) {
+                        assigning bookings: [Booking] = []) {
         guard let vault else { return }
         runCore {
             let id = try vault.createCategory(name: name, parentId: parent, sfSymbol: symbol, colorHex: color)
             reloadCategories()
-            setCategory(id, forBookingIDs: bookingIDs)
+            // through the question for split bookings (#1662): the loaded row where there is one,
+            // else the menu's copy (a row the list dropped meanwhile still knows its parts)
+            setCategory(id, for: bookings.map { booking(withID: $0.id) ?? $0 })
         }
     }
 

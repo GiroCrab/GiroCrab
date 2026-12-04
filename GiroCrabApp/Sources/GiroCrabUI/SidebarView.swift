@@ -11,6 +11,8 @@ struct SidebarView: View {
     @State private var editedAccount: IDBox?
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
+    @Environment(\.surfaceStyle) private var surfaceStyle
+    @Environment(\.effectiveReduceTransparency) private var reduceTransparency
     /// Where a drop would land: a thin line above or below one row.
     @State private var dropLine: DropLine?
     /// Collapsed state of the section headers (Kategorien lives in the model).
@@ -193,7 +195,12 @@ struct SidebarView: View {
                                 Image(systemName: "questionmark.folder")
                                     .foregroundStyle(Theme.warning)
                                     .modifier(SidebarIconColumn())
-                                Text(model.uncategorizedLabel).appDefaultFont().sensitive(.labels)
+                                let pinned = model.pinnedCategoryKeys.contains("u")
+                                HStack(spacing: 4) {
+                                    Text(model.uncategorizedLabel).appDefaultFont().sensitive(.labels)
+                                    if pinned { PinnedFilterMark() }
+                                }
+                                .help(pinned ? model.pinnedFilterSummary(forKey: "u") : "")
                                 Spacer()
                             }
                         }
@@ -220,7 +227,7 @@ struct SidebarView: View {
         }
         .scrollContentBackground(.hidden)
         .refreshable { await model.refreshCurrentView() }
-        .background(Theme.sidebar)
+        .background(sidebarFill)
         .navigationTitle("GiroCrab")
         #if os(iOS)
         .modifier(AppMenuToolbar())
@@ -1167,6 +1174,16 @@ struct AccountRow: View {
     }
 }
 
+/// Marks a category that counts by filters of its own (#1469), right of its name; the tooltip sits on name and mark.
+struct PinnedFilterMark: View {
+    var body: some View {
+        Image(systemName: "pin.fill")
+            .appFont(.caption2)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel("Eigene Filter")
+    }
+}
+
 struct CategoryRow: View {
     /// Gap between a category's symbol and its name.
     static let symbolGap: CGFloat = 8
@@ -1180,7 +1197,13 @@ struct CategoryRow: View {
             Image(systemName: category.sfSymbol)
                 .foregroundStyle(Color.readable(hex: category.colorHex).opacity(0.85))
                 .modifier(SidebarIconColumn())
-            Text(category.name).lineLimit(1).appDefaultFont().sensitive(.labels)
+            // the category counts by filters of its own (#1469): its name and the pin show their criteria
+            let pinned = model.pinnedCategoryKeys.contains("c\(category.id)")
+            HStack(spacing: 4) {
+                Text(category.name).lineLimit(1).appDefaultFont().sensitive(.labels)
+                if pinned { PinnedFilterMark() }
+            }
+            .help(pinned ? model.pinnedFilterSummary(forKey: "c\(category.id)") : "")
             Spacer(minLength: 4)
             if category.totalCents != 0 || !other.isEmpty {
                 VStack(alignment: .trailing, spacing: 1) {
@@ -1485,4 +1508,17 @@ private struct CategoryChipToggle: View {
     }
 
     private var hiddenIDs: Set<Int64> { ViewLayout.hiddenCategoryChipAccounts(raw: hiddenRaw) }
+}
+
+extension SidebarView {
+    /// macOS keeps the system's translucent source list: untouched in the neutral style, lightly
+    /// tinted in the accent style. With reduced transparency (app or system) it is opaque, as on iOS.
+    var sidebarFill: AnyShapeStyle {
+        #if os(macOS)
+        if !reduceTransparency {
+            return surfaceStyle == .neutral ? AnyShapeStyle(Color.clear) : AnyShapeStyle(Theme.sidebar.opacity(0.6))
+        }
+        #endif
+        return AnyShapeStyle(Theme.sidebar)
+    }
 }

@@ -600,8 +600,8 @@ enum DepotActivityFilter: String, CaseIterable, Identifiable {
         case .buys: t.direction == .buy
         case .sells: t.direction == .sell
         case .distributions: t.direction == .dividend
-        // own fee/tax lines and every activity that carries fees or taxes
-        case .costs: t.direction == .fee || t.direction == .tax || t.feesCents != 0 || t.taxesCents != 0
+        // own fee/tax/tax-refund lines and every activity that carries fees or taxes
+        case .costs: t.direction == .fee || t.direction == .tax || t.direction == .taxRefund || t.feesCents != 0 || t.taxesCents != 0
         }
     }
 }
@@ -616,6 +616,7 @@ enum DepotActivities {
         case .dividend: String(localized: "Ausschüttung")
         case .fee: String(localized: "Gebühr")
         case .tax: String(localized: "Steuer")
+        case .taxRefund: String(localized: "Steuererstattung")
         case .other: String(localized: "Sonstige")
         }
     }
@@ -695,7 +696,7 @@ struct SecurityActivityTotals: Equatable {
                 r.distributionCount += 1
             case .fee: r.feesCents += t.valueCents != 0 ? abs(t.valueCents) : t.feesCents
             case .tax: r.taxesCents += t.valueCents != 0 ? abs(t.valueCents) : t.taxesCents
-            case .buy, .sell, .other: break
+            case .buy, .sell, .taxRefund, .other: break
             }
             if t.direction != .fee { r.feesCents += t.feesCents }
             if t.direction != .tax { r.taxesCents += t.taxesCents }

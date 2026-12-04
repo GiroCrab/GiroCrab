@@ -142,6 +142,25 @@ final class DepotMetricsTests: XCTestCase {
         XCTAssertEqual(t.distributionCount, 1)
     }
 
+    func testTaxRefundAppearsInCostsFilterWithoutChangingTotals() {
+        let tax = tx(1, .tax, value: 1_840)
+        let refund = tx(2, .taxRefund, value: 4_200, name: "Steuererstattung")
+        let fee = tx(3, .fee, value: 499)
+        XCTAssertEqual(DepotActivities.kindTitle(refund), String(localized: "Steuererstattung"))
+        XCTAssertEqual(DepotActivities.taxCents(tax), 1_840)
+        XCTAssertEqual(DepotActivities.taxCents(refund), 0)
+        XCTAssertEqual(DepotActivities.feeCents(refund), 0)
+        XCTAssertEqual(DepotActivities.feeCents(fee), 499)
+        XCTAssertTrue(DepotActivityFilter.costs.keeps(refund))
+        let listed = DepotActivities.filtered([tax, refund, fee], accountId: 1, filter: .costs, query: "", from: nil, to: nil)
+        XCTAssertEqual(listed.map(\.id), [1, 2, 3])
+        let t = SecurityActivityTotals.make([tax, refund, fee], currency: "EUR", from: nil, to: nil)
+        XCTAssertEqual(t.taxesCents, 1_840)
+        XCTAssertEqual(t.feesCents, 499)
+        XCTAssertEqual(t.costsCents, 1_840 + 499)
+        XCTAssertEqual(t.distributionsCents, 0)
+    }
+
     func testOtherCurrenciesAreNotSummed() {
         let t = SecurityActivityTotals.make([
             tx(1, .dividend, value: 1_000),
