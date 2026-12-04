@@ -1,4 +1,4 @@
-import json, os, plistlib, stat, subprocess, sys, tempfile, unittest
+import json, os, plistlib, shutil, stat, subprocess, sys, tempfile, time, unittest, urllib.error, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "scripts/ui-shots.py")
@@ -60,9 +60,16 @@ class Base(unittest.TestCase):
         e = {"LOG": self.log, "STATE": self.state, "UI_SHOTS_POLL": "0.01",
              "PATH": os.path.join(self.d, "bin") + os.pathsep + os.environ["PATH"], **(env or {})}
         p = subprocess.run([sys.executable, "-I", SCRIPT, *args, "--out", self.out], capture_output=True, text=True, env=e)
-        calls = open(self.log).read().splitlines() if os.path.exists(self.log) else []
+        calls = []
+        if os.path.exists(self.log):
+            with open(self.log) as f:
+                calls = f.read().splitlines()
         manifest = os.path.join(self.out, "manifest.json")
-        return p, (json.load(open(manifest)) if os.path.exists(manifest) else None), calls
+        data = None
+        if os.path.exists(manifest):
+            with open(manifest) as f:
+                data = json.load(f)
+        return p, data, calls
 
     def mac(self, *args, env=None):
         return self.shots("macos", "--bin", os.path.join(self.d, "GiroCrabMac"), *args, env=env)
@@ -114,6 +121,7 @@ class MacTests(Base):
         rows = json.loads(subprocess.run([sys.executable, "-I", os.path.join(ROOT, "scripts/ui-screens.py"), "list", "--platform",
                                           "macos", "--json"], capture_output=True, text=True).stdout)
         self.assertEqual(len(m["shots"]), len([r for r in rows if r["launch"]]))
+        self.assertIn("sheet-split-light", [x["name"] for x in m["shots"]])  # Rang 2 gehört standardmäßig dazu
         self.assertTrue(all(s["ok"] for s in m["shots"]))
 
     def test_manifest_temp_symlink_is_not_followed(self):
@@ -149,6 +157,320 @@ class MacTests(Base):
         self.assertEqual(p.returncode, 1)
         self.assertEqual(os.listdir(self.out), ["manifest.json"])  # das Bild des ersten Laufs gilt nicht weiter
         self.assertTrue(all(s["commit"] and s["device"] == "macOS" for s in m["shots"]))
+
+
+class PageTests(Base):
+    def run_mac(self, out, *extra, good=True):
+        self.out = out
+        p, m, log = self.mac("--only", "main-documents", *extra, env={"GOOD": "1"} if good else None)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return m, log
+
+    def page(self, *args):
+        p = subprocess.run([sys.executable, "-I", SCRIPT, *args], capture_output=True, text=True)
+        if p.returncode:
+            return p, ""
+        with open(args[-1], encoding="utf-8") as f:
+            return p, f.read()
+
+    def test_focus_reaches_the_manifest_and_the_page_crops_it(self):
+        out = os.path.join(self.d, "f")
+        self.out = out
+        p, m, _ = self.mac("--only", "main-booking-inspector", "--modes", "light", env={"GOOD": "1"})
+        self.assertEqual((p.returncode, m["shots"][0]["focus"]), (0, "inspector"), p.stderr)
+        p, text = self.page("index", out, "--out", os.path.join(self.d, "page", "i.html"))
+        self.assertIn('data-f="inspector"', text)
+        self.assertIn("--rc:", text)  # Seitenverhältnis des Ausschnitts
+        self.assertIn("Ausschnitt", text)
+
+    def test_lightbox_shows_both_modes_even_when_the_filter_hides_one(self):
+        out = os.path.join(self.d, "lb")
+        self.out = out
+        p, m, _ = self.mac("--only", "main-documents", env={"GOOD": "1"})
+        _, text = self.page("index", out, "--out", os.path.join(self.d, "page", "i.html"))
+        script = text[text.index("<script>"):]
+        self.assertNotIn("!f.hidden&&f.querySelector", script)  # sonst bliebe das Bild leer, sobald „hell“ oder „dunkel“ gefiltert ist
+        self.assertIn('({light:"hell",dark:"dunkel"}[mode]||mode)', script)
+
+    def test_missing_images_say_why(self):
+        out = os.path.join(self.d, "m")
+        self.out = out
+        p, m, _ = self.mac("--only", "main-bookings", "--modes", "light", env={"GOOD": "1"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        _, text = self.page("index", out, "--out", os.path.join(self.d, "page", "i.html"))
+        self.assertIn("Noch nicht erzeugt", text)  # iPhone und iPad wurden nicht aufgenommen
+        self.assertIn("Kein Startweg: nur per UI-Test erreichbar (NavigationTests/testSidebarOpens)", text)  # Seitenleiste auf iPhone
+        self.assertIn("Gibt es auf macOS nicht", text)  # Seitenleiste gibt es nur auf iPhone und iPad
+        self.assertIn("Startweg funktioniert auf iPhone nicht", text)  # „Bank hinzufügen“ öffnet sich per Startargument nur auf macOS und iPad
+
+    def test_failed_shots_show_the_error(self):
+        out = os.path.join(self.d, "x")
+        self.out = out
+        p, m, _ = self.mac("--only", "main-planned", "--modes", "light")  # ohne GOOD scheitert die Ansicht „geplant“
+        self.assertNotEqual(p.returncode, 0)
+        _, text = self.page("index", out, "--out", os.path.join(self.d, "page", "i.html"))
+        self.assertIn("Technisch nicht möglich oder fehlgeschlagen: screenshot: no window found", text)
+
+    def test_windows_without_focus_are_shown_whole(self):
+        out = os.path.join(self.d, "w")
+        self.out = out
+        p, m, _ = self.mac("--only", "main-documents", "--modes", "light", env={"GOOD": "1"})
+        self.assertEqual(m["shots"][0]["focus"], "window")
+        _, text = self.page("index", out, "--out", os.path.join(self.d, "page", "i.html"))
+        self.assertNotIn("data-f=", text.split("<script>")[0].split("</style>")[1])
+
+    def test_extra_arguments_reach_the_app_and_the_manifest(self):
+        m, log = self.run_mac(os.path.join(self.d, "a"), "--arg=--surface-style", "--arg=neutral")
+        self.assertIn("--view belege --surface-style neutral --window-width 1440", log[0])
+        self.assertEqual(m["shots"][0]["launch"][-2:], ["--surface-style", "neutral"])
+
+    def test_extra_arguments_cannot_take_the_screenshot_path(self):
+        self.out = os.path.join(self.d, "a")
+        p, m, _ = self.mac("--only", "main-documents", "--arg=--screenshot", env={"GOOD": "1"})
+        self.assertNotEqual(p.returncode, 0)
+
+    def test_index_links_every_image_relative_and_escapes_names(self):
+        self.run_mac(os.path.join(self.d, "a"))
+        html_path = os.path.join(self.d, "page", "index.html")
+        p, text = self.page("index", os.path.join(self.d, "a"), "--out", html_path)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('src="../a/main-documents-light.png"', text)
+        self.assertIn('src="../a/main-documents-dark.png"', text)
+        self.assertNotIn(self.d, text)  # keine absoluten Pfade
+        self.assertIn('data-p="macos"', text)  # Plattform und Rang für die Filter oben
+        self.assertIn('class="scr" id="macos-main-documents" data-k="main" data-r="1"', text)
+
+    def test_index_without_runs_or_with_broken_manifest_fails(self):
+        os.makedirs(os.path.join(self.d, "leer"))
+        p, _ = self.page("index", os.path.join(self.d, "leer"), "--out", os.path.join(self.d, "i.html"))
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("manifest.json", p.stderr)
+
+    def test_compare_shows_only_changed_images_unless_all(self):
+        a, b = os.path.join(self.d, "a"), os.path.join(self.d, "b")
+        self.run_mac(a)
+        self.run_mac(b)
+        with open(os.path.join(b, "main-documents-dark.png"), "ab") as f:
+            f.write(b"x")  # nur das dunkle Bild unterscheidet sich
+        out = os.path.join(self.d, "c.html")
+        p, text = self.page("compare", a, b, "--out", out)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("vorher · dunkel", text)
+        self.assertIn("nachher · dunkel", text)
+        self.assertNotIn("vorher · hell", text)
+        self.assertIn("1 Bilder unverändert", text)
+        p, text = self.page("compare", a, b, "--all", "--out", out)
+        self.assertIn("vorher · hell", text)
+
+    def test_compare_marks_a_missing_image(self):
+        a, b = os.path.join(self.d, "a"), os.path.join(self.d, "b")
+        self.run_mac(a)
+        self.run_mac(b)
+        os.remove(os.path.join(b, "main-documents-light.png"))
+        p, text = self.page("compare", a, b, "--out", os.path.join(self.d, "c.html"))
+        self.assertIn("nachher · hell: fehlt", text)
+
+
+class RankTests(Base):
+    def test_entries_of_rows_that_left_the_table_are_dropped(self):
+        p, m, _ = self.mac("--only", "main-documents", "--modes", "light", env={"GOOD": "1"})
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        m["shots"].append({**m["shots"][0], "name": "state-gone-light", "view": "gone", "kind": "state", "file": "main-documents-light.png"})
+        with open(os.path.join(self.out, "manifest.json"), "w") as f:
+            json.dump(m, f)
+        p, m, _ = self.mac("--only", "main-bookings", "--modes", "light", env={"GOOD": "1"})
+        self.assertEqual(sorted(s["name"] for s in m["shots"]), ["main-bookings-light", "main-documents-light"])
+
+    def test_rank_option_limits_the_rows(self):
+        p, m, _ = self.mac("--rank", "1", "--modes", "light", env={"GOOD": "1"})
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue(all(s["rank"] == 1 for s in m["shots"]))
+        self.assertNotIn("sheet-split-light", [s["name"] for s in m["shots"]])
+
+    def test_sheets_get_the_fixed_window_size_too(self):
+        p, _, log = self.mac("--only", "sheet-split", "--modes", "light", env={"GOOD": "1"})
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("--demo-sheet split --window-width 1440 --window-height 900", log[0])
+
+
+class ServeTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.dir = os.path.join(self.d, "serve")
+        e = {**os.environ, "GOOD": "1", "LOG": self.log, "PATH": os.path.join(self.d, "bin") + os.pathsep + os.environ["PATH"], "UI_SHOTS_POLL": "0.01"}
+        self.proc = subprocess.Popen([sys.executable, "-I", SCRIPT, "serve", "--port", "0", "--dir", self.dir, "--bin", os.path.join(self.d, "GiroCrabMac"), "--app", self.d],
+                                     stdout=subprocess.PIPE, text=True, env=e)
+        self.addCleanup(self.stop)
+        self.url = self.proc.stdout.readline().strip().rstrip("/")
+        self.assertTrue(self.url.startswith("http://127.0.0.1:"), self.url)
+
+    def stop(self):
+        self.proc.terminate()
+        self.proc.wait()
+        self.proc.stdout.close()
+
+    def call(self, path, method="GET", headers=None, data=None):
+        req = urllib.request.Request(self.url + path, method=method, headers=headers or {}, data=data)
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, r.read().decode(errors="replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode(errors="replace")
+
+    def test_page_script_is_valid_javascript(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node fehlt")
+        _, text = self.call("/")
+        js = os.path.join(self.d, "page.js")
+        with open(js, "w", encoding="utf-8") as f:
+            f.write(text[text.index("<script>") + 8:text.index("</script>")])
+        p = subprocess.run([node, "--check", js], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_page_shows_api_errors_instead_of_failing_silently(self):
+        _, text = self.call("/")
+        self.assertIn("Nicht gestartet:", text)  # 403/404 haben keinen Laufstatus, sondern nur eine Fehlermeldung
+        self.assertEqual(text.count(".then(handle)"), 2)
+
+    def test_status_reports_how_long_a_full_run_took(self):
+        h = {"X-UI-Shots": "1"}
+        self.call("/api/run?platform=macos", "POST", h)
+        st = self.wait_done()
+        self.assertIn("macos", st["took"])  # Grundlage für die Zeitangabe im Tooltip
+        self.call("/api/run?platform=macos&only=main-documents", "POST", h)
+        st = self.wait_done()
+        self.assertEqual(list(st["took"]), ["macos"])  # ein Einzelscreen ändert die Angabe nicht neu
+
+    def test_platform_switch_is_always_there(self):
+        _, text = self.call("/")
+        self.assertIn("Zurücksetzen", text)  # ein Knopf für alle Anzeige-Einstellungen
+        self.assertIn('"nur Ausschnitt"', text)  # eigener Schalter in Zeile 2, nicht im Anzeige-Menü
+        self.assertNotIn('"Ausschnitt statt ganzem Fenster"', text)
+        self.assertIn('st={p:"",r:new Set([1,2,3]),m:"light",i:"",z:"",c:"",', text)  # Startzustand: alle Plattformen, hell, kein Ausschnitt
+        self.assertIn('<nav id="f3">', text)  # Springen zu steht in einer dritten Zeile
+        self.assertIn("Springen zu", text)  # statt einer langen Linkliste ein Menü mit Suche
+        self.assertNotIn('id="jump"', text)
+        self.assertIn('<nav id="f2">', text)  # zweite Zeile: Anzeige, Zurücksetzen, Neu erzeugen
+        for name in ("macOS", "iPhone", "iPad"):
+            self.assertIn(name, text)  # auch ohne Bilder, damit klar ist, wo man umschaltet
+
+    def test_page_hides_nothing_by_class_collision(self):
+        _, text = self.call("/")
+        self.assertIn("body.showinfo .info", text)  # `body.info` hätte die ganze Seite ausgeblendet
+        self.assertNotIn('classList.toggle("info"', text)
+
+    def test_idle_status_and_empty_page(self):
+        code, body = self.call("/api/status")
+        self.assertEqual((code, json.loads(body)["running"]), (200, False))
+        self.assertIn("Neu erzeugen", self.call("/")[1])
+
+    def test_foreign_requests_are_refused(self):
+        self.assertEqual(self.call("/api/run?platform=macos", "POST")[0], 403)  # ohne Kopfzeile
+        h = {"X-UI-Shots": "1"}
+        self.assertEqual(self.call("/api/run?platform=macos", "POST", {**h, "Origin": "http://evil.example"})[0], 403)
+        self.assertEqual(self.call("/api/status", headers={"Host": "evil.example"})[0], 403)  # DNS-Rebinding
+        self.assertEqual(self.call("/api/run?platform=tvos", "POST", h)[0], 404)  # nur feste Plattformen
+        self.assertEqual(self.call("/api/run?platform=macos;rm", "POST", h)[0], 404)
+
+    def test_run_shows_progress_and_writes_page_and_images(self):
+        h = {"X-UI-Shots": "1"}
+        code, body = self.call("/api/run?platform=macos", "POST", h)
+        self.assertEqual(code, 200)
+        total = json.loads(body)["total"]
+        self.assertGreater(total, 40)
+        for _ in range(600):
+            st = json.loads(self.call("/api/status")[1])
+            if not st["running"]:
+                break
+            time.sleep(0.1)
+        self.assertEqual((st["running"], st["exit"], st["done"]), (False, 0, total), st)
+        self.assertIn("Bildern in", st["tail"][-1])  # letzte Zeilen stehen im Status (für Fehleranzeige)
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, "macos/manifest.json")))
+        self.assertIn("main-bookings-light.png", self.call("/")[1])
+        self.assertEqual(self.call("/macos/main-bookings-light.png")[0], 200)
+
+    def wait_done(self):
+        for _ in range(600):
+            st = json.loads(self.call("/api/status")[1])
+            if not st["running"]:
+                return st
+            time.sleep(0.1)
+        self.fail("Lauf endet nicht")
+
+    def test_a_single_screen_can_be_refreshed(self):
+        code, body = self.call("/api/run?platform=macos&only=main-documents", "POST", {"X-UI-Shots": "1"})
+        self.assertEqual((code, json.loads(body)["total"]), (200, 2))
+        st = self.wait_done()
+        self.assertEqual((st["exit"], st["done"]), (0, 2), st)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.dir, "macos"))), ["main-documents-dark.png", "main-documents-light.png", "manifest.json"])
+
+    def test_iphone_and_all_are_accepted_with_their_row_counts(self):
+        h = {"X-UI-Shots": "1"}
+        code, body = self.call("/api/run?platform=iphone&only=main-bookings", "POST", h)
+        self.assertEqual((code, json.loads(body)["total"]), (200, 2), body)
+        self.call("/api/cancel", "POST", h)
+        st = self.wait_done()
+        self.assertLess(st["done"], st["total"], "Abbrechen gleich nach dem Start muss wirken")
+        code, body = self.call("/api/run?platform=all&only=", "POST", h)
+        self.assertEqual(code, 200, body)
+        total = json.loads(body)["total"]
+        self.assertGreater(total, 100)  # macOS + iPhone + iPad
+        self.call("/api/cancel", "POST", h)
+        self.wait_done()
+
+    def test_bad_filters_are_refused(self):
+        h = {"X-UI-Shots": "1"}
+        for q in ("platform=macos&only=../x", "platform=macos&only=nichtda", "platform=all&only=main-documents"):
+            self.assertEqual(self.call("/api/run?" + q, "POST", h)[0], 404, q)
+
+
+class OpenTests(Base):
+    def start(self, *args, port="0"):
+        script(os.path.join(self.d, "bin/open"), '#!/bin/sh\necho "$@" >> "$OPENLOG"\n')
+        self.openlog = os.path.join(self.d, "open.log")
+        e = {**os.environ, "OPENLOG": self.openlog, "PATH": os.path.join(self.d, "bin") + os.pathsep + os.environ["PATH"]}
+        return subprocess.Popen([sys.executable, "-I", SCRIPT, "serve", "--port", port, "--dir", os.path.join(self.d, "s"), *args],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=e)
+
+    def opened(self):
+        for _ in range(100):
+            if os.path.exists(self.openlog):
+                with open(self.openlog) as f:
+                    return f.read().split()
+            time.sleep(0.05)
+        return []
+
+    def test_open_flag_opens_the_page_in_the_browser(self):
+        p = self.start("--open")
+        self.addCleanup(lambda: (p.terminate(), p.wait(), p.stdout.close(), p.stderr.close()))
+        url = p.stdout.readline().strip()
+        self.assertEqual(self.opened(), [url])
+
+    def test_without_the_flag_nothing_is_opened(self):
+        p = self.start()
+        self.addCleanup(lambda: (p.terminate(), p.wait(), p.stdout.close(), p.stderr.close()))
+        p.stdout.readline()
+        time.sleep(0.5)
+        self.assertFalse(os.path.exists(self.openlog))
+
+    def test_a_second_start_opens_the_running_server(self):
+        first = self.start()
+        self.addCleanup(lambda: (first.terminate(), first.wait(), first.stdout.close(), first.stderr.close()))
+        port = first.stdout.readline().strip().rsplit(":", 1)[1].rstrip("/")
+        second = self.start("--open", port=port)
+        self.addCleanup(lambda: (second.stdout.close(), second.stderr.close()))
+        self.assertEqual(second.wait(timeout=20), 1)
+        self.assertIn("belegt", second.stderr.read())
+        self.assertEqual(self.opened(), [f"http://127.0.0.1:{port}/"])
+
+    def test_the_click_script_is_executable_and_starts_the_server_with_open(self):
+        path = os.path.join(ROOT, "scripts/ui-shots.command")
+        self.assertTrue(os.access(path, os.X_OK))
+        with open(path) as f:
+            text = f.read()
+        self.assertIn("serve --open", text)
+        self.assertEqual(subprocess.run(["bash", "-n", path]).returncode, 0)
 
 
 class IosTests(Base):

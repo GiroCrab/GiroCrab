@@ -7,13 +7,15 @@ Prüfstand und offene Nachprüfungen stehen in der [Audit-Übersicht](ui-audits/
 
 **Umfang:** Audits betreffen zunächst nur die Hauptscreens (Rang 1 in [`ui-screens.tsv`](ui-screens.tsv)). Die Liste mit
 Startweg und Plattformen liefert `python3 -I scripts/ui-screens.py list --rank 1 [--platform macos|ios|ipados] [--json]`;
-Dialoge und Hilfsmittel (Rang 2 und 3, die „weiteren Audit-Kandidaten“ der Übersicht) folgen später. Ein neuer Hauptscreen
+Dialoge und Hilfsmittel (Rang 2 und 3, die „weiteren Audit-Kandidaten“ der Übersicht) stehen nur als Beispiele in der Tabelle, keine vollständige Liste; weitere kommen, wenn eine Überarbeitung sie berührt. Ein neuer Hauptscreen
 kommt zuerst in die Tabelle, dann in die Audit-Übersicht.
 Das Bildinventar dazu erzeugt `python3 -I scripts/ui-shots.py macos|iphone|ipad`: ein Bild je Zeile mit Startweg, hell und
 dunkel, ohne Demo-Hinweise und Mitteilungen (Ausnahme: der Demo-Hinweis im Banken-Reiter der Einstellungen), mit `manifest.json` (Commit, Datum, Gerät, Startargumente) in
 `build/ui-shots/<Plattform>/`. macOS braucht vorher `swift build -q` in `GiroCrabApp/` und nimmt feste 1440 × 900 pt auf; iPhone
 und iPad bauen die App unter einer eigenen Bundle-ID für den Simulator (Statusleiste 9:41; das Datum der iPad-Statusleiste
-lässt sich nicht festsetzen). Das ist die Eingabe für Impeccable und die anderen Skills; die Rezepte unten gelten für Sonderfälle
+lässt sich nicht festsetzen). Am einfachsten startet man alles per Doppelklick auf `scripts/ui-shots.command` (öffnet die Übersicht im Browser, dort oben „Neu erzeugen"). `ui-shots.py index` baut daraus eine HTML-Seite mit allen Bildern (`build/ui-shots/index.html`);
+für Vorher/Nachher einer Änderung je einen Lauf mit `--out` für `main` und den Branch (zusätzliche Startargumente mit
+`--arg=…`), dann `ui-shots.py compare VORHER NACHHER` (zeigt nur geänderte Bilder). Das ist die Eingabe für Impeccable und die anderen Skills; die Rezepte unten gelten für Sonderfälle
 (Textgrößen, `--redact`, einzelne Zustände).
 
 Werkzeug ist [Impeccable](#mit-impeccable). Maßstab sind [`PRODUCT.md`](../PRODUCT.md) (wofür und für wen) und

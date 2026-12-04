@@ -1,9 +1,22 @@
 #!/usr/bin/env python3
 """Screenshot-Inventar der Hauptscreens (aus `docs/ui-screens.tsv`) für UI-Reviews. Lokal, nicht für CI.
 
-  python3 -I scripts/ui-shots.py macos|iphone|ipad [--out DIR] [--modes light,dark] [--only VIEW]
+  python3 -I scripts/ui-shots.py macos|iphone|ipad [--out DIR] [--modes light,dark] [--only VIEW] [--rank N] [--arg ARG ...]
       macos:         [--bin PFAD zu GiroCrabMac] [--width 1440] [--height 900]
       iphone, ipad:  [--device NAME|UDID] [--app PFAD zu GiroCrab.app, sonst wird gebaut] [--wait 40]
+
+  python3 -I scripts/ui-shots.py index [DIR ...] [--out index.html]
+  python3 -I scripts/ui-shots.py serve [--port 8765] [--open] [--dir DIR] [--bin PFAD] [--device NAME] [--app PFAD]
+  python3 -I scripts/ui-shots.py compare VORHER NACHHER [--out compare.html] [--all]
+
+`--arg` hängt Startargumente an jede Zeile an (z. B. `--arg=--surface-style --arg=neutral`) und steht im Manifest.
+`serve` zeigt die Seite unter http://127.0.0.1:PORT/ (nur lokal; `--open` öffnet sie im Browser; per Doppelklick auf
+`scripts/ui-shots.command` startet alles in einem Schritt) und startet über Knöpfe auf der Seite die Läufe für macOS,
+iPhone und iPad mit Fortschrittsanzeige; `--bin`, `--device` und `--app` gelten für diese Läufe. Es läuft höchstens ein
+Lauf, die Seite kann ihn abbrechen (wie Strg-C). Anfragen mit fremdem Host oder Origin werden abgewiesen.
+`index` schreibt eine HTML-Seite mit allen Bildern der Ordner (Standard: `build/ui-shots/*`), nach Rang sortiert, hell
+und dunkel nebeneinander. `compare` stellt zwei Läufe (Ordner mit `manifest.json`) gegenüber, z. B. `main` und ein Branch,
+je ein Lauf mit `--out`; ohne `--all` nur Bilder, die sich unterscheiden. Beide Seiten verlinken die Bilder relativ.
 
 Je Zeile mit Startweg und je Modus ein Bild `<kind>-<view>-<mode>.png`; `manifest.json` führt alle Bilder des Ordners
 (Rang, Quelle, Startargumente, Maße in Pixeln, Build, Commit, Gerät). Ein Lauf mit `--only` ersetzt nur seine Einträge.
@@ -17,7 +30,7 @@ Ein iOS-Bild gilt erst, wenn die App gestartet ist und der Bildschirm zweimal hi
 App danach noch läuft (abgestürzt = kein Bild). Der Simulator bleibt danach gestartet. Ein Abbruch mit Strg-C kann ein
 veraltetes manifest.json hinterlassen.
 """
-import argparse, datetime, json, os, plistlib, re, shutil, struct, subprocess, sys, tempfile, time
+import argparse, datetime, hashlib, html, http.server, json, os, plistlib, re, shutil, struct, signal, subprocess, sys, tempfile, threading, time, urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PNG_END = b"IEND\xaeB`\x82"
@@ -26,6 +39,9 @@ APP_ID = "de.girocrab.app.uiaudit"
 TABLE_NAME = {"macos": "macos", "iphone": "ios", "ipad": "ipados"}
 DEVICES = {"iphone": "iPhone 17", "ipad": "iPad Pro 11-inch (M5)"}
 MODES = ("light", "dark")
+PLAT_NAME = {"macos": "macOS", "iphone": "iPhone", "ipad": "iPad"}
+MODE_NAME = {"light": "hell", "dark": "dunkel"}
+KIND_NAME = {"main": "Hauptscreens", "settings": "Einstellungen", "sheet": "Dialoge", "helper": "Hilfsmittel", "state": "Zustände"}
 POLL = float(os.environ.get("UI_SHOTS_POLL", "2"))  # Sekunden zwischen zwei Aufnahmen beim Warten (Tests: kurz)
 
 
@@ -201,12 +217,12 @@ def capture(platform, args):
     modes = list(dict.fromkeys(args.modes.split(",")))
     if not set(modes) <= set(MODES):
         sys.exit(f"--modes: nur {', '.join(MODES)}")
-    all_rows = rows(platform)
+    all_rows = [r for r in rows(platform) if r["rank"] <= args.rank]
     chosen = [r for r in all_rows if not args.only or args.only in (r["view"], f"{r['kind']}-{r['view']}")]
     if not chosen:
         print(f"keine Zeile für {platform} passt zu --only {args.only!r}", file=sys.stderr)
         return 1
-    todo = [r for r in chosen if r["launch"]]
+    todo = [dict(r, launch=r["launch"] + args.arg) if r["launch"] else r for r in chosen if r["launch"]]
     skipped = [f"{r['kind']}-{r['view']}" for r in chosen if not r["launch"]]
     if not todo:
         print(f"keine Zeile mit Startweg passt zu --only {args.only!r} (ohne Startweg: {', '.join(skipped)})", file=sys.stderr)
@@ -236,13 +252,13 @@ def capture(platform, args):
                     if os.path.lexists(stale):
                         os.remove(stale)
                 if platform == "macos":
-                    size = ["--window-width", str(args.width), "--window-height", str(args.height)] if r["kind"] == "main" else []
+                    size = ["--window-width", str(args.width), "--window-height", str(args.height)] if r["kind"] != "settings" else []
                     err = shoot_macos(binary, r["launch"], size + [f"--{mode}"], png)
                 elif simctl("ui", udid, "appearance", mode).returncode:
                     err = "Darstellung setzen"
                 else:
                     err = shoot_ios(udid, r["launch"], png, args.wait)
-                result.append({"name": name, "view": r["view"], "kind": r["kind"], "mode": mode, "rank": r["rank"],
+                result.append({"name": name, "view": r["view"], "title": r["title"], "kind": r["kind"], "focus": r["focus"] if platform == "macos" and r["kind"] == "main" else "window", "mode": mode, "rank": r["rank"],
                                "source": r["source"], "launch": r["launch"], "file": name + ".png", "ok": not err,
                                "error": err, "pixels": None if err else png_size(png), "commit": commit,
                                "created": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -262,7 +278,8 @@ def capture(platform, args):
     kept = []
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
-            kept = [s for s in json.load(f).get("shots", []) if os.path.exists(os.path.join(out, s["file"]))]
+            current = {f"{r['kind']}-{r['view']}" for r in rows(platform)}  # Zeilen, die es nicht mehr gibt, fallen heraus
+            kept = [s for s in json.load(f).get("shots", []) if os.path.exists(os.path.join(out, s["file"])) and f"{s['kind']}-{s['view']}" in current]
     new = {s["name"] for s in result}
     manifest = {"platform": platform, "repo_commit": commit,
                 "created": datetime.datetime.now().isoformat(timespec="seconds"), **info,
@@ -282,11 +299,472 @@ def capture(platform, args):
     return 1 if missing or problems else 0
 
 
+# Ausschnitte des macOS-Hauptfensters (1440 × 900) als Anteile x, y, Breite, Höhe; Näherung für das Standardlayout
+FOCUS = {"sidebar": (0, 0, .23, 1), "list": (.228, .04, .762, .96), "header": (.228, .04, .762, .593), "inspector": (.775, .04, .225, .96)}
+
+PAGE = """<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>%s</title>
+<style>:root{--bg:#f4f5f7;--fg:#1d2026;--mut:#5d6470;--card:#fff;--line:#d9dce2;--bad:#b3261e;--acc:#1f6feb}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1016;--fg:#e5e7eb;--mut:#9ca3af;--card:#171a21;--line:#384152;--bad:#f87171;--acc:#6ea8ff}}
+body{font:14px system-ui;margin:0 16px 40px;background:var(--bg);color:var(--fg)}h1{font-size:20px}h2{font-size:16px;margin:28px 0 4px;scroll-margin-top:var(--top,120px)}
+.row{display:flex;gap:12px;align-items:flex-start;justify-content:center;margin:6px 0 14px}figure{margin:0;min-width:0;--fl:var(--r);flex:var(--fl) 1 0;max-width:calc(var(--fl) * (100vh - var(--top,160px) - 56px))}
+.cw{display:block}body.crop figure[data-f]{--fl:var(--rc)}body.crop figure[data-f] .cw{overflow:hidden;aspect-ratio:var(--rc)}
+body.crop figure[data-f] .cw img{width:calc(100%% / var(--wf));max-width:none;margin-left:calc(-100%% * var(--x) / var(--wf));margin-top:calc(-100%% * var(--y) / var(--wf) / var(--r))}figcaption{font-size:12px;color:var(--mut)}
+img{width:100%%;height:auto;border:1px solid var(--line);background:#fff;display:block;box-sizing:border-box}.m{color:var(--bad)}.s{color:var(--mut);font-size:12px}
+details{margin:8px 0}summary{cursor:pointer}details ul{margin:4px 0;padding-left:20px}.info{display:none;font:11px ui-monospace,monospace;color:var(--mut);overflow-wrap:anywhere}body.showinfo .info{display:block}
+#top{position:sticky;top:0;background:var(--bg);z-index:2;padding:8px 0;border-bottom:1px solid var(--line)}
+#f,#f2,#f3{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}#f2,#f3{margin-top:6px}#f,#f2{row-gap:6px}
+.jl a{color:var(--acc);text-decoration:none;display:block;padding:2px 0;break-inside:avoid}.jl a:hover{text-decoration:underline}.jl h3{font-size:11px;margin:8px 0 2px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em;break-after:avoid}.jl{columns:2 220px;column-gap:20px}.jq{font:inherit;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}.dd.jump .pop{min-width:min(520px,90vw);max-height:70vh;overflow:auto}
+.g{display:inline-flex;gap:2px;padding:2px;border-radius:8px;background:var(--card);border:1px solid var(--line)}.g span{font-size:12px;color:var(--mut);padding:4px 6px}
+.g button{font:inherit;font-size:12px;padding:4px 10px;border:0;border-radius:6px;background:none;color:var(--fg);cursor:pointer}.g button.on{background:var(--acc);color:#fff}
+.dd{position:relative}.dd summary{list-style:none;cursor:pointer;padding:4px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);font-size:12px}.dd summary::-webkit-details-marker{display:none}
+.pop{position:absolute;z-index:6;top:100%%;left:0;margin-top:4px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:6px;min-width:300px;box-shadow:0 6px 24px #0005;font-size:13px}
+.pop button{font:inherit;text-align:left;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:none;color:var(--fg);cursor:pointer}.pop button:disabled{opacity:.5;cursor:default}.pop label{display:flex;gap:6px;align-items:center}.pop hr{width:100%%;border:0;border-top:1px solid var(--line);margin:2px 0}.tg{display:inline-flex;gap:6px;align-items:center;padding:4px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);font-size:12px;cursor:pointer}.reset{order:99;margin-left:auto;font-size:15px;line-height:1;padding:4px 9px;border:1px solid var(--line);border-radius:8px;background:none;color:var(--fg);cursor:pointer}.cancel{order:98;font-size:12px;border:1px solid var(--bad);color:var(--bad);background:none;border-radius:6px;cursor:pointer}
+
+h1.pt{font-size:18px;margin:14px 0 2px}section>h1{font-size:15px;margin:18px 0 0}h3.grp{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:26px 0 4px;padding-bottom:4px;border-bottom:1px solid var(--line)}
+.scr{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:2px 14px 4px;margin:12px 0}.scr h2{margin:12px 0 4px}.rk{font-size:11px;font-weight:400;color:var(--mut);border:1px solid var(--line);border-radius:10px;padding:0 7px;margin-left:4px;vertical-align:middle}
+button:focus-visible,summary:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}.reset:disabled{opacity:.45;cursor:default}.dd summary.dirty{border-color:var(--acc);color:var(--acc)}
+@media(max-width:760px){.row{flex-direction:column;align-items:stretch}figure{max-width:none!important;flex:none}.pop{min-width:min(300px,86vw)}}
+figure.ph{--fl:.9}.phb{border:1px dashed var(--line);border-radius:8px;padding:26px 14px;text-align:center;color:var(--mut);font-size:13px;min-height:110px;display:flex;align-items:center;justify-content:center;box-sizing:border-box}
+[hidden]{display:none!important}
+body.nat .row{flex-wrap:wrap}body.nat figure{flex:none!important;max-width:none!important;width:calc(var(--pw) * 1px)}body.nat.crop figure[data-f]{width:calc(var(--pw) * var(--cw) * 1px)}
+#st{font-size:13px;color:var(--mut)}#st:not(:empty){margin-top:4px}.re{font-size:12px;border:1px solid var(--line);border-radius:6px;background:none;color:var(--acc);cursor:pointer;padding:0 6px}
+#box{position:fixed;inset:0;background:#000;display:none;flex-direction:column;align-items:center;justify-content:center;gap:8px;cursor:zoom-out;z-index:5}
+#strip{display:flex;gap:12px;align-items:flex-start;justify-content:center}#strip img{max-height:84vh;width:auto;object-fit:contain;border:0}#box.on{display:flex}#stack{position:relative;cursor:default}#stack img{max-width:96vw;max-height:84vh;width:auto;border:0}
+#stack img+img{position:absolute;inset:0;width:100%%;height:100%%}#box div{color:#fff;font-size:13px}#cur{width:min(480px,80vw)}</style>
+<div id="box"><div id="strip" hidden></div><div id="stack"><img alt=""><img alt=""></div><input id="cur" type="range" min="0" max="100" value="50" hidden><div id="cap"></div></div>
+<header id="top"><nav id="f"></nav><nav id="f2"></nav><nav id="f3"></nav><div id="st"></div></header>
+<h1 class="pt">%s</h1>
+<details class="s"><summary>Was bedeuten die Ränge?</summary><ul><li><b>1 Hauptscreen:</b> immer prüfen, in der Tabelle vollständig</li><li><b>2 Aufgabe:</b> ändert Daten, bewegt Geld oder meldet an; prüfen, wenn die Änderung den Bereich berührt</li><li><b>3 Hilfsmittel:</b> Picker, Popover, Vorschau; nur prüfen, wenn berührt</li></ul>Rang 1 ist vollständig. Rang 2 und 3 sind nur Beispiele, keine vollständige Liste: Ein Dialog, der hier fehlt, ist nicht automatisch geprüft.</details>
+%s
+<script>
+const PC=String.fromCharCode(37),strip=document.getElementById("strip"),box=document.getElementById("box"),imgs=box.querySelectorAll("#stack img"),cap=document.getElementById("cap"),cur=document.getElementById("cur"),bar=document.getElementById("f"),bar2=document.getElementById("f2"),bar3=document.getElementById("f3");
+const all=[...document.querySelectorAll(".scr")],secs=[...document.querySelectorAll("section[data-p]")],figs=[...document.querySelectorAll("figure[data-m]")],sbs=document.getElementById("sbs");
+const st={p:"",r:new Set([1,2,3]),m:"light",i:"",z:"",c:"",v:"plat",view:"split",pl:""};
+const resets=[];let jq,jl,rbtn,v0="plat";
+function seg(label,opts,key,init){const g=document.createElement("div");g.className="g";g.setAttribute("role","group");g.setAttribute("aria-label",label);const l=document.createElement("span");l.textContent=label;g.append(l);
+const mark=()=>[...g.querySelectorAll("button")].forEach((x,i)=>{const on=String(opts[i][0])===String(st[key]);x.className=on?"on":"";x.setAttribute("aria-pressed",on)});
+opts.forEach(([v,t])=>{const b=document.createElement("button");b.textContent=t;b.onclick=()=>{st[key]=v;mark();apply()};g.append(b)});st[key]=init;mark();bar.append(g);resets.push(()=>{st[key]=init;mark()});return g}
+if(sbs){v0=secs.length>1?"sbs":"plat";seg("Ansicht",[["sbs","nebeneinander"],["plat","je Plattform"]],"v",v0)}
+{const g=seg("Plattform",[["","alle"],["macos","macOS"],["iphone","iPhone"],["ipad","iPad"]],"p","");
+g.querySelectorAll("button").forEach((b,i)=>{const n=["","macos","iphone","ipad"][i];if(n&&!secs.some(e=>e.dataset.p===n)){b.disabled=true;b.style.opacity=".45";b.title="noch keine Bilder: oben bei Neu erzeugen starten"}})}
+seg("Modus",[["light","hell"],["dark","dunkel"],["","beide"]],"m","light");
+function menu(label,host){const d=document.createElement("details");d.className="dd";const sm=document.createElement("summary");sm.textContent=label;const b=document.createElement("div");b.className="pop";d.append(sm,b);(host||bar2).append(d);return b}
+document.addEventListener("click",e=>document.querySelectorAll("details.dd[open]").forEach(d=>{if(!d.contains(e.target))d.open=false}));
+function chk(parent,label,on,fn,hint){const l=document.createElement("label");const c=document.createElement("input");c.type="checkbox";c.checked=on;c.onchange=()=>{fn(c.checked);apply()};resets.push(()=>{c.checked=on;fn(on)});l.append(c," "+label);if(hint)l.title=hint;if(parent===bar2)l.className="tg";parent.append(l)}
+if(document.querySelector("figure[data-f]"))chk(bar2,"nur Ausschnitt",false,on=>st.c=on?"crop":"","nur den betroffenen Bereich zeigen statt des ganzen Fensters (macOS-Hauptscreens)");
+{const view=menu("Anzeige ▾");view.closest("details").id="anz";
+[[1,"1 Hauptscreens","immer prüfen"],[2,"2 Aufgaben","ändern Daten, bewegen Geld oder melden an"],[3,"3 Hilfsmittel","Picker, Popover, Vorschau"]].forEach(([v,t,h])=>chk(view,t,true,on=>on?st.r.add(v):st.r.delete(v),h));
+view.append(document.createElement("hr"));
+chk(view,"Originalgröße statt Fensterbreite",false,on=>st.z=on?"nat":"");
+chk(view,"Technische Details (ID, Quelle, Startweg)",false,on=>st.i=on?"info":"")}
+{const rb=document.createElement("button");rb.textContent="↺";rb.className="reset";rb.title="Zurücksetzen: alle Anzeige-Einstellungen auf den Startzustand";rb.setAttribute("aria-label","Zurücksetzen");rb.onclick=()=>{resets.forEach(f=>f());apply()};bar2.append(rb);rbtn=rb}
+{const jp=menu("Springen zu ▾",bar3);jp.closest("details").classList.add("jump");jq=document.createElement("input");jq.type="search";jq.placeholder="Screen suchen …";jq.className="jq";jq.oninput=nav;jl=document.createElement("div");jl.className="jl";jp.append(jq,jl);
+jp.closest("details").addEventListener("toggle",e=>{if(e.target.open){jq.value="";nav();jq.focus()}})}
+function apply(){const side=st.v==="sbs";secs.forEach(e=>e.hidden=side||(!!st.p&&e.dataset.p!==st.p));if(sbs)sbs.hidden=!side;all.forEach(e=>e.hidden=!st.r.has(+e.dataset.r));
+document.body.classList.toggle("showinfo",!!st.i);document.body.classList.toggle("nat",!!st.z);document.body.classList.toggle("crop",!!st.c);
+figs.forEach(f=>f.hidden=(!!st.m&&f.dataset.m!==st.m)||(!!st.p&&!!f.dataset.pl&&f.dataset.pl!==st.p));document.querySelectorAll(".row").forEach(r=>r.hidden=!!st.m&&!!r.dataset.m&&r.dataset.m!==st.m);if(typeof nav==="function")nav();
+const n=(st.r.size<3)+(!!st.z)+(!!st.i),dirty=n||st.p||st.m!=="light"||st.v!==v0||(!!st.c);
+if(rbtn)rbtn.disabled=!dirty;const am=document.getElementById("anz");if(am){am.querySelector("summary").textContent=n?"Anzeige ("+n+") ▾":"Anzeige ▾";am.querySelector("summary").classList.toggle("dirty",!!n)}
+document.querySelectorAll(".grp").forEach(h=>{h.hidden=![...h.parentElement.querySelectorAll('.scr[data-k="'+h.dataset.k+'"]')].some(e=>!e.hidden)})}
+const shown=()=>all.filter(e=>!e.closest("[hidden]"));
+function nav(){if(!jl)return;const q=jq.value.trim().toLowerCase(),names={main:"Hauptscreens",settings:"Einstellungen",sheet:"Dialoge",helper:"Hilfsmittel",state:"Zustände"};jl.replaceChildren();
+Object.keys(names).forEach(k=>{const es=shown().filter(e=>e.dataset.k===k&&(!q||e.querySelector("h2").firstChild.textContent.toLowerCase().includes(q)));if(!es.length)return;const h=document.createElement("h3");h.textContent=names[k];jl.append(h);
+es.forEach(e=>{const a=document.createElement("a");a.href="#"+e.id;a.textContent=e.querySelector("h2").firstChild.textContent;a.onclick=()=>{jl.closest("details").open=false};jl.append(a)})});
+document.documentElement.style.setProperty("--top",document.getElementById("top").offsetHeight+12+"px")}
+apply();
+let sc=null,mode="light";
+function pick(s,m,extra){const q='figure[data-m="'+m+'"]'+extra+" img";return s.querySelector(q)}
+function pair(s,m){const pl=st.pl?'[data-pl="'+st.pl+'"]':"",one=s.querySelector('figure[data-m="'+m+'"]:not([data-s])'+pl+" img")||s.querySelector('figure[data-m="'+m+'"]:not([data-s]) img');
+return{before:pick(s,m,'[data-s="before"]'),after:pick(s,m,'[data-s="after"]'),one}}
+const modes=s=>[...new Set([...s.querySelectorAll("figure[data-m]")].map(f=>f.dataset.m))];
+function render(){const side=!!sc.closest("#sbs"),pr=pair(sc,mode),cmp=!side&&!!(pr.before||pr.after),v=cmp?st.view:"after";
+document.getElementById("stack").hidden=side;strip.hidden=!side;cur.hidden=side||!(cmp&&v==="split");
+if(side){strip.replaceChildren();const fs=[...sc.querySelectorAll('figure[data-m="'+mode+'"]')].filter(f=>(!st.p||f.dataset.pl===st.p)&&f.querySelector("img"));  /* der Modus-Filter gilt hier nicht: Pfeiltasten vergleichen hell und dunkel */
+fs.forEach(f=>{const i=document.createElement("img");i.title=f.dataset.pl;i.style.maxWidth="none";i.onload=fit;i.src=f.querySelector("img").src;strip.append(i)});
+cap.textContent=sc.querySelector("h2").textContent+" · "+({light:"hell",dark:"dunkel"}[mode]||mode)+" · "+fs.map(f=>f.dataset.pl).join(" | ")+"   ← → hell/dunkel · ↑ ↓ Screen · Esc zu"}
+else{const a=pr.before||pr.one,b=pr.after||pr.one;imgs[0].src=(a||b||{}).src||"";imgs[1].src=(b||a||{}).src||"";
+const f=cmp?null:sc.querySelector('figure[data-m="'+mode+'"]'+(st.pl?'[data-pl="'+st.pl+'"]':"")+":not([data-s])"),stack=document.getElementById("stack"),cs=f&&st.c&&f.dataset.f?getComputedStyle(f):null;
+imgs.forEach(i=>{["position","left","top","right","bottom","width","height","maxWidth","maxHeight"].forEach(k=>i.style[k]="")});stack.style.cssText="";
+if(cs){const g=n=>parseFloat(cs.getPropertyValue(n)),rc=g("--rc"),x=g("--x"),y=g("--y"),wf=g("--wf"),r=g("--r");
+stack.style.overflow="hidden";stack.style.aspectRatio=String(rc);stack.style.width="min(96vw, calc(84vh * "+rc+"))";
+imgs.forEach(i=>{i.style.position="absolute";i.style.right="auto";i.style.bottom="auto";i.style.maxWidth="none";i.style.maxHeight="none";i.style.width=(100/wf)+PC;i.style.height="auto";i.style.left=(-x/wf*100)+PC;i.style.top=(-y*rc/(wf*r)*100)+PC})}
+imgs[0].style.visibility=v==="after"&&cmp?"hidden":"visible";imgs[1].style.display=(cmp&&v==="before")||!cmp?"none":"block";
+imgs[1].style.clipPath=v==="split"?"inset(0 0 0 "+cur.value+PC+")":"none";
+const pl=sc.closest("section[data-p]");cap.textContent=(pl?pl.dataset.p+" · ":"")+sc.querySelector("h2").textContent+" · "+({light:"hell",dark:"dunkel"}[mode]||mode)+(cmp?" · "+{before:"vorher",split:"Split",after:"nachher"}[v]:"")+"   ← → hell/dunkel · ↑ ↓ Screen"+(cmp?" · 1 2 3 vorher/Split/nachher":"")+" · Esc zu"}
+box.classList.add("on")}
+function fit(){const l=[...strip.children].filter(i=>i.naturalHeight);if(!l.length)return;const r=l.reduce((a,i)=>a+i.naturalWidth/i.naturalHeight,0),h=Math.min(innerHeight*0.84,(innerWidth*0.94-12*l.length)/r);l.forEach(i=>i.style.height=h+"px")}
+function open(s,m,pl){sc=s;mode=m;st.pl=pl||"";render()}
+cur.oninput=render;
+function step(d){const l=modes(sc);let j=l.indexOf(mode)+d;if(j<0)j=l.length-1;if(j>=l.length)j=0;mode=l[j];render()}
+function jump(d){const l=shown(),i=l.indexOf(sc)+d;if(i<0||i>=l.length)return;sc=l[i];if(!modes(sc).includes(mode))mode=modes(sc)[0];render()}
+figs.forEach(f=>{if(f.querySelector("img"))f.addEventListener("click",e=>{e.preventDefault();open(f.closest(".scr"),f.dataset.m,f.dataset.pl)})});
+box.addEventListener("click",e=>{if(e.target===box)box.classList.remove("on")});
+document.addEventListener("keydown",e=>{if(!box.classList.contains("on"))return;
+const k={ArrowLeft:()=>step(-1),ArrowRight:()=>step(1),ArrowUp:()=>jump(-1),ArrowDown:()=>jump(1),Escape:()=>box.classList.remove("on"),"1":()=>{st.view="before";render()},"2":()=>{st.view="split";render()},"3":()=>{st.view="after";render()}}[e.key];if(k){e.preventDefault();k()}});
+/* Neu erzeugen: nur wenn die Seite von `ui-shots.py serve` kommt */
+const J={"Content-Type":"application/json","X-UI-Shots":"1"};let was=false,lastp=null;
+function live(s){const stx=document.getElementById("st");
+function handle(r){return r.json().then(s=>{if(r.ok||r.status===409)poll(s);else stx.textContent="Nicht gestartet: "+(s.error||("HTTP "+r.status))}).catch(()=>{stx.textContent="Nicht gestartet: keine Antwort vom Server"})}
+const g=menu("Neu erzeugen ▾"),note=document.createElement("div");note.className="s";note.textContent="Zeiten auf einem Apple M4 gemessen";g.append(note);
+const est={all:"etwa 15 bis 17 Min",macos:"etwa 4 Min",iphone:"etwa 5 bis 6 Min, beim ersten Mal länger (App wird gebaut)",ipad:"etwa 5 bis 6 Min, beim ersten Mal länger (App wird gebaut)"},names={all:"Alle drei",macos:"macOS",iphone:"iPhone",ipad:"iPad"};
+Object.keys(names).forEach(v=>{const b=document.createElement("button");b.dataset.run=v;b.onclick=()=>{g.parentNode.open=false;fetch("/api/run?platform="+v,{method:"POST",headers:J}).then(handle)};g.append(b)});
+const c=document.createElement("button");c.textContent="Abbrechen";c.hidden=true;c.className="cancel";c.onclick=()=>fetch("/api/cancel",{method:"POST",headers:J});bar2.append(c);
+document.querySelectorAll("section[data-p] .scr").forEach(sc=>{const p=sc.closest("section").dataset.p,b=document.createElement("button");b.textContent="↻";b.title="nur diesen Screen neu erzeugen ("+p+")";b.className="re";b.dataset.run="1";
+b.onclick=()=>fetch("/api/run?platform="+p+"&only="+encodeURIComponent(sc.id.slice(p.length+1)),{method:"POST",headers:J}).then(handle);sc.querySelector("h2").append(" ",b)});
+function show(s){g.querySelectorAll("button[data-run]").forEach(b=>{const t=(s.took||{})[b.dataset.run];b.textContent=names[b.dataset.run]+" · "+est[b.dataset.run]+(t?" · zuletzt hier "+t+" Min":"")});document.querySelectorAll("[data-run]").forEach(b=>b.disabled=s.running);c.hidden=!s.running;
+if(s.running){was=true;if(lastp&&s.platform!==lastp){location.reload();return}lastp=s.platform;stx.textContent=s.done+" von "+s.total+" Bildern · "+s.platform+" · "+s.line}
+else if(was&&s.exit===0){stx.textContent="fertig, Seite wird neu geladen";setTimeout(()=>location.reload(),600)}
+else if(s.exit!==null){stx.textContent="";const m=document.createElement("div");m.className="m";m.textContent=s.platform+": Lauf endete mit Exit "+s.exit+(s.tail.length?"; letzte Zeilen:":"");const pre=document.createElement("pre");pre.className="s";pre.textContent=s.tail.join("\\n");stx.append(m,pre)}}
+window.poll=function(s){show(s);if(s.running)setTimeout(()=>fetch("/api/status").then(r=>r.json()).then(poll),1000);else show(s)};
+poll(s)}
+if(location.protocol.startsWith("http"))fetch("/api/status").then(r=>r.ok?r.json():null).then(s=>{if(s)live(s)}).catch(()=>{});
+</script>
+"""
+
+
+def table_meta():
+    out = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "scripts/ui-screens.py"), "list", "--json"], capture_output=True, text=True, check=True).stdout
+    return {(r["kind"], r["view"]): r for r in json.loads(out)}
+
+
+def load(d):
+    try:
+        with open(os.path.join(d, "manifest.json"), encoding="utf-8") as f:
+            m = json.load(f)
+    except (OSError, ValueError) as e:
+        sys.exit(f"{d}: kein lesbares manifest.json ({e})")
+    meta = table_meta()  # Klarname und Ausschnitt gelten immer nach der aktuellen Tabelle, auch für ältere Läufe
+    for s in m.get("shots", []):
+        r = meta.get((s["kind"], s["view"]))
+        if r:
+            s["title"] = r["title"]
+            s["focus"] = r["focus"] if m.get("platform") == "macos" and s["kind"] == "main" else "window"
+    return m, {s["name"]: s for s in m.get("shots", []) if s.get("ok") and os.path.isfile(os.path.join(d, s["file"]))}
+
+
+def figure(base, d, shot, label, mode, side="", pl=""):
+    attrs = f' data-m="{mode}"' + (f' data-s="{side}"' if side else "") + (f' data-pl="{pl}"' if pl else "")
+    if not shot:
+        return f'<figure{attrs}><figcaption class="m">{html.escape(label)}: fehlt</figcaption></figure>'
+    src = html.escape(os.path.relpath(os.path.join(d, shot["file"]), base).replace(os.sep, "/"), quote=True)
+    px = shot.get("pixels")
+    if px and px[1]:  # Breite nach Seitenverhältnis: alle Bilder einer Zeile gleich hoch, die Zeile ganz gefüllt (Stil in der Kopfzeile der Seite)
+        r = px[0] / px[1]
+        vars_ = f"--r:{r:.4f};--rc:{r:.4f};--pw:{px[0] // 2}"
+        box = FOCUS.get(shot.get("focus", "window"))
+        if box:
+            x, y, w, h = box
+            attrs += f' data-f="{shot["focus"]}"'
+            vars_ = f"--r:{r:.4f};--rc:{r * w / h:.4f};--x:{x};--y:{y};--wf:{w};--pw:{px[0] // 2};--cw:{w}"
+        attrs += f' style="{vars_}"'
+    return f'<figure{attrs}><a class="cw" href="{src}"><img loading="lazy" src="{src}" alt="{html.escape(shot["name"], quote=True)}"></a><figcaption>{html.escape(label)}</figcaption></figure>'
+
+
+def info(shot, prefix=""):
+    if not shot:
+        return ""
+    return f'<div class="info">{prefix + ": " if prefix else ""}{shot["kind"]}-{shot["view"]} · {html.escape(shot["source"])} · {html.escape(" ".join(shot["launch"][1:]))}</div>'
+
+
+def titles(shots):
+    return {(s["kind"], s["view"]): s.get("title") or s["view"] for s in shots}
+
+
+def order(shots):
+    return sorted({(s["rank"], s["kind"], s["view"]) for s in shots})
+
+
+def write_page(path, title, body):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix="page.", suffix=".tmp", dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(PAGE % (html.escape(title), html.escape(title), body))
+        os.replace(tmp, path)
+    finally:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+    print(path)
+
+
+PLAT_TABLE = {"macos": "macos", "iphone": "ios", "ipad": "ipados"}
+
+
+def why(row, pl, shot):
+    """Warum ein Bild fehlt, als Satz für die Seite."""
+    if shot and not shot.get("ok"):
+        return "Technisch nicht möglich oder fehlgeschlagen: " + (shot.get("error") or "unbekannter Fehler")[:90]
+    if row is None:
+        return "Steht nicht mehr in der Tabelle"
+    if PLAT_TABLE[pl] not in row["platforms"]:
+        if row["launch"]:  # `platforms` nennt bei einem Startweg nur die Plattformen, auf denen er geprüft funktioniert
+            return f"Startweg funktioniert auf {PLAT_NAME[pl]} nicht (oder ist dort nicht geprüft)"
+        return f"Gibt es auf {PLAT_NAME[pl]} nicht"
+    if not row["launch"]:
+        return "Kein Startweg" + (f": nur per UI-Test erreichbar ({row['test']})" if row["test"] else "")
+    return "Noch nicht erzeugt"
+
+
+def placeholder(text, label, mode="", pl=""):
+    attrs = (f' data-m="{mode}"' if mode else "") + (f' data-pl="{pl}"' if pl else "")
+    return f'<figure class="ph"{attrs}><div class="phb">{html.escape(text)}</div><figcaption>{html.escape(label)}</figcaption></figure>'
+
+
+def index(dirs, out, empty_ok=False):
+    dirs = dirs or [os.path.join(ROOT, "build/ui-shots", p) for p in ("macos", "iphone", "ipad")
+                    if os.path.isfile(os.path.join(ROOT, "build/ui-shots", p, "manifest.json"))]
+    if not dirs and not empty_ok:
+        sys.exit("keine Läufe in build/ui-shots: erst `ui-shots.py macos|iphone|ipad` ausführen")
+    out = out or os.path.join(ROOT, "build/ui-shots/index.html")
+    base, body = os.path.dirname(os.path.abspath(out)), []
+    meta = table_meta()
+    pos = {k: i for i, k in enumerate(meta)}
+    kinds = list(KIND_NAME)
+    loaded = {}  # Plattform -> (Ordner, Manifest, gute Bilder, alle Einträge nach Name)
+    for d in dirs:
+        m, shots = load(d)
+        loaded[m.get("platform", os.path.basename(d))] = (d, m, shots, {x["name"]: x for x in m.get("shots", [])})
+    if not dirs:
+        body.append('<p class="s">Noch keine Bilder: oben „Neu erzeugen“ wählen.</p>')
+
+    def key(r):
+        return (r[0], kinds.index(r[1]) if r[1] in kinds else 99, pos.get((r[1], r[2]), 999), r[2])
+    universe = {(r["rank"], r["kind"], r["view"]) for r in meta.values()}
+    for _, (_, _, shots, _) in loaded.items():
+        universe |= set(order(shots.values()))
+
+    def title(kind, view):
+        return html.escape((meta.get((kind, view)) or {}).get("title") or view)
+
+    for plat, (d, m, shots, byname) in loaded.items():
+        body.append(f'<section data-p="{html.escape(plat, quote=True)}"><h1>{PLAT_NAME.get(plat, plat)} <span class="s">{html.escape(str(m.get("device", "")))} · {html.escape(str(m.get("repo_commit", "")))} · {html.escape(str(m.get("created", "")))}</span></h1>')
+        last = None
+        for rank, kind, view in sorted(universe, key=key):
+            row = meta.get((kind, view))
+            have = any(f"{kind}-{view}-{mode}" in shots for mode in MODES)
+            if not have and not (row and PLAT_TABLE.get(plat) in row["platforms"]):
+                continue  # gibt es auf dieser Plattform nicht: erscheint nur in der Ansicht nebeneinander
+            if kind != last:
+                body.append(f'<h3 class="grp" data-k="{kind}">{KIND_NAME.get(kind, kind)}</h3>')
+                last = kind
+            if have:
+                inner = "".join(figure(base, d, shots.get(f"{kind}-{view}-{mode}"), MODE_NAME[mode], mode) if f"{kind}-{view}-{mode}" in shots
+                                else placeholder(why(row, plat, byname.get(f"{kind}-{view}-{mode}")), MODE_NAME[mode], mode) for mode in MODES)
+            else:
+                inner = placeholder(why(row, plat, byname.get(f"{kind}-{view}-light") or byname.get(f"{kind}-{view}-dark")), "")
+            first = shots.get(f"{kind}-{view}-light") or shots.get(f"{kind}-{view}-dark")
+            body.append(f'<div class="scr" id="{html.escape(plat, quote=True)}-{kind}-{view}" data-k="{kind}" data-r="{rank}"><h2>{title(kind, view)} <span class="rk">Rang {rank}</span></h2>{info(first)}<div class="row">{inner}</div></div>')
+        body.append("</section>")
+    if loaded:  # dieselben Screens aller Plattformen in einer Zeile; was fehlt, steht mit Grund da
+        body.append('<div id="sbs" hidden>')
+        last = None
+        for rank, kind, view in sorted(universe, key=key):
+            row = meta.get((kind, view))
+            if kind != last:
+                body.append(f'<h3 class="grp" data-k="{kind}">{KIND_NAME.get(kind, kind)}</h3>')
+                last = kind
+            rows_ = ""
+            for mode in MODES:
+                cells = ""
+                for pl in PLAT_NAME:
+                    label = f"{PLAT_NAME[pl]} · {MODE_NAME[mode]}"
+                    if pl in loaded and f"{kind}-{view}-{mode}" in loaded[pl][2]:
+                        cells += figure(base, loaded[pl][0], loaded[pl][2][f"{kind}-{view}-{mode}"], label, mode, pl=pl)
+                    else:
+                        cells += placeholder(why(row, pl, loaded[pl][3].get(f"{kind}-{view}-{mode}") if pl in loaded else None), label, mode, pl)
+                rows_ += f'<div class="row" data-m="{mode}">{cells}</div>'
+            infos = "".join(info(loaded[pl][2].get(f"{kind}-{view}-light"), PLAT_NAME[pl]) for pl in PLAT_NAME if pl in loaded)
+            body.append(f'<div class="scr" id="sbs-{kind}-{view}" data-k="{kind}" data-r="{rank}"><h2>{title(kind, view)} <span class="rk">Rang {rank}</span></h2>{infos}{rows_}</div>')
+        body.append("</div>")
+    write_page(out, "UI-Bilder", "\n".join(body))
+    return 0
+
+
+def compare(before, after, out, show_all):
+    (mb, sb), (ma, sa) = load(before), load(after)
+    out = out or os.path.join(ROOT, "build/ui-shots/compare.html")
+    base, body, same = os.path.dirname(os.path.abspath(out)), [], 0
+
+    def digest(d, shot):
+        if not shot:
+            return None
+        with open(os.path.join(d, shot["file"]), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    names = {**sb, **sa}
+    for rank, kind, view in order(names.values()):
+        parts = []
+        for mode in MODES:
+            n = f"{kind}-{view}-{mode}"
+            b, a = sb.get(n), sa.get(n)
+            if digest(before, b) == digest(after, a) and not show_all:
+                same += 1
+                continue
+            parts.append(f'<div class="row" data-m="{mode}">{figure(base, before, b, f"vorher · {MODE_NAME[mode]}", mode, "before")}{figure(base, after, a, f"nachher · {MODE_NAME[mode]}", mode, "after")}</div>')
+        if parts:
+            body.append(f'<div class="scr" id="{kind}-{view}" data-k="{kind}" data-r="{rank}"><h2>{html.escape(titles(names.values())[(kind, view)])} <span class="rk">Rang {rank}</span></h2>{"".join(parts)}</div>')
+    head = (f'<p class="s">vorher: {html.escape(str(mb.get("repo_commit", "")))} ({html.escape(before)}) · '
+            f'nachher: {html.escape(str(ma.get("repo_commit", "")))} ({html.escape(after)}) · {same} Bilder unverändert, nicht gezeigt</p>')
+    write_page(out, "UI-Vergleich", head + "\n".join(body))
+    return 0
+
+
+def serve(port, passthrough, root=None, open_page=False):
+    root = os.path.abspath(root or os.path.join(ROOT, "build/ui-shots"))
+    os.makedirs(root, exist_ok=True)
+    job = {"running": False, "platform": "", "done": 0, "total": 0, "line": "", "exit": None, "tail": [], "took": {}}
+    lock, box = threading.Lock(), {}
+
+    def rebuild():
+        dirs = [os.path.join(root, n) for n in ("macos", "iphone", "ipad") if os.path.isfile(os.path.join(root, n, "manifest.json"))]
+        try:
+            index(dirs, os.path.join(root, "index.html"), empty_ok=True)
+        except (SystemExit, Exception) as e:  # eine kaputte Tabelle darf weder den Server noch einen Lauf beenden
+            print(f"Seite nicht neu gebaut: {e}", file=sys.stderr)
+
+    def runner(platforms, only):
+        codes = []
+        try:
+            for platform in platforms:
+                if box.get("cancel"):
+                    break
+                with lock:
+                    job["platform"] = platform
+                started = time.monotonic()
+                p = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), platform, "--out", os.path.join(root, platform)]
+                                     + (["--only", only] if only else []) + passthrough, cwd=ROOT,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+                box["p"] = p
+                if box.get("cancel"):  # Abbrechen kam, bevor der Prozess lief
+                    p.send_signal(signal.SIGINT)
+                for line in p.stdout:
+                    line = line.rstrip()
+                    with lock:
+                        job["line"] = line
+                        job["tail"] = (job["tail"] + [line])[-12:]
+                        job["done"] += line.startswith(("ok   ", "FEHLT"))
+                codes.append(p.wait())
+                if not only and not codes[-1]:  # nur ein vollständiger Lauf sagt etwas über die Dauer
+                    with lock:
+                        job["took"][platform] = round((time.monotonic() - started) / 60, 1)
+                rebuild()  # die Seite zeigt jede fertige Plattform sofort
+        except Exception as e:  # der Lauf darf nie als „läuft noch“ hängen bleiben
+            codes.append(1)
+            with lock:
+                job["tail"] = (job["tail"] + [f"Fehler im Server: {e}"])[-12:]
+        finally:
+            rebuild()
+            with lock:
+                job.update(running=False, exit=next((c for c in codes if c), 0))
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **k):
+            super().__init__(*a, directory=root, **k)
+
+        def log_message(self, *a):
+            pass
+
+        def host_ok(self):
+            return self.headers.get("Host", "") in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}")
+
+        def reply(self, code, obj):
+            data = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if not self.host_ok():
+                return self.reply(403, {"error": "Host"})
+            path = urllib.parse.urlparse(self.path).path
+            if path == "/api/status":
+                with lock:
+                    return self.reply(200, dict(job))
+            if path == "/":
+                self.path = "/index.html"
+            return super().do_GET()
+
+        def do_POST(self):
+            url = urllib.parse.urlparse(self.path)
+            origin = self.headers.get("Origin")
+            if not self.host_ok() or self.headers.get("X-UI-Shots") != "1" or (origin and origin != f"http://{self.headers.get('Host')}"):
+                return self.reply(403, {"error": "nicht erlaubt"})
+            if url.path == "/api/cancel":
+                with lock:
+                    if job["running"]:
+                        box["cancel"] = True
+                        p = box.get("p")
+                        if p and p.poll() is None:  # nur ein noch laufender Prozess; wie Strg-C räumt er den Simulator auf
+                            p.send_signal(signal.SIGINT)
+                    status = dict(job)
+                return self.reply(200, status)
+            q = urllib.parse.parse_qs(url.query)
+            platform, only = q.get("platform", [""])[0], q.get("only", [""])[0]
+            platforms = list(TABLE_NAME) if platform == "all" else [platform]
+            if url.path != "/api/run" or not all(x in TABLE_NAME for x in platforms) or (only and (platform == "all" or not re.fullmatch(r"[A-Za-z0-9]+(-[A-Za-z0-9]+)*", only))):
+                return self.reply(404, {"error": "unbekannt"})
+            todo = [r for x in platforms for r in rows(x) if r["launch"] and (not only or only in (r["view"], f"{r['kind']}-{r['view']}"))]
+            if not todo:
+                return self.reply(404, {"error": "keine passende Zeile"})
+            with lock:
+                if job["running"]:
+                    return self.reply(409, dict(job))
+                box["cancel"] = False
+                box["p"] = None
+                job.update(running=True, platform=platforms[0], done=0, total=2 * len(todo), line="startet …", exit=None, tail=[])
+            threading.Thread(target=runner, args=(platforms, only), daemon=True).start()
+            return self.reply(200, dict(job))
+
+    try:
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError as e:  # läuft schon ein Server (z. B. zweiter Doppelklick): die vorhandene Seite öffnen
+        print(f"Port {port} ist belegt ({e.strerror}); läuft schon ein Server? Dann ist die Seite unter http://127.0.0.1:{port}/ erreichbar.", file=sys.stderr)
+        if open_page and port:
+            subprocess.run(["open", f"http://127.0.0.1:{port}/"], check=False)
+        return 1
+    print(f"http://127.0.0.1:{server.server_port}/", flush=True)
+    rebuild()
+    if open_page:
+        subprocess.run(["open", f"http://127.0.0.1:{server.server_port}/"], check=False)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        if box.get("p") and job["running"]:
+            box["p"].send_signal(signal.SIGINT)
+            box["p"].wait()
+    return 0
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "serve":
+        ap = argparse.ArgumentParser(prog="ui-shots.py serve")
+        ap.add_argument("--port", type=int, default=8765)
+        ap.add_argument("--dir", help="Ordner für Bilder und Seite (Standard: build/ui-shots)")
+        ap.add_argument("--open", action="store_true", help="die Seite im Standardbrowser öffnen (macOS)")
+        ap.add_argument("--bin")
+        ap.add_argument("--device")
+        ap.add_argument("--app")
+        a = ap.parse_args(sys.argv[2:])
+        extra = [x for k, v in (("--bin", a.bin), ("--device", a.device), ("--app", a.app)) if v for x in (k, v)]
+        sys.exit(serve(a.port, extra, a.dir, a.open))
+    if len(sys.argv) > 1 and sys.argv[1] in ("index", "compare"):
+        ap = argparse.ArgumentParser(prog=f"ui-shots.py {sys.argv[1]}")
+        if sys.argv[1] == "index":
+            ap.add_argument("dirs", nargs="*")
+        else:
+            ap.add_argument("before")
+            ap.add_argument("after")
+            ap.add_argument("--all", action="store_true", help="auch unveränderte Bilder zeigen")
+        ap.add_argument("--out")
+        a = ap.parse_args(sys.argv[2:])
+        sys.exit(index(a.dirs, a.out) if sys.argv[1] == "index" else compare(a.before, a.after, a.out, a.all))
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("platform", choices=list(TABLE_NAME))
     ap.add_argument("--out")
     ap.add_argument("--modes", default="light,dark")
+    ap.add_argument("--arg", action="append", default=[], help="zusätzliches Startargument für jede Zeile (wiederholbar, z. B. --arg=--surface-style --arg=neutral)")
+    ap.add_argument("--rank", type=int, choices=(1, 2, 3), default=3, help="nur Zeilen bis zu diesem Rang (Standard: alle der Tabelle)")
     ap.add_argument("--only", help="nur diese Zeile: view oder kind-view (z. B. main-documents)")
     ap.add_argument("--bin", help="macOS: Pfad zu GiroCrabMac")
     ap.add_argument("--width", type=int, default=1440)
