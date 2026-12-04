@@ -73,6 +73,7 @@ import de.girocrab.app.model.Booking
 import de.girocrab.app.model.TransferCause
 import de.girocrab.app.model.Category
 import de.girocrab.app.model.SplitPart
+import de.girocrab.app.model.ownAccountFor
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
@@ -145,11 +146,7 @@ fun BookingDetailSheet(
         if (transferCause != TransferCause.OwnAccount) {
             null
         } else {
-            state.data.accounts.firstOrNull { a ->
-                a.id != booking.accountId && a.iban != null &&
-                    a.iban.filterNot(Char::isWhitespace) ==
-                    booking.counterpartyIban.filterNot(Char::isWhitespace)
-            }
+            ownAccountFor(booking.counterpartyIban, state.data.accounts, booking.accountId)
         }
     }
 

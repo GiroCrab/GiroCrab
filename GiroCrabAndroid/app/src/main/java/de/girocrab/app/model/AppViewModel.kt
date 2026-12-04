@@ -484,12 +484,12 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         val date = draft.executionDate ?: java.time.LocalDate.now()
         val amount = -kotlin.math.abs(draft.amountCents)
         editData { d ->
-            val ownAccount = d.accounts.any { it.iban?.equals(draft.iban, ignoreCase = true) == true }
+            val ownAccount = ownAccountFor(draft.iban, d.accounts, excludeAccountId = draft.accountId)
             val booking = Booking(
                 id = "b_tr_${System.nanoTime()}", accountId = draft.accountId, bookingDate = date,
                 amountCents = amount, counterparty = draft.recipient, purpose = draft.purpose,
                 isTransfer = true,
-                transferCause = if (ownAccount) TransferCause.OwnAccount else null,
+                transferCause = if (ownAccount != null) TransferCause.OwnAccount else null,
                 transferReason = draft.purpose, counterpartyIban = draft.iban,
             )
             d.copy(

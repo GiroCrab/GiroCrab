@@ -80,6 +80,21 @@ enum class TransferCause {
     TextHint,
 }
 
+/**
+ * The loaded account whose IBAN matches [iban], ignoring spaces.
+ *
+ * One rule for two places that must agree: the detail sheet names the target account from it, and
+ * the demo transfer takes its cause from it (#2211). [excludeAccountId] drops the booking's own
+ * account — it can be neither the target nor the other side of a transfer to itself.
+ */
+fun ownAccountFor(iban: String, accounts: List<Account>, excludeAccountId: String? = null): Account? {
+    val needle = iban.filterNot(Char::isWhitespace)
+    if (needle.isEmpty()) return null
+    return accounts.firstOrNull { account ->
+        account.id != excludeAccountId && account.iban?.filterNot(Char::isWhitespace) == needle
+    }
+}
+
 data class Category(
     val id: String,
     val name: String,
