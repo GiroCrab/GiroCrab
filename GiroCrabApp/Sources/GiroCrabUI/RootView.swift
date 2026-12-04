@@ -167,6 +167,8 @@ public struct GiroCrabRootView: View {
     #endif
 
     @AppStorage(AppAppearance.defaultsKey) private var appearance: AppAppearance = .system
+    @AppStorage(AppSurfaceStyle.defaultsKey) private var surfaceStyle: AppSurfaceStyle = .tinted
+    @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
 
     public init() {}
 
@@ -242,6 +244,8 @@ public struct GiroCrabRootView: View {
             brand: BrandBackdrop.isPlatformDefault, splashHold: splashHold,
             vaultOpen: model.vaultState == .open, appearance: appearance.colorScheme
         ))
+        .environment(\.surfaceStyle, surfaceStyle.effective)
+        .environment(\.appReduceTransparency, reduceTransparency)
         .animation(.easeOut(duration: 0.35), value: splashHold)
         .task {
             guard splashHold else { return }
@@ -558,6 +562,7 @@ struct MainSplitView: View {
                 // inspector has nothing to show there.
                 if showInspector, model.mainColumn.hasInspector {
                     inspectorSplitter
+                        .zIndex(1) // the grab zone overlaps the inspector's edge
                     InspectorView()
                         .frame(width: inspectorWidth * textScale)
                         .frame(minHeight: 0, maxHeight: .infinity)
@@ -576,39 +581,42 @@ struct MainSplitView: View {
 
     /// Draggable grip between the booking column and the inspector; the system
     /// `.inspector` provided one, so the replacement HStack re-implements it.
+    /// It takes 1 pt in the layout (the hairline); the 10 pt grab zone lies over it (INS-12).
     private var inspectorSplitter: some View {
-        ZStack {
-            Color.clear.frame(width: 10)
-            Theme.systemSeparator.frame(width: 1).frame(maxHeight: .infinity)
-        }
-        .contentShape(Rectangle())
-        .frame(width: 10)
-        .onHover { inside in
-            splitterHovered = inside
-            updateSplitterCursor()
-        }
-        .onDisappear {
-            splitterHovered = false
-            inspectorDragStart = nil
-            updateSplitterCursor()
-        }
-        .gesture(
-            // The splitter moves with the column while it is dragged, so its own (local)
-            // coordinates would shift under the pointer and feed back into the width (#828).
-            // Window coordinates stay put.
-            DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                .onChanged { value in
-                    if inspectorDragStart == nil { inspectorDragStart = inspectorWidth }
-                    inspectorWidth = InspectorWidth.dragged(from: inspectorDragStart ?? inspectorWidth,
-                                                            translation: value.translation.width,
-                                                            textScale: textScale)
-                    updateSplitterCursor()
-                }
-                .onEnded { _ in
-                    inspectorDragStart = nil
-                    updateSplitterCursor()
-                }
-        )
+        Theme.systemSeparator.frame(width: 1).frame(maxHeight: .infinity)
+            .overlay { inspectorSplitterGrip }
+    }
+
+    private var inspectorSplitterGrip: some View {
+        Color.clear
+            .frame(width: 10)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                splitterHovered = inside
+                updateSplitterCursor()
+            }
+            .onDisappear {
+                splitterHovered = false
+                inspectorDragStart = nil
+                updateSplitterCursor()
+            }
+            .gesture(
+                // The splitter moves with the column while it is dragged, so its own (local)
+                // coordinates would shift under the pointer and feed back into the width (#828).
+                // Window coordinates stay put.
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .onChanged { value in
+                        if inspectorDragStart == nil { inspectorDragStart = inspectorWidth }
+                        inspectorWidth = InspectorWidth.dragged(from: inspectorDragStart ?? inspectorWidth,
+                                                                translation: value.translation.width,
+                                                                textScale: textScale)
+                        updateSplitterCursor()
+                    }
+                    .onEnded { _ in
+                        inspectorDragStart = nil
+                        updateSplitterCursor()
+                    }
+            )
     }
 
     /// Resize cursor while hovering or dragging; push and pop stay paired so it cannot stick.
@@ -950,6 +958,18 @@ struct MainSplitView: View {
             if let u = model.transferUnknown {
                 Text(String(format: String(localized: "Der Auftrag hat die Bank erreicht, aber die Antwort ist nicht eindeutig. Die Überweisung wurde möglicherweise bereits ausgeführt.\n\nBitte prüfen Sie zuerst Ihr Konto (Umsätze oder Online-Banking), bevor Sie sie erneut senden. In GiroCrab ist sie als „Status unklar“ vorgemerkt.\n\nReferenz (EndToEnd-ID): %@\nBank: %@"), u.endToEndId, u.reason))
             }
+        }
+        // a split booking gets no category of its own (#1662)
+        // `presenting`: the alert clears the binding before the button runs, the request comes along
+        .alert("Aufteilung entfernen?", isPresented: Binding(get: { model.splitCategoryRequest != nil }, set: { if !$0 { model.splitCategoryRequest = nil } }),
+               presenting: model.splitCategoryRequest) { request in
+            Button("Aufteilung entfernen", role: .destructive) { model.confirmSplitCategory(request) }
+            Button("Abbrechen", role: .cancel) { model.splitCategoryRequest = nil }
+        } message: { r in
+            let name = model.categories.first { $0.id == r.categoryID }?.name ?? ""
+            Text(r.bookings.count == 1
+                ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt."), name)
+                : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt."), r.splitCount, r.bookings.count, name))
         }
         .alert("Stornierung nicht bestätigt", isPresented: Binding(get: { model.transferCancelNotice != nil }, set: { if !$0 { model.transferCancelNotice = nil } })) {
             Button("Status erneut prüfen") { model.recheckTransferCancel() }

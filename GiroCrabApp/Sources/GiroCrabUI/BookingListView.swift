@@ -108,6 +108,7 @@ struct BookingStreamView: View {
                                 case .row(let b, let isLast, let n):
                                     DayCardRow(booking: b, isLast: isLast, balance: model.listBalances.bookings[b.id], striped: n % 2 == 1)
                                         .trackScrollDay(b.bookingDate)
+                                        .onAppear { model.bookingRowAppeared(n) }
                                 }
                             }
                         }
@@ -115,6 +116,8 @@ struct BookingStreamView: View {
                             LoadMoreBookingsFooter()
                                 .padding(.top, 14)
                         }
+                        // target of `streamEndRequest`: the very end, below the last row
+                        Color.clear.frame(height: 0).id(Self.endID)
                     }
                     .padding(.horizontal, 16)
                     #if os(iOS)
@@ -131,6 +134,17 @@ struct BookingStreamView: View {
                     #endif
                 }
                 .coordinateSpace(name: StreamDayTracker.space)
+                .onScrollPhaseChange { _, phase in scrollPhase = phase }
+                // Scrolled or dragged to the very end with bookings still missing: a jump past the
+                // rows that fetch the next page early, load the rest and stay at the end (#2372).
+                // Only while the user scrolls: a shorter new list also ends where the old one was.
+                .onScrollGeometryChange(for: Bool.self) { g in
+                    g.visibleRect.maxY >= g.contentSize.height - 1
+                } action: { _, atEnd in
+                    if atEnd, scrollPhase == .interacting || scrollPhase == .decelerating, model.hasMoreBookings {
+                        model.loadRestOfStream()
+                    }
+                }
                 // anchor for the navigation UI tests (GiroCrabApp/Xcode/UITests)
                 .accessibilityIdentifier("bookings.list")
                 .frame(minHeight: 0, maxHeight: .infinity)
@@ -154,6 +168,7 @@ struct BookingStreamView: View {
             // another account, group, period or view: back to the newest day; for a sidebar
             // selection or a period once its data is in (`AppModel.requestStreamTop`)
             .onChange(of: model.streamTopRequest) { _, _ in proxy.scrollTo(Self.topID, anchor: .top) }
+            .onChange(of: model.streamEndRequest) { _, _ in proxy.scrollTo(Self.endID, anchor: .bottom) }
             .onChange(of: model.scope) { _, _ in scrollToTop(proxy) }
             .onChange(of: model.scrollToDay) { _, jump in
                 guard let day = jump?.day else { return }
@@ -199,13 +214,13 @@ struct BookingStreamView: View {
         }
         .onKeyPress(.downArrow) { model.moveSelection(1); return .handled }
         .onKeyPress(.upArrow) { model.moveSelection(-1); return .handled }
-        // Bild↓/Bild↑ page through the list, Pos1/Ende jump to its ends (GitHub #1561);
-        // `SelectionScroller` keeps the selected row in view, also when the target row
-        // is already selected (`keyboardScrollToken`).
+        // Bild↓/Bild↑ page through the list, Pos1/Ende jump to its ends (GitHub #1561; Ende
+        // loads the pages not yet loaded, #2372); `SelectionScroller` keeps the selected row in
+        // view, also when the target row is already selected (`keyboardScrollToken`).
         .onKeyPress(.pageDown) { model.moveSelection(AppModel.keyboardPageStep); return .handled }
         .onKeyPress(.pageUp) { model.moveSelection(-AppModel.keyboardPageStep); return .handled }
         .onKeyPress(.home) { model.moveSelection(-Int.max); return .handled }
-        .onKeyPress(.end) { model.moveSelection(Int.max); return .handled }
+        .onKeyPress(.end) { model.moveSelectionToEnd(); return .handled }
         .onKeyPress(.return) {
             // The balance chart sits inside the list: with keyboard focus there,
             // Return belongs to the chart (jump to the chosen day).
@@ -298,8 +313,11 @@ struct BookingStreamView: View {
     /// macOS: width a scroller takes from the scroll area; the pinned header
     /// (outside the ScrollView) gets the same trailing inset to stay aligned.
     @State private var scrollerInset: CGFloat = 0
+    /// Whether the user is scrolling the stream now (`loadRestOfStream` only then).
+    @State private var scrollPhase: ScrollPhase = .idle
 
     private static let topID = "stream-top"
+    private static let endID = "stream-end"
     #if !os(iOS)
     /// Gap between the fixed header and the first card of the scroll content.
     static let topGap: CGFloat = ViewLayout.cardGap
@@ -487,7 +505,7 @@ struct DayHeader: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, density == .compact ? 3 : 6)
-            .background(marked ? Theme.accent.opacity(0.12) : Theme.dayBand)
+            .background(marked ? AnyShapeStyle(Theme.accent.opacity(0.12)) : AnyShapeStyle(Theme.dayBand))
             Divider()
         }
         .modifier(DayCardSegment())
@@ -646,6 +664,8 @@ struct DayCardRow: View {
             Divider()
             Button("Andere Aufteilung …") { model.openSplit(b) }
         }
+        // pending bookings and loan payments linked by hand can't be split (#1662)
+        .disabled(model.splitBlockReason(for: b) != nil)
         RefundLinkMenu(model: model, booking: b)
         LoanAssignMenu(model: model, booking: b, hidesWhenUnavailable: true)
         OfflineBookingMenu(model: model, booking: b)
@@ -807,6 +827,7 @@ private struct SpiralNotebook: Shape {
 /// Exactly three elements: signet · name + subtitle · amount.
 struct BookingRow: View {
     @Environment(\.reportRedaction) private var redaction
+    @Environment(\.surfaceStyle) private var surfaceStyle
     @Environment(\.bookingDensity) private var density
     @Environment(\.textScale) private var textScale
     @Environment(AppModel.self) private var model
@@ -922,6 +943,14 @@ struct BookingRow: View {
                             .help("Wiederkehrende Buchung")
                             .accessibilityLabel("Wiederkehrend")
                     }
+                    if booking.splitCount > 0 {
+                        // a split booking has no type of its own: its parts count (#1662)
+                        Image(systemName: "arrow.triangle.branch")
+                            .appFont(.caption, weight: .semibold)
+                            .foregroundStyle(Theme.secondary)
+                            .help("Aufgeteilt in \(Int(booking.splitCount)) Teile")
+                            .accessibilityLabel("Aufgeteilt in \(Int(booking.splitCount)) Teile")
+                    }
                     RefundLinkMarker(booking: booking)
                     if isLedger && !showsDetails {
                         metaItems
@@ -1004,7 +1033,8 @@ struct BookingRow: View {
                         .help(ref.isRefund ? "Gutschrift (Erstattung)" : "Bestellung")
                         .accessibilityLabel(Text(verbatim: "\(ref.isRefund ? String(localized: "Erstattung") : String(localized: "Belastung")): \(redaction.masking(Money.format(abs(booking.amountCents), currency: booking.currency), .amounts))"))
                 } else {
-                    AmountLabel(cents: booking.amountCents, currency: booking.currency)
+                    // under a category or a scope only the parts that belong there (#1662)
+                    AmountLabel(cents: booking.shownCents ?? booking.amountCents, currency: booking.currency)
                         .lineLimit(1)
                         .fixedSize()
                         .help(isSingleLine ? "" : balance.map { String(localized: "Saldo nach dieser Buchung: \(redaction.masking($0.text, .amounts))") } ?? "")
@@ -1015,6 +1045,16 @@ struct BookingRow: View {
                                 Capsule().strokeBorder(Theme.secondary, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                             }
                         }
+                    if booking.shownCents != nil {
+                        // „−50 € von −150 €“: what the whole bank booking is
+                        let whole = Money.format(booking.amountCents, currency: booking.currency)
+                        Text("von \(whole)")
+                            .sensitive(.amounts)
+                            .appFont(.caption, monospacedDigit: true)
+                            .foregroundStyle(Theme.tertiary)
+                            .lineLimit(1).fixedSize()
+                            .accessibilityLabel(Text("von \(redaction.masking(whole, .amounts))"))
+                    }
                 }
                 // balance after this booking (#577); pending ones have none. Only compact rows
                 // show it: the other densities have the day header's end-of-day balance and
@@ -1040,6 +1080,12 @@ struct BookingRow: View {
         if showsDetails {
             BookingInlineDetails(booking: booking, showsCategoryDropdown: showsCategoryChip, onTextSingleClick: onTextSingleClick)
                 .padding(.top, 4)
+                .padding(.leading, detailInset)
+        }
+        if showsDetails, !booking.parts.isEmpty {
+            // an opened split booking lists its parts (#1662)
+            SplitPartList(booking: booking)
+                .padding(.top, 2).padding(.bottom, 4)
                 .padding(.leading, detailInset)
         }
         if (amazonExpanded && density != .compact) || showsDetails, let ref = amazonRef {
@@ -1072,7 +1118,9 @@ struct BookingRow: View {
             ZStack {
                 #if os(macOS)
                 // alternating row tints, like a ledger
-                (striped ? Theme.rowAlternate : Theme.row)
+                // a plain colour view, as before the colour styles: a custom `ShapeStyle` fill here
+                // hid the selection from the scroll test's snapshot on CI (#2398)
+                (striped ? Theme.surfaces(surfaceStyle).rowAlternate : Theme.surfaces(surfaceStyle).row).color
                 #endif
                 // not booked yet: diagonal hatching under the whole row
                 if booking.isPending { PendingHatch() }
@@ -1819,3 +1867,47 @@ enum ClickModifiers {
     }
 }
 #endif
+
+/// The parts of a split booking, each with its category and amount (#1662), in an opened
+/// row and in the detail view. Linux: SplitPartList.qml.
+struct SplitPartList: View {
+    @Environment(AppModel.self) private var model
+    let booking: Booking
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(Array(booking.parts.enumerated()), id: \.offset) { _, part in
+                HStack(spacing: 6) {
+                    let named = part.categoryId != nil
+                    Image(systemName: named
+                        ? (part.categorySymbol.isEmpty ? SymbolCatalog.defaultCategorySymbol : part.categorySymbol)
+                        : "questionmark.folder")
+                        .appFont(.caption)
+                        .foregroundStyle(named ? Color.readable(hex: part.categoryColorHex) : Theme.tertiary)
+                    Group {
+                        if named {
+                            Text(part.categoryName).sensitive(.labels)
+                        } else {
+                            Text(model.uncategorizedLabel)
+                        }
+                    }
+                    .appFont(.callout)
+                    .lineLimit(1)
+                    if !part.note.isEmpty {
+                        Text(part.note)
+                            .sensitive()
+                            .appFont(.callout)
+                            .foregroundStyle(Theme.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Text(Money.format(part.amountCents, currency: booking.currency))
+                        .sensitive(.amounts)
+                        .appFont(.callout, monospacedDigit: true)
+                        .foregroundStyle(Theme.secondary)
+                        .fixedSize()
+                }
+            }
+        }
+    }
+}

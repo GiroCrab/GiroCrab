@@ -75,6 +75,8 @@ struct GeneralSettings: View {
     @AppStorage(NaturalSearch.defaultsKey) private var naturalSearch = false
     @AppStorage(PrivacyMode.scopeKey) private var privacyScope = PrivacyMode.defaultScope
     @AppStorage(AppAppearance.defaultsKey) private var appearance: AppAppearance = .system
+    @AppStorage(AppSurfaceStyle.defaultsKey) private var surfaceStyle: AppSurfaceStyle = .tinted
+    @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
     @AppStorage(BookingDensity.defaultsKey) private var bookingDensity: BookingDensity = .standard
     @AppStorage(SidebarDensity.defaultsKey) private var sidebarDensity: SidebarDensity = .defaultValue
 
@@ -106,6 +108,15 @@ struct GeneralSettings: View {
                     ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
                 }
                 Text("Hell oder Dunkel gilt nur für GiroCrab; „System“ folgt der Einstellung des Systems.")
+                    .appFont(.caption).foregroundStyle(.secondary)
+                Picker("Farbstil", selection: $surfaceStyle) {
+                    ForEach(AppSurfaceStyle.allCases) { Text($0.title).appFont(.body).tag($0) }
+                }
+                Text("Flächen der Buchungsliste, Seitenleiste und Informationen in Hell und Dunkel. Eine eigene Farbe des Kopfbereichs bleibt erhalten.")
+                    .appFont(.caption).foregroundStyle(.secondary)
+                Toggle("Transparenz reduzieren", isOn: $reduceTransparency)
+                    .appFont(.body)
+                Text("Deckende Flächen statt durchscheinender Hintergründe. Gilt auch, wenn die Option in den Bedienungshilfen des Systems eingeschaltet ist.")
                     .appFont(.caption).foregroundStyle(.secondary)
                 Picker("Buchungsdichte", selection: $bookingDensity) {
                     ForEach(BookingDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
@@ -709,6 +720,7 @@ struct ICloudSyncSection: View {
     @State private var picking = false
     @State private var pendingFolder: URL?
     @State private var wrongFolderHint: String?
+    @State private var officialFolderPicked = false
     @State private var keychainSync = VaultKeyManager.shared.syncViaICloudKeychain
     @Binding var showKeySheet: Bool
     /// When the copied key leaves the clipboard; the button counts down to it (#909).
@@ -865,6 +877,7 @@ struct ICloudSyncSection: View {
                 Task {
                     switch await ICloudFolderMigration.inspectPicked(url) {
                     case .subfolder(let sub): wrongFolderHint = sub
+                    case .officialApp: officialFolderPicked = true
                     case .empty: pendingFolder = url
                     case .found: do { try sync.setFolder(url, chosen: true); model.syncNow() } catch { }
                     }
@@ -875,6 +888,11 @@ struct ICloudSyncSection: View {
             Button("OK", role: .cancel) { wrongFolderHint = nil }
         } message: {
             Text("Der gewählte Ordner enthält einen Unterordner „\(wrongFolderHint ?? "GiroCrab")“ mit Ihrem Tresor. Wählen Sie bitte genau diesen Unterordner aus, damit kein neuer Tresor angelegt wird.")
+        }
+        .alert("Ordner der offiziellen App", isPresented: $officialFolderPicked) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(verbatim: KeyAdoptionState.pickedFolderMessage(.officialApp) ?? "")
         }
         // the alert holds the folder itself, so the text never shows empty quotes while it closes
         .alert("Neuen Tresor in diesem Ordner anlegen?", isPresented: Binding(get: { pendingFolder != nil }, set: { if !$0 { pendingFolder = nil } }), presenting: pendingFolder) { url in

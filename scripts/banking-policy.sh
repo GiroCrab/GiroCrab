@@ -13,10 +13,11 @@
 #   scripts/banking-policy.sh clear [--bump N] [--dry-run DIR]
 #       publish an empty policy (lifts every block)
 #   scripts/banking-policy.sh verify [DIR]
-#       check the published files (or DIR/banking-policy.json + .sig)
+#       check the published files (or the policy and configured signatures in DIR)
 #   scripts/banking-policy.sh fetch DIR
-#       (notarize.sh) current published, verified policy into DIR (bundled as
-#       floor). Fails if nothing is published. Exit 0 without files if inactive.
+#       (notarize.sh) current published, verified policy and configured signatures
+#       into DIR as the bundled floor. Fails if nothing is published.
+#       Exit 0 without files if inactive.
 #   scripts/banking-policy.sh rotate-key [--retire-old]
 #       new key pair, public key ADDED to BankingPolicy.publicKeys; with
 #       --retire-old: remove every key except the current signing key
@@ -101,7 +102,7 @@ json_get() {  # <file> <python expression on d>
 download_current() {
   local dir="$1"
   mkdir -p "$dir"
-  rm -f "$dir/banking-policy.json" "$dir/banking-policy.json.sig"
+  rm -f "$dir/banking-policy.json" "$dir/banking-policy.json.sig" "$dir/banking-policy.json.mldsa65.sig"
   if [ -n "${BANKING_POLICY_SOURCE_DIR:-}" ]; then
     [ -f "$BANKING_POLICY_SOURCE_DIR/banking-policy.json" ] || return 1
     cp "$BANKING_POLICY_SOURCE_DIR/banking-policy.json" "$BANKING_POLICY_SOURCE_DIR/banking-policy.json.sig" "$dir/" \
@@ -114,6 +115,47 @@ download_current() {
   [ "$code" = "200" ] || die "download of banking-policy.json failed (HTTP $code)"
   curl -fsSL -o "$dir/banking-policy.json.sig" "$BASE_URL/banking-policy.json.sig" \
     || die "banking-policy.json is published but banking-policy.json.sig is not"
+}
+
+# ML-DSA-65 keys compiled into the app (comma-separated; empty = Ed25519 only).
+pq_keys_csv() {
+  awk '
+    !on && match($0, /^[^/]*pqPublicKeys: \[String\] = \[/) {
+      on = 1
+      $0 = substr($0, RSTART + RLENGTH)
+    }
+    on {
+      while (match($0, /"[^"]*"|\]|\/\//)) {
+        token = substr($0, RSTART, RLENGTH)
+        if (token == "]") exit
+        if (token == "//") break
+        print substr(token, 2, length(token) - 2)
+        $0 = substr($0, RSTART + RLENGTH)
+      }
+    }
+  ' "$SWIFT_FILE" | paste -sd, -
+}
+
+download_pq_sidecar() {  # <dir> <keys csv>
+  local sidecar="banking-policy.json.mldsa65.sig"
+  [ -n "$2" ] || return 0
+  if [ -n "${BANKING_POLICY_SOURCE_DIR:-}" ]; then
+    cp "$BANKING_POLICY_SOURCE_DIR/$sidecar" "$1/$sidecar" || die "$BANKING_POLICY_SOURCE_DIR: $sidecar missing"
+  else
+    curl -fsSL -o "$1/$sidecar" "$BASE_URL/$sidecar" || die "$sidecar unavailable"
+  fi
+}
+
+# The policy must satisfy the same hybrid requirement as the app.
+verify_pq_sidecar() {  # <dir> <keys csv>
+  [ -n "$2" ] || return 0
+  local sidecar="$1/banking-policy.json.mldsa65.sig"
+  [ -f "$sidecar" ] || die "missing signature: $sidecar"
+  (
+    source scripts/rust-toolchain.sh
+    "$CARGO" run --quiet --locked -p girocrab-core --example policy_pqc_tool -- \
+      verify "$2" "$1/banking-policy.json" "$sidecar"
+  ) >/dev/null || die "could not verify signature: $sidecar"
 }
 
 verify_pair() {  # <dir>
@@ -212,7 +254,7 @@ PY
   verify_pair "$1"
 }
 
-KNOWN_CONNECTORS="fints comdirect paypal traderepublic enablebanking bunq scalable amazon-orders fnz quirion sharinbox axashareplan unioninvestment airplus berghauscie schwaebischhall"
+KNOWN_CONNECTORS="fints comdirect paypal traderepublic enablebanking bunq scalable amazon-orders fnz quirion sharinbox axashareplan unioninvestment airplus berghauscie raisin schwaebischhall"
 warn_unknown_connectors() {
   local id base
   for id in ${1//,/ }; do
@@ -223,6 +265,8 @@ warn_unknown_connectors() {
 
 publish() {  # <rules json> <bump>
   is_active || die "no policy key in $SWIFT_FILE yet – run keygen first"
+  # set/clear sign only the Ed25519 sidecar; hybrid clients would reject the result.
+  [ -z "$(pq_keys_csv)" ] || die "pqPublicKeys in $SWIFT_FILE is set: set/clear cannot write banking-policy.json.mldsa65.sig yet – sign it with policy_pqc_tool (key on stdin), verify it and commit all three files together"
   require_main
   local cur; cur="$(policy_dir)"
   local seq=0
@@ -361,6 +405,9 @@ PY
     dir="${1:-}"
     if [ -z "$dir" ]; then dir="$(mktemp -d)"; download_current "$dir" || die "nothing published at $BASE_URL"; fi
     verify_pair "$dir"
+    pq_keys="$(pq_keys_csv)"
+    if [ -z "${1:-}" ]; then download_pq_sidecar "$dir" "$pq_keys"; fi
+    verify_pq_sidecar "$dir" "$pq_keys"
     echo "ok: sequence $(json_get "$dir/banking-policy.json" 'd["sequence"]'), $(json_get "$dir/banking-policy.json" 'len(d["rules"])') rule(s)"
     ;;
   fetch)
@@ -372,6 +419,9 @@ PY
     download_current "$dir" \
       || die "nothing published at $BASE_URL – commit $POLICY_PATH/ (created by keygen) to $BRANCH first"
     verify_pair "$dir"
+    pq_keys="$(pq_keys_csv)"
+    download_pq_sidecar "$dir" "$pq_keys"
+    verify_pq_sidecar "$dir" "$pq_keys"
     echo "==> Banking policy: sequence $(json_get "$dir/banking-policy.json" 'd["sequence"]') verified"
     ;;
   rotate-key)

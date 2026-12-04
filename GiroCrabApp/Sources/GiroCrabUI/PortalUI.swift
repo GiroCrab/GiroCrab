@@ -13,10 +13,10 @@ extension AppModel {
     /// PSD2 banks such as C24 and must not move the cards off the web login.
     func usesPortal(_ c: BankConnection) -> Bool {
         if Self.isMagicDemoLogin(c.loginName) { return false }
-        // FNZ: direct login with the Zugangsnummer + PIN (PIN sheet, "PIN im
+        // FNZ: direct login with the Zugangs-ID + PIN (PIN sheet, "PIN im
         // Tresor speichern"). The browser window with the FNZsecure approval
         // is the fallback, offered in the PIN sheet and on a missing PIN.
-        if !isDemo, [.advanzia, .airPlus, .amazonOrders, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
+        if !isDemo, [.advanzia, .airPlus, .amazonOrders, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .raisin, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
         guard !isDemo, c.connector == .americanExpress || c.connector == .amazonVisa else { return false }
         // the card's own application (#824) or the default one
         let app = connectionEnableBankingApp(c.id)
@@ -190,6 +190,7 @@ extension ConnectorKind {
         case .unionInvestment: return URL(string: "https://anlegen.meindepot.union-investment.de/dashboard/super")
         case .airPlus: return URL(string: AirPlusScripts.origin + "/")
         case .berghausCie: return URL(string: "https://my.berghauscie.de/")
+        case .raisin: return URL(string: "https://www.raisin.com/de-de/login/")
         case .schwaebischHall: return SchwaebischHallScripts.loginURL
         case .fnz: return URL(string: "https://portal.fnz.de/")
         case .edenred: return URL(string: "https://nutzer.edenred.de/")
@@ -227,6 +228,8 @@ extension ConnectorKind {
         case .airPlus: return ["businesstravelportal.airplus.com", "sso.service.airplus.com"]
         // the portal page and its GraphQL service (sign-in and data)
         case .berghausCie: return ["my.berghauscie.de", "bc-cms.herokuapp.com"]
+        // the portal page (sign-in, SMS code) and its API
+        case .raisin: return ["www.raisin.com", "login.raisin.com", "api2.weltsparen.de"]
         case .schwaebischHall: return ["www.schwaebisch-hall.de", "login.schwaebisch-hall.de"]
         default: return []
         }

@@ -1,0 +1,32 @@
+kind	view	source	launch	platforms	test	rank	title	focus
+main	bookings	BookingListView.swift	--view alle	macos,ios,ipados	NavigationTests/testBookingListOpens	1	Alle Buchungen	list
+main	new-bookings	BookingListView.swift	--view neu	macos,ios,ipados	-	1	Neue Umsätze	list
+main	everyday	BookingListView.swift	--view alltag	macos,ios,ipados	-	1	Alltag & Konsum	list
+main	search-filter	BookingListView.swift	--demo-filter expense	macos,ios,ipados	-	1	Suche & Filter	list
+main	booking-inspector	BookingDetailView.swift	--pick rewe	macos,ios,ipados	-	1	Buchungsdetails (Inspektor)	inspector
+main	account-overview	BalanceHeaderView.swift	--select girokonto	macos,ios,ipados	-	1	Kontoübersicht	header
+main	sidebar	SidebarView.swift	-	ios,ipados	NavigationTests/testSidebarOpens	1	Seitenleiste	window
+main	documents	DocumentsUI.swift	--view belege	macos,ios,ipados	NavigationTests/testDocumentsOpen	1	Belege & Postbox	window
+main	planned	PlannedPaymentsView.swift	--view geplant	macos,ios,ipados	NavigationTests/testPlannedOpens	1	Geplante Zahlungen	window
+main	directDebits	DirectDebitsView.swift	--view lastschriften	macos,ios,ipados	NavigationTests/testDirectDebitsOpen	1	Lastschriften	window
+main	subscriptions	SubscriptionsView.swift	--view abos	macos,ios,ipados	NavigationTests/testSubscriptionsOpen	1	Abos & Verträge	window
+main	wealth	WealthView.swift	--view vermoegen	macos,ios,ipados	NavigationTests/testWealthOpens	1	Vermögen	window
+main	wealth-cash	WealthView.swift	--view vermoegen-cash	macos,ios,ipados	-	1	Vermögen: Bargeld & Konten	window
+main	wealth-securities	WealthView.swift	--view vermoegen-wertpapiere	macos,ios,ipados	-	1	Vermögen: Wertpapiere	window
+main	wealth-tangibles	WealthView.swift	--view vermoegen-sachwerte	macos,ios,ipados	-	1	Vermögen: Sachwerte	window
+main	savings-plans	InvestmentDashboardView.swift	--view sparplaene	macos,ios,ipados	-	1	Sparpläne	window
+main	depot-detail	DepotDetailView.swift	--select welt-depot	macos,ios,ipados	-	1	Depot-Detail	window
+main	tangible-account	TangibleAccountDetailView.swift	--select sachwerte	macos,ios,ipados	-	1	Sachwert-Konto	window
+settings	general	SettingsView.swift	--demo-settings general	macos	-	1	Einstellungen: Allgemein	window
+settings	banks	SettingsView.swift	--demo-settings banks	macos	-	1	Einstellungen: Banken	window
+settings	merchants	SettingsView.swift	--demo-settings merchants	macos	-	1	Einstellungen: Händler	window
+settings	documents	SettingsView.swift	--demo-settings documents	macos	-	1	Einstellungen: Dokumente	window
+settings	security	SettingsView.swift	--demo-settings security	macos	-	1	Einstellungen: Sicherheit	window
+settings	external	SettingsView.swift	--demo-settings external	macos	-	1	Einstellungen: Externe Dienste	window
+settings	mobile-sheet	SettingsView.swift	-	ios,ipados	SettingsReachabilityTests/testBookingList	1	Einstellungen (iPhone, iPad)	window
+sheet	split	PlanningUI.swift	--demo-sheet split	macos,ios,ipados	-	2	Umsatz aufteilen	window
+sheet	transfer	TransferSheetView.swift	--demo-sheet transfer	macos,ios,ipados	-	2	Überweisung	window
+sheet	new-category	NewCategoryDialog.swift	--demo-sheet category	macos,ios,ipados	-	2	Neue Unterkategorie	window
+sheet	add-bank	AddBankAssistant.swift	--demo-sheet add-bank	macos,ipados	-	2	Bank hinzufügen	window
+helper	command-palette	CommandPalette.swift	--demo-sheet palette	macos,ipados	-	3	Befehlspalette	window
+helper	icon-color	AccountGroupsUI.swift	--demo-sheet icon-color	macos	-	3	Symbol & Farbe wählen	window

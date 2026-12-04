@@ -65,6 +65,13 @@
 //!   first after a write 939 / 827 ms (every part classified once); cashflow_by_period 91 ms
 //!   (no class cache right after a write: the parts come from SQL); category filter, 300
 //!   rows 144 ms (122). Without SPLITS the numbers stay as above.
+//! categories_in_scope(Everyday) reads ids and categories against the class cache instead of
+//!   finishing every booking (same setup): 74 / 129 ms without SPLITS / SPLITS=10 (1124 / 1127).
+//!   Right after a write it builds that cache, which the next list then reuses.
+//! Tag totals, dashboard and local API summary per part (#1662 step 3, same setup, SPLITS=10):
+//!   investment_dashboard(6) 878 ms (881); tag_totals (scope Alltag) 79 ms (87); local_api
+//!   summary (three years) 476 ms right after a write (374: the parts of the ~1,000 split bookings
+//!   in the range are classified), 412 ms with the class cache filled (386).
 //! COPIES=600 STEP_DAYS=7 PAYPAL=3000 (2026-11-16): category selection, period "all"
 //! ~360 ms (selection_flow 175 ms of it); local_api page 6.5 ms (did not finish in
 //! 10 minutes before the `tx_amount_date` index).
@@ -113,8 +120,8 @@ fn time_after_write<T>(label: &str, mut write: impl FnMut(), mut read: impl FnMu
 fn main() {
     let copies = env_usize("COPIES", 80);
     let step = env_usize("STEP_DAYS", 183);
-    // OUT=file writes the vault with the app's demo key and stops, so the app can open it:
-    // GIROCRAB_DEMO_VAULT=file .build/debug/GiroCrabMac --demo-seed
+    // OUT=file writes the vault with the app's demo key (and SPLITS) and stops, so the app can
+    // open it: GIROCRAB_DEMO_VAULT=file .build/debug/GiroCrabMac --demo-seed
     let out = std::env::var("OUT").ok().filter(|v| !v.is_empty());
     let key: Vec<u8> = if out.is_some() {
         (0..32u32).map(|i| ((i * 7 + 3) & 0xFF) as u8).collect()
@@ -189,12 +196,6 @@ fn main() {
             c.execute_batch("CREATE INDEX tx_rule_live ON transactions(rule_id, deleted_ms); CREATE INDEX tx_acct_live ON transactions(account_id, category_id, checked, deleted_ms); ANALYZE;").unwrap();
         }
     }
-    if let Some(out) = out {
-        // Open once so WAL data is checkpointed into the file.
-        Vault::open(out.clone(), key).unwrap().checkpoint().unwrap();
-        println!("vault written: {out}");
-        return;
-    }
     let vault = Vault::open(path, key).unwrap();
     let all = vault
         .list_transactions(BookingFilter {
@@ -208,6 +209,7 @@ fn main() {
     // the parts of one booking count differently.
     let every = env_usize("SPLITS", 0);
     let mut split = 0;
+    let mut split_ids = std::collections::HashSet::new();
     if every > 0 {
         let neutral = cats
             .iter()
@@ -232,7 +234,8 @@ fn main() {
                 amount_cents,
                 note: String::new(),
             };
-            vault
+            // pending bookings and loan payments linked by hand can't be split (#1662)
+            if vault
                 .set_transaction_splits(
                     b.id,
                     vec![
@@ -240,8 +243,11 @@ fn main() {
                         part(neutral, b.amount_cents - half),
                     ],
                 )
-                .unwrap();
-            split += 1;
+                .is_ok()
+            {
+                split += 1;
+                split_ids.insert(b.id);
+            }
         }
     }
     println!(
@@ -249,7 +255,19 @@ fn main() {
         all.transactions.len(),
         cats.len()
     );
-    let b = all.transactions[0].clone();
+    if let Some(out) = out {
+        // checkpointed, so the WAL data (the splits too) is in the file
+        vault.checkpoint().unwrap();
+        println!("vault written: {out}");
+        return;
+    }
+    // the newest booking that is not split: a split one gets no category of its own (#1662)
+    let b = all
+        .transactions
+        .iter()
+        .find(|t| !split_ids.contains(&t.id))
+        .unwrap()
+        .clone();
     let (c1, c2) = (cats[3].id, cats[5].id);
 
     // The UI's list filter: newest 3000 bookings, all accounts, current period.
@@ -582,6 +600,17 @@ fn main() {
     time("local_api summary (three years, the maximum)", || {
         vault.local_api_request(&three)
     });
+    // the scope write above emptied the class cache; an open booking list fills it again
+    vault
+        .list_transactions(BookingFilter {
+            limit: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    time(
+        "local_api summary (three years, class cache filled)",
+        || vault.local_api_request(&three),
+    );
     category_selection(&vault, &cats);
     // Last: it writes (a document, a recurring series).
     small_results(&vault, &all.transactions);

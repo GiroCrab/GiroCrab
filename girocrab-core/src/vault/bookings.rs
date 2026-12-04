@@ -8,10 +8,11 @@ use rusqlite::{ToSql, params, params_from_iter};
 use super::Vault;
 use super::cache::DataStamp;
 use crate::error::CoreError;
-use crate::i18n::trf;
+use crate::i18n::{tr, trf};
 use crate::iban::normalize_iban;
 use crate::merchants::{
-    FlowKind, MerchantResolver, MerchantRules, classify_by_kind, clean_purpose, payment_method,
+    FlowKind, MerchantResolver, MerchantRules, TransferReason, classify_with_reason, clean_purpose,
+    payment_method,
 };
 use crate::models::*;
 use crate::money::parse_cents;
@@ -141,7 +142,7 @@ pub(crate) fn enrich(
     t.merchant_hex_color = t.merchant.color_hex.clone();
     // Only the category role classifies (#931): a custom category named like a built-in
     // defaults to Consumption unless the user assigns it a role.
-    t.flow = classify_by_kind(
+    let (flow, transfer_reason) = classify_with_reason(
         t.amount_cents,
         &t.counterparty,
         &t.purpose,
@@ -150,6 +151,8 @@ pub(crate) fn enrich(
         category_role,
         t.account_kind,
     );
+    t.flow = flow;
+    t.transfer_reason = transfer_reason;
     t.payment_method = payment_method(
         &t.booking_text,
         &t.purpose,
@@ -227,6 +230,7 @@ fn booking_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, Booking)> {
             merchant_hex_color: String::new(),
             payment_method: String::new(),
             flow: FlowKind::Consumption,
+            transfer_reason: None,
             clean_purpose: String::new(),
             account_kind: AccountKind::from_str(&r.get::<_, String>(15)?),
             document_count: r.get::<_, i64>(16)? as u32,
@@ -247,6 +251,8 @@ fn booking_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, Booking)> {
             refund_cents: 0,
             refunded_cents: 0,
             split_count: 0,
+            shown_cents: None,
+            parts: Vec::new(),
         },
     ))
 }
@@ -267,9 +273,9 @@ pub(crate) fn attach_tags(
     Ok(())
 }
 
-/// A split booking has no category of its own (#654): its row names the categories of its
-/// parts instead of reading "Ohne Kategorie". One query per 500 rows, only for bookings
-/// without a category.
+/// A split booking's parts (#1662), and since it has no category of its own (#654), its row
+/// names the categories of its parts instead of reading "Ohne Kategorie". One query per 500
+/// rows, only for split bookings.
 pub(crate) fn attach_split_categories(
     db: &rusqlite::Connection,
     bookings: &mut [Booking],
@@ -277,47 +283,65 @@ pub(crate) fn attach_split_categories(
     for chunk in bookings.chunks_mut(500) {
         let ids: Vec<String> = chunk
             .iter()
-            .filter(|b| b.category_id.is_none())
+            .filter(|b| b.split_count > 0)
             .map(|b| b.id.to_string())
             .collect();
         if ids.is_empty() {
             continue;
         }
         let mut st = db.prepare(&format!(
-            "SELECT sp.transaction_id, c.name, c.color_hex, c.sf_symbol
-               FROM transaction_splits sp JOIN categories c ON c.id = sp.category_id
-              WHERE c.deleted_ms IS NULL AND sp.transaction_id IN ({}) ORDER BY sp.position, sp.id",
+            "SELECT sp.transaction_id, c.id, c.name, c.color_hex, c.sf_symbol, sp.amount_cents, sp.note
+               FROM transaction_splits sp
+               LEFT JOIN categories c ON c.id = sp.category_id AND c.deleted_ms IS NULL
+              WHERE sp.transaction_id IN ({}) ORDER BY sp.position, sp.id",
             ids.join(",")
         ))?;
-        let mut names: HashMap<i64, (Vec<String>, String, String)> = HashMap::new();
+        let mut parts: HashMap<i64, Vec<BookingPart>> = HashMap::new();
         let rows = st.query_map([], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                BookingPart {
+                    category_id: r.get(1)?,
+                    category_name: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    category_color_hex: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    category_symbol: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    amount_cents: r.get(5)?,
+                    note: r.get(6)?,
+                },
             ))
         })?;
         for row in rows {
-            let (tx, name, color, symbol) = row?;
-            let e = names.entry(tx).or_default();
-            if !e.0.contains(&name) {
-                e.0.push(name);
-            }
-            if e.1.is_empty() {
-                e.1 = color;
-            }
-            if e.2.is_empty() {
-                e.2 = symbol;
-            }
+            let (tx, part) = row?;
+            parts.entry(tx).or_default().push(part);
         }
-        for b in chunk.iter_mut().filter(|b| b.category_id.is_none()) {
-            if let Some((list, color, symbol)) = names.remove(&b.id) {
+        for b in chunk.iter_mut() {
+            let Some(parts) = parts.remove(&b.id) else {
+                continue;
+            };
+            let named: Vec<&BookingPart> =
+                parts.iter().filter(|p| p.category_id.is_some()).collect();
+            // the parts' names, also where an older version left a category of its own (#1662)
+            if !named.is_empty() {
+                let mut list: Vec<&str> = Vec::new();
+                for p in &named {
+                    if !list.contains(&p.category_name.as_str()) {
+                        list.push(&p.category_name);
+                    }
+                }
+                let first = |f: fn(&BookingPart) -> &String| {
+                    named
+                        .iter()
+                        .map(|p| f(p))
+                        .find(|v| !v.is_empty())
+                        .cloned()
+                        .unwrap_or_default()
+                };
                 b.category_name = list.join(", ");
                 b.category_path = b.category_name.clone();
-                b.category_color_hex = color;
-                b.category_symbol = symbol;
+                b.category_color_hex = first(|p| &p.category_color_hex);
+                b.category_symbol = first(|p| &p.category_symbol);
             }
+            b.parts = parts;
         }
     }
     Ok(())
@@ -442,6 +466,7 @@ impl BookingFinisher {
         // (comdirect: "Übertrag / Überweisung"); a transfer category still wins.
         if t.is_salary && t.flow == FlowKind::Transfer {
             t.flow = FlowKind::Income;
+            t.transfer_reason = None;
         }
         // An explicit category also beats the transfer wording of the booking
         // text: MoneyMoney types internal transfers "Umbuchung" (Issue #94), so
@@ -454,6 +479,7 @@ impl BookingFinisher {
             } else {
                 FlowKind::Consumption
             };
+            t.transfer_reason = None;
         }
         // MoneyMoney imports can retain their category names without a built-in
         // GiroCrab category role. Recognise the specific security-purchase category
@@ -470,13 +496,21 @@ impl BookingFinisher {
                     && is_security_sale_category(&t.category_path)))
         {
             t.flow = FlowKind::Investment;
+            t.transfer_reason = None;
         }
-        if is_own_transfer(t, &self.own_ibans, transfer_category)
-            || (self.pair_transfers.contains(&t.id)
-                && t.category_id.is_none()
-                && !matches!(t.flow, FlowKind::Investment | FlowKind::Perk))
-        {
+        let own_transfer = is_own_transfer(t, &self.own_ibans, transfer_category);
+        let pair_transfer = self.pair_transfers.contains(&t.id)
+            && t.category_id.is_none()
+            && !matches!(t.flow, FlowKind::Investment | FlowKind::Perk);
+        if own_transfer || pair_transfer {
             t.flow = FlowKind::Transfer;
+            t.transfer_reason = Some(if transfer_category {
+                TransferReason::NeutralCategory
+            } else if own_transfer {
+                TransferReason::OwnAccount
+            } else {
+                TransferReason::PaymentServicePair
+            });
         }
         // a logo domain set by hand, unless the recognition (and with it every logo) is off
         if let Some(d) = self
@@ -494,6 +528,8 @@ impl BookingFinisher {
                 Some(v) if !v.contains(loan) => FlowKind::Transfer,
                 _ => FlowKind::Loan,
             };
+            t.transfer_reason =
+                (t.flow == FlowKind::Transfer).then_some(TransferReason::LoanOutsideView);
         }
         if t.flow == FlowKind::Investment
             && self.merchants.enabled()
@@ -580,6 +616,9 @@ impl Vault {
             None
         };
         let mut wh: Vec<String> = vec![LIVE_BOOKINGS_SQL.into()];
+        if filter.exclude_archived_accounts {
+            wh.push("a.archived_unix IS NULL".into());
+        }
         let mut args: Vec<Box<dyn ToSql>> = vec![];
         let mut cte = String::new();
         if !filter.account_ids.is_empty() {
@@ -1035,6 +1074,71 @@ impl Vault {
         Ok(())
     }
 
+    /// The parts of the split bookings among `ids`, each with its own flow and stored
+    /// amount, by booking (#1662); other ids have no entry. For callers that sum finished
+    /// bookings themselves (local interface `summary`): from the class cache when it is
+    /// filled, else only these bookings are read again and their parts classified.
+    pub(crate) fn split_part_flows(
+        &self,
+        db: &rusqlite::Connection,
+        ids: &[i64],
+    ) -> Result<HashMap<i64, Vec<(FlowKind, i64)>>, CoreError> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        // the classes cover every live booking of this connection's data
+        if let Some(classes) = self.cached_booking_classes(db) {
+            return Ok(ids
+                .iter()
+                .filter_map(|id| {
+                    let class = classes.get(id).filter(|c| !c.parts.is_empty())?;
+                    Some((*id, class.part_shares(None)?))
+                })
+                .collect());
+        }
+        let mut parts: HashMap<i64, Vec<SplitPart>> = HashMap::new();
+        let mut stmt = db.prepare(&format!(
+            "SELECT transaction_id, uuid, category_id, amount_cents FROM transaction_splits \
+             WHERE transaction_id IN ({}) ORDER BY position, id",
+            sql_int_list(ids)
+        ))?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let amount_cents = r.get(3)?;
+            parts.entry(r.get(0)?).or_default().push(SplitPart {
+                uuid: r.get(1)?,
+                category_id: r.get(2)?,
+                amount_cents,
+                share: amount_cents,
+            });
+        }
+        if parts.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let split: Vec<i64> = parts.keys().copied().collect();
+        let finisher = self.booking_finisher(db)?;
+        let sql = booking_select(
+            "",
+            &format!("t.id IN ({})", sql_int_list(&split)),
+            "t.amount_cents",
+        );
+        let mut stmt = db.prepare(&sql)?;
+        let mut out = HashMap::new();
+        for row in stmt.query_map([], booking_from_row)? {
+            // the parts take the booking before `finish`, like in `visit_bookings`
+            let (_, t) = row?;
+            let Some(parts) = parts.get(&t.id) else {
+                continue;
+            };
+            let flows = parts
+                .iter()
+                .map(|p| (finisher.part_flow(&t, p), p.amount_cents))
+                .collect();
+            out.insert(t.id, flows);
+        }
+        Ok(out)
+    }
+
     /// Every finished booking of `filter`, without tags.
     pub(crate) fn collect_bookings(
         &self,
@@ -1068,6 +1172,25 @@ impl Vault {
         attach_split_categories(db, &mut out)?;
         Ok(out)
     }
+}
+
+/// Writes a category the user chose (`None` = uncategorised) for one booking.
+pub(crate) fn write_manual_category(
+    conn: &rusqlite::Connection,
+    transaction_id: i64,
+    category_id: Option<i64>,
+) -> Result<(), CoreError> {
+    let n = conn.execute(
+        // never behind the stamp a split or another device's clock left (#1662)
+        "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END, category_ms = MAX(category_ms + 1, ?3) WHERE id = ?2",
+        params![category_id, transaction_id, crate::dates::now_ms()],
+    )?;
+    if n == 0 {
+        return Err(CoreError::NotFound {
+            what: trf("Buchung {0}", &[&transaction_id]),
+        });
+    }
+    Ok(())
 }
 
 /// `filter` has parts SQL can't apply: they need each booking's flow or merchant.
@@ -1193,53 +1316,49 @@ impl Vault {
 
     /// Ids of the categories that hold bookings of the booking `scope`, matched like
     /// `category_match_sql`: an unsplit booking by its own category, a split booking only by
-    /// the categories of its parts (its own category then holds none of it). The sidebar shows
-    /// them while the filter is on, so no category is picked blind and ends in "Keine Buchungen".
-    /// Reads every booking once: call it off the main thread, on scope changes and category reloads.
+    /// the categories of its parts in the scope (its own category then holds none of it). The
+    /// sidebar shows them while the filter is on, so no category is picked blind and ends in
+    /// "Keine Buchungen". Reads ids and categories against `booking_classes`, which a list of
+    /// the same vault state shares: call it off the main thread, on scope changes and
+    /// category reloads.
     pub fn categories_in_scope(&self, scope: BookingScope) -> Result<Vec<i64>, CoreError> {
-        let page = self.list_transactions(BookingFilter {
-            scope,
-            ..Default::default()
-        })?;
-        let booking_ids: Vec<i64> = page.transactions.iter().map(|t| t.id).collect();
-        let mut ids: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
-        let mut split: std::collections::HashSet<i64> = std::collections::HashSet::new();
         let db = self.db()?;
-        // a split booking is in the scope when one part is (#1662): only the categories of
-        // those parts lead to bookings of the scope
         let classes = self.booking_classes(&db)?;
-        let in_scope = BookingFilter {
+        let filter = BookingFilter {
             scope,
             ..Default::default()
         };
-        for chunk in booking_ids.chunks(500) {
-            let mut st = db.prepare(&format!(
-                "SELECT sp.transaction_id, sp.category_id, sp.uuid FROM transaction_splits sp
-                  WHERE sp.transaction_id IN ({})",
-                vec!["?"; chunk.len()].join(",")
-            ))?;
-            let rows = st.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, Option<i64>>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?;
-            for row in rows {
-                let (booking, category, uuid) = row?;
-                split.insert(booking);
-                let kept = classes.get(&booking).is_none_or(|c| {
-                    c.part_flow(&uuid)
-                        .is_none_or(|flow| keeps(&in_scope, flow, &c.merchant))
+        let f = self.filter_sql(&db, &filter)?;
+        let split = Self::split_parts(&db, &f)?;
+        let mut ids = std::collections::BTreeSet::new();
+        for (booking, parts) in &split {
+            let class = classes.get(booking);
+            for part in parts {
+                let kept = class.is_none_or(|c| {
+                    c.part_flow(&part.uuid)
+                        .is_none_or(|flow| keeps(&filter, flow, &c.merchant))
                 });
-                if let Some(c) = category.filter(|_| kept) {
+                if let Some(c) = part.category_id.filter(|_| kept) {
                     ids.insert(c);
                 }
             }
         }
-        for t in &page.transactions {
-            if let Some(c) = t.category_id.filter(|_| !split.contains(&t.id)) {
-                ids.insert(c);
+        let sql = format!(
+            "{}SELECT t.id, cat.id {BOOKING_FROM_SQL} WHERE {} AND cat.id IS NOT NULL",
+            f.cte, f.where_sql
+        );
+        let mut stmt = db.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(f.args.iter().map(|b| b.as_ref())), |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (booking, category) = row?;
+            let kept = !split.contains_key(&booking)
+                && classes
+                    .get(&booking)
+                    .is_none_or(|c| keeps(&filter, c.flow, &c.merchant));
+            if kept {
+                ids.insert(category);
             }
         }
         Ok(ids.into_iter().collect())
@@ -1312,28 +1431,72 @@ impl Vault {
 impl Vault {
     /// `(booking id, KPI share)` of every booking `filter` keeps, the parts SQL can't
     /// apply (`keeps`) taken from `booking_classes`; for aggregates over a filter that
-    /// `filters_by_class` (tag totals, #228).
+    /// `filters_by_class` (tag totals, #228). A split booking is kept when one of its
+    /// parts passes, and its share is the sum of those parts (#1662), like in the list.
+    /// Bookings in other currencies stay kept (for `booking_count`) with share `0` when
+    /// `counts_in_sums` excludes them (#569, #2335).
     pub(crate) fn kept_shares(
         &self,
         db: &rusqlite::Connection,
         filter: &BookingFilter,
     ) -> Result<Vec<(i64, i64)>, CoreError> {
         let classes = self.booking_classes(db)?;
-        let (cte, where_sql, args, share_sql) = self.filter_clauses(db, filter)?;
-        let sql = format!("{cte}SELECT t.id, {share_sql} {BOOKING_FROM_SQL} WHERE {where_sql}");
+        let f = self.filter_sql(db, filter)?;
+        let sql = format!(
+            "{}SELECT t.id, {}, t.currency {BOOKING_FROM_SQL} WHERE {}",
+            f.cte, f.share_sql, f.where_sql
+        );
+        let split = if f.parts_as_stored {
+            HashMap::new()
+        } else {
+            Self::split_parts(db, &f)?
+        };
         let mut stmt = db.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(args.iter().map(|b| b.as_ref())), |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        let rows = stmt.query_map(params_from_iter(f.args.iter().map(|b| b.as_ref())), |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
         })?;
+        let account_count = if filter.account_ids.len() <= 1 {
+            filter.account_ids.len()
+        } else {
+            filter
+                .account_ids
+                .iter()
+                .copied()
+                .collect::<HashSet<_>>()
+                .len()
+        };
         let mut out = Vec::new();
         for row in rows {
-            let (id, share) = row?;
+            let (id, share, currency) = row?;
             // the classes cover every live booking of this connection's data
-            if classes
-                .get(&id)
-                .is_some_and(|c| keeps(filter, c.flow, &c.merchant))
-            {
-                out.push((id, share));
+            let Some(c) = classes.get(&id) else {
+                continue;
+            };
+            let counts = crate::planning::counts_in_sums(account_count, &currency);
+            if c.parts.is_empty() {
+                if keeps(filter, c.flow, &c.merchant) {
+                    out.push((id, if counts { share } else { 0 }));
+                }
+                continue;
+            }
+            let ours =
+                (!f.parts_as_stored).then(|| split.get(&id).map(Vec::as_slice).unwrap_or_default());
+            // A part the class lacks can't happen here: classes and parts are read at the same
+            // data stamp. Where it could, the list falls back to the full path instead
+            // (`list_page_cached`); a sum without that fallback leaves the booking out.
+            let kept: Vec<i64> = c
+                .part_shares(ours)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(flow, _)| keeps(filter, *flow, &c.merchant))
+                .map(|(_, share)| share)
+                .collect();
+            if !kept.is_empty() {
+                out.push((id, if counts { kept.iter().sum() } else { 0 }));
             }
         }
         Ok(out)
@@ -1394,6 +1557,24 @@ impl BookingClass {
             .iter()
             .find(|(u, _, _)| &**u == uuid)
             .map(|(_, flow, _)| *flow)
+    }
+
+    /// The parts of a split booking with their flow and share: the stored amounts, or
+    /// the parts `split_parts` read for a filter that needs them (`parts_as_stored`
+    /// false). `None` when one of them is missing from the class.
+    fn part_shares(&self, split: Option<&[SplitPart]>) -> Option<Vec<(FlowKind, i64)>> {
+        match split {
+            None => Some(
+                self.parts
+                    .iter()
+                    .map(|(_, flow, cents)| (*flow, *cents))
+                    .collect(),
+            ),
+            Some(parts) => parts
+                .iter()
+                .map(|p| self.part_flow(&p.uuid).map(|flow| (flow, p.share)))
+                .collect(),
+        }
     }
 }
 
@@ -1678,6 +1859,8 @@ impl Vault {
         };
         let mut sums = PageSums::default();
         let mut kept: Vec<(i64, String)> = Vec::new();
+        // split bookings of which only some parts pass (`Booking::shown_cents`)
+        let mut shown: HashMap<i64, i64> = HashMap::new();
         let mut total = 0u32;
         let totals = totals_set(db, filter)?;
         for row in rows {
@@ -1699,33 +1882,26 @@ impl Vault {
                 }
             } else {
                 // a split booking: each part with its own flow, kept when one part passes
-                let parts: Vec<(FlowKind, i64)> = if f.parts_as_stored {
-                    class
-                        .parts
-                        .iter()
-                        .map(|(_, flow, cents)| (*flow, *cents))
-                        .collect()
-                } else {
-                    let mut parts = Vec::new();
-                    for part in split.get(&id).map(Vec::as_slice).unwrap_or_default() {
-                        let Some(flow) = class.part_flow(&part.uuid) else {
-                            return Ok(None);
-                        };
-                        parts.push((flow, part.share));
-                    }
-                    parts
+                let ours = (!f.parts_as_stored)
+                    .then(|| split.get(&id).map(Vec::as_slice).unwrap_or_default());
+                let Some(parts) = class.part_shares(ours) else {
+                    return Ok(None);
                 };
-                let mut any = false;
+                let (mut kept_parts, mut kept_cents) = (0, 0);
                 for (flow, share) in parts {
                     if keeps(filter, flow, &class.merchant) {
-                        any = true;
+                        kept_parts += 1;
+                        kept_cents += share;
                         if counts {
                             sums.add(flow, share);
                         }
                     }
                 }
-                if !any {
+                if kept_parts == 0 {
                     continue;
+                }
+                if with_rows && kept_parts < class.parts.len() {
+                    shown.insert(id, kept_cents);
                 }
             }
             total += 1;
@@ -1777,6 +1953,10 @@ impl Vault {
                     params_from_iter(args.iter().map(|b| b.as_ref())),
                     None,
                 )?;
+                for t in &mut txs {
+                    // parts of both signs can add up to the whole amount: then nothing to show
+                    t.shown_cents = shown.get(&t.id).copied().filter(|c| *c != t.amount_cents);
+                }
             }
         }
         Ok(Some(sums.page(txs, total)))
@@ -1797,7 +1977,7 @@ impl Vault {
         let mut txs: Vec<Booking> = Vec::new();
         let mut total = 0usize;
         let totals = totals_set(db, filter)?;
-        self.visit_bookings(db, filter, |parts, t| {
+        self.visit_bookings(db, filter, |parts, mut t| {
             // `parts`: the booking's flow and share (the full amount, or with a category
             // filter only the split parts of that category), or each kept part of a split
             // booking (#1662). Only accounts of the totals set (#337) contribute to the
@@ -1820,6 +2000,10 @@ impl Vault {
                 || (filter.whole_days
                     && txs.last().is_some_and(|l| l.booking_date == t.booking_date));
             if in_page {
+                if parts.len() < t.split_count as usize {
+                    let cents: i64 = parts.iter().map(|(_, share)| share).sum();
+                    t.shown_cents = (cents != t.amount_cents).then_some(cents);
+                }
                 txs.push(t);
             }
             total += 1;
@@ -1852,23 +2036,28 @@ fn totals_set(
 
 #[uniffi::export]
 impl Vault {
-    /// Manual categorisation (wins over rules). `None` = uncategorised.
+    /// Manual categorisation (wins over rules). `None` = uncategorised. A split booking gets
+    /// no category of its own (#1662): its parts carry them, so this is refused; the apps ask
+    /// and call `replace_split_with_category`.
     pub fn set_transaction_category(
         &self,
         transaction_id: i64,
         category_id: Option<i64>,
     ) -> Result<(), CoreError> {
         let db = self.db()?;
-        let n = db.execute(
-            "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END, category_ms = ?3 WHERE id = ?2",
-            params![category_id, transaction_id, crate::dates::now_ms()],
-        )?;
-        if n == 0 {
-            return Err(CoreError::NotFound {
-                what: trf("Buchung {0}", &[&transaction_id]),
-            });
+        if category_id.is_some() {
+            let split: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)",
+                [transaction_id],
+                |r| r.get(0),
+            )?;
+            if split {
+                return Err(CoreError::invalid(tr(
+                    "Die Buchung ist aufgeteilt; ihre Teile haben eigene Kategorien. Entfernen Sie die Aufteilung, um ihr eine Kategorie zu geben.",
+                )));
+            }
         }
-        Ok(())
+        write_manual_category(&db, transaction_id, category_id)
     }
 
     /// Booking day of one booking ("2026-11-09"); `None` if it does not exist.
@@ -2231,6 +2420,37 @@ mod paging_tests {
     }
 
     #[test]
+    fn uncategorized_archive_filter_checks_the_loan_match_owner() {
+        let (v, p) = demo();
+        let accounts = v.list_accounts().unwrap();
+        let id = |name: &str| accounts.iter().find(|a| a.name == name).unwrap().id;
+        let (checking, loan) = (id("Musterbank Girokonto"), id("Immobilien-Darlehen"));
+        let mut filter = BookingFilter {
+            account_ids: vec![loan],
+            ..Default::default()
+        };
+        let loan_page = v.list_transactions(filter.clone()).unwrap();
+        let installment = loan_page
+            .transactions
+            .iter()
+            .find(|b| b.account_id == checking)
+            .unwrap();
+        v.set_transaction_category(installment.id, None).unwrap();
+        v.set_account_archived(checking, true).unwrap();
+
+        filter.uncategorized_only = true;
+        let included = v.list_transactions(filter.clone()).unwrap();
+        assert!(included.transactions.iter().any(|b| b.id == installment.id));
+
+        filter.exclude_archived_accounts = true;
+        let hidden = v.list_transactions(filter.clone()).unwrap();
+        assert!(hidden.transactions.iter().all(|b| b.account_id != checking));
+        assert!(hidden.total_count < included.total_count);
+        assert_eq!(v.count_transactions(filter).unwrap(), hidden.total_count);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
     fn mark_all_checked_by_filter_and_undo() {
         let (v, p) = demo();
         let unchecked = BookingFilter {
@@ -2359,7 +2579,9 @@ mod paging_tests {
         let open: Vec<_> = all
             .transactions
             .iter()
-            .filter(|b| b.category_id.is_none() && b.flow != FlowKind::Transfer)
+            .filter(|b| {
+                b.category_id.is_none() && b.split_count == 0 && b.flow != FlowKind::Transfer
+            })
             .collect();
         let unc = BookingFilter {
             uncategorized_only: true,
@@ -2598,6 +2820,16 @@ mod own_transfer_tests {
             .flow
     }
 
+    fn transfer_reason_of(v: &Vault, id: i64) -> Option<TransferReason> {
+        v.list_transactions(BookingFilter::default())
+            .unwrap()
+            .transactions
+            .into_iter()
+            .find(|b| b.id == id)
+            .unwrap()
+            .transfer_reason
+    }
+
     #[test]
     fn imported_moneymoney_security_purchases_are_investments_on_read() {
         let (_dir, v, ids) = vault_with(&[
@@ -2778,9 +3010,86 @@ mod own_transfer_tests {
     fn uncategorised_booking_between_own_accounts_is_a_transfer() {
         let (_d, v, ids) = vault_with(&[("Papa", 500_00, "Taschengeld", None)]);
         assert_eq!(flow_of(&v, ids[0]), FlowKind::Transfer);
+        assert_eq!(
+            transfer_reason_of(&v, ids[0]),
+            Some(TransferReason::OwnAccount)
+        );
         let page = v.list_transactions(BookingFilter::default()).unwrap();
         assert_eq!(page.income_cents, 0);
         assert_eq!(page.flow.income_cents, 0);
+    }
+
+    /// #2211 pilot: the reason names the mechanism, not the words on screen. Renaming a
+    /// category that carries the neutral role must change neither the flow nor the reason —
+    /// so every front end can render `NeutralCategory` without reading the category's name.
+    #[test]
+    fn renamed_neutral_category_keeps_flow_and_reason() {
+        let (_d, v, ids) = vault_with(&[("Papa", 500_00, "x", Some("Umbuchung"))]);
+        let cat = v
+            .list_categories(None, None)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.name == "Umbuchung")
+            .unwrap();
+        v.set_category_role(cat.id, Some(CategoryRole::Neutral))
+            .unwrap();
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Transfer);
+        assert_eq!(
+            transfer_reason_of(&v, ids[0]),
+            Some(TransferReason::NeutralCategory)
+        );
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE categories SET name = 'Hin und Her' WHERE id = ?1",
+                rusqlite::params![cat.id],
+            )
+            .unwrap();
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Transfer);
+        assert_eq!(
+            transfer_reason_of(&v, ids[0]),
+            Some(TransferReason::NeutralCategory)
+        );
+    }
+
+    /// A foreign IBAN and no category: only the booking's words make it a transfer, and that
+    /// mechanism is what the front end gets to render.
+    #[test]
+    fn transfer_wording_alone_reports_a_text_hint() {
+        let (_d, v, ids) = vault_with(&[("Vermieter", -900_00, "Umbuchung Miete", None)]);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET counterparty_iban = 'DE75512108001245126199' \
+                 WHERE id = ?1",
+                rusqlite::params![ids[0]],
+            )
+            .unwrap();
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Transfer);
+        assert_eq!(
+            transfer_reason_of(&v, ids[0]),
+            Some(TransferReason::TextHint)
+        );
+    }
+
+    /// "Kreditkartenabrechnung" is a transfer for a different reason than "Umbuchung": the
+    /// settled card. The variants stay apart so the UI can say which one it is.
+    #[test]
+    fn card_settlement_reports_its_own_reason() {
+        let (_d, v, ids) = vault_with(&[("Visa", -1200_00, "Kreditkartenabrechnung 12/26", None)]);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET counterparty_iban = 'DE75512108001245126199' \
+                 WHERE id = ?1",
+                rusqlite::params![ids[0]],
+            )
+            .unwrap();
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Transfer);
+        assert_eq!(
+            transfer_reason_of(&v, ids[0]),
+            Some(TransferReason::CardSettlement)
+        );
     }
 
     #[test]
@@ -2788,6 +3097,7 @@ mod own_transfer_tests {
         let (_d, v, ids) =
             vault_with(&[("Papa", 500_00, "Taschengeld", Some("Sonstige Einnahmen"))]);
         assert_eq!(flow_of(&v, ids[0]), FlowKind::Income);
+        assert_eq!(transfer_reason_of(&v, ids[0]), None);
         let f = v.selection_flow(vec![], None, None).unwrap();
         assert_eq!(f.income_cents, 500_00);
         let page = v.list_transactions(BookingFilter::default()).unwrap();
@@ -3072,6 +3382,13 @@ mod list_cache_tests {
         assert_eq!(light.perk_cents, full.perk_cents, "{filter:?}");
         let flows = |p: &BookingPage| p.transactions.iter().map(|b| b.flow).collect::<Vec<_>>();
         assert_eq!(flows(&light), flows(&full), "{filter:?}");
+        let shown = |p: &BookingPage| {
+            p.transactions
+                .iter()
+                .map(|b| b.shown_cents)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&light), shown(&full), "{filter:?}");
         let cats = |p: &BookingPage| {
             p.transactions
                 .iter()
@@ -3092,7 +3409,7 @@ mod list_cache_tests {
         id
     }
 
-    /// The newest EUR purchase over 10 € that counts as spending and is not split yet.
+    /// The newest booked EUR purchase over 10 € that counts as spending and is not split yet.
     fn purchase(v: &Vault) -> Booking {
         v.list_transactions(BookingFilter::default())
             .unwrap()
@@ -3103,6 +3420,7 @@ mod list_cache_tests {
                     && b.flow == FlowKind::Consumption
                     && b.currency == "EUR"
                     && b.split_count == 0
+                    && !b.is_pending
             })
             .unwrap()
     }
@@ -3173,6 +3491,103 @@ mod list_cache_tests {
         same(&v, paged(all()));
         same(&v, paged(only(lent)));
         same(&v, paged(only(own)));
+    }
+
+    #[test]
+    fn tag_totals_and_the_dashboard_count_the_parts_of_a_split_booking() {
+        let (v, _dir) = demo("split-totals");
+        let b = purchase(&v);
+        let tag = v.create_tag("Geteilt".into(), String::new()).unwrap().id;
+        v.set_booking_tags(b.id, vec![tag]).unwrap();
+        let (own, depot) = (
+            category(&v, "Mein Anteil", None),
+            category(&v, "Depot", Some(CategoryRole::Investment)),
+        );
+        let month = |v: &Vault| {
+            v.investment_dashboard(12)
+                .unwrap()
+                .monthly
+                .into_iter()
+                .find(|m| b.booking_date.starts_with(&m.month))
+                .unwrap()
+        };
+        let before = month(&v);
+        let (half, rest) = split(&v, &b, own, depot);
+        // the dashboard's month: the depot half is invested, not spent
+        let after = month(&v);
+        assert_eq!(before.consumption_cents - after.consumption_cents, -rest);
+        assert_eq!(after.investment_cents - before.investment_cents, -rest);
+        // a tag counts the booking where one of its parts belongs, with those parts only
+        let row = |scope, category_id| {
+            v.tag_totals(BookingFilter {
+                scope,
+                category_id,
+                ..Default::default()
+            })
+            .unwrap()
+            .into_iter()
+            .find(|t| t.tag_id == Some(tag))
+            .map(|t| (t.booking_count, t.sum_cents))
+        };
+        assert_eq!(row(BookingScope::All, None), Some((1, b.amount_cents)));
+        assert_eq!(row(BookingScope::Everyday, None), Some((1, half)));
+        assert_eq!(row(BookingScope::Investments, None), Some((1, rest)));
+        assert_eq!(row(BookingScope::Everyday, Some(depot)), None);
+        assert_eq!(row(BookingScope::Investments, Some(depot)), Some((1, rest)));
+    }
+
+    #[test]
+    fn the_dashboard_months_leave_out_parts_in_other_currencies() {
+        let (v, _dir) = demo("split-usd");
+        // a dollar cash account with one payment on the day of a recent euro purchase
+        let date = purchase(&v).booking_date;
+        let usd = v
+            .create_offline_account(
+                "Dollar".into(),
+                crate::models::AccountKind::Cash,
+                "USD".into(),
+                0,
+            )
+            .unwrap();
+        let id = v
+            .save_manual_booking(
+                usd,
+                None,
+                crate::offline::ManualBookingSetup {
+                    booking_date: date,
+                    amount_cents: -30_00,
+                    counterparty: "Diner".into(),
+                    purpose: String::new(),
+                    category_id: None,
+                    note: String::new(),
+                },
+            )
+            .unwrap();
+        let b = v
+            .list_transactions(BookingFilter::default())
+            .unwrap()
+            .transactions
+            .into_iter()
+            .find(|b| b.id == id)
+            .unwrap();
+        assert_eq!(b.currency, "USD");
+        let month = |v: &Vault| {
+            v.investment_dashboard(120)
+                .unwrap()
+                .monthly
+                .into_iter()
+                .find(|m| b.booking_date.starts_with(&m.month))
+                .map(|m| (m.consumption_cents, m.investment_cents, m.income_cents))
+                .unwrap()
+        };
+        let before = month(&v);
+        let (own, depot) = (
+            category(&v, "Mein Anteil", None),
+            category(&v, "Depot", Some(CategoryRole::Investment)),
+        );
+        split(&v, &b, own, depot);
+        // dollars never enter the euro fields, whole or in parts (#569)
+        assert_eq!(month(&v), before);
     }
 
     #[test]
@@ -3267,44 +3682,226 @@ mod list_cache_tests {
         );
     }
 
+    /// A loan of 1,000 € with `match_expr`.
+    fn loan(v: &Vault, match_expr: &str) -> i64 {
+        v.create_manual_loan(crate::loans::LoanSetup {
+            name: "Kredit".into(),
+            original_cents: None,
+            anchor_date: "2026-01-01".into(),
+            anchor_balance_cents: 1_000_00,
+            interest_rate_ppm: None,
+            match_expr: match_expr.into(),
+        })
+        .unwrap()
+    }
+
+    fn linked(v: &Vault, id: i64) -> Option<bool> {
+        v.list_loan_links()
+            .unwrap()
+            .into_iter()
+            .find(|l| l.transaction_id == id)
+            .map(|l| l.by_rule)
+    }
+
     #[test]
-    fn a_loan_link_counts_for_the_whole_booking_not_for_its_parts() {
+    fn a_split_booking_and_a_loan_link_exclude_each_other() {
         let (v, _dir) = demo("split-loan");
         let b = purchase(&v);
-        let loan = v
-            .create_manual_loan(crate::loans::LoanSetup {
-                name: "Kredit".into(),
-                original_cents: None,
-                anchor_date: "2026-01-01".into(),
-                anchor_balance_cents: 1_000_00,
-                interest_rate_ppm: None,
-                match_expr: String::new(),
-            })
-            .unwrap();
-        let all = BookingFilter::default;
-        let before = flow_of(&v, all());
-        v.set_booking_loan(b.id, Some(loan)).unwrap();
-        let linked = flow_of(&v, all());
-        assert_eq!(
-            before.consumption_cents - linked.consumption_cents,
-            -b.amount_cents
-        );
         let (own, lent) = (
             category(&v, "Mein Anteil", None),
             category(&v, "Ausgelegt", Some(CategoryRole::Neutral)),
         );
-        let (half, _) = split(&v, &b, own, lent);
-        // the parts count by their categories; the booking as a whole stays a loan payment
-        assert_eq!(
-            flow_of(&v, all()).consumption_cents - linked.consumption_cents,
-            -half
+        // linked by hand: one whole loan payment, which can't be split until it is unlinked
+        let by_hand = loan(&v, "");
+        v.set_booking_loan(b.id, Some(by_hand)).unwrap();
+        let parts = |a, b2| {
+            let part = |category_id, amount_cents| TransactionSplitInput {
+                uuid: None,
+                category_id: Some(category_id),
+                amount_cents,
+                note: String::new(),
+            };
+            vec![
+                part(a, b.amount_cents / 2),
+                part(b2, b.amount_cents - b.amount_cents / 2),
+            ]
+        };
+        assert!(v.set_transaction_splits(b.id, parts(own, lent)).is_err());
+        v.set_booking_loan(b.id, None).unwrap();
+        split(&v, &b, own, lent);
+        // and a split booking is linked to no loan, by hand or by an expression
+        assert!(v.set_booking_loan(b.id, Some(by_hand)).is_err());
+        v.update_transaction_text(b.id, b.counterparty.clone(), "Rate KR-4711".into())
+            .unwrap();
+        loan(&v, "KR-4711");
+        v.apply_rules(false).unwrap();
+        assert_eq!(linked(&v, b.id), None);
+        // once the split is gone, the expression links it again at once, not only with the next
+        // rules run (CodeRabbit #2374)
+        v.set_transaction_splits(b.id, vec![]).unwrap();
+        assert_eq!(linked(&v, b.id), Some(true));
+        // splitting drops that link: the parts count by their categories
+        split(&v, &b, own, lent);
+        assert_eq!(linked(&v, b.id), None);
+        // … and replacing the split with a category brings it back too
+        v.replace_split_with_category(b.id, Some(own)).unwrap();
+        assert_eq!(linked(&v, b.id), Some(true));
+        split(&v, &b, own, lent);
+        same(&v, paged(BookingFilter::default()));
+    }
+
+    #[test]
+    fn a_split_booking_has_no_category_of_its_own() {
+        let (v, _dir) = demo("split-category");
+        let b = purchase(&v);
+        let (own, lent) = (
+            category(&v, "Mein Anteil", None),
+            category(&v, "Ausgelegt", Some(CategoryRole::Neutral)),
         );
-        let shown = v.list_transactions(all()).unwrap().transactions;
-        assert_eq!(
-            shown.iter().find(|t| t.id == b.id).map(|t| t.flow),
-            Some(FlowKind::Loan)
+        v.set_transaction_category(b.id, Some(own)).unwrap();
+        let row = |v: &Vault| {
+            v.list_transactions(BookingFilter::default())
+                .unwrap()
+                .transactions
+                .into_iter()
+                .find(|t| t.id == b.id)
+                .unwrap()
+        };
+        // splitting takes the booking's own category: the parts carry them
+        split(&v, &b, own, lent);
+        assert_eq!(row(&v).category_id, None);
+        assert_eq!(row(&v).category_source, CategorySource::None);
+        // a category for the whole booking only replaces the split, in one step
+        assert!(v.set_transaction_category(b.id, Some(own)).is_err());
+        v.set_transaction_category(b.id, None).unwrap();
+        v.replace_split_with_category(b.id, Some(lent)).unwrap();
+        assert!(v.list_transaction_splits(b.id).unwrap().is_empty());
+        assert_eq!(row(&v).category_id, Some(lent));
+        assert_eq!(row(&v).category_source, CategorySource::Manual);
+    }
+
+    /// CodeRabbit #2374: replacing a split with a deleted category is refused and keeps the parts.
+    #[test]
+    fn a_split_is_not_replaced_with_a_deleted_category() {
+        let (v, _dir) = demo("split-deleted-category");
+        let b = purchase(&v);
+        let (own, lent) = (
+            category(&v, "Mein Anteil", None),
+            category(&v, "Ausgelegt", Some(CategoryRole::Neutral)),
         );
-        same(&v, paged(all()));
+        split(&v, &b, own, lent);
+        let gone = category(&v, "Weg", None);
+        v.delete_category(gone).unwrap();
+        assert!(v.replace_split_with_category(b.id, Some(gone)).is_err());
+        assert_eq!(v.list_transaction_splits(b.id).unwrap().len(), 2);
+        v.replace_split_with_category(b.id, Some(own)).unwrap();
+        assert!(v.list_transaction_splits(b.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_pending_booking_is_not_split() {
+        let (v, _dir) = demo("split-pending");
+        let b = purchase(&v);
+        let part = |amount_cents| TransactionSplitInput {
+            uuid: None,
+            category_id: None,
+            amount_cents,
+            note: String::new(),
+        };
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET external_id = 'pending-e2e-1' WHERE id = ?1",
+                [b.id],
+            )
+            .unwrap();
+        let half = b.amount_cents / 2;
+        let err = v
+            .set_transaction_splits(b.id, vec![part(half), part(b.amount_cents - half)])
+            .unwrap_err();
+        // refused for being pending, not for the parts
+        assert!(err.to_string().contains("Vorgemerkte"), "{err}");
+    }
+
+    #[test]
+    fn older_split_bookings_lose_their_category_and_loan_link() {
+        let (v, _dir) = demo("split-repair");
+        let b = purchase(&v);
+        let (own, lent) = (
+            category(&v, "Mein Anteil", None),
+            category(&v, "Ausgelegt", Some(CategoryRole::Neutral)),
+        );
+        let by_hand = loan(&v, "");
+        v.set_booking_loan(b.id, Some(by_hand)).unwrap();
+        // what an older version or another device's merge could leave: a manual category and
+        // a manual loan link next to a split
+        {
+            let db = v.db().unwrap();
+            let half = b.amount_cents / 2;
+            for (pos, (cat, cents)) in [(own, half), (lent, b.amount_cents - half)]
+                .into_iter()
+                .enumerate()
+            {
+                db.execute(
+                    "INSERT INTO transaction_splits(transaction_id, category_id, amount_cents, uuid, position)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![b.id, cat, cents, format!("part-{pos}"), pos as i64],
+                )
+                .unwrap();
+            }
+            db.execute(
+                "UPDATE transactions SET category_id = ?2, category_source = 'manual', category_ms = 100, splits_ms = 500
+                  WHERE id = ?1",
+                params![b.id, own],
+            )
+            .unwrap();
+            crate::planning::enforce_split_rules(&db).unwrap();
+            // the cleared category takes the split's stamp: an older copy can't win a later merge
+            let stamp: i64 = db
+                .query_row(
+                    "SELECT category_ms FROM transactions WHERE id = ?1",
+                    [b.id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(stamp, 500);
+            // a category stamped after the split: past its own stamp, so a tie can't bring it back
+            db.execute(
+                "UPDATE transactions SET category_id = ?2, category_source = 'manual', category_ms = 600 WHERE id = ?1",
+                params![b.id, own],
+            )
+            .unwrap();
+            crate::planning::enforce_split_rules(&db).unwrap();
+            let stamp: i64 = db
+                .query_row(
+                    "SELECT category_ms FROM transactions WHERE id = ?1",
+                    [b.id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(stamp, 601);
+        }
+        let t = v
+            .list_transactions(BookingFilter::default())
+            .unwrap()
+            .transactions
+            .into_iter()
+            .find(|t| t.id == b.id)
+            .unwrap();
+        assert_eq!(t.category_id, None);
+        assert_ne!(t.flow, FlowKind::Loan);
+        assert_eq!(linked(&v, b.id), None);
+        // the link by hand became an exclusion: no expression of that loan links it again
+        let source: String = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT source FROM loan_links WHERE transaction_id = ?1",
+                [b.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(source, "excluded");
     }
 
     #[test]
@@ -3356,6 +3953,118 @@ mod list_cache_tests {
         ] {
             same(&v, paged(filter));
         }
+    }
+
+    #[test]
+    fn a_row_shows_the_parts_that_belong_where_it_is_listed() {
+        let (v, _dir) = demo("split-shown");
+        let b = purchase(&v);
+        let (own, depot) = (
+            category(&v, "Mein Anteil", None),
+            category(&v, "Depot", Some(CategoryRole::Investment)),
+        );
+        let (half, rest) = split(&v, &b, own, depot);
+        // the row of `b` on both paths: the light one (a page up to 5,000) and the full one
+        let shown = |filter: BookingFilter| {
+            let filter = BookingFilter {
+                limit: 5_000,
+                ..filter
+            };
+            let row = |p: BookingPage| {
+                let t = p.transactions.into_iter().find(|t| t.id == b.id).unwrap();
+                assert!(t.split_count >= 2);
+                t.shown_cents
+            };
+            let light = row(v.list_transactions(filter.clone()).unwrap());
+            let full = row(v.list_page_full(&v.db().unwrap(), &filter).unwrap());
+            assert_eq!(light, full, "{filter:?}");
+            light
+        };
+        let only = |category_id| BookingFilter {
+            category_id: Some(category_id),
+            ..Default::default()
+        };
+        let scoped = |scope| BookingFilter {
+            scope,
+            ..Default::default()
+        };
+        // filters that each part meets on its own show the parts that pass
+        assert_eq!(shown(only(own)), Some(half));
+        assert_eq!(shown(only(depot)), Some(rest));
+        assert_eq!(shown(scoped(BookingScope::Everyday)), Some(half));
+        assert_eq!(shown(scoped(BookingScope::Investments)), Some(rest));
+        // the account view and other filters show the whole booking, with its parts
+        assert_eq!(shown(BookingFilter::default()), None);
+        let row = v
+            .list_transactions(BookingFilter {
+                limit: 5_000,
+                ..Default::default()
+            })
+            .unwrap()
+            .transactions
+            .into_iter()
+            .find(|t| t.id == b.id)
+            .unwrap();
+        let parts: Vec<(Option<i64>, &str, i64)> = row
+            .parts
+            .iter()
+            .map(|p| (p.category_id, p.category_name.as_str(), p.amount_cents))
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                (Some(own), "Mein Anteil", half),
+                (Some(depot), "Depot", rest)
+            ]
+        );
+        assert_eq!(row.category_name, "Mein Anteil, Depot");
+        assert_eq!(
+            shown(BookingFilter {
+                account_ids: vec![b.account_id],
+                ..Default::default()
+            }),
+            None
+        );
+        // and so does a filter every part passes
+        split(&v, &b, own, own);
+        assert_eq!(shown(only(own)), None);
+        assert_eq!(shown(scoped(BookingScope::Everyday)), None);
+        // parts of both signs that add up to the whole amount: nothing to show either
+        let part = |category_id, amount_cents| TransactionSplitInput {
+            uuid: None,
+            category_id: Some(category_id),
+            amount_cents,
+            note: String::new(),
+        };
+        v.set_transaction_splits(
+            b.id,
+            vec![
+                part(own, b.amount_cents),
+                part(depot, -5_00),
+                part(depot, 5_00),
+            ],
+        )
+        .unwrap();
+        assert_eq!(shown(only(own)), None);
+        // a category an older version left next to the parts: the row names the parts
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET category_id = ?2, category_source = 'manual' WHERE id = ?1",
+                params![b.id, depot],
+            )
+            .unwrap();
+        let named = v
+            .list_transactions(BookingFilter {
+                limit: 5_000,
+                ..Default::default()
+            })
+            .unwrap()
+            .transactions
+            .into_iter()
+            .find(|t| t.id == b.id)
+            .unwrap();
+        assert_eq!(named.category_name, "Mein Anteil, Depot");
     }
 
     #[test]

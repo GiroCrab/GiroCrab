@@ -1434,6 +1434,8 @@ fn run(
     }
     // Rows without a MoneyMoney category get the regular rule treatment.
     Vault::apply_rules_inner(conn, true)?;
+    // a category of the export next to an existing split (#1662)
+    crate::planning::enforce_split_rules(conn)?;
     Ok(st)
 }
 
@@ -2061,6 +2063,7 @@ fn sample(r: &MmRow, i: i64, account_id: i64, merchants: &MerchantRules) -> Book
         merchant_hex_color: String::new(),
         payment_method: String::new(),
         flow: FlowKind::Consumption,
+        transfer_reason: None,
         clean_purpose: String::new(),
         account_kind: AccountKind::Checking,
         document_count: 0,
@@ -2081,6 +2084,8 @@ fn sample(r: &MmRow, i: i64, account_id: i64, merchants: &MerchantRules) -> Book
         refund_cents: 0,
         refunded_cents: 0,
         split_count: 0,
+        shown_cents: None,
+        parts: Vec::new(),
     };
     // preview of an import: no connection yet, a payment service reads as before
     let paypal = b.account_kind == AccountKind::PaymentService;

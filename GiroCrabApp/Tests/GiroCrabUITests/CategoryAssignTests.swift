@@ -19,7 +19,7 @@ final class CategoryAssignTests: XCTestCase {
     /// An uncategorised booking of a non-loan account and a category to give it.
     private func uncategorizedBooking() throws -> (Booking, GiroCrabCore.Category) {
         let loans = Set(model.allAccounts.filter { $0.kind == .loan }.map(\.id))
-        let b = try XCTUnwrap(model.bookings.first { $0.categoryId == nil && !loans.contains($0.accountId) })
+        let b = try XCTUnwrap(model.bookings.first { $0.categoryId == nil && $0.splitCount == 0 && !loans.contains($0.accountId) })
         let c = try XCTUnwrap(model.categories.first { $0.depth > 0 })
         return (b, c)
     }
@@ -81,7 +81,7 @@ final class CategoryAssignTests: XCTestCase {
     func testPickerAppliesCategoryToSelectionWhenClickedBookingAlreadyHasIt() throws {
         let clicked = try XCTUnwrap(model.bookings.first { $0.categoryId != nil })
         let category = try XCTUnwrap(clicked.categoryId)
-        let others = model.bookings.filter { $0.categoryId == nil }
+        let others = model.bookings.filter { $0.categoryId == nil && $0.splitCount == 0 }
         let selected = try XCTUnwrap(others.first)
         let outside = try XCTUnwrap(others.dropFirst().first)
         model.selectedBookingID = clicked.id
@@ -143,7 +143,7 @@ final class CategoryAssignTests: XCTestCase {
     /// The row menu and the drag act on the multiple selection only when the
     /// row is part of it.
     func testTargetsFollowTheMultipleSelection() {
-        let rows = Array(model.bookings.prefix(3))
+        let rows = Array(model.bookings.filter { $0.splitCount == 0 }.prefix(3))
         XCTAssertEqual(rows.count, 3)
         model.selectedBookingIDs = Set(rows.prefix(2).map(\.id))
         XCTAssertEqual(Set(model.categorizeTargets(for: rows[1]).map(\.id)), model.selectedBookingIDs)
@@ -151,17 +151,16 @@ final class CategoryAssignTests: XCTestCase {
     }
 
     func testNewSubcategoryIsAssignedToTheBookingsFromTheMenu() throws {
-        let rows = Array(model.bookings.prefix(3))
+        let rows = Array(model.bookings.filter { $0.splitCount == 0 }.prefix(3))
         XCTAssertEqual(rows.count, 3)
         let parent = try XCTUnwrap(model.categoryTree.first)
         let targets = Set(rows.prefix(2).map(\.id))
         model.selectedBookingIDs = targets
-        let request = NewCategoryRequest(parent: parent.id,
-                                         bookingIDs: model.categorizeTargets(for: rows[0]).map(\.id))
+        let request = NewCategoryRequest(parent: parent.id, bookings: model.categorizeTargets(for: rows[0]))
         // The request still targets the original rows if the selection changes.
         model.selectedBookingIDs = [rows[2].id]
         model.createCategory(name: "New menu category", parent: request.parent, symbol: "tag", color: "#123456",
-                             assigning: request.bookingIDs)
+                             assigning: request.bookings)
         let new = try XCTUnwrap(model.categories.first { $0.name == "New menu category" })
         XCTAssertEqual(new.parentId, parent.id)
         for id in targets {

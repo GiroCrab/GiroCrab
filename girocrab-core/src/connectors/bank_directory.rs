@@ -6,13 +6,16 @@
 //!  * `FinTs`  – FinTS 3.0 / HBCI, no third-party registration (`fints_directory`)
 //!  * `OwnApi` – the bank's own API: bunq, comdirect, Trade Republic, PayPal
 //!  * `Psd2`   – PSD2 via the user's Enable Banking application: a curated
-//!    catalog of popular DE/AT banks and fintechs, plus – when the
-//!    user's credentials are set – the full live `GET /aspsps` list.
+//!    catalog of popular DE/AT banks and fintechs, the European ASPSP
+//!    directory shipped in `data/psd2_directory.tsv` (searchable without
+//!    credentials, also by country), plus – when the user's credentials are
+//!    set – the full live `GET /aspsps` list.
 //!
 //! The curated PSD2 names are best effort: at connect time the connector asks
 //! the live ASPSP list for the exact spelling (`pick_aspsp_name`).
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 
 use super::enable_banking::{EnableBankingConnector, parse_aspsps};
 use super::fints_directory::{self, FinTsBankInfo, fold};
@@ -128,6 +131,96 @@ pub fn psd2_catalog() -> Vec<Psd2Bank> {
         psd2("N26 (Österreich)", "AT", "N26", None),
         psd2("Revolut (Österreich)", "AT", "Revolut", None),
     ]
+}
+
+const PSD2_DIRECTORY_TSV: &str = include_str!("../../data/psd2_directory.tsv");
+
+/// The ASPSPs Enable Banking listed when `data/psd2_directory.tsv` was
+/// generated (`examples/fetch_psd2_directory.rs`): (country, ASPSP). Lets the
+/// picker find European banks before the user has set up credentials (#2337).
+fn psd2_directory() -> &'static [(&'static str, &'static str)] {
+    static DIR: OnceLock<Vec<(&'static str, &'static str)>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        crate::data_tables::rows::<2>(PSD2_DIRECTORY_TSV)
+            .map(|[country, aspsp]| (country, aspsp))
+            .collect()
+    })
+}
+
+/// Countries of the PSD2 directory: (ISO code, German and English name,
+/// folded as by `fold`).
+const PSD2_COUNTRIES: &[(&str, &str)] = &[
+    ("AT", "osterreich oesterreich austria"),
+    ("BE", "belgien belgium"),
+    ("BG", "bulgarien bulgaria"),
+    ("CY", "zypern cyprus"),
+    ("DE", "deutschland germany"),
+    ("DK", "danemark daenemark denmark"),
+    ("EE", "estland estonia"),
+    ("ES", "spanien spain"),
+    ("FI", "finnland finland"),
+    ("FR", "frankreich france"),
+    ("GR", "griechenland greece"),
+    ("HR", "kroatien croatia"),
+    ("HU", "ungarn hungary"),
+    ("IE", "irland ireland"),
+    ("IS", "island iceland"),
+    ("IT", "italien italy"),
+    ("LI", "liechtenstein"),
+    ("LT", "litauen lithuania"),
+    ("LU", "luxemburg luxembourg"),
+    ("LV", "lettland latvia"),
+    ("MT", "malta"),
+    ("NL", "niederlande netherlands holland"),
+    ("NO", "norwegen norway"),
+    ("PL", "polen poland"),
+    ("PT", "portugal"),
+    ("RO", "rumanien rumaenien romania"),
+    ("SE", "schweden sweden"),
+    ("SI", "slowenien slovenia"),
+    ("SK", "slowakei slovakia"),
+];
+
+/// Country readings of the folded query words for the PSD2 group, most
+/// specific first, each with the words left over: a country name anywhere
+/// ("rumänien transilvania"), an ISO code as the whole query or, next to other
+/// words, as a weaker reading ("transilvania ro"). The caller falls back to the
+/// literal words when a reading finds nothing, since "de" is also a word in
+/// bank names.
+fn psd2_country_readings<'a>(words: &[&'a str]) -> Vec<(&'static str, Vec<&'a str>)> {
+    let iso = |w: &str| {
+        PSD2_COUNTRIES
+            .iter()
+            .find(|(cc, _)| cc.eq_ignore_ascii_case(w))
+            .map(|(cc, _)| *cc)
+    };
+    if let [w] = words
+        && let Some(cc) = iso(w)
+    {
+        return vec![(cc, Vec::new())];
+    }
+    let without = |i: usize| {
+        let mut rest = words.to_vec();
+        rest.remove(i);
+        rest
+    };
+    let mut out = Vec::new();
+    if let Some((i, cc)) = words.iter().enumerate().find_map(|(i, w)| {
+        PSD2_COUNTRIES
+            .iter()
+            .find(|(_, names)| names.split(' ').any(|n| n == *w))
+            .map(|(cc, _)| (i, *cc))
+    }) {
+        out.push((cc, without(i)));
+    }
+    if words.len() > 1 {
+        for (i, w) in words.iter().enumerate() {
+            if let Some(cc) = iso(w) {
+                out.push((cc, without(i)));
+            }
+        }
+    }
+    out
 }
 
 /// Banks with their own API: (connector, display name, extra search words).
@@ -281,6 +374,11 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str)> {
             ConnectorKind::BerghausCie,
             "Berghaus & Cie (Weindepot)",
             "berghaus berghauscie cie wein weine weindepot weininvestment wine fine wine",
+        ),
+        (
+            ConnectorKind::Raisin,
+            "Raisin / WeltSparen",
+            "raisin weltsparen raisin bank tagesgeld festgeld kuendigungsgeld sparen etf anlage",
         ),
         (
             ConnectorKind::SchwaebischHall,
@@ -496,16 +594,48 @@ pub fn search(
             out.push(own_result(kind, name));
         }
     }
-    let mut n = 0;
-    for b in merged_psd2(live_psd2) {
-        if n >= per_group_limit {
-            break;
-        }
-        if matches_all(&format!("{} {}", fold(&b.name), fold(&b.aspsp)), &words) {
-            out.push(psd2_result(b));
-            n += 1;
-        }
-    }
+    // PSD2: catalog and live list first. The shipped directory fills the
+    // gap when the query names a country or nothing else matched (#2337), so
+    // banks with their own login are not listed again for every country.
+    let merged = merged_psd2(live_psd2);
+    let key = |country: &str, aspsp: &str| (country.to_uppercase(), aspsp.to_lowercase());
+    let seen: HashSet<_> = merged.iter().map(|b| key(&b.country, &b.aspsp)).collect();
+    let directory: Vec<Psd2Bank> = psd2_directory()
+        .iter()
+        .filter(|(c, a)| !seen.contains(&key(c, a)))
+        .map(|(c, a)| psd2(a, c, a, None))
+        .collect();
+    let pick = |country: Option<&str>, words: &[&str]| -> Vec<Psd2Bank> {
+        let matches = |b: &Psd2Bank| {
+            country.is_none_or(|c| b.country.eq_ignore_ascii_case(c))
+                && matches_all(&format!("{} {}", fold(&b.name), fold(&b.aspsp)), words)
+        };
+        let offline = country.is_some() || (out.is_empty() && !merged.iter().any(matches));
+        merged
+            .iter()
+            .chain(directory.iter().filter(|_| offline))
+            .filter(|b| matches(b))
+            .take(per_group_limit)
+            .cloned()
+            .collect()
+    };
+    // a query that is exactly a bank's name ("bank austria") is that bank, not
+    // a country filter plus "bank"
+    let exact_name = merged
+        .iter()
+        .chain(directory.iter())
+        .any(|b| fold(&b.name) == q || fold(&b.aspsp) == q);
+    let readings = if exact_name {
+        Vec::new()
+    } else {
+        psd2_country_readings(&words)
+    };
+    let hits = readings
+        .iter()
+        .map(|(cc, rest)| pick(Some(cc), rest))
+        .find(|h| !h.is_empty())
+        .unwrap_or_else(|| pick(None, &words));
+    out.extend(hits.into_iter().map(psd2_result));
     out
 }
 
@@ -1176,5 +1306,104 @@ mod tests {
             ids(&search("62220000", vec![], 10)),
             vec!["api:schwaebischhall"]
         );
+    }
+
+    fn psd2_ids(r: &[BankSearchResult]) -> Vec<String> {
+        r.iter()
+            .filter(|b| b.mode == BankAccessMode::Psd2)
+            .map(|b| b.id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn european_psd2_banks_are_found_without_credentials() {
+        // #2337: no live list yet (no Enable Banking credentials)
+        let bt = "psd2:RO:Banca Transilvania";
+        assert_eq!(
+            psd2_ids(&search("banca transilvania", vec![], 10)),
+            vec![bt]
+        );
+        for country in ["Rumänien", "rumaenien", "Romania", "RO", "ro"] {
+            let r = search(country, vec![], 100);
+            assert!(psd2_ids(&r).contains(&bt.to_string()), "{country}");
+            let psd2 = r.iter().filter(|b| b.mode == BankAccessMode::Psd2);
+            assert!(psd2.into_iter().all(|b| b.country == "RO"), "{country}");
+        }
+        assert_eq!(
+            psd2_ids(&search("transilvania rumänien", vec![], 10)),
+            vec![bt]
+        );
+        // the catalog bank in another country, by naming the country
+        let r = search("revolut romania", vec![], 10);
+        assert_eq!(psd2_ids(&r), vec!["psd2:RO:Revolut"]);
+    }
+
+    #[test]
+    fn iso_code_works_next_to_other_words_with_literal_fallback() {
+        // "ro" narrows a combined query to Romania
+        let r = search("transilvania ro", vec![], 10);
+        assert_eq!(psd2_ids(&r), vec!["psd2:RO:Banca Transilvania"]);
+        // "de" inside a name is not read as Germany when that finds nothing
+        let live = vec![Psd2Bank {
+            name: "Banco de Prueba".into(),
+            country: "ES".into(),
+            aspsp: "Banco de Prueba".into(),
+            connector: None,
+            live: true,
+            tested: String::new(),
+        }];
+        let r = search("banco de prueba", live, 10);
+        assert_eq!(psd2_ids(&r), vec!["psd2:ES:Banco de Prueba"]);
+    }
+
+    #[test]
+    fn exact_bank_name_beats_country_alias() {
+        // "austria" is a country alias, but the whole query names a bank
+        let live = vec![Psd2Bank {
+            name: "Bank Austria".into(),
+            country: "AT".into(),
+            aspsp: "Bank Austria".into(),
+            connector: None,
+            live: true,
+            tested: String::new(),
+        }];
+        let r = search("bank austria", live, 10);
+        assert!(psd2_ids(&r).contains(&"psd2:AT:Bank Austria".to_string()));
+        // a combined query still filters by country
+        let r = search("revolut romania", vec![], 10);
+        assert_eq!(psd2_ids(&r), vec!["psd2:RO:Revolut"]);
+    }
+
+    #[test]
+    fn psd2_directory_fills_gaps_only() {
+        // a bank with its own login is not repeated for every country
+        assert_eq!(ids(&search("bunq", vec![], 10)), vec!["api:bunq"]);
+        // a live entry replaces its directory row instead of doubling it
+        let live = vec![Psd2Bank {
+            name: "Banca Transilvania".into(),
+            country: "RO".into(),
+            aspsp: "Banca Transilvania".into(),
+            connector: None,
+            live: true,
+            tested: String::new(),
+        }];
+        let r = search("rumänien transilvania", live, 10);
+        assert_eq!(psd2_ids(&r), vec!["psd2:RO:Banca Transilvania"]);
+    }
+
+    #[test]
+    fn psd2_directory_is_well_formed() {
+        use crate::data_tables::malformed_rows;
+        assert_eq!(malformed_rows(PSD2_DIRECTORY_TSV, 2, 2), Vec::<&str>::new());
+        let dir = psd2_directory();
+        assert!(dir.len() > 1000);
+        for (cc, aspsp) in dir {
+            // every country is searchable by name
+            assert!(PSD2_COUNTRIES.iter().any(|(c, _)| c == cc), "{cc}");
+            assert!(!aspsp.trim().is_empty());
+            let a = aspsp.to_lowercase();
+            // Advanzia fails on Enable Banking (see above), no test banks
+            assert!(!a.contains("advanzia") && !a.contains("sandbox") && !a.contains("mock"));
+        }
     }
 }

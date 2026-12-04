@@ -471,7 +471,14 @@ fun GiroCrabRoot(
                           )
                         }
                         MainTab.Analytics -> AnalyticsScreen(state, vm, onShowBookings = { tab = MainTab.Bookings })
-                        MainTab.Payments -> PaymentsScreen(state = state, onSubmitTransfer = vm::submitTransfer)
+                        MainTab.Payments -> PaymentsScreen(
+                            state = state,
+                            onSubmitTransfer = vm::startTransfer,
+                            onSubmitTransferCode = vm::submitTransferCode,
+                            onConfirmTransferPayee = vm::confirmTransferPayee,
+                            onCancelTransfer = vm::cancelTransfer,
+                            onDismissTransfer = vm::dismissTransfer,
+                        )
                         MainTab.Portfolio -> Column(Modifier.fillMaxSize()) {
                           AccountsWealthToggle(portfolio = true, onSelect = { tab = if (it) MainTab.Portfolio else MainTab.Accounts })
                           PortfolioAndAssetsScreen(
@@ -532,9 +539,11 @@ private fun RulesListDialog(state: de.girocrab.app.model.AppUiState, vm: AppView
         RuleEditorDialog(
             state = state,
             initial = editing,
-            onDismiss = { creating = false; editing = null },
-            onSave = vm::upsertRule,
-            onApplyUncategorized = vm::applyRuleToUncategorized,
+            onDismiss = { creating = false; editing = null; vm.clearRulePreview() },
+            // Saving and applying are core calls; the reload behind them is what the list shows.
+            onSave = { vm.saveRule(it) },
+            onApplyUncategorized = { vm.applyRuleToUncategorized(it) },
+            onPreview = { vm.previewRule(it) },
         )
         return
     }
@@ -545,19 +554,33 @@ private fun RulesListDialog(state: de.girocrab.app.model.AppUiState, vm: AppView
             androidx.compose.foundation.lazy.LazyColumn {
                 items(state.data.rules, key = { it.id }) { r ->
                     androidx.compose.material3.ListItem(
-                        modifier = Modifier.clickable { editing = r },
-                        headlineContent = { Text("${r.field.name} ${r.matchKind.name} „${r.pattern}“") },
-                        supportingContent = { Text(vm.category(r.categoryId)?.name ?: "–") },
+                        modifier = Modifier.clickable { vm.clearRulePreview(); editing = r },
+                        headlineContent = { Text(r.name) },
+                        supportingContent = {
+                            Text("${r.field.name} ${r.matchKind.name} „${r.pattern}“ · ${vm.category(r.categoryId)?.name ?: "–"}")
+                        },
                         trailingContent = {
-                            androidx.compose.material3.IconButton(onClick = { vm.deleteRule(r.id) }) {
-                                Icon(Icons.Default.Delete, "Löschen")
+                            androidx.compose.foundation.layout.Row(
+                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                            ) {
+                                // The core counts what the rule categorised (`match_count`).
+                                Text("${r.matchCount}", style = MaterialTheme.typography.labelMedium)
+                                androidx.compose.material3.IconButton(onClick = { vm.deleteRule(r.id) }) {
+                                    Icon(Icons.Default.Delete, "Löschen")
+                                }
                             }
                         },
                     )
                 }
             }
         },
-        confirmButton = { androidx.compose.material3.TextButton(onClick = { creating = true }) { Text("Neue Regel") } },
+        confirmButton = {
+            androidx.compose.foundation.layout.Row {
+                // The core applies every enabled rule; a demo vault has no core and says so.
+                androidx.compose.material3.TextButton(onClick = { vm.applyRules() }) { Text("Alle anwenden") }
+                androidx.compose.material3.TextButton(onClick = { vm.clearRulePreview(); creating = true }) { Text("Neue Regel") }
+            }
+        },
         dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Fertig") } },
     )
 }

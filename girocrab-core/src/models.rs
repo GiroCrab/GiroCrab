@@ -50,6 +50,8 @@ pub enum ConnectorKind {
     UnionInvestment,
     /// Berghaus & Cie wine investment portal, authenticated inside the embedded browser.
     BerghausCie,
+    /// Raisin / WeltSparen portal (call and fixed-term deposits, investments), authenticated inside the embedded browser.
+    Raisin,
     /// easybank (formerly Barclays Deutschland) credit cards and statements, see #209.
     Easybank,
     /// Alte Leipziger (Bauspar) via the fin4u customer portal API
@@ -130,6 +132,7 @@ impl ConnectorKind {
             ConnectorKind::AxaShareplan => "axashareplan",
             ConnectorKind::UnionInvestment => "unioninvestment",
             ConnectorKind::BerghausCie => "berghauscie",
+            ConnectorKind::Raisin => "raisin",
             ConnectorKind::Easybank => "easybank",
             ConnectorKind::AlteLeipziger => "fin4u",
             ConnectorKind::VolkswagenBank => "volkswagenbank",
@@ -206,6 +209,7 @@ impl ConnectorKind {
             ConnectorKind::AxaShareplan,
             ConnectorKind::UnionInvestment,
             ConnectorKind::BerghausCie,
+            ConnectorKind::Raisin,
             ConnectorKind::Easybank,
             ConnectorKind::AlteLeipziger,
             ConnectorKind::VolkswagenBank,
@@ -455,6 +459,10 @@ pub struct Account {
     /// Original loan amount ("Ursprünglicher Kreditbetrag", positive cents).
     /// Auto-derived from statement history, editable by the user.
     pub initial_balance_cents: Option<i64>,
+    /// Credit line the card issuer reports (positive cents), `None` = unknown (#1143).
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub credit_limit_cents: Option<i64>,
     /// User-defined group ("Nach Gruppe" view); `None` = "Ohne Gruppe".
     pub user_group_uuid: Option<String>,
     /// The account's own switch for the overall money totals (#337): whether
@@ -605,14 +613,16 @@ impl CategoryRole {
 
     /// Display name of the role, in the core's UI language.
     pub fn label(self) -> &'static str {
-        crate::i18n::tr(match self {
-            Self::Consumption => "Konsum",
-            Self::Income => "Einkommen",
-            Self::Salary => "Gehalt",
-            Self::Investment => "Investment",
-            Self::Loan => "Darlehen",
-            Self::Neutral => "Neutral",
-        })
+        use crate::i18n::tr;
+        // A literal per `tr` call, so the English-coverage test in i18n.rs finds each name.
+        match self {
+            Self::Consumption => tr("Konsum"),
+            Self::Income => tr("Einkommen"),
+            Self::Salary => tr("Gehalt"),
+            Self::Investment => tr("Investment"),
+            Self::Loan => tr("Darlehen"),
+            Self::Neutral => tr("Neutral"),
+        }
     }
 
     /// Whether choosing the role changes how bookings count. `Income` and `Salary`
@@ -747,6 +757,10 @@ pub struct Booking {
     /// "Kartenzahlung", "Lastschrift", "Sparplan", …
     pub payment_method: String,
     pub flow: crate::merchants::FlowKind,
+    /// Why the core counts this booking as a transfer (#2211); `None` for every other flow.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub transfer_reason: Option<crate::merchants::TransferReason>,
     /// Purpose without SEPA keys / terminal codes.
     pub clean_purpose: String,
     pub account_kind: AccountKind,
@@ -795,6 +809,32 @@ pub struct Booking {
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub split_count: u32,
+    /// Under a filter each part of a split booking meets on its own (category, "Ohne
+    /// Kategorie", Alltag / Sparpläne; #1662), when only some parts do: what they add up
+    /// to, as the list's sums count it. The row then reads "−50 € von −150 €". `None`: the
+    /// whole booking counts. Set by `list_transactions` only.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub shown_cents: Option<i64>,
+    /// A split booking's parts in their order (#1662), for its row and details: wherever
+    /// bookings are read with their tags (lists, local interface, export). Empty for other
+    /// bookings.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub parts: Vec<BookingPart>,
+}
+
+/// One part of a split booking as its row lists it (#1662).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BookingPart {
+    pub category_id: Option<i64>,
+    /// "" = no category.
+    pub category_name: String,
+    pub category_color_hex: String,
+    pub category_symbol: String,
+    pub amount_cents: i64,
+    pub note: String,
 }
 
 /// Serde default of `Booking::refund_marker` (JSON front ends): no refund link.
@@ -917,6 +957,10 @@ pub struct BookingFilter {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub respect_in_total: bool,
+    /// Exclude bookings owned by archived accounts, including cross-account loan matches.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub exclude_archived_accounts: bool,
 }
 
 /// Serde default of [`Account::include_in_total`].
@@ -1441,6 +1485,18 @@ pub enum PeriodGranularity {
     Month,
     Quarter,
     Year,
+}
+
+/// A booking and its *effective contribution* to a cashflow bar.
+///
+/// The contribution uses the same net-refund share, account eligibility,
+/// currency selection and flow classification as `cashflow_by_period`.
+/// Expense contributions are positive for spending and negative for refunds.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CashflowBooking {
+    pub booking: Booking,
+    pub contribution_cents: i64,
 }
 
 /// Income vs. expenses of one period ("2025-03", "2025-Q1", "2025").

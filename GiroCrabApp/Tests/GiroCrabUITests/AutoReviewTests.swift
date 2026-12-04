@@ -226,4 +226,25 @@ final class AutoReviewTests: XCTestCase {
         XCTAssertTrue(afterNextSwitch.isDisjoint(with: remaining))
     }
     #endif
+
+    /// Ende with „sofort“ reaches the oldest booking: no row on the way is selected and checked,
+    /// whose edit would reload the list and drop the rest still loading (#2372).
+    func testEndWithImmediateReviewReachesTheOldestBooking() async throws {
+        model.autoReviewDelay = .immediately
+        model.selectedBookingID = nil
+        var filter = model.currentFilter
+        filter.limit = 0
+        let oldest = try XCTUnwrap(try XCTUnwrap(model.vault).listTransactions(filter: filter).transactions.last)
+        model.appendPageSize = 7
+        model.listLimit = 20
+        model.reloadBookings()
+        // unchecked: selecting the last loaded row on the way would check it
+        if let last = model.bookings.last, last.checked { model.setChecked(false, for: last) }
+        for _ in 0..<300 where model.isReloadingList { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(model.hasMoreBookings)
+        model.moveSelectionToEnd()
+        for _ in 0..<300 where model.selectedBookingID != oldest.id { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.selectedBookingID, oldest.id)
+        XCTAssertFalse(model.hasMoreBookings)
+    }
 }

@@ -690,16 +690,18 @@ fn client() -> CoreResult<reqwest::Client> {
     let jar = Arc::new(reqwest::cookie::Jar::default());
     let base = url::Url::parse(BASE).map_err(|_| page_changed())?;
     jar.add_cookie_str("js=true; Path=/; Secure", &base);
-    Ok(reqwest::Client::builder()
-        .user_agent(concat!(
-            "GiroCrab/",
-            env!("CARGO_PKG_VERSION"),
-            " (open source; +https://github.com/)"
-        ))
-        .timeout(std::time::Duration::from_secs(60))
-        .cookie_provider(jar)
-        .redirect(super::same_host_redirects())
-        .build()?)
+    Ok(super::http::configure_reqwest(
+        reqwest::Client::builder()
+            .user_agent(concat!(
+                "GiroCrab/",
+                env!("CARGO_PKG_VERSION"),
+                " (open source; +https://github.com/)"
+            ))
+            .timeout(std::time::Duration::from_secs(60))
+            .cookie_provider(jar)
+            .redirect(super::same_host_redirects()),
+    )
+    .build()?)
 }
 
 impl FordMoneyConnector {

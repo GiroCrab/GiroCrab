@@ -245,6 +245,7 @@ mod tests {
             merchant_hex_color: String::new(),
             payment_method: String::new(),
             flow: FlowKind::Income,
+            transfer_reason: None,
             clean_purpose: String::new(),
             account_kind: AccountKind::Checking,
             document_count: 0,
@@ -265,6 +266,8 @@ mod tests {
             refund_cents: 0,
             refunded_cents: 0,
             split_count: 0,
+            shown_cents: None,
+            parts: Vec::new(),
         }
     }
 

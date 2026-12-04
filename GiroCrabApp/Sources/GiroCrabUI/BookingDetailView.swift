@@ -84,7 +84,7 @@ struct InspectorView: View {
                 }
             }
         }
-        .background(Theme.systemBackground)
+        .background(Theme.inspectorBackground)
     }
 
     private func visibleSections(for booking: Booking) -> [InspectorSection] {
@@ -164,11 +164,11 @@ struct ReceiptCard: View {
                 Image(systemName: "calendar").foregroundStyle(Theme.tertiary)
                 Text(DateText.long(booking.bookingDate))
                 Spacer()
-                FlowBadge(flow: booking.flow)
+                FlowBadge(flow: booking.flow, split: booking.splitCount > 0)
             }
             .appFont(.caption)
             .foregroundStyle(Theme.secondary)
-            if booking.flow == .transfer {
+            if booking.flow == .transfer, booking.splitCount == 0 {
                 // #574: why this booking counts as an internal transfer
                 let ownIban = !booking.counterpartyIban.isEmpty && model.accountsByID.values.contains {
                     $0.iban.replacingOccurrences(of: " ", with: "").caseInsensitiveCompare(booking.counterpartyIban.replacingOccurrences(of: " ", with: "")) == .orderedSame
@@ -538,18 +538,24 @@ struct SalaryCard: View {
     }
 }
 
+/// A split booking has no type of its own: its parts count by their categories (#1662).
 struct FlowBadge: View {
     let flow: FlowKind
+    var split = false
 
-    var body: some View {
-        let color: Color = switch flow {
+    private var color: Color {
+        if split { return Theme.secondary }
+        return switch flow {
         case .investment, .perk: Theme.invest
         case .income: Theme.inflow
         case .loan: Theme.loan
         case .transfer: Theme.secondary
         case .consumption: Theme.outflow
         }
-        Text(flow.label)
+    }
+
+    var body: some View {
+        Text(split ? String(localized: "Aufgeteilt") : flow.label)
             .appFont(.caption2, weight: .semibold)
             .foregroundStyle(color)
             .padding(.horizontal, 7).padding(.vertical, 2)
@@ -762,10 +768,20 @@ struct CategoryGridCard: View {
             // A late suggestion must not move the category grid under the pointer.
             suggestionBox
             #endif
+            if !booking.parts.isEmpty {
+                SplitPartList(booking: booking)
+            }
             Button { model.openSplit(booking) } label: {
-                Label("Umsatz aufteilen (Splitbuchung) …", systemImage: "arrow.triangle.branch").frame(maxWidth: .infinity)
+                let title: LocalizedStringKey = booking.splitCount > 0 ? "Aufteilung bearbeiten …" : "Umsatz aufteilen (Splitbuchung) …"
+                Label(title, systemImage: "arrow.triangle.branch").frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered).controlSize(.large)
+            // pending bookings and loan payments linked by hand can't be split (#1662)
+            .disabled(model.splitBlockReason(for: booking) != nil)
+            if let reason = model.splitBlockReason(for: booking) {
+                Text(reason).appFont(.caption2).foregroundStyle(Theme.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Button {
                 model.openRuleEditor(from: booking)
             } label: {

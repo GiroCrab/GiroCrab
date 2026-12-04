@@ -35,6 +35,16 @@ final class ICloudFolderMigrationTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: old.path))
     }
 
+    /// A test copy (`AppVariant`) never copies the official app's former folder.
+    func test_test_copy_leaves_the_former_folder_alone() throws {
+        try requireSnapshotName()
+        try put(snapshot, in: old, "data")
+        let r = ICloudFolderMigration.resolve(cloudDocs: root, migratesLegacy: false)
+        XCTAssertEqual(r.url, new)
+        XCTAssertFalse(r.didMigrate)
+        XCTAssertFalse(fm.fileExists(atPath: new.appendingPathComponent(snapshot).path))
+    }
+
     func test_migration_copies_and_keeps_old() throws {
         try requireSnapshotName()
         try put(snapshot, in: old, "data")

@@ -2878,8 +2878,13 @@ export component MainWindow inherits Window {
     if SettingsImportState.open: Dialog {
         dialog-width: 820px;
         SettingsImportPanel {
+            privacy: root.privacy || !root.unlocked;
             ink: Theme.text; muted: Theme.muted; line: Theme.border; accent: #2563eb; negative: Theme.negative;
-            close() => { SettingsImportState.open = false; root.refocus(); }
+            close() => {
+                SettingsImportState.open = false;
+                SettingsImportState.db-info-named = "";
+                root.refocus();
+            }
         }
     }
 

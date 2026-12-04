@@ -128,6 +128,7 @@ fn max_days(kind: ConnectorKind) -> i64 {
         | ConnectorKind::AxaShareplan
         | ConnectorKind::UnionInvestment
         | ConnectorKind::BerghausCie
+        | ConnectorKind::Raisin
         | ConnectorKind::Edenred
         | ConnectorKind::Bitcoin
         | ConnectorKind::GoAndGrow

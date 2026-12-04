@@ -191,22 +191,29 @@ pub fn series_key(b: &Booking) -> String {
 /// split or join one, and decisions stored under its key keep applying.
 pub(crate) fn series_key_with(b: &Booking, merchant_key: &str) -> String {
     let dir = if b.amount_cents < 0 { '-' } else { '+' };
-    if !b.counterparty_iban.trim().is_empty() {
+    let base = if !b.counterparty_iban.trim().is_empty() {
         let iban = normalize_iban(&b.counterparty_iban);
         let m = merchant_key;
         if !m.is_empty() && !m.starts_with("x:") {
-            return format!("{dir}iban:{iban}{MERCHANT_SEP}{m}");
+            format!("{dir}iban:{iban}{MERCHANT_SEP}{m}")
+        } else {
+            format!("{dir}iban:{iban}")
         }
-        return format!("{dir}iban:{iban}");
-    }
-    if !merchant_key.is_empty() {
-        return format!("{dir}m:{merchant_key}");
-    }
-    let name = b.counterparty.trim().to_lowercase();
-    if name.is_empty() {
-        String::new()
+    } else if !merchant_key.is_empty() {
+        format!("{dir}m:{merchant_key}")
     } else {
+        let name = b.counterparty.trim().to_lowercase();
+        if name.is_empty() {
+            return String::new();
+        }
         format!("{dir}n:{name}")
+    };
+    let cur = b.currency.trim();
+    if cur.is_empty() || cur.eq_ignore_ascii_case("EUR") {
+        base
+    } else {
+        // Non-EUR bookings never merge into a EUR series of the same payee (#569, #2335).
+        format!("{base}@{}", cur.to_ascii_uppercase())
     }
 }
 
@@ -214,6 +221,9 @@ pub(crate) fn series_key_with(b: &Booking, merchant_key: &str) -> String {
 /// for a key that names a merchant; an amount suffix (`#cents`) is kept.
 fn legacy_key(key: &str) -> Option<String> {
     let (head, tail) = key.split_once(MERCHANT_SEP)?;
+    if tail.contains('@') {
+        return None;
+    }
     let suffix = tail.find('#').map_or("", |i| &tail[i..]);
     Some(format!("{head}{suffix}"))
 }
@@ -614,11 +624,14 @@ fn ignored_series(bookings: &[Booking], stored: &HashMap<String, Stored>) -> Vec
 }
 
 /// What of `series` falls into the given month: booked bookings or open due dates.
+/// Totals follow `counts_in_sums(account_count, currency)` (#569, #2335): multi-account
+/// selections sum EUR only, a single account sums its own currency.
 fn month_items(
     series: &[RecurringSeries],
     bookings: &[Booking],
     year: i32,
     month: u32,
+    account_count: usize,
 ) -> RecurringMonthOverview {
     let mut ov = RecurringMonthOverview {
         year,
@@ -633,6 +646,10 @@ fn month_items(
     };
     let end = start.last_of_month();
     let prefix = format!("{year:04}-{month:02}");
+    let currency_of: HashMap<i64, &str> = bookings
+        .iter()
+        .map(|b| (b.id, b.currency.as_str()))
+        .collect();
     let in_month: Vec<&Booking> = bookings
         .iter()
         .filter(|b| b.booking_date.starts_with(&prefix))
@@ -665,7 +682,8 @@ fn month_items(
                     booking_id: Some(b.id),
                     amount_cents: b.amount_cents,
                 });
-                if b.amount_cents < 0 {
+                if b.amount_cents < 0 && crate::planning::counts_in_sums(account_count, &b.currency)
+                {
                     ov.booked_expense_cents = ov
                         .booked_expense_cents
                         .saturating_add(b.amount_cents.saturating_neg());
@@ -676,6 +694,8 @@ fn month_items(
         let Some(mut due) = parse_iso(&s.last_date) else {
             continue;
         };
+        let series_currency = currency_of.get(&s.last_booking_id).copied().unwrap_or("");
+        let counts = crate::planning::counts_in_sums(account_count, series_currency);
         // step forward from the last booking into the month (bounded loop)
         for _ in 0..400 {
             let Some(n) = next_after(due, s.interval, &s.custom_dates) else {
@@ -693,12 +713,14 @@ fn month_items(
                     booking_id: None,
                     amount_cents: s.amount_cents,
                 });
-                if s.amount_cents < 0 {
-                    ov.open_expense_cents = ov
-                        .open_expense_cents
-                        .saturating_add(s.amount_cents.saturating_neg());
-                } else {
-                    ov.open_income_cents = ov.open_income_cents.saturating_add(s.amount_cents);
+                if counts {
+                    if s.amount_cents < 0 {
+                        ov.open_expense_cents = ov
+                            .open_expense_cents
+                            .saturating_add(s.amount_cents.saturating_neg());
+                    } else {
+                        ov.open_income_cents = ov.open_income_cents.saturating_add(s.amount_cents);
+                    }
                 }
             }
         }
@@ -737,10 +759,11 @@ impl Vault {
         year: i32,
         month: u32,
     ) -> Result<RecurringMonthOverview, CoreError> {
+        let account_count = account_ids.len();
         let (bookings, today) = self.recurring_input(account_ids)?;
         let stored = load_stored(&*self.db()?)?;
         let series = build_series(&bookings, &stored, today);
-        Ok(month_items(&series, &bookings, year, month))
+        Ok(month_items(&series, &bookings, year, month, account_count))
     }
 
     /// `list_recurring`, `list_ignored_recurring` and `recurring_month` in one
@@ -751,11 +774,12 @@ impl Vault {
         year: i32,
         month: u32,
     ) -> Result<RecurringSnapshot, CoreError> {
+        let account_count = account_ids.len();
         let (bookings, today) = self.recurring_input(account_ids)?;
         let stored = load_stored(&*self.db()?)?;
         let series = build_series(&bookings, &stored, today);
         Ok(RecurringSnapshot {
-            month: month_items(&series, &bookings, year, month),
+            month: month_items(&series, &bookings, year, month, account_count),
             ignored: ignored_series(&bookings, &stored),
             series,
         })
@@ -1114,6 +1138,7 @@ mod tests {
             merchant_hex_color: String::new(),
             payment_method: String::new(),
             flow: FlowKind::Consumption,
+            transfer_reason: None,
             clean_purpose: String::new(),
             account_kind: AccountKind::Checking,
             document_count: 0,
@@ -1134,6 +1159,8 @@ mod tests {
             refund_cents: 0,
             refunded_cents: 0,
             split_count: 0,
+            shown_cents: None,
+            parts: Vec::new(),
         }
     }
 
@@ -1277,7 +1304,7 @@ mod tests {
         let s = build_series(&b, &HashMap::new(), today());
         assert_eq!(s.len(), 2, "{s:?}");
         assert!(s.iter().all(|x| x.amount_specific && x.occurrences == 4));
-        let ov = month_items(&s, &b, 2026, 11);
+        let ov = month_items(&s, &b, 2026, 11, 0);
         assert_eq!(ov.booked_expense_cents, 2_120);
         assert_eq!(ov.items.len(), 2);
         assert!(ov.items.iter().all(|i| i.booked));
@@ -1322,7 +1349,7 @@ mod tests {
                 .all(|x| x.amount_specific && x.base_key == s[0].base_key)
         );
         assert!(s[0].series_key.starts_with(&s[0].base_key) && s[0].series_key.contains('#'));
-        let ov = month_items(&s, &v, 2026, 11);
+        let ov = month_items(&s, &v, 2026, 11, 0);
         assert_eq!(ov.booked_expense_cents, 299);
         assert_eq!(ov.open_expense_cents, 1_299);
         let mut stored = HashMap::new();
@@ -1523,7 +1550,7 @@ mod tests {
             v.push(bk(20 + i as i64, d, 300_000, "DE77", "Arbeitgeber"));
         }
         let s = build_series(&v, &HashMap::new(), today());
-        let ov = month_items(&s, &v, 2026, 11);
+        let ov = month_items(&s, &v, 2026, 11, 0);
         assert_eq!(ov.items.len(), 3);
         assert_eq!(ov.booked_expense_cents, 95_000);
         assert_eq!(ov.open_expense_cents, 1_299);
@@ -1531,9 +1558,51 @@ mod tests {
         assert!(ov.items[0].booked);
         assert_eq!(ov.items[1].due_date, "2026-11-20");
         // next month: everything open
-        let dec = month_items(&s, &v, 2026, 12);
+        let dec = month_items(&s, &v, 2026, 12, 0);
         assert_eq!(dec.open_expense_cents, 96_299);
         assert!(dec.items.iter().all(|i| !i.booked));
+    }
+
+    #[test]
+    fn recurring_month_separates_currencies() {
+        let mut v = vec![
+            bk(1, "2026-09-03", -1_000, "", "StreamBox"),
+            bk(2, "2026-10-03", -1_000, "", "StreamBox"),
+            bk(3, "2026-11-03", -1_000, "", "StreamBox"),
+        ];
+        for (i, d) in ["2026-09-05", "2026-10-05", "2026-11-05"]
+            .iter()
+            .enumerate()
+        {
+            let mut b = bk(10 + i as i64, d, -2_500, "", "StreamBox");
+            b.currency = "USD".into();
+            v.push(b);
+        }
+        for (i, d) in ["2026-09-20", "2026-10-20"].iter().enumerate() {
+            let mut b = bk(20 + i as i64, d, -4_000, "", "CloudUSD");
+            b.currency = "USD".into();
+            v.push(b);
+        }
+        for (i, d) in ["2026-09-25", "2026-10-25"].iter().enumerate() {
+            let mut b = bk(30 + i as i64, d, 50_000, "", "PayrollUSD");
+            b.currency = "USD".into();
+            v.push(b);
+        }
+        let s = build_series(&v, &HashMap::new(), today());
+        // EUR and USD of the same payee stay separate series
+        assert_eq!(s.len(), 4, "{s:?}");
+        // Multi-account (account_count = 0): only EUR counts in the totals
+        let multi = month_items(&s, &v, 2026, 11, 0);
+        assert_eq!(multi.booked_expense_cents, 1_000);
+        assert_eq!(multi.open_expense_cents, 0);
+        assert_eq!(multi.open_income_cents, 0);
+        // Single account (account_count = 1): USD bookings on that account count
+        let usd_only: Vec<Booking> = v.into_iter().filter(|b| b.currency == "USD").collect();
+        let usd_series = build_series(&usd_only, &HashMap::new(), today());
+        let single = month_items(&usd_series, &usd_only, 2026, 11, 1);
+        assert_eq!(single.booked_expense_cents, 2_500);
+        assert_eq!(single.open_expense_cents, 4_000);
+        assert_eq!(single.open_income_cents, 50_000);
     }
 
     #[test]

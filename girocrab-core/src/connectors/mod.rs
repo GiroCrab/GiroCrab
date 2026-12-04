@@ -56,6 +56,7 @@ pub mod opel;
 pub mod paypal;
 pub mod paypal_nvp;
 pub mod quirion;
+pub mod raisin;
 pub mod scalable;
 pub mod schwaebisch_hall;
 pub mod sharinbox;
@@ -71,6 +72,7 @@ pub use account_selection::ConnectionAccountChoice;
 mod catalog;
 pub(crate) mod history;
 mod html;
+pub(crate) mod http;
 mod paging;
 mod persist;
 mod sync_session;
@@ -98,10 +100,12 @@ pub(crate) const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_1
 /// Client builder with [`USER_AGENT`], a 15 s connection timeout and a separate
 /// timeout for the whole request.
 pub(crate) fn client_builder(timeout: Duration) -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
-        .user_agent(USER_AGENT)
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(timeout)
+    http::configure_reqwest(
+        reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(timeout),
+    )
 }
 
 pub(crate) fn http_client() -> CoreResult<reqwest::Client> {
@@ -216,11 +220,9 @@ pub(crate) async fn read_body_checked(
 }
 
 /// Reads a response body, but never more than `limit` bytes (no OOM on a
-/// huge or endless body): larger bodies are an error.
-pub(crate) async fn read_body_limited(
-    resp: reqwest::Response,
-    limit: usize,
-) -> CoreResult<Vec<u8>> {
+/// huge or endless body): larger bodies are an error. Public for the
+/// maintainer examples (`examples/fetch_psd2_directory.rs`).
+pub async fn read_body_limited(resp: reqwest::Response, limit: usize) -> CoreResult<Vec<u8>> {
     Ok(read_body_checked(resp, limit).await?)
 }
 

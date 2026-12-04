@@ -176,6 +176,7 @@ public struct BankingGate: Equatable, Sendable {
         case "unioninvestment": base = "Union Investment"
         case "airplus": base = "AirPlus"
         case "berghauscie": base = "Berghaus & Cie (Weindepot)"
+        case "raisin": base = "Raisin / WeltSparen"
         case "easybank": base = "easybank"
         case "fin4u": base = "Alte Leipziger"
         case "volkswagenbank": base = "Volkswagen Bank"
@@ -206,9 +207,22 @@ public struct BankingGate: Equatable, Sendable {
 // MARK: - Pure evaluation (unit-tested)
 
 public enum BankingPolicyEvaluation {
-    /// Ed25519 over the exact bytes; any of `keys` may have signed.
-    public static func verify(json: Data, signature: Data, keys: [Curve25519.Signing.PublicKey]) -> Bool {
-        keys.contains { $0.isValidSignature(signature, for: json) }
+    /// Hybrid Ed25519 + ML-DSA-65 verification backed by `girocrab-core`.
+    public static func verify(
+        json: Data,
+        signature: Data,
+        keys: [Curve25519.Signing.PublicKey],
+        pqSignature: Data? = nil,
+        pqKeys: [String] = []
+    ) -> Bool {
+        let edB64 = keys.map { $0.rawRepresentation.base64EncodedString() }
+        return verifyHybridPolicySignature(
+            payload: json,
+            ed25519Sig: signature,
+            ed25519PubkeysB64: edB64,
+            mldsa65Sig: pqSignature,
+            mldsa65PubkeysB64: pqKeys
+        )
     }
 
     /// The block for this build, or nil. Several matching rules: the strictest
@@ -257,7 +271,15 @@ public enum BankingPolicyEvaluation {
 public struct StoredBankingPolicy: Codable, Equatable, Sendable {
     public var json: Data
     public var signature: Data
+    public var pqSignature: Data?
     public var verifiedOnline: Bool
+
+    public init(json: Data, signature: Data, pqSignature: Data? = nil, verifiedOnline: Bool) {
+        self.json = json
+        self.signature = signature
+        self.pqSignature = pqSignature
+        self.verifiedOnline = verifiedOnline
+    }
 }
 
 public protocol BankingPolicyStore: Sendable {
@@ -268,12 +290,21 @@ public protocol BankingPolicyStore: Sendable {
 public protocol BankingPolicyFetcher: Sendable {
     /// Returns the JSON bytes and the detached signature.
     func fetch() async throws -> (json: Data, signature: Data)
+    /// Returns JSON, Ed25519 `.sig` and optional ML-DSA-65 `.mldsa65.sig`.
+    func fetchHybrid(requirePQ: Bool) async throws -> (json: Data, signature: Data, pqSignature: Data?)
+}
+
+public extension BankingPolicyFetcher {
+    func fetchHybrid(requirePQ: Bool) async throws -> (json: Data, signature: Data, pqSignature: Data?) {
+        let (json, sig) = try await fetch()
+        return (json, sig, nil)
+    }
 }
 
 /// Non-synchronised keychain item: survives `brew uninstall --zap`, deleting
 /// Application Support and reinstalling (anti-rollback of `sequence`).
 public struct KeychainBankingPolicyStore: BankingPolicyStore {
-    let service = "de.girocrab.banking-policy"
+    let service = AppVariant.keychainService("de.girocrab.banking-policy")
     let account = "policy"
 
     public init() {}
@@ -372,6 +403,26 @@ public struct URLSessionBankingPolicyFetcher: BankingPolicyFetcher {
         return try await (json, sig)
     }
 
+    public func fetchHybrid(requirePQ: Bool) async throws -> (json: Data, signature: Data, pqSignature: Data?) {
+        if !requirePQ {
+            let (json, sig) = try await fetch()
+            return (json, sig, nil)
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 10
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        async let json = get(url, session)
+        async let sig = get(url.appendingPathExtension("sig"), session)
+        async let pqSig = get(url.appendingPathExtension("mldsa65.sig"), session)
+        return try await (json, sig, pqSig)
+    }
+
     private func get(_ url: URL, _ session: URLSession) async throws -> Data {
         var request = URLRequest(url: url)
         request.setValue(nil, forHTTPHeaderField: "User-Agent")
@@ -398,6 +449,12 @@ public final class BankingPolicy {
         "sy8puSCv1QXXl0hU5cYaPaaShIltXDIXiKLRXLuNW+A=", // banking-policy-public-key
     ]
 
+    /// Post-quantum policy public keys (ML-DSA-65 / FIPS 204, raw 1952 bytes, base64).
+    /// Once populated, `.mldsa65.sig` is mandatory.
+    nonisolated public static let pqPublicKeys: [String] = [
+        // banking-policy-pq-public-key
+    ]
+
     /// Fixed address in the repository (`policy/` on `main`), independent of
     /// releases: a release without the file can never make it disappear, and
     /// every change is a reviewable commit. The signature is what protects it.
@@ -420,9 +477,10 @@ public final class BankingPolicy {
 
     // Inputs
     @ObservationIgnored let keys: [Curve25519.Signing.PublicKey]
+    @ObservationIgnored let pqKeys: [String]
     @ObservationIgnored let store: BankingPolicyStore
     @ObservationIgnored let fetcher: BankingPolicyFetcher?
-    @ObservationIgnored let bundled: (json: Data, signature: Data)?
+    @ObservationIgnored let bundled: (json: Data, signature: Data, pqSignature: Data?)?
     @ObservationIgnored let distribution: BankingDistribution
     @ObservationIgnored let bundleVersion: String
     @ObservationIgnored let buildDate: Date?
@@ -445,9 +503,11 @@ public final class BankingPolicy {
 
     public init(
         publicKeys: [String],
+        pqPublicKeys: [String] = BankingPolicy.pqPublicKeys,
         store: BankingPolicyStore,
         fetcher: BankingPolicyFetcher?,
         bundled: (json: Data, signature: Data)?,
+        bundledPQSignature: Data? = nil,
         distribution: BankingDistribution,
         bundleVersion: String,
         buildDate: Date? = nil,
@@ -456,10 +516,11 @@ public final class BankingPolicy {
         let keys = publicKeys.compactMap { Data(base64Encoded: $0) }
             .compactMap { try? Curve25519.Signing.PublicKey(rawRepresentation: $0) }
         self.keys = keys
+        self.pqKeys = pqPublicKeys.filter { Data(base64Encoded: $0)?.count == 1952 }
         self.isEnabled = !keys.isEmpty
         self.store = store
         self.fetcher = fetcher
-        self.bundled = bundled
+        self.bundled = bundled.map { ($0.json, $0.signature, bundledPQSignature) }
         self.distribution = distribution
         self.bundleVersion = bundleVersion
         self.buildDate = buildDate
@@ -507,12 +568,15 @@ public final class BankingPolicy {
             .flatMap { try? Data(contentsOf: $0) }
         let bundledSig = Bundle.main.url(forResource: "banking-policy.json", withExtension: "sig")
             .flatMap { try? Data(contentsOf: $0) }
+        let bundledPQSig = Bundle.main.url(forResource: "banking-policy.json.mldsa65", withExtension: "sig")
+            .flatMap { try? Data(contentsOf: $0) }
         let bundled = bundledJSON.flatMap { j in bundledSig.map { (json: j, signature: $0) } }
         return BankingPolicy(
             publicKeys: keys,
             store: store,
             fetcher: URLSessionBankingPolicyFetcher(url: url),
             bundled: bundled,
+            bundledPQSignature: bundledPQSig,
             distribution: .current,
             bundleVersion: version,
             buildDate: buildDate
@@ -523,7 +587,7 @@ public final class BankingPolicy {
     /// Where debug builds keep the policy instead of the keychain item.
     static var debugStoreURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("GiroCrab", isDirectory: true)
+            .appendingPathComponent(AppVariant.folderName, isDirectory: true)
             .appendingPathComponent("banking-policy-debug.json")
     }
 
@@ -570,24 +634,26 @@ public final class BankingPolicy {
 
     // MARK: Loading
 
-    private func verifiedDocument(json: Data, signature: Data) -> BankingPolicyDocument? {
-        guard BankingPolicyEvaluation.verify(json: json, signature: signature, keys: keys) else { return nil }
+    private func verifiedDocument(json: Data, signature: Data, pqSignature: Data? = nil) -> BankingPolicyDocument? {
+        guard BankingPolicyEvaluation.verify(json: json, signature: signature, keys: keys, pqSignature: pqSignature, pqKeys: pqKeys) else { return nil }
         return try? BankingPolicyDocument.parse(json)
     }
 
     /// Stored (keychain) and bundled policy; the higher `sequence` wins.
     private func loadLocal() {
         guard isEnabled else { apply(); return }
-        var stored = store.load()
-        var storedDoc = stored.flatMap { verifiedDocument(json: $0.json, signature: $0.signature) }
-        if storedDoc == nil { stored = stored.map { StoredBankingPolicy(json: Data(), signature: Data(), verifiedOnline: $0.verifiedOnline) } }
-        let wasOnline = stored?.verifiedOnline ?? false
-        bundledDocument = bundled.flatMap { verifiedDocument(json: $0.json, signature: $0.signature) }
+        let stored = store.load()
+        var storedDoc = stored.flatMap { verifiedDocument(json: $0.json, signature: $0.signature, pqSignature: $0.pqSignature) }
+        let wasOnline = storedDoc != nil && stored?.verifiedOnline == true
+        bundledDocument = bundled.flatMap {
+            verifiedDocument(json: $0.json, signature: $0.signature, pqSignature: $0.pqSignature)
+        }
         if let bundledDoc = bundledDocument, let bundled,
            bundledDoc.sequence > (storedDoc?.sequence ?? 0) || storedDoc == nil {
             storedDoc = bundledDoc
-            stored = StoredBankingPolicy(json: bundled.json, signature: bundled.signature, verifiedOnline: wasOnline)
-            try? store.save(stored!)
+            try? store.save(StoredBankingPolicy(
+                json: bundled.json, signature: bundled.signature, pqSignature: bundled.pqSignature, verifiedOnline: wasOnline
+            ))
         }
         document = storedDoc
         verifiedOnline = wasOnline
@@ -604,8 +670,8 @@ public final class BankingPolicy {
         if let inFlight { await inFlight.value; return }
         let task = Task { @MainActor in
             do {
-                let (json, sig) = try await fetcher.fetch()
-                self.accept(json: json, signature: sig)
+                let (json, sig, pqSig) = try await fetcher.fetchHybrid(requirePQ: !self.pqKeys.isEmpty)
+                self.accept(json: json, signature: sig, pqSignature: pqSig)
             } catch {
                 self.lastFailure = error.localizedDescription
                 self.apply()
@@ -620,8 +686,8 @@ public final class BankingPolicy {
 
     /// Takes a downloaded file if signature, schema and `sequence` are valid.
     /// Anything else leaves the stored state untouched (no grace period).
-    func accept(json: Data, signature: Data) {
-        guard BankingPolicyEvaluation.verify(json: json, signature: signature, keys: keys) else {
+    func accept(json: Data, signature: Data, pqSignature: Data? = nil) {
+        guard BankingPolicyEvaluation.verify(json: json, signature: signature, keys: keys, pqSignature: pqSignature, pqKeys: pqKeys) else {
             lastFailure = String(localized: "Ungültige Signatur")
             apply()
             return
@@ -637,7 +703,7 @@ public final class BankingPolicy {
             apply()
             return
         }
-        try? store.save(StoredBankingPolicy(json: json, signature: signature, verifiedOnline: true))
+        try? store.save(StoredBankingPolicy(json: json, signature: signature, pqSignature: pqSignature, verifiedOnline: true))
         document = doc
         verifiedOnline = true
         lastSuccessfulCheck = now()
