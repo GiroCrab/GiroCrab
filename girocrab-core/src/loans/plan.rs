@@ -116,7 +116,6 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
     Ok(plan)
 }
 
-#[uniffi::export]
 pub fn loan_schedule_for(input: LoanScheduleInput) -> Result<LoanSchedule, CoreError> {
     compute_schedule(&input)
 }
