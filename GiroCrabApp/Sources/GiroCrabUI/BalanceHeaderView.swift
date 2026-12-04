@@ -58,8 +58,20 @@ enum CompactAccountLine {
     }
 }
 
+/// The IBAN the header's copy button puts on the pasteboard: only for one shown account
+/// with an IBAN (`account` is nil for „Alle Konten“, groups and categories), never while the
+/// vault is locked or anything is hidden on screen (privacy mode, bug report capture).
+enum HeaderIBANCopy {
+    static func iban(account: Account?, redaction: ReportRedaction, unlocked: Bool) -> String? {
+        guard unlocked, redaction.isEmpty, let account else { return nil }
+        let iban = account.iban.filter { !$0.isWhitespace }
+        return iban.isEmpty ? nil : iban
+    }
+}
+
 struct StreamHeaderCard: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.textScale) private var textScale
     @Environment(\.reportRedaction) private var redaction
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -92,6 +104,21 @@ struct StreamHeaderCard: View {
     /// The folded title row: the subtitle plus the account's own note on one line (#1621).
     private func compactAccountLine(_ a: Account) -> String {
         CompactAccountLine.text(subtitle: accountSubtitle(a), note: model.accountNote(for: a.id))
+    }
+
+    /// Copies the shown account's IBAN in one click (macOS; iOS has the copy menu next to the title).
+    @ViewBuilder
+    private var ibanCopyButton: some View {
+        #if os(macOS)
+        if let iban = HeaderIBANCopy.iban(account: account, redaction: redaction, unlocked: model.isUnlocked) {
+            Button { copyToPasteboard(iban) } label: {
+                Image(systemName: "doc.on.doc").appFont(.caption).foregroundStyle(BandText.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("IBAN kopieren")
+            .accessibilityLabel("IBAN kopieren")
+        }
+        #endif
     }
 
     private var compactHeaderTitle: LocalizedStringKey {
@@ -186,6 +213,7 @@ struct StreamHeaderCard: View {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(model.title).sensitive(.personal).appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
                                 .layoutPriority(1)
+                            ibanCopyButton
                             let line = compactAccountLine(a)
                             Text(line)
                                 .sensitive()
@@ -195,7 +223,10 @@ struct StreamHeaderCard: View {
                                 .help(redaction.masking(line))
                         }
                     } else {
-                        Text(model.title).sensitive(account == nil ? .labels : .personal).appFont(compactHeader ? .subheadline : .title2, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(model.title).sensitive(account == nil ? .labels : .personal).appFont(compactHeader ? .subheadline : .title2, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
+                            ibanCopyButton
+                        }
                     }
                     if !compactHeader {
                     Group {
@@ -374,6 +405,8 @@ struct StreamHeaderCard: View {
     #else
     private var kpis: some View {
         ViewThatFits(in: .horizontal) {
+            // Text ×1.3: straight to 2×2, four columns would cut titles and amounts.
+            if textScale < 1.25 {
             HStack(spacing: 0) {
                 consumptionKPI()
                 kpiDivider
@@ -382,6 +415,9 @@ struct StreamHeaderCard: View {
                 incomeKPI()
                 kpiDivider
                 fixedCostsKPI()
+                kpiDivider
+                freeKPI()
+            }
             }
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 4) {
                 GridRow {
@@ -392,12 +428,16 @@ struct StreamHeaderCard: View {
                     incomeKPI()
                     fixedCostsKPI()
                 }
+                GridRow {
+                    freeKPI()
+                }
             }
             VStack(spacing: 4) {
                 consumptionKPI(keepsAmountsVisible: false)
                 investmentKPI(keepsAmountsVisible: false)
                 incomeKPI(keepsAmountsVisible: false)
                 fixedCostsKPI(keepsAmountsVisible: false)
+                freeKPI(keepsAmountsVisible: false)
             }
         }
         .frame(maxWidth: .infinity)
@@ -422,6 +462,17 @@ struct StreamHeaderCard: View {
     private func incomeKPI(keepsAmountsVisible: Bool = true) -> some View {
         KPI(title: "Einnahmen", subtitle: LocalizedStringKey(model.periodSubtitle), value: kpiValue(model.incomeThisMonth), tint: Theme.inflow,
             extra: kpiExtra { $0.incomeCents }, keepsAmountsVisible: keepsAmountsVisible)
+    }
+
+    /// Income less consumption and investments; other currencies only in their own „Zusätzlich“ line (#569).
+    private func freeKPI(keepsAmountsVisible: Bool = true) -> some View {
+        let cents = model.freeThisMonth
+        return KPI(title: "Frei verfügbar", subtitle: LocalizedStringKey(model.periodSubtitle),
+                   value: model.selectionFiguresMissing ? "–" : Money.signed(cents, currency: model.balanceCurrency),
+                   tint: cents >= 0 ? Theme.inflow : Theme.outflow,
+                   extra: kpiExtra { FreeCash.cents(income: $0.incomeCents, consumption: $0.consumptionCents, invested: $0.investedCents) },
+                   keepsAmountsVisible: keepsAmountsVisible)
+            .help("Einnahmen abzüglich Konsumausgaben und Investitionen im Zeitraum")
     }
 
     /// Hairline between the flat KPI columns (instead of a bordered tile each).
@@ -482,7 +533,7 @@ struct StreamHeaderCard: View {
     }
 
     /// The period menu (also above Sachwerte charts).
-    private var periodMenu: some View { PeriodMenuButton() }
+    private var periodMenu: some View { PeriodMenuButton().filterPill(active: model.period == .custom) }
 
     /// Category views: only the bookings of the chosen accounts (GitHub #406).
     private var categoryAccountMenu: some View {
@@ -515,6 +566,7 @@ struct StreamHeaderCard: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
+        .filterPill(active: !model.categoryAccountIDs.isEmpty)
         .help("Nur Buchungen ausgewählter Konten anzeigen")
     }
 
@@ -584,7 +636,8 @@ struct StreamHeaderCard: View {
                     }
                     Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                 }
-                .appFont(.body)
+                // system size like the menu pills beside it (menus do not follow the text size setting)
+                .font(.app(.body))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1).fixedSize(horizontal: true, vertical: false)
             }
@@ -604,6 +657,7 @@ struct StreamHeaderCard: View {
             }
         }
         .fixedSize()
+        .filterPill(active: filter.isActive)
     }
 
     /// The natural-language reading of the typed search phrase (`AppModel.naturalSearch`): what the
@@ -631,6 +685,35 @@ struct StreamHeaderCard: View {
             .lineLimit(1)
             .fixedSize()
         }
+    }
+
+    /// One-click filters (Golden Gate, #1866): the „Ohne Kategorie“ list and the status filter „Neu“.
+    @ViewBuilder
+    private var quickFilterPills: some View {
+        // like the sidebar: with a booking filter on there is no „Ohne Kategorie“ list
+        if model.scope == .all {
+            let active = model.sidebarSelection == .uncategorized
+            Button { model.toggleUncategorizedPill() } label: {
+                HStack(spacing: 3) {
+                    Text(model.uncategorizedLabel).sensitive(.labels)
+                    Text(verbatim: "(\(model.uncategorizedCount))")
+                }
+                .appFont(.caption, weight: active ? .semibold : .medium)
+                .lineLimit(1).fixedSize()
+            }
+            .buttonStyle(.plain)
+            .filterPill(active: active, amber: true)
+            .help(active ? "Zurück zur vorherigen Ansicht" : "Nur Buchungen ohne Kategorie zeigen")
+        }
+        let unchecked = model.statusFilter == .new
+        Button { model.toggleUncheckedPill() } label: {
+            Text("Nur ungeprüfte")
+                .appFont(.caption, weight: unchecked ? .semibold : .medium)
+                .lineLimit(1).fixedSize()
+        }
+        .buttonStyle(.plain)
+        .filterPill(active: unchecked)
+        .help("Nur ungeprüfte Buchungen zeigen")
     }
 
     @ViewBuilder
@@ -679,26 +762,34 @@ struct StreamHeaderCard: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
+                .filterPill(active: model.statusFilter != .all || model.directionFilter != .all || (model.showsSubcategoryFilter && !model.includeSubcategories))
                 .help("Buchungen filtern")
                 #if os(macOS)
                 // tag filter (#228); the iOS layout follows later
                 if model.showsTagFilter {
                     TagFilterButton { tagButtonFrame = $0 }
+                        .filterPill(active: model.tagFilter.isActive)
                 }
                 #endif
                 if model.showsAccountFilter && model.accountFilterCandidates.count > 1 {
                     categoryAccountMenu
                 }
                 amountFilterPill
+                quickFilterPills
                 naturalSearchChip
                 if model.hasActiveListFilters {
                     // all list filters at once (#840); the period is a view choice and stays
                     Button { model.resetListFilters(inBackground: true) } label: {
+                        #if os(iOS)
                         Label("Filter zurücksetzen", systemImage: "xmark.circle")
-                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                            #if os(iOS)
                             .labelStyle(.iconOnly)
-                            #endif
+                        #else
+                        // Golden Gate: a quiet underlined text link at the end of the pills
+                        Text("Filter zurücksetzen")
+                            .underline()
+                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                            .opacity(0.8)
+                        #endif
                     }
                     .buttonStyle(.borderless)
                     .help("Alle Buchungsfilter zurücksetzen")
@@ -751,6 +842,36 @@ struct StreamHeaderCard: View {
     }
 }
 
+/// A filter control of the header row as a pill (Golden Gate): a quiet grey rounded tile, filled
+/// with the accent colour and drawn in white while the filter narrows the list.
+/// The amber variant marks „Ohne Kategorie“: amber text on an amber tint, solid amber with dark text while active.
+private struct FilterPill: ViewModifier {
+    let active: Bool
+    var amber = false
+
+    private static let amberFill = Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255)
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let text: Color = amber ? (active ? Color(red: 2 / 255, green: 6 / 255, blue: 23 / 255) : Theme.warning)
+            : (active ? .white : Theme.text)
+        let fill: Color = amber ? Self.amberFill.opacity(active ? 1 : 0.18)
+            : (active ? Theme.accent : Color(red: 128 / 255, green: 136 / 255, blue: 150 / 255).opacity(0.16))
+        content
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .tint(active || amber ? text : nil)
+            .foregroundStyle(text)
+            .background(shape.fill(fill))
+            .contentShape(shape)
+            .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+private extension View {
+    func filterPill(active: Bool, amber: Bool = false) -> some View { modifier(FilterPill(active: active, amber: amber)) }
+}
+
 /// The period menu of the stream header and the depot view. A depot has no pay cycle, so it hides
 /// "since last salary" there and names the period it really uses.
 struct PeriodMenuButton: View {
@@ -788,6 +909,14 @@ struct PeriodMenuButton: View {
     }
 }
 
+/// „Frei verfügbar“ in the header KPIs: income less consumption and investments, all three
+/// positive sums of one currency (`SelectionFlow` / `CurrencyFlow`).
+enum FreeCash {
+    static func cents(income: Int64, consumption: Int64, invested: Int64) -> Int64 {
+        income - consumption - invested
+    }
+}
+
 struct KPI: View {
     let title: LocalizedStringKey
     let subtitle: LocalizedStringKey
@@ -807,7 +936,9 @@ struct KPI: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 3) {
                 Text(title).appFont(.caption, weight: .medium).foregroundStyle(BandText.secondary)
-                    .lineLimit(1).minimumScaleFactor(0.85)
+                    .lineLimit(1)
+                    // header: its full width counts, so `ViewThatFits` reflows instead of cutting it
+                    .fixedSize(horizontal: keepsAmountsVisible, vertical: false)
                 if disclosure {
                     Image(systemName: "chevron.right")
                         .appFont(.caption2, weight: .bold).imageScale(.small)

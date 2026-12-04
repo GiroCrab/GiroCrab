@@ -4678,6 +4678,23 @@
         }
       }
     },
+    "Alle Umsätze" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle Umsätze"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All transactions"
+          }
+        }
+      }
+    },
     "Alle Verbindungen sind belegt. Versuchen Sie es gleich noch einmal." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6886,6 +6903,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Export Selected Tag …"
+          }
+        }
+      }
+    },
+    "Ausgänge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ausgänge"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outgoing"
           }
         }
       }
@@ -15010,6 +15044,40 @@
         }
       }
     },
+    "Eingänge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eingänge"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incoming"
+          }
+        }
+      }
+    },
+    "Eingänge oder Ausgänge zeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eingänge oder Ausgänge zeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show incoming or outgoing transactions"
+          }
+        }
+      }
+    },
     "Einheit" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15143,6 +15211,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Income %1$@ · Expenses %2$@"
+          }
+        }
+      }
+    },
+    "Einnahmen abzüglich Konsumausgaben und Investitionen im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Income minus consumer spending and investments in the period"
           }
         }
       }
@@ -17204,6 +17283,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "When GiroCrab asks for the PIN while fetching data, it means your online banking PIN or password – for many banks, this is the web login password, not the banking app PIN. After several failed attempts, the bank will lock access; if in doubt, ask your bank."
+          }
+        }
+      }
+    },
+    "Frei verfügbar" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Available"
           }
         }
       }
@@ -19736,6 +19826,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Merchant, purpose, IBAN / account number, amount"
+          }
+        }
+      }
+    },
+    "Händler, Zweck, IBAN …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Merchant, purpose, IBAN …"
           }
         }
       }
@@ -27484,6 +27585,16 @@
         }
       }
     },
+    "Nicht geprüft" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not checked"
+          }
+        }
+      }
+    },
     "Nicht gestartet: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28232,6 +28343,23 @@
         }
       }
     },
+    "Nur Buchungen ohne Kategorie zeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur Buchungen ohne Kategorie zeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show only uncategorised bookings"
+          }
+        }
+      }
+    },
     "Nur Dokumente dieses Kalenderjahres" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28542,6 +28670,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Unread only"
+          }
+        }
+      }
+    },
+    "Nur ungeprüfte" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur ungeprüfte"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unchecked only"
+          }
+        }
+      }
+    },
+    "Nur ungeprüfte Buchungen zeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur ungeprüfte Buchungen zeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show only unchecked bookings"
           }
         }
       }
@@ -33686,6 +33848,16 @@
         }
       }
     },
+    "Suchen (Händler, Tag, IBAN) …" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search (merchant, tag, IBAN) …"
+          }
+        }
+      }
+    },
     "Suchen Sie Ihre Bank nach Name, Bankleitzahl oder IBAN." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34381,6 +34553,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Daily Balance"
+          }
+        }
+      }
+    },
+    "Tagessaldo %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Day balance %@"
           }
         }
       }
@@ -35392,6 +35574,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Split booking…"
+          }
+        }
+      }
+    },
+    "Umsatz aufteilen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Split Booking …"
           }
         }
       }
@@ -39288,6 +39481,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Back to Demo"
+          }
+        }
+      }
+    },
+    "Zurück zur vorherigen Ansicht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zurück zur vorherigen Ansicht"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back to the previous view"
           }
         }
       }

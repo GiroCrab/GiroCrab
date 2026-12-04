@@ -304,6 +304,8 @@ public final class AppModel {
     var merchantFocus: MerchantFocus?
     /// Sidebar selection and list filters to return to when the merchant list is left.
     @ObservationIgnored var merchantFocusReturn: MerchantFocusReturn?
+    /// The selection the „Ohne Kategorie“ pill of the stream header returns to (#1866).
+    @ObservationIgnored var uncategorizedPillReturn: SidebarItem?
     /// True while `focusMerchant` / `leaveMerchantFocus` set the sidebar selection themselves.
     @ObservationIgnored var appliesMerchantFocus = false
     /// Segmented control of the wealth view (shown in the toolbar instead of the booking scope).

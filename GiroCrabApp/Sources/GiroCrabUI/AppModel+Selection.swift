@@ -442,6 +442,25 @@ extension AppModel {
         scope = newScope
     }
 
+    // MARK: - One-click filter pills of the stream header (Golden Gate, #1866)
+
+    /// „Ohne Kategorie“ pill: opens the sidebar's „Ohne Kategorie“ list; clicked again, it returns to the view it came from.
+    func toggleUncategorizedPill() {
+        if sidebarSelection == .uncategorized {
+            let back = uncategorizedPillReturn ?? .allAccounts
+            uncategorizedPillReturn = nil
+            interactiveSidebarSelection = back
+        } else {
+            uncategorizedPillReturn = sidebarSelection ?? .allAccounts
+            interactiveSidebarSelection = .uncategorized
+        }
+    }
+
+    /// „Nur ungeprüfte“ pill: the status filter „Neu“ on or off.
+    func toggleUncheckedPill() {
+        interactiveStatusFilter = statusFilter == .new ? .all : .new
+    }
+
     // MARK: - Merchant list (GitHub #495)
 
     /// Shows every booking of the booking's merchant in the current period: all
