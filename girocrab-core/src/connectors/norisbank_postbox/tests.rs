@@ -189,10 +189,32 @@ fn without_an_account_in_the_name_the_pdf_text_or_the_only_girokonto_decides() {
         document_account(&accounts([true, true]), &unnamed, ""),
         None
     );
+    // two IBANs in the text (a TopZins statement naming its reference Girokonto): unassigned,
+    // not the only Girokonto
+    let both = format!("{GIRO} {TOPZINS}");
+    assert_eq!(
+        document_account(&accounts([true, false]), &unnamed, &both),
+        None
+    );
     // a name that matches no account falls back like an unnamed one
     let foreign = parse_file_name("Kontoauszug_DE02100777779999999999EUR_2026-10-30_KK_1.pdf");
     assert_eq!(
         document_account(&accounts([true, false]), &foreign, text),
         Some(2)
+    );
+}
+
+#[test]
+fn a_name_without_a_date_leaves_the_document_date_empty() {
+    let (vault, c) = vault_with_login("10077777");
+    assert!(
+        vault
+            .clone()
+            .import_postbox_download(c, "Mitteilung.pdf".into(), PDF.to_vec())
+            .unwrap()
+    );
+    assert_eq!(
+        stored(&vault),
+        vec![(Some(1), GIRO.into(), "Mitteilung".into(), String::new())]
     );
 }

@@ -98,32 +98,37 @@ fn compact(s: &str) -> String {
         .to_ascii_uppercase()
 }
 
-/// The one account `matches` picks, None when it picks none or several.
-fn only(accounts: &[LoginAccount], matches: impl Fn(&LoginAccount) -> bool) -> Option<i64> {
+/// What a rule decides: None when it matches no account (the next rule decides), else the one
+/// account it matches, or Some(None) when it matches several (the document stays unassigned).
+fn decide(
+    accounts: &[LoginAccount],
+    matches: impl Fn(&LoginAccount) -> bool,
+) -> Option<Option<i64>> {
     let mut hits = accounts.iter().filter(|a| matches(a));
     match (hits.next(), hits.next()) {
-        (Some(a), None) => Some(a.id),
-        _ => None,
+        (None, _) => None,
+        (Some(a), None) => Some(Some(a.id)),
+        _ => Some(None),
     }
 }
 
 /// Account of a downloaded document, see the module doc.
 fn document_account(accounts: &[LoginAccount], file: &FileName, pdf_text: &str) -> Option<i64> {
-    if let Some(account) = &file.account {
+    let by_name = file.account.as_ref().and_then(|account| {
         let number = account.trim_start_matches('0');
-        let by_name = only(accounts, |a| {
+        decide(accounts, |a| {
             (!a.iban.is_empty() && a.iban == *account)
                 || (!a.number.is_empty() && a.number == number)
                 // a German IBAN ends with the account number (10 digits, zero-padded)
-                || (number.len() >= 6 && a.iban.len() > 12 && a.iban[12..].trim_start_matches('0') == number)
-        });
-        if by_name.is_some() {
-            return by_name;
-        }
-    }
+                || (number.len() >= 6
+                    && a.iban.get(12..).is_some_and(|tail| tail.trim_start_matches('0') == number))
+        })
+    });
     let text = compact(pdf_text);
-    only(accounts, |a| a.iban.len() >= 15 && text.contains(&a.iban))
-        .or_else(|| only(accounts, |a| a.checking))
+    by_name
+        .or_else(|| decide(accounts, |a| a.iban.len() >= 15 && text.contains(&a.iban)))
+        .or_else(|| decide(accounts, |a| a.checking))
+        .flatten()
 }
 
 /// `30.11.2026` of an ISO date.
@@ -211,7 +216,8 @@ impl Vault {
             &file_name,
             &bytes,
             &source_url(connection_id, &file_name),
-            &file.date.unwrap_or_else(crate::dates::today_iso),
+            // no date in the name: left empty rather than the day of the download
+            file.date.as_deref().unwrap_or_default(),
         )?
         .is_some();
         drop(db);

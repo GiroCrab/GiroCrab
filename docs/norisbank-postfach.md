@@ -29,7 +29,10 @@ Die Bank nennt einen Auszug `Kontoauszug_<Konto>EUR_<JJJJ-MM-TT>_KK_<…>.pdf`.
 3. Sonst das einzige Girokonto des Zugangs.
 4. Sonst bleibt das Dokument ohne Konto und lässt sich von Hand zuordnen.
 
-Titel ist „Kontoauszug TT.MM.JJJJ“, Datum das aus dem Dateinamen. Derselbe Dateiname wird je Zugang nur
+Passt eine Regel auf mehrere Konten (z. B. zwei IBANs im Text), bleibt das Dokument ohne Konto, statt der
+nächsten Regel zu folgen.
+
+Titel ist „Kontoauszug TT.MM.JJJJ“, Datum das aus dem Dateinamen (ohne Datum im Namen bleibt es leer). Derselbe Dateiname wird je Zugang nur
 einmal gespeichert.
 
 Dieselbe Postfach-Plattform nutzen laut ihren Sicherheitsangaben auch Deutsche Bank, Postbank, fyrst und
