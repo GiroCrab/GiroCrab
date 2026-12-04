@@ -561,6 +561,17 @@ class IosTests(Base):
         self.assertFalse(any(c.startswith("sips") for c in log))
         self.assertTrue(m["landscape"])
 
+    def test_prebuilt_ipad_app_records_the_orientation_it_really_has(self):
+        for orientations, expected in (([], False), (["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft"], False),
+                                       (["UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"], True)):
+            shutil.rmtree(self.out, ignore_errors=True)
+            with open(os.path.join(self.d, "Info.plist"), "wb") as f:
+                plistlib.dump({"CFBundleIdentifier": "de.girocrab.app.uiaudit", "UISupportedInterfaceOrientations~ipad": orientations}, f)
+            p, m, log = self.ipad("--app", self.d)  # Standard ist Querformat; die App entscheidet
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertFalse(any(c.startswith("xcodebuild") for c in log))
+            self.assertEqual(m["landscape"], expected, orientations)
+
     def test_portrait_ipad_and_the_iphone_are_not_rebuilt_for_landscape(self):
         for args, platform in ((("--orientation", "portrait"), "ipad"), ((), "iphone")):
             shutil.rmtree(self.out, ignore_errors=True)

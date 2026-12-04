@@ -184,6 +184,17 @@ def bundle_id(app):
         return None
 
 
+def app_landscape(app):
+    """Erlaubt die fertig gebaute App auf dem iPad nur Querformat? Das Manifest nennt, was sie tatsächlich nutzt."""
+    try:
+        with open(os.path.join(app, "Info.plist"), "rb") as f:
+            plist = plistlib.load(f)
+        o = plist.get("UISupportedInterfaceOrientations~ipad") or plist.get("UISupportedInterfaceOrientations") or []
+        return bool(o) and all(str(x).startswith("UIInterfaceOrientationLandscape") for x in o)
+    except (OSError, plistlib.InvalidFileException, ValueError, AttributeError):
+        return False
+
+
 def prepare_simulator(platform, args, cleanup):
     """Startet den Simulator und stellt ihn für die Aufnahmen ein; `cleanup` bekommt alles, was danach zurückmuss."""
     udid, name, os_ = find_device(args.device or DEVICES[platform])
@@ -207,6 +218,8 @@ def prepare_simulator(platform, args, cleanup):
     cleanup.append(lambda: shutil.rmtree(tmp, ignore_errors=True) or "")
     landscape = platform == "ipad" and args.orientation == "landscape"  # iPhone bleibt hoch
     app = args.app or build_app(udid, tmp, landscape)
+    if args.app and platform == "ipad":
+        landscape = app_landscape(app)  # eine fertige App behält ihre Ausrichtung: `--orientation` gilt nur fürs Bauen
     if bundle_id(app) != APP_ID:
         sys.exit(f"{app}: Bundle-ID muss {APP_ID} sein (sonst startet das Skript eine andere App)")
     need(simctl("install", udid, app, timeout=300), "App installieren")
