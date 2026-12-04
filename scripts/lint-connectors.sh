@@ -11,6 +11,7 @@ allowlist = {
     "types", "error", "http", "amazon_documents", "broker_documents", "document_matching", "document_resort",
     "comdirect_postbox", "dpop", "paypal_nvp",  # Submodule von paypal.rs (payPalSignatureKeys)
     "consorsbank_archive",  # Dokumentquelle neben FinTS (#1024), kein eigener Konnektor
+    "norisbank_postbox",  # Postfach-Downloads neben FinTS (#2379), kein eigener Konnektor
 }
 
 modules = sorted(

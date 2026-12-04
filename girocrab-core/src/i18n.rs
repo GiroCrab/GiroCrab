@@ -997,6 +997,13 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Kontenliste (HKSPA) – {0}" => "Account list (HKSPA) – {0}",
         "Kontoauszug {0}" => "Statement {0}",
+        "Die heruntergeladene Datei ist kein PDF-Dokument der norisbank." => {
+            "The downloaded file is not a norisbank PDF document."
+        }
+        "Dieser Bankzugang hat kein Postfach, aus dem GiroCrab Dokumente übernehmen kann." => {
+            "This bank connection has no mailbox GiroCrab can take documents from."
+        }
+        "norisbank Dokument" => "norisbank document",
         "Konto {0} bei der Bank{1}" => "account {0} at the bank{1}",
         "{0}: Saldo – {1}" => "{0}: balance – {1}",
         "{0}: Depotbestand (HKWPD) – {1}" => "{0}: holdings (HKWPD) – {1}",
