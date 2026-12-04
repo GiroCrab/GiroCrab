@@ -15147,6 +15147,17 @@
         }
       }
     },
+    "Einnahmen abzüglich Konsumausgaben und Investitionen im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Income minus consumer spending and investments in the period"
+          }
+        }
+      }
+    },
     "Einnahmen und Ausgaben" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17204,6 +17215,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "When GiroCrab asks for the PIN while fetching data, it means your online banking PIN or password – for many banks, this is the web login password, not the banking app PIN. After several failed attempts, the bank will lock access; if in doubt, ask your bank."
+          }
+        }
+      }
+    },
+    "Frei verfügbar" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Available"
           }
         }
       }
