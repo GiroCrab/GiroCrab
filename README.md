@@ -240,6 +240,7 @@ Kurz: `girocrab-core` (Rust, per UniFFI) enthält Tresor, Regeln, Händler-Erken
 | Ayvens Bank | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
 | Berghaus & Cie (Weindepot) | Web-Portal | – | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht |
 | BHW Bausparkasse | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht |
+| BW-Bank Kreditkarte (Kartenservice online) | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#2084](https://github.com/GiroCrab/GiroCrab/issues/2084) |
 | Consorsbank (Online-Archiv, inoffiziell) | Web-Portal | – | – | – | – | – | – | ✓ | ✅ Verifiziert |
 | easybank (ehem. Barclays) | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht |
 | Edenred | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
@@ -253,6 +254,7 @@ Kurz: `girocrab-core` (Rust, per UniFFI) enthält Tresor, Regeln, Händler-Erken
 | Monefit SmartSaver | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
 | Opel Direktbank | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht |
 | quirion | Web-Portal | ✓ | ✓ | ✓ | – | – | – | ✓ | ✅ Verifiziert |
+| Raisin / WeltSparen | Web-Portal | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht [#2364](https://github.com/GiroCrab/GiroCrab/issues/2364) |
 | Schwäbisch Hall (Bausparen) | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht [#290](https://github.com/GiroCrab/GiroCrab/issues/290) |
 | Sharinbox (Société Générale) | Web-Portal | – | ✓ | ✓ | – | – | – | ✓ | 🧪 Test gesucht |
 | Trade Republic | Web-Portal | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ⚠️ Mit Einschränkungen |
@@ -535,6 +537,7 @@ your bank directly. Optional iCloud sync exchanges an encrypted snapshot via you
 | Ayvens Bank | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
 | Berghaus & Cie (Weindepot) | Web-Portal | – | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted |
 | BHW Bausparkasse | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted |
+| BW-Bank Kreditkarte (Kartenservice online) | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#2084](https://github.com/GiroCrab/GiroCrab/issues/2084) |
 | Consorsbank (Online-Archiv, inoffiziell) | Web-Portal | – | – | – | – | – | – | ✓ | ✅ Verified |
 | easybank (ehem. Barclays) | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted |
 | Edenred | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
@@ -548,6 +551,7 @@ your bank directly. Optional iCloud sync exchanges an encrypted snapshot via you
 | Monefit SmartSaver | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
 | Opel Direktbank | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted |
 | quirion | Web-Portal | ✓ | ✓ | ✓ | – | – | – | ✓ | ✅ Verified |
+| Raisin / WeltSparen | Web-Portal | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted [#2364](https://github.com/GiroCrab/GiroCrab/issues/2364) |
 | Schwäbisch Hall (Bausparen) | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted [#290](https://github.com/GiroCrab/GiroCrab/issues/290) |
 | Sharinbox (Société Générale) | Web-Portal | – | ✓ | ✓ | – | – | – | ✓ | 🧪 Testing wanted |
 | Trade Republic | Web-Portal | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ⚠️ Limited |

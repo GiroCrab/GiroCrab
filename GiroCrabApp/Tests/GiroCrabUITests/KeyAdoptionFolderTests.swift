@@ -53,6 +53,22 @@ final class KeyAdoptionFolderTests: XCTestCase {
         XCTAssertTrue(KeyAdoptionState.pickedFolderMessage(.subfolder("GiroCrab"))?.contains("„GiroCrab“") == true)
     }
 
+    func test_test_copy_refuses_the_official_folder() async throws {
+        let official = try dir("GiroCrab", snapshot: true)
+        let picked = await ICloudFolderMigration.inspectPicked(official, wait: 0, isTest: true)
+        XCTAssertEqual(picked, .officialApp)
+        let parent = await ICloudFolderMigration.inspectPicked(root, wait: 0, isTest: true)
+        XCTAssertEqual(parent, .officialApp, "no new vault next to the official folder")
+        let own = try dir("GiroCrab Test", snapshot: true)
+        let parentWithOwn = await ICloudFolderMigration.inspectPicked(root, wait: 0, isTest: true)
+        XCTAssertEqual(parentWithOwn, .subfolder("GiroCrab Test"))
+        let ownPicked = await ICloudFolderMigration.inspectPicked(own, wait: 0, isTest: true)
+        XCTAssertEqual(ownPicked, .found)
+        let release = await ICloudFolderMigration.inspectPicked(official, wait: 0, isTest: false)
+        XCTAssertEqual(release, .found, "the official app is unchanged")
+        XCTAssertTrue(KeyAdoptionState.pickedFolderMessage(.officialApp)?.contains("„GiroCrab Test“") == true)
+    }
+
     func test_picked_folder_without_vault_is_refused_and_not_stored() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let cloud = CloudSyncManager.shared

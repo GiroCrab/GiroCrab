@@ -1,0 +1,169 @@
+//! Maintainer tool: refreshes `girocrab-core/data/psd2_directory.tsv` from
+//! Enable Banking's `GET /aspsps` endpoint.
+//!
+//! Credentials are read exclusively from the local file path in
+//! `GIROCRAB_EB_PEM_FILE` (`<application-id>.pem` outside the repository) and
+//! never written anywhere.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::ExitCode;
+use std::{env, fs};
+
+use girocrab_core::connectors::enable_banking::EnableBankingConnector;
+use girocrab_core::connectors::read_body_limited;
+
+/// Cap for the `GET /aspsps` answer (a few MiB today).
+const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+fn extract_uuid(filename: &str) -> Option<String> {
+    let bytes = filename.as_bytes();
+    if bytes.len() < 36 {
+        return None;
+    }
+    for i in 0..=(bytes.len() - 36) {
+        let window = &bytes[i..i + 36];
+        let ok = window.iter().enumerate().all(|(idx, &b)| match idx {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        });
+        // all 36 bytes are ASCII here, so the slice is on char boundaries
+        if ok && let Some(s) = filename.get(i..i + 36) {
+            return Some(s.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let Ok(pem_path) = env::var("GIROCRAB_EB_PEM_FILE") else {
+        eprintln!(
+            "usage: GIROCRAB_EB_PEM_FILE=/path/to/<app-uuid>.pem cargo run -p girocrab-core --example fetch_psd2_directory"
+        );
+        return ExitCode::from(2);
+    };
+    let path = Path::new(&pem_path);
+    let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+        eprintln!("invalid PEM file path");
+        return ExitCode::from(2);
+    };
+    let Some(app_id) = extract_uuid(fname) else {
+        eprintln!("PEM filename must contain the Enable Banking application UUID");
+        return ExitCode::from(2);
+    };
+    let Ok(pem_raw) = fs::read_to_string(path) else {
+        eprintln!("cannot read PEM file");
+        return ExitCode::from(1);
+    };
+
+    let jwt = match EnableBankingConnector::make_jwt_for(&app_id, &pem_raw) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("JWT signing failed: {e}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .expect("reqwest client");
+    let resp = match client
+        .get("https://api.enablebanking.com/aspsps")
+        .bearer_auth(jwt)
+        .header("Accept", "application/json")
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("GET /aspsps failed: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    if !resp.status().is_success() {
+        eprintln!("GET /aspsps returned HTTP {}", resp.status());
+        return ExitCode::from(1);
+    }
+    let raw = match read_body_limited(resp, MAX_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("failed reading /aspsps body: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let body: serde_json::Value = match serde_json::from_slice(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("invalid JSON from /aspsps: {e}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let mut rows: BTreeSet<(String, String)> = BTreeSet::new();
+    if let Some(arr) = body["aspsps"].as_array() {
+        for item in arr {
+            if item["sandbox_only"].as_bool() == Some(true) {
+                continue;
+            }
+            let Some(name) = item["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let Some(cc) = item["country"]
+                .as_str()
+                .map(str::trim)
+                .map(str::to_ascii_uppercase)
+                .filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()))
+            else {
+                continue;
+            };
+            // Advanzia is broken on Enable Banking (HTTP 422) and has its own direct connector.
+            let lower = name.to_ascii_lowercase();
+            if lower.contains("advanzia")
+                || lower.contains("mock aspsp")
+                || lower.contains("sandbox")
+            {
+                continue;
+            }
+            if name.contains('\t') || name.contains('\n') || name.contains('\r') {
+                continue;
+            }
+            rows.insert((cc, name.to_string()));
+        }
+    }
+
+    if rows.len() < 200 {
+        eprintln!(
+            "only {} ASPSPs returned – refusing to overwrite directory",
+            rows.len()
+        );
+        return ExitCode::from(1);
+    }
+
+    let mut out = String::from(
+        "# GENERATED by `cargo run -p girocrab-core --example fetch_psd2_directory` – do not edit by hand.\n\
+         #\n\
+         # Public European PSD2 ASPSP directory from Enable Banking (`GET /aspsps`).\n\
+         # Contains no credentials or account data. Columns (tab-separated): country, aspsp.\n",
+    );
+    for (cc, name) in &rows {
+        out.push_str(&format!("{cc}\t{name}\n"));
+    }
+
+    let dest = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/psd2_directory.tsv");
+    if let Err(e) = fs::write(&dest, out) {
+        eprintln!("cannot write {}: {e}", dest.display());
+        return ExitCode::from(1);
+    }
+    println!(
+        "wrote {} European PSD2 banks -> {}",
+        rows.len(),
+        dest.display()
+    );
+    ExitCode::SUCCESS
+}

@@ -492,6 +492,29 @@ fn english(de: &str) -> Option<&'static str> {
             "AXA employee share plan: the funds of the employee savings plan (PEEG) with quantity, average purchase price and value, one position per fund. Sign in in the browser window with an SMS code. Internal portal interface; subject to change."
         }
         "Weindepot" => "Wine depot",
+        "Raisin: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
+            "Raisin: Incomplete or invalid portal response. No data was imported."
+        }
+        "Raisin: Das Portfolio „{0}“ wurde übersprungen, weil die Positionen nicht zum Portfoliowert passen. Der bisherige Bestand bleibt erhalten." => {
+            "Raisin: The portfolio \"{0}\" was skipped because its positions do not match the portfolio value. The existing holdings are kept."
+        }
+        "Raisin: Das Portfolio „{0}“ wurde übersprungen, weil die Positionen nicht abgerufen werden konnten. Der bisherige Bestand bleibt erhalten." => {
+            "Raisin: The portfolio \"{0}\" was skipped because its positions could not be fetched. The existing holdings are kept."
+        }
+        "Bitte bei Raisin im Browserfenster anmelden und die Daten abrufen." => {
+            "Please sign in to Raisin in the browser window and fetch your data."
+        }
+        "Bitte bei Raisin im Browserfenster abrufen." => {
+            "Please fetch your data in the Raisin browser window."
+        }
+        "Raisin / WeltSparen: Salden und gebuchte Umsätze von Verrechnungskonto, Tages- und Festgeldern bei den Partnerbanken sowie Salden und Positionen von Investment-Portfolios. Anmeldung im Browserfenster mit E-Mail, Passwort und SMS-TAN. Interne Portal-Schnittstelle; Änderungen sind möglich." => {
+            "Raisin / WeltSparen: balances and booked transactions for the clearing account and deposits at partner banks, plus balances and holdings for investment portfolios. Sign in in the browser window with e-mail, password and SMS code. Internal portal interface; changes are possible."
+        }
+        "Verrechnungskonto" => "Clearing account",
+        "Kündigungsgeld" => "Notice deposit",
+        "Tagesgeld" => "Savings account",
+        "Festgeld" => "Time deposit",
+        "bis" => "until",
         "Berghaus: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "Berghaus & Cie: Incomplete or invalid portal response. No data was imported."
         }
@@ -531,18 +554,27 @@ fn english(de: &str) -> Option<&'static str> {
         "quirion: Depotpositionen, Liquiditätskonto, Verrechnungskonto und gebuchte Umsätze. Anmeldung im Browserfenster. Interne Portal-API; Änderungen sind möglich." => {
             "quirion: securities positions, liquidity account, clearing account and booked transactions. Sign in in the browser window. Internal portal API; subject to change."
         }
-        "FNZ Bank / ebase / finvesto: Kontosalden, Fondspositionen, Konto- und Depotumsätze sowie PDF-Postkorb einschließlich Archiv. Direkt-Login mit Zugangsnummer und PIN; wird „PIN im Tresor speichern“ abgewählt, gilt die PIN nur für diesen Abruf. Danach die Freigabe in der FNZsecure-App. Ohne Zugangsdaten öffnet sich das Browserfenster." => {
-            "FNZ Bank / ebase / finvesto: account balances, fund positions, cash and depot transactions, and PDF mailbox including the archive. Direct login with access number and PIN; if \"save the PIN in the vault\" is switched off, the PIN is used for this fetch only. Then approve with FNZsecure. Without credentials the browser window opens."
+        "FNZ Bank / ebase / finvesto: Kontosalden, Fondspositionen, Konto- und Depotumsätze sowie PDF-Postkorb einschließlich Archiv. Direkt-Login mit Zugangs-ID und PIN; wird „PIN im Tresor speichern“ abgewählt, gilt die PIN nur für diesen Abruf. Danach die Freigabe in der FNZsecure-App. Ohne Zugangsdaten öffnet sich das Browserfenster." => {
+            "FNZ Bank / ebase / finvesto: account balances, fund positions, cash and depot transactions, and PDF mailbox including the archive. Direct login with access ID and PIN; if \"save the PIN in the vault\" is switched off, the PIN is used for this fetch only. Then approve with FNZsecure. Without credentials the browser window opens."
         }
-        "Direkt-Login (Zugangsnummer + PIN)" => "Direct login (access number + PIN)",
+        "Direkt-Login (Zugangs-ID + PIN)" => "Direct login (access ID + PIN)",
         "FNZ: Die Anmeldung hat unerwartet geantwortet. Wahrscheinlich wurde die Portal-Schnittstelle geändert; bitte GiroCrab aktualisieren." => {
             "FNZ: The sign-in answered unexpectedly. The portal interface has most likely changed; please update GiroCrab."
         }
-        "FNZ: Anmeldung fehlgeschlagen. Bitte Zugangsnummer und PIN prüfen." => {
-            "FNZ: Sign-in failed. Please check the access number and PIN."
+        "FNZ: Anmeldung fehlgeschlagen. Bitte Zugangs-ID und PIN prüfen." => {
+            "FNZ: Sign-in failed. Please check the access ID and PIN."
         }
         "FNZ: Die Anmeldung ist nicht mehr gültig. Bitte den Abruf erneut starten." => {
             "FNZ: The session is no longer valid. Please start the fetch again."
+        }
+        "FNZ: Die Freigabe konnte nicht gestartet werden. Bitte den Abruf erneut versuchen." => {
+            "FNZ: The approval could not be started. Please try the fetch again."
+        }
+        "FNZ: Die Freigabe hat unerwartet geantwortet. Bitte den Abruf erneut starten." => {
+            "FNZ: The approval answered unexpectedly. Please start the fetch again."
+        }
+        "FNZ: Die Freigabe wurde bestätigt, aber der Anmeldeschritt fehlt. Bitte den Abruf erneut starten." => {
+            "FNZ: The approval was confirmed, but the sign-in step is missing. Please start the fetch again."
         }
         "FNZ: Unerwartete Weiterleitung. Der Abruf wurde abgebrochen." => {
             "FNZ: Unexpected redirect. The fetch was aborted."
@@ -672,6 +704,7 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "comdirect REST-API (OAuth2 + Session-TAN)" => "comdirect REST API (OAuth2 + session TAN)",
         "Zugangsnummer" => "Access number",
+        "Zugangs-ID" => "Access ID",
         "Session-TAN per photoTAN-Push, photoTAN-Grafik oder mobileTAN." => {
             "Session TAN via photoTAN push, photoTAN image or mobileTAN."
         }
@@ -1463,6 +1496,38 @@ fn english(de: &str) -> Option<&'static str> {
         "Volkswagen Bank: Unerwartete Antwort auf die TAN-Abfrage." => {
             "Volkswagen Bank: unexpected answer to the TAN request."
         }
+        // ------------------------------------------------------------ connectors/bwbank.rs
+        "BW-Bank Kartenservice: Unerwartete Antwort (HTTP {0})." => {
+            "BW-Bank card service: Unexpected response (HTTP {0})."
+        }
+        "BW-Bank Kartenservice: Sitzung abgelaufen. Bitte erneut abrufen." => {
+            "BW-Bank card service: Session expired. Please sync again."
+        }
+        "BW-Bank Kartenservice antwortet nicht (HTTP {0}). Bitte später erneut versuchen." => {
+            "BW-Bank card service is not responding (HTTP {0}). Please try again later."
+        }
+        "BW-Bank Kartenservice: {0}" => "BW-Bank card service: {0}",
+        "BW-Bank Kartenservice: Die Umsatzliste wurde nicht vollständig geliefert. Bitte den Abruf erneut starten." => {
+            "BW-Bank card service: The booking list was not delivered completely. Please start the sync again."
+        }
+        "BW-Bank Kartenservice: 16-stellige Kartennummer und PIN (Passwort) erforderlich." => {
+            "BW-Bank card service: 16-digit card number and PIN (password) required."
+        }
+        "BW-Bank Kartenservice: Bitte zuerst auf kso.bw-bank.de eine neue PIN vergeben, dann erneut abrufen." => {
+            "BW-Bank card service: Please set a new PIN on kso.bw-bank.de first, then sync again."
+        }
+        "BW-Bank Kartenservice: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen." => {
+            "BW-Bank card service: Incomplete booking in the response. No data was taken over."
+        }
+        "BW-Bank Kartenservice: Die Umsätze der Karte {0} konnten nicht geladen werden ({1}). Sie lassen sich in den Einstellungen des Zugangs unter „Umsätze“ › „Beim nächsten Abruf“ erneut abrufen." => {
+            "BW-Bank card service: The bookings of card {0} could not be loaded ({1}). They can be fetched again in the login's settings under “Transactions” › “On the next fetch”."
+        }
+        "Kartenservice online (Direkt-Login)" => "Card service online (direct login)",
+        "Kreditkartennummer" => "Credit card number",
+        "PIN (Passwort)" => "PIN (password)",
+        "BW-Bank Kreditkarte über den Kartenservice online: Saldo und gebuchte Umsätze, Anmeldung mit Kreditkartennummer und der PIN des Kartenservice. Partnerkarten landen im Konto ihrer Hauptkarte. Vorgemerkte Umsätze werden noch nicht abgerufen. Wer die Karte im Online-Banking der BW-Bank sieht, nutzt besser den FinTS-Zugang. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich." => {
+            "BW-Bank credit card via the card service online: balance and booked transactions, login with the credit card number and the card service PIN. Partner cards go into the account of their main card. Pending transactions are not fetched yet. If you see the card in BW-Bank's online banking, the FinTS login is the better choice. Unofficial: uses the web app's interface, changes are possible."
+        }
         // ------------------------------------------------------------ connectors/monefit.rs
         "Ayvens Bank (ehemals LeasePlan Bank): Salden und alle Umsätze der Tagesgeldkonten; Anmeldung mit Benutzername, Passwort und SMS-Code. Festgeld wird noch nicht abgerufen. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich." => {
             "Ayvens Bank (formerly LeasePlan Bank): balances and all bookings of the savings accounts; login with user name, password and SMS code. Term deposits are not fetched yet. Unofficial: uses the web app's interface, changes are possible."
@@ -2060,8 +2125,8 @@ fn english(de: &str) -> Option<&'static str> {
         "Für diese Bank können keine Kontoauszüge abgerufen werden." => {
             "Statements cannot be fetched for this bank."
         }
-        "Diese Bank bietet keine elektronischen Kontoauszüge per FinTS an." => {
-            "This bank does not offer electronic statements via FinTS."
+        "Die Bank bietet für dieses Konto keine elektronischen Kontoauszüge per FinTS an." => {
+            "The bank does not offer electronic statements via FinTS for this account."
         }
         "Export fehlgeschlagen: {0}" => "Export failed: {0}",
         "GiroCrab-Belege" => "GiroCrab Receipts",
@@ -2090,12 +2155,25 @@ fn english(de: &str) -> Option<&'static str> {
         "Kein gültiger Anteil: „{0}“" => "Not a valid share: “{0}”",
         // ------------------------------------------------------------ vault.rs
         "Ungültiger Monat." => "Invalid month.",
+        "Ungültiger Cashflow-Zeitraum." => "Invalid cash flow period.",
         "Das Budget muss größer als 0 sein." => "The budget must be greater than 0.",
         "Kategorie {0}" => "Category {0}",
         "Eine Splitbuchung braucht mindestens zwei Teilbeträge ungleich 0." => {
             "A split booking needs at least two non-zero parts."
         }
         "Die Teilbeträge sind zu groß." => "The split amounts are too large.",
+        "Vorgemerkte Buchungen lassen sich erst aufteilen, wenn die Bank sie gebucht hat." => {
+            "A pending booking can only be split once the bank has booked it."
+        }
+        "Die Buchung ist einem Darlehen zugeordnet. Heben Sie die Zuordnung auf, bevor Sie sie aufteilen." => {
+            "This booking is assigned to a loan. Remove the assignment before splitting it."
+        }
+        "Die Buchung ist aufgeteilt; ihre Teile haben eigene Kategorien. Entfernen Sie die Aufteilung, um ihr eine Kategorie zu geben." => {
+            "This booking is split; its parts have their own categories. Remove the split to give it a category."
+        }
+        "Aufgeteilte Buchungen lassen sich keinem Darlehen zuordnen. Entfernen Sie zuerst die Aufteilung." => {
+            "A split booking can't be assigned to a loan. Remove the split first."
+        }
         "Diese Erstattungszuordnung ist nicht möglich." => {
             "This refund assignment is not possible."
         }
@@ -2144,6 +2222,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Suchausdruck ist leer." => "The search expression is empty.",
         "Das Feld „{0}“ wird nicht unterstützt." => "The field “{0}” isn't supported.",
         "{0} (nur für bestimmte Konten)" => "{0} (specific accounts only)",
+        "Eine geänderte Kategorie hat einen leeren Namen oder fehlt in der Datenbank. Es wurde nichts importiert." => {
+            "A changed category has an empty name or is missing from the database. Nothing was imported."
+        }
         "Nicht eindeutige Kategorien: {0}. Dort haben mehrere Kategorien denselben Namen, auch bei anderer Groß- und Kleinschreibung. Benennen Sie sie in GiroCrab oder in dem Programm, das die Datenbank erstellt hat, eindeutig um, oder übernehmen Sie die Kategorien nicht. Es wurde nichts importiert." => {
             "Ambiguous categories: {0}. Several categories there have the same name, also with different capitalization. Give them distinct names in GiroCrab or in the program that created the database, or don't import the categories. Nothing was imported."
         }
@@ -2462,6 +2543,12 @@ fn english(de: &str) -> Option<&'static str> {
         "Eine andere GiroCrab-Instanz verwendet diesen Socket bereits." => {
             "Another GiroCrab instance already uses this socket."
         }
+        "Dieser Tresor ist bereits in einer anderen GiroCrab-Instanz geöffnet." => {
+            "This vault is already open in another GiroCrab instance."
+        }
+        "Der Tresor wird gerade noch von einem laufenden Hintergrundvorgang verwendet. Bitte kurz warten und erneut versuchen." => {
+            "The vault is still in use by a running background task. Please wait a moment and try again."
+        }
         "Am Socket-Pfad liegt bereits eine andere Datei." => {
             "Another file already exists at the socket path."
         }
@@ -2470,7 +2557,8 @@ fn english(de: &str) -> Option<&'static str> {
         "Investment" => "Investment",
         "Darlehen" => "Loan",
         "Neutral" => "Neutral",
-        "Erben (aktuell: {0})" => "Inherit (currently: {0})",
+        "Wie übergeordnete Kategorie (aktuell: {0})" => "Same as parent category (currently: {0})",
+        "Standard ({0})" => "Default ({0})",
         "{0} (noch ohne Wirkung)" => "{0} (no effect yet)",
         _ => return None,
     })

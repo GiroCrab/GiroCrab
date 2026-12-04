@@ -13,10 +13,10 @@ extension AppModel {
     /// PSD2 banks such as C24 and must not move the cards off the web login.
     func usesPortal(_ c: BankConnection) -> Bool {
         if Self.isMagicDemoLogin(c.loginName) { return false }
-        // FNZ: direct login with the Zugangsnummer + PIN (PIN sheet, "PIN im
+        // FNZ: direct login with the Zugangs-ID + PIN (PIN sheet, "PIN im
         // Tresor speichern"). The browser window with the FNZsecure approval
         // is the fallback, offered in the PIN sheet and on a missing PIN.
-        if !isDemo, [.advanzia, .airPlus, .amazonOrders, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
+        if !isDemo, [.advanzia, .airPlus, .amazonOrders, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .raisin, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
         guard !isDemo, c.connector == .americanExpress || c.connector == .amazonVisa else { return false }
         // the card's own application (#824) or the default one
         let app = connectionEnableBankingApp(c.id)
@@ -190,6 +190,7 @@ extension ConnectorKind {
         case .unionInvestment: return URL(string: "https://anlegen.meindepot.union-investment.de/dashboard/super")
         case .airPlus: return URL(string: AirPlusScripts.origin + "/")
         case .berghausCie: return URL(string: "https://my.berghauscie.de/")
+        case .raisin: return URL(string: "https://www.raisin.com/de-de/login/")
         case .schwaebischHall: return SchwaebischHallScripts.loginURL
         case .fnz: return URL(string: "https://portal.fnz.de/")
         case .edenred: return URL(string: "https://nutzer.edenred.de/")
@@ -227,6 +228,8 @@ extension ConnectorKind {
         case .airPlus: return ["businesstravelportal.airplus.com", "sso.service.airplus.com"]
         // the portal page and its GraphQL service (sign-in and data)
         case .berghausCie: return ["my.berghauscie.de", "bc-cms.herokuapp.com"]
+        // the portal page (sign-in, SMS code) and its API
+        case .raisin: return ["www.raisin.com", "login.raisin.com", "api2.weltsparen.de"]
         case .schwaebischHall: return ["www.schwaebisch-hall.de", "login.schwaebisch-hall.de"]
         default: return []
         }
@@ -550,8 +553,9 @@ final class PortalBrowser {
     /// An empty password only fills the user name — two-step logins (e-mail first,
     /// password on the next page) have no visible password field there. Otherwise a
     /// visible password field is required. Runs in an isolated script world, so the
-    /// page's scripts never get the values as arguments; does not submit.
-    func fillLogin(user: String, password: String) async -> Bool {
+    /// page's scripts never get the values as arguments; does not submit. `onlyHost` is
+    /// checked in the document that gets written to, so a page change cannot slip in between.
+    func fillLogin(user: String, password: String, onlyHost: String? = nil) async -> Bool {
         guard onPortal else { return false }
         let js = """
         var host = location.hostname.toLowerCase().replace(/\\.$/, '');
@@ -560,6 +564,7 @@ final class PortalBrowser {
           return host === d || host.endsWith('.' + d);
         });
         if (location.protocol !== 'https:' || !allowed) return false;
+        if (onlyHost && host !== onlyHost) return false;
         var vis = function(e) { var r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
         var editable = function(i) { return !i.disabled && !i.readOnly; };
         var pw = Array.prototype.filter.call(document.querySelectorAll('input[type=password]'),
@@ -601,7 +606,8 @@ final class PortalBrowser {
         return pw ? true : !!u;
         """
         return (try? await webView.callAsyncJavaScript(js, arguments: ["user": user, "password": password,
-                                                                               "domains": domains.domains],
+                                                                               "domains": domains.domains,
+                                                                               "onlyHost": onlyHost ?? ""],
                                                         contentWorld: .defaultClient) as? Bool) ?? false
     }
 
@@ -1223,7 +1229,8 @@ struct PortalWebSheet: View {
                 guard !busy, !loadingStatements else { continue }
                 if AppModel.supportsStoredPortalLogin(connection.connector), !loginFilled, browser.onLoginPage, browser.onPortal,
                    !browser.loading {
-                    loginFilled = await fillStoredLogin()
+                    loginFilled = await Self.fillStoredLogin(connection, model: model, browser: browser,
+                                                             missingTries: $missingTries)
                 }
                 let away = browser.onLoginPage || !browser.onPortal
                 // Edenred: start the sign-in from the start page (an open SSO session signs in on
@@ -1419,7 +1426,8 @@ struct PortalWebSheet: View {
     /// done (filled, or the form holds another user's login), or when nothing is stored;
     /// false while the form is not there yet, the vault has not answered, or privacy
     /// mode / a bug-report capture hides personal data.
-    private func fillStoredLogin() async -> Bool {
+    static func fillStoredLogin(_ connection: BankConnection, model: AppModel, browser: PortalBrowser,
+                                missingTries: Binding<Int>) async -> Bool {
         // privacy mode or a running bug-report capture: nothing is read or typed now;
         // the poll goes on and fills once the redaction ends (a transient state must
         // not end the autofill for the session). The environment value in this
@@ -1460,22 +1468,24 @@ struct PortalWebSheet: View {
         guard !redactedNow() else { return false }
         // the limit counts consecutive unanswered reads: an answered vault
         // starts fresh, recoveries must not be spent on the earlier gap
-        if answered { missingTries = 0 }
-        let step = Self.storedLoginStep(
+        if answered { missingTries.wrappedValue = 0 }
+        let step = storedLoginStep(
             autofillDisabled: AppDefaults.store.bool(forKey: AppModel.portalLoginAutofillDisabledKey(id)),
             vaultAnswered: answered, storedUser: storedUser, password: password,
             connectionLogin: connection.loginName, connectionIsAmazonVisa: connection.connector == .amazonVisa,
-            tryCount: missingTries)
+            tryCount: missingTries.wrappedValue)
         switch step {
         case .done:
-            AppModel.debugLog("portal: stored login autofill ended – \(answered ? "nothing stored or autofill off" : "vault did not answer (\(missingTries) tries)")")
+            AppModel.debugLog("portal: stored login autofill ended – \(answered ? "nothing stored or autofill off" : "vault did not answer (\(missingTries.wrappedValue) tries)")")
             return true
         case .retry:
-            missingTries += 1
-            AppModel.debugLog("portal: stored login not readable yet – read again (\(missingTries).)")
+            missingTries.wrappedValue += 1
+            AppModel.debugLog("portal: stored login not readable yet – read again (\(missingTries.wrappedValue).)")
             return false
         case let .fill(user, password):
-            let filled = await browser.fillLogin(user: user, password: password)
+            let filled = await browser.fillLogin(
+                user: user, password: password,
+                onlyHost: connection.connector == .airPlus ? AirPlusWebSheet.signInHost : nil)
             if filled { AppModel.debugLog("portal: stored login autofill finished (password \(password.isEmpty ? "no" : "yes"))") }
             return filled
         }

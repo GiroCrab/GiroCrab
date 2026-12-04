@@ -79,7 +79,7 @@ public final class VaultKeyManager: @unchecked Sendable {
         return status
     }
 
-    private let service = "de.girocrab.vault"
+    private let service = AppVariant.keychainService("de.girocrab.vault")
     private let account = "sqlcipher-master-key"
 
     /// Opt-in: store the key as `kSecAttrSynchronizable` so iCloud Keychain shares
@@ -285,6 +285,13 @@ public final class VaultKeyManager: @unchecked Sendable {
         try replaceStoredKey(with: key, previous: previous, syncing: syncViaICloudKeychain)
     }
 
+    /// Stores a verified vault key when the keychain currently holds none (`KeyError.keyMissing` recovery).
+    public func storeRecoveredKey(_ key: Data) throws {
+        if Self.keychainBypassed { return }
+        destroyKey()
+        try store(key)
+    }
+
     /// Writes `key` in the requested storage mode. A keychain item cannot change
     /// its access control or synchronizable flag in place (`SecItemUpdate`), and
     /// both modes share service/account, so the old item has to go first – but
@@ -399,8 +406,25 @@ public final class VaultKeyManager: @unchecked Sendable {
         ]
     }
 
+    #if os(macOS)
+    /// Copies a key stranded in an Xcode build's data-protection keychain into the login
+    /// keychain so Developer-ID (notarized) and Apple-Development builds share one vault key.
+    private func mirrorToLoginKeychainIfNeeded(_ key: Data) {
+        var q = baseQuery()
+        q[kSecValueData as String] = key
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        q[kSecUseDataProtectionKeychain as String] = false
+        _ = SecItemAdd(q as CFDictionary, nil)
+    }
+    #endif
+
     private func read(context: LAContext) throws -> Data? {
-        for dataProtection in [true, false] {
+        #if os(macOS)
+        let order = syncViaICloudKeychain ? [true, false] : [false, true]
+        #else
+        let order = [true, false]
+        #endif
+        for dataProtection in order {
             var q = baseQuery()
             q[kSecReturnData as String] = true
             q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -411,7 +435,13 @@ public final class VaultKeyManager: @unchecked Sendable {
             let status = SecItemCopyMatching(q as CFDictionary, &out)
             switch status {
             case errSecSuccess:
-                return out as? Data
+                let data = out as? Data
+                #if os(macOS)
+                if dataProtection, !syncViaICloudKeychain, let data {
+                    mirrorToLoginKeychainIfNeeded(data)
+                }
+                #endif
+                return data
             case errSecItemNotFound, errSecMissingEntitlement:
                 continue
             case errSecUserCanceled, errSecAuthFailed:
@@ -437,6 +467,7 @@ public final class VaultKeyManager: @unchecked Sendable {
             if status != errSecMissingEntitlement { throw KeyError.keychain(status) }
             if strictSync { throw KeyError.iCloudSyncUnavailable }
         }
+        #if !os(macOS)
         var acError: Unmanaged<CFError>?
         let flags: SecAccessControlCreateFlags = requireBiometrics ? .userPresence : []
         if let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, flags, &acError) {
@@ -451,6 +482,7 @@ public final class VaultKeyManager: @unchecked Sendable {
                 throw KeyError.keychain(status)
             }
         }
+        #endif
         // Fallback for unsigned macOS builds: login keychain, gated by LAContext above.
         var q = baseQuery()
         q[kSecValueData as String] = key

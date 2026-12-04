@@ -20,6 +20,15 @@ import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.Holding as CoreHolding
 import uniffi.girocrab_core.Rule as CoreRule
 import uniffi.girocrab_core.Tag as CoreTag
+import uniffi.girocrab_core.CancelOutcome as CoreCancelOutcome
+import uniffi.girocrab_core.Challenge as CoreChallenge
+import uniffi.girocrab_core.ChallengeKind as CoreChallengeKind
+import uniffi.girocrab_core.PayeeCheck as CorePayeeCheck
+import uniffi.girocrab_core.PayeeMatch as CorePayeeMatch
+import uniffi.girocrab_core.SepaTransferRequest as CoreTransferRequest
+import uniffi.girocrab_core.TransferOutcome as CoreTransferOutcome
+import uniffi.girocrab_core.TransferSession as CoreTransferSession
+import uniffi.girocrab_core.TransferStep as CoreTransferStep
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -90,6 +99,57 @@ interface OwnVault : AutoCloseable {
 
     /** Bis zu [limit] der neuesten Buchungen, die die (noch ungespeicherte) Regel trifft. */
     fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking>
+
+    // ---- Schreibzugriffe (#1430) ----
+    //
+    // Jede Änderung geht an den Kern; die App hält danach keinen eigenen Stand mehr. Die Signaturen
+    // folgen `vault/bookings.rs`, `tags.rs` und `vault/categories.rs`, damit ein umbenannter
+    // Parameter oder ein anderer Typ in `NativeVaultWriteTest` auffällt, statt erst im UI.
+
+    /**
+     * Füllt einen leeren Tresor mit den fiktiven Demodaten des Kerns und liefert die Zahl der
+     * angelegten Buchungen (`Vault::seed_demo_data`); auf einem Tresor mit Daten ein No-op.
+     *
+     * Der Apple-Client öffnet seine Demo so (`--demo-seed`), und die Schreib-Tests brauchen
+     * Buchungen, auf die sie schreiben können — ohne Sicherungsdatei und ohne Import.
+     */
+    fun seedDemoData(): Int
+
+    /** Setzt die Kategorie einer Buchung (`Vault::set_transaction_category`); `null` = ohne. */
+    fun setTransactionCategory(bookingId: Long, categoryId: Long?)
+
+    /** Freitext-Notiz einer Buchung; leerer Text löscht sie (`Vault::update_transaction_note`). */
+    fun updateTransactionNote(bookingId: Long, note: String)
+
+    /** Geprüft-Häkchen einer Buchung (`Vault::set_transaction_checked`). */
+    fun setTransactionChecked(bookingId: Long, checked: Boolean)
+
+    /** Ersetzt die Tags einer Buchung vollständig (`Vault::set_booking_tags`). */
+    fun setBookingTags(bookingId: Long, tagIds: List<Long>)
+
+    /**
+     * Legt einen Tag an (`Vault::create_tag`). Ein bereits vorhandener Name — in beliebiger
+     * Schreibweise — liefert den bestehenden Tag, statt einen zweiten anzulegen.
+     */
+    fun createTag(name: String, colorHex: String)
+
+    /** Löscht einen Tag; er verschwindet von allen Buchungen, die Buchungen bleiben. */
+    fun deleteTag(tagId: Long)
+
+    /** Legt eine Kategorie an und gibt ihre Id zurück (`Vault::create_category`). */
+    fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long
+
+    /**
+     * Starts a transfer (`Vault::begin_transfer`); [TransferRun] is the state machine that follows.
+     *
+     * `secret` is the banking PIN, an empty string means the PIN stored in the vault; `demo` runs the
+     * core's simulated bank. The core checks the request (amount, IBAN, BIC, name, purpose length,
+     * execution date) and answers with its own message — the app does not pre-check any of it.
+     */
+    fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun
+
+    /** Löscht eine Kategorie samt Unterkategorien; ihre Buchungen werden unkategorisiert. */
+    fun deleteCategory(categoryId: Long)
 }
 
 /**
@@ -213,8 +273,8 @@ class NativeVaultOpener {
                 ?: throw IllegalStateException("listCategories did not return a list")
             val tags = callNoArgs("listTags") as? List<CoreTag>
                 ?: throw IllegalStateException("listTags did not return a list")
-            // Core rules. The app applies them for preview and apply too, so the mapper has to
-            // keep the fields its matcher reads (range, accounts, case sensitivity).
+            // Core rules. Matching, preview and applying are the core's too (#1880); the mapper
+            // only keeps the shape, so nothing the vault holds is lost on the way in or out.
             val rules = callNoArgs("listRules") as? List<CoreRule>
                 ?: throw IllegalStateException("listRules did not return a list")
             // The core asks per account here; the flat list is assembled on this side.
@@ -310,6 +370,75 @@ class NativeVaultOpener {
             else -> throw IllegalStateException("$function did not return a count")
         }
 
+        // ---- Schreibzugriffe (#1430) ----
+        //
+        // Argumente werden unboxed übergeben, wie UniFFI sie erzeugt: `Option<i64>` ist `Long?`
+        // (also `null` für "keine"), `Vec<i64>` eine `List<Long>`, `bool` ein `Boolean`.
+
+        override fun seedDemoData(): Int = count(callWith("seedDemoData"), "seedDemoData")
+
+        override fun setTransactionCategory(bookingId: Long, categoryId: Long?) {
+            callWith("setTransactionCategory", bookingId, categoryId)
+        }
+
+        override fun updateTransactionNote(bookingId: Long, note: String) {
+            callWith("updateTransactionNote", bookingId, note)
+        }
+
+        override fun setTransactionChecked(bookingId: Long, checked: Boolean) {
+            callWith("setTransactionChecked", bookingId, checked)
+        }
+
+        override fun setBookingTags(bookingId: Long, tagIds: List<Long>) {
+            callWith("setBookingTags", bookingId, tagIds)
+        }
+
+        override fun createTag(name: String, colorHex: String) {
+            callWith("createTag", name, colorHex)
+        }
+
+        override fun deleteTag(tagId: Long) {
+            callWith("deleteTag", tagId)
+        }
+
+        override fun createCategory(
+            name: String,
+            parentId: Long?,
+            sfSymbol: String,
+            colorHex: String,
+        ): Long {
+            val raw = callWith("createCategory", name, parentId, sfSymbol, colorHex)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("createCategory did not return an id")
+        }
+
+        override fun deleteCategory(categoryId: Long) {
+            callWith("deleteCategory", categoryId)
+        }
+
+        override fun beginTransfer(
+            request: TransferRequest,
+            secret: String,
+            demo: Boolean,
+        ): TransferRun {
+            // The request is a generated record, so it is built typed instead of assembled by
+            // reflection: a wrong order of `i64`/`Option` arguments would otherwise only show up as a
+            // `IllegalArgumentException` from `Method.invoke` at the worst possible moment.
+            val coreRequest = CoreTransferRequest(
+                accountId = request.accountId,
+                recipientName = request.recipientName,
+                recipientIban = request.recipientIban,
+                recipientBic = request.recipientBic,
+                amountCents = request.amountCents,
+                purpose = request.purpose,
+                instant = request.instant,
+                executionDate = request.executionDate,
+            )
+            val session = callWith("beginTransfer", coreRequest, secret, demo)
+                ?: throw IllegalStateException("beginTransfer did not return a session")
+            return CoreTransferRun(session as CoreTransferSession)
+        }
+
         private fun callNoArgs(name: String): Any? = callWith(name)
 
         /**
@@ -325,6 +454,40 @@ class NativeVaultOpener {
                         "(found ${candidates.joinToString { it.name }}); a value-class return can mangle the JVM name",
                 )
             return invoke(method, vault, *args)
+        }
+    }
+
+    /**
+     * The generated session behind [TransferRun].
+     *
+     * `start`/`submitCode`/`poll`/`confirmPayee`/`cancel` are `suspend` in the bindings; on the JVM
+     * they are Java methods with a `Continuation`, which the reflection layer cannot drive. They are
+     * therefore called directly on the typed session — the bindings are compiled in either way, the
+     * reflection is only how the *vault* is opened.
+     */
+    private class CoreTransferRun(private val session: CoreTransferSession) : TransferRun {
+
+        override fun awaitsOrderApproval(): Boolean = session.awaitsOrderApproval()
+
+        override suspend fun start(): TransferStep = session.start().toApp()
+
+        override suspend fun submitCode(code: String): TransferStep = session.submitCode(code).toApp()
+
+        override suspend fun poll(): TransferStep = session.poll().toApp()
+
+        override suspend fun confirmPayee(): TransferStep = session.confirmPayee().toApp()
+
+        override suspend fun cancel(): TransferCancel = session.cancel().toApp()
+
+        override fun close() {
+            // UniFFI objects implement AutoCloseable; older bindings only had `destroy`.
+            val close = runCatching { session.javaClass.getMethod("close") }.getOrNull()
+            if (close != null) {
+                invoke(close, session)
+            } else {
+                runCatching { session.javaClass.getMethod("destroy").invoke(session) }
+                    .getOrElse { throw it.cause ?: it }
+            }
         }
     }
 
@@ -344,4 +507,62 @@ class NativeVaultOpener {
                 throw e.targetException ?: e
             }
     }
+}
+
+// --- core transfer types → app types --------------------------------------------------------
+//
+// One `when` per type with every variant spelled out: a new step in the core is a compile error here
+// rather than a state the app silently ignores.
+
+private fun CoreTransferStep.toApp(): TransferStep = when (this) {
+    is CoreTransferStep.NeedsChallenge -> TransferStep.NeedsChallenge(challenge.toApp())
+    is CoreTransferStep.StillWaiting -> TransferStep.StillWaiting(challenge.toApp())
+    is CoreTransferStep.NeedsPayeeConfirmation -> TransferStep.NeedsPayeeConfirmation(check.toApp())
+    is CoreTransferStep.Finished -> TransferStep.Finished(outcome.toApp())
+    is CoreTransferStep.InstantDeclined -> TransferStep.InstantDeclined(reason)
+    is CoreTransferStep.OutcomeUnknown -> TransferStep.OutcomeUnknown(reason, endToEndId)
+}
+
+private fun CoreChallenge.toApp(): TransferChallenge = TransferChallenge(
+    kind = when (kind) {
+        CoreChallengeKind.DECOUPLED_PUSH -> ChallengeKind.PUSH
+        CoreChallengeKind.CODE -> ChallengeKind.CODE
+        CoreChallengeKind.IMAGE_CODE -> ChallengeKind.IMAGE_CODE
+        CoreChallengeKind.REDIRECT -> ChallengeKind.REDIRECT
+        CoreChallengeKind.PROGRESS -> ChallengeKind.PROGRESS
+    },
+    title = title,
+    message = message,
+    methodName = methodName,
+    redirectUrl = redirectUrl,
+    image = image,
+    expiresInSeconds = expiresInSeconds?.toInt(),
+    pollIntervalSeconds = pollIntervalSeconds.toInt(),
+)
+
+private fun CorePayeeCheck.toApp(): PayeeCheck = PayeeCheck(
+    result = when (result) {
+        CorePayeeMatch.MATCH -> PayeeMatch.MATCH
+        CorePayeeMatch.CLOSE_MATCH -> PayeeMatch.CLOSE_MATCH
+        CorePayeeMatch.NO_MATCH -> PayeeMatch.NO_MATCH
+        CorePayeeMatch.NOT_POSSIBLE -> PayeeMatch.NOT_POSSIBLE
+    },
+    enteredName = enteredName,
+    iban = iban,
+    bankName = bankName,
+    reason = reason,
+    notice = notice,
+)
+
+private fun CoreTransferOutcome.toApp(): TransferOutcome = TransferOutcome(
+    instant = instant,
+    endToEndId = endToEndId,
+    recordError = recordError,
+)
+
+private fun CoreCancelOutcome.toApp(): TransferCancel = when (this) {
+    is CoreCancelOutcome.Cancelled -> TransferCancel.Cancelled
+    is CoreCancelOutcome.CancellationPending -> TransferCancel.Pending(reason)
+    is CoreCancelOutcome.CancellationUnknown -> TransferCancel.Unknown(reason)
+    is CoreCancelOutcome.CancellationFailed -> TransferCancel.Failed(reason)
 }

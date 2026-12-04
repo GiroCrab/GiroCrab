@@ -314,6 +314,12 @@ final class LocalApiServerTests: XCTestCase {
         XCTAssertEqual(server["command"] as? String, helper.path)
         XCTAssertEqual((server["env"] as? [String: String])?["GIROCRAB_API_TOKEN"], "gcapi_abc")
         XCTAssertTrue(AppModel.localApiClientConfig(helper: helper, token: nil).contains("gcapi_…"))
+        // the official app keeps the helper's default socket; a test copy names its own
+        XCTAssertNil((server["env"] as? [String: String])?["GIROCRAB_API_SOCKET"])
+        let test = AppModel.localApiClientConfig(helper: helper, token: nil, socket: "/tmp/GiroCrab Test/girocrab.sock")
+        let testJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(test.utf8)) as? [String: Any])
+        let testEnv = ((testJSON["mcpServers"] as? [String: Any])?["girocrab"] as? [String: Any])?["env"] as? [String: String]
+        XCTAssertEqual(testEnv?["GIROCRAB_API_SOCKET"], "/tmp/GiroCrab Test/girocrab.sock")
     }
     #endif
 }

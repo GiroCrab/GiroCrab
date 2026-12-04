@@ -202,6 +202,8 @@ impl Vault {
         crate::connectors::history::clear(db, connection_id)?;
         // its own Enable Banking application (#824)
         super::enable_banking_apps::forget(db, connection_id)?;
+        // its own PayPal credentials (#1846)
+        super::paypal_logins::forget(db, connection_id)?;
         // the account choice of this login (#346): a re-added login starts fresh,
         // while a live twin with the same login keeps its choice
         let sel = crate::connectors::account_selection::key(db, connection_id)?;
@@ -555,7 +557,7 @@ impl Vault {
                     a.initial_balance_cents, g.uuid, {in_total},
                     a.color_hex, IFNULL(c.connector, ''), IFNULL(c.bank_code, ''), IFNULL(c.login_name, ''), a.external_ref,
                     a.archived_unix, a.access_revoked,
-                    o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix
+                    o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix, a.credit_limit_cents
              FROM accounts a LEFT JOIN bank_connections c ON c.id = a.connection_id
              LEFT JOIN user_groups g ON g.uuid = a.user_group_uuid AND g.deleted_ms IS NULL
              LEFT JOIN opening_balances o ON o.account_id = a.id
@@ -593,6 +595,7 @@ impl Vault {
                     .filter(|c| *c > 0),
                 user_group_uuid: r.get(19)?,
                 include_in_total: r.get(32)?,
+                credit_limit_cents: r.get::<_, Option<i64>>(35)?.filter(|c| *c > 0),
                 in_total: r.get(20)?,
                 // filled in below for accounts without a chosen colour
                 color_hex: match r.get::<_, Option<String>>(21)? {

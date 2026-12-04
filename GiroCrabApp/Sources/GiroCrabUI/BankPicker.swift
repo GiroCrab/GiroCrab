@@ -43,7 +43,7 @@ struct KindAddForm: View {
     static func loginRequired(_ kind: ConnectorKind) -> Bool {
         [.comdirect, .tradeRepublic, .advanzia, .volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .alteLeipziger,
          // their connectors refuse to sign in without it (customer number, user name, token)
-         .hanseaticBank, .easybank, .ibkr, .kontist, .volkswagenBank, .uberspace, .fordMoney, .opelDirektbank, .bhw, .monefit, .goAndGrow, .ayvensBank].contains(kind)
+         .hanseaticBank, .easybank, .ibkr, .kontist, .volkswagenBank, .uberspace, .fordMoney, .opelDirektbank, .bhw, .monefit, .goAndGrow, .ayvensBank, .bwBankCard].contains(kind)
     }
 
     /// Page where the bank hands out the API credentials GiroCrab asks for.
@@ -67,6 +67,7 @@ struct KindAddForm: View {
             Section {
                 TextField(d.loginLabel, text: $login, prompt: loginRequired ? nil : Text("Optional"))
                     .autocorrectionDisabled()
+                    .sensitive() // login names and card numbers
                     .onChange(of: canAdd, initial: true) { _, ok in submit?.update(ok, commit) }
                 LabeledContent("Verfahren", value: d.protocol)
                 if !d.bankCode.isEmpty { LabeledContent("Bankleitzahl", value: d.bankCode) }

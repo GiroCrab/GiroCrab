@@ -114,12 +114,21 @@ struct StreamHeaderCard: View {
                 .minimumScaleFactor(stacked ? 1 : 0.6)
                 .fixedSize(horizontal: false, vertical: stacked)
             if !compactHeader {
-                Text(hb.label).appFont(.caption).foregroundStyle(Theme.secondary)
+                Text(hb.label).appFont(.caption).foregroundStyle(BandText.secondary)
+                // credit line the issuer reports (#1143): available of the whole line
+                if let a = account, let limit = a.creditLimitCents {
+                    Text("Verfügbar \(Money.format(max(0, limit + a.balanceCents), currency: a.currency)) von \(Money.format(limit, currency: a.currency))")
+                        .sensitive(.amounts)
+                        .appFont(.caption, monospacedDigit: true)
+                        .foregroundStyle(BandText.secondary)
+                        .lineLimit(stacked ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: stacked)
+                }
                 if showLastFetch, let a = account, let fetch = model.lastFetchText(for: a) {
                     Text(fetch.text)
                         .sensitive()
                         .appFont(.caption)
-                        .foregroundStyle(Theme.secondary)
+                        .foregroundStyle(BandText.secondary)
                         .lineLimit(1)
                         .help(fetch.help ?? "")
                 }
@@ -128,7 +137,7 @@ struct StreamHeaderCard: View {
                 Text("Zusätzlich: \(model.categoryOtherCurrencies.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
                     .sensitive(.amounts)
                     .appFont(.caption, monospacedDigit: true)
-                    .foregroundStyle(Theme.secondary)
+                    .foregroundStyle(BandText.secondary)
                     .lineLimit(stacked ? nil : 1)
                     .fixedSize(horizontal: false, vertical: stacked)
                     .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
@@ -137,7 +146,7 @@ struct StreamHeaderCard: View {
                 Text("Zusätzlich: \(split.others.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
                     .sensitive(.amounts)
                     .appFont(.caption, monospacedDigit: true)
-                    .foregroundStyle(Theme.secondary)
+                    .foregroundStyle(BandText.secondary)
                     .lineLimit(stacked ? nil : 1)
                     .fixedSize(horizontal: false, vertical: stacked)
                     .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
@@ -146,7 +155,7 @@ struct StreamHeaderCard: View {
                 Text("Zusätzlich: \(model.orderSelectionExtraCurrencies.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
                     .sensitive()
                     .appFont(.caption, monospacedDigit: true)
-                    .foregroundStyle(Theme.secondary)
+                    .foregroundStyle(BandText.secondary)
                     .lineLimit(stacked ? nil : 1)
                     .fixedSize(horizontal: false, vertical: stacked)
                     .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
@@ -181,7 +190,7 @@ struct StreamHeaderCard: View {
                             Text(line)
                                 .sensitive()
                                 .appFont(.caption)
-                                .foregroundStyle(Theme.secondary)
+                                .foregroundStyle(BandText.secondary)
                                 .lineLimit(1)
                                 .help(redaction.masking(line))
                         }
@@ -197,7 +206,7 @@ struct StreamHeaderCard: View {
                                 Text(holder)
                                     .sensitive()
                                     .appFont(.caption)
-                                    .foregroundStyle(Theme.secondary)
+                                    .foregroundStyle(BandText.secondary)
                                     .lineLimit(1)
                                     .help(redaction.masking(holder))
                             }
@@ -206,7 +215,7 @@ struct StreamHeaderCard: View {
                                 Text(note)
                                     .sensitive()
                                     .appFont(.caption)
-                                    .foregroundStyle(Theme.secondary)
+                                    .foregroundStyle(BandText.secondary)
                                     .lineLimit(2)
                                     .help(redaction.masking(note))
                             }
@@ -215,7 +224,7 @@ struct StreamHeaderCard: View {
                         }
                     }
                     .appFont(.caption)
-                    .foregroundStyle(Theme.secondary)
+                    .foregroundStyle(BandText.secondary)
                     }
                 }
                 .contextMenu {
@@ -225,7 +234,7 @@ struct StreamHeaderCard: View {
                 // long-press is invisible on iPhone/iPad: show an explicit entry too
                 if let a = account {
                     Menu { AccountCopyMenu(account: a) } label: {
-                        Image(systemName: "doc.on.doc").appFont(.caption).foregroundStyle(Theme.secondary)
+                        Image(systemName: "doc.on.doc").appFont(.caption).foregroundStyle(BandText.secondary)
                     }
                     .accessibilityLabel("In Zwischenablage kopieren")
                 }
@@ -345,7 +354,7 @@ struct StreamHeaderCard: View {
         let consumption = Text("Konsum \(kpiValue(-model.consumptionThisMonth))")
             .foregroundStyle(Theme.outflow).sensitive(.amounts)
         let income = Text("Einnahmen \(kpiValue(model.incomeThisMonth))")
-            .foregroundStyle(Theme.inflow).sensitive(.amounts)
+            .foregroundStyle(BandText.inflow).sensitive(.amounts)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
                 consumption
@@ -457,7 +466,7 @@ struct StreamHeaderCard: View {
             bookingCount
         }
         .appFont(.caption)
-        .foregroundStyle(Theme.secondary)
+        .foregroundStyle(BandText.secondary)
         .coordinateSpace(.named(TagFilterButton.rowSpace))
         .capturablePopover(isPresented: $model.showCustomPeriod, arrowEdge: .bottom) {
             CustomPeriodForm()
@@ -516,6 +525,45 @@ struct StreamHeaderCard: View {
             set: { _ in model.toggleCategoryAccount(a.id) }
         )) {
             Text(verbatim: a.bankName.isEmpty || a.name.localizedCaseInsensitiveContains(a.bankName) ? a.name : "\(a.name) · \(a.bankName)")
+        }
+    }
+
+    /// Left of the period menu (#1469): in the category views the pin that binds the filters to this category (without
+    /// it they are the global ones of all categories); in „Alle Konten“, groups, banks and accounts the switch that
+    /// applies the account's filters to the sidebar's sums.
+    @ViewBuilder
+    private var categorySumsControl: some View {
+        if model.showsCategorySumsPin {
+            sumsToggle(isOn: model.shownCategoryPinned, symbol: "pin", filledSymbol: "pin.fill",
+                       label: "Filter an diese Kategorie binden",
+                       help: model.shownCategoryPinned
+                           ? "Die Filter gehören nur zu dieser Kategorie und bleiben erhalten. Zum Lösen klicken: Dann gelten die Filter der Hauptkategorie, sonst die aller Kategorien."
+                           : "Filter an diese Kategorie binden: Sie gelten hier, für ihre Summe in der Seitenleiste und für ihre Unterkategorien, bis eine selbst gebunden wird. Ohne Stecknadel gelten die Filter der Hauptkategorie, sonst die aller Kategorien.") {
+                model.toggleCategoryPin()
+            }
+        } else if model.showsCategorySumsSwitch {
+            sumsToggle(isOn: model.categorySumsFollowAccountFilter, symbol: "sidebar.left", filledSymbol: "sidebar.left",
+                       label: "Filter auch in den Kategorien anwenden",
+                       help: "Status, Buchungsart, Betrag, Tags, Konten und Zeitraum gelten auch für die Summen in der Seitenleiste") {
+                model.categorySumsFollowAccountFilter.toggle()
+            }
+        }
+    }
+
+    /// The button at the size of the filter labels, set off from the filters by a straight line.
+    private func sumsToggle(isOn: Bool, symbol: String, filledSymbol: String, label: LocalizedStringKey,
+                            help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 12) {
+            Button(action: action) {
+                Image(systemName: isOn ? filledSymbol : symbol)
+                    .appFont(.body)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(isOn ? Color.accentColor : Theme.secondary)
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(isOn ? .isSelected : [])
+            .help(help)
+            Divider().frame(height: 20)
         }
     }
 
@@ -590,6 +638,7 @@ struct StreamHeaderCard: View {
         @Bindable var model = model
         let account = self.account
         HStack(spacing: 12) {
+                categorySumsControl
                 periodMenu
                 // One filter menu keeps the row narrow.
                 Menu {
@@ -688,14 +737,14 @@ struct StreamHeaderCard: View {
         if sizeClass != .compact {
             Text("\(model.bookingCountLabel) Buchungen")
                 .appFont(.caption)
-                .foregroundStyle(Theme.secondary)
+                .foregroundStyle(BandText.secondary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
         #else
         Text("\(model.bookingCountLabel) Buchungen")
             .appFont(.caption)
-            .foregroundStyle(Theme.secondary)
+            .foregroundStyle(BandText.secondary)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
         #endif
@@ -757,12 +806,12 @@ struct KPI: View {
         // amounts of all tiles line up (HIG: align elements, consistent spacing).
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 3) {
-                Text(title).appFont(.caption, weight: .medium).foregroundStyle(Theme.secondary)
+                Text(title).appFont(.caption, weight: .medium).foregroundStyle(BandText.secondary)
                     .lineLimit(1).minimumScaleFactor(0.85)
                 if disclosure {
                     Image(systemName: "chevron.right")
                         .appFont(.caption2, weight: .bold).imageScale(.small)
-                        .foregroundStyle(Theme.tertiary)
+                        .foregroundStyle(BandText.tertiary)
                         .accessibilityHidden(true)
                 }
             }
@@ -772,14 +821,14 @@ struct KPI: View {
                 .sensitive(.amounts)
             if let extra {
                 Text("Zusätzlich: \(extra)")
-                    .appFont(.caption2, monospacedDigit: true).foregroundStyle(Theme.secondary)
+                    .appFont(.caption2, monospacedDigit: true).foregroundStyle(BandText.secondary)
                     .lineLimit(keepsAmountsVisible ? nil : 1)
                     .fixedSize(horizontal: false, vertical: keepsAmountsVisible)
                     .sensitive(.amounts)
                     .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
             }
             Spacer(minLength: 2)
-            Text(subtitle).appFont(.caption2).foregroundStyle(Theme.tertiary)
+            Text(subtitle).appFont(.caption2).foregroundStyle(BandText.tertiary)
                 .lineLimit(2)
                 .sensitive(subtitleIsSensitive ? [.personal, .amounts] : [])
         }
@@ -794,6 +843,9 @@ struct KPI: View {
 struct BalanceChart: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// On the list's slate header band the balance is drawn in white, like chalk on a board.
+    @Environment(\.onHeaderBand) private var onBand
+    private var ink: Color { onBand ? .white : Theme.accent }
     let points: [DailyBalance]
     var usesLargerAxisLabels = false
     var preferredChartHeight: CGFloat? = nil
@@ -1167,7 +1219,7 @@ struct BalanceChart: View {
                 Rectangle().fill(Theme.secondary.opacity(0.45))
                     .frame(width: 1, height: frame.height)
                     .offset(x: frame.minX + x, y: frame.minY)
-                Circle().fill(Theme.accent).frame(width: 6, height: 6)
+                Circle().fill(ink).frame(width: 6, height: 6)
                     .offset(x: frame.minX + x - 3, y: frame.minY + y - 3)
                     .zIndex(usesLargerAxisLabels ? 1 : 0)
                 if !showsReadoutAbovePlot {
@@ -1181,7 +1233,7 @@ struct BalanceChart: View {
         }
     }
 
-    private static let lineColor = Theme.accent.opacity(0.8)
+    private static let bandAreaFill = LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0.04)], startPoint: .top, endPoint: .bottom)
     private static let lineStroke = StrokeStyle(lineWidth: 1.5)
 
     /// Area and line of the balance: one plot each instead of two marks per point, because Charts
@@ -1192,12 +1244,12 @@ struct BalanceChart: View {
     /// and rejects it ("'buildPartialBlock(first:)' is unavailable"). Newer compilers accept that
     /// code, so a local build passing proves nothing. Here the plots are joined with an explicit
     /// call to the `buildBlock` of macOS 15.
-    private static func balanceSeries(_ cur: Prepared) -> AnyChartContent {
+    private static func balanceSeries(_ cur: Prepared, onBand: Bool) -> AnyChartContent {
         let area = AreaPlot(cur.plotted, x: .value("Tag", \.date), yStart: .value("Min", \.floor), yEnd: .value("Saldo", \.euros))
-            .foregroundStyle(Theme.chartAreaFill)
+            .foregroundStyle(onBand ? bandAreaFill : Theme.chartAreaFill)
             .interpolationMethod(.monotone)
         let line = LinePlot(cur.plotted, x: .value("Tag", \.date), y: .value("Saldo", \.euros))
-            .foregroundStyle(lineColor)
+            .foregroundStyle(onBand ? Color.white.opacity(0.95) : Theme.accent.opacity(0.8))
             .lineStyle(lineStroke)
             .interpolationMethod(.monotone)
         return AnyChartContent(erasing: ChartContentBuilder.buildBlock(area, line))
@@ -1214,7 +1266,7 @@ struct BalanceChart: View {
                     .foregroundStyle(Theme.tertiary.opacity(0.5))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
             }
-            Self.balanceSeries(cur)
+            Self.balanceSeries(cur, onBand: onBand)
         }
         .chartXScale(domain: cur.xDomain)
         .chartYScale(domain: yDomain)
@@ -1264,9 +1316,10 @@ struct BalanceChart: View {
             : bars.first.flatMap { f in bars.last.map { BalanceBuckets.yearStarts(from: f.start, to: $0.last) } } ?? []
         Chart {
             ForEach(bars) { b in
-                BarMark(x: .value(xLabel, b.start, unit: unit), y: .value("Ø Saldo", b.euros))
-                    .foregroundStyle(b.averageCents < 0 ? Theme.outflow : Theme.accent)
-                    .opacity(0.85)
+                BarMark(x: .value(xLabel, b.start, unit: unit), y: .value("Ø Saldo", b.euros),
+                        width: onBand ? .ratio(Self.bandBarRatio) : .automatic)
+                    .foregroundStyle(b.averageCents < 0 ? Theme.outflow : ink)
+                    .opacity(onBand ? 1 : 0.85)
                     .cornerRadius(1.5)
             }
             // Plain date (no unit): the rule sits on the boundary between December and January.
@@ -1315,10 +1368,28 @@ struct BalanceChart: View {
     /// many times a second.
     @ViewBuilder private func barHighlight(in bars: [BalanceBucket], unit: BalanceBarUnit,
                                            proxy: ChartProxy, geo: GeometryProxy) -> some View {
-        if let b = hover.bar ?? followedBar(in: bars, unit: unit), let plot = proxy.plotFrame,
+        // On the header band the bars stay white and only the one under the pointer turns dark grey.
+        if let b = onBand ? hover.bar : hover.bar ?? followedBar(in: bars, unit: unit), let plot = proxy.plotFrame,
            let x0 = proxy.position(forX: b.start),
            let x1 = unit.end(after: b.start).flatMap({ proxy.position(forX: $0) }) {
             let frame = geo[plot]
+            if onBand, let yTop = proxy.position(forY: b.euros), let yZero = proxy.position(forY: 0.0) {
+                let width = (x1 - x0) * Self.bandBarRatio
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(Theme.bandBarHover)
+                        .frame(width: width, height: abs(yZero - yTop))
+                        .offset(x: frame.minX + (x0 + x1 - width) / 2, y: frame.minY + min(yTop, yZero))
+                    if !showsReadoutAbovePlot {
+                        PlotReadoutLayout(plot: frame, before: x0, after: x1, left: b.id * 2 > bars.count,
+                                          constrainsWidth: usesLargerAxisLabels) {
+                            readout(barTitle(b), prefix: "Ø ", cents: b.averageCents, plotWidth: frame.width)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .allowsHitTesting(false)
+            } else {
             // The chart sits on a `.card()`: a bar at 0.85 under this shows at about 0.35.
             let veil = Theme.card.opacity(0.59)
             let gapStart = min(max(0, x0), frame.width)
@@ -1339,8 +1410,12 @@ struct BalanceChart: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .allowsHitTesting(false)
+            }
         }
     }
+
+    /// Share of its day/month a bar takes on the header band (the hover bar is drawn to match).
+    private static let bandBarRatio = 0.7
 
     private func followedBar(in bars: [BalanceBucket], unit: BalanceBarUnit) -> BalanceBucket? {
         guard let day = model.scrollFocusDay, let date = DateText.date(day) else { return nil }
@@ -1380,7 +1455,7 @@ struct BalanceChart: View {
                     Text(verbatim: Self.compactEuros(d, currency: model.balanceCurrency))
                         .sensitive(.amounts)
                         .appFont(.caption2, monospacedDigit: true)
-                        .foregroundStyle(Theme.tertiary)
+                        .foregroundStyle(BandText.tertiary)
                         .fixedSize()
                         .frame(minWidth: axisLabelWidth * textScale, alignment: .leading)
                 }
@@ -1454,21 +1529,21 @@ struct BalanceChart: View {
                 AxisValueLabel(centered: centered && count == 1, collisionResolution: axisCollisionResolution) {
                     Self.axisDate(v, .dateTime.year())
                 }
-                    .foregroundStyle(Theme.tertiary)
+                    .foregroundStyle(BandText.tertiary)
             }
         } else if span < 62 {
             AxisMarks(values: .stride(by: .day, count: count)) { v in
                 AxisValueLabel(collisionResolution: axisCollisionResolution) {
                     Self.axisDate(v, .dateTime.day().month(.abbreviated))
                 }
-                    .foregroundStyle(Theme.tertiary)
+                    .foregroundStyle(BandText.tertiary)
             }
         } else {
             AxisMarks(values: .stride(by: .month, count: count)) { v in
                 AxisValueLabel(centered: centered && count == 1, collisionResolution: axisCollisionResolution) {
                     Self.axisDate(v, .dateTime.month(.abbreviated))
                 }
-                    .foregroundStyle(Theme.tertiary)
+                    .foregroundStyle(BandText.tertiary)
             }
         }
     }
@@ -1482,7 +1557,7 @@ struct BalanceChart: View {
         VStack(spacing: 1) {
             Text(title)
                 .appFont(.caption2)
-                .foregroundStyle(Theme.secondary)
+                .foregroundStyle(BandText.secondary)
                 .fixedSize(horizontal: false, vertical: usesLargerAxisLabels)
             Text(verbatim: prefix + Money.format(cents, currency: model.balanceCurrency))
                 .sensitive(.amounts)
@@ -1494,7 +1569,9 @@ struct BalanceChart: View {
         .padding(.vertical, 3)
         .frame(maxWidth: usesLargerAxisLabels ? plotWidth : nil)
         .fixedSize(horizontal: false, vertical: usesLargerAxisLabels)
-        .background(Theme.systemSurface)
+        // A flat, unbordered plate keeps the readout legible over the chart
+        // without turning it into another card.
+        .background(onBand ? Theme.bandBarHover : Theme.systemSurface)
         .clipped()
     }
 }
@@ -1602,6 +1679,7 @@ enum DepotChartSeries {
 struct AmountFilterForm: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.effectiveReduceTransparency) private var reduceTransparency
     @Binding var isPresented: Bool
     @State private var minText = ""
     @State private var maxText = ""
@@ -1639,7 +1717,7 @@ struct AmountFilterForm: View {
             }
             Text("Betrag ohne Vorzeichen.")
                 .appFont(.caption)
-                .foregroundStyle(Theme.secondary)
+                .foregroundStyle(BandText.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Zurücksetzen") {
@@ -1666,7 +1744,7 @@ struct AmountFilterForm: View {
         .background {
             if colorScheme == .dark {
                 ZStack {
-                    Rectangle().fill(.ultraThinMaterial)
+                    if reduceTransparency { Theme.card } else { Rectangle().fill(.ultraThinMaterial) }
                     Color(red: 0.62, green: 0.70, blue: 0.92).opacity(0.16) // the menu's blue-grey
                 }
             }
@@ -1685,6 +1763,8 @@ struct AmountFilterForm: View {
         HStack(spacing: 4) {
             TextField(title, text: text, prompt: Text(prompt))
                 .labelsHidden()
+                // a framed field: the plain one was hard to tell from the popover's fill
+                .textFieldStyle(.roundedBorder)
                 .appFont(.body, monospacedDigit: true)
                 .multilineTextAlignment(.trailing)
                 .frame(width: 125)

@@ -6,14 +6,41 @@ use super::*;
 use crate::offline::ManualBookingSetup;
 use crate::vault::Vault;
 
+/// A fresh directory that is removed when the test ends (`thread_temp_path`), also when
+/// it fails. Most helpers here return only vaults, so a `TempDir` guard cannot live at
+/// the call site: it would remove the directory while the vault is still open.
 fn temp_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "gc-sync-{tag}-{}-{}",
-        std::process::id(),
-        Uuid::new_v4()
-    ));
+    let dir = crate::test_support::thread_temp_path(&format!("sync-{tag}"));
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+#[test]
+fn temp_dirs_are_removed_when_the_test_thread_ends() {
+    let (dir, file) = std::thread::spawn(|| {
+        let dir = temp_dir("cleanup");
+        let v = open(&dir, "a.db");
+        v.seed_starter_categories().unwrap();
+        let file = dir.join("a.db");
+        assert!(file.exists());
+        (dir, file)
+    })
+    .join()
+    .unwrap();
+    assert!(!file.exists());
+    assert!(!dir.exists());
+
+    // Also when the test fails: the thread unwinds, closes the vault, then drops its dir.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let failed = std::thread::spawn(move || {
+        let dir = temp_dir("cleanup-panic");
+        let _v = open(&dir, "a.db");
+        tx.send(dir).unwrap();
+        panic!("simulated test failure");
+    })
+    .join();
+    assert!(failed.is_err());
+    assert!(!rx.recv().unwrap().exists());
 }
 
 fn open(dir: &std::path::Path, file: &str) -> Arc<Vault> {
@@ -498,7 +525,8 @@ fn editing_a_booking_stamps_only_that_field() {
         edit(&v);
         let after = stamps(&v);
         for i in 0..5 {
-            if i == idx {
+            // splitting also takes the booking's own category, set by the first edit (#1662)
+            if i == idx || (idx == 4 && i == 0) {
                 assert!(
                     after[i] > 0 && after[i] >= before[i],
                     "{} not stamped",
@@ -2156,8 +2184,15 @@ fn independently_created_same_name_category_trees_survive_sync() {
             params![f, food],
         )
         .unwrap();
+        // the split on a booking of its own: a split booking keeps no category (#1662)
         db.execute(
-            "INSERT INTO transaction_splits(transaction_id, category_id, amount_cents, uuid, position) VALUES (1, ?1, -5, ?2, 0)",
+            "INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents, purpose)
+             VALUES (2, 1, ?1, '2026-01-02', -5, ?1)",
+            params![bio],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO transaction_splits(transaction_id, category_id, amount_cents, uuid, position) VALUES (2, ?1, -5, ?2, 0)",
             params![c, bio],
         )
         .unwrap();
@@ -5616,6 +5651,61 @@ fn twin_refund_links_use_the_exact_booking_map_and_full_row_collision_rank() {
             usize::from(!tombstone_wins)
         );
     }
+}
+
+/// #1662: a fold merges the twin's category like a device merge; next to the bank copy's
+/// parts it goes, the parts stay.
+#[test]
+fn twin_fold_leaves_a_split_booking_without_its_own_category() {
+    let dir = temp_dir("twin-split-category");
+    let v = open(&dir, "a.db");
+    let c = comdirect(&v);
+    let twin = giro(&v, c, MM_GIRO, &["mm-1"]);
+    let bank = giro(&v, c, "API1", &["mm-1"]);
+    let id = |account| {
+        n(
+            &v,
+            &format!(
+                "SELECT id FROM transactions WHERE account_id={account} AND external_id='mm-1'"
+            ),
+        )
+    };
+    let (source, kept) = (id(twin), id(bank));
+    let category = v
+        .create_category("Hand".into(), None, "tag".into(), "#123456".into())
+        .unwrap();
+    let part = |amount_cents| crate::models::TransactionSplitInput {
+        uuid: None,
+        category_id: None,
+        amount_cents,
+        note: String::new(),
+    };
+    v.set_transaction_splits(kept, vec![part(-40), part(-60)])
+        .unwrap();
+    // the twin's category set by hand later than the split (another device)
+    exec(
+        &v,
+        &format!(
+            "UPDATE transactions SET category_id={category}, category_source='manual',
+                    category_ms=(SELECT splits_ms + 1000 FROM transactions WHERE id={kept})
+              WHERE id={source}"
+        ),
+    );
+    assert_eq!(super::twins::fold_twins(&v.db().unwrap()).unwrap(), 1);
+    assert_eq!(
+        n(
+            &v,
+            &format!("SELECT COUNT(*) FROM transactions WHERE id={kept} AND category_id IS NULL")
+        ),
+        1
+    );
+    assert_eq!(
+        n(
+            &v,
+            &format!("SELECT COUNT(*) FROM transaction_splits WHERE transaction_id={kept}")
+        ),
+        2
+    );
 }
 
 #[test]

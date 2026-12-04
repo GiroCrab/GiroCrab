@@ -240,8 +240,46 @@ impl Vault {
                 "Eine Splitbuchung braucht mindestens zwei Teilbeträge ungleich 0.",
             )));
         }
+        if !splits.is_empty() {
+            check_splittable(&db, transaction_id)?;
+        }
         let tx = db.transaction()?;
         store_splits(&tx, transaction_id, &splits)?;
+        if !splits.is_empty() {
+            // the parts carry the categories now: the booking keeps no category and no loan
+            // link of its own (#1662); only this booking changed, not every split booking
+            enforce_split_rules_for(&tx, transaction_id)?;
+        } else {
+            // a loan link the split took away comes back
+            crate::loans::apply_loan_rules_for(&tx, transaction_id)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Removes the split of a booking and gives it `category_id` (or none), in one step: a
+    /// booking has either its own category or a split (#1662). For the question the apps ask
+    /// when a split booking gets a category.
+    pub fn replace_split_with_category(
+        &self,
+        transaction_id: i64,
+        category_id: Option<i64>,
+    ) -> Result<(), CoreError> {
+        let mut db = self.db()?;
+        if split_booking_amount(&db, transaction_id)? == 0 {
+            return Err(CoreError::invalid(tr(
+                "Eine Splitbuchung braucht mindestens zwei Teilbeträge ungleich 0.",
+            )));
+        }
+        let tx = db.transaction()?;
+        // checked before the parts go: a failed check leaves the split as it was
+        if let Some(category) = category_id {
+            ensure_live_category(&tx, category)?;
+        }
+        store_splits(&tx, transaction_id, &[])?;
+        crate::vault::bookings::write_manual_category(&tx, transaction_id, category_id)?;
+        // a loan link the split took away comes back (#1662)
+        crate::loans::apply_loan_rules_for(&tx, transaction_id)?;
         tx.commit()?;
         Ok(())
     }
@@ -281,6 +319,73 @@ impl Vault {
             today.month() as u32,
             respect_in_total,
         )
+    }
+
+    /// The bookings behind a single cashflow bar, with their *net* contributions.
+    /// Uses the exact visitor and eligibility rules of `cashflow_by_period`.
+    #[uniffi::method(default(account_ids = None, respect_in_total = false))]
+    pub fn cashflow_bookings(
+        &self,
+        granularity: PeriodGranularity,
+        period_key: String,
+        income: bool,
+        account_ids: Option<Vec<i64>>,
+        respect_in_total: bool,
+    ) -> Result<Vec<CashflowBooking>, CoreError> {
+        let (from, to) = cashflow_period_bounds(granularity, &period_key)
+            .ok_or_else(|| CoreError::invalid(tr("Ungültiger Cashflow-Zeitraum.")))?;
+        let ids = account_ids.unwrap_or_default();
+        let db = self.db()?;
+        let allowed = if respect_in_total {
+            Some(crate::user_groups::total_account_ids(&db)?)
+        } else {
+            None
+        };
+        let filter = BookingFilter {
+            account_ids: ids.clone(),
+            date_from: Some(from),
+            date_to: Some(to),
+            respect_in_total,
+            ..Default::default()
+        };
+        let mut results = Vec::new();
+        self.visit_bookings(&db, &filter, |parts, booking| {
+            if !allowed
+                .as_ref()
+                .is_none_or(|set| set.contains(&booking.account_id))
+                || !counts_in_sums(ids.len(), &booking.currency)
+            {
+                return;
+            }
+            let mut contribution = 0i64;
+            for &(flow, amount) in parts {
+                match (income, kpi_side(flow, amount)) {
+                    (true, KpiSide::Income) => {
+                        contribution = contribution.saturating_add(amount);
+                    }
+                    (false, KpiSide::Expense) => {
+                        contribution = contribution.saturating_sub(amount);
+                    }
+                    _ => {}
+                }
+            }
+            // Zero-contribution bookings are not useful in the drilldown.
+            if contribution != 0 {
+                results.push(CashflowBooking {
+                    booking,
+                    contribution_cents: contribution,
+                });
+            }
+        })?;
+        // Largest contributing bookings first; refunds are visible as deductions.
+        results.sort_by(|a, b| {
+            b.contribution_cents
+                .unsigned_abs()
+                .cmp(&a.contribution_cents.unsigned_abs())
+                .then_with(|| b.booking.booking_date.cmp(&a.booking.booking_date))
+                .then_with(|| b.booking.id.cmp(&a.booking.id))
+        });
+        Ok(results)
     }
 
     // ---------------------------------------------------------- templates
@@ -351,6 +456,49 @@ impl Vault {
             .execute("DELETE FROM transfer_templates WHERE id = ?1", [id])?;
         Ok(())
     }
+}
+
+/// Inclusive ISO date bounds for the key used by a cashflow bar.
+fn cashflow_period_bounds(granularity: PeriodGranularity, key: &str) -> Option<(String, String)> {
+    let valid_year = |s: &str| {
+        if s.len() != 4 || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        s.parse::<u32>().ok().filter(|y| (1..=9999).contains(y))
+    };
+    let year = valid_year(key.get(..4)?)?;
+    let (start_month, end_month) = match granularity {
+        PeriodGranularity::Month => {
+            if key.len() != 7 || key.as_bytes().get(4) != Some(&b'-') {
+                return None;
+            }
+            let month: u32 = key.get(5..7)?.parse().ok()?;
+            if !(1..=12).contains(&month) {
+                return None;
+            }
+            (month, month)
+        }
+        PeriodGranularity::Quarter => {
+            if key.len() != 7 || key.get(4..6) != Some("-Q") {
+                return None;
+            }
+            let quarter: u32 = key.get(6..7)?.parse().ok()?;
+            if !(1..=4).contains(&quarter) {
+                return None;
+            }
+            ((quarter - 1) * 3 + 1, quarter * 3)
+        }
+        PeriodGranularity::Year => {
+            if key.len() != 4 {
+                return None;
+            }
+            (1, 12)
+        }
+    };
+    Some((
+        format!("{year:04}-{start_month:02}-01"),
+        format!("{year:04}-{end_month:02}-31"),
+    ))
 }
 
 /// Testable core of [`Vault::cashflow_by_period`] with an explicit "today".
@@ -429,7 +577,7 @@ pub(crate) fn cashflow_for(
         ..Default::default()
     };
     let mut acc: HashMap<String, (i64, i64)> = HashMap::new();
-    v.visit_bookings(&db, &filter, |share, b| {
+    v.visit_bookings(&db, &filter, |parts, b| {
         // other currencies are never added to the sums, unless one account is
         // selected (#1049); in a totals context only the effective total set
         // contributes (#337) — a directly requested account is a proof view
@@ -440,8 +588,9 @@ pub(crate) fn cashflow_for(
         {
             return;
         }
-        // the KPI share: the amount, without linked refunds when they are left out
-        let (date, amt) = (&b.booking_date, share);
+        // the KPI shares: the amount, without linked refunds when they are left out;
+        // a split booking's parts each with their own flow (#1662)
+        let date = &b.booking_date;
         // Non-ASCII / malformed dates are skipped instead of panicking on a slice.
         let key = match granularity {
             PeriodGranularity::Month => date.get(..7).map(str::to_string),
@@ -457,11 +606,13 @@ pub(crate) fn cashflow_for(
         };
         let Some(key) = key else { return };
         let e = acc.entry(key).or_default();
-        match kpi_side(b.flow, amt) {
-            KpiSide::Income => e.0 = e.0.saturating_add(amt),
-            // net: refunds reduce the expenses of their period
-            KpiSide::Expense => e.1 = e.1.saturating_sub(amt),
-            KpiSide::Neutral => {}
+        for &(flow, amt) in parts {
+            match kpi_side(flow, amt) {
+                KpiSide::Income => e.0 = e.0.saturating_add(amt),
+                // net: refunds reduce the expenses of their period
+                KpiSide::Expense => e.1 = e.1.saturating_sub(amt),
+                KpiSide::Neutral => {}
+            }
         }
     })?;
     Ok(keys
@@ -651,19 +802,8 @@ pub(crate) fn store_splits(
     id: i64,
     lines: &[TransactionSplitInput],
 ) -> Result<(), CoreError> {
-    // a part never names a deleted category: its row stays, so the foreign key alone lets it
-    // pass (CodeRabbit #1855)
     for category in lines.iter().filter_map(|l| l.category_id) {
-        let live: bool = conn
-            .prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM categories WHERE id = ?1 AND deleted_ms IS NULL)",
-            )?
-            .query_row([category], |r| r.get(0))?;
-        if !live {
-            return Err(CoreError::NotFound {
-                what: trf("Kategorie {0}", &[&category]),
-            });
-        }
+        ensure_live_category(conn, category)?;
     }
     let existing = conn
         .prepare_cached("SELECT uuid FROM transaction_splits WHERE transaction_id=?1")?
@@ -765,6 +905,112 @@ pub(crate) fn derive_split_uuids(conn: &rusqlite::Connection, id: i64) -> Result
         )?;
     }
     Ok(())
+}
+
+/// Why `transaction_id` can't be split, if it can't (#1662): a booking the bank has not booked
+/// yet changes or disappears with the booked one, and a payment linked to a loan by hand counts
+/// as one whole loan payment.
+pub(crate) fn check_splittable(
+    conn: &rusqlite::Connection,
+    transaction_id: i64,
+) -> Result<(), CoreError> {
+    let (pending, loan): (bool, bool) = conn.query_row(
+        &format!(
+            "SELECT COALESCE({}, 0), EXISTS(SELECT 1 FROM loan_links l WHERE l.transaction_id = t.id AND l.source = 'manual')
+               FROM transactions t WHERE t.id = ?1",
+            crate::vault::PENDING_SQL
+        ),
+        [transaction_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if pending {
+        return Err(CoreError::invalid(tr(
+            "Vorgemerkte Buchungen lassen sich erst aufteilen, wenn die Bank sie gebucht hat.",
+        )));
+    }
+    if loan {
+        return Err(CoreError::invalid(tr(
+            "Die Buchung ist einem Darlehen zugeordnet. Heben Sie die Zuordnung auf, bevor Sie sie aufteilen.",
+        )));
+    }
+    Ok(())
+}
+
+/// A booking has either its own category or a split, and a split booking no loan link
+/// (#1662). Repairs what device merges, imports and older versions left (called after those,
+/// not after every rules run: a fetch creates neither parts nor categories on split bookings,
+/// and the sweep reads every split booking, ~90 ms on 3,800 of them): a split booking
+/// loses its own category, a link a rule made is dropped (rules skip split bookings, and link
+/// it again once the split is gone), one made by hand becomes an exclusion. The parts decide.
+/// No clock: every device derives the same after a merge. The cleared category is stamped
+/// past both its old stamp and the split's (a tie would let "has a category" win the merge),
+/// so an older copy of it from another device can't come back once the split is removed. The
+/// WHERE clause makes that happen once per booking.
+pub(crate) fn enforce_split_rules(conn: &rusqlite::Connection) -> Result<(), CoreError> {
+    enforce_split_rules_on(conn, "(SELECT transaction_id FROM transaction_splits)")
+}
+
+/// `enforce_split_rules` for one booking, after a write that could break the rules for it only.
+pub(crate) fn enforce_split_rules_for(
+    conn: &rusqlite::Connection,
+    transaction_id: i64,
+) -> Result<(), CoreError> {
+    enforce_split_rules_on(
+        conn,
+        &format!(
+            "(SELECT transaction_id FROM transaction_splits WHERE transaction_id = {transaction_id})"
+        ),
+    )
+}
+
+/// `enforce_split_rules` for the bookings `split` selects (SQL that yields booking ids).
+pub(crate) fn enforce_split_rules_on(
+    conn: &rusqlite::Connection,
+    split: &str,
+) -> Result<(), CoreError> {
+    conn.execute(
+        &format!(
+            "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none',
+                    category_ms = MAX(category_ms + 1, splits_ms)
+              WHERE category_id IS NOT NULL AND id IN {split}"
+        ),
+        [],
+    )?;
+    // vaults from before the loan feature (schema 9 adds the table)
+    if !crate::schema::has_table(conn, "main", "loan_links")? {
+        return Ok(());
+    }
+    let dropped = conn.execute(
+        &format!("DELETE FROM loan_links WHERE source = 'rule' AND transaction_id IN {split}"),
+        [],
+    )?;
+    let excluded = conn.execute(
+        &format!(
+            "UPDATE loan_links SET source = 'excluded' WHERE source = 'manual' AND transaction_id IN {split}"
+        ),
+        [],
+    )?;
+    if dropped + excluded > 0 {
+        crate::loans::refresh_all(conn)?;
+    }
+    Ok(())
+}
+
+/// A part or a booking never gets a deleted category: its row stays, so the foreign key alone
+/// lets it pass (CodeRabbit #1855).
+fn ensure_live_category(conn: &rusqlite::Connection, category: i64) -> Result<(), CoreError> {
+    let live: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM categories WHERE id = ?1 AND deleted_ms IS NULL)",
+        )?
+        .query_row([category], |r| r.get(0))?;
+    if live {
+        Ok(())
+    } else {
+        Err(CoreError::NotFound {
+            what: trf("Kategorie {0}", &[&category]),
+        })
+    }
 }
 
 /// A booking turned into a split booking by an import keeps no category of its
@@ -1163,15 +1409,61 @@ mod tests {
         tx(&v, "4", "2025-03-02", -9_999, Some(other));
         let h = v.category_history(ins, vec![], None, None).unwrap();
         let got: Vec<(&str, i64)> = h.iter().map(|p| (p.period.as_str(), p.cents)).collect();
-        assert_eq!(got, vec![("2025-01", -1_500), ("2025-03", -2_000)]);
+        // months without bookings between the first and last one count as 0 (#2320)
+        assert_eq!(
+            got,
+            vec![("2025-01", -1_500), ("2025-02", 0), ("2025-03", -2_000)]
+        );
         let h = v
             .category_history(ins, vec![], Some("2025-02-01".into()), None)
             .unwrap();
-        assert_eq!(h.len(), 1);
+        let got: Vec<(&str, i64)> = h.iter().map(|p| (p.period.as_str(), p.cents)).collect();
+        assert_eq!(got, vec![("2025-02", 0), ("2025-03", -2_000)]);
         assert!(
             v.category_history(ins, vec![-1], None, None)
                 .unwrap()
                 .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn category_history_by_unit_fills_empty_periods_up_to_the_range_end() {
+        let (v, dir) = vault();
+        let ins = cat(&v, "Test-Versicherung", None);
+        tx(&v, "1", "2022-04-05", -1_000, Some(ins));
+        tx(&v, "2", "2024-06-20", 300, Some(ins));
+        let got = |from: &str, to: &str, unit: u32| -> Vec<(String, i64)> {
+            v.category_history_by_unit(ins, vec![], Some(from.into()), Some(to.into()), unit)
+                .unwrap()
+                .into_iter()
+                .map(|p| (p.period, p.cents))
+                .collect()
+        };
+        // years: empty ones before, between and after the bookings up to `date_to` count as 0,
+        // sums keep their sign (#2320)
+        assert_eq!(
+            got("2021-01-01", "2026-12-31", 4),
+            [
+                ("2021", 0),
+                ("2022", -1_000),
+                ("2023", 0),
+                ("2024", 300),
+                ("2025", 0),
+                ("2026", 0)
+            ]
+            .map(|(p, c)| (p.to_string(), c))
+        );
+        // months: trailing empty months up to `date_to` count as 0 too
+        assert_eq!(
+            got("2024-05-01", "2024-08-31", 7),
+            [
+                ("2024-05", 0),
+                ("2024-06", 300),
+                ("2024-07", 0),
+                ("2024-08", 0)
+            ]
+            .map(|(p, c)| (p.to_string(), c))
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1203,13 +1495,23 @@ mod tests {
         let cats = v.list_categories(None, None).unwrap();
         let own = |cid| cats.iter().find(|c| c.id == cid).unwrap().own_total_cents;
         assert_eq!((own(a), own(b)), (-1_000, -2_000));
-        // clearing restores the parent category
+        // splitting took the booking's own category (#1662): clearing the split leaves none,
+        // and the category comes back only when it is set again, in one step
         v.set_transaction_splits(id, vec![]).unwrap();
-        let cats = v.list_categories(None, None).unwrap();
-        assert_eq!(
-            cats.iter().find(|c| c.id == a).unwrap().own_total_cents,
-            -3_000
-        );
+        let own_a = |v: &Vault| {
+            v.list_categories(None, None)
+                .unwrap()
+                .iter()
+                .find(|c| c.id == a)
+                .unwrap()
+                .own_total_cents
+        };
+        assert_eq!(own_a(&v), 0);
+        v.set_transaction_splits(id, vec![inp(a, -1_000), inp(b, -2_000)])
+            .unwrap();
+        v.replace_split_with_category(id, Some(a)).unwrap();
+        assert!(v.list_transaction_splits(id).unwrap().is_empty());
+        assert_eq!(own_a(&v), -3_000);
         assert!(v.set_transaction_splits(9_999, vec![]).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1272,6 +1574,151 @@ mod tests {
         v.delete_transfer_template(id).unwrap();
         assert!(v.list_transfer_templates().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cashflow_drilldown_handles_mixed_split_roles() {
+        use crate::models::CategoryRole;
+
+        let (v, dir) = vault();
+
+        let income_cat = cat(&v, "Test-Income", None);
+        let expense_cat = cat(&v, "Test-Expense", None);
+        let transfer_cat = cat(&v, "Test-Transfer", None);
+
+        v.set_category_role(income_cat, Some(CategoryRole::Income))
+            .unwrap();
+        v.set_category_role(expense_cat, Some(CategoryRole::Consumption))
+            .unwrap();
+        v.set_category_role(transfer_cat, Some(CategoryRole::Neutral))
+            .unwrap();
+
+        let id = tx(&v, "mixed-split", "2025-02-10", 5_000, None);
+
+        let part = |category, amount| TransactionSplitInput {
+            uuid: None,
+            category_id: Some(category),
+            amount_cents: amount,
+            note: String::new(),
+        };
+
+        v.set_transaction_splits(
+            id,
+            vec![
+                part(income_cat, 20_000),
+                part(expense_cat, -8_000),
+                part(expense_cat, -2_000),
+                part(transfer_cat, -5_000),
+            ],
+        )
+        .unwrap();
+
+        for (granularity, key, month) in [
+            (PeriodGranularity::Month, "2025-02", 2),
+            (PeriodGranularity::Quarter, "2025-Q1", 3),
+            (PeriodGranularity::Year, "2025", 3),
+        ] {
+            let income = v
+                .cashflow_bookings(granularity, key.into(), true, None, false)
+                .unwrap();
+            let expenses = v
+                .cashflow_bookings(granularity, key.into(), false, None, false)
+                .unwrap();
+
+            assert_eq!(income.len(), 1);
+            assert_eq!(expenses.len(), 1);
+
+            assert_eq!(income[0].booking.id, id);
+            assert_eq!(expenses[0].booking.id, id);
+
+            assert_eq!(income[0].contribution_cents, 20_000);
+            assert_eq!(expenses[0].contribution_cents, 10_000);
+
+            let bars = cashflow_for(&v, granularity, 1, &[], 2025, month, false).unwrap();
+
+            assert_eq!(bars[0].key, key);
+            assert_eq!(bars[0].income_cents, income[0].contribution_cents);
+            assert_eq!(bars[0].expense_cents, expenses[0].contribution_cents);
+        }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cashflow_drilldown_reconciles_with_month_quarter_and_year() {
+        let (v, dir) = vault();
+        let income_id = tx(&v, "income", "2025-02-05", 50_000, None);
+        let spending_id = tx(&v, "spend", "2025-02-10", -20_000, None);
+        let small_id = tx(&v, "small", "2025-02-20", -4_000, None);
+        let march_id = tx(&v, "march", "2025-03-01", -7_000, None);
+
+        for (granularity, key) in [
+            (PeriodGranularity::Month, "2025-02"),
+            (PeriodGranularity::Quarter, "2025-Q1"),
+            (PeriodGranularity::Year, "2025"),
+        ] {
+            let income = v
+                .cashflow_bookings(granularity, key.into(), true, None, false)
+                .unwrap();
+            let expenses = v
+                .cashflow_bookings(granularity, key.into(), false, None, false)
+                .unwrap();
+            let expected = cashflow_for(
+                &v,
+                granularity,
+                1,
+                &[],
+                2025,
+                if granularity == PeriodGranularity::Month {
+                    2
+                } else {
+                    3
+                },
+                false,
+            )
+            .unwrap();
+            let bar = &expected[0];
+            assert_eq!(bar.key, key);
+            assert_eq!(
+                income.iter().map(|r| r.contribution_cents).sum::<i64>(),
+                bar.income_cents
+            );
+            assert_eq!(
+                expenses.iter().map(|r| r.contribution_cents).sum::<i64>(),
+                bar.expense_cents
+            );
+            assert_eq!(income[0].booking.id, income_id);
+            assert_eq!(expenses[0].booking.id, spending_id);
+            assert_eq!(
+                expenses[1].booking.id,
+                if granularity == PeriodGranularity::Month {
+                    small_id
+                } else {
+                    march_id
+                }
+            );
+        }
+        assert!(
+            v.cashflow_bookings(
+                PeriodGranularity::Month,
+                "2025-13".into(),
+                false,
+                None,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            v.cashflow_bookings(
+                PeriodGranularity::Quarter,
+                "2025-Q5".into(),
+                false,
+                None,
+                false
+            )
+            .is_err()
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -1410,6 +1857,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cf.last().unwrap().expense_cents, 1_000);
+        let details = v
+            .cashflow_bookings(
+                PeriodGranularity::Month,
+                format!("{}-{:02}", today.year(), today.month()),
+                false,
+                None,
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            details.len(),
+            1,
+            "own transfer must not appear in drilldown"
+        );
+        assert_eq!(details[0].contribution_cents, 1_000);
         std::fs::remove_dir_all(dir).ok();
     }
 

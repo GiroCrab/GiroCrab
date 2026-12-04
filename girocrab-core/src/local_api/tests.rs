@@ -1,4 +1,5 @@
 use super::*;
+use crate::models::{CategoryRole, TransactionSplitInput};
 use crate::test_support::TempDir;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -314,6 +315,47 @@ fn summary_matches_the_app_tiles() {
     let all: Vec<i64> = v.list_accounts().unwrap().iter().map(|a| a.id).collect();
     share(&v, &all, |_| {});
     let (from, to) = summary_range();
+    // a split booking counts each part with its own flow (#1662): a lent half is no spending
+    let b = v
+        .list_transactions(BookingFilter {
+            account_ids: vec![giro],
+            date_from: Some(from.clone()),
+            date_to: Some(to.clone()),
+            ..Default::default()
+        })
+        .unwrap()
+        .transactions
+        .into_iter()
+        .find(|t| {
+            t.amount_cents < -1000
+                && t.flow == FlowKind::Consumption
+                && !t.is_pending
+                && t.split_count == 0
+        })
+        .unwrap();
+    let lent = v
+        .create_category("Ausgelegt".into(), None, String::new(), String::new())
+        .unwrap();
+    v.set_category_role(lent, Some(CategoryRole::Neutral))
+        .unwrap();
+    let half = b.amount_cents / 2;
+    let part = |category_id, amount_cents| TransactionSplitInput {
+        uuid: None,
+        category_id,
+        amount_cents,
+        note: String::new(),
+    };
+    v.set_transaction_splits(
+        b.id,
+        vec![
+            part(b.category_id, half),
+            part(Some(lent), b.amount_cents - half),
+        ],
+    )
+    .unwrap();
+    let range = json!({ "account_ids": [giro], "date_from": from, "date_to": to });
+    // right after the write the class cache is empty: the parts are classified for the summary
+    let cold = ok(&v, "summary", range.clone());
     let page = v
         .list_transactions(BookingFilter {
             account_ids: vec![giro],
@@ -322,11 +364,10 @@ fn summary_matches_the_app_tiles() {
             ..Default::default()
         })
         .unwrap();
-    let s = ok(
-        &v,
-        "summary",
-        json!({ "account_ids": [giro], "date_from": from, "date_to": to }),
-    );
+    // an open list fills it (`list_transactions` with a page): now they come from there
+    v.booking_classes(&v.db().unwrap()).unwrap();
+    let s = ok(&v, "summary", range);
+    assert_eq!(s["totals"], cold["totals"]);
     let totals = s["totals"].as_array().unwrap();
     assert_eq!(totals.len(), 1, "demo Girokonto is EUR only");
     assert_eq!(totals[0]["currency"], "EUR");
@@ -357,6 +398,55 @@ fn categories_are_the_tree() {
             assert!(c["depth"].as_u64().unwrap() >= 1);
         }
     }
+}
+
+#[test]
+fn categories_carry_their_role() {
+    let (_d, v) = demo();
+    share(&v, &[account_id(&v, "Musterbank Girokonto")], |_| {});
+    let roles = |id: i64| {
+        let cats = ok(&v, "categories", Value::Null);
+        let c = cats
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id)
+            .unwrap()
+            .clone();
+        (c["role"].clone(), c["effective_role"].clone())
+    };
+    let cats = ok(&v, "categories", Value::Null);
+    let child = cats
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["parent_id"].is_i64())
+        .unwrap();
+    let (child, parent) = (
+        child["id"].as_i64().unwrap(),
+        child["parent_id"].as_i64().unwrap(),
+    );
+    // never set: inherits
+    assert_eq!(roles(child).0, Value::Null);
+
+    v.set_category_role(parent, Some(CategoryRole::Neutral))
+        .unwrap();
+    assert_eq!(roles(parent), (json!("neutral"), json!("neutral")));
+    assert_eq!(
+        roles(child),
+        (Value::Null, json!("neutral")),
+        "inherited from above"
+    );
+
+    v.set_category_role(child, Some(CategoryRole::Loan))
+        .unwrap();
+    assert_eq!(roles(child), (json!("loan"), json!("loan")));
+
+    // inherit again (an explicit "inherit" also reads null); the role above counts
+    v.set_category_role(child, None).unwrap();
+    v.set_category_role(parent, Some(CategoryRole::Investment))
+        .unwrap();
+    assert_eq!(roles(child), (Value::Null, json!("investment")));
 }
 
 #[test]
@@ -637,7 +727,12 @@ fn children_of_deleted_categories_read_as_top_level() {
     for c in cats {
         match c["parent_id"].as_i64() {
             Some(p) => assert!(ids.contains(&p), "dangling parent {p}"),
-            None => assert_eq!(c["depth"], 0),
+            None => {
+                assert_eq!(c["depth"], 0);
+                // the deleted parent's role does not count, as for the bookings' `flow`
+                let own = c["role"].as_str().unwrap_or("consumption");
+                assert_eq!(c["effective_role"], own, "{}", c["path"]);
+            }
         }
     }
 }

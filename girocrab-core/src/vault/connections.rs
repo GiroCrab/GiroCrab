@@ -229,6 +229,8 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         // Unlike those they are merged between devices: the move is stamped,
         // or another device would bring the old booking back.
         crate::document_links::hand_over(conn, o, k)?;
+        // the kept booking may now hold a category or loan link next to parts (#1662)
+        crate::planning::enforce_split_rules_for(conn, k)?;
     }
     // bookings only in `dup` move over unchanged (with splits / links / documents)
     conn.execute(
@@ -371,6 +373,8 @@ fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
             )?;
             // and its own Enable Banking application (#824)
             super::enable_banking_apps::merge_into(conn, keep, id)?;
+            // and its own PayPal credentials (#1846)
+            super::paypal_logins::merge_into(conn, keep, id)?;
             conn.execute("DELETE FROM bank_connections WHERE id = ?1", [id])?;
             removed += 1;
         } else {
@@ -808,6 +812,8 @@ impl Vault {
                       WHERE transactions.id = ?1",
                     params![live, stale],
                 )?;
+                // a manual category from the stale copy next to the live booking's parts (#1662)
+                crate::planning::enforce_split_rules_for(&tx, live)?;
                 crate::refunds::move_booking(&tx, stale, live)?;
             }
             tx.execute(
@@ -1653,6 +1659,68 @@ mod tests {
             .unwrap();
         assert_eq!(left, 0);
         let _ = std::fs::remove_file(p);
+    }
+
+    /// A duplicate login whose twin booking carries the parts while the kept one has a
+    /// category: the merged booking keeps the parts and no category of its own (#1662).
+    #[test]
+    fn dedup_leaves_a_split_booking_without_its_own_category() {
+        let dir = crate::test_support::TempDir::new("dedup-split");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![4u8; 32],
+        )
+        .unwrap();
+        let kept = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            let g = db.last_insert_rowid();
+            db.execute("INSERT INTO categories(name) VALUES ('Reisen')", [])
+                .unwrap();
+            let cat = db.last_insert_rowid();
+            let mut bookings = Vec::new();
+            for _ in 0..2 {
+                db.execute("INSERT INTO bank_connections(connector, display_name, login_name) VALUES ('fints:52090000', 'VB', '1234567890')", []).unwrap();
+                let c = db.last_insert_rowid();
+                db.execute("INSERT INTO accounts(connection_id, group_id, external_ref, name) VALUES (?1, ?2, 'DE1', 'Giro')", params![c, g]).unwrap();
+                let acc = db.last_insert_rowid();
+                db.execute("INSERT INTO transactions(account_id, external_id, booking_date, amount_cents) VALUES (?1, 'x1', '2026-11-01', -100)", [acc]).unwrap();
+                bookings.push(db.last_insert_rowid());
+            }
+            // the first login's booking has a category, its twin the parts
+            db.execute(
+                "UPDATE transactions SET category_id = ?2, category_source = 'manual' WHERE id = ?1",
+                params![bookings[0], cat],
+            )
+            .unwrap();
+            for (pos, cents) in [-40i64, -60].into_iter().enumerate() {
+                db.execute(
+                    "INSERT INTO transaction_splits(transaction_id, amount_cents, uuid, position) VALUES (?1, ?2, ?3, ?4)",
+                    params![bookings[1], cents, format!("p{pos}"), pos as i64],
+                )
+                .unwrap();
+            }
+            bookings
+        };
+        assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+        let db = v.db().unwrap();
+        let (id, category): (i64, Option<i64>) = db
+            .query_row(
+                "SELECT id, category_id FROM transactions WHERE external_id = 'x1' AND deleted_ms IS NULL",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(kept.contains(&id));
+        let parts: i64 = db
+            .query_row(
+                "SELECT count(*) FROM transaction_splits WHERE transaction_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!((parts, category), (2, None));
     }
 
     #[test]

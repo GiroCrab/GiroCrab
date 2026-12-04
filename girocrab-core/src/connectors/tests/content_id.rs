@@ -158,6 +158,62 @@ fn switching_from_mt940_to_camt_does_not_duplicate_booking() {
     assert_eq!(stored[0], "camt:REF1");
 }
 
+/// Deutsche Bank: the MT940 purpose starts with the SEPA purpose code that camt
+/// carries in `Purp/Cd` (#2278).
+fn loan_payment(purpose: &str, code: &str, external_id: &str) -> RemoteTransaction {
+    RemoteTransaction {
+        purpose: purpose.into(),
+        purpose_code: code.into(),
+        external_id: external_id.into(),
+        ..tx("2026-11-30", -120_000, "Deutsche Bank")
+    }
+}
+
+#[test]
+fn switching_to_camt_ignores_the_purpose_code_in_front_of_the_mt940_purpose() {
+    let (v, conn) = setup();
+    let mut mt940 = loan_payment("OTHR Baufinanzierung, Leistungen zum 30.11.2026", "", "");
+    mt940.external_id = ContentIds::default().next(&mt940);
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![mt940])).unwrap();
+    let camt = loan_payment(
+        "Baufinanzierung, Leistungen zum 30.11.2026",
+        "OTHR",
+        "camt:REF1",
+    );
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![camt])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v), ["camt:REF1"]);
+}
+
+#[test]
+fn switching_to_camt_keeps_a_purpose_that_starts_with_another_code() {
+    let (v, conn) = setup();
+    let mut mt940 = loan_payment("OTHR Baufinanzierung, Leistungen zum 30.11.2026", "", "");
+    mt940.external_id = ContentIds::default().next(&mt940);
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![mt940])).unwrap();
+    // only the code the camt booking names is removed
+    let camt = loan_payment(
+        "Baufinanzierung, Leistungen zum 30.11.2026",
+        "PENS",
+        "camt:REF1",
+    );
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![camt])).unwrap();
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
+#[test]
+fn switching_to_camt_matches_when_both_purposes_start_with_the_code() {
+    let (v, conn) = setup();
+    let mut mt940 = loan_payment("OTHR Rechnung 42", "", "");
+    mt940.external_id = ContentIds::default().next(&mt940);
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![mt940])).unwrap();
+    let camt = loan_payment("OTHR Rechnung 42", "OTHR", "camt:REF1");
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![camt])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v), ["camt:REF1"]);
+}
+
 #[test]
 fn deleted_legacy_booking_stays_deleted_when_adopted() {
     let (v, conn) = setup();
@@ -465,4 +521,138 @@ fn bank_dates_are_stored_as_real_days() {
     // the content ids come from what the bank sent, so the next sync adds nothing
     let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(txs)).unwrap();
     assert_eq!(s.transactions_imported, 0);
+}
+
+/// ING: one `AcctSvcrRef` for the card fees of two girocards (#2343).
+fn card_fee(card: &str) -> RemoteTransaction {
+    RemoteTransaction {
+        purpose: format!("GIROCARD {card} MONATLICHES ENTGELT GIROCARD (DEBITKARTE)"),
+        external_id: "camt:REF1".into(),
+        ..tx("2026-12-02", -149, "")
+    }
+}
+
+#[test]
+fn reference_in_two_camt_documents_keeps_both_bookings() {
+    let (v, conn) = setup();
+    // each document's parser saw the reference only once
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![card_fee("1111"), card_fee("2222")]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 2);
+    // fetched again: nothing new
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![card_fee("1111"), card_fee("2222")]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
+#[test]
+fn booking_with_its_reference_in_two_documents_stays_one() {
+    let (v, conn) = setup();
+    // document 1 holds both fees, its parser gave the second a content id;
+    // document 2 repeats the second fee under the reference
+    let mut separated = card_fee("2222");
+    separated.external_id = separated.content_id(0);
+    let txs = vec![card_fee("1111"), separated, card_fee("2222")];
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(txs.clone())).unwrap();
+    assert_eq!(s.transactions_imported, 2);
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(txs)).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
+#[test]
+fn reference_of_a_stored_booking_keeps_the_new_one() {
+    let (v, conn) = setup();
+    let rent = |date: &str, cents| RemoteTransaction {
+        purpose: "Miete".into(),
+        external_id: "camt:REF1".into(),
+        ..tx(date, cents, "Vermieter")
+    };
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![rent("2026-11-01", -90_000)]),
+    )
+    .unwrap();
+    // a later booking under the same reference, first alone, then with the stored one
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![rent("2026-12-01", -90_000)]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 1);
+    let both = vec![rent("2026-11-01", -90_000), rent("2026-12-01", -90_000)];
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(both)).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    let stored = ext_ids(&v);
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0], "camt:REF1");
+}
+
+#[test]
+fn booking_delivered_again_under_its_reference_stays_one() {
+    let (v, conn) = setup();
+    let mut older = card_fee("1111");
+    // an older version stored the purpose without the SEPA tags
+    older.purpose = "MONATLICHES ENTGELT".into();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![older])).unwrap();
+    // the same booking now in full, and repeated on a second page together with another card
+    let fetched = vec![
+        card_fee("1111"),
+        card_fee("2222"),
+        card_fee("1111"),
+        card_fee("2222"),
+    ];
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(fetched)).unwrap();
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
+#[test]
+fn repeated_delivery_does_not_shift_the_ids_of_identical_bookings() {
+    let (v, conn) = setup();
+    let older = |r: &str| RemoteTransaction {
+        external_id: format!("camt:{r}"),
+        ..card_fee("0000")
+    };
+    let mut first = vec![older("R1"), older("R2")];
+    first[0].booking_date = "2026-11-02".into();
+    first[1].booking_date = "2026-10-02".into();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(first)).unwrap();
+    // two identical fees under both reused references, R1 repeated on a second page
+    let fee = |r: &str| RemoteTransaction {
+        external_id: format!("camt:{r}"),
+        ..card_fee("1111")
+    };
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![fee("R1"), fee("R1"), fee("R2")]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 2);
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![fee("R1"), fee("R2")]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v).len(), 4);
 }

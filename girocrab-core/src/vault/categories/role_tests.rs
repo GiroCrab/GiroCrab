@@ -919,67 +919,79 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
         let loan_links = crate::loans::link_map(&db).unwrap();
         drop(db);
 
+        let cat_paths: HashMap<i64, String> = v
+            .list_categories(None, None)
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.id, c.path))
+            .collect();
         let page = v.list_transactions(BookingFilter::default()).unwrap();
         assert!(!page.transactions.is_empty(), "{label}: expected bookings");
 
+        let classify_one =
+            |b: &Booking, cat_id: Option<i64>, cat_path: &str, amount_cents: i64| -> FlowKind {
+                let (top_role, transfer_cat) = cat_id
+                    .and_then(|c| legacy_cats.get(&c))
+                    .map(|(r, t)| (r.as_str(), *t))
+                    .unwrap_or(("", false));
+                let bundled = merchants.bundled(&b.counterparty, &b.purpose);
+                let mut legacy = legacy_classify(
+                    amount_cents,
+                    &b.counterparty,
+                    &b.purpose,
+                    &b.booking_text,
+                    bundled.kind,
+                    top_role,
+                    b.account_kind,
+                );
+                if b.is_salary && legacy == FlowKind::Transfer {
+                    legacy = FlowKind::Income;
+                }
+                if legacy == FlowKind::Transfer && cat_id.is_some() && !transfer_cat {
+                    legacy = if amount_cents > 0 {
+                        FlowKind::Income
+                    } else {
+                        FlowKind::Consumption
+                    };
+                }
+                // v47's name step for imported securities categories (`BookingFinisher::finish`,
+                // `is_imported_security_purchase_category` / `is_security_sale_category`)
+                let parts: Vec<&str> = cat_path.split('›').map(str::trim).collect();
+                let leaf = parts.last().map(|p| p.to_lowercase()).unwrap_or_default();
+                let purchase = parts.len() >= 2
+                    && matches!(leaf.as_str(), "wertpapieranlage" | "etf-sparpläne")
+                    && (parts[parts.len() - 2].eq_ignore_ascii_case("Sparen & Anlegen")
+                        || parts[parts.len() - 2].eq_ignore_ascii_case("Sparen & Investieren"));
+                if !transfer_cat
+                    && ((amount_cents < 0 && legacy == FlowKind::Consumption && purchase)
+                        || (amount_cents > 0
+                            && legacy == FlowKind::Income
+                            && leaf == "wertpapierverkäufe"))
+                {
+                    legacy = FlowKind::Investment;
+                }
+                let own_iban = {
+                    let iban = crate::iban::normalize_iban(&b.counterparty_iban);
+                    !iban.is_empty() && own_ibans.contains(&iban)
+                };
+                let is_own = transfer_cat
+                    || (cat_id.is_none()
+                        && !matches!(legacy, FlowKind::Investment | FlowKind::Perk)
+                        && (own_iban || pair_transfers.contains(&b.id)));
+                if is_own {
+                    legacy = FlowKind::Transfer;
+                }
+                if loan_links.contains_key(&b.id) {
+                    legacy = FlowKind::Loan;
+                }
+                legacy
+            };
+
         let mut expected_flow = SelectionFlow::default();
         let (mut inc, mut exp, mut cons, mut inv, mut perk) = (0i64, 0i64, 0i64, 0i64, 0i64);
+        let mut by_month: HashMap<String, (i64, i64)> = HashMap::new();
         for b in &page.transactions {
-            let (top_role, transfer_cat) = b
-                .category_id
-                .and_then(|c| legacy_cats.get(&c))
-                .map(|(r, t)| (r.as_str(), *t))
-                .unwrap_or(("", false));
-            let bundled = merchants.bundled(&b.counterparty, &b.purpose);
-            let mut legacy = legacy_classify(
-                b.amount_cents,
-                &b.counterparty,
-                &b.purpose,
-                &b.booking_text,
-                bundled.kind,
-                top_role,
-                b.account_kind,
-            );
-            if b.is_salary && legacy == FlowKind::Transfer {
-                legacy = FlowKind::Income;
-            }
-            if legacy == FlowKind::Transfer && b.category_id.is_some() && !transfer_cat {
-                legacy = if b.amount_cents > 0 {
-                    FlowKind::Income
-                } else {
-                    FlowKind::Consumption
-                };
-            }
-            // v47's name step for imported securities categories (`BookingFinisher::finish`,
-            // `is_imported_security_purchase_category` / `is_security_sale_category`)
-            let parts: Vec<&str> = b.category_path.split('›').map(str::trim).collect();
-            let leaf = parts.last().map(|p| p.to_lowercase()).unwrap_or_default();
-            let purchase = parts.len() >= 2
-                && matches!(leaf.as_str(), "wertpapieranlage" | "etf-sparpläne")
-                && (parts[parts.len() - 2].eq_ignore_ascii_case("Sparen & Anlegen")
-                    || parts[parts.len() - 2].eq_ignore_ascii_case("Sparen & Investieren"));
-            if !transfer_cat
-                && ((b.amount_cents < 0 && legacy == FlowKind::Consumption && purchase)
-                    || (b.amount_cents > 0
-                        && legacy == FlowKind::Income
-                        && leaf == "wertpapierverkäufe"))
-            {
-                legacy = FlowKind::Investment;
-            }
-            let own_iban = {
-                let iban = crate::iban::normalize_iban(&b.counterparty_iban);
-                !iban.is_empty() && own_ibans.contains(&iban)
-            };
-            let is_own = transfer_cat
-                || (b.category_id.is_none()
-                    && !matches!(legacy, FlowKind::Investment | FlowKind::Perk)
-                    && (own_iban || pair_transfers.contains(&b.id)));
-            if is_own {
-                legacy = FlowKind::Transfer;
-            }
-            if loan_links.contains_key(&b.id) {
-                legacy = FlowKind::Loan;
-            }
+            let legacy = classify_one(b, b.category_id, &b.category_path, b.amount_cents);
             assert_eq!(
                 b.flow, legacy,
                 "{label}: booking {} ({}) flow drifted",
@@ -987,18 +999,46 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
             );
 
             if crate::planning::counts_in_sums(0, &b.currency) {
-                match kpi_side(legacy, b.amount_cents) {
-                    KpiSide::Income => inc += b.amount_cents,
-                    KpiSide::Expense => exp += b.amount_cents,
-                    KpiSide::Neutral => {}
+                let legs: Vec<(FlowKind, i64)> = if b.parts.is_empty() {
+                    vec![(legacy, b.amount_cents)]
+                } else {
+                    b.parts
+                        .iter()
+                        .map(|p| {
+                            let path = p
+                                .category_id
+                                .and_then(|c| cat_paths.get(&c))
+                                .map(String::as_str)
+                                .unwrap_or("");
+                            (
+                                classify_one(b, p.category_id, path, p.amount_cents),
+                                p.amount_cents,
+                            )
+                        })
+                        .collect()
+                };
+                for (flow, amt) in legs {
+                    match kpi_side(flow, amt) {
+                        KpiSide::Income => inc += amt,
+                        KpiSide::Expense => exp += amt,
+                        KpiSide::Neutral => {}
+                    }
+                    match flow {
+                        FlowKind::Consumption => cons += amt,
+                        FlowKind::Investment => inv += amt,
+                        FlowKind::Perk => perk += amt,
+                        _ => {}
+                    }
+                    expected_flow.add(flow, amt);
+                    if let Some(m) = b.booking_date.get(..7) {
+                        let e = by_month.entry(m.to_string()).or_default();
+                        match kpi_side(flow, amt) {
+                            KpiSide::Income => e.0 += amt,
+                            KpiSide::Expense => e.1 -= amt,
+                            KpiSide::Neutral => {}
+                        }
+                    }
                 }
-                match legacy {
-                    FlowKind::Consumption => cons += b.amount_cents,
-                    FlowKind::Investment => inv += b.amount_cents,
-                    FlowKind::Perk => perk += b.amount_cents,
-                    _ => {}
-                }
-                expected_flow.add(legacy, b.amount_cents);
             }
         }
         assert_eq!(page.income_cents, inc, "{label}: income_cents");
@@ -1043,20 +1083,6 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
                 .any(|p| p.income_cents != 0 || p.expense_cents != 0),
             "{label}: anchored cashflow window must contain non-zero activity"
         );
-        let mut by_month: HashMap<String, (i64, i64)> = HashMap::new();
-        for b in &page.transactions {
-            if !crate::planning::counts_in_sums(0, &b.currency) {
-                continue;
-            }
-            if let Some(m) = b.booking_date.get(..7) {
-                let e = by_month.entry(m.to_string()).or_default();
-                match kpi_side(b.flow, b.amount_cents) {
-                    KpiSide::Income => e.0 += b.amount_cents,
-                    KpiSide::Expense => e.1 -= b.amount_cents,
-                    KpiSide::Neutral => {}
-                }
-            }
-        }
         for p in cf {
             let (exp_in, exp_out) = by_month.get(&p.key).copied().unwrap_or((0, 0));
             assert_eq!(
@@ -1632,13 +1658,13 @@ fn inherited_role_is_the_parent_effective_role() {
 }
 
 /// The picker offers "inherit" and all six roles; `Income` and `Salary` say that they
-/// have no effect yet (ADR 0003).
+/// have no effect yet (ADR 0003). "Inherit" names the parent, or the default on a main category.
 #[test]
 fn role_choices_offer_inherit_and_every_role() {
     use crate::models::category_role_choices;
     use CategoryRole::*;
     let entries = |role, inherited| {
-        category_role_choices(role, inherited)
+        category_role_choices(role, inherited, true)
             .into_iter()
             .map(|c| (c.role, c.label, c.selected))
             .collect::<Vec<_>>()
@@ -1647,7 +1673,11 @@ fn role_choices_offer_inherit_and_every_role() {
         assert_eq!(
             entries(None, Investment),
             [
-                (None, "Erben (aktuell: Investment)".to_string(), true),
+                (
+                    None,
+                    "Wie übergeordnete Kategorie (aktuell: Investment)".to_string(),
+                    true
+                ),
                 (Some(Consumption), "Konsum".into(), false),
                 (Some(Income), "Einkommen (noch ohne Wirkung)".into(), false),
                 (Some(Salary), "Gehalt (noch ohne Wirkung)".into(), false),
@@ -1660,18 +1690,24 @@ fn role_choices_offer_inherit_and_every_role() {
             let picked = entries(Some(role), Income);
             assert_eq!(picked.len(), 7);
             assert!(picked.iter().all(|e| e.2 == (e.0 == Some(role))));
-            assert_eq!(picked[0].1, "Erben (aktuell: Einkommen)");
+            assert_eq!(
+                picked[0].1,
+                "Wie übergeordnete Kategorie (aktuell: Einkommen)"
+            );
         }
+        let main = category_role_choices(None, Consumption, false);
+        assert_eq!(main[0].label, "Standard (Konsum)");
+        assert!(main[0].selected);
     });
     with_language(Lang::En, || {
-        let labels: Vec<String> = category_role_choices(None, Salary)
+        let labels: Vec<String> = category_role_choices(None, Salary, true)
             .into_iter()
             .map(|c| c.label)
             .collect();
         assert_eq!(
             labels,
             [
-                "Inherit (currently: Salary)",
+                "Same as parent category (currently: Salary)",
                 "Spending",
                 "Income (no effect yet)",
                 "Salary (no effect yet)",
@@ -1679,6 +1715,10 @@ fn role_choices_offer_inherit_and_every_role() {
                 "Loan",
                 "Neutral",
             ]
+        );
+        assert_eq!(
+            category_role_choices(None, Consumption, false)[0].label,
+            "Default (Spending)"
         );
     });
 }
@@ -1695,7 +1735,11 @@ fn seeded_salary_category_shows_its_role_in_the_picker() {
         .into_iter()
         .find(|c| c.role == Some(CategoryRole::Salary))
         .expect("the starter tree seeds a salary category");
-    let choices = crate::models::category_role_choices(salary.role, salary.inherited_role);
+    let choices = crate::models::category_role_choices(
+        salary.role,
+        salary.inherited_role,
+        salary.parent_id.is_some(),
+    );
     let selected: Vec<_> = choices.iter().filter(|c| c.selected).collect();
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].role, Some(CategoryRole::Salary));

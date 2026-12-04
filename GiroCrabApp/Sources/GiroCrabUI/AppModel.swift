@@ -183,6 +183,10 @@ public final class AppModel {
 
     // UI state
     var sidebarSelection: SidebarItem? = .allAccounts {
+        willSet {
+            // The account views and the category views each have their own list filters (#1469).
+            switchFilterSet(to: newValue)
+        }
         didSet {
             // Without a background load the column follows at once; otherwise when the load publishes.
             defer { if selectionLoadTask == nil { showSelection() } }
@@ -197,12 +201,6 @@ public final class AppModel {
             // Any other choice in the sidebar ends the merchant list (#495).
             if !appliesMerchantFocus { merchantFocus = nil; merchantFocusReturn = nil }
             listLimit = Self.defaultListLimit
-            // A category with its own default period switches to it; that load covers the selection too (#425).
-            if !keepsPeriodOnCategorySelection, case .category(let id)? = sidebarSelection,
-               let saved = categoryPeriod(id), saved != period {
-                period = saved
-                return
-            }
             guard !resetsSelectionBeforeReloadAll else { return }
             // Geplant, Lastschriften, Belege and Vermögen show no booking list: loading it for
             // all accounts only replaced the list the column shows next (#1396).
@@ -226,6 +224,8 @@ public final class AppModel {
                 return
             }
             reloadSelection(periodChanged: false)
+            // the filters of another category or of the account views change what the sums count (#1469)
+            if selectionLoadTask == nil { reloadCategorySums() }
         }
     }
     /// A sidebar switch to a booking list is under way and the list has not been published yet.
@@ -278,6 +278,9 @@ public final class AppModel {
     /// Bumped when the booking stream should scroll back to its top for a new selection
     /// (`requestStreamTop`).
     var streamTopRequest = 0
+    /// Bumped when the booking stream should scroll to its end: the rest of the list arrived
+    /// after a jump to the end (`loadRestOfStream`, #2372).
+    var streamEndRequest = 0
     /// A background selection load still has to bring the stream to the top when it publishes.
     @ObservationIgnored var streamTopPending = false
     /// Set while a vault is adopted: `reloadAll()` follows at once, so the selection's own
@@ -324,6 +327,8 @@ public final class AppModel {
     var period: Period = .all {
         didSet {
             if oldValue != period { requestStreamTop(); dropMultiSelection() }
+            guard !suspendsPeriodReload else { return }
+            persistCategorySet()
             periodDidChange()
         }
     }
@@ -396,6 +401,8 @@ public final class AppModel {
     @ObservationIgnored var subscriptionReloadTask: Task<Void, Never>?
     /// The subscription setting was read at least once; until then nothing is written over it.
     @ObservationIgnored var subscriptionDataLoaded = false
+    /// Entries a reconcile moved to a new series key (old → new), so a pending inspector edit of the old key is not lost.
+    @ObservationIgnored var movedSubscriptionKeys: [String: String] = [:]
     /// Accounts whose subscription bookings wait for the next reload (all of them when the flag is set).
     @ObservationIgnored var pendingSubscriptionReload: Set<Int64>?
     @ObservationIgnored var reloadsAllSubscriptionAccounts = false
@@ -415,6 +422,7 @@ public final class AppModel {
     var statusFilter: StatusFilter = .all {
         didSet {
             guard statusFilter != oldValue, !suspendsFilterReloads else { return }
+            persistCategorySet()
             listLimit = Self.defaultListLimit
             reloadAfterFilterChange() // the sidebar sums follow the status (#621)
         }
@@ -460,10 +468,13 @@ public final class AppModel {
             searchTask?.cancel()
         }
         listLimit = Self.defaultListLimit
+        persistCategorySet()
         if inBackground { loadingFilterInBackground(reloadAfterFilterChange) } else { reloadAfterFilterChange() }
     }
     /// Set while `resetListFilters` changes several filters: their own reloads are skipped.
     @ObservationIgnored var suspendsFilterReloads = false
+    /// Set while a filter set swap changes `period`: the selection change that follows reloads.
+    @ObservationIgnored var suspendsPeriodReload = false
 
     /// Label of the header filter menu: "Status: Alle" or the active filters.
     var filterTitle: String {
@@ -481,6 +492,7 @@ public final class AppModel {
     var directionFilter: BookingDirection = .all {
         didSet {
             guard directionFilter != oldValue, !suspendsFilterReloads else { return }
+            persistCategorySet()
             listLimit = Self.defaultListLimit
             reloadAfterFilterChange() // the sidebar sums follow the direction (#621)
         }
@@ -490,8 +502,10 @@ public final class AppModel {
     var tagFilter = BookingTagFilter() {
         didSet {
             guard tagFilter != oldValue, !suspendsFilterReloads else { return }
+            persistCategorySet()
             listLimit = Self.defaultListLimit
             reloadBookings()
+            reloadCategorySums() // the sums follow the tags when the filter applies to them (#1469)
         }
     }
     /// Only bookings within this absolute amount range (#357); filtered in the core, so the
@@ -499,6 +513,7 @@ public final class AppModel {
     var amountFilter = AmountFilter() {
         didSet {
             guard amountFilter != oldValue, !suspendsFilterReloads else { return }
+            persistCategorySet()
             listLimit = Self.defaultListLimit
             reloadAfterFilterChange()
         }
@@ -509,6 +524,7 @@ public final class AppModel {
     var categoryAccountFilter: Set<Int64> = [] {
         didSet {
             guard categoryAccountFilter != oldValue, Self.offersAccountFilter(sidebarSelection), !suspendsFilterReloads else { return }
+            persistCategorySet()
             listLimit = Self.defaultListLimit
             reloadSelection(periodChanged: true) // also the sidebar sums (#621)
         }
@@ -534,7 +550,7 @@ public final class AppModel {
         didSet {
             if stickyBooking?.id != selectedBookingID { stickyBooking = nil }
             // a newer selection (click, arrow keys) supersedes a pending ⌘A (#1696)
-            if selectedBookingID != oldValue { isSelectingAllBookings = false; selectAllAfterReload = false }
+            if selectedBookingID != oldValue { isSelectingAllBookings = false; selectAllAfterReload = false; pendingEndMove = false }
             if let id = lingeringBookingID, id != selectedBookingID {
                 lingeringBookingID = nil
                 bookings.removeAll { $0.id == id }
@@ -608,6 +624,28 @@ public final class AppModel {
     var allAccountsCollapsed: Bool = AppDefaults.store.bool(forKey: AppModel.allAccountsCollapsedKey) {
         didSet { AppDefaults.store.set(allAccountsCollapsed, forKey: AppModel.allAccountsCollapsedKey) }
     }
+    /// „Filter auch in den Kategorien anwenden“ (#1469): in „Alle Konten“, groups, banks and single accounts the
+    /// list filters (status, type, amount, tags, accounts) also narrow the sidebar's category sums, except those of
+    /// pinned categories (they count by their own). Off by default.
+    var categorySumsFollowAccountFilter: Bool = AppDefaults.store.bool(forKey: AppModel.categorySumsFollowAccountFilterKey) {
+        didSet {
+            guard categorySumsFollowAccountFilter != oldValue else { return }
+            AppDefaults.store.set(categorySumsFollowAccountFilter, forKey: AppModel.categorySumsFollowAccountFilterKey)
+            reloadCategorySums()
+        }
+    }
+    /// Categories whose filters are pinned to them (#1469, keys as `categoryFilterKey`): they keep individual filters;
+    /// every other category shares the global ones.
+    var pinnedCategoryKeys: Set<String> = Set(AppDefaults.store.stringArray(forKey: AppModel.pinnedCategoryKeysKey) ?? []) {
+        didSet { AppDefaults.store.set(pinnedCategoryKeys.sorted(), forKey: AppModel.pinnedCategoryKeysKey) }
+    }
+    /// The filters all unpinned categories share, while the category views are shown; reset when an account view is
+    /// chosen (#1469). The shown category's live ones are in `currentFilterSet`.
+    @ObservationIgnored var globalCategoryFilters = ListFilterSet()
+    /// While a category view is shown: the filters of the account views, which come back when one is chosen again.
+    var parkedAccountFilters = ListFilterSet()
+    /// The individual filters of the pinned categories, saved (#1469).
+    @ObservationIgnored var categorySets: [String: ListFilterSet] = AppModel.loadCategorySets()
     /// The sidebar's category tree, „Ohne Kategorie“ included, folded away under its header.
     var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: "sidebar.categoriesCollapsed") {
         didSet { AppDefaults.store.set(categoriesCollapsed, forKey: "sidebar.categoriesCollapsed") }
@@ -620,7 +658,10 @@ public final class AppModel {
     }
     /// Archived accounts stay in their group; this hides their sidebar rows.
     var showArchivedAccounts: Bool = AppDefaults.store.object(forKey: "sidebar.showArchived") as? Bool ?? true {
-        didSet { AppDefaults.store.set(showArchivedAccounts, forKey: "sidebar.showArchived") }
+        didSet {
+            AppDefaults.store.set(showArchivedAccounts, forKey: "sidebar.showArchived")
+            if showArchivedAccounts != oldValue, showsCategoryView { reloadAfterFilterChange() }
+        }
     }
     /// Explicit per-device choice; `nil` = "Nach Gruppe" once groups exist.
     var accountViewChoice: AccountSidebarMode? = AppDefaults.store.string(forKey: "sidebar.accountView").flatMap(AccountSidebarMode.init) {
@@ -976,6 +1017,8 @@ public final class AppModel {
     var transferUnknown: TransferUnknownNotice?
     /// The user cancelled, but the bank did not confirm it (re-check or retry).
     var transferCancelNotice: UnconfirmedTransferCancel?
+    /// Split bookings that are to get a category (#1662): RootView asks before their split goes.
+    var splitCategoryRequest: SplitCategoryRequest?
     /// The booking whose SplitSheet is open; closing it drops the preset share.
     var splitBooking: Booking? { didSet { if splitBooking == nil { splitPresetPercent = nil } } }
     /// Share of the booking the sheet puts into the second part (#1663, row menu `SplitMath.shares`).
@@ -1054,6 +1097,9 @@ public final class AppModel {
     /// ⌘A came while a new list was on its way (edit, search, scope): it runs on that list
     /// once it is published, not on the rows of the previous one (#1696).
     var selectAllAfterReload = false
+    /// Ende waits for the rest of the list (`moveSelectionToEnd`); a newer selection cancels its
+    /// final move, also one that comes back to the same row (#2372).
+    @ObservationIgnored var pendingEndMove = false
     /// The filter the list on screen was loaded with: further pages continue that list,
     /// even when `listFilter` already describes the next one (#1696).
     @ObservationIgnored var shownListFilter: BookingFilter?
@@ -1372,7 +1418,7 @@ public final class AppModel {
                 args.firstIndex(of: "--demo-sheet").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? n)
             demoAddBank = String(raw.dropFirst("add-bank".count)).trimmingCharacters(in: CharacterSet(charactersIn: ":"))
             showAddBank = true
-        case "moneymoney-db":
+        case "moneymoney-db", "moneymoney-db:categories":
             #if os(macOS)
             demoDbPreview = Self.demoMoneyMoneyDbPreview(existingGiro: allAccounts.first { $0.kind == .checking })
             #endif
@@ -1444,13 +1490,13 @@ public final class AppModel {
 
     /// Create + seed the throw-away demo vault on a background thread; only the finished
     /// vault is handed back to the main actor.
-    private func openDemoVaultAsync() async {
+    private func openDemoVaultAsync(emptyVaultFallback: Bool = false) async {
         let result: Result<Vault, Error> = await Task.detached(priority: .userInitiated) {
             Result { try Self.makeDemoVault() }
         }.value
         StartupClock.mark("demo vault opened+seeded (background)")
         switch result {
-        case .success(let v): adoptDemoVault(v)
+        case .success(let v): adoptDemoVault(v, emptyVaultFallback: emptyVaultFallback)
         case .failure(let error): vaultState = .failed(describe(error))
         }
         StartupClock.mark("demo data loaded & shown")
@@ -1481,7 +1527,7 @@ public final class AppModel {
             // `<name>-<pid>.girocrab` plus its `-wal` / `-shm` sidecars.
             guard let dash = file.firstIndex(of: "-"),
                   let marker = file.range(of: ".girocrab"),
-                  ["", "-wal", "-shm"].contains(String(file[marker.upperBound...]))
+                  ["", "-wal", "-shm", ".lock"].contains(String(file[marker.upperBound...]))
             else { continue }
             let rest = file[file.index(after: dash)..<marker.lowerBound]
             guard let pid = Int32(rest.split(separator: "-").last ?? "") else { continue }
@@ -1492,8 +1538,10 @@ public final class AppModel {
     }()
 
     nonisolated private static func makeDemoVault() throws -> Vault {
-        let url = Self.tempVaultURL(runningUnitTests ? "GiroCrab-Demo-\(UUID().uuidString)" : "GiroCrab-Demo")
-        for suffix in ["", "-wal", "-shm"] {
+        // Unique temp file per demo open so an in-flight background task holding
+        // a previous demo `Vault` cannot block reopening via the advisory vault lock.
+        let url = Self.tempVaultURL("GiroCrab-Demo-\(UUID().uuidString)", unitTests: true)
+        for suffix in ["", "-wal", "-shm", ".lock"] {
             try? FileManager.default.removeItem(atPath: url.path + suffix)
         }
         // Throw-away demo key (the demo vault holds only fictitious data).
@@ -1503,7 +1551,8 @@ public final class AppModel {
         return v
     }
 
-    private func adoptDemoVault(_ v: Vault) {
+    private func adoptDemoVault(_ v: Vault, emptyVaultFallback: Bool = false) {
+        demoIsEmptyVaultFallback = emptyVaultFallback
         resetSubscriptionState()
         cancelPsd2Enrollment()
         // pairs of the previous vault must not stay on screen
@@ -1523,21 +1572,47 @@ public final class AppModel {
         #endif
     }
 
+    /// (developer) GIROCRAB_DEMO_VAULT=<file>: a ready demo vault (e.g. 30k bookings from
+    /// `OUT=<file> cargo run --release --example category_perf`) opened as is, for profiling.
+    /// nil when unset or empty. A path that does not exist is refused instead of becoming a new,
+    /// empty vault (a typo would measure an empty list, #2148; Linux: dispatch.rs › prepared_demo_vault).
+    static func preparedDemoVaultPath(_ environment: [String: String]) throws -> String? {
+        guard let path = environment["GIROCRAB_DEMO_VAULT"], !path.isEmpty else { return nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: path])
+        }
+        return path
+    }
+
     private func openDemoVault() {
-        let url = Self.tempVaultURL(Self.runningUnitTests ? "GiroCrab-Demo-\(UUID().uuidString)" : "GiroCrab-Demo")
-        // (developer) GIROCRAB_DEMO_VAULT=<file>: a ready demo vault (e.g. 30k bookings from
-        // `OUT=<file> cargo run --release --example category_perf`) opened as is, for profiling.
-        let prepared = ProcessInfo.processInfo.environment["GIROCRAB_DEMO_VAULT"].flatMap { $0.isEmpty ? nil : $0 }
+        let url = Self.tempVaultURL("GiroCrab-Demo-\(UUID().uuidString)", unitTests: true)
+        let prepared: String?
+        do {
+            prepared = try Self.preparedDemoVaultPath(ProcessInfo.processInfo.environment)
+        } catch {
+            // refused before anything is touched: the own vault stays as it was
+            vaultState = .failed(describe(error))
+            return
+        }
         if prepared == nil {
-            for suffix in ["", "-wal", "-shm"] {
+            for suffix in ["", "-wal", "-shm", ".lock"] {
                 try? FileManager.default.removeItem(atPath: url.path + suffix)
             }
         }
         // Throw-away demo key (the demo vault holds only fictitious data).
         let key = Data((0..<32).map { UInt8(($0 * 7 + 3) & 0xFF) })
         do {
-            let v = try Vault.open(path: prepared ?? url.path, key: key)
-            if prepared == nil { _ = try v.seedDemoData() }
+            let v: Vault
+            if let prepared, demoActive, let current = vault,
+               URL(fileURLWithPath: current.filePath()).resolvingSymlinksInPath()
+                == URL(fileURLWithPath: prepared).resolvingSymlinksInPath() {
+                v = current
+            } else {
+                v = try Vault.open(path: prepared ?? url.path, key: key)
+                if prepared == nil { _ = try v.seedDemoData() }
+            }
+            demoIsEmptyVaultFallback = false
             resetSubscriptionState()
             cancelPsd2Enrollment()
             // pairs of the own vault must not stay on screen over the demo
@@ -1618,10 +1693,30 @@ public final class AppModel {
 
     nonisolated static var vaultURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("GiroCrab", isDirectory: true)
+            .appendingPathComponent(AppVariant.folderName, isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         // Keychain bypass (dev): separate file, so the real vault is never opened with the throw-away key.
         return base.appendingPathComponent(VaultKeyManager.keychainBypassed ? "tresor-dev.girocrab" : "tresor.girocrab")
+    }
+
+    /// In-flight backup/restore task holding an `ownVault` reference, awaited before
+    /// `unlock()` opens the vault file again so the exclusive lock is released first.
+    @ObservationIgnored private var pendingBackupTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingBackupID = 0
+
+    func trackBackupWork<T: Sendable>(_ body: @escaping @MainActor () async throws -> T) async throws -> T {
+        let previous = pendingBackupTask
+        pendingBackupID &+= 1
+        let id = pendingBackupID
+        let job = Task<Result<T, Error>, Never> { @MainActor [weak self] in
+            await previous?.value
+            let result: Result<T, Error>
+            do { result = .success(try await body()) } catch { result = .failure(error) }
+            if let self, self.pendingBackupID == id { self.pendingBackupTask = nil }
+            return result
+        }
+        pendingBackupTask = Task { _ = await job.value }
+        return try await job.value.get()
     }
 
     func unlock() {
@@ -1631,6 +1726,10 @@ public final class AppModel {
         vaultState = .unlocking
         Task {
             do {
+                // Wait for any lock-time cloud flush or backup/restore still holding the
+                // previous `Vault` handle before opening the locked file again.
+                await CloudSyncManager.shared.waitForPendingFlush()
+                while let backup = self.pendingBackupTask { await backup.value }
                 // A new key only while no vault file exists: with a file, a missing
                 // key (e.g. iCloud Keychain not synced yet) is an error, never a
                 // fresh key that would shadow the real one.
@@ -1681,7 +1780,7 @@ public final class AppModel {
             // Nothing synced yet: show demo bookings so the UI can be judged.
             AppDefaults.store.set(false, forKey: Self.realDataKey)
             await hop.value
-            await openDemoVaultAsync()
+            await openDemoVaultAsync(emptyVaultFallback: true)
             toast = String(localized: "Ihr Tresor ist noch leer – Sie sehen Demo-Daten")
         } else {
             await useOwnVaultAfterUnlock(v, hop: hop)
@@ -1747,6 +1846,8 @@ public final class AppModel {
                 }
                 vaultState = .locked
                 if let request = requestOwnVaultUnlock { request() } else { unlock() }
+            } else if isMissingKeyRecoveryAllowed {
+                adoptSyncKeyWhileLocked(pasted)
             } else {
                 keyAdoption = .failed(String(localized: "Bitte zuerst Ihren eigenen Tresor öffnen, dann den Schlüssel einfügen."))
             }
@@ -1791,6 +1892,88 @@ public final class AppModel {
         }
     }
 
+
+    /// Test hooks so recovery tests never touch the user's real vault or Keychain.
+    @ObservationIgnored var recoveryVaultURLOverride: URL?
+    @ObservationIgnored var storeRecoveredKeyHandler: (Data) throws -> Void = { try VaultKeyManager.shared.storeRecoveredKey($0) }
+
+    /// True when the last unlock failed because the keychain entry for an existing vault is missing.
+    public var isMissingKeyRecoveryAllowed: Bool {
+        guard ownVault == nil, !demoActive, case .failed(let msg) = vaultState else { return false }
+        return msg == VaultKeyManager.KeyError.keyMissing.errorDescription
+    }
+
+    /// Recovery when `tresor.girocrab` exists on disk (or in iCloud) while the keychain lost its entry (`KeyError.keyMissing`).
+    private func adoptSyncKeyWhileLocked(_ pasted: Data) {
+        keyAdoption = .working
+        let path = (recoveryVaultURLOverride ?? Self.vaultURL).path
+        let storeKey = storeRecoveredKeyHandler
+        // „Abbrechen“ bumps the counter: a dropped attempt never stores a key or opens the vault.
+        let attempt = keyAdoptionAttempt
+        Task {
+            do {
+                let exists = ((try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0) > 0
+                if exists {
+                    let (opened, isEmpty) = try await Self.offMain { () throws -> (Vault, Bool) in
+                        let v = try Vault.open(path: path, key: pasted)
+                        _ = try v.seedStarterCategories()
+                        let connections = (try? v.listBankConnections()) ?? []
+                        return (v, try v.accountCount() == 0 && connections.isEmpty)
+                    }
+                    guard attempt == self.keyAdoptionAttempt else { return }
+                    try storeKey(pasted)
+                    // like `unlock()`: `useOwnVaultAfterUnlock` opens the UI only from `.unlocking`
+                    self.vaultState = .unlocking
+                    await self.adoptOpenedOwnVault(opened, isEmpty: isEmpty)
+                    let cloud = CloudSyncManager.shared
+                    if cloud.isEnabled {
+                        await cloud.waitUntilIdle()
+                        if cloud.isEnabled { await cloud.sync(vault: opened) }
+                    }
+                    // Locked (or swapped) during the awaits: a released vault is never shown again.
+                    guard self.ownVault === opened else { self.keyAdoption = .idle; return }
+                    self.finishKeyAdoption(vault: opened)
+                    self.keyAdoption = .done
+                    self.toast = String(localized: "Tresor-Schlüssel übernommen – iCloud Sync aktiv")
+                } else {
+                    // The provisional vault at the final path goes away unless its key was stored.
+                    var keepFile = false
+                    defer { if !keepFile { try? FileManager.default.removeItem(atPath: path) } }
+                    let tempKey = pasted
+                    let opened = try await Self.offMain { () throws -> Vault in
+                        let v = try Vault.open(path: path, key: tempKey)
+                        _ = try v.seedStarterCategories()
+                        return v
+                    }
+                    let cloud = CloudSyncManager.shared
+                    await cloud.waitUntilIdle()
+                    await cloud.sync(vault: opened, remoteKey: pasted, mergeOnly: true)
+                    if let e = cloud.lastError {
+                        self.keyAdoption = .failed(e); self.toast = e; return
+                    }
+                    let hasData = ((try? opened.accountCount()) ?? 0) > 0 || self.connectionsExist(opened)
+                    if !cloud.lastMergeFoundSnapshot && !hasData {
+                        self.keyAdoption = .notFound(KeyAdoptionState.notFoundMessage(location: cloud.location), searched: cloud.folderName)
+                        return
+                    }
+                    guard attempt == self.keyAdoptionAttempt else { return }
+                    try storeKey(pasted)
+                    keepFile = true
+                    self.vaultState = .unlocking
+                    await self.adoptOpenedOwnVault(opened, isEmpty: !hasData)
+                    // Reading the snapshot was needed for recovery; publishing one only with iCloud Sync on.
+                    if cloud.isEnabled { await cloud.sync(vault: opened) }
+                    guard self.ownVault === opened else { self.keyAdoption = .idle; return }
+                    self.finishKeyAdoption(vault: opened)
+                    self.keyAdoption = .done
+                    self.toast = String(localized: "Tresor-Schlüssel übernommen – iCloud Sync aktiv")
+                }
+            } catch {
+                self.keyAdoption = .failed(describe(error)); self.toast = describe(error)
+            }
+        }
+    }
+
     /// „Ordner wählen …“ in the paste sheet after no vault was found (#1503):
     /// syncs via the picked folder from now on and adopts the pasted key there.
     /// A folder without a vault is refused, so adopting never starts a new vault.
@@ -1820,14 +2003,49 @@ public final class AppModel {
         if keyAdoption == .working { keyAdoption = .idle }
     }
 
+    /// True only while Demo is shown as the automatic empty-vault fallback after unlock
+    /// (cleared on any explicit vault switch or lock).
+    @ObservationIgnored private var demoIsEmptyVaultFallback = false
+
+    /// Active sheet, form draft or bank dialog that an automatic vault switch must not discard.
+    private var hasActiveModalOrDraft: Bool {
+        showSettings || showRuleEditor || showTagManager || showTransferSheet
+            || showBatchSheet || showStandingSheet || refundPickerBooking != nil
+            || webLoginConnection != nil || activeChallenge != nil || pendingLogin != nil
+            || setupRequest != nil || payeeCheck != nil || advanziaWorkflow != nil
+            || newCategoryRequest != nil || splitCategoryRequest != nil || transferBusy
+    }
+
+    private func hasRealVaultData(_ v: Vault) -> Bool {
+        ((try? v.accountCount()) ?? 0) > 0 || connectionsExist(v)
+    }
+
+    /// Adopts the populated `ownVault` when Demo is shown as the automatic empty-vault
+    /// startup fallback and no sheet, draft or bank dialog is open.
+    func adoptPopulatedOwnVaultIfDeferred() {
+        guard demoActive, demoIsEmptyVaultFallback, !hasActiveModalOrDraft,
+              let v = ownVault, hasRealVaultData(v) else { return }
+        useVault(v, demo: false)
+    }
+
+    private func startCloudAutoSync(for v: Vault) {
+        CloudSyncManager.shared.startAutoSync(vault: v) { [weak self] in
+            guard let self else { return }
+            if self.vault === v {
+                self.reloadAllInBackground()
+            } else if self.ownVault === v {
+                self.adoptPopulatedOwnVaultIfDeferred()
+            }
+        }
+    }
+
     /// After a pasted key opened the synced vault: switch from the demo to it and
     /// remember that real data exists, so the next start asks for unlock instead of
     /// showing the welcome/demo screen again (#308).
     func finishKeyAdoption(vault v: Vault) {
-        let hasData = ((try? v.accountCount()) ?? 0) > 0 || connectionsExist(v)
-        if hasData || !demoActive {
+        if hasRealVaultData(v) || !demoActive {
             useVault(v, demo: false)
-            CloudSyncManager.shared.startAutoSync(vault: v) { [weak self] in self?.reloadAllInBackground() }
+            startCloudAutoSync(for: v)
         } else {
             reloadAll()
         }
@@ -1844,7 +2062,7 @@ public final class AppModel {
     }
 
     @discardableResult
-    private func performSyncOrAutoAdopt(vault v: Vault, whenIdle onStart: (@MainActor () -> Void)? = nil) async -> Bool {
+    func performSyncOrAutoAdopt(vault v: Vault, whenIdle onStart: (@MainActor () -> Void)? = nil) async -> Bool {
         // Locked before this task ran: a released vault is never synced.
         guard ownVault === v else { return false }
         let ran: Bool
@@ -1860,18 +2078,16 @@ public final class AppModel {
         // auto sync or reload a released vault. Each unlock opens a new `Vault`, so a
         // stale run never matches the next session's vault.
         guard ownVault === v else { return ran }
-        CloudSyncManager.shared.startAutoSync(vault: v) { [weak self] in self?.reloadAllInBackground() }
+        startCloudAutoSync(for: v)
         if CloudSyncManager.shared.legacyFolderWritten {
             self.toast = String(localized: "Ein anderes Gerät nutzt noch eine ältere GiroCrab-Version und schreibt in den alten Ordner. Bitte alle Geräte aktualisieren.")
         }
-        if ((try? v.accountCount()) ?? 0) > 0 || self.connectionsExist(v) {
-            if self.demoActive {
-                self.useVault(v, demo: false)
-            } else {
-                self.reloadAll()
-            }
-        } else {
-            self.reloadAll()
+        if self.demoActive {
+            // Only auto-switch out of Demo when it is the automatic empty-vault startup
+            // fallback, real data has arrived, and no sheet/draft is open.
+            self.adoptPopulatedOwnVaultIfDeferred()
+        } else if self.vault === v {
+            self.reloadAllInBackground()
         }
         return ran
     }
@@ -1883,6 +2099,7 @@ public final class AppModel {
     /// `useVault(v, demo: false)` for the unlock: the lock screen stays (crab animated)
     /// while the first lists load off the main thread; the main view appears with them.
     func useOwnVaultAfterUnlock(_ v: Vault, hop: Task<Void, Never>) async {
+        demoIsEmptyVaultFallback = false
         // Without a vault the selection reset loads nothing: its `didSet` would
         // otherwise scan the bookings synchronously, before the load below.
         vault = nil
@@ -1917,10 +2134,14 @@ public final class AppModel {
     }
 
     func useVault(_ v: Vault, demo: Bool) {
+        demoIsEmptyVaultFallback = false
         if vault !== v {
             cancelPsd2Enrollment()
             // pairs of the previous vault (demo ↔ own) must not stay on screen
             closeDuplicates()
+            // their bookings are the previous vault's: a confirmation must not write them here
+            newCategoryRequest = nil
+            splitCategoryRequest = nil
         }
         resetSubscriptionState()
         vault = v
@@ -2015,6 +2236,7 @@ public final class AppModel {
     /// Cancels every task, drops the vault and clears what it loaded (shared by `lock()` and the app reset).
     func releaseVaultState() {
         newCategoryRequest = nil
+        splitCategoryRequest = nil
         scheduledBankSyncPaused = false
         reportPick = nil
         // before the reset deletes the keychain items: no upload may recreate them (#962)
@@ -2046,10 +2268,11 @@ public final class AppModel {
         CloudSyncManager.shared.stopAutoSync(flushing: true)
         ownVault = nil
         demoActive = false
+        demoIsEmptyVaultFallback = false
         vault = nil
         resetSubscriptionState()
         accountsLoaded = false
-        groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; categories = []; categoryTree = []; rules = []; tags = []; tagFilter = BookingTagFilter(); showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
+        groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; categories = []; categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
         page = nil; listBalances = ListBalances(); dashboard = nil; merchantStats = nil; merchantAccountStats = nil; categorySuggestion = nil; listSuggestions = [:]; logoCache = [:]; institutionLogoCache = [:]
     }
 

@@ -66,11 +66,16 @@ extension AppModel {
         }
     }
 
-    /// The Einstellungen sheet is gone (its `onDismiss`): starts the sync that waited for it.
+    /// The Einstellungen sheet is gone (its `onDismiss`): starts the sync that waited for it,
+    /// or completes an empty-vault fallback adoption that waited for the sheet to close.
     func settingsDismissed() {
         let next = afterSettingsDismiss
         afterSettingsDismiss = nil
-        next?()
+        if let next {
+            next()
+        } else {
+            adoptPopulatedOwnVaultIfDeferred()
+        }
     }
 
     private func requestSyncChecked(_ connection: BankConnection) {
@@ -750,12 +755,16 @@ extension AppModel {
                 let before = statementsCountBefore
                 let name = connection.displayName
                 let warnings = s.warnings
+                let hints = s.hints
                 let report = { [self] (unplaced: Int) in
                     documentsVersion += 1
                     let n = max(0, accountDocuments(accountID).count - before)
+                    // the core says when the bank offers none for the account (#2280)
                     var note = n > 0
                         ? String(localized: "\(name): \(n) neue Kontoauszüge")
-                        : String(localized: "\(name): keine neuen Kontoauszüge. Falls die Bank keine elektronischen Kontoauszüge per FinTS anbietet, lassen sie sich hier nicht abrufen.")
+                        : hints.isEmpty
+                            ? String(localized: "\(name): keine neuen Kontoauszüge. Falls die Bank keine elektronischen Kontoauszüge per FinTS anbietet, lassen sie sich hier nicht abrufen.")
+                            : "\(name): " + hints.joined(separator: " / ")
                     // a partial download or a failed placement must not look like a finished fetch
                     if !warnings.isEmpty { note += " · " + warnings.joined(separator: " / ") }
                     if unplaced > 0 { note += " · " + String(localized: "\(unplaced) Dokumente konnten keinem Konto zugeordnet werden.") }

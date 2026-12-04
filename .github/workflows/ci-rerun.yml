@@ -1,0 +1,75 @@
+name: CI rerun (no runner)
+
+# GitHub cancels a job after ~15 min when no hosted runner picks it up ("The job was not
+# acquired by Runner of type hosted even after multiple attempts"), mostly on macOS arm64.
+# The wait is not configurable (`timeout-minutes` only counts from the start on a runner),
+# so this workflow re-runs the cancelled jobs instead: each attempt waits another ~15 min.
+# A run is re-run only when every job that did not succeed was cancelled for that reason:
+# `gh run rerun --failed` re-runs all failed and cancelled jobs, so a run with a real
+# failure (which needs a new push anyway) is left alone, as is a run cancelled by a newer
+# push (concurrency in `ci.yml`) and any run that is no longer the newest of its branch.
+#
+# `workflow_run` runs in the base repository with a write token, also for fork PRs. Safe
+# here: it checks out nothing and runs no code from the PR. The branch name only goes
+# through an environment variable; job names and annotation texts (a fork's `ci.yml`
+# sets them) are only printed and matched, never executed.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write # gh run rerun
+  checks: read # annotations of the cancelled jobs
+  contents: read
+
+jobs:
+  rerun:
+    # Attempt 1 + 2 retries: a job gets up to ~45 min to find a runner.
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run jobs that found no runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.conclusion != null and .conclusion != "success"
+              and .conclusion != "skipped" and .conclusion != "neutral")
+              | "\(.id) \(.conclusion) \(.name)"')
+          starved=""
+          while read -r id conclusion name; do
+            [ -n "$id" ] || continue
+            if [ "$conclusion" != cancelled ]; then
+              echo "Job '$name' ended with '$conclusion'; not re-running run $RUN_ID."
+              exit 0
+            fi
+            # A variable and a here-string, not a pipe: with `pipefail` an early-exiting
+            # `grep -q` can turn a match into a failure, and an API error must fail the step.
+            messages=$(gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message')
+            if ! grep -q 'was not acquired by Runner' <<<"$messages"; then
+              echo "Job '$name' was cancelled for another reason; not re-running run $RUN_ID."
+              exit 0
+            fi
+            starved="$starved $name"
+          done <<<"$jobs"
+          if [ -z "$starved" ]; then
+            echo "No job of run $RUN_ID (attempt $ATTEMPT) was cancelled for lack of a runner."
+            exit 0
+          fi
+          # A re-run joins the concurrency group of `ci.yml` (per ref, for every event) and
+          # would cancel a newer run there, so only the newest run of the branch gets re-run.
+          newest=$(gh run list --workflow ci.yml --branch "$HEAD_BRANCH" \
+            --limit 1 --json databaseId --jq '.[0].databaseId')
+          if [ "$newest" != "$RUN_ID" ]; then
+            echo "Run $RUN_ID is superseded by $newest; not re-running."
+            exit 0
+          fi
+          echo "No runner for:$starved. Re-running run $RUN_ID (attempt $ATTEMPT)."
+          gh run rerun "$RUN_ID" --failed

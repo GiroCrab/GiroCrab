@@ -32,8 +32,9 @@ async fn check_bitcoin_core(
 fn category_role_choices(
     role: Option<CategoryRole>,
     inherited_role: CategoryRole,
+    has_parent: bool,
 ) -> Vec<CategoryRoleChoice> {
-    crate::models::category_role_choices(role, inherited_role)
+    crate::models::category_role_choices(role, inherited_role, has_parent)
 }
 
 #[uniffi::export]
@@ -297,4 +298,23 @@ fn classify_asset(
 #[uniffi::export]
 fn holding_position_key(isin: String, name: String) -> Option<String> {
     crate::depot_values::observations::position_key(&isin, &name)
+}
+
+#[uniffi::export]
+fn verify_hybrid_policy_signature(
+    payload: Vec<u8>,
+    ed25519_sig: Vec<u8>,
+    ed25519_pubkeys_b64: Vec<String>,
+    mldsa65_sig: Option<Vec<u8>>,
+    mldsa65_pubkeys_b64: Vec<String>,
+) -> bool {
+    let ed_refs: Vec<&str> = ed25519_pubkeys_b64.iter().map(String::as_str).collect();
+    let pq_refs: Vec<&str> = mldsa65_pubkeys_b64.iter().map(String::as_str).collect();
+    crate::policy_signature::verify_hybrid_policy(
+        &payload,
+        &ed25519_sig,
+        &ed_refs,
+        mldsa65_sig.as_deref(),
+        &pq_refs,
+    )
 }

@@ -206,6 +206,7 @@ struct ViewCommands: Commands {
     @AppStorage(ViewLayout.headerChartCollapsedKey) private var chartCollapsed = false
     @AppStorage(AppTextSize.defaultsKey) private var textSize: AppTextSize = .standard
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
+    @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
 
     var body: some Commands {
         CommandGroup(after: .sidebar) {
@@ -232,6 +233,7 @@ struct ViewCommands: Commands {
             // Hides amounts (or all personal data, Einstellungen › Allgemein).
             Toggle("Privatmodus", isOn: $privacyMode)
                 .keyboardShortcut("h", modifiers: [.command, .shift])
+            Toggle("Transparenz reduzieren", isOn: $reduceTransparency)
             Divider()
             // Like Mail/Notes: text size of the whole app (#343).
             Button("Größer") { textSize = textSize.larger ?? textSize }

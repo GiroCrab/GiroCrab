@@ -85,7 +85,7 @@ final class BookingDensityTests: XCTestCase {
 
     func testExpandedRowHasCategoryControlForUncategorizedBooking() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
-        var booking = try XCTUnwrap(model.bookings.first)
+        var booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
         booking.categoryId = nil
         booking.categoryName = ""
         booking.categoryPath = ""
@@ -141,7 +141,7 @@ final class BookingDensityTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
-        var booking = try XCTUnwrap(model.bookings.first)
+        var booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
         model.selectedBookingID = nil
         booking.merchant.name = "Fiktive Gartenwerkstatt am langen Beispielweg"
         booking.counterparty = booking.merchant.name
@@ -182,7 +182,9 @@ final class BookingDensityTests: XCTestCase {
                     .environment(model).listSettingsEnvironment().defaultAppStorage(defaults).appTextSize(size).frame(width: width))
                 let image = try XCTUnwrap(expanded.cgImage)
                 if size == .standard { expandedHeights[width] = image.height }
-                XCTAssertGreaterThanOrEqual(image.height, heights[2], "Compact details also reserve room for the date column")
+                // The Mac's standard/spacious rows carry a wider date-and-category column than
+                // compact's date, so compact details are no longer at least as tall as spacious.
+                XCTAssertGreaterThan(image.height, heights[0], "Compact details grow the selected row")
                 let collapsed = ImageRenderer(content: BookingRow(booking: booking, compactDetailsCollapsed: true)
                     .environment(model).listSettingsEnvironment().defaultAppStorage(defaults).appTextSize(size).frame(width: width))
                 XCTAssertEqual(try XCTUnwrap(collapsed.cgImage).height, heights[0],

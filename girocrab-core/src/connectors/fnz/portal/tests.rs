@@ -12,11 +12,13 @@ fn login_form_parses_portal_markup() {
     // `href` postback, hidden fields, the two credential inputs).
     let html = r#"<html><body>
         <form method="post" action="./login?eox=r" id="aspnetForm" onsubmit="return check()">
+          <input type="hidden" name="__EVENTTARGET" value="" />
+          <input type="hidden" name="__EVENTARGUMENT" value="" />
           <input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="AbCd/123+state==" />
           <input type="hidden" name="__VIEWSTATEGENERATOR" value="C2EE9ABB" />
           <input type="hidden" name="__EVENTVALIDATION" value="/wEdAAValidation==" />
           <input name="eox_ContentPane_3$totp" class="text" type="hidden" value="" />
-          <label>Zugangsnummer</label>
+          <label>Zugangs-ID</label>
           <input name="eox_ContentPane_3$txtPbzZugangsId" type="text" value="" maxlength="20" />
           <label>PIN</label>
           <input name="eox_ContentPane_3$txtPbzPin" type="password" value="" />
@@ -34,6 +36,9 @@ fn login_form_parses_portal_markup() {
     assert_eq!(
         form.state,
         [
+            // The page's own (empty) event fields exist on the real login page.
+            ("__EVENTTARGET".to_string(), String::new()),
+            ("__EVENTARGUMENT".to_string(), String::new()),
             ("__VIEWSTATE".to_string(), "AbCd/123+state==".to_string()),
             ("__VIEWSTATEGENERATOR".to_string(), "C2EE9ABB".to_string()),
             (
@@ -46,7 +51,24 @@ fn login_form_parses_portal_markup() {
         ]
     );
     let filled = form.filled("U-1", "cat-mouse");
-    assert!(filled.contains(&("__EVENTTARGET".into(), form.submit.clone())));
+    // #2307: the login target must be sent exactly once. The page's own empty
+    // `__EVENTTARGET`/`__EVENTARGUMENT` may not be repeated: ASP.NET joins
+    // duplicate form keys with a comma, the joined value never matches the
+    // login control, the click event never fires and the portal silently
+    // re-renders the login page – a correct login then looks rejected.
+    let targets: Vec<&(String, String)> = filled
+        .iter()
+        .filter(|(n, _)| n == "__EVENTTARGET")
+        .collect();
+    assert_eq!(
+        targets,
+        [&("__EVENTTARGET".to_string(), form.submit.clone())]
+    );
+    let args: Vec<&(String, String)> = filled
+        .iter()
+        .filter(|(n, _)| n == "__EVENTARGUMENT")
+        .collect();
+    assert_eq!(args, [&("__EVENTARGUMENT".to_string(), String::new())]);
     assert!(filled.contains(&("__VIEWSTATEGENERATOR".into(), "C2EE9ABB".into())));
     assert!(filled.contains(&("eox_ContentPane_3$txtPbzZugangsId".into(), "U-1".into())));
     assert!(filled.contains(&("eox_ContentPane_3$txtPbzPin".into(), "cat-mouse".into())));
@@ -81,33 +103,47 @@ fn login_detection() {
 
 #[test]
 fn rest_base_accounts_for_session_prefix() {
-    // Reached, trailing file: file name dropped, `eox/rest/` appended.
-    let base = rest_base_of(&page_url(
-        "/q9(SessionID)/EOY/EL/26.4.01/finvesto/redirect.aspx",
-    ))
-    .unwrap();
+    // Reached, trailing file: file name dropped, `eox/rest/` appended. The
+    // prefix is the whole parenthesized first segment, like the live portal
+    // emits it (#2307).
+    let base = rest_base_of(&page_url("/(e1)/EOY/EL/26.4.01/finvesto/redirect.aspx")).unwrap();
     assert_eq!(
         base.as_str(),
-        "https://portal.fnz.de/q9(SessionID)/EOY/EL/26.4.01/finvesto/eox/rest/"
+        "https://portal.fnz.de/(e1)/EOY/EL/26.4.01/finvesto/eox/rest/"
     );
     // Reached without a file name: same result.
-    let base = rest_base_of(&page_url("/q9(SessionID)/EOY/EL/26.4.01/finvesto")).unwrap();
+    let base = rest_base_of(&page_url("/(e1)/EOY/EL/26.4.01/finvesto")).unwrap();
     assert_eq!(
         base.as_str(),
-        "https://portal.fnz.de/q9(SessionID)/EOY/EL/26.4.01/finvesto/eox/rest/"
+        "https://portal.fnz.de/(e1)/EOY/EL/26.4.01/finvesto/eox/rest/"
     );
     // The browser login would land here after the FNZsecure approval.
+    let base = rest_base_of(&page_url("/(e1)/EOY/EL/26.4.01/finvesto/login?eox=r")).unwrap();
+    assert_eq!(
+        base.as_str(),
+        "https://portal.fnz.de/(e1)/EOY/EL/26.4.01/finvesto/eox/rest/"
+    );
+    // The brand-neutral root tenant the direct login reaches (#2307): the
+    // session path ends in the tenant name instead of a brand path.
     let base = rest_base_of(&page_url(
-        "/eo(Session2024)/EOY/EL/26.4.01/finvesto/login?eox=r",
+        "/(e1)/EOY/EL/26.4.01/portal.fnz.de/redirect.aspx",
     ))
     .unwrap();
     assert_eq!(
         base.as_str(),
-        "https://portal.fnz.de/eo(Session2024)/EOY/EL/26.4.01/finvesto/eox/rest/"
+        "https://portal.fnz.de/(e1)/EOY/EL/26.4.01/portal.fnz.de/eox/rest/"
     );
     // No `EOY` in the path: the session did not reach the portal app.
     assert!(rest_base_of(&page_url("/abc/finvesto/login")).is_err());
     assert!(rest_base_of(&page_url("/")).is_err());
+}
+
+#[test]
+fn rest_base_requires_the_session_prefix() {
+    // `rest_base_of` and `session_prefix_of` agree on the session path:
+    // without the parenthesized prefix neither proceeds (#2307, review).
+    assert!(rest_base_of(&page_url("/q9(SessionID)/EOY/EL/1/finvesto")).is_err());
+    assert!(rest_base_of(&page_url("/EOY/EL/1/finvesto")).is_err());
 }
 
 #[test]
@@ -177,4 +213,14 @@ fn document_metadata_helpers_match_the_browser_flow() {
     // An impossible date is not imported as a real day.
     no_date["receivedDate"] = json!("2025-13-99");
     assert_eq!(super::super::document_date(&no_date), "");
+}
+
+/// #2307: the direct login enters at the brand-neutral root, the page the
+/// browser window opens too. A fixed brand tenant (`/finvesto`) rejects the
+/// credentials of the other brands ("Zugangs-ID und PIN prüfen").
+#[test]
+fn entry_is_brand_neutral() {
+    let entry = Url::parse(ENTRY).unwrap();
+    assert_eq!(entry.host_str(), Some("portal.fnz.de"));
+    assert_eq!(entry.path(), "/");
 }

@@ -264,6 +264,17 @@ pub struct MoneyMoneyDbPreview {
     /// categories are imported (#1992, #2229). Paths that only some accounts'
     /// bookings use are in `MoneyMoneyDbAccount::ambiguous_category_paths`.
     pub ambiguous_category_paths: Vec<String>,
+    /// Every category of the database in MoneyMoney order, with what its
+    /// bookings look like, for checking and reordering them before the
+    /// import (#2260). Duplicates are separate entries.
+    #[uniffi(default = [])]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub categories: Vec<MoneyMoneyDbCategory>,
+    /// Paths of the database's category groups, outermost first, including
+    /// empty ones: where `category_edits` can move a category (#2260).
+    #[uniffi(default = [])]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub category_group_paths: Vec<Vec<String>>,
     /// The database file that was read (inside the folder, if one was given).
     pub database_path: String,
     /// Statements / bank documents (PDF) listed in the database.
@@ -275,6 +286,10 @@ pub struct MoneyMoneyDbPreview {
     pub statements_found: u32,
     /// … and their total size in bytes.
     pub statements_bytes: u64,
+    /// File names of the listed PDFs found nowhere (each once), for a search
+    /// on the computer whose hits go to `extra_statement_files` (#2260).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub missing_statement_filenames: Vec<String>,
     /// Transfer templates GiroCrab can take over (recipient and valid IBAN,
     /// euro).
     pub transfer_template_count: u32,
@@ -286,6 +301,49 @@ pub struct MoneyMoneyDbPreview {
     /// MoneyMoney account (`reused_account_id`) links them again, another one merged
     /// into them leaves them where they are.
     pub connected_account_ids: Vec<i64>,
+}
+
+/// One category of the database (#2260). Two categories with the same path
+/// are told apart by `source_id` and by their bookings.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MoneyMoneyDbCategory {
+    /// The category's row in the database; `MoneyMoneyDbCategoryEdit` names it by this.
+    pub source_id: i64,
+    /// Its path, outermost group first.
+    pub path: Vec<String>,
+    /// Bookings of the database in it (split parts and pending ones included).
+    pub booking_count: u32,
+    pub first_date: Option<String>,
+    pub last_date: Option<String>,
+    /// It has an assignment rule the import takes over.
+    pub has_rule: bool,
+    /// Accounts with bookings in it, the most bookings first. The editor
+    /// sums them per account group (`MoneyMoneyDbAccount::group_name`).
+    pub accounts: Vec<MoneyMoneyDbCategoryAccount>,
+    /// The most frequent counterparties of its bookings (at most 3).
+    pub counterparties: Vec<String>,
+}
+
+/// Bookings of one category in one account of the database (#2260).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MoneyMoneyDbCategoryAccount {
+    /// `MoneyMoneyDbAccount::mm_id`
+    pub mm_id: i64,
+    pub booking_count: u32,
+}
+
+/// Where one category of the database goes (#2260): its new path, outermost
+/// group first. Groups missing in the vault are created. Its bookings, rule,
+/// colour and role go with it. The import still refuses paths that name no
+/// single category afterwards (#1992).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MoneyMoneyDbCategoryEdit {
+    /// `MoneyMoneyDbCategory::source_id`
+    pub source_id: i64,
+    pub path: Vec<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -323,6 +381,17 @@ pub struct MoneyMoneyDbImportOptions {
     /// Take over MoneyMoney's transfer templates (recipient, IBAN, BIC,
     /// amount, purpose). A template that already exists is left alone.
     pub import_transfer_templates: bool,
+    /// Single PDFs found elsewhere on the computer (#2260), e.g. by a search
+    /// for `MoneyMoneyDbPreview::missing_statement_filenames`. A listed
+    /// document takes one with its file name (ignoring case and accents)
+    /// whose checksum matches; several of the same name are each checked.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub extra_statement_files: Vec<String>,
+    /// New paths for categories of the database (#2260), only with
+    /// `import_categories`. Categories without an entry keep theirs.
+    #[uniffi(default = [])]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub category_edits: Vec<MoneyMoneyDbCategoryEdit>,
 }
 
 /// The connection chosen for one MoneyMoney bank login.
@@ -611,22 +680,38 @@ fn moneymoney_classification(value: Option<i64>) -> ClassificationValues {
 /// Category of uncategorised bookings to or from another own account (#94).
 const TRANSFERS: &str = "Umbuchungen";
 
+/// One MoneyMoney category row with everything that belongs to it, so a
+/// renamed or moved category keeps its own rule, colour and role (#2260).
+struct SrcCategory {
+    /// `categories.rowid`, what bookings refer to
+    id: i64,
+    /// outermost group first
+    path: Vec<String>,
+    /// (rule expression, restricted to certain accounts); only a non-blank rule
+    rule: Option<(String, bool)>,
+    /// `#RRGGBB`
+    color: Option<String>,
+    /// `showInDiagrams = 0` → `CategoryRole::Neutral` (#931)
+    neutral: bool,
+}
+
 /// Categories as paths of names, outermost group first.
 #[derive(Default)]
 struct SrcCategories {
-    /// category rowid -> path (uncategorised / invalid entries are absent)
-    by_id: HashMap<i64, Vec<String>>,
-    /// all category paths in MoneyMoney order
-    order: Vec<Vec<String>>,
+    /// all categories in MoneyMoney order (uncategorised / invalid entries are absent)
+    items: Vec<SrcCategory>,
+    /// category rowid -> index into `items`
+    by_id: HashMap<i64, usize>,
     /// paths of source category groups, including empty groups
     group_paths: Vec<Vec<String>>,
-    /// (category or category-group path, `#RRGGBB`) – groups first
-    colors: Vec<(Vec<String>, String)>,
-    /// (category path, rule expression, restricted to certain accounts), in
-    /// MoneyMoney order; only categories with a non-blank rule
-    rules: Vec<(Vec<String>, String, bool)>,
-    /// Category paths with `showInDiagrams = 0` → `CategoryRole::Neutral` (#931).
-    neutral_paths: Vec<Vec<String>>,
+    /// (category-group path, `#RRGGBB`)
+    group_colors: Vec<(Vec<String>, String)>,
+}
+
+impl SrcCategories {
+    fn paths(&self) -> impl Iterator<Item = &Vec<String>> {
+        self.items.iter().map(|c| &c.path)
+    }
 }
 
 #[derive(Default)]
@@ -729,11 +814,14 @@ fn apply_category_colors(
     // the colour is a field edit: stamp it, so a sync merge keeps it
     // ("newest edit wins") instead of reverting it to another device's grey
     let now = now_ms();
-    for (path, color) in &src.categories.colors {
-        let key: String = path
-            .iter()
-            .map(|p| format!("\u{1}{}", p.to_lowercase()))
-            .collect();
+    let cats = &src.categories;
+    let category_colors = cats
+        .items
+        .iter()
+        .filter_map(|c| Some((&c.path, c.color.as_ref()?)));
+    let group_colors = cats.group_colors.iter().map(|(p, c)| (p, c));
+    for (path, color) in group_colors.chain(category_colors) {
+        let key = super::moneymoney_import::category_cache_key(path);
         if let Some(id) = cache.get(&key) {
             conn.execute(
                 "UPDATE categories SET color_hex = ?1, color_ms = ?4
@@ -755,20 +843,16 @@ fn apply_category_roles(
     src: &Source,
     cache: &HashMap<String, i64>,
 ) -> CoreResult<()> {
-    let key = |path: &[String]| -> String {
-        path.iter()
-            .map(|p| format!("\u{1}{}", p.to_lowercase()))
-            .collect()
-    };
-    // Keep using the creation cache's keys here: a name containing its path
-    // separator can resolve to the same entry as a group of a different path.
+    // The creation cache's keys: length-prefixed names, so a name containing
+    // the separator cannot resolve to a group of a different path.
+    let key = super::moneymoney_import::category_cache_key;
     let groups: HashSet<String> = src
         .categories
-        .order
-        .iter()
+        .paths()
         .flat_map(|path| (1..path.len()).map(|n| key(&path[..n])))
         .collect();
-    for path in &src.categories.neutral_paths {
+    let neutral = src.categories.items.iter().filter(|c| c.neutral);
+    for path in neutral.map(|c| &c.path) {
         let key = key(path);
         if groups.contains(&key) {
             continue;
@@ -902,6 +986,11 @@ fn suggest_kind(a: &SrcAccount, bank: Option<&SrcBank>) -> AccountKind {
         AccountKind::Cash
     } else if has_any(&name, &["depot", "wertpapier"]) {
         AccountKind::Brokerage
+    } else if is_easybank_de_account(&a.bic, &a.iban, &a.bankcode)
+        || bank.is_some_and(|b| is_easybank_de_account("", "", &b.bankcode))
+    {
+        // the German easybank issues cards, whatever the account is called (#2256)
+        AccountKind::CreditCard
     } else {
         AccountKind::Checking
     }
@@ -948,6 +1037,7 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
         // no FinTS access: GiroCrab's own logins, as the bank search routes them
         QUIRION_BLZ => return Some(ConnectorKind::Quirion),
         FNZ_BLZ => return Some(ConnectorKind::Fnz),
+        EASYBANK_DE_BLZ => return Some(ConnectorKind::Easybank),
         c if c.len() == 8 && crate::connectors::fints_presets::known_fints_blz(c) => {
             return Some(ConnectorKind::FinTsGeneric);
         }
@@ -980,12 +1070,26 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
     }
 }
 
+/// A German easybank card account: MoneyMoney's login may carry no bank code
+/// (or only the BIC), then the accounts' BIC, bank code or IBAN say it.
+fn is_easybank_de_account(bic: &str, iban: &str, bankcode: &str) -> bool {
+    let is_bic = |s: &str| s.trim().to_uppercase().starts_with("BARCDEHA");
+    let iban = normalize_iban(iban);
+    is_bic(bic)
+        || is_bic(bankcode)
+        || digits(bankcode) == EASYBANK_DE_BLZ
+        || (iban.starts_with("DE") && iban.get(4..12) == Some(EASYBANK_DE_BLZ))
+}
+
 /// bunq's German bank code (BUNQDE82).
 const BUNQ_DE_BLZ: &str = "37019000";
 /// Quirin Privatbank, quirion's bank (QUBKDEBB).
 const QUIRION_BLZ: &str = "10110600";
 /// FNZ Bank, formerly ebase.
 const FNZ_BLZ: &str = "70013000";
+/// The German easybank cards (formerly Barclays), filed as "BAWAG
+/// Niederlassung Deutschland". The Austrian BAWAG does not serve them (#2256).
+const EASYBANK_DE_BLZ: &str = "20130600";
 
 /// Open Bank S.A. (Santander, issuer of the Amazon Visa via Zinia): German
 /// bank code 50034200 (OPENDEFF), or the login's name.
@@ -1584,7 +1688,7 @@ fn read_categories(conn: &Connection, have: &HashSet<String>) -> CoreResult<SrcC
             continue;
         }
         if let Some(color) = &groups[g].2 {
-            cats.colors.push((path.clone(), color.clone()));
+            cats.group_colors.push((path.clone(), color.clone()));
         }
         cats.group_paths.push(path);
     }
@@ -1626,19 +1730,18 @@ fn read_categories(conn: &Connection, have: &HashSet<String>) -> CoreResult<SrcC
         let mut path = group_path(group);
         path.push(name);
         let rules = rules.trim();
-        if !rules.is_empty() {
+        let rule = (!rules.is_empty()).then(|| {
             let restricted = !apply_to_account.trim().is_empty();
-            cats.rules
-                .push((path.clone(), uppercase_operators(rules), restricted));
-        }
-        if let Some(color) = color {
-            cats.colors.push((path.clone(), color));
-        }
-        if show_in_diagrams == Some(0) {
-            cats.neutral_paths.push(path.clone());
-        }
-        cats.order.push(path.clone());
-        cats.by_id.insert(id, path);
+            (uppercase_operators(rules), restricted)
+        });
+        cats.by_id.insert(id, cats.items.len());
+        cats.items.push(SrcCategory {
+            id,
+            path,
+            rule,
+            color,
+            neutral: show_in_diagrams == Some(0),
+        });
     }
     Ok(cats)
 }
@@ -1829,26 +1932,66 @@ fn component(s: &str) -> Option<&str> {
     ok.then_some(s)
 }
 
-/// The folder the PDFs are taken from, and how to find a listed file in it.
+/// MoneyMoney's `directory` of a document below the statements folder: one
+/// or more harmless components (`Bank/2023`), never `..` or an absolute path.
+fn relative_dir(s: &str) -> Option<PathBuf> {
+    let parts: Vec<&str> = s.trim().trim_matches('/').split('/').collect();
+    parts
+        .iter()
+        .all(|p| component(p).is_some())
+        .then(|| parts.iter().map(|p| p.trim()).collect())
+}
+
+/// A file name for comparing (#2260): lowercase and in Unicode normal form C,
+/// so a name stored decomposed (`u` + `¨`, as some file systems and sync
+/// folders do) matches the database's `ü`.
+fn name_key(name: &str) -> String {
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
+        .normalize(&name.trim().to_lowercase())
+        .into_owned()
+}
+
+/// Where the PDFs are taken from, and how to find a listed file there: the
+/// statements folder and single files found elsewhere (#2260).
 struct StatementFiles {
-    root: PathBuf,
+    root: Option<PathBuf>,
     /// `root` with all symlinks resolved; every file handed out lies below it.
     canonical_root: Option<PathBuf>,
     /// All PDFs below `root` (built on first use).
     all: Option<Vec<PathBuf>>,
     /// SHA-256 → file, for files not at their original place (built on first use).
     by_digest: Option<HashMap<String, PathBuf>>,
+    /// Look for a file by checksum below `root` when it is not at its place
+    /// (reads every PDF there once; a quick preview leaves it out).
+    scan_checksums: bool,
+    /// Single PDFs from elsewhere, by `name_key` of their name.
+    extra: HashMap<String, Vec<PathBuf>>,
+    /// SHA-256 of the extra files read so far (`None` = unreadable / too large).
+    extra_digests: HashMap<PathBuf, Option<String>>,
     /// Files handed out by `find`.
     used: HashSet<PathBuf>,
 }
 
 impl StatementFiles {
-    fn new(root: PathBuf) -> Self {
+    fn new(root: Option<PathBuf>, extra_files: &[String], scan_checksums: bool) -> Self {
+        let mut extra: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        for f in extra_files.iter().map(PathBuf::from) {
+            let pdf = f.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf"));
+            if let (true, Some(name)) = (pdf, f.file_name()) {
+                let list = extra.entry(name_key(&name.to_string_lossy())).or_default();
+                if !list.contains(&f) {
+                    list.push(f);
+                }
+            }
+        }
         Self {
-            canonical_root: std::fs::canonicalize(&root).ok(),
+            canonical_root: root.as_ref().and_then(|r| std::fs::canonicalize(r).ok()),
             root,
             all: None,
             by_digest: None,
+            scan_checksums,
+            extra,
+            extra_digests: HashMap::new(),
             used: HashSet::new(),
         }
     }
@@ -1857,7 +2000,7 @@ impl StatementFiles {
     fn all(&mut self) -> &[PathBuf] {
         if self.all.is_none() {
             let mut out = Vec::new();
-            let mut stack = vec![(self.root.clone(), 0u32)];
+            let mut stack: Vec<(PathBuf, u32)> = self.root.iter().map(|r| (r.clone(), 0)).collect();
             while let Some((dir, depth)) = stack.pop() {
                 let Ok(entries) = std::fs::read_dir(&dir) else {
                     continue;
@@ -1895,15 +2038,21 @@ impl StatementFiles {
     }
 
     /// The file of a listed document: at its original place, else by name
-    /// directly in the folder, else by checksum anywhere below it.
+    /// directly in the folder, else among the extra files of its name (the
+    /// first with its checksum), else by checksum anywhere below the folder.
     fn find(&mut self, d: &SrcDoc) -> Option<PathBuf> {
         let name = component(&d.filename)?;
-        let mut candidates = vec![self.root.join(name)];
-        if let Some(dir) = component(&d.directory) {
-            candidates.insert(0, self.root.join(dir).join(name));
+        let mut hit = self.root.as_ref().and_then(|root| {
+            let at_place = relative_dir(&d.directory).map(|dir| root.join(dir).join(name));
+            at_place
+                .into_iter()
+                .chain([root.join(name)])
+                .find(|c| self.safe_file(c))
+        });
+        if hit.is_none() {
+            hit = self.extra_by_name(d, name);
         }
-        let mut hit = candidates.into_iter().find(|c| self.safe_file(c));
-        if hit.is_none() && !d.digest.is_empty() {
+        if hit.is_none() && self.scan_checksums && !d.digest.is_empty() {
             if self.by_digest.is_none() {
                 let mut map = HashMap::new();
                 for f in self.all().to_vec() {
@@ -1927,6 +2076,30 @@ impl StatementFiles {
             self.used.insert(h.clone());
         }
         hit
+    }
+
+    /// The extra file named like the document whose checksum it lists (any
+    /// of them when it lists none). Each file is read once.
+    fn extra_by_name(&mut self, d: &SrcDoc, name: &str) -> Option<PathBuf> {
+        let candidates = self.extra.get(&name_key(name))?.clone();
+        candidates.into_iter().find(|f| {
+            let plain = std::fs::symlink_metadata(f).is_ok_and(|m| m.file_type().is_file());
+            if !plain {
+                return false;
+            }
+            if d.digest.is_empty() {
+                // no checksum to compare: a file the import would refuse must not hide the next one
+                return std::fs::metadata(f).is_ok_and(|m| m.len() <= MAX_PDF_BYTES);
+            }
+            let digest = self.extra_digests.entry(f.clone()).or_insert_with(|| {
+                let small = std::fs::metadata(f).is_ok_and(|m| m.len() <= MAX_PDF_BYTES);
+                small
+                    .then(|| std::fs::read(f).ok())
+                    .flatten()
+                    .map(|b| sha256_hex(&b))
+            });
+            digest.as_deref() == Some(d.digest.as_str())
+        })
     }
 
     /// PDFs in the folder that no listed document used.
@@ -2055,6 +2228,13 @@ impl Source {
                 .any(|a| is_bunq_account(&a.bic, &a.iban, &a.bankcode))
             {
                 return Some(keyed(ConnectorKind::Bunq));
+            }
+            if is_easybank_de_account("", "", &b.bankcode)
+                || accounts
+                    .clone()
+                    .any(|a| is_easybank_de_account(&a.bic, &a.iban, &a.bankcode))
+            {
+                return Some(keyed(ConnectorKind::Easybank));
             }
             // The Amazon Visa is issued by Open Bank (Zinia); MoneyMoney files
             // the login as "Openbank" (bank code 50034200). Open Bank also has
@@ -2268,7 +2448,7 @@ impl Source {
         let mut path = t
             .category_key
             .and_then(|k| self.categories.by_id.get(&k))
-            .cloned()
+            .map(|&i| self.categories.items[i].path.clone())
             .unwrap_or_default();
         // Issue #94: a booking to / from another own account is a transfer,
         // also when MoneyMoney only has the account number (pre-SEPA,
@@ -2669,6 +2849,32 @@ fn find_connection(
         .map(|(id, _)| id))
 }
 
+/// [`adopt_account_checked`] without the ambiguity flag (tests only).
+#[cfg(test)]
+pub(crate) fn adopt_account(
+    conn: &Connection,
+    connection_id: i64,
+    external_ref: &str,
+    iban: &str,
+    account_number: &str,
+    currency: &str,
+    kind: AccountKind,
+    fetched_cards: &[&str],
+) -> CoreResult<Option<i64>> {
+    let mut ambiguous = false;
+    adopt_account_checked(
+        conn,
+        connection_id,
+        external_ref,
+        iban,
+        account_number,
+        currency,
+        kind,
+        fetched_cards,
+        &mut ambiguous,
+    )
+}
+
 /// Called by `store_fetch` when a synced account is not known yet: takes over
 /// an account created by this importer instead of adding a second one. Matched
 /// by IBAN; without one (credit cards, PayPal) by the card number among the
@@ -2681,7 +2887,10 @@ fn find_connection(
 /// Without an IBAN the imported accounts of a never-synced login of the same
 /// institution count too (#834: PayPal imported as a direct login, then set up
 /// through Enable Banking), and a different currency never matches.
-pub(crate) fn adopt_account(
+/// Scalable (`sc:*`, no IBAN): also imported accounts without a connection;
+/// several candidates or several fetched accounts of that kind set `ambiguous`,
+/// so `store_fetch` skips the `adopt_unlinked` fallback instead of guessing.
+pub(crate) fn adopt_account_checked(
     conn: &Connection,
     connection_id: i64,
     external_ref: &str,
@@ -2690,8 +2899,12 @@ pub(crate) fn adopt_account(
     currency: &str,
     kind: AccountKind,
     fetched_cards: &[&str],
+    ambiguous: &mut bool,
 ) -> CoreResult<Option<i64>> {
     let iban = normalize_iban(iban);
+    // Scalable supplies no stable account number or IBAN. Never guess when
+    // multiple accounts of the same kind are returned.
+    let scalable = external_ref.starts_with("sc:");
     // „Abrufweg umstellen“ marked it: the same way back finds it by its old
     // reference, also without an IBAN (a depot next to a deleted twin, #537)
     let switched: Option<i64> = conn
@@ -2703,6 +2916,9 @@ pub(crate) fn adopt_account(
         .optional()?;
     let id: Option<i64> = if switched.is_some() {
         switched
+    } else if scalable && iban.is_empty() && fetched_cards.len() != 1 {
+        *ambiguous = true;
+        return Ok(None);
     } else if iban.is_empty() {
         // Prefer imported accounts without an IBAN; a connector that reports
         // none (Amazon Visa web login) may still find the card with the IBAN
@@ -2734,11 +2950,29 @@ pub(crate) fn adopt_account(
             }
             rows.extend(found);
         }
+        if scalable {
+            let mut unlinked = conn.prepare(
+                "SELECT id, IFNULL(account_number, ''), replace(IFNULL(iban, ''), ' ', '') <> '',
+                        upper(IFNULL(currency, ''))
+                 FROM accounts WHERE connection_id IS NULL
+                   AND external_ref LIKE 'moneymoney-db:%'
+                   AND lower(trim(bank_name)) = 'scalable capital'
+                   AND kind = ?1 AND archived_unix IS NULL AND deleted_ms IS NULL",
+            )?;
+            rows.extend(
+                unlinked
+                    .query_map([kind.as_str()], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
+        }
         // Connectors that omit the IBAN (e.g. Amazon Visa web login, Trade
         // Republic clearing account) may still adopt a single imported account
         // of the same kind and currency on this login (#1114); an account with
         // an IBAN of its own is otherwise never taken over without matching it
-        let widen = kind == AccountKind::CreditCard
+        let widen = scalable
+            || kind == AccountKind::CreditCard
             || (kind == AccountKind::Checking && external_ref == "tr:cash");
         // only accounts in the fetched currency ("" = any) are candidates, by card
         // number or not: a card in another currency is never taken over
@@ -2749,6 +2983,10 @@ pub(crate) fn adopt_account(
                 (widen || !has_iban) && (currency.is_empty() || cur.is_empty() || *cur == currency)
             })
             .collect();
+        if scalable && rows.len() != 1 {
+            *ambiguous = rows.len() > 1;
+            return Ok(None);
+        }
         if rows.iter().any(|r| own_ids.contains(&r.0)) {
             rows.retain(|r| own_ids.contains(&r.0));
         }
@@ -2881,23 +3119,33 @@ pub(crate) fn adopt_account(
     } else {
         // Wallets in several currencies can share one IBAN (Finom EUR/USD):
         // never take over one in another currency, prefer the exact currency.
-        // The import puts a bank without own connector on a PSD2 connection;
-        // as long as that one never synced, a direct connector of the same
-        // bank takes its accounts over instead of adding a second set.
+        // The import puts each bank on a connection of its own; as long as that
+        // one never synced, another connection of the same bank (a new FinTS
+        // login, a direct connector instead of PSD2) takes its accounts over
+        // instead of adding a second set (#2283).
         let currency = currency.trim().to_uppercase();
-        conn.query_row(
+        let mut st = conn.prepare(
             // includes soft-deleted rows
-            "SELECT id FROM accounts WHERE (connection_id IS NULL OR connection_id = ?1
+            "SELECT id, CASE WHEN connection_id = ?1 THEN 0 WHEN connection_id IS NULL THEN 1 ELSE 2 END,
+                    upper(IFNULL(currency, '')) <> ?3
+             FROM accounts WHERE (connection_id IS NULL OR connection_id = ?1
                     OR connection_id IN (SELECT id FROM bank_connections
-                         WHERE id <> ?1 AND connector LIKE 'enablebanking%' AND last_sync_unix IS NULL))
+                         WHERE id <> ?1 AND last_sync_unix IS NULL AND deleted_ms IS NULL))
                AND external_ref LIKE 'moneymoney-db:%' AND upper(replace(iban, ' ', '')) = ?2
                AND (?3 = '' OR upper(IFNULL(currency, '')) IN ('', ?3))
-             ORDER BY CASE WHEN connection_id = ?1 THEN 0 WHEN connection_id IS NULL THEN 1 ELSE 2 END,
-                      (upper(IFNULL(currency, '')) <> ?3), id LIMIT 1",
-            params![connection_id, iban, currency],
-            |r| r.get(0),
-        )
-        .optional()?
+             ORDER BY 2, 3, id",
+        )?;
+        let hits: Vec<(i64, i64, bool)> = st
+            .query_map(params![connection_id, iban, currency], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        // two imported accounts equally near to this fetch: no guess (#2283)
+        match hits.as_slice() {
+            [best, next, ..] if (best.1, best.2) == (next.1, next.2) => None,
+            [best, ..] => Some(best.0),
+            [] => None,
+        }
     };
     if let Some(id) = id {
         // a deleted account that stays deleted keeps its sync key
@@ -2910,6 +3158,93 @@ pub(crate) fn adopt_account(
         )?;
     }
     Ok(id)
+}
+
+/// Replace a deleted Scalable duplicate only when the imported account is
+/// unambiguous across the current login, unused logins of the same bank and
+/// unlinked Scalable imports.
+///
+/// Intended case: the first direct fetch created `sc:*` next to the MoneyMoney
+/// import and the user deleted that duplicate. Only a row deleted on this very
+/// login with exactly the fetched reference qualifies, and only when this fetch
+/// returns a single account of that kind. The deleted row is never revived: it
+/// is moved aside and the live imported row takes its reference. A deliberately
+/// removed account cannot be told apart from such a duplicate (Scalable has no
+/// stable number); the unique live import of the same kind and currency is
+/// therefore taken as the account the user keeps.
+pub(crate) fn adopt_deleted_scalable(
+    conn: &Connection,
+    connection_id: i64,
+    deleted: i64,
+    external_ref: &str,
+    currency: &str,
+    kind: AccountKind,
+    fetched_count: usize,
+) -> CoreResult<Option<i64>> {
+    if fetched_count != 1
+        || !matches!(
+            kind,
+            AccountKind::Checking | AccountKind::Brokerage | AccountKind::Savings
+        )
+        || !(external_ref.starts_with("sc:cash:")
+            || external_ref.starts_with("sc:depot:")
+            || external_ref.starts_with("sc:overnight:")
+            || external_ref.starts_with("sc:fixedterm:"))
+    {
+        return Ok(None);
+    }
+    let own: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ?1 AND connection_id = ?2
+          AND external_ref = ?3 AND deleted_ms IS NOT NULL)",
+        params![deleted, connection_id, external_ref],
+        |r| r.get(0),
+    )?;
+    if !own {
+        return Ok(None);
+    }
+    let mut ids = Vec::new();
+    let mut st = conn.prepare(
+        "SELECT id FROM accounts WHERE connection_id = ?1 AND kind = ?2
+          AND external_ref LIKE 'moneymoney-db:%' AND deleted_ms IS NULL
+          AND archived_unix IS NULL AND upper(IFNULL(currency, '')) = ?3",
+    )?;
+    let currency = currency.trim().to_uppercase();
+    for login in std::iter::once(connection_id).chain(unsynced_twin_logins(conn, connection_id)?) {
+        ids.extend(
+            st.query_map(params![login, kind.as_str(), currency], |r| {
+                r.get::<_, i64>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?,
+        );
+    }
+    let mut unlinked = conn.prepare(
+        "SELECT id FROM accounts WHERE connection_id IS NULL
+          AND external_ref LIKE 'moneymoney-db:%'
+          AND lower(trim(bank_name)) = 'scalable capital'
+          AND kind = ?1 AND archived_unix IS NULL
+          AND deleted_ms IS NULL
+          AND upper(IFNULL(currency, '')) = ?2",
+    )?;
+    ids.extend(
+        unlinked
+            .query_map(params![kind.as_str(), currency], |r| r.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?,
+    );
+    let [id] = ids.as_slice() else {
+        return Ok(None);
+    };
+    if archive_unknown(conn)?.contains(id) {
+        return Ok(None);
+    }
+    conn.execute(
+        "UPDATE accounts SET external_ref = ?1 WHERE id = ?2",
+        params![format!("{external_ref}#deleted-{deleted}"), deleted],
+    )?;
+    conn.execute(
+        "UPDATE accounts SET connection_id = ?1, external_ref = ?2, created_ms = ?3 WHERE id = ?4",
+        params![connection_id, external_ref, crate::dates::now_ms(), id],
+    )?;
+    Ok(Some(*id))
 }
 
 /// Other logins of the same institution that never synced, e.g. the direct
@@ -2947,6 +3282,9 @@ fn unsynced_twin_logins(conn: &Connection, connection_id: i64) -> CoreResult<Vec
 fn institution(key: &str) -> Option<String> {
     if let Some((_, name)) = ConnectorKind::enable_banking_target(key) {
         return Some(name.trim().to_lowercase());
+    }
+    if key == ConnectorKind::ScalableCapital.as_str() {
+        return Some("scalable capital".to_string());
     }
     (key == ConnectorKind::PayPal.as_str()).then(|| "paypal".to_string())
 }
@@ -3028,6 +3366,87 @@ fn unique<T>(mut it: impl Iterator<Item = T>) -> Option<T> {
     it.next().is_none().then_some(first)
 }
 
+/// Moves each category named in `edits` to its new path (#2260). Its rule,
+/// colour, role and bookings stay with it: they hang on its row, not its path.
+fn apply_category_edits(src: &mut Source, edits: &[MoneyMoneyDbCategoryEdit]) -> CoreResult<()> {
+    let cats = &mut src.categories;
+    for edit in edits {
+        let path: Vec<String> = edit.path.iter().map(|p| p.trim().to_string()).collect();
+        let item = cats.by_id.get(&edit.source_id).map(|&i| &mut cats.items[i]);
+        match item {
+            Some(item) if !path.is_empty() && path.iter().all(|p| !p.is_empty()) => {
+                item.path = path;
+            }
+            _ => {
+                return Err(CoreError::invalid(tr(
+                    "Eine geänderte Kategorie hat einen leeren Namen oder fehlt in der Datenbank. Es wurde nichts importiert.",
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every category of the database with what its bookings look like (#2260).
+fn category_items(src: &Source) -> Vec<MoneyMoneyDbCategory> {
+    #[derive(Default)]
+    struct Seen<'a> {
+        count: u32,
+        first: Option<i64>,
+        last: Option<i64>,
+        accounts: HashMap<i64, u32>,
+        counterparties: HashMap<&'a str, u32>,
+    }
+    let mut seen: HashMap<i64, Seen> = HashMap::new();
+    for t in &src.txs {
+        let Some(k) = t.category_key else { continue };
+        let s = seen.entry(k).or_default();
+        s.count += 1;
+        if let Some(ts) = t.ts {
+            s.first = Some(s.first.map_or(ts, |f| f.min(ts)));
+            s.last = Some(s.last.map_or(ts, |l| l.max(ts)));
+        }
+        *s.accounts.entry(t.account_key).or_default() += 1;
+        let name = t.name.trim();
+        if !name.is_empty() {
+            *s.counterparties.entry(name).or_default() += 1;
+        }
+    }
+    // most first, then by key for a stable order
+    fn ranked<K: Ord + Copy>(counts: &HashMap<K, u32>) -> Vec<(K, u32)> {
+        let mut v: Vec<(K, u32)> = counts.iter().map(|(k, n)| (*k, *n)).collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        v
+    }
+    src.categories
+        .items
+        .iter()
+        .map(|c| {
+            let s = seen.remove(&c.id).unwrap_or_default();
+            MoneyMoneyDbCategory {
+                source_id: c.id,
+                path: c.path.clone(),
+                booking_count: s.count,
+                first_date: s.first.and_then(unix_to_date),
+                last_date: s.last.and_then(unix_to_date),
+                has_rule: c.rule.is_some(),
+                accounts: ranked(&s.accounts)
+                    .into_iter()
+                    .map(|(mm_id, booking_count)| MoneyMoneyDbCategoryAccount {
+                        mm_id,
+                        booking_count,
+                    })
+                    .collect(),
+                counterparties: ranked(&s.counterparties)
+                    .into_iter()
+                    .take(3)
+                    .map(|(name, _)| crate::text::clean_bank_text(name))
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
 /// MoneyMoney's tree replaces the starter categories only in a vault without
 /// bookings whose categories and rules are still the untouched starter seed
 /// (#1992): nothing can be assigned to them yet and nothing of the user's is
@@ -3035,7 +3454,7 @@ fn unique<T>(mut it: impl Iterator<Item = T>) -> Option<T> {
 /// An explicit GiroCrab role choice on a live category (including a reset to
 /// inherit) keeps the tree too.
 fn replaces_starter_categories(conn: &Connection, src: &Source) -> CoreResult<bool> {
-    if src.categories.order.is_empty() {
+    if src.categories.items.is_empty() {
         return Ok(false);
     }
     // A deleted booking (or a split of one) with a category counts too: the
@@ -3067,12 +3486,12 @@ fn ambiguous_category_paths(
     let key = |path: &[String]| path.iter().map(|p| p.to_lowercase()).collect::<Vec<_>>();
     let categories = &src.categories;
     let mut count: HashMap<Vec<String>, u32> = HashMap::new();
-    for path in categories.order.iter().chain(&categories.group_paths) {
+    for path in categories.paths().chain(&categories.group_paths) {
         *count.entry(key(path)).or_default() += 1;
     }
     // The ancestry limit can leave an imported group prefix that has no
     // full path of its own in group_paths.
-    for path in &categories.order {
+    for path in categories.paths() {
         let path_key = key(path);
         for depth in 1..path_key.len() {
             if let Some(matches) = count.get_mut(&path_key[..depth]) {
@@ -3081,7 +3500,7 @@ fn ambiguous_category_paths(
         }
     }
     let (mut out, mut reported) = (Vec::new(), HashSet::new());
-    for path in &categories.order {
+    for path in categories.paths() {
         let path_key = key(path);
         if count.get(&path_key).is_some_and(|&n| n > 1) {
             if reported.insert(path_key) {
@@ -3120,7 +3539,7 @@ fn ambiguous_transfer_path(
     src: &Source,
     keeps_tree: bool,
 ) -> CoreResult<Option<String>> {
-    let in_tree = src.categories.order.iter().any(|p| match p.as_slice() {
+    let in_tree = src.categories.paths().any(|p| match p.as_slice() {
         [name] => name.to_lowercase() == TRANSFERS.to_lowercase(),
         _ => false,
     });
@@ -3154,9 +3573,19 @@ fn connection_options(
         ));
     }
     // a card login is not the bank's current-account login the name finds in
-    // the catalogue
+    // the catalogue; a German bank code (8 digits) never means a bank of
+    // another country with a similar name (#2256)
+    let german = code.len() == 8;
+    let candidates: Vec<Psd2Bank> = catalog
+        .iter()
+        .filter(|bank| !german || bank.country == "DE")
+        .cloned()
+        .collect();
+    // Enable Banking has no German easybank: only its own login (#2256)
+    let easybank = out.iter().any(|o| o.connector == ConnectorKind::Easybank);
     if !b.card_only()
-        && let Some(bank) = match_psd2_bank(&b.name, catalog)
+        && !easybank
+        && let Some(bank) = match_psd2_bank(&b.name, &candidates)
     {
         out.push(MoneyMoneyDbConnectionOption::enable_banking(bank));
     }
@@ -3277,23 +3706,35 @@ fn preview(
         .filter(|d| known.contains(&d.account_key))
         .collect();
     let (mut found, mut bytes) = (0u32, 0u64);
-    if let Some(files) = files.as_mut() {
-        for d in &listed {
-            if let Some(f) = files.find(d) {
+    let mut missing: Vec<String> = Vec::new();
+    let mut missing_keys: HashSet<String> = HashSet::new();
+    for d in &listed {
+        match files.as_mut().and_then(|f| f.find(d)) {
+            Some(f) => {
                 found += 1;
                 bytes += std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
+            }
+            None => {
+                if let Some(name) = component(&d.filename)
+                    && missing_keys.insert(name_key(name))
+                {
+                    missing.push(name.to_string());
+                }
             }
         }
     }
     Ok(MoneyMoneyDbPreview {
         database_path,
         statement_count: listed.len() as u32,
-        statements_dir: files.map(|f| f.root.to_string_lossy().into_owned()),
+        statements_dir: files
+            .and_then(|f| f.root)
+            .map(|r| r.to_string_lossy().into_owned()),
         statements_found: found,
         statements_bytes: bytes,
+        missing_statement_filenames: missing,
         accounts,
         banks,
-        category_paths: src.categories.order.iter().map(|p| p.join(" › ")).collect(),
+        category_paths: src.categories.paths().map(|p| p.join(" › ")).collect(),
         total_bookings: total,
         pending_bookings: pending,
         notes_count: notes,
@@ -3302,6 +3743,8 @@ fn preview(
         date_range_end: last,
         replaces_starter_categories: replaces,
         ambiguous_category_paths: ambiguous_category_paths(conn, src, !replaces)?,
+        categories: category_items(src),
+        category_group_paths: src.categories.group_paths.clone(),
         transfer_template_count: templates::usable_count(&src.templates),
         // the rule of `import_account`; soft-deleted ones too, the import revives them
         owned_account_ids: conn
@@ -3465,7 +3908,11 @@ fn import_category_rules(
     cat_cache: &mut HashMap<String, i64>,
     res: &mut MoneyMoneyDbImportResult,
 ) -> CoreResult<()> {
-    for (i, (path, expr, restricted)) in src.categories.rules.iter().enumerate() {
+    let rules = src.categories.items.iter().filter_map(|c| {
+        let (expr, restricted) = c.rule.as_ref()?;
+        Some((&c.path, expr, restricted))
+    });
+    for (i, (path, expr, restricted)) in rules.enumerate() {
         let category_id =
             find_or_create_category(conn, path, cat_cache, &mut res.categories_created)?;
         let exists: bool = conn.query_row(
@@ -3654,6 +4101,8 @@ fn import(
         cx.res.transfer_templates_skipped = skipped;
     }
     Vault::apply_rules_inner(conn, true)?;
+    // a category of the database next to an existing split (#1662)
+    crate::planning::enforce_split_rules(conn)?;
     Ok(cx.res)
 }
 
@@ -3701,7 +4150,7 @@ impl ImportCtx<'_> {
             }
         }
         // the whole tree, also categories without bookings
-        for path in &self.src.categories.order {
+        for path in self.src.categories.paths() {
             find_or_create_category(
                 conn,
                 path,
@@ -4340,11 +4789,38 @@ impl Vault {
         password: String,
         statements_dir: Option<String>,
     ) -> Result<MoneyMoneyDbPreview, CoreError> {
+        self.preview_moneymoney_database_with_files(
+            path,
+            password,
+            statements_dir,
+            Vec::new(),
+            true,
+        )
+    }
+
+    /// `preview_moneymoney_database` that also takes the PDFs from
+    /// `extra_statement_files` (see `MoneyMoneyDbImportOptions`, #2260).
+    /// `scan_checksums` = false leaves out the search by checksum in the
+    /// statements folder (it reads every PDF there): a quick first look,
+    /// files not at their place count as missing then.
+    pub fn preview_moneymoney_database_with_files(
+        &self,
+        path: String,
+        password: String,
+        statements_dir: Option<String>,
+        extra_statement_files: Vec<String>,
+        scan_checksums: bool,
+    ) -> Result<MoneyMoneyDbPreview, CoreError> {
         let password = SecretString::new(password);
         let (db_path, found) = locate(&path)?;
         let src = read_source(&db_path, &password)?;
         drop(password);
-        let files = statement_files(statements_dir, found);
+        let files = statement_files(
+            statements_dir,
+            found,
+            &extra_statement_files,
+            scan_checksums,
+        );
         let db = self.db()?;
         preview(&db, &src, db_path, files)
     }
@@ -4420,9 +4896,17 @@ impl Vault {
         {
             return Err(cancelled());
         }
-        let src = read_source(&db_path, &password)?;
+        let mut src = read_source(&db_path, &password)?;
         drop(password);
-        let files = statement_files(options.statements_dir.clone(), found);
+        if options.import_categories {
+            apply_category_edits(&mut src, &options.category_edits)?;
+        }
+        let files = statement_files(
+            options.statements_dir.clone(),
+            found,
+            &options.extra_statement_files,
+            true,
+        );
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         // dropped without commit on error or cancel: nothing is stored
@@ -4436,18 +4920,33 @@ impl Vault {
     }
 }
 
-/// The folder to take PDFs from: the explicit one, else the one found.
-fn statement_files(explicit: Option<String>, found: Option<PathBuf>) -> Option<StatementFiles> {
-    explicit
+/// Where to take PDFs from: the explicit folder, else the one found, plus
+/// the `extra` files. `None` = neither a folder nor a file.
+fn statement_files(
+    explicit: Option<String>,
+    found: Option<PathBuf>,
+    extra: &[String],
+    scan_checksums: bool,
+) -> Option<StatementFiles> {
+    let root = explicit
         .filter(|d| !d.trim().is_empty())
         .map(PathBuf::from)
         .filter(|d| d.is_dir())
-        .or(found)
-        .map(StatementFiles::new)
+        .or(found);
+    let files = StatementFiles::new(root, extra, scan_checksums);
+    (files.root.is_some() || !files.extra.is_empty()).then_some(files)
 }
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+// Own file: it builds against the tests before #2260 too (`docs/fix-proof.md`).
+#[cfg(test)]
+mod statement_tests;
+
+// Needs `name_key` / `StatementFiles`: apart from `statement_tests.rs`, which must build at base.
+#[cfg(test)]
+mod lookup_tests;
 
 // Outside `tests.rs`: this test needs the per-account field, the ones there run
 // against the code before it too (`docs/fix-proof.md`).

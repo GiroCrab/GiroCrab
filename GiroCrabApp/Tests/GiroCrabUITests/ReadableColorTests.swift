@@ -55,4 +55,64 @@ final class ReadableColorTests: XCTestCase {
             XCTAssertEqual(ReadableColor.hexString(c.0, c.1, c.2), "#" + hex)
         }
     }
+
+    // MARK: - category tag fill (booking list)
+
+    func testTagFillCarriesWhiteText() {
+        // light pastels and mid tones of the category palette
+        for hex in ["A7D3A6", "9CCFD8", "D2B48C", "F59E0B", "34C759", "FFFFFF"] {
+            let out = ReadableColor.tagFill(hex: hex)
+            XCTAssertGreaterThanOrEqual(ReadableColor.contrast(out, "#FFFFFF"), 4.5, "\(hex) → \(out)")
+            if hex != "FFFFFF" {
+                XCTAssertEqual(hue(out), hue(hex), accuracy: 0.02, "hue of \(hex) → \(out)")
+            }
+        }
+    }
+
+    func testDarkTagFillStaysUnchanged() {
+        for hex in ["1E2C99", "8B0000", "0A2540"] {
+            XCTAssertEqual(ReadableColor.tagFill(hex: hex), "#" + hex)
+        }
+    }
+
+    // MARK: - header band (booking list)
+
+    func testHeaderBandTextFollowsBrightness() {
+        XCTAssertTrue(HeaderBand.isDark(hex: "", scheme: .dark), "the style's band is dark in dark mode")
+        XCTAssertFalse(HeaderBand.isDark(hex: "", scheme: .light), "and light in light mode")
+        for preset in HeaderBand.presets where !preset.hex.isEmpty && preset.hex != "#DDE1E6" {
+            XCTAssertTrue(HeaderBand.isDark(hex: preset.hex, scheme: .light), preset.hex)
+            if !preset.hex.isEmpty {
+                XCTAssertGreaterThanOrEqual(ReadableColor.contrast(preset.hex, "#FFFFFF"), 4.5, preset.hex)
+            }
+        }
+        XCTAssertFalse(HeaderBand.isDark(hex: "#DDE1E6", scheme: .dark), "light grey keeps dark text")
+        XCTAssertFalse(HeaderBand.isDark(hex: "#FFFFFF", scheme: .dark))
+    }
+
+    func testBandFillKeepsAllBandTextReadable() {
+        // presets, the default slate (light and dark) and custom mid tones
+        let fills = HeaderBand.presets.map(\.hex).filter { !$0.isEmpty }
+            + ["#52627A", "#26344A", "#7A8AA0", "#3E8A96", "#888888", "#B8C4D2", "#9E8E6A"]
+        for hex in fills {
+            let dark = HeaderBand.isDark(hex: hex, scheme: .light)
+            let fill = ReadableColor.bandFill(hex: hex, darkBand: dark)
+            for text in ReadableColor.bandTexts(darkBand: dark) {
+                XCTAssertGreaterThanOrEqual(ReadableColor.contrast(text, fill), 4.5, "\(text) on \(hex) → \(fill)")
+            }
+            XCTAssertEqual(hue(fill), hue(hex), accuracy: 0.02, "hue of \(hex) → \(fill)")
+        }
+        // colours that already reach it stay as chosen
+        XCTAssertEqual(ReadableColor.bandFill(hex: "#26344A", darkBand: true), "#26344A")
+        XCTAssertEqual(ReadableColor.bandFill(hex: "#DDE1E6", darkBand: false), "#DDE1E6")
+    }
+
+    func testBandReadoutPlateKeepsTitleReadable() {
+        // hover plate of the band chart (`Theme.bandBarHover`) under the increased-contrast title and amount
+        for (plate, dark) in [("#374151", true), ("#4B5563", true)] {
+            for text in ReadableColor.bandTexts(darkBand: dark) {
+                XCTAssertGreaterThanOrEqual(ReadableColor.contrast(text, plate), 4.5, "\(text) on \(plate)")
+            }
+        }
+    }
 }

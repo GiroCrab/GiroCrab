@@ -110,94 +110,134 @@ fn repeat_import_is_idempotent_and_zero_balance_is_authoritative() {
         1
     );
 }
+fn current_snapshot(entries: &[&str]) -> String {
+    serde_json::json!({
+        "transactions": entries.iter().map(|entry| {
+            serde_json::from_str::<Value>(entry).unwrap()["transactions"][0].clone()
+        }).collect::<Vec<_>>(),
+    })
+    .to_string()
+}
+
 #[test]
-fn unique_posting_settles_hold_preserving_note_and_checked() {
+fn a_fuel_hold_disappears_when_the_bank_removes_it_even_at_a_different_amount() {
     let (v, id, _d) = setup();
-    sync(
-        &v,
-        id,
-        vec![body("PENDING", "demo-hold", "-20.98", "TEST SHOP")],
-        "-100",
-    )
-    .unwrap();
-    let hold = rows(&v)[0].0;
+    let hold = body("PENDING", "reserve", "-120", "TEST FUEL");
+    let post = body("APPROVED", "purchase", "-30", "TEST FUEL PAYMENT");
+    sync(&v, id, vec![current_snapshot(&[&hold, &post])], "-30").unwrap();
+    let before = rows(&v);
+    assert_eq!(before.len(), 2);
+    assert!(before.iter().all(|row| row.3.is_none()));
+    let booked = before.iter().find(|row| row.2 == -3000).unwrap().0;
+    for _ in 0..2 {
+        // An older cached page still has the hold. It supplies posted history only.
+        sync(&v, id, vec![hold.clone(), post.clone()], "-30").unwrap();
+        assert!(v.advanzia_open_holds(id).unwrap().is_empty());
+        let current = rows(&v);
+        assert!(
+            current
+                .iter()
+                .find(|row| row.2 == -12000)
+                .unwrap()
+                .3
+                .is_some()
+        );
+        assert_eq!(
+            current.iter().find(|row| row.3.is_none()).unwrap().0,
+            booked
+        );
+    }
+}
+
+#[test]
+fn current_snapshot_drops_released_holds_without_a_posting_and_is_account_scoped() {
+    let (v, id, _d) = setup();
+    let other = v
+        .add_bank_connection(ConnectorKind::Advanzia, "Other".into(), "other-test".into())
+        .unwrap();
+    let released = body("PENDING", "release", "-120", "TEST FUEL");
+    let kept = body("PENDING", "keep", "-120", "TEST FUEL");
+    sync(&v, id, vec![current_snapshot(&[&released, &kept])], "0").unwrap();
+    sync(&v, other, vec![released.clone()], "0").unwrap();
+    sync(&v, id, vec![kept], "0").unwrap();
+    assert_eq!(v.advanzia_open_holds(id).unwrap().len(), 1);
+    sync(&v, id, vec![current_snapshot(&[])], "0").unwrap();
+    assert!(v.advanzia_open_holds(id).unwrap().is_empty());
+    assert_eq!(v.advanzia_open_holds(other).unwrap().len(), 1);
+}
+
+#[test]
+fn failed_current_snapshot_leaves_existing_bookings_and_holds_untouched() {
+    let (v, id, _d) = setup();
+    let hold = body("PENDING", "reserve", "-120", "TEST FUEL");
+    let post = body("APPROVED", "purchase", "-30", "TEST FUEL");
+    sync(&v, id, vec![hold], "0").unwrap();
+    let before = rows(&v);
+    assert!(sync(&v, id, vec![post.clone(), "{}".into()], "-30").is_err());
+    assert!(sync(&v, id, vec![current_snapshot(&[])], "null").is_err());
+    assert_eq!(rows(&v), before);
+}
+
+#[test]
+fn a_hold_reported_again_revives_the_original_row_and_keeps_the_bank_balance() {
+    let (v, id, _d) = setup();
+    let hold = body("PENDING", "reserve", "-120", "TEST FUEL");
+    sync(&v, id, vec![hold.clone()], "-73.18").unwrap();
+    let row_id = v.advanzia_open_holds(id).unwrap()[0].id;
     v.db()
         .unwrap()
         .execute(
-            "UPDATE transactions SET note='invented note',checked=1 WHERE id=?1",
-            [hold],
+            "UPDATE transactions SET note='test note' WHERE id=?1",
+            [row_id],
         )
         .unwrap();
-    sync(
-        &v,
-        id,
-        vec![body("APPROVED", "demo-post", "-20.98", "TEST SHOP")],
-        "-120.98",
-    )
-    .unwrap();
-    let r = rows(&v);
-    assert!(r[0].3.is_some());
-    assert!(r[1].3.is_none());
-    let (note, checked): (String, i64) = v
+    sync(&v, id, vec![current_snapshot(&[])], "0").unwrap();
+    assert!(v.advanzia_open_holds(id).unwrap().is_empty());
+    assert_eq!(v.list_accounts().unwrap()[0].balance_cents, 0);
+
+    sync(&v, id, vec![hold], "-73.18").unwrap();
+    assert_eq!(rows(&v).len(), 1);
+    assert_eq!(v.advanzia_open_holds(id).unwrap()[0].id, row_id);
+    assert_eq!(v.list_accounts().unwrap()[0].balance_cents, -7318);
+    let note: String = v
         .db()
         .unwrap()
-        .query_row(
-            "SELECT note,checked FROM transactions WHERE id=?1",
-            [r[1].0],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        .query_row("SELECT note FROM transactions WHERE id=?1", [row_id], |r| {
+            r.get(0)
+        })
         .unwrap();
-    assert_eq!(note, "invented note");
-    assert_eq!(checked, 1);
+    assert_eq!(note, "test note");
 }
+
 #[test]
-fn incomplete_or_ambiguous_snapshot_never_deletes_holds() {
-    let (v, id, _d) = setup();
-    let a = body("PENDING", "hold-a", "-10", "TEST SHOP");
-    let b = body("PENDING", "hold-b", "-10", "TEST SHOP");
-    let mut both: Value = serde_json::from_str(&a).unwrap();
-    both["transactions"]
-        .as_array_mut()
-        .unwrap()
-        .push(serde_json::from_str::<Value>(&b).unwrap()["transactions"][0].clone());
-    sync(&v, id, vec![both.to_string()], "-100").unwrap();
-    sync(&v, id, vec![r#"{"transactions":[]}"#.into()], "-100").unwrap();
-    assert_eq!(v.advanzia_open_holds(id).unwrap().len(), 2);
-    sync(
-        &v,
-        id,
-        vec![body("APPROVED", "post", "-10", "TEST SHOP")],
-        "-110",
-    )
-    .unwrap();
-    assert_eq!(v.advanzia_open_holds(id).unwrap().len(), 2);
+fn synchronized_snapshot_reopening_respects_permanent_deletion() {
+    let (a, a_id, a_dir) = setup();
+    let (b, b_id, b_dir) = setup();
+    let a_path = a_dir.join("fake.girocrab").to_string_lossy().into_owned();
+    let b_path = b_dir.join("fake.girocrab").to_string_lossy().into_owned();
+    let hold = body("PENDING", "reserve", "-120", "TEST FUEL");
+    sync(&a, a_id, vec![hold.clone()], "0").unwrap();
+    sync(&a, a_id, vec![current_snapshot(&[])], "0").unwrap();
+    sync(&b, b_id, vec![current_snapshot(&[])], "0").unwrap();
+    b.merge_other_vault(a_path.clone(), vec![7; 32]).unwrap();
+    assert!(b.advanzia_open_holds(b_id).unwrap().is_empty());
+
+    sync(&b, b_id, vec![hold.clone()], "0").unwrap();
+    a.merge_other_vault(b_path.clone(), vec![7; 32]).unwrap();
+    assert_eq!(rows(&a).len(), 1);
+    let row_id = a.advanzia_open_holds(a_id).unwrap()[0].id;
+    a.discard_advanzia_hold(a_id, row_id).unwrap();
+    sync(&b, b_id, vec![hold.clone()], "0").unwrap();
+    b.merge_other_vault(a_path, vec![7; 32]).unwrap();
+    a.merge_other_vault(b_path, vec![7; 32]).unwrap();
+
+    for (vault, connection) in [(&a, a_id), (&b, b_id)] {
+        sync(vault, connection, vec![hold.clone()], "0").unwrap();
+        assert_eq!(rows(vault).len(), 1);
+        assert!(vault.advanzia_open_holds(connection).unwrap().is_empty());
+    }
 }
-#[test]
-fn old_posting_or_other_merchant_does_not_settle_hold() {
-    let (v, id, _d) = setup();
-    sync(
-        &v,
-        id,
-        vec![body("APPROVED", "old", "-10", "TEST SHOP")],
-        "-100",
-    )
-    .unwrap();
-    sync(
-        &v,
-        id,
-        vec![body("PENDING", "hold", "-10", "TEST SHOP")],
-        "-100",
-    )
-    .unwrap();
-    sync(
-        &v,
-        id,
-        vec![body("APPROVED", "other", "-10", "OTHER SHOP")],
-        "-100",
-    )
-    .unwrap();
-    assert_eq!(v.advanzia_open_holds(id).unwrap().len(), 1);
-}
+
 #[test]
 fn two_vaults_and_two_logins_have_distinct_persistent_namespaces() {
     let (a, id, _d) = setup();
@@ -284,6 +324,9 @@ fn explicit_target_is_bound_atomically_and_existing_work_is_kept() {
     assert_eq!(a.len(), 1);
     assert_eq!(a[0].id, target);
     assert_eq!(a[0].name, "Invented imported card");
+    let (_, state) = connection(&v.db().unwrap(), id).unwrap();
+    assert!(state.target_account_id.is_none());
+    assert!(state.import_aliases.is_empty());
     assert!(
         v.clone()
             .import_advanzia_capture(
@@ -352,181 +395,6 @@ fn changing_login_rotates_profile_and_rejects_the_previous_session() {
             .is_err()
     );
     assert!(rows(&v).is_empty());
-}
-#[test]
-fn a_posting_cannot_settle_two_holds_on_later_syncs() {
-    let (v, id, _d) = setup();
-    sync(&v, id, vec![body("PENDING", "h1", "-10", "TEST SHOP")], "0").unwrap();
-    sync(
-        &v,
-        id,
-        vec![body("APPROVED", "p1", "-10", "TEST SHOP")],
-        "-10",
-    )
-    .unwrap();
-    sync(
-        &v,
-        id,
-        vec![body("PENDING", "h2", "-10", "TEST SHOP")],
-        "-10",
-    )
-    .unwrap();
-    sync(
-        &v,
-        id,
-        vec![body("APPROVED", "p1", "-10", "TEST SHOP")],
-        "-10",
-    )
-    .unwrap();
-    assert_eq!(v.advanzia_open_holds(id).unwrap().len(), 1);
-}
-#[test]
-fn a_still_reported_hold_is_not_settled_and_old_snapshots_do_not_keep_it_alive() {
-    let (v, id, _d) = setup();
-    let h = body("PENDING", "hold", "-10", "TEST SHOP");
-    let p = body("APPROVED", "post", "-10", "TEST SHOP");
-    sync(&v, id, vec![h.clone()], "0").unwrap();
-    let mut both: Value = serde_json::from_str(&h).unwrap();
-    both["transactions"]
-        .as_array_mut()
-        .unwrap()
-        .push(serde_json::from_str::<Value>(&p).unwrap()["transactions"][0].clone());
-    sync(&v, id, vec![both.to_string()], "-10").unwrap();
-    assert_eq!(v.advanzia_open_holds(id).unwrap().len(), 1);
-    sync(&v, id, vec![h, p], "-10").unwrap();
-    assert!(v.advanzia_open_holds(id).unwrap().is_empty());
-}
-#[test]
-fn a_hold_first_imported_with_its_posting_is_settled_after_it_disappears() {
-    assert_shared_import_is_settled(false);
-}
-#[test]
-fn a_legacy_same_day_posting_stored_before_its_hold_is_reconciled() {
-    assert_shared_import_is_settled(true);
-}
-fn assert_shared_import_is_settled(legacy_order: bool) {
-    let (v, id, _d) = setup();
-    let posting = body("APPROVED", "post", "-10", "Test Shop");
-    if legacy_order {
-        sync(&v, id, vec![posting.clone()], "-10").unwrap();
-    }
-    let mut snapshot: Value = serde_json::from_str(&posting).unwrap();
-    for hold in [
-        body("PENDING", "hold", "-10", "TEST SHOP"),
-        body("PENDING", "other-hold", "-20", "OTHER SHOP"),
-    ] {
-        snapshot["transactions"]
-            .as_array_mut()
-            .unwrap()
-            .push(serde_json::from_str::<Value>(&hold).unwrap()["transactions"][0].clone());
-    }
-    sync(&v, id, vec![snapshot.to_string()], "-10").unwrap();
-    assert_eq!(v.advanzia_open_holds(id).unwrap().len(), 2);
-    if legacy_order {
-        // Simulate rows first seen in one capture by a version that inserted
-        // the posting first. Set the timestamp explicitly across two sync calls.
-        v.db()
-            .unwrap()
-            .execute("UPDATE transactions SET imported_unix = 1794528000", [])
-            .unwrap();
-    }
-    let initial_rows = rows(&v);
-    let posting_index = if legacy_order { 0 } else { 2 };
-    let (posting_id, posting_key, _, _) = &initial_rows[posting_index];
-    assert!(posting_key.starts_with("advanzia-post-"));
-    snapshot["transactions"].as_array_mut().unwrap().remove(1);
-    for _ in 0..2 {
-        sync(&v, id, vec![snapshot.to_string()], "-10").unwrap();
-        let open = v.advanzia_open_holds(id).unwrap();
-        assert_eq!(open.len(), 1);
-        assert_eq!(open[0].amount_cents, -2000);
-        let all_rows = rows(&v);
-        assert_eq!(all_rows.len(), 3);
-        assert_eq!(all_rows[posting_index].0, *posting_id);
-        assert!(all_rows[posting_index].3.is_none());
-        assert_eq!(all_rows.iter().filter(|row| row.3.is_some()).count(), 1);
-    }
-}
-#[test]
-fn a_posting_from_an_earlier_import_does_not_settle_a_newer_hold() {
-    let (v, id, _d) = setup();
-    let posting = body("APPROVED", "earlier-post", "-10", "TEST SHOP");
-    sync(&v, id, vec![posting.clone()], "-10").unwrap();
-    v.db()
-        .unwrap()
-        .execute(
-            "UPDATE transactions SET imported_unix = imported_unix - 60",
-            [],
-        )
-        .unwrap();
-    let hold = body("PENDING", "new-hold", "-10", "TEST SHOP");
-    sync(&v, id, vec![posting.clone(), hold], "-10").unwrap();
-    sync(&v, id, vec![posting], "-10").unwrap();
-    assert_eq!(v.advanzia_open_holds(id).unwrap().len(), 1);
-}
-#[test]
-fn ambiguous_postings_do_not_settle_one_hold() {
-    let (v, id, _d) = setup();
-    sync(
-        &v,
-        id,
-        vec![body("PENDING", "hold", "-10", "TEST SHOP")],
-        "0",
-    )
-    .unwrap();
-    sync(
-        &v,
-        id,
-        vec![
-            body("APPROVED", "p1", "-10", "TEST SHOP"),
-            body("APPROVED", "p2", "-10", "TEST SHOP"),
-        ],
-        "-20",
-    )
-    .unwrap();
-    assert_eq!(v.advanzia_open_holds(id).unwrap().len(), 1);
-}
-#[test]
-fn category_is_preserved_on_a_unique_settlement() {
-    let (v, id, _d) = setup();
-    sync(
-        &v,
-        id,
-        vec![body("PENDING", "hold", "-10", "TEST SHOP")],
-        "0",
-    )
-    .unwrap();
-    let category = {
-        let db = v.db().unwrap();
-        db.execute(
-            "INSERT INTO categories(name) VALUES ('Invented category')",
-            [],
-        )
-        .unwrap();
-        let cat = db.last_insert_rowid();
-        db.execute(
-            "UPDATE transactions SET category_id=?1,category_source='manual'",
-            [cat],
-        )
-        .unwrap();
-        cat
-    };
-    sync(
-        &v,
-        id,
-        vec![body("APPROVED", "post", "-10", "TEST SHOP")],
-        "-10",
-    )
-    .unwrap();
-    let db = v.db().unwrap();
-    let cat: i64 = db
-        .query_row(
-            "SELECT category_id FROM transactions WHERE external_id LIKE 'advanzia-post-%'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(cat, category);
 }
 #[test]
 fn archived_account_is_not_changed_by_a_fetch() {

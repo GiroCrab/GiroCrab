@@ -99,9 +99,10 @@ fn max_days(kind: ConnectorKind) -> i64 {
         | ConnectorKind::ScalableCapital => LONGEST_DAYS,
         // The start date goes to the bank; a refusal in the full fetch is tried
         // again with 90 days ([`retry_since`]).
-        ConnectorKind::Comdirect | ConnectorKind::Kontist | ConnectorKind::VolkswagenBank => {
-            LONGEST_DAYS
-        }
+        ConnectorKind::Comdirect
+        | ConnectorKind::Kontist
+        | ConnectorKind::VolkswagenBank
+        | ConnectorKind::BwBankCard => LONGEST_DAYS,
         // the transaction search reaches three years back
         ConnectorKind::PayPal => 1090,
         // The portal keeps two years and the connector stops there itself.
@@ -126,6 +127,7 @@ fn max_days(kind: ConnectorKind) -> i64 {
         | ConnectorKind::AxaShareplan
         | ConnectorKind::UnionInvestment
         | ConnectorKind::BerghausCie
+        | ConnectorKind::Raisin
         | ConnectorKind::Edenred
         | ConnectorKind::Bitcoin
         | ConnectorKind::GoAndGrow

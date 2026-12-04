@@ -1,0 +1,41 @@
+//! Statement PDFs at their place in MoneyMoney's folder (#2260). Only the
+//! interface that existed before, so the test also runs against that code.
+
+use super::tests::{PW, fake_db_with};
+use crate::Vault;
+
+pub(super) fn pdf(text: &str) -> Vec<u8> {
+    format!("%PDF-1.4\n{text}\n%%EOF").into_bytes()
+}
+
+/// MoneyMoney's `directory` can name nested folders (`Bank/2026`); a document
+/// there is found at its place, also without a checksum to look for it by.
+/// A `..` in it never leaves the statements folder.
+#[test]
+fn statements_in_nested_bank_folders_are_found_at_their_place() {
+    let folder = crate::test_support::thread_temp_path("mmdb-nested");
+    let nested = folder.join("Statements").join("Musterbank").join("2026");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir_all(folder.join("Database")).unwrap();
+    std::fs::write(folder.join("Outside.pdf"), pdf("O")).unwrap();
+    std::fs::rename(
+        fake_db_with(
+            false,
+            "INSERT INTO statements (rowid, account_key, name, directory, filename, created_tsp, deleted, digest) VALUES
+               (1, 1, 'Girokonto', 'Musterbank/2026', 'Kontoauszug_2026_001.pdf', 1767225600, 0, ''),
+               (2, 1, 'Girokonto', '../..', 'Outside.pdf', 1767225600, 0, '');",
+        ),
+        folder.join("Database").join("MoneyMoney.sqlite"),
+    )
+    .unwrap();
+    std::fs::write(nested.join("Kontoauszug_2026_001.pdf"), pdf("A")).unwrap();
+    let vault = Vault::open(
+        folder.join("vault.db").to_string_lossy().into_owned(),
+        vec![7u8; 32],
+    )
+    .unwrap();
+    let p = vault
+        .preview_moneymoney_database(folder.to_string_lossy().into(), PW.into(), None)
+        .unwrap();
+    assert_eq!((p.statement_count, p.statements_found), (2, 1));
+}

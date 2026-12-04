@@ -186,7 +186,7 @@ final class BookingExportTests: XCTestCase {
     func testCamt053MarkedBookingsUseTheirOwnPeriod() async throws {
         let model = demoModel()
         let account = try camtAccount(model)
-        let bookings = Array(try await demoBookings(model, account: account.id).prefix(2))
+        let bookings = Array(try await demoBookings(model, account: account.id).filter { !$0.isPending }.prefix(2))
         XCTAssertEqual(bookings.count, 2)
         let xml = try await camtXML(model, account: account.id, format: .camt053v08,
                                     bookingIDs: Set(bookings.map(\.id)))

@@ -36,7 +36,6 @@ struct SettingsView: View {
             #endif
             SecuritySettings(showKeySheet: $showKeySheet)
                 .settingsPane(height: 760)   // incl. "Sicherheitssperre für Bankverbindungen"
-                .disabled(!model.isUnlocked)
                 .tabItem { Label("Sicherheit", systemImage: "lock.shield") }
                 .tag(SettingsTab.security)
             #if os(macOS)
@@ -76,6 +75,8 @@ struct GeneralSettings: View {
     @AppStorage(NaturalSearch.defaultsKey) private var naturalSearch = false
     @AppStorage(PrivacyMode.scopeKey) private var privacyScope = PrivacyMode.defaultScope
     @AppStorage(AppAppearance.defaultsKey) private var appearance: AppAppearance = .system
+    @AppStorage(AppSurfaceStyle.defaultsKey) private var surfaceStyle: AppSurfaceStyle = .tinted
+    @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
     @AppStorage(BookingDensity.defaultsKey) private var bookingDensity: BookingDensity = .standard
     @AppStorage(SidebarDensity.defaultsKey) private var sidebarDensity: SidebarDensity = .defaultValue
 
@@ -107,6 +108,15 @@ struct GeneralSettings: View {
                     ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
                 }
                 Text("Hell oder Dunkel gilt nur für GiroCrab; „System“ folgt der Einstellung des Systems.")
+                    .appFont(.caption).foregroundStyle(.secondary)
+                Picker("Farbstil", selection: $surfaceStyle) {
+                    ForEach(AppSurfaceStyle.allCases) { Text($0.title).appFont(.body).tag($0) }
+                }
+                Text("Flächen der Buchungsliste, Seitenleiste und Informationen in Hell und Dunkel. Eine eigene Farbe des Kopfbereichs bleibt erhalten.")
+                    .appFont(.caption).foregroundStyle(.secondary)
+                Toggle("Transparenz reduzieren", isOn: $reduceTransparency)
+                    .appFont(.body)
+                Text("Deckende Flächen statt durchscheinender Hintergründe. Gilt auch, wenn die Option in den Bedienungshilfen des Systems eingeschaltet ist.")
                     .appFont(.caption).foregroundStyle(.secondary)
                 Picker("Buchungsdichte", selection: $bookingDensity) {
                     ForEach(BookingDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
@@ -503,7 +513,7 @@ struct SecuritySettings: View {
                 // `--demo-settings security:touchid` shows these rows in the demo (screenshots)
                 if !model.isDemo || model.demoSettingsSheet == "touchid" {
                     Toggle("Beim Entsperren \(VaultKeyManager.shared.biometryName) verlangen", isOn: $requireBiometrics)
-                        .disabled(model.isDemo)
+                        .disabled(model.isDemo || !model.isUnlocked)
                         .onChange(of: requireBiometrics) { _, on in
                             // the demo (screenshot rows) never changes the real key protection
                             guard !model.isDemo, on != VaultKeyManager.shared.requireBiometrics else { return }
@@ -516,7 +526,7 @@ struct SecuritySettings: View {
                             }
                         }
                     // read-only in the demo: these are the real device settings
-                    if requireBiometrics { MacAutoLockRows().disabled(model.isDemo) }
+                    if requireBiometrics { MacAutoLockRows().disabled(model.isDemo || !model.isUnlocked) }
                 }
                 #endif
                 LabeledContent("Datei") { Text(vaultPath).sensitive() } // the path names the user
@@ -550,6 +560,7 @@ struct SecuritySettings: View {
         .capturableSheet(isPresented: $showKeySheet) {
             KeyPasteSheet().environment(model)
         }
+        .vaultBackupPresenter()
         .task(id: model.isDemo) { vaultPath = model.vaultFilePath ?? "–" }
         .confirmationDialog("GiroCrab zurücksetzen?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Alles löschen", role: .destructive) { Task { await model.resetApp() } }
@@ -709,6 +720,7 @@ struct ICloudSyncSection: View {
     @State private var picking = false
     @State private var pendingFolder: URL?
     @State private var wrongFolderHint: String?
+    @State private var officialFolderPicked = false
     @State private var keychainSync = VaultKeyManager.shared.syncViaICloudKeychain
     @Binding var showKeySheet: Bool
     /// When the copied key leaves the clipboard; the button counts down to it (#909).
@@ -780,7 +792,7 @@ struct ICloudSyncSection: View {
                 Button(sync.isSyncing ? LocalizedStringKey("Synchronisiere …") : LocalizedStringKey("Jetzt synchronisieren"), systemImage: "arrow.triangle.2.circlepath") {
                     model.syncNow()
                 }
-                .disabled(sync.isSyncing)
+                .disabled(sync.isSyncing || !model.hasOwnVault)
                 if sync.isSyncing { ProgressView().controlSize(.small) }
                 if let d = sync.lastSync {
                     LabeledContent("Letzter Sync", value: d.formatted(date: .abbreviated, time: .shortened))
@@ -818,6 +830,7 @@ struct ICloudSyncSection: View {
                                 .monospacedDigit()
                         }
                     }
+                    .disabled(!model.isUnlocked)
                     .confirmationDialog("Tresor-Schlüssel kopieren?", isPresented: $confirmKeyCopy, titleVisibility: .visible) {
                         Button("Schlüssel kopieren") {
                             Task {
@@ -837,6 +850,7 @@ struct ICloudSyncSection: View {
                         Text("Der Schlüssel entschlüsselt Ihren gesamten Tresor. Er liegt 60 Sekunden in der Zwischenablage, nicht als Text. Über die geteilte Zwischenablage (Handoff, gleicher Apple Account) übernehmen Sie ihn auf dem anderen Gerät mit „Schlüssel einfügen …“ › „Aus Zwischenablage einfügen“; danach wird er dort aus der Zwischenablage gelöscht.")
                     }
                     Button("Schlüssel einfügen …", systemImage: "square.and.pencil") { showKeySheet = true }
+                        .disabled(!model.isUnlocked && !model.isMissingKeyRecoveryAllowed)
                 }
                 #if os(iOS)
                 // Two plain buttons in one Form row: iOS fires both on every tap, so
@@ -863,6 +877,7 @@ struct ICloudSyncSection: View {
                 Task {
                     switch await ICloudFolderMigration.inspectPicked(url) {
                     case .subfolder(let sub): wrongFolderHint = sub
+                    case .officialApp: officialFolderPicked = true
                     case .empty: pendingFolder = url
                     case .found: do { try sync.setFolder(url, chosen: true); model.syncNow() } catch { }
                     }
@@ -873,6 +888,11 @@ struct ICloudSyncSection: View {
             Button("OK", role: .cancel) { wrongFolderHint = nil }
         } message: {
             Text("Der gewählte Ordner enthält einen Unterordner „\(wrongFolderHint ?? "GiroCrab")“ mit Ihrem Tresor. Wählen Sie bitte genau diesen Unterordner aus, damit kein neuer Tresor angelegt wird.")
+        }
+        .alert("Ordner der offiziellen App", isPresented: $officialFolderPicked) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(verbatim: KeyAdoptionState.pickedFolderMessage(.officialApp) ?? "")
         }
         // the alert holds the folder itself, so the text never shows empty quotes while it closes
         .alert("Neuen Tresor in diesem Ordner anlegen?", isPresented: Binding(get: { pendingFolder != nil }, set: { if !$0 { pendingFolder = nil } }), presenting: pendingFolder) { url in
@@ -1014,8 +1034,14 @@ private struct SettingsPaneFrame: ViewModifier {
     @Environment(\.textScale) private var scale
     let height: CGFloat
 
+    private var clampedHeight: CGFloat {
+        let visible = NSScreen.main?.visibleFrame.height ?? 900
+        // Leave room for the macOS window title bar and tab toolbar so the footer is never clipped.
+        return max(360, min(height, visible - 110))
+    }
+
     func body(content: Content) -> some View {
-        content.frame(width: 680 * scale, height: height)
+        content.frame(width: 680 * scale, height: clampedHeight)
     }
 }
 #endif

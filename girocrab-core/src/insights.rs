@@ -12,18 +12,6 @@ use crate::merchants::{FlowKind, MerchantRules};
 use crate::models::*;
 use crate::vault::{LIVE_BOOKINGS_SQL, Vault, sql_int_list};
 
-fn all_bookings(
-    v: &Vault,
-    db: &rusqlite::Connection,
-    scope: BookingScope,
-) -> Result<Vec<Booking>, CoreError> {
-    let filter = BookingFilter {
-        scope,
-        ..Default::default()
-    };
-    v.collect_bookings(db, &filter)
-}
-
 fn month_key(date: &str) -> String {
     date.chars().take(7).collect()
 }
@@ -142,25 +130,24 @@ impl Vault {
         // the cashflow card. The booking list itself is never narrowed by this.
         // One guard for both reads, so a merge committing in between cannot mix
         // old amounts with new eligibility.
-        let (all, merchants, netted): (Vec<Booking>, _, HashMap<i64, i64>) = {
+        // Each booking with what it adds to the monthly flows: its flow and KPI share, for a
+        // split booking each part with its own (#1662); linked refunds netted when the user
+        // chose so (#714), within the totals set like the tiles and the cashflow card.
+        let (all, merchants, flows): (Vec<Booking>, _, Vec<Vec<(FlowKind, i64)>>) = {
             let db = self.db()?;
             let allowed = crate::user_groups::total_account_ids(&db)?;
-            let all = all_bookings(self, &db, BookingScope::All)?
-                .into_iter()
-                .filter(|b| allowed.contains(&b.account_id))
-                .collect();
-            // linked refunds netted in the monthly flows when the user chose so (#714): the
-            // KPI share of the totals set, like the tiles and the cashflow card
-            let netted = if self.refund_offsets_ready(&db)? {
-                let filter = BookingFilter {
-                    respect_in_total: true,
-                    ..Default::default()
-                };
-                self.kept_shares(&db, &filter)?.into_iter().collect()
-            } else {
-                HashMap::new()
+            let filter = BookingFilter {
+                respect_in_total: true,
+                ..Default::default()
             };
-            (all, self.merchant_rules(&db)?, netted)
+            let (mut all, mut flows) = (Vec::new(), Vec::new());
+            self.visit_bookings(&db, &filter, |parts, b| {
+                if allowed.contains(&b.account_id) {
+                    flows.push(parts.to_vec());
+                    all.push(b);
+                }
+            })?;
+            (all, self.merchant_rules(&db)?, flows)
         };
 
         // Monthly flows
@@ -178,25 +165,36 @@ impl Vault {
                 )
             })
             .collect();
-        for b in &all {
+        for (b, parts) in all.iter().zip(&flows) {
+            // euro only, like the KPI tiles over all accounts: amounts in other currencies are
+            // never added to these fields (#569)
+            if !crate::planning::counts_in_sums(0, &b.currency) {
+                continue;
+            }
             if let Some(mf) = monthly.get_mut(&month_key(&b.booking_date)) {
-                let amount = netted.get(&b.id).copied().unwrap_or(b.amount_cents);
-                match b.flow {
-                    FlowKind::Consumption => mf.consumption_cents += -amount,
-                    FlowKind::Investment => mf.investment_cents += -amount,
-                    FlowKind::Perk if amount < 0 => mf.investment_cents += -amount,
-                    FlowKind::Income => mf.income_cents += amount,
-                    _ => {}
+                for &(flow, amount) in parts {
+                    match flow {
+                        FlowKind::Consumption => mf.consumption_cents += -amount,
+                        FlowKind::Investment => mf.investment_cents += -amount,
+                        FlowKind::Perk if amount < 0 => mf.investment_cents += -amount,
+                        FlowKind::Income => mf.income_cents += amount,
+                        _ => {}
+                    }
                 }
             }
         }
 
-        // Savings plans: investment outflows that look like plan executions
+        // Savings plans & perks: euro only, like the monthly flows above; bookings in other
+        // currencies never enter these sums (#569). Repeated one-off buys of a security are no
+        // plan (#1811).
         let mut plans: HashMap<String, (crate::merchants::MerchantInfo, Vec<&Booking>)> =
             HashMap::new();
         let (mut sb_earned, mut sb_count, mut ru_inv, mut ru_count, mut perks_month) =
             (0i64, 0u32, 0i64, 0u32, 0i64);
         for b in &all {
+            if !crate::planning::counts_in_sums(0, &b.currency) {
+                continue;
+            }
             if b.flow == FlowKind::Perk {
                 if lower_contains(b, &["saveback"]) {
                     if b.amount_cents > 0 {
@@ -218,6 +216,10 @@ impl Vault {
             if b.flow == FlowKind::Investment
                 && b.amount_cents < 0
                 && b.booking_date.as_str() >= first_month.as_str()
+                && is_savings_plan_text(&format!(
+                    "{} {} {}",
+                    b.counterparty, b.purpose, b.booking_text
+                ))
             {
                 // One plan per security of the bundled table: the user's merchant
                 // changes (#1373) rename a plan but never join or split one. The plan
@@ -240,7 +242,6 @@ impl Vault {
         let today = crate::dates::today();
         let mut out_plans: Vec<SavingsPlan> = plans
             .into_values()
-            .filter(|(_, v)| v.len() >= 2 || v.iter().any(|b| lower_contains(b, &["sparplan"])))
             .map(|(m, v)| {
                 let latest = v.iter().max_by_key(|b| b.booking_date.clone()).unwrap();
                 let mut per_month: HashMap<String, i64> = HashMap::new();
@@ -486,33 +487,50 @@ impl Vault {
         } else {
             ""
         };
-        // (id, booking_date, amount_cents, merchant name) of the merchant's bookings
-        let mut matches: Vec<(i64, String, i64, String)> = Vec::new();
+        // (id, booking_date, amount_cents, currency, merchant name) of the merchant's bookings
+        let mut matches: Vec<(i64, String, i64, String, String)> = Vec::new();
         {
             let mut stmt = db.prepare(&format!(
-                "SELECT t.id, t.booking_date, t.amount_cents, t.counterparty, t.purpose \
+                "SELECT t.id, t.booking_date, t.amount_cents, t.currency, t.counterparty, t.purpose \
                  FROM transactions t JOIN accounts a ON a.id = t.account_id \
                  WHERE {LIVE_BOOKINGS_SQL}{only_ids}"
             ))?;
             let mut rows = stmt.query(rusqlite::params_from_iter(&ids))?;
             while let Some(r) = rows.next()? {
-                let (counterparty, purpose): (String, String) = (r.get(3)?, r.get(4)?);
+                let (counterparty, purpose): (String, String) = (r.get(4)?, r.get(5)?);
                 let m = merchants.resolve(&counterparty, &purpose);
                 if m.key == merchant_key {
-                    matches.push((r.get(0)?, r.get(1)?, r.get(2)?, m.name));
+                    matches.push((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, m.name));
                 }
             }
         }
-        let tally = |rows: &mut dyn Iterator<Item = &(i64, String, i64, String)>| {
+        let tally = |rows: &mut dyn Iterator<Item = &(i64, String, i64, String, String)>| {
             let mut t = MerchantTally::default();
-            for (id, date, amount, name) in rows {
+            for (id, date, amount, _, name) in rows {
                 t.add(*id, date, *amount, name);
             }
             t.stats(merchant_key)
         };
-        let all = tally(&mut matches.iter());
+        // Over all accounts: euro only (#569, #2335), so count, total and average stay in one
+        // currency; for a single account, only bookings in that account's own currency count.
+        let all = tally(
+            &mut matches
+                .iter()
+                .filter(|m| crate::planning::counts_in_sums(0, &m.3)),
+        );
         let Some(account_id) = account_id else {
             return Ok((all, None));
+        };
+        let account_currency: String = db
+            .query_row(
+                "SELECT currency FROM accounts WHERE id = ?1",
+                [account_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_default();
+        let own_currency = |c: &str| {
+            c.is_empty() || account_currency.is_empty() || c.eq_ignore_ascii_case(&account_currency)
         };
         // Own account = the booking list's account filter as its own query (with
         // its CTE and joins); only the merchant's bookings are looked up in it.
@@ -536,7 +554,11 @@ impl Vault {
             )?;
             rows.collect::<Result<_, _>>()?
         };
-        let own = tally(&mut matches.iter().filter(|m| own_ids.contains(&m.0)));
+        let own = tally(
+            &mut matches
+                .iter()
+                .filter(|m| own_ids.contains(&m.0) && own_currency(&m.3)),
+        );
         Ok((all, Some(own)))
     }
 }
@@ -767,6 +789,63 @@ mod logo_tests {
         // an account without bookings of the merchant: empty history
         let none = v.merchant_history(key, -1).unwrap().account;
         assert_eq!((none.count, none.total_cents), (0, 0));
+    }
+
+    #[test]
+    fn merchant_history_separates_currencies() {
+        let dir = crate::test_support::TempDir::new("girocrab-mcurr");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![6u8; 32]).unwrap();
+        let eur = v
+            .create_offline_account("Giro".into(), AccountKind::Checking, "EUR".into(), 0)
+            .unwrap();
+        let usd = v
+            .create_offline_account("Dollar".into(), AccountKind::Checking, "USD".into(), 0)
+            .unwrap();
+        let book = |acc: i64, date: &str, cents: i64| {
+            v.save_manual_booking(
+                acc,
+                None,
+                crate::offline::ManualBookingSetup {
+                    booking_date: date.into(),
+                    amount_cents: cents,
+                    counterparty: "REWE Markt GmbH".into(),
+                    purpose: String::new(),
+                    category_id: None,
+                    note: String::new(),
+                },
+            )
+            .unwrap()
+        };
+        book(eur, "2026-10-01", -20_00);
+        book(usd, "2026-10-02", -75_00);
+        // foreign-currency booking directly on the EUR account must also stay out of EUR totals
+        v.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, currency, counterparty) \
+                 VALUES (?1, 'fx-rewe', '2026-10-03', -5000, 'USD', 'REWE Markt GmbH')",
+                [eur],
+            )
+            .unwrap();
+
+        let key = v
+            .list_transactions(BookingFilter::default())
+            .unwrap()
+            .transactions[0]
+            .merchant
+            .key
+            .clone();
+        let tup = |s: &MerchantStats| (s.count, s.total_cents, s.average_cents);
+        let all = v.merchant_stats(key.clone()).unwrap();
+        assert_eq!(tup(&all), (1, -20_00, -20_00));
+
+        let on_eur = v.merchant_history(key.clone(), eur).unwrap();
+        assert_eq!(tup(&on_eur.all), tup(&all));
+        assert_eq!(tup(&on_eur.account), (1, -20_00, -20_00));
+
+        let on_usd = v.merchant_history(key, usd).unwrap();
+        assert_eq!(tup(&on_usd.all), tup(&all));
+        assert_eq!(tup(&on_usd.account), (1, -75_00, -75_00));
     }
 
     #[test]
@@ -1340,6 +1419,135 @@ mod depot_plan_tests {
         assert_eq!(
             last_day_of_month("2026-12"),
             crate::dates::ymd(2026, 12, 31)
+        );
+    }
+}
+
+#[cfg(test)]
+mod dashboard_plan_tests {
+    use super::*;
+
+    #[test]
+    fn only_savings_plan_executions_make_a_plan() {
+        // #1811: a broker's one-off buys of the same stock showed up as a savings plan, and a
+        // one-off extra buy of an ETF became the plan's monthly rate
+        let dir = crate::test_support::TempDir::new("girocrab-plan-buys");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![6u8; 32]).unwrap();
+        let today = crate::dates::today();
+        let book = |days: i64, counterparty: &str, purpose: &str, text: &str, cents: i64| {
+            let db = v.db().unwrap();
+            db.execute(
+                "INSERT OR IGNORE INTO account_groups(name) VALUES ('G')",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO accounts(group_id, external_ref, name) \
+                 SELECT (SELECT id FROM account_groups WHERE name = 'G'), 'broker', 'Broker' \
+                  WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE external_ref = 'broker')",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, \
+                 counterparty, purpose, booking_text) \
+                 VALUES ((SELECT id FROM accounts WHERE external_ref = 'broker'), \
+                 lower(hex(randomblob(8))), ?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    (today - crate::dates::days(days)).to_string(),
+                    cents,
+                    counterparty,
+                    purpose,
+                    text
+                ],
+            )
+            .unwrap();
+        };
+        for days in [10, 70] {
+            book(
+                days,
+                "NVIDIA Corp.",
+                "Kauf · US67066G1040 × 2",
+                "Wertpapierkauf",
+                -300_00,
+            );
+            book(
+                days,
+                "Core MSCI World USD (Acc)",
+                "Sparplan · IE00B4L5Y983 × 1",
+                "Sparplan ausgeführt",
+                -100_00,
+            );
+        }
+        book(
+            5,
+            "Core MSCI World USD (Acc)",
+            "Kauf · IE00B4L5Y983 × 5",
+            "Wertpapierkauf",
+            -500_00,
+        );
+        let d = v.investment_dashboard(6).unwrap();
+        let plans: Vec<(i64, i64)> = d
+            .plans
+            .iter()
+            .map(|p| (p.monthly_cents, p.total_invested_cents))
+            .collect();
+        assert_eq!(plans, vec![(100_00, 200_00)]);
+        assert_eq!(d.total_monthly_cents, 100_00);
+        // the buys still count as investment in the monthly flows
+        let invested: i64 = d.monthly.iter().map(|m| m.investment_cents).sum();
+        assert_eq!(invested, 1_300_00);
+        // a plan in another currency stays out: the grid is in euro and converts nothing (#569)
+        book(
+            10,
+            "Apple Inc.",
+            "Sparplan · US0378331005 × 1",
+            "Sparplan ausgeführt",
+            -50_00,
+        );
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET currency = 'USD' WHERE counterparty = 'Apple Inc.'",
+                [],
+            )
+            .unwrap();
+        let d = v.investment_dashboard(6).unwrap();
+        assert_eq!(d.plans.len(), 1);
+        assert_eq!(d.total_monthly_cents, 100_00);
+        // perks (Saveback and Round up) in other currencies also stay out of the euro totals (#2335)
+        book(0, "Trade Republic", "Saveback Bonus", "Saveback", 15_00);
+        book(0, "Trade Republic", "Round up", "Round up", -4_50);
+        let before_usd_perks = v.investment_dashboard(6).unwrap();
+        assert_eq!(
+            (
+                before_usd_perks.saveback_earned_cents,
+                before_usd_perks.saveback_count,
+                before_usd_perks.roundup_invested_cents,
+                before_usd_perks.roundup_count,
+                before_usd_perks.perks_this_month_cents,
+            ),
+            (15_00, 1, 4_50, 1, 19_50)
+        );
+        book(0, "Foreign Perk", "Saveback USD", "Saveback", 99_00);
+        book(0, "Foreign Perk", "Round up USD", "Round up", -25_00);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET currency = 'USD' WHERE counterparty = 'Foreign Perk'",
+                [],
+            )
+            .unwrap();
+        let after_usd_perks = v.investment_dashboard(6).unwrap();
+        assert_eq!(
+            (
+                after_usd_perks.saveback_earned_cents,
+                after_usd_perks.saveback_count,
+                after_usd_perks.roundup_invested_cents,
+                after_usd_perks.roundup_count,
+                after_usd_perks.perks_this_month_cents,
+            ),
+            (15_00, 1, 4_50, 1, 19_50)
         );
     }
 }

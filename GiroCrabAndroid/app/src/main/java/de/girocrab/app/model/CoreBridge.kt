@@ -120,17 +120,19 @@ object DemoData {
         Tag("t_refund", "Erstattung offen", 0xFFEF6C00),
     )
 
+    // The demo rule list only exists to be shown and edited; matching is the core's, and the demo
+    // has none — so these carry a name and a priority like the vault would report them (#1880).
     val rules = listOf(
-        Rule("r1", RuleField.Counterparty, MatchKind.Contains, "REWE", "c_groc"),
-        Rule("r2", RuleField.Counterparty, MatchKind.Contains, "EDEKA", "c_groc"),
-        Rule("r3", RuleField.Counterparty, MatchKind.Contains, "LIDL", "c_groc"),
-        Rule("r4", RuleField.Counterparty, MatchKind.Contains, "Deutsche Bahn", "c_mobil", setOf("t_vac")),
-        Rule("r5", RuleField.Counterparty, MatchKind.Contains, "Netflix", "c_sub", setOf("t_fix")),
-        Rule("r6", RuleField.Counterparty, MatchKind.Contains, "Spotify", "c_sub", setOf("t_fix")),
-        Rule("r7", RuleField.Purpose, MatchKind.Contains, "Gehalt", "c_income"),
-        Rule("r8", RuleField.Counterparty, MatchKind.Contains, "Vattenfall", "c_energy", setOf("t_fix")),
-        Rule("r9", RuleField.Counterparty, MatchKind.Contains, "Amazon", "c_shop"),
-        Rule("r10", RuleField.Counterparty, MatchKind.Contains, "Allianz", "c_ins", setOf("t_fix")),
+        Rule("r1", "Lebensmittel", RuleField.Counterparty, MatchKind.Keyword, "REWE", "c_groc", priority = 10),
+        Rule("r2", "Lebensmittel", RuleField.Counterparty, MatchKind.Keyword, "EDEKA", "c_groc", priority = 20),
+        Rule("r3", "Lebensmittel", RuleField.Counterparty, MatchKind.Keyword, "LIDL", "c_groc", priority = 30),
+        Rule("r4", "Reisen", RuleField.Counterparty, MatchKind.Keyword, "Deutsche Bahn", "c_mobil", setOf("t_vac"), priority = 40),
+        Rule("r5", "Abos", RuleField.Counterparty, MatchKind.Keyword, "Netflix", "c_sub", setOf("t_fix"), priority = 50),
+        Rule("r6", "Abos", RuleField.Counterparty, MatchKind.Keyword, "Spotify", "c_sub", setOf("t_fix"), priority = 60),
+        Rule("r7", "Gehalt", RuleField.Purpose, MatchKind.Keyword, "Gehalt", "c_income", priority = 70),
+        Rule("r8", "Strom", RuleField.Counterparty, MatchKind.Keyword, "Vattenfall", "c_energy", setOf("t_fix"), priority = 80),
+        Rule("r9", "Shopping", RuleField.Counterparty, MatchKind.Keyword, "Amazon", "c_shop", priority = 90),
+        Rule("r10", "Versicherung", RuleField.Counterparty, MatchKind.Keyword, "Allianz", "c_ins", setOf("t_fix"), priority = 100),
     )
 
     fun build(today: LocalDate = LocalDate.now()): VaultSnapshot {
@@ -219,12 +221,10 @@ object DemoData {
             rules = rules,
             // Demo runs: a real vault gets these from the core; demo data has no core behind it.
             standingOrderRuns = demoRuns,
-            // Same rule as the mapper: the earliest run of an order is its next execution, so the card
-            // in demo mode shows the date the planned tab lists (no core to compute it here).
             standingOrders = listOf(
-                StandingOrder("so1", "a_spk", "Hausverwaltung Berlin", "DE44500105175407324931", -98_000, "Miete", "M", 1, 1, today.minusYears(2).withDayOfMonth(1), null, nextDate = demoRuns.nextRun("so1")),
-                StandingOrder("so2", "a_cdi", "Trade Republic", "DE86100123456789012345", -50_000, "Sparplan", "M", 1, 15, today.minusYears(1).withDayOfMonth(15), null, nextDate = demoRuns.nextRun("so2")),
-                StandingOrder("so3", "a_cbk", "Allianz Versicherung", "DE23100400000123456789", -12_450, "Versicherung", "M", 3, 1, today.minusYears(3).withDayOfMonth(1), null, nextDate = demoRuns.nextRun("so3")),
+                StandingOrder("so1", "a_spk", "Hausverwaltung Berlin", "DE44500105175407324931", -98_000, "Miete", "M", 1, 1, today.minusYears(2).withDayOfMonth(1), null),
+                StandingOrder("so2", "a_cdi", "Trade Republic", "DE86100123456789012345", -50_000, "Sparplan", "M", 1, 15, today.minusYears(1).withDayOfMonth(15), null),
+                StandingOrder("so3", "a_cbk", "Allianz Versicherung", "DE23100400000123456789", -12_450, "Versicherung", "M", 3, 1, today.minusYears(3).withDayOfMonth(1), null),
             ),
             mandates = listOf(
                 DirectDebitMandate("m1", "a_spk", "Vattenfall Europe Sales", "DE89370400440532013000", "VAT-2024-0042", today.minusYears(2), MandateScheme.Core, false, 8_900, "Abschlag Strom", "", true, today.withDayOfMonth(5), "RCUR"),
@@ -266,8 +266,4 @@ object DemoData {
             },
         )
     }
-
-/** The earliest demo run of [id] — the same rule the mapper applies to the core's rows. */
-private fun List<StandingOrderRun>.nextRun(id: String): LocalDate? =
-    filter { it.orderId == id }.minOfOrNull { it.date }
 }

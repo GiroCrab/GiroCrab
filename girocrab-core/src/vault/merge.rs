@@ -79,6 +79,8 @@ impl Vault {
         crate::mandates::merge_ack(&tx, &acc_map)?;
         crate::recipients::merge_attached(&tx)?;
         crate::merchants::custom::merge_attached(&tx)?;
+        // one device's category or loan link next to the other's split (#1662)
+        crate::planning::enforce_split_rules(&tx)?;
         let refund_changes: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM main.refund_links WHERE changed_ms > 0",
@@ -137,7 +139,8 @@ impl Vault {
     /// rules created on both sides are combined. Missing connections, accounts
     /// and bookings are added; existing bookings (matched by account +
     /// external id, else import fingerprint) take the newest edit per field
-    /// (category, note, checked, text, splits, tags) and stay deleted once deleted.
+    /// (category, note, checked, text, splits, tags). Permanent deletions remain
+    /// deleted. Advanzia holds follow the newest reported open/withdrawn state.
     /// Linked receipts (#590) come over with their bookings; files stored in
     /// the vault do not.
     pub fn merge_other_vault(

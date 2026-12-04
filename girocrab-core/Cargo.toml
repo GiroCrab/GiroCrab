@@ -19,9 +19,11 @@ unsafe_code = "deny"
 # JSON (de)serialisation of the FFI records, for front ends without UniFFI
 # bindings (GiroCrabLinux). Off for the Swift app.
 serde = []
+# Exposes `fuzz_hooks` for `girocrab-core/fuzz` (cargo-fuzz). Off in every shipped build.
+fuzzing = []
 
 [dependencies]
-uniffi = { version = "0.32", features = ["tokio"] }
+uniffi = { version = "0.33", features = ["tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl", "backup", "functions"] }
 zeroize = { version = "1.9", features = ["zeroize_derive"] }
@@ -32,9 +34,12 @@ serde_json = "1"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "form", "cookies", "query"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 base64 = "0.23"
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 rsa = { version = "0.10", features = ["encoding", "getrandom", "pkcs1v15", "hazmat"] }
 getrandom = { version = "0.4", features = ["sys_rng"] }
 p256 = { version = "0.14", features = ["ecdsa"] }
@@ -51,6 +56,7 @@ rand = "0.10"
 hex = "0.4"
 uuid = { version = "1", features = ["v4", "v5"] }
 url = "2"
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 simpleicons-rs = "16"
 miniz_oxide = "0.9.1"
 # GiroCode (EPC QR) matrix for every front end (#663).
