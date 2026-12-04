@@ -1066,23 +1066,33 @@ struct BookingRow: View {
         }
     }
 
-    /// Checked: a green check in a circle; unchecked: a faint empty ring.
-    @ViewBuilder
+    /// Checked: a green check in a circle; unchecked: a faint empty ring. A click toggles the
+    /// stored state without selecting the row (a row just checked in a list of new bookings keeps
+    /// its ring until it leaves, #470; a click there marks it as new again).
     private func checkedMark(sel: Bool) -> some View {
-        if booking.checked, model.lingeringBookingID != booking.id {
-            Image(systemName: "checkmark.circle")
-                .appFont(.caption, weight: .semibold)
-                .foregroundStyle(sel ? .white : Theme.inflow)
-                .help("Geprüft")
-                .accessibilityLabel("Geprüft")
-        } else {
-            Circle()
-                .strokeBorder(sel ? Color.white : Theme.secondary, lineWidth: 1)
-                .opacity(0.4)
-                .frame(width: 11 * textScale, height: 11 * textScale)
-                .help("Nicht geprüft")
-                .accessibilityLabel("Nicht geprüft")
+        let shown = booking.checked && model.lingeringBookingID != booking.id
+        // A tap target, not a `Button`: see `BookingCategoryLabel` (scroll performance).
+        return Group {
+            if shown {
+                Image(systemName: "checkmark.circle")
+                    .appFont(.caption, weight: .semibold)
+                    .foregroundStyle(sel ? .white : Theme.inflow)
+            } else {
+                Circle()
+                    .strokeBorder(sel ? Color.white : Theme.secondary, lineWidth: 1)
+                    .opacity(0.4)
+                    .frame(width: 11 * textScale, height: 11 * textScale)
+            }
         }
+        .frame(minWidth: 14 * textScale, minHeight: 14 * textScale)
+        .contentShape(Rectangle())
+        .onTapGesture { model.toggleChecked(booking) }
+        .help(booking.checked ? "Als ungeprüft markieren" : "Als geprüft markieren")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(shown ? "Geprüft" : "Nicht geprüft")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { model.toggleChecked(booking) }
+        .bookingRowControl()
     }
     #endif
 
