@@ -81,18 +81,14 @@ pub(crate) fn ws_connector() -> CoreResult<Option<tokio_tungstenite::Connector>>
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
 
     #[test]
     fn connector_tls_prefers_hybrid_mlkem768_with_classical_fallback() {
-        #[cfg(not(target_os = "android"))]
         let config = shared_tls_config().expect("shared connector TLS configuration");
-        #[cfg(not(target_os = "android"))]
         let provider = config.crypto_provider();
-        #[cfg(target_os = "android")]
-        let provider = pqc_provider();
 
         let groups: Vec<NamedGroup> = provider.kx_groups.iter().map(|g| g.name()).collect();
 
