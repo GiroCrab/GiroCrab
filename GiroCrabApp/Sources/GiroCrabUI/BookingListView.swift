@@ -1413,8 +1413,16 @@ private struct SelectionScroller: View {
         guard let slot = model.showsNewBookings ? .newBooking(id) : model.streamSlots.booking[id] else { return }
         // Without animation for the keyboard: while an arrow key is held down each step restarted
         // it, and the list fell behind the selection until the key was released.
+        let anchor = SelectionScrollAnchor.anchor(density: density, byKeyboard: byKeyboard)
         withAnimation(byKeyboard ? nil : Motion.animation(.easeOut(duration: 0.15))) {
-            proxy.scrollTo(slot, anchor: SelectionScrollAnchor.anchor(density: density, byKeyboard: byKeyboard))
+            proxy.scrollTo(slot, anchor: anchor)
+        }
+        // A far jump (Ende, Bild↓) lands on estimated row heights; once the rows there are laid
+        // out, the second pass corrects the position (the row was short of the viewport on CI).
+        guard byKeyboard else { return }
+        Task { @MainActor in
+            guard model.selectedBookingID == id else { return }
+            proxy.scrollTo(slot, anchor: anchor)
         }
     }
 }
