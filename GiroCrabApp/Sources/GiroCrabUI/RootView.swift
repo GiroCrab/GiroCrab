@@ -1112,7 +1112,7 @@ struct ToolbarSearchField: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(Theme.tertiary)
                 .accessibilityHidden(true)
-            TextField("Händler, Zweck, IBAN …", text: $text)
+            TextField("Suchen (Händler, Tag, IBAN) …", text: $text)
                 .textFieldStyle(.plain)
                 .focused($focused)
                 .onExitCommand {
@@ -1132,13 +1132,24 @@ struct ToolbarSearchField: View {
         }
         .appFont(.callout)
         .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .frame(width: 220 * textScale)
-        .background(Theme.systemSurface, in: Capsule())
-        .overlay {
-            Capsule().strokeBorder(Theme.border, lineWidth: 1)
-        }
+        .padding(.vertical, 4)
+        .frame(width: 208 * textScale)
+        .modifier(SearchCapsule())
         .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.focusRequest)) { _ in focused = true }
+    }
+}
+
+/// The search field's capsule: from macOS 26 the toolbar item's Liquid Glass (the system draws
+/// it, and opaque with "Transparenz reduzieren"); before, a plain capsule with a hairline.
+private struct SearchCapsule: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content
+        } else {
+            content
+                .background(Theme.systemSurface, in: Capsule())
+                .overlay { Capsule().strokeBorder(Theme.border, lineWidth: 1) }
+        }
     }
 }
 #endif

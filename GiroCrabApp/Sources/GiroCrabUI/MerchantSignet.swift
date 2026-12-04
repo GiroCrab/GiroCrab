@@ -1,7 +1,7 @@
 import SwiftUI
 import GiroCrabCore
 
-/// 36×36 squircle signet for a merchant:
+/// 36×36 squircle signet for a merchant (corner 22 % of the side: 7 pt at 32 pt, Golden Gate):
 ///  Tier 2 – cached favicon (only if the user enabled online logos),
 ///  Tier 1 – monogram in a subtle brand colour,
 ///  Tier 3 – category SF Symbol for unknown merchants.
@@ -36,7 +36,7 @@ struct MerchantSignet: View {
         let key = logoKey
         let loaded = loadedLogo.flatMap { $0.key == key ? (image: $0.image, pixels: $0.pixels) : nil }
         let logo = model.cachedLogo(for: merchant) ?? (model.onlineLogos ? loaded : nil)
-        let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
         let brand = Color(hex: merchant.colorHex)
         // A domain set by hand beats the bundled glyph, small favicon or not: a copy of a bundled
         // merchant keeps its glyph, which would otherwise hide the logo the user asked for.
@@ -126,7 +126,7 @@ struct AccountSignet: View {
         let size = self.size * textScale
         let tint = onSelection ? Color.primary
             : color ?? (account.kind == .loan ? Theme.loan : (account.connector?.tint ?? Theme.secondary))
-        RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+        RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
             .fill(tint.opacity(0.12))
             .overlay(
                 Image(systemName: account.sfSymbol)
@@ -150,6 +150,6 @@ struct SymbolTile: View {
             .font(.system(size: size * 0.5, weight: .semibold))
             .foregroundStyle(tint)
             .frame(width: size, height: size)
-            .background(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).fill(tint.opacity(0.12)))
+            .background(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous).fill(tint.opacity(0.12)))
     }
 }

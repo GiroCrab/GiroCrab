@@ -27495,6 +27495,16 @@
         }
       }
     },
+    "Nicht geprüft" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not checked"
+          }
+        }
+      }
+    },
     "Nicht gestartet: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33697,6 +33707,16 @@
         }
       }
     },
+    "Suchen (Händler, Tag, IBAN) …" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search (merchant, tag, IBAN) …"
+          }
+        }
+      }
+    },
     "Suchen Sie Ihre Bank nach Name, Bankleitzahl oder IBAN." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34392,6 +34412,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Daily Balance"
+          }
+        }
+      }
+    },
+    "Tagessaldo %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Day balance %@"
           }
         }
       }
