@@ -134,6 +134,7 @@ const CAMT_ID_PREFIX: &str = "camt:";
 /// row of a merged pair deleted, its booking lives on under its camt id, and a
 /// new identical camt booking must not take that row (it would stay hidden).
 /// The MT940 id keeps its deleted row, so an MT940 fetch still skips it.
+/// `with_deleted` lists deleted rows too (the repair of that step, #2404).
 /// Users cannot delete bank bookings, and the other deleted MT940 rows
 /// (pending, pre-booked or no-movement entries an older version stored) have
 /// no matching camt booking, so excluding them suppresses nothing that a fetch
@@ -148,6 +149,7 @@ fn switched_source_candidates(
     account_id: i64,
     t: &RemoteTransaction,
     fetched: &HashSet<(i64, &str)>,
+    with_deleted: bool,
 ) -> CoreResult<Vec<(i64, String)>> {
     let other = if t.external_id.starts_with(CAMT_ID_PREFIX) {
         format!("{CONTENT_ID_PREFIX}{}", "[0-9a-f]".repeat(16))
@@ -159,13 +161,15 @@ fn switched_source_candidates(
     // Purpose and name differ in form between the two formats, so they are
     // compared normalised here instead of in SQL (`switch_purpose`, `same_party`).
     // `+external_id`: the GLOB's prefix (`c`) would otherwise range-scan the
-    // `(account_id, external_id)` key, which also holds every `camt:` row.
+    // `(account_id, external_id)` key, which also holds every `camt:` row. In
+    // the ORDER BY too: sorting along that key reads every row of the account
+    // (1.5 s instead of 18 ms for 200 camt bookings among 30k, #2404).
     let mut candidates = tx.prepare_cached(
         "SELECT id, external_id, counterparty, purpose, counterparty_iban FROM transactions
-          WHERE account_id = ?1 AND +external_id GLOB ?2 AND deleted_ms IS NULL
+          WHERE account_id = ?1 AND +external_id GLOB ?2 AND (?7 OR deleted_ms IS NULL)
             AND booking_date = ?3 AND value_date = ?4 AND amount_cents = ?5
             AND (?6 = '' OR upper(currency) = upper(?6))
-          ORDER BY external_id",
+          ORDER BY +external_id",
     )?;
     let rows = candidates.query_map(
         params![
@@ -174,7 +178,8 @@ fn switched_source_candidates(
             t.booking_date,
             t.value_date,
             t.amount_cents,
-            t.currency
+            t.currency,
+            with_deleted
         ],
         |r| {
             Ok((
@@ -335,7 +340,7 @@ fn plan_switched_rows<'a>(
             continue;
         }
         let mut rows = legacy_candidates(tx, acc_id, t)?;
-        rows.extend(switched_source_candidates(tx, acc_id, t, fetched)?);
+        rows.extend(switched_source_candidates(tx, acc_id, t, fetched, false)?);
         if rows.is_empty() || !planned.insert((acc_id, t.external_id.as_str())) {
             continue;
         }
@@ -492,7 +497,7 @@ fn adopt_switched_source_id(
     fetched: &HashSet<&str>,
 ) -> CoreResult<bool> {
     let fetched: HashSet<(i64, &str)> = fetched.iter().map(|id| (account_id, *id)).collect();
-    let rows = switched_source_candidates(tx, account_id, t, &fetched)?;
+    let rows = switched_source_candidates(tx, account_id, t, &fetched, false)?;
     take_switched_row(tx, rows.first(), &t.external_id)
 }
 
@@ -996,7 +1001,7 @@ fn adopt_legacy_content_id(
 mod legacy_adoption_tests;
 
 mod switch_repair;
-pub(crate) use switch_repair::merge_switched_duplicates;
+pub(crate) use switch_repair::{merge_switched_duplicates, restore_separate_bookings};
 mod reused_refs;
 
 /// The row stored under a fetched booking's `(account_id, external_id)`,

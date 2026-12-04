@@ -1,6 +1,11 @@
 //! Schema step 50 (#1715, #2114): bookings that a FinTS account stored twice
 //! because it switched between MT940 and camt before such a switch was
 //! recognised. The fetch then stored the same booking under both ids.
+//! Schema step 57 (#2404) brings back what step 50 removed from bookings a
+//! camt document delivered more than once.
+
+use std::cmp::Reverse;
+use std::collections::HashMap;
 
 use rusqlite::{Connection, params};
 
@@ -11,7 +16,8 @@ use super::*;
 /// value date, amount, purpose and counterparty. The MT940 row (`c…`) goes and
 /// the camt row stays. An MT940 row that carries data a merge cannot move
 /// (split parts, a newer removal of split parts, documents, refund links,
-/// offline-loan payments) stays beside it.
+/// offline-loan payments) stays beside it, and so does a row that proves a
+/// booking of its own ([`proven_bookings`]).
 /// A later fetch skips the deleted id, so the booking is not stored again.
 /// A pair a fetch matches only by the original counterparty (#1721) is not
 /// found: the vault does not store that name, so both rows stay.
@@ -20,6 +26,70 @@ use super::*;
 /// this step agree, and an edit made after the step on any device still wins.
 /// Loan and securities links move to the camt row too.
 pub(crate) fn merge_switched_duplicates(conn: &Connection) -> CoreResult<()> {
+    let (camt, lists) = camt_rows_with_candidates(conn, false)?;
+    let mut pairs = Vec::new();
+    for (&camt_id, mt940_id) in camt.iter().zip(assign_one_to_one(&lists)) {
+        let Some(mt940_id) = mt940_id else { continue };
+        // The camt row always stays: it holds the bank reference (camt export)
+        // and no device's link data decides which row goes, so a merge cannot
+        // hide both.
+        if !fixed_data(conn, mt940_id, camt_id)? {
+            pairs.push((camt_id, mt940_id));
+        }
+    }
+    let paired: HashSet<i64> = pairs.iter().map(|(_, id)| *id).collect();
+    let mut kept = HashSet::new();
+    for group in groups(&camt, &lists) {
+        let rows = group_rows(conn, &group)?;
+        let mut going: Vec<&GroupRow> = rows.iter().filter(|r| paired.contains(&r.id)).collect();
+        let staying = rows.len() - going.len();
+        sort_by_proof(&mut going, &rows);
+        let short = proven_bookings(&rows).saturating_sub(staying);
+        kept.extend(going.iter().take(short).map(|r| r.id));
+    }
+    for (camt_id, mt940_id) in pairs {
+        if !kept.contains(&mt940_id) {
+            merge_into(conn, mt940_id, camt_id)?;
+        }
+    }
+    Ok(())
+}
+
+/// Schema step 57 (#2404): step 50 took a booking for an MT940 copy where a
+/// camt document delivered two identical bookings and only one of them carried
+/// the bank reference (ING reuses it, #445). This brings back deleted `c…` rows
+/// until each group holds as many live rows as it proves bookings
+/// ([`proven_bookings`]). The row comes back with its own category, note and
+/// tags; what step 50 moved to the camt row stays there.
+/// A snapshot of another device is migrated before a merge, so this runs there
+/// too and the merge, where a deletion otherwise wins, keeps the row.
+pub(crate) fn restore_separate_bookings(conn: &Connection) -> CoreResult<()> {
+    let (camt, lists) = camt_rows_with_candidates(conn, true)?;
+    for group in groups(&camt, &lists) {
+        let rows = group_rows(conn, &group)?;
+        let live = rows.iter().filter(|r| r.live).count();
+        let mut deleted: Vec<&GroupRow> = rows.iter().filter(|r| !r.live).collect();
+        sort_by_proof(&mut deleted, &rows);
+        for r in deleted
+            .iter()
+            .take(proven_bookings(&rows).saturating_sub(live))
+        {
+            conn.execute(
+                "UPDATE transactions SET deleted_ms = NULL WHERE id = ?1",
+                [r.id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Live camt rows that share account, dates and amount with a `c…` row (with
+/// `with_deleted` also a deleted one), each with its candidates
+/// ([`switched_source_candidates`], best first).
+fn camt_rows_with_candidates(
+    conn: &Connection,
+    with_deleted: bool,
+) -> CoreResult<(Vec<i64>, Vec<Vec<i64>>)> {
     let mt940 = format!("{CONTENT_ID_PREFIX}{}", "[0-9a-f]".repeat(16));
     // `+m.external_id`: the GLOB's prefix `c` would otherwise range-scan the
     // `(account_id, external_id)` key, which also holds every `camt:` row.
@@ -33,43 +103,161 @@ pub(crate) fn merge_switched_duplicates(conn: &Connection) -> CoreResult<()> {
             AND EXISTS (SELECT 1 FROM transactions m
                          WHERE m.account_id = c.account_id AND m.booking_date = c.booking_date
                            AND m.value_date = c.value_date AND m.amount_cents = c.amount_cents
-                           AND m.deleted_ms IS NULL AND +m.external_id GLOB ?2)
+                           AND (?3 OR m.deleted_ms IS NULL) AND +m.external_id GLOB ?2)
           ORDER BY c.external_id",
     )?;
     let camt: Vec<(i64, i64, RemoteTransaction)> = camt_rows
-        .query_map(params![format!("{CAMT_ID_PREFIX}*"), mt940], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                RemoteTransaction {
-                    external_id: r.get(2)?,
-                    booking_date: r.get(3)?,
-                    value_date: r.get(4)?,
-                    amount_cents: r.get(5)?,
-                    counterparty: r.get(6)?,
-                    counterparty_iban: r.get(7)?,
-                    purpose: r.get(8)?,
-                    currency: r.get(9)?,
-                    ..Default::default()
-                },
-            ))
-        })?
+        .query_map(
+            params![format!("{CAMT_ID_PREFIX}*"), mt940, with_deleted],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    RemoteTransaction {
+                        external_id: r.get(2)?,
+                        booking_date: r.get(3)?,
+                        value_date: r.get(4)?,
+                        amount_cents: r.get(5)?,
+                        counterparty: r.get(6)?,
+                        counterparty_iban: r.get(7)?,
+                        purpose: r.get(8)?,
+                        currency: r.get(9)?,
+                        ..Default::default()
+                    },
+                ))
+            },
+        )?
         .collect::<rusqlite::Result<_>>()?;
     let mut lists = Vec::with_capacity(camt.len());
     for (_, account_id, t) in &camt {
-        let rows = switched_source_candidates(conn, *account_id, t, &HashSet::new())?;
+        let rows = switched_source_candidates(conn, *account_id, t, &HashSet::new(), with_deleted)?;
         lists.push(rows.into_iter().map(|(id, _)| id).collect::<Vec<_>>());
     }
-    for ((camt_id, ..), mt940_id) in camt.iter().zip(assign_one_to_one(&lists)) {
-        let Some(mt940_id) = mt940_id else { continue };
-        // The camt row always stays: it holds the bank reference (camt export)
-        // and no device's link data decides which row goes, so a merge cannot
-        // hide both.
-        if !fixed_data(conn, mt940_id, *camt_id)? {
-            merge_into(conn, mt940_id, *camt_id)?;
+    Ok((camt.into_iter().map(|(id, ..)| id).collect(), lists))
+}
+
+/// The rows step 50 compares with each other: each camt row with its
+/// candidates, joined where they share one (two identical MT940 bookings are
+/// candidates of two camt rows).
+fn groups(camt: &[i64], lists: &[Vec<i64>]) -> Vec<Vec<i64>> {
+    let mut group_of: HashMap<i64, usize> = HashMap::new();
+    let mut groups: Vec<Vec<i64>> = Vec::new();
+    for (camt_id, list) in camt.iter().zip(lists) {
+        if list.is_empty() {
+            continue;
+        }
+        let mut joined: Vec<usize> = list
+            .iter()
+            .filter_map(|id| group_of.get(id).copied())
+            .collect();
+        joined.sort_unstable();
+        joined.dedup();
+        let target = joined.first().copied().unwrap_or(groups.len());
+        if target == groups.len() {
+            groups.push(Vec::new());
+        }
+        for &g in joined.iter().skip(1) {
+            let moved = std::mem::take(&mut groups[g]);
+            for id in &moved {
+                group_of.insert(*id, target);
+            }
+            groups[target].extend(moved);
+        }
+        for &id in std::iter::once(camt_id).chain(list) {
+            if group_of.insert(id, target) != Some(target) {
+                groups[target].push(id);
+            }
         }
     }
-    Ok(())
+    groups.retain(|g| !g.is_empty());
+    groups
+}
+
+/// A row of a group with what can prove it a booking of its own.
+struct GroupRow {
+    id: i64,
+    external_id: String,
+    live: bool,
+    end_to_end_id: String,
+    /// Which occurrence `n` its content id names
+    /// ([`RemoteTransaction::content_id`]), recomputed from the stored row.
+    /// `None` for other ids, or when the stored text is not the one the id was
+    /// made from (an ultimate party in place of the delivered name, #1721).
+    occurrence: Option<u32>,
+}
+
+fn group_rows(conn: &Connection, ids: &[i64]) -> CoreResult<Vec<GroupRow>> {
+    let mut q = conn.prepare_cached(
+        "SELECT external_id, deleted_ms IS NULL, end_to_end_id, booking_date, value_date,
+                amount_cents, counterparty, purpose
+           FROM transactions WHERE id = ?1",
+    )?;
+    let mut rows = Vec::with_capacity(ids.len());
+    for &id in ids {
+        rows.push(q.query_row([id], |r| {
+            let external_id: String = r.get(0)?;
+            let content = RemoteTransaction {
+                booking_date: r.get(3)?,
+                value_date: r.get(4)?,
+                amount_cents: r.get(5)?,
+                counterparty: r.get(6)?,
+                purpose: r.get(7)?,
+                ..Default::default()
+            };
+            // ids name few identical bookings; a larger count stays unproven
+            let occurrence = is_content_id(&external_id, CONTENT_ID_PREFIX)
+                .then(|| (0..64).find(|n| content.content_id(*n) == external_id))
+                .flatten();
+            Ok(GroupRow {
+                id,
+                external_id,
+                live: r.get(1)?,
+                end_to_end_id: r.get(2)?,
+                occurrence,
+            })
+        })?);
+    }
+    Ok(rows)
+}
+
+/// How many bookings a group proves (#2404). A camt document gives its bank
+/// reference to one booking only when the bank reuses it, and content ids to
+/// the identical others, which look like MT940 ids. Two proofs hold whichever
+/// format a row came from:
+/// - a content id counts identical bookings within one document, so occurrence
+///   `n` proves `n + 1` (an MT940 copy of a camt booking has `n = 0`);
+/// - different end-to-end ids are different bookings, and MT940 rows carry none.
+fn proven_bookings(rows: &[GroupRow]) -> usize {
+    let by_occurrence = rows
+        .iter()
+        .filter_map(|r| r.occurrence)
+        .max()
+        .map_or(0, |n| n as usize + 1);
+    let refs: HashSet<&str> = rows
+        .iter()
+        .map(|r| r.end_to_end_id.as_str())
+        .filter(|e| !e.is_empty())
+        .collect();
+    by_occurrence.max(refs.len())
+}
+
+/// Most clearly a booking of its own first: an end-to-end id no camt row of
+/// the group has, then the higher occurrence. Ties go by external id, the same
+/// on every device.
+fn sort_by_proof(subset: &mut [&GroupRow], group: &[GroupRow]) {
+    let camt_refs: HashSet<&str> = group
+        .iter()
+        .filter(|r| r.external_id.starts_with(CAMT_ID_PREFIX))
+        .map(|r| r.end_to_end_id.as_str())
+        .collect();
+    subset.sort_by_key(|r| {
+        let own_ref = !r.end_to_end_id.is_empty() && !camt_refs.contains(r.end_to_end_id.as_str());
+        (
+            Reverse(own_ref),
+            Reverse(r.occurrence),
+            r.external_id.clone(),
+        )
+    });
 }
 
 /// Whether the MT940 row `id` carries data that [`merge_into`] does not move:
@@ -559,7 +747,100 @@ mod tests {
             purpose: "EREF+E2 SVWZ+Abo 11/2026".into(),
             ..Default::default()
         };
-        let rows = switched_source_candidates(&conn, 1, &new, &HashSet::new()).unwrap();
+        let rows = switched_source_candidates(&conn, 1, &new, &HashSet::new(), false).unwrap();
         assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    /// A booking as the camt parser stores it (purpose with the SEPA tags) on
+    /// `date`: under `camt:<reference>`, or under the content id of occurrence
+    /// `n`, as a booking whose reference came earlier in the document gets it.
+    /// Without an end-to-end id the text is the same as MT940 has it.
+    fn parsed(conn: &Connection, date: &str, id: Result<&str, u32>, end_to_end_id: &str) -> i64 {
+        let t = RemoteTransaction {
+            booking_date: date.into(),
+            value_date: date.into(),
+            amount_cents: -999,
+            counterparty: "Parkhaus Mitte".into(),
+            purpose: if end_to_end_id.is_empty() {
+                "Parken".into()
+            } else {
+                format!("EREF+{end_to_end_id} SVWZ+Parken")
+            },
+            ..Default::default()
+        };
+        let external_id = match id {
+            Ok(reference) => format!("{CAMT_ID_PREFIX}{reference}"),
+            Err(n) => t.content_id(n),
+        };
+        conn.execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                 amount_cents, counterparty, purpose, end_to_end_id)
+             VALUES (1, ?1, ?2, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                external_id,
+                date,
+                t.amount_cents,
+                t.counterparty,
+                t.purpose,
+                end_to_end_id
+            ],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    /// Copies that step 50 rightly merges: a camt booking stored a second time
+    /// under a content id (occurrence 0), and two identical MT940 bookings
+    /// beside their two camt bookings. Step 57 leaves them merged.
+    fn copies(conn: &Connection) -> [i64; 3] {
+        parsed(conn, "2026-11-03", Ok("P3"), "");
+        let copy = parsed(conn, "2026-11-03", Err(0), "");
+        let mt940 = [
+            parsed(conn, "2026-11-04", Err(0), ""),
+            parsed(conn, "2026-11-04", Err(1), ""),
+        ];
+        parsed(conn, "2026-11-04", Ok("R1"), "E1");
+        parsed(conn, "2026-11-04", Ok("R2"), "E2");
+        [copy, mt940[0], mt940[1]]
+    }
+
+    fn deleted(conn: &Connection) -> Vec<i64> {
+        let mut q = conn
+            .prepare("SELECT id FROM transactions WHERE deleted_ms IS NOT NULL ORDER BY id")
+            .unwrap();
+        q.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    #[test]
+    fn step_50_still_merges_copies_and_step_57_keeps_them_merged() {
+        let conn = vault();
+        let copies = copies(&conn);
+        merge_switched_duplicates(&conn).unwrap();
+        assert_eq!(deleted(&conn), copies);
+        restore_separate_bookings(&conn).unwrap();
+        assert_eq!(deleted(&conn), copies);
+    }
+
+    /// The state an earlier step 50 left (#2404): it removed the second of two
+    /// identical camt bookings (occurrence 1) and one with an end-to-end id of
+    /// its own. Step 57 brings both back, the copies stay deleted.
+    #[test]
+    fn step_57_brings_back_what_step_50_took_for_copies() {
+        let conn = vault();
+        parsed(&conn, "2026-11-01", Ok("P1"), "");
+        let second = parsed(&conn, "2026-11-01", Err(1), "");
+        parsed(&conn, "2026-11-02", Ok("P2"), "E-A");
+        let other_ref = parsed(&conn, "2026-11-02", Err(0), "E-B");
+        let copies = copies(&conn);
+        conn.execute(
+            "UPDATE transactions SET deleted_ms = 1 WHERE id IN (?1, ?2, ?3, ?4, ?5)",
+            params![second, other_ref, copies[0], copies[1], copies[2]],
+        )
+        .unwrap();
+        restore_separate_bookings(&conn).unwrap();
+        assert_eq!(deleted(&conn), copies);
     }
 }

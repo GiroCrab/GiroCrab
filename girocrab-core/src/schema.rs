@@ -89,8 +89,8 @@
 //! - 50: repair (#1715, #2114): a booking a FinTS account stored twice, under its MT940 and
 //!   its camt id, becomes one row (`connectors::merge_switched_duplicates`). Both stay when
 //!   the MT940 row carries data the repair cannot move (split parts or a newer removal of
-//!   them, documents, refund links, offline-loan payments); loan and securities links move
-//!   to the camt row.
+//!   them, documents, refund links, offline-loan payments), or when the rows prove separate
+//!   bookings (#2404); loan and securities links move to the camt row.
 //! - 51: linked receipts (#590): table `document_links`, references to documents kept outside
 //!   the vault (URL, title, date); synced by `uuid`, unlike the files in `booking_documents`.
 //!   Plus `folded_bookings`, the device-local record of which copy took over a folded booking.
@@ -104,6 +104,8 @@
 //! - 55: crypto purchase prices unrounded (#1836): `crypto_positions.purchase_price_eur`
 //!   replaces the whole cents of `purchase_price_cents`.
 //! - 56: credit line of a card (#1143): `accounts.credit_limit_cents`, device-local.
+//! - 57: repair of step 50 (#2404): bookings a camt document delivered more than once, which
+//!   step 50 took for MT940 copies, come back (`connectors::restore_separate_bookings`).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -176,6 +178,7 @@ const STEPS: &[Step] = &[
     Step::Hook(advanzia_hold_stamp), // 54 (#2284)
     Step::Hook(crate::crypto::unrounded_purchase_price), // 55 (#1836)
     Step::Hook(account_credit_limit), // 56 (#1143)
+    Step::Hook(crate::connectors::restore_separate_bookings), // 57: repair of step 50 (#2404)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1411,7 +1414,7 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 56);
+        assert_eq!(SCHEMA_VERSION, 57);
     }
 
     /// #2164: step 49 adds the three account stamps at 0 and leaves the category roles of
