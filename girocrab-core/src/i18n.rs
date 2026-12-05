@@ -2096,11 +2096,17 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Zinssatz muss zwischen 0 und 30 % liegen." => {
             "The interest rate must be between 0 and 30 %."
         }
+        "Darlehen {0}" => "loan {0}",
+        "Teilbuchung {0}" => "split part {0}",
+        "Bitte eine Teilbuchung angeben." => "Please specify a split part.",
+        "Buchungen eines Darlehenskontos lassen sich keinem anderen Darlehen zuordnen." => {
+            "Transactions of a loan account can't be assigned to another loan."
+        }
         "Der Zinssatz eines manuellen Darlehens steht in dessen Einstellungen." => {
             "The interest rate of a manual loan is kept in its settings."
         }
-        "Der Tilgungssatz muss zwischen 0 und 30 % liegen." => {
-            "The repayment rate must be between 0 and 30 %."
+        "Der Tilgungssatz darf höchstens 30 % betragen und nicht negativ sein." => {
+            "The repayment rate can be at most 30 % and can't be negative."
         }
         "Die Monatsrate muss größer als 0 sein." => "The monthly payment must be greater than 0.",
         "Bitte Monatsrate oder Tilgungssatz angeben, nicht beides." => {
@@ -2108,12 +2114,6 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Das Ende der Zinsbindung muss ein Datum der Form JJJJ-MM-TT sein." => {
             "The end of the fixed-rate period must be a date as YYYY-MM-DD."
-        }
-        "Darlehen {0}" => "loan {0}",
-        "Teilbuchung {0}" => "split part {0}",
-        "Bitte eine Teilbuchung angeben." => "Please specify a split part.",
-        "Buchungen eines Darlehenskontos lassen sich keinem anderen Darlehen zuordnen." => {
-            "Transactions of a loan account can't be assigned to another loan."
         }
         // ------------------------------------------------------------ assets.rs (#87)
         "Sachwerte" => "Tangible assets",

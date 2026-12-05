@@ -91,7 +91,7 @@ fn validate(c: &LoanConditions, manual_rate: Option<Option<i64>>) -> CoreResult<
     }
     if c.repayment_rate_ppm.is_some_and(|r| !rate_ok(r)) {
         return Err(CoreError::invalid(tr(
-            "Der Tilgungssatz muss zwischen 0 und 30 % liegen.",
+            "Der Tilgungssatz darf höchstens 30 % betragen und nicht negativ sein.",
         )));
     }
     let repayment = c.repayment_rate_ppm.filter(|r| *r > 0);
