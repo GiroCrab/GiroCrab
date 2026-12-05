@@ -311,12 +311,21 @@ struct BankConnectionsSettings: View {
                             Text(c.displayName).fontWeight(.medium).sensitive()
                             Text(protocolName(c.connector) + (c.loginName.isEmpty ? "" : " · \(redaction.masking(c.loginName))"))
                                 .appFont(.caption).foregroundStyle(.secondary)
+                            #if os(iOS)
+                            // the name gets the width: three buttons sit at the trailing edge, so on a phone the time goes below it
+                            if let t = c.lastSyncUnix {
+                                Text(Date(timeIntervalSince1970: TimeInterval(t)), style: .relative)
+                                    .appFont(.caption).foregroundStyle(.secondary)
+                            }
+                            #endif
                         }
                         Spacer()
+                        #if os(macOS)
                         if let t = c.lastSyncUnix {
                             Text(Date(timeIntervalSince1970: TimeInterval(t)), style: .relative)
                                 .appFont(.caption).foregroundStyle(.secondary)
                         }
+                        #endif
                         Button { editing = c } label: { Image(systemName: "slider.horizontal.3") }
                             .buttonStyle(.borderless)
                             .help("Bearbeiten / Details")
