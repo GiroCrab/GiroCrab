@@ -2219,7 +2219,7 @@ mod tests {
         );
         assert_eq!(
             MerchantResolver::resolve("Core Stoxx Europe 600 EUR (Acc)", "").domain,
-            "amundi.de"
+            "amundi.com"
         );
         assert_eq!(
             MerchantResolver::resolve("ALDI TALK", "").domain,
