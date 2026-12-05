@@ -13,6 +13,7 @@ import de.girocrab.app.security.TransferRun
 import de.girocrab.app.security.TransferStep
 import de.girocrab.app.security.TransferUnknown
 import de.girocrab.app.ui.screens.SepaTransferDraft
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -60,6 +61,12 @@ data class AppUiState(
      */
     val rulePreview: List<Booking> = emptyList(),
     val rulePreviewLoading: Boolean = false,
+    /**
+     * Bekannte Empfänger aus dem Kern (#2401): Buchungen und Daueraufträge, in der Reihenfolge des
+     * Kerns. Leer im Demo-Modus — dort gibt es keinen eigenen Tresor, das Formular rechnet dann aus
+     * den Demodaten.
+     */
+    val knownRecipients: List<KnownRecipient> = emptyList(),
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /**
@@ -108,7 +115,11 @@ data class AppUiState(
     val totalBalanceCents get() = data.accounts.filter { it.id in scopedAccountIds }.sumOf { it.balanceCents }
 }
 
-class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewModel() {
+class AppViewModel(
+    private val core: CoreBridge = DefaultCoreBridge(),
+    /** Wo Tresorarbeit läuft (nativ, nicht auf dem Main-Thread). Tests geben hier einen eigenen Thread. */
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : ViewModel() {
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
@@ -128,8 +139,19 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
      * client does the same (`AppModel.swift`, `ownVault`), and it is what makes the core's own
      * rule application and paged reads reachable after the snapshot was taken. Dropped only by
      * [lock] — a background lock keeps it, because the vault stays unlocked there (#1428, 2.5).
+     * `@Volatile`: der Lesevorgang der Empfänger prüft das Handle auf `Dispatchers.IO` (#2536 review).
      */
+    @Volatile
     private var ownVault: OwnVault? = null
+
+    /**
+     * Hält Tresorwechsel und das Veröffentlichen der Empfänger auseinander (#2536 review):
+     * `adoptOwn`/`lock` laufen auf dem Main-Thread, der Lesevorgang auf `Dispatchers.IO`. Ohne
+     * gemeinsamen Halter kann der IO-Thread Tresor A prüfen und erst nach dem Wechsel zu B
+     * schreiben — und wenn sich der Zustand dabei nicht ändert (gleiche Momentaufnahme, leere
+     * Liste), sieht `_state.update` davon nichts.
+     */
+    private val recipientLock = Any()
     /** A background lock that arrived before the vault did (import still running). */
     private var pendingBackgroundLock = false
     /** Set in [onCleared]; a late import result must never resurrect a dead owner. */
@@ -174,20 +196,69 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
             return
         }
         // A second adoption (import after an unlock) must not leak the handle it replaces.
-        if (ownVault !== vault) closeOwnVault()
-        ownVault = vault
-        ownSnapshot = snapshot
-        // Two ways a lock arrives here: it was waiting for the vault (import in the background) or
-        // it is already set (`showOwnVault` hands back the cached snapshot). Both have to survive —
-        // only a successful prompt clears it.
-        val locked = pendingBackgroundLock
-        pendingBackgroundLock = false
-        _state.update {
-            it.copy(
-                vaultState = VaultState.Own, vaultMayHoldRealData = true, loading = false,
-                data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
-                backgroundLocked = locked || it.backgroundLocked,
-            )
+        // Handle und Zustand wechseln unter `recipientLock` (#2536 review): sonst kann der
+        // Lesevorgang der Empfänger Tresor A prüfen und erst nach dem Wechsel zu B schreiben.
+        synchronized(recipientLock) {
+            if (ownVault !== vault) closeOwnVault()
+            ownVault = vault
+            ownSnapshot = snapshot
+            // Two ways a lock arrives here: it was waiting for the vault (import in the background)
+            // or it is already set (`showOwnVault` hands back the cached snapshot). Both have to
+            // survive — only a successful prompt clears it.
+            val locked = pendingBackgroundLock
+            pendingBackgroundLock = false
+            _state.update {
+                it.copy(
+                    vaultState = VaultState.Own, vaultMayHoldRealData = true, loading = false,
+                    data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
+                    backgroundLocked = locked || it.backgroundLocked,
+                )
+            }
+        }
+        loadKnownRecipients(vault)
+    }
+
+    /**
+     * Die bekannten Empfänger aus dem Kern (#2401). Der Kern kennt Buchungen und Daueraufträge und
+     * entscheidet Reihenfolge und Verstecken; die App fragt einmal je geöffnetem Tresor statt bei
+     * jedem Tastendruck. Ein Fehler wird sichtbar: eine stille leere Liste sähe aus wie "kein
+     * Empfänger bekannt".
+     *
+     * Geprüft und geschrieben wird unter [recipientLock] (#2536 review): der Lesevorgang läuft auf
+     * `Dispatchers.IO`, der Tresorwechsel auf dem Main-Thread. Ohne gemeinsamen Halter konnte der
+     * IO-Thread Tresor A prüfen und erst nach dem Wechsel zu B schreiben — bei gleichen
+     * Momentaufnahmen merkt das auch `_state.update` nicht, weil der Zustand sich nicht ändert.
+     */
+    private fun loadKnownRecipients(vault: OwnVault?) {
+        if (vault == null) {
+            _state.update { it.copy(knownRecipients = emptyList()) }
+            return
+        }
+        viewModelScope.launch(ioDispatcher) {
+            val outcome = try {
+                Result.success(VaultSnapshotMapper.knownRecipients(vault.knownRecipients()))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(recipientLock) {
+                // Derselbe Halter, den `adoptOwn` und `lock` nehmen: Handle und Modus gehören zum
+                // Ergebnis, und dazwischen kann jetzt kein Wechsel mehr rutschen.
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { rows -> _state.update { it.copy(knownRecipients = rows) } },
+                    onFailure = { e ->
+                        // Ein Fehler wird sichtbar, aber nur im eigenen Tresor: im Demo-Modus sähe er
+                        // nach einem Problem der Demodaten aus.
+                        _state.update {
+                            it.copy(knownRecipients = emptyList(), error = errorText("Empfänger", e))
+                        }
+                    },
+                )
+            }
         }
     }
 
@@ -202,12 +273,19 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
      */
     private suspend fun loadDemo(onlyWhileNoRealData: Boolean) {
         val demo = withContext(Dispatchers.Default) { core.demoSnapshot() }
-        _state.update {
-            if (onlyWhileNoRealData && it.vaultMayHoldRealData) it.copy(loading = false)
-            else it.copy(
-                vaultState = VaultState.Demo, loading = false, data = demo,
-                scope = Scope.All, filter = BookingFilter(), search = "", error = null,
-            )
+        // Unter demselben Halter wie der Lesevorgang (#2536 review): sonst kann ein spätes Ergebnis
+        // des eigenen Tresors in den Demo-Zustand schreiben, weil der Wechsel zwischen Prüfung und
+        // Veröffentlichung läge.
+        synchronized(recipientLock) {
+            _state.update {
+                if (onlyWhileNoRealData && it.vaultMayHoldRealData) it.copy(loading = false)
+                else it.copy(
+                    vaultState = VaultState.Demo, loading = false, data = demo,
+                    // Die Empfänger gehören zum eigenen Tresor und nicht in die Demo (#2401).
+                    knownRecipients = emptyList(),
+                    scope = Scope.All, filter = BookingFilter(), search = "", error = null,
+                )
+            }
         }
     }
 
@@ -256,10 +334,14 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         // Order matters: the handle has to go before the state, because closing fails when the
         // core no longer answers and the lock must not depend on it. The vault file is replaced by
         // "Wiederherstellen" right after this call — an open handle would still hold it.
-        closeOwnVault()
-        ownSnapshot = null
-        pendingBackgroundLock = false
-        _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData) }
+        // Unter demselben Halter wie der Lesevorgang (#2536 review), damit ein spätes Ergebnis die
+        // gesperrte Liste nicht wieder füllt.
+        synchronized(recipientLock) {
+            closeOwnVault()
+            ownSnapshot = null
+            pendingBackgroundLock = false
+            _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData) }
+        }
     }
 
     /**
@@ -283,9 +365,13 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
      * (the screen it belonged to is already gone) and must not keep the lock from happening.
      */
     private fun closeOwnVault() {
-        val vault = ownVault
-        ownVault = null
-        if (vault != null) closeQuietly(vault)
+        synchronized(recipientLock) {
+            val vault = ownVault
+            ownVault = null
+            // Die Empfänger gehören zum geschlossenen Tresor (#2401) - nicht in den nächsten zeigen.
+            _state.update { it.copy(knownRecipients = emptyList()) }
+            if (vault != null) closeQuietly(vault)
+        }
     }
 
     private fun closeQuietly(vault: OwnVault) {

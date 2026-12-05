@@ -14,6 +14,7 @@ import uniffi.girocrab_core.ManualLoan as CoreManualLoan
 import uniffi.girocrab_core.StandingOrderInfo as CoreStandingOrder
 import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
 import uniffi.girocrab_core.AccountGroup as CoreGroup
 import uniffi.girocrab_core.BookingPage as CorePage
 import uniffi.girocrab_core.Category as CoreCategory
@@ -99,6 +100,13 @@ interface OwnVault : AutoCloseable {
 
     /** Bis zu [limit] der neuesten Buchungen, die die (noch ungespeicherte) Regel trifft. */
     fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking>
+
+    /**
+     * Alle bekannten Empfänger (`Vault::list_known_recipients`): Buchungen und Daueraufträge, eine
+     * Zeile je IBAN, in der Reihenfolge des Kerns, versteckte eingeschlossen — das Formular filtert
+     * selbst. Die App rechnet die Liste nicht nach (#2401).
+     */
+    fun knownRecipients(): List<CoreKnownRecipient>
 
     // ---- Schreibzugriffe (#1430) ----
     //
@@ -358,6 +366,12 @@ class NativeVaultOpener {
             // `previewRule-<hash>` with a plain `int`, and reflection refuses a boxed `UInt`.
             callWith("previewRule", rule, limit) as? List<CoreBooking>
                 ?: throw IllegalStateException("previewRule did not return a list")
+
+        @Suppress("UNCHECKED_CAST")
+        override fun knownRecipients(): List<CoreKnownRecipient> =
+            // leerer Filter: das Formular sucht selbst in der Liste, damit es nur einmal fragt
+            callWith("listKnownRecipients", "") as? List<CoreKnownRecipient>
+                ?: throw IllegalStateException("listKnownRecipients did not return a list")
 
         /**
          * The core returns `u32`; on the JVM that is a mangled method with a plain `int` return, so
