@@ -98,6 +98,30 @@ fn account(a: &Value) -> CoreResult<RemoteAccount> {
     })
 }
 
+/// Credit line of a card (`CurrentCreditLimit`, cents ≥ 0) in the card's currency (#2592).
+/// Display metadata only: an absent, unreadable or foreign-currency value is `None` and never
+/// fails the fetch. `AvailableCreditLimit` is what is left, so it is never used as the line.
+fn credit_limit(a: &Value, currency: &str) -> Option<i64> {
+    let limit = &a["CurrentCreditLimit"];
+    let (amount, code) = if limit.is_object() {
+        (&limit["Value"], text(&limit["Currency"], "Code"))
+    } else {
+        (limit, "")
+    };
+    if !code.is_empty() && !code.eq_ignore_ascii_case(currency) {
+        return None;
+    }
+    // the sign is checked before rounding: -0.001 would round to a valid 0 and wipe the stored line
+    let negative = amount.as_f64().is_some_and(|v| v < 0.0)
+        || amount
+            .as_str()
+            .is_some_and(|s| s.trim_start().starts_with('-'));
+    if negative {
+        return None;
+    }
+    crate::money::json_number_to_cents_rounded(amount).ok()
+}
+
 /// One booking; `None` for pending (pre-authorised) card payments, which the
 /// portal re-issues with a new id once they are booked.
 fn transaction(account_ref: &str, t: &Value) -> CoreResult<Option<RemoteTransaction>> {
@@ -194,6 +218,9 @@ pub(crate) fn snapshot(json: &str) -> CoreResult<FetchResult> {
             if let Some(tx) = transaction(&acc.external_ref, t)? {
                 out.transactions.push(tx);
             }
+        }
+        if let Some(cents) = credit_limit(&card["account"], &acc.currency) {
+            out.credit_limits.push((acc.external_ref.clone(), cents));
         }
         out.accounts.push(acc);
     }
@@ -916,6 +943,55 @@ mod tests {
         assert_eq!(t[1].purpose, "");
         assert_eq!(t[2].amount_cents, -2317);
         assert_eq!(t[2].purpose, "USD 25.00");
+    }
+
+    #[test]
+    fn credit_line_is_read_from_the_limit_field_and_leaves_the_balance_alone() {
+        let mut f = fixture();
+        f["cards"][0]["account"]["CurrentCreditLimit"] = eur(2500.0);
+        f["cards"][0]["account"]["AvailableCreditLimit"] = eur(2376.55);
+        let r = snapshot(&f.to_string()).unwrap();
+        assert_eq!(
+            r.credit_limits,
+            vec![("card:1234567890".to_string(), 250_000)]
+        );
+        assert_eq!(r.accounts[0].balance_cents, -12345);
+        // a bare number is accepted as well
+        f["cards"][0]["account"]["CurrentCreditLimit"] = json!(2500.5);
+        assert_eq!(
+            snapshot(&f.to_string()).unwrap().credit_limits[0].1,
+            250_050
+        );
+        // a reported zero is passed on (the store replaces the line, shown as no line)
+        f["cards"][0]["account"]["CurrentCreditLimit"] = eur(0.0);
+        assert_eq!(snapshot(&f.to_string()).unwrap().credit_limits[0].1, 0);
+    }
+
+    #[test]
+    fn missing_or_unreadable_credit_line_is_ignored_and_does_not_fail() {
+        let mut usd = eur(100.0);
+        usd["Currency"]["Code"] = json!("USD");
+        for bad in [
+            json!(null),
+            json!("viel"),
+            json!(1e30),
+            json!(-5),
+            json!(-0.001),
+            json!("-0.001"),
+            eur(-5.0),
+            eur(-0.001),
+            usd,
+        ] {
+            let mut f = fixture();
+            f["cards"][0]["account"]["CurrentCreditLimit"] = bad.clone();
+            let r = snapshot(&f.to_string()).unwrap_or_else(|_| panic!("{bad}"));
+            assert!(r.credit_limits.is_empty(), "{bad}");
+            assert_eq!(r.transactions.len(), 3, "{bad}");
+        }
+        // only the available amount: never taken as the line
+        let mut f = fixture();
+        f["cards"][0]["account"]["AvailableCreditLimit"] = eur(2376.55);
+        assert!(snapshot(&f.to_string()).unwrap().credit_limits.is_empty());
     }
 
     #[test]
