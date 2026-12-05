@@ -889,7 +889,7 @@ QtObject {
                 days.push(current)
             }
             current.bookings.push(b)
-            current.sum += b.amount_cents
+            current.sum += (b.shown_cents !== null && b.shown_cents !== undefined) ? b.shown_cents : b.amount_cents
         }
         dayGroups = days
         const items = []
@@ -3128,7 +3128,7 @@ QtObject {
     property int loanGeneration: 0
     function indexLoanLinks(links) {
         const m = {}
-        for (const l of links) if (m[l.transaction_id] === undefined) m[l.transaction_id] = l
+        for (const l of links) if (!l.part_uuid && m[l.transaction_id] === undefined) m[l.transaction_id] = l
         return m
     }
     /// Off the GUI thread (both calls walk every loan's bookings); the last call wins.
@@ -5335,7 +5335,7 @@ QtObject {
             ListFilters.clearAmount()
             MerchantFocus.sidebarChanged()
             searchTimer.stop()
-        } else if (["documents", "wealth", "planned", "directDebits"].includes(sidebarSelection) || DepotState.presentation !== "bookings") {
+        } else if (["documents", "wealth", "planned", "directDebits", "subscriptions"].includes(sidebarSelection) || DepotState.presentation !== "bookings") {
             sidebarSelection = "all"
         }
         revealTimer.bookingID = id
@@ -5420,6 +5420,7 @@ QtObject {
         case "vermoegen-sachwerte": sidebarSelection = "wealth"; wealthScope = "tangibles"; break
         case "geplant": case "planned": sidebarSelection = "planned"; break
         case "lastschriften": case "debits": sidebarSelection = "directDebits"; break
+        case "abos": case "subscriptions": sidebarSelection = "subscriptions"; break
         }
         const q = launchValue("--select")
         const account = q ? allAccounts.find(a => a.name.toLowerCase().includes(q)) : null

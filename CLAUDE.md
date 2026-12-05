@@ -97,7 +97,7 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
   Screenshot inventory for UI reviews (local, not CI): `python3 -I scripts/ui-shots.py macos|iphone|ipad [--only <view|kind-view>]` writes every row with
   a launch route, light and dark, to `build/ui-shots/<platform>/` with a `manifest.json`; exit 1 if an image is missing. macOS needs `swift build -q`;
   iPhone/iPad build the app (xcframework with the simulator slice) under a separate bundle id with announcements off and a fixed status bar.
-  Overview page with buttons to (re)generate: double-click `scripts/ui-shots.command` (or `ui-shots.py serve --open`); `ui-shots.py index|compare` build the HTML page without a server.
+  Overview page with buttons to (re)generate: double-click `scripts/ui-shots.command` (or `ui-shots.py serve --open`); `ui-shots.py index|compare` build the HTML page without a server; `ui-shots.py pdf` (button "Review-PDF" on the page, macOS only) writes `review.pdf` (high-res) and `review-klein.pdf` (under 25 MB) with one landscape page per screen.
 - **iOS/iPadOS navigation & simulator** (XCUITests in `GiroCrabApp/Xcode/UITests/`, not part of `swift test` and not in CI):
   - Run `scripts/ui-nav-check.sh [iphone|ipad|both] [NavigationTests/<test>]` after every change to the iOS/iPadOS root structure
     (`RootView.swift`: tab bar, split view, sidebar, detail sheet; `SidebarView.swift`; toolbar menus). It checks that the booking list, wealth, documents,
@@ -106,7 +106,7 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
     (helpers in `NavigationSupport.swift`).
   - Reach a page in the simulator without tapping (`simctl` cannot tap, a headless simulator has no window): launch with
     `--demo-seed --view <alle|vermoegen|vermoegen-cash|vermoegen-wertpapiere|vermoegen-sachwerte|belege|geplant|neu|lastschriften|abos|alltag|sparplaene>`; also
-    `--pick <merchant|document|asset|pending|split>`, `--demo-sheet` (`sidebar`: iPad with the sidebar open), `--demo-filter`, `--select <account>`, `--demo-sync` (TAN sheets), `--demo-settings` (`general|banks|merchants|security` also on
+    `--pick <merchant|document|asset|pending|split>`, `--demo-sheet` (`sidebar`: iPad with the sidebar open), `--demo-logos <duckduckgo|google>` (logo provider on), `--demo-filter`, `--select <account>`, `--demo-sync` (TAN sheets), `--demo-settings` (`general|banks|merchants|security` also on
     iOS/iPadOS; `documents|external` macOS only) (`LaunchOptions.swift`, `AppModel.swift`
     `initialView`). Anything else: write an XCUITest.
   - iPhone/iPad screenshots (before/after for PRs): recipe in `docs/ui-audit.md` › iPhone (separate bundle id, announcements off).

@@ -1330,7 +1330,7 @@ public final class AppModel {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 await self.reloadMandates()
-                if name == "mandate" { self.newMandate(); self.mandateDraft?.name = "Mia Beispiel"; self.mandateDraft?.iban = "DE89 3704 0044 0532 0130 00"
+                if name == "mandate" { self.newMandate(); self.mandateDraft?.name = "Mia Beispiel"; self.mandateDraft?.iban = "DE50 4306 0967 1001 2345 00"
                     self.mandateDraft?.reference = "M-2026-001"; self.mandateDraft?.amountText = "12,50"
                     self.mandateDraft?.purpose = "Mitgliedsbeitrag" }
                 else if name == "mandate-select" {
@@ -1388,7 +1388,7 @@ public final class AppModel {
         case "standing-order", "standing-order-confirm":
             newStandingOrder()
             standingDraft.name = "Stadtwerke München"
-            standingDraft.iban = BatchRow.grouped("DE89370400440532013000")
+            standingDraft.iban = BatchRow.grouped(ParsedPayment.demo.iban ?? "")
             standingDraft.amountText = Money.plain(8500)
             standingDraft.purpose = "Abschlag Strom Kd-Nr 482910"
             standingDraft.execDay = 3
@@ -1435,7 +1435,7 @@ public final class AppModel {
             guard let connection = connections.first else { break }
             let result: PayeeMatch = name == "payee-match" ? .match : name == "payee-close" ? .closeMatch : .noMatch
             payeeCheck = PendingPayeeCheck(connection: connection, check: PayeeCheck(
-                result: result, enteredName: "Stadtwerke Muenchen", iban: "DE89370400440532013000",
+                result: result, enteredName: "Stadtwerke Muenchen", iban: ParsedPayment.demo.iban ?? "",
                 bankName: result == .closeMatch ? "Stadtwerke München GmbH" : nil, reason: nil,
                 notice: result == .noMatch ? "Wenn Sie die Überweisung trotzdem freigeben, kann das Geld an einen anderen Empfänger gehen." : nil))
         case let n where n == "add-bank" || n.hasPrefix("add-bank:"):
@@ -1578,12 +1578,18 @@ public final class AppModel {
         return v
     }
 
+    /// `--demo-logos`: a demo vault starts with a logo provider set.
+    private func applyDemoLogos(_ v: Vault) {
+        if let provider = options.demoLogos { try? v.setSetting(key: "merchants.online_logos", value: provider) }
+    }
+
     private func adoptDemoVault(_ v: Vault, emptyVaultFallback: Bool = false) {
         demoIsEmptyVaultFallback = emptyVaultFallback
         resetSubscriptionState()
         cancelPsd2Enrollment()
         // pairs of the previous vault must not stay on screen
         closeDuplicates()
+        applyDemoLogos(v)
         vault = v
         accountsLoaded = false
         lockPreview = false
@@ -1644,6 +1650,7 @@ public final class AppModel {
             cancelPsd2Enrollment()
             // pairs of the own vault must not stay on screen over the demo
             closeDuplicates()
+            applyDemoLogos(v)
             vault = v
             accountsLoaded = false
             lockPreview = false

@@ -6,6 +6,7 @@
       ipad, iphone:  [--device NAME|UDID] [--app PFAD zu GiroCrab.app, sonst wird gebaut] [--orientation landscape|portrait] [--wait 40]
 
   python3 -I scripts/ui-shots.py index [DIR ...] [--out index.html]
+  python3 -I scripts/ui-shots.py pdf [DIR ...] [--out datei.pdf] [--max-px N] [--quality N]
   python3 -I scripts/ui-shots.py serve [--port 8765] [--open] [--dir DIR] [--bin PFAD] [--device NAME] [--app PFAD]
   python3 -I scripts/ui-shots.py compare VORHER NACHHER [--out compare.html] [--all]
   python3 -I scripts/ui-shots.py site [--ios] [--out DIR]   # Werbe-Screenshots (README, girocrab.de): scripts/site_shots.py
@@ -15,6 +16,11 @@
 `scripts/ui-shots.command` startet alles in einem Schritt) und startet über Knöpfe auf der Seite die Läufe für macOS,
 iPhone und iPad mit Fortschrittsanzeige; `--bin`, `--device` und `--app` gelten für diese Läufe. Es läuft höchstens ein
 Lauf, die Seite kann ihn abbrechen (wie Strg-C). Anfragen mit fremdem Host oder Origin werden abgewiesen.
+`pdf` schreibt ein Review-PDF (nur macOS: `sips` wandelt die Bilder in JPEG): je Screen eine Seite 1600 × 900 pt,
+oben hell, unten dunkel, die Plattformen nebeneinander, kein Umbruch mitten in einer Zeile. Es ist eine Datei zum
+Hochladen. Ohne Angaben entstehen zwei Dateien (`review.pdf` hochauflösend, `review-klein.pdf` klein), mit `--out`,
+`--max-px` oder `--quality` eine eigene. Auf der Seite von `serve` gibt es dafür den Knopf „Review-PDF“: er schreibt `review.pdf` (hochauflösend, ~53 MB, für
+Gemini bis 100 MB) und `review-klein.pdf` (~19 MB, für die GitHub-Discussion bis 25 MB) in den Bilderordner.
 `index` schreibt eine HTML-Seite mit allen Bildern der Ordner (Standard: `build/ui-shots/*`), nach Rang sortiert, hell
 und dunkel nebeneinander. `compare` stellt zwei Läufe (Ordner mit `manifest.json`) gegenüber, z. B. `main` und ein Branch,
 je ein Lauf mit `--out`; ohne `--all` nur Bilder, die sich unterscheiden. Beide Seiten verlinken die Bilder relativ.
@@ -31,7 +37,7 @@ Ein iOS-Bild gilt erst, wenn die App gestartet ist und der Bildschirm zweimal hi
 App danach noch läuft (abgestürzt = kein Bild). Der Simulator bleibt danach gestartet. Ein Abbruch mit Strg-C kann ein
 veraltetes manifest.json hinterlassen.
 """
-import argparse, datetime, hashlib, html, http.server, importlib.util, json, os, plistlib, re, shutil, struct, signal, subprocess, sys, tempfile, threading, time, urllib.parse
+import argparse, datetime, hashlib, html, http.server, importlib.util, json, os, plistlib, re, shutil, struct, signal, subprocess, sys, tempfile, threading, time, urllib.parse, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PNG_END = b"IEND\xaeB`\x82"
@@ -239,6 +245,14 @@ def prepare_simulator(platform, args, cleanup):
     return udid, {"device": name, "os": os_, "udid": udid, "landscape": landscape, "build": build_info(app)}
 
 
+def pane_selection(platform, r):
+    """Buchungslisten mit Inspektor-Spalte (macOS, iPad) zeigen immer dieselbe Buchung darin, nicht je nach Plattform eine oder keine.
+    Auf dem iPhone öffnete `--pick` den Inspektor als Sheet über der Liste, dort bleibt es ohne."""
+    if platform in ("macos", "ipad") and r["kind"] == "main" and r["focus"] in ("list", "header") and "--pick" not in r["launch"]:
+        return ["--pick", "rewe"]
+    return []
+
+
 def capture(platform, args):
     modes = list(dict.fromkeys(args.modes.split(",")))
     if not set(modes) <= set(MODES):
@@ -248,7 +262,7 @@ def capture(platform, args):
     if not chosen:
         print(f"keine Zeile für {platform} passt zu --only {args.only!r}", file=sys.stderr)
         return 1
-    todo = [dict(r, launch=r["launch"] + args.arg) if r["launch"] else r for r in chosen if r["launch"]]
+    todo = [dict(r, launch=r["launch"] + pane_selection(platform, r) + args.arg) if r["launch"] else r for r in chosen if r["launch"]]
     skipped = [f"{r['kind']}-{r['view']}" for r in chosen if not r["launch"]]
     if not todo:
         print(f"keine Zeile mit Startweg passt zu --only {args.only!r} (ohne Startweg: {', '.join(skipped)})", file=sys.stderr)
@@ -332,6 +346,9 @@ def capture(platform, args):
 
 # Ausschnitte des macOS-Hauptfensters (1440 × 900) als Anteile x, y, Breite, Höhe; Näherung für das Standardlayout
 FOCUS = {"sidebar": (0, 0, .23, 1), "list": (.228, .04, .762, .96), "header": (.228, .04, .762, .593), "inspector": (.775, .04, .225, .96)}
+
+# Seiten, auf denen nur ein Teil des Bildes zählt (die Seitenleiste ohne den Rest rechts): Ausschnitt je Plattform, Anteile x, y, Breite, Höhe
+PDF_CROP = {"sidebar": {"macos": FOCUS["sidebar"], "ipad": (0, 0, .265, 1)}}
 
 PAGE = """<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>%s</title>
 <style>:root{--bg:#f4f5f7;--fg:#1d2026;--mut:#5d6470;--card:#fff;--line:#d9dce2;--sec:#dde1e8;--secl:#98a1af;--bad:#b3261e;--acc:#1f6feb}
@@ -435,6 +452,10 @@ function handle(r){return r.json().then(s=>{if(r.ok||r.status===409)poll(s);else
 const g=menu("Neu erzeugen ▾"),note=document.createElement("div");note.className="s";note.textContent="Zeiten auf einem Apple M4 gemessen";g.append(note);
 const est={all:"etwa 20 bis 22 Min",macos:"etwa 4 Min",iphone:"etwa 8 Min, beim ersten Mal länger (App wird gebaut)",ipad:"etwa 10 Min, beim ersten Mal länger (App wird gebaut)"},names={all:"Alle drei",macos:"macOS",ipad:"iPad",iphone:"iPhone"};
 Object.keys(names).forEach(v=>{const b=document.createElement("button");b.dataset.run=v;b.onclick=()=>{g.parentNode.open=false;fetch("/api/run?platform="+v,{method:"POST",headers:J}).then(handle)};g.append(b)});
+const pb=document.createElement("button");pb.textContent="Review-PDF";pb.className="pdfb";pb.title="Eine Datei zum Hochladen: je Screen eine Seite (hell oben, dunkel unten, alle Plattformen nebeneinander)";
+pb.onclick=()=>{pb.disabled=true;stx.textContent="PDF wird erzeugt …";fetch("/api/pdf",{method:"POST",headers:J}).then(r=>r.json().then(s=>({ok:r.ok,s}))).then(({ok,s})=>{pb.disabled=false;stx.textContent="";
+if(!ok){const m=document.createElement("div");m.className="m";m.textContent="PDF nicht erzeugt: "+(s.error||"unbekannter Fehler");stx.append(m);return}
+s.files.forEach((f,i)=>{const a=document.createElement("a");a.href=f.url;a.target="_blank";a.textContent=f.url;stx.append(i?" · ":"",a," ("+f.label+", "+(f.bytes/1048576).toFixed(0)+" MB)")});stx.append(" · "+s.files[0].pages+" Seiten")}).catch(()=>{pb.disabled=false;stx.textContent="PDF nicht erzeugt: keine Antwort vom Server"})};bar2.append(pb);
 const c=document.createElement("button");c.textContent="Abbrechen";c.hidden=true;c.className="cancel";c.onclick=()=>fetch("/api/cancel",{method:"POST",headers:J});bar2.append(c);
 document.querySelectorAll(".scr").forEach(sc=>{const sec=sc.closest("section[data-p]"),side=sc.id.startsWith("sbs-");if(!sec&&!side)return;
 const ps=sec?[sec.dataset.p]:[...new Set([...sc.querySelectorAll("figure[data-pl]")].filter(f=>f.querySelector("img")||/noch nicht erzeugt|fehlgeschlagen/.test(f.textContent)).map(f=>f.dataset.pl))],only=sec?sc.id.slice(sec.dataset.p.length+1):sc.id.slice(4);
@@ -508,6 +529,12 @@ def order(shots):
     return sorted({(s["rank"], s["kind"], s["view"]) for s in shots})
 
 
+def sort_key(meta):
+    """Reihenfolge der Screens: Rang, Art, Reihenfolge der Tabelle."""
+    pos, kinds = {k: i for i, k in enumerate(meta)}, list(KIND_NAME)
+    return lambda r: (r[0], kinds.index(r[1]) if r[1] in kinds else 99, pos.get((r[1], r[2]), 999), r[2])
+
+
 def write_page(path, title, body):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix="page.", suffix=".tmp", dir=os.path.dirname(os.path.abspath(path)))
@@ -531,6 +558,8 @@ def why(row, pl, shot):
     if row is None:
         return "Steht nicht mehr in der Tabelle"
     if PLAT_TABLE[pl] not in row["platforms"]:
+        if row["exclusive"]:  # z. B. Einstellungen: Dokumente: im Code nur für macOS
+            return f"Gibt es auf {PLAT_NAME[pl]} nicht (nur auf {' und '.join(PLAT_NAME[k] for k, v in PLAT_TABLE.items() if v in row['platforms'])})"
         if row["launch"] and row["test"]:  # z. B. die Seitenleiste: auf dem iPhone nur der UI-Test öffnet sie
             return f"Auf {PLAT_NAME[pl]} aktuell nicht möglich: kein Startweg, nur per UI-Test erreichbar ({row['test']})"
         if row["launch"]:  # `platforms` nennt bei einem Startweg nur die Plattformen, auf denen er geprüft funktioniert
@@ -561,8 +590,6 @@ def index(dirs, out, empty_ok=False):
     out = out or os.path.join(ROOT, "build/ui-shots/index.html")
     base, body = os.path.dirname(os.path.abspath(out)), []
     meta = table_meta()
-    pos = {k: i for i, k in enumerate(meta)}
-    kinds = list(KIND_NAME)
     loaded = {}  # Plattform -> (Ordner, Manifest, gute Bilder, alle Einträge nach Name)
     for d in dirs:
         m, shots = load(d)
@@ -582,8 +609,7 @@ def index(dirs, out, empty_ok=False):
     if not dirs:
         body.append('<p class="s">Noch keine Bilder: oben „Neu erzeugen“ wählen.</p>')
 
-    def key(r):
-        return (r[0], kinds.index(r[1]) if r[1] in kinds else 99, pos.get((r[1], r[2]), 999), r[2])
+    key = sort_key(meta)
     universe = {(r["rank"], r["kind"], r["view"]) for r in meta.values()}
     for _, (_, _, shots, _) in loaded.items():
         universe |= set(order(shots.values()))
@@ -661,6 +687,211 @@ def compare(before, after, out, show_all):
             f'nachher: {html.escape(str(ma.get("repo_commit", "")))} ({html.escape(after)}) · {same} Bilder unverändert, nicht gezeigt</p>')
     write_page(out, "UI-Vergleich", head + "\n".join(body))
     return 0
+
+
+# ---- Review-PDF: ein Screen je Seite (Querformat), hell oben, dunkel unten, die Plattformen nebeneinander ----
+PDF_W, PDF_H, PDF_M, PDF_GAP = 1600, 900, 32, 18
+PDF_PROFILES = (("review.pdf", 1800, 92, "hochauflösend"), ("review-klein.pdf", 900, 85, "klein"))  # Datei, lange Bildseite in px, JPEG-Qualität, Name; ~53 MB (Gemini: bis 100) und ~19 MB (GitHub-Discussion: bis 25)
+PDF_AR_MISSING = 0.8  # Seitenverhältnis der Spalte einer Plattform ohne Bild: schmal, damit die Bilder daneben groß bleiben
+
+
+def jpeg_size(path):
+    """Breite und Höhe aus dem SOF-Block einer JPEG-Datei."""
+    with open(path, "rb") as f:
+        data = f.read()
+    i = 2
+    while i + 9 < len(data):
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        marker = data[i + 1]
+        if marker in (0xC0, 0xC1, 0xC2):
+            h, w = struct.unpack(">HH", data[i + 5:i + 9])
+            return w, h
+        i += 2 + struct.unpack(">H", data[i + 2:i + 4])[0]
+    raise ValueError(f"{path}: kein JPEG")
+
+
+def to_jpeg(png, dst, max_px, quality, crop=None):
+    """PNG nach JPEG (macOS `sips`), höchstens max_px an der langen Seite, nie hochskaliert; `crop` = Ausschnitt als Anteile (x, y, Breite, Höhe)."""
+    size = png_size(png) or [0, 0]
+    if crop:
+        cw, ch = round(size[0] * crop[2]), round(size[1] * crop[3])
+        oy, ox = round(size[1] * crop[1]), round(size[0] * crop[0])
+        if not oy and not ox:  # sips liest den Versatz 0 0 als „nicht angegeben“ und schneidet aus der Mitte aus
+            oy = 1
+        cmd = ["sips", "-c", str(ch), str(cw), "--cropOffset", str(oy), str(ox), png, "--out", dst + ".png"]
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        if p.returncode or not os.path.isfile(dst + ".png"):
+            sys.exit(f"sips konnte {png} nicht zuschneiden: {last_line(p)}")
+        png, size = dst + ".png", [cw, ch]
+    cmd = ["sips", "-s", "format", "jpeg", "-s", "formatOptions", str(quality)] + (["-Z", str(max_px)] if max(size) > max_px else []) + [png, "--out", dst]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if crop and os.path.exists(png):
+        os.remove(png)
+    if p.returncode or not os.path.isfile(dst):
+        sys.exit(f"sips konnte {png} nicht umwandeln: {last_line(p)}")
+    return jpeg_size(dst)
+
+
+def pdf_text(text):
+    """Text für einen PDF-String in Klammern (WinAnsi: Umlaute und „ “ – · gehen)."""
+    return text.encode("cp1252", "replace").replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+
+
+def pdf_width(text, size, bold=False):
+    return len(text) * size * (0.56 if bold else 0.52)  # Näherung für Helvetica
+
+
+def pdf_wrap(text, size, width):
+    lines, line = [], ""
+    for word in text.split():
+        if line and pdf_width(line + " " + word, size) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = f"{line} {word}".strip()
+    return lines + [line] if line else lines
+
+
+class PdfPage:
+    def __init__(self):
+        self.ops, self.images = [], []
+
+    def text(self, x, y, size, text, bold=False, gray=0.0, right=False):
+        if right:
+            x -= pdf_width(text, size, bold)
+        self.ops.append(b"BT /F%d %g Tf %g g %g %g Td (" % (2 if bold else 1, size, gray, x, y) + pdf_text(text) + b") Tj ET")
+
+    def box(self, x, y, w, h, dash=False):
+        self.ops.append(b"q 0.5 w 0.75 G " + (b"[4 3] 0 d " if dash else b"") + b"%g %g %g %g re S Q" % (x, y, w, h))
+
+    def image(self, obj, x, y, w, h):
+        self.images.append(obj)
+        self.ops.append(b"q %g 0 0 %g %g %g cm /Im%d Do Q" % (w, h, x, y, len(self.images)))
+        self.box(x, y, w, h)
+
+
+def pdf_write(path, pages, images):
+    """Schreibt ein PDF 1.4: `pages` sind PdfPage, `images` Name -> (jpeg-Bytes, Breite, Höhe)."""
+    objs = []
+
+    def add(body):
+        objs.append(body)
+        return len(objs)
+    add(b"")  # 1: Katalog
+    add(b"")  # 2: Seitenbaum
+    add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+    image_obj = {}
+    for name, (data, w, h) in images.items():
+        image_obj[name] = add(b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n" % (w, h, len(data)) + data + b"\nendstream")
+    kids = []
+    for page in pages:
+        content = zlib.compress(b"\n".join(page.ops))
+        c = add(b"<< /Filter /FlateDecode /Length %d >>\nstream\n" % len(content) + content + b"\nendstream")
+        xo = b" ".join(b"/Im%d %d 0 R" % (i + 1, image_obj[n]) for i, n in enumerate(page.images))
+        kids.append(add(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << %s >> >> >>" % (PDF_W, PDF_H, c, xo)))
+    objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
+    objs[1] = b"<< /Type /Pages /Count %d /Kids [%s] >>" % (len(kids), b" ".join(b"%d 0 R" % k for k in kids))
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for n, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % n + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix="review.", suffix=".tmp", dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(out)
+        os.replace(tmp, path)
+    finally:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+
+
+def screen_ranks(meta, loaded):
+    """Jeder Screen einmal, mit dem Rang der aktuellen Tabelle (sonst dem aus dem Manifest): ein inzwischen geänderter Rang gäbe sonst zwei Seiten."""
+    ranks = {(r["kind"], r["view"]): r["rank"] for r in meta.values()}
+    for _, (_, _, shots, _) in loaded.items():
+        for rank, kind, view in order(shots.values()):
+            ranks.setdefault((kind, view), rank)
+    return {(rank, kind, view) for (kind, view), rank in ranks.items()}
+
+
+def pdf(dirs, out, max_px=1800, quality=92):
+    """Review-PDF aus den Läufen: je Screen eine Seite 1600 × 900 pt, Zeile 1 hell, Zeile 2 dunkel, Spalten macOS | iPad | iPhone."""
+    if not shutil.which("sips"):
+        sys.exit("Das Review-PDF braucht macOS (`sips` wandelt die Bilder in JPEG um).")
+    if dirs is None:  # ohne Angabe die Läufe in build/ui-shots; eine leere Liste (der Server ohne Läufe) bleibt leer
+        dirs = [os.path.join(ROOT, "build/ui-shots", p) for p in PLAT_NAME if os.path.isfile(os.path.join(ROOT, "build/ui-shots", p, "manifest.json"))]
+    if not dirs:
+        sys.exit("keine Läufe: erst `ui-shots.py macos|ipad|iphone` ausführen")
+    out = out or os.path.join(ROOT, "build/ui-shots/review.pdf")
+    meta, loaded = table_meta(), {}
+    for d in dirs:
+        m, shots = load(d)
+        loaded[m.get("platform", os.path.basename(d))] = (d, m, shots, {x["name"]: x for x in m.get("shots", [])})
+    universe = screen_ranks(meta, loaded)
+    stand = " · ".join(f"{PLAT_NAME.get(pl, pl)} {m.get('repo_commit', '')} {when(m.get('created'))}" for pl, (_, m, _, _) in loaded.items())
+    pages, images = [], {}
+    with tempfile.TemporaryDirectory(prefix="girocrab-review-pdf.") as tmp:
+        def jpg(pl, shot, crop=None):
+            if shot["name"] + pl not in images:
+                dst = os.path.join(tmp, f"{pl}-{shot['name']}.jpg")
+                w, h = to_jpeg(os.path.join(loaded[pl][0], shot["file"]), dst, max_px, quality, crop)
+                with open(dst, "rb") as f:
+                    images[shot["name"] + pl] = (f.read(), w, h)
+                os.remove(dst)
+            return shot["name"] + pl
+        for rank, kind, view in sorted(universe, key=sort_key(meta)):
+            row = meta.get((kind, view))
+            if not any(f"{kind}-{view}-{mode}" in loaded[pl][2] for pl in loaded for mode in MODES):
+                continue  # nirgends ein Bild: keine Seite
+            page = PdfPage()
+            title = (row or {}).get("title") or view
+            page.text(PDF_M, PDF_H - 50, 28, title, bold=True)
+            page.text(PDF_W - PDF_M, PDF_H - 46, 13, f"{KIND_NAME.get(kind, kind)} · Rang {rank}", gray=0.4, right=True)
+            first = next((loaded[pl][2][f"{kind}-{view}-{mode}"] for pl in loaded for mode in MODES if f"{kind}-{view}-{mode}" in loaded[pl][2]), None)
+            page.text(PDF_M, PDF_H - 70, 10, f"{kind}-{view} · {first['source']} · {' '.join(first['launch'][1:])}", gray=0.4)
+            page.text(PDF_M, 14, 9, stand, gray=0.5)
+            page.text(PDF_W - PDF_M, 14, 9, f"Seite {len(pages) + 1}", gray=0.5, right=True)
+            # Spaltenbreite je Plattform: alle Bilder einer Zeile gleich hoch, beide Zeilen gleich
+            ar = {}
+            for pl in PLAT_NAME:
+                sizes = [s["pixels"] for mode in MODES if pl in loaded and (s := loaded[pl][2].get(f"{kind}-{view}-{mode}")) and s.get("pixels") and s["pixels"][1]]
+                crop = PDF_CROP.get((row or {}).get("focus"), {}).get(pl)
+                ar[pl] = max(w * (crop[2] if crop else 1) / (h * (crop[3] if crop else 1)) for w, h in sizes) if sizes else PDF_AR_MISSING
+            top, bottom = PDF_H - 86, 34
+            row_h = (top - bottom - PDF_GAP) / 2
+            h = min(row_h - 18, (PDF_W - 2 * PDF_M - 2 * PDF_GAP) / sum(ar.values()))
+            x0 = PDF_M + (PDF_W - 2 * PDF_M - (sum(ar.values()) * h + 2 * PDF_GAP)) / 2
+            for r, mode in enumerate(MODES):
+                y_top = top - r * (row_h + PDF_GAP)
+                x = x0
+                for pl in PLAT_NAME:
+                    w = ar[pl] * h
+                    page.text(x, y_top - 12, 11, f"{PLAT_NAME[pl]} · {MODE_NAME[mode]}", gray=0.35)
+                    shot = loaded[pl][2].get(f"{kind}-{view}-{mode}") if pl in loaded else None
+                    if shot:
+                        key = jpg(pl, shot, PDF_CROP.get((row or {}).get("focus"), {}).get(pl))
+                        _, iw, ih = images[key]
+                        dw, dh = (w, w * ih / iw) if w * ih / iw <= h else (h * iw / ih, h)
+                        page.image(key, x, y_top - 18 - dh, dw, dh)
+                    else:
+                        page.box(x, y_top - 18 - h, w, h, dash=True)
+                        reason = why(row, pl, loaded[pl][3].get(f"{kind}-{view}-{mode}") if pl in loaded else None)
+                        for i, line in enumerate(pdf_wrap(reason, 12, w - 24)):  # linksbündig: die Breite ist nur geschätzt, Zentrieren säße schief
+                            page.text(x + 12, y_top - 18 - 24 - i * 15, 12, line, gray=0.4)
+                    x += w + PDF_GAP
+            pages.append(page)
+        if not pages:
+            sys.exit("keine Bilder in den Läufen")
+        pdf_write(out, pages, images)
+    print(out)
+    return len(pages)
 
 
 def serve(port, passthrough, root=None, open_page=False):
@@ -754,6 +985,24 @@ def serve(port, passthrough, root=None, open_page=False):
                             p.send_signal(signal.SIGINT)
                     status = dict(job)
                 return self.reply(200, status)
+            if url.path == "/api/pdf":
+                with lock:
+                    if job["running"] or box.get("pdf"):
+                        return self.reply(409, {"error": "ein Lauf oder ein PDF ist noch in Arbeit"})
+                    box["pdf"] = True
+                try:
+                    dirs = [os.path.join(root, n) for n in TABLE_NAME if os.path.isfile(os.path.join(root, n, "manifest.json"))]
+                    files = []
+                    for name, max_px, quality, label in PDF_PROFILES:
+                        out = os.path.join(root, name)
+                        pages = pdf(dirs, out, max_px, quality)
+                        files.append({"url": name, "label": label, "pages": pages, "bytes": os.path.getsize(out)})
+                    return self.reply(200, {"files": files})
+                except (SystemExit, Exception) as e:  # kein Lauf, kein sips …: als Text zurück, der Server läuft weiter
+                    return self.reply(500, {"error": str(e.code if isinstance(e, SystemExit) else e)})
+                finally:
+                    with lock:
+                        box["pdf"] = False
             q = urllib.parse.parse_qs(url.query)
             platform, only = q.get("platform", [""])[0], q.get("only", [""])[0]
             platforms = list(TABLE_NAME) if platform == "all" else [platform]
@@ -763,7 +1012,7 @@ def serve(port, passthrough, root=None, open_page=False):
             if not todo:
                 return self.reply(404, {"error": "keine passende Zeile"})
             with lock:
-                if job["running"]:
+                if job["running"] or box.get("pdf"):  # während das PDF entsteht, dürfen keine Bilder ersetzt werden
                     return self.reply(409, dict(job))
                 box["cancel"] = False
                 box["p"] = None
@@ -810,6 +1059,19 @@ def main():
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         sys.exit(mod.main(sys.argv[2:], prog="ui-shots.py site"))
+    if len(sys.argv) > 1 and sys.argv[1] == "pdf":
+        ap = argparse.ArgumentParser(prog="ui-shots.py pdf")
+        ap.add_argument("dirs", nargs="*")
+        ap.add_argument("--out")
+        ap.add_argument("--max-px", type=int, help="lange Bildseite höchstens so viele Pixel (Standard 1800; auf der Seite sind die Bilder etwa 380 pt hoch)")
+        ap.add_argument("--quality", type=int, help="JPEG-Qualität 1–100 (Standard 92)")
+        a = ap.parse_args(sys.argv[2:])
+        if a.out or a.max_px or a.quality:  # eigene Werte: eine Datei
+            pdf(a.dirs or None, a.out, a.max_px or 1800, a.quality or 92)
+        else:  # ohne Angaben dieselben zwei Dateien wie der Knopf
+            for name, max_px, quality, _ in PDF_PROFILES:
+                pdf(a.dirs or None, os.path.join(ROOT, "build/ui-shots", name), max_px, quality)
+        sys.exit(0)
     if len(sys.argv) > 1 and sys.argv[1] in ("index", "compare"):
         ap = argparse.ArgumentParser(prog=f"ui-shots.py {sys.argv[1]}")
         if sys.argv[1] == "index":

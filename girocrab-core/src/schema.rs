@@ -104,7 +104,9 @@
 //! - 55: crypto purchase prices unrounded (#1836): `crypto_positions.purchase_price_eur`
 //!   replaces the whole cents of `purchase_price_cents`.
 //! - 56: credit line of a card (#1143): `accounts.credit_limit_cents`, device-local.
-//! - 57: repair (#2610): pairs of step 50 whose MT940 row carries the SEPA purpose code
+//! - 57: loan links on split parts (#2345): `loan_links.part_uuid` ('' = whole booking),
+//!   primary key `(transaction_id, part_uuid)`.
+//! - 58: repair (#2610): pairs of step 50 whose MT940 row carries the SEPA purpose code
 //!   in front of its purpose (`OTHR text`, camt: `text` with `purpose_code` `OTHR`,
 //!   #2278) become one row (`connectors::merge_coded_duplicates`), merged like
 //!   step 50. Only pairs whose purposes match once that code is removed.
@@ -180,7 +182,8 @@ const STEPS: &[Step] = &[
     Step::Hook(advanzia_hold_stamp), // 54 (#2284)
     Step::Hook(crate::crypto::unrounded_purchase_price), // 55 (#1836)
     Step::Hook(account_credit_limit), // 56 (#1143)
-    Step::Hook(crate::connectors::merge_coded_duplicates), // 57: repair (#2610)
+    Step::Hook(loan_link_parts), // 57 (#2345)
+    Step::Hook(crate::connectors::merge_coded_duplicates), // 58: repair (#2610)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1091,6 +1094,37 @@ CREATE TABLE loan_links (
 CREATE INDEX loan_links_loan ON loan_links(loan_account_id);
 "#;
 
+/// Step 57 (#2345): optional split-part identity (`part_uuid`, '' = whole booking),
+/// edit timestamp (`updated_ms`) for bidirectional sync-merge ordering, and composite
+/// primary key `(transaction_id, part_uuid)` on `loan_links`. Rebuilds `loan_links`
+/// identically for fresh and upgraded vaults. Idempotent.
+fn loan_link_parts(conn: &Connection) -> CoreResult<()> {
+    if has_column(conn, "main", "loan_links", "part_uuid")? {
+        if !has_column(conn, "main", "loan_links", "updated_ms")? {
+            conn.execute_batch(
+                "ALTER TABLE loan_links ADD COLUMN updated_ms INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
+        return Ok(());
+    }
+    conn.execute_batch(
+        "CREATE TABLE loan_links_v57 (
+             transaction_id  INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+             part_uuid       TEXT    NOT NULL DEFAULT '',
+             loan_account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+             source          TEXT    NOT NULL DEFAULT 'manual',
+             updated_ms      INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY (transaction_id, part_uuid)
+         );
+         INSERT INTO loan_links_v57(transaction_id, part_uuid, loan_account_id, source, updated_ms)
+             SELECT transaction_id, '', loan_account_id, source, 0 FROM loan_links;
+         DROP TABLE loan_links;
+         ALTER TABLE loan_links_v57 RENAME TO loan_links;
+         CREATE INDEX loan_links_loan ON loan_links(loan_account_id);",
+    )?;
+    Ok(())
+}
+
 /// Step 53: field stamp for corrected imported order/refund amounts.
 fn booking_amount_stamp(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "transactions", "amount_ms")? {
@@ -1248,10 +1282,10 @@ fn account_kind_groups(conn: &Connection) -> CoreResult<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn schema_at(version: usize) -> Connection {
+    pub(crate) fn schema_at(version: usize) -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys=ON").unwrap();
         for step in &STEPS[..version] {
@@ -1416,12 +1450,12 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 57);
+        assert_eq!(SCHEMA_VERSION, 58);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
     /// MT940 purpose starts with the purpose code (#2278): opening it runs step
-    /// 57, which merges the pair; the category set on the MT940 row moves.
+    /// 58, which merges the pair; the category set on the MT940 row moves.
     #[test]
     fn opening_an_older_vault_merges_a_pair_split_by_the_purpose_code() {
         let dir = crate::test_support::TempDir::new("switch-repair-coded");

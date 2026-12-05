@@ -1319,6 +1319,15 @@ fn english(de: &str) -> Option<&'static str> {
         "Scalable: {0} Buchung(en) mit unlesbarem Datum wurden nicht übernommen. Falls Umsätze fehlen, bitte melden." => {
             "Scalable: {0} booking(s) with an unreadable date were not imported. Please report if transactions are missing."
         }
+        "Scalable Capital: Ratenlimit beim Laden der Transaktionsdetails erreicht – offene Details werden in späteren Abrufen portionsweise nachgeladen." => {
+            "Scalable Capital: rate limit reached while loading transaction details – remaining details will be fetched in batches on later syncs."
+        }
+        "Scalable Capital: Anmeldung vorübergehend abgelehnt – offene Details werden später nachgeladen." => {
+            "Scalable Capital: sign-in temporarily rejected – remaining details will be fetched later."
+        }
+        "Scalable Capital: {0} Transaktionsdetail(s) konnten nicht geladen werden – offene Details werden in späteren Abrufen erneut versucht." => {
+            "Scalable Capital: {0} transaction detail(s) could not be loaded – remaining details will be retried on later syncs."
+        }
         "Scalable Capital: Anmeldung konnte nicht gestartet werden ({0}: {1})." => {
             "Scalable Capital: could not start the login ({0}: {1})."
         }
@@ -2088,6 +2097,8 @@ fn english(de: &str) -> Option<&'static str> {
             "The interest rate must be between 0 and 30 %."
         }
         "Darlehen {0}" => "loan {0}",
+        "Teilbuchung {0}" => "split part {0}",
+        "Bitte eine Teilbuchung angeben." => "Please specify a split part.",
         "Buchungen eines Darlehenskontos lassen sich keinem anderen Darlehen zuordnen." => {
             "Transactions of a loan account can't be assigned to another loan."
         }
@@ -2401,6 +2412,10 @@ fn english(de: &str) -> Option<&'static str> {
         "Logos in der Depotansicht" => "Logos in the portfolio view",
         "1 = Wertpapierpositionen zeigen ihr Logo, sofern ein Logo-Anbieter eingestellt ist. 0 = nur das Symbol der Anlageklasse. Standard: 1." => {
             "1 = securities positions show their logo if a logo provider is set. 0 = only the asset class symbol. Default: 1."
+        }
+        "Bank-Logos in der Seitenleiste" => "Bank logos in the sidebar",
+        "1 = Konten zeigen in der Seitenleiste das Logo ihrer Bank statt des Symbols, sofern ein Logo-Anbieter eingestellt ist und die Bank bekannt ist; nicht in der Ansicht „Nach Bank“, dort trägt der Kopf das Logo. 0 = das Symbol des Kontos. Standard: 1." => {
+            "1 = accounts show the logo of their bank instead of their symbol in the sidebar if a logo provider is set and the bank is known; not when grouped by bank, where the group header carries the logo. 0 = the account's symbol. Default: 1."
         }
         "Zeitraum beim ersten Abruf" => "Period of the first fetch",
         "max = so weit Bank und Anbindung es zulassen, sonst Anzahl Tage. Gilt für neue Zugänge und Konten ohne Umsätze." => {

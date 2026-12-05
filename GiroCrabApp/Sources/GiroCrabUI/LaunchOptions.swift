@@ -103,6 +103,9 @@ public struct LaunchOptions: Sendable {
     /// ("transfer-confirm": its review step, "transfer-girocode": its GiroCode step,
     /// "transfer-clipboard": the empty form with the clipboard banner, "transfer-recipients":
     /// "Empfänger verwalten" over the form, "transfer-suggestions": the known recipients under the name)
+    /// `--demo-logos <duckduckgo|google>`: the demo vault loads logos from that provider (screenshots of logos;
+    /// off by default, as in every vault).
+    public var demoLogos: String?
     public var demoSheet: String?
     /// `demoSheet` without the `report:` prefix (#384): `--demo-sheet report:transfer`
     /// opens the same sheet as `--demo-sheet transfer`, with the bug report over it.
@@ -152,6 +155,12 @@ public struct LaunchOptions: Sendable {
         merchantList = arguments.contains("--merchant-list")
         evalSuggestions = arguments.firstIndex(of: "--eval-suggestions").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
         inspectorEdit = arguments.contains("--demo-inspector-edit")
+        if let i = arguments.firstIndex(of: "--demo-logos"), i + 1 < arguments.count,
+           ["duckduckgo", "google"].contains(arguments[i + 1].lowercased()) {
+            demoLogos = arguments[i + 1].lowercased()
+        } else {
+            demoLogos = nil
+        }
         if let i = arguments.firstIndex(of: "--demo-sheet"), i + 1 < arguments.count {
             demoSheet = arguments[i + 1].lowercased()
         } else {

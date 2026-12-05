@@ -581,6 +581,7 @@ mod tests {
     fn link_summary_counts_by_source() {
         let l = |t, loan, by_rule| LoanLink {
             transaction_id: t,
+            part_uuid: String::new(),
             loan_account_id: loan,
             by_rule,
         };

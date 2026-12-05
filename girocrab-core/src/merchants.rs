@@ -2219,7 +2219,7 @@ mod tests {
         );
         assert_eq!(
             MerchantResolver::resolve("Core Stoxx Europe 600 EUR (Acc)", "").domain,
-            "amundi.de"
+            "amundi.com"
         );
         assert_eq!(
             MerchantResolver::resolve("ALDI TALK", "").domain,
@@ -2313,6 +2313,18 @@ mod tests {
         assert_eq!(key("Stadtsparkasse Muenchen"), "sparkasse");
         assert_eq!(key("Kreissparkasse Koeln"), "sparkasse");
         assert_eq!(key("Sparkasse Hannover"), "sparkasse");
+    }
+
+    #[test]
+    fn shell_needle_is_a_whole_word() {
+        // #2590: "Shelly" (smart-home devices) is not the fuel brand Shell.
+        let key = |cp: &str, pu: &str| resolve_merchant(cp.into(), pu.into()).key;
+        assert_ne!(key("Shelly", ""), "shell");
+        assert_ne!(key("Shelly Europe Ltd", "Bestellung 4711"), "shell");
+        assert_ne!(key("Max Muster", "Shelly Plus 1PM"), "shell");
+        assert_eq!(key("SHELL 12345 Station", ""), "shell");
+        assert_eq!(key("Shell Deutschland GmbH", ""), "shell");
+        assert_eq!(key("Shell Recharge Solutions", ""), "shell-recharge");
     }
 
     #[test]

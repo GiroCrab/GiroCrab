@@ -23,7 +23,7 @@ pub(crate) fn merge_switched_duplicates(conn: &Connection) -> CoreResult<()> {
     merge_pairs(conn, false)
 }
 
-/// Schema step 57 (#2610): the pairs step 50 could not find because the MT940
+/// Schema step 58 (#2610): the pairs step 50 could not find because the MT940
 /// row carries the SEPA purpose code in front of its purpose (`OTHR text`)
 /// where camt names it apart (#2278). Merged like step 50, but only a pair
 /// whose purposes match once that code is removed: two real, identical
@@ -78,7 +78,7 @@ fn merge_pairs(conn: &Connection, coded: bool) -> CoreResult<()> {
     for (_, account_id, t) in &camt {
         let mut ids = Vec::new();
         for (id, _) in switched_source_candidates(conn, *account_id, t, &HashSet::new())? {
-            // step 57: only a row that matched by removing the code, and
+            // step 58: only a row that matched by removing the code, and
             // by the counterparty, not by the fallback for nameless MT940 rows
             let (purpose, party) = stored.query_row([id], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
@@ -107,11 +107,18 @@ fn merge_pairs(conn: &Connection, coded: bool) -> CoreResult<()> {
 /// Whether the MT940 row `id` carries data that [`merge_into`] does not move:
 /// links, split parts, or a newer split edit that removed the parts the camt
 /// row `camt` still has (a sync merge would take that empty list).
-/// Step 57 (`coded`) also keeps an MT940 row with a linked receipt, which
+/// Step 58 (`coded`) also keeps an MT940 row with a linked receipt, which
 /// [`merge_into`] does not move; step 50 checks it as it shipped.
 fn fixed_data(conn: &Connection, id: i64, camt: i64, coded: bool) -> CoreResult<bool> {
+    // step 50 runs before step 51 creates `document_links`: name it only in step 58
+    let linked = if coded {
+        " OR EXISTS (SELECT 1 FROM document_links WHERE booking_id = ?1 AND deleted_ms IS NULL)"
+    } else {
+        ""
+    };
     Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)
              OR EXISTS (SELECT 1 FROM booking_documents WHERE booking_id = ?1)
              OR EXISTS (SELECT 1 FROM refund_links
                          WHERE (refund_id = ?1 OR original_id = ?1) AND deleted_ms IS NULL)
@@ -119,10 +126,9 @@ fn fixed_data(conn: &Connection, id: i64, camt: i64, coded: bool) -> CoreResult<
                          WHERE payment_id = ?1 OR source_id = ?1)
              OR ((SELECT splits_ms FROM transactions WHERE id = ?1)
                      > (SELECT splits_ms FROM transactions WHERE id = ?2)
-                 AND EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id = ?2))
-             OR (?3 AND EXISTS (SELECT 1 FROM document_links
-                                 WHERE booking_id = ?1 AND deleted_ms IS NULL))",
-        params![id, camt, coded],
+                 AND EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id = ?2)){linked}"
+        ),
+        params![id, camt],
         |r| r.get(0),
     )?)
 }
@@ -202,11 +208,20 @@ fn merge_into(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
     // One loan link per booking: a user decision of `from` (manual link or
     // exclusion) replaces an automatic rule link of `to`; of two user
     // decisions, `to`'s stays.
-    conn.execute(
-        "DELETE FROM loan_links WHERE transaction_id = ?2 AND source = 'rule'
-            AND EXISTS (SELECT 1 FROM loan_links WHERE transaction_id = ?1 AND source != 'rule')",
-        params![from, to],
-    )?;
+    // Step 50 runs before step 57 adds `loan_links.part_uuid` (#2345).
+    if crate::schema::has_column(conn, "main", "loan_links", "part_uuid")? {
+        conn.execute(
+            "DELETE FROM loan_links WHERE transaction_id = ?2 AND part_uuid = '' AND source = 'rule'
+                AND EXISTS (SELECT 1 FROM loan_links WHERE transaction_id = ?1 AND part_uuid = '' AND source != 'rule')",
+            params![from, to],
+        )?;
+    } else {
+        conn.execute(
+            "DELETE FROM loan_links WHERE transaction_id = ?2 AND source = 'rule'
+                AND EXISTS (SELECT 1 FROM loan_links WHERE transaction_id = ?1 AND source != 'rule')",
+            params![from, to],
+        )?;
+    }
     conn.execute(
         "UPDATE OR IGNORE loan_links SET transaction_id = ?2 WHERE transaction_id = ?1",
         params![from, to],
@@ -262,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn step_57_keeps_an_mt940_row_with_a_linked_receipt() {
+    fn step_58_keeps_an_mt940_row_with_a_linked_receipt() {
         let conn = vault();
         let mt940 = coded_pair(&conn, "OTHR Miete Dezember", "Miete Dezember", "OTHR");
         conn.execute(
@@ -275,9 +290,9 @@ mod tests {
     }
 
     /// The fallback that pairs a nameless MT940 row by the other fields alone
-    /// stays for fetches; step 57 needs the same counterparty.
+    /// stays for fetches; step 58 needs the same counterparty.
     #[test]
-    fn step_57_keeps_a_pair_without_the_same_counterparty() {
+    fn step_58_keeps_a_pair_without_the_same_counterparty() {
         let conn = vault();
         let mt940 = coded_pair(&conn, "OTHR Miete Dezember", "Miete Dezember", "OTHR");
         conn.execute(
@@ -298,9 +313,9 @@ mod tests {
     }
 
     /// #2404: two real, identical bookings under a reused camt reference are
-    /// `camt:R` + `c…` with the same purpose; step 57 leaves them alone.
+    /// `camt:R` + `c…` with the same purpose; step 58 leaves them alone.
     #[test]
-    fn identical_bookings_with_the_same_purpose_stay_for_step_57() {
+    fn identical_bookings_with_the_same_purpose_stay_for_step_58() {
         let conn = vault();
         coded_pair(&conn, "Kartenentgelt", "Kartenentgelt", "OTHR");
         merge_coded_duplicates(&conn).unwrap();
@@ -497,6 +512,36 @@ mod tests {
             )
             .unwrap();
         assert_eq!(links, (c, c));
+    }
+
+    /// #2345: step 50 (`merge_switched_duplicates`) runs before step 57 adds `loan_links.part_uuid`;
+    /// upgrading a schema-49 vault with a switch duplicate pair and loan links must succeed.
+    #[test]
+    fn pre_v50_upgrade_merges_switch_duplicates_before_part_uuid_exists() {
+        let mut conn = crate::schema::tests::schema_at(49);
+        conn.execute_batch(
+            "INSERT INTO account_groups(id, name) VALUES (1, 'G');
+             INSERT INTO accounts(id, group_id, external_ref, name) VALUES
+               (1, 1, 'a', 'Giro'), (2, 1, 'l', 'Darlehen'), (3, 1, 'k', 'Kredit');",
+        )
+        .unwrap();
+        let m = mt940(&conn, 1);
+        let c = camt(&conn, "R1");
+        conn.execute_batch(&format!(
+            "INSERT INTO loan_links(transaction_id, loan_account_id, source)
+                 VALUES ({m}, 2, 'manual'), ({c}, 3, 'rule');"
+        ))
+        .unwrap();
+        crate::schema::migrate(&mut conn).unwrap();
+        assert_eq!(live(&conn), [c]);
+        let row: (i64, String, i64, String) = conn
+            .query_row(
+                "SELECT transaction_id, part_uuid, loan_account_id, source FROM loan_links",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (c, String::new(), 2, "manual".into()));
     }
 
     /// The camt row only has an automatic rule link; the MT940 row carries the

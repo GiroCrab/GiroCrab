@@ -1,10 +1,11 @@
 //! Known recipients of a transfer (#881, #978): who the outgoing bookings went to, one entry per
-//! IBAN under its most used name, the most recently used first.
+//! IBAN under its most used name, the most recently used first. A payee of a standing order counts
+//! as well, so an order whose first payment is still ahead is already offered (#2401).
 //!
-//! There is no stored recipient list: every entry comes from the bookings. "Nicht mehr
-//! vorschlagen" therefore hides an IBAN (`hidden_recipients`) instead of deleting anything; its
-//! bookings stay. Showing it again keeps the row with `hidden = 0`, so the vault merge carries
-//! that change to the other devices too (newest change wins).
+//! There is no stored recipient list: every entry comes from the bookings and the standing orders.
+//! "Nicht mehr vorschlagen" therefore hides an IBAN (`hidden_recipients`) instead of deleting
+//! anything; its bookings stay. Showing it again keeps the row with `hidden = 0`, so the vault merge
+//! carries that change to the other devices too (newest change wins).
 //!
 //! The list is read once per state of the data (`vault::cache`): the form asks on every
 //! keystroke, and the read goes over every outgoing booking.
@@ -97,8 +98,12 @@ fn build(rows: Vec<(String, String, u32, String)>, hidden: &HashSet<String>) -> 
         .collect();
     entries.sort_by(|a, b| {
         let (a, b) = (&a.recipient, &b.recipient);
-        b.last_used
-            .cmp(&a.last_used)
+        // Payees the app has paid come first; a standing order that has not paid yet must not head
+        // the list under a start date in the future (#2401). Within each group the same order.
+        b.times_used
+            .min(1)
+            .cmp(&a.times_used.min(1))
+            .then(b.last_used.cmp(&a.last_used))
             .then(b.times_used.cmp(&a.times_used))
             .then(a.iban.cmp(&b.iban))
     });
@@ -115,11 +120,46 @@ const READ: &str = "SELECT counterparty_iban, counterparty, count(*), MAX(bookin
 /// The rows [`build`] folds, and the hidden IBANs.
 type Read = (Vec<(String, String, u32, String)>, HashSet<String>);
 
+/// Payees of the standing orders (#2401): an order whose payment has not been booked yet is still a
+/// known recipient, and the transfer form has to offer it like one. Live accounts only; the order's
+/// `last_date`, else its first one, sorts like a booking date. `0` uses: the order alone counts no
+/// booking, so it never outranks a payee the app has actually paid.
+const READ_ORDERS: &str = "SELECT s.recipient_iban, s.recipient_name, 0,
+        COALESCE(s.last_date, s.first_date)
+    FROM standing_orders s JOIN accounts a ON a.id = s.account_id
+    WHERE a.deleted_ms IS NULL AND s.recipient_iban <> '' AND s.recipient_name <> ''";
+
 fn read(conn: &Connection) -> CoreResult<Read> {
-    let rows = conn
+    let mut rows: Vec<(String, String, u32, String)> = conn
         .prepare(READ)?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, u32>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
         .collect::<Result<Vec<_>, _>>()?;
+    // Only the IBANs the bookings do not know: an IBAN that was paid stays under the names it was
+    // paid under, the order does not add a second name to it (#2401).
+    let paid: HashSet<String> = rows.iter().map(|(iban, ..)| normalize_iban(iban)).collect();
+    let orders = conn
+        .prepare(READ_ORDERS)?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, u32>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<(String, String, u32, String)>, _>>()?;
+    rows.extend(
+        orders
+            .into_iter()
+            .filter(|(iban, ..)| !paid.contains(&normalize_iban(iban))),
+    );
     let hidden = conn
         .prepare("SELECT iban FROM hidden_recipients WHERE hidden = 1")?
         .query_map([], |r| r.get(0))?

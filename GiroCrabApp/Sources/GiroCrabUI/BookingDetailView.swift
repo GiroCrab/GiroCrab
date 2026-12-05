@@ -226,9 +226,13 @@ struct ReceiptCard: View {
                 Button {
                     model.selectedBookingID = source.id
                 } label: {
-                    Label("Erstattung zu: \(source.items)", systemImage: "arrow.uturn.backward")
-                        .sensitive()
-                        .appFont(.caption)
+                    Label {
+                        source.items.isEmpty ? Text("Zur erstatteten Bestellung springen") : Text("Erstattung zu: \(source.items)")
+                    } icon: {
+                        Image(systemName: "arrow.uturn.backward")
+                    }
+                    .sensitive()
+                    .appFont(.caption)
                 }
                 .buttonStyle(.borderless)
                 .foregroundStyle(Theme.accent)

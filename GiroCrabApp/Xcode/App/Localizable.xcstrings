@@ -2726,6 +2726,17 @@
         }
       }
     },
+    "(Regel)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(rule)"
+          }
+        }
+      }
+    },
     "(verknüpft)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2733,6 +2744,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "(linked)"
+          }
+        }
+      }
+    },
+    "(von Hand)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(by hand)"
           }
         }
       }
@@ -5970,6 +5992,17 @@
         }
       }
     },
+    "Antippen, um diesen Eintrag zu behalten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tap to keep this entry"
+          }
+        }
+      }
+    },
     "Anwendung für diesen Bankzugang gespeichert. Beim nächsten Abruf ist eine neue Zustimmung nötig." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6541,6 +6574,17 @@
         }
       }
     },
+    "Aus dem Datenimport" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "From the data import"
+          }
+        }
+      }
+    },
     "Aus dem Datum und dem Turnus berechnet GiroCrab die nächste Zahlung. Eine Notiz trägst du danach in der rechten Spalte ein." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6559,6 +6603,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Calculated from the cost price"
+          }
+        }
+      }
+    },
+    "Aus dem Postfach abrufen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch from mailbox"
           }
         }
       }
@@ -7496,6 +7551,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Search bank, bank code or IBAN…"
+          }
+        }
+      }
+    },
+    "Bank-Logos in der Seitenleiste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank Logos in the Sidebar"
+          }
+        }
+      }
+    },
+    "Bankabruf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank fetch"
+          }
+        }
+      }
+    },
+    "Bankabruf (zweite Kennung)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank fetch (second ID)"
           }
         }
       }
@@ -10118,6 +10206,17 @@
         }
       }
     },
+    "Buchungsart-Filter in der Mitte anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Transaction Type Filter in the Middle"
+          }
+        }
+      }
+    },
     "Buchungsdichte" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12567,6 +12666,17 @@
         }
       }
     },
+    "Die Bank bietet Kontoauszüge nur im Postfach ihres Online-Bankings an. „Aus dem Postfach abrufen“ öffnet es; jedes dort heruntergeladene PDF landet beim Konto, zu dem es gehört." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The bank offers statements only in the mailbox of its online banking. “Fetch from mailbox” opens it; every PDF downloaded there lands on the account it belongs to."
+          }
+        }
+      }
+    },
     "Die Bank hat abgelehnt (%@): %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13662,6 +13772,17 @@
         }
       }
     },
+    "Dieser Eintrag bleibt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This entry stays"
+          }
+        }
+      }
+    },
     "Dieser Entwickler-Build enthält das Hilfsprogramm nicht. Bauen Sie es mit „cargo build --release -p girocrab-mcp“." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13915,6 +14036,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fetch documents"
+          }
+        }
+      }
+    },
+    "Dokumente aus dem Postfach" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Documents from the mailbox"
           }
         }
       }
@@ -18917,6 +19049,17 @@
         }
       }
     },
+    "Gleiches Konto, gleicher Betrag: ein Bankabruf und ein Eintrag aus dem Datenimport höchstens drei Tage auseinander, oder dieselbe Buchung zweimal von der Bank (gleicher Tag, gleicher Text). Tippen Sie den Eintrag an, dessen Texte bleiben sollen. Nichts, was Sie eingetragen haben, geht verloren: Eine von Hand vergebene Kategorie gewinnt, Notizen werden zusammengefügt, Tags beider bleiben. „wird übernommen“ zeigt, was vom entfernten Eintrag mitkommt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Same account, same amount: a bank booking and an entry from the data import at most three days apart, or the same booking delivered twice by the bank (same day, same text). Tap the entry whose texts should stay. Nothing you entered is lost: a category assigned by hand wins, notes are joined, tags of both stay. “carried over” shows what comes along from the removed entry."
+          }
+        }
+      }
+    },
     "Gläubiger-ID" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21847,6 +21990,17 @@
         }
       }
     },
+    "Kein Doppel" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not a Duplicate"
+          }
+        }
+      }
+    },
     "Kein Einstandskurs geliefert" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22657,6 +22811,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No manual loans created"
+          }
+        }
+      }
+    },
+    "Keine möglichen Doppel gefunden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No possible duplicates found."
           }
         }
       }
@@ -25345,6 +25510,17 @@
         }
       }
     },
+    "Melden Sie sich an, öffnen Sie das Postfach und laden Sie die gewünschten Dokumente herunter. GiroCrab übernimmt jedes PDF, dessen Download fertig ist, solange dieses Fenster offen ist." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in, open the mailbox and download the documents you want. GiroCrab takes over every PDF whose download has finished while this window is open."
+          }
+        }
+      }
+    },
     "Melden Sie sich bei AirPlus an, bestätigen Sie die TAN und öffnen Sie die Umsatzübersicht Ihrer Karte. Der Abruf startet dann von selbst." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -26115,6 +26291,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Furniture"
+          }
+        }
+      }
+    },
+    "Mögliche Doppel" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Possible Duplicates"
+          }
+        }
+      }
+    },
+    "Mögliche Doppel …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Possible Duplicates …"
           }
         }
       }
@@ -29068,6 +29266,17 @@
         }
       }
     },
+    "Ohne Name" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Name"
+          }
+        }
+      }
+    },
     "Ohne Namen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29642,6 +29851,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Couple"
+          }
+        }
+      }
+    },
+    "Paare (%lld)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pairs (%lld)"
           }
         }
       }
@@ -39884,6 +40104,17 @@
         }
       }
     },
+    "bleibt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "stays"
+          }
+        }
+      }
+    },
     "bunq-API-Schlüssel" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40555,6 +40786,28 @@
         }
       }
     },
+    "wird entfernt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "removed"
+          }
+        }
+      }
+    },
+    "wird ersetzt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "replaced"
+          }
+        }
+      }
+    },
     "wird nicht angelegt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40573,6 +40826,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "not stored"
+          }
+        }
+      }
+    },
+    "wird übernommen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "carried over"
           }
         }
       }
@@ -41175,6 +41439,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Imported"
+          }
+        }
+      }
+    },
+    "Übernommen: %lld, schon vorhanden: %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Taken over: %lld, already there: %lld"
           }
         }
       }

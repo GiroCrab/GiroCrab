@@ -26,6 +26,16 @@ pub(crate) fn domain_for_isin(isin: &str) -> Option<&'static str> {
     by_isin().get(isin.to_ascii_uppercase().as_str()).copied()
 }
 
+/// Domain of the security with this WKN, for a depot that gives no ISIN (comdirect): rows keyed by
+/// a 6-character WKN stand in the same table.
+pub(crate) fn domain_for_wkn(wkn: &str) -> Option<&'static str> {
+    let wkn = wkn.trim();
+    if wkn.len() != 6 {
+        return None;
+    }
+    by_isin().get(wkn.to_ascii_uppercase().as_str()).copied()
+}
+
 /// Every domain of the table (whitelist for the logo cache, like the merchant dictionary).
 pub(crate) fn known_domains() -> impl Iterator<Item = &'static str> {
     by_isin().values().copied()
@@ -51,11 +61,11 @@ mod tests {
         }
         for [isin, domain, _] in all {
             assert!(
-                isin.len() == 12
+                (isin.len() == 12 || isin.len() == 6)
                     && isin
                         .chars()
                         .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()),
-                "{isin}: not an ISIN"
+                "{isin}: neither an ISIN nor a WKN"
             );
             assert!(
                 !domain.is_empty()
@@ -75,6 +85,10 @@ mod tests {
         assert_eq!(domain_for_isin(" de0007236101 "), Some("siemens.com"));
         assert_eq!(domain_for_isin("DE0000000000"), None);
         assert_eq!(domain_for_isin(""), None);
+        // a depot without ISIN gives the WKN; an ISIN is no WKN
+        assert_eq!(domain_for_wkn(" 716460 "), Some("sap.com"));
+        assert_eq!(domain_for_wkn("a1jx52"), Some("de.vanguard"));
+        assert_eq!(domain_for_wkn("DE0007164600"), None);
     }
 
     #[test]

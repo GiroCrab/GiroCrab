@@ -994,14 +994,35 @@ struct AccountRow: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var accountIcon: some View {
+    /// The bank's logo instead of the account's symbol when „Bank-Logos in der Seitenleiste“ is on, the
+    /// accounts are not grouped by bank and the bank is known; the symbol shows while the logo loads or is
+    /// missing (`docs/LOGOS_UI.md`).
+    @ViewBuilder private var accountIcon: some View {
+        #if os(macOS)
+        Group {
+            if let domain = model.sidebarLogoDomain(account) {
+                InstitutionLogoIcon(domain: domain, size: signetSize) { accountSymbol }
+            } else {
+                accountSymbol
+            }
+        }
+        .modifier(SidebarIconColumn())
+        // Keep the account name and subtitle on the same axis in either density.
+        .frame(width: signetSize * textScale, height: signetSize * textScale, alignment: .leading)
+        #else
+        if let domain = model.sidebarLogoDomain(account) {
+            InstitutionLogoIcon(domain: domain, size: signetSize) { accountSymbol }
+        } else {
+            accountSymbol
+        }
+        #endif
+    }
+
+    @ViewBuilder private var accountSymbol: some View {
         #if os(macOS)
         Image(systemName: account.sfSymbol)
             .appFont(.body, weight: .semibold)
             .foregroundStyle(onSelection ? Color.primary : model.accountColor(account.id))
-            .modifier(SidebarIconColumn())
-            // Keep the account name and subtitle on the same axis in either density.
-            .frame(width: signetSize * textScale, height: signetSize * textScale, alignment: .leading)
         #else
         AccountSignet(account: account, size: signetSize, color: model.accountColor(account.id), onSelection: onSelection)
         #endif

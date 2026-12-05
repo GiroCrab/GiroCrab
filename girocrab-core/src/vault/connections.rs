@@ -208,7 +208,8 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
             [o],
             |r| r.get(0),
         )?;
-        if same_amount && !keep_has_splits {
+        let splits_moved = same_amount && !keep_has_splits;
+        if splits_moved {
             conn.execute(
                 "UPDATE transaction_splits SET transaction_id = ?1 WHERE transaction_id = ?2",
                 params![k, o],
@@ -216,11 +217,19 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         }
         crate::refunds::fold_booking(conn, o, k, same_amount, source_had_splits)?;
         crate::offline::loan_payments::retire_source(conn, o, k)?;
-        // a loan link of `keep` wins (transaction_id is the key)
-        conn.execute(
-            "UPDATE OR IGNORE loan_links SET transaction_id = ?1 WHERE transaction_id = ?2",
-            params![k, o],
-        )?;
+        // a loan link of `keep` wins ((transaction_id, part_uuid) is the key); part-level links
+        // only move along with their parts (#2345)
+        if splits_moved {
+            conn.execute(
+                "UPDATE OR IGNORE loan_links SET transaction_id = ?1 WHERE transaction_id = ?2",
+                params![k, o],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE OR IGNORE loan_links SET transaction_id = ?1 WHERE transaction_id = ?2 AND part_uuid = ''",
+                params![k, o],
+            )?;
+        }
         conn.execute(
             "UPDATE booking_documents SET booking_id = ?1 WHERE booking_id = ?2",
             params![k, o],
@@ -353,6 +362,7 @@ fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
                         // only true duplicates are left; their data now lives on `t`
                         conn.execute("DELETE FROM accounts WHERE id = ?1", [acc_id])?;
                         crate::offline::loan_payments::reconcile(conn)?;
+                        crate::loans::refresh_all(conn)?;
                     }
                     None => {
                         conn.execute(

@@ -19,6 +19,8 @@ fn connector_domain(connector: ConnectorKind) -> Option<&'static str> {
         Ibkr => "interactivebrokers.com",
         Quirion => "quirion.de",
         Comdirect => "comdirect.de",
+        // FNZ Bank and the brands behind the one login (ebase, finvesto)
+        Fnz => "fnz.de",
         Direkt1822 => "1822direkt.de",
         Bunq => "bunq.com",
         PayPal => "paypal.com",
@@ -120,10 +122,11 @@ fn group_brand_domain(directory_name: &str) -> Option<String> {
 /// Domain whose logo stands for a securities position (ETF issuer, listed company), `None`
 /// when the tables do not know it. Needs no network: only the domain leaves the core later,
 /// never ISIN, name or quantity (see `docs/LOGOS_UI.md`). The first hit wins: ISIN or WKN of a
-/// merchant row, ISIN of `securities.tsv`, the issuer named in the position's name.
+/// merchant row, ISIN or WKN of `securities.tsv`, the issuer named in the position's name.
 pub fn security_logo_domain(isin: String, wkn: String, name: String) -> Option<String> {
     crate::merchants::security_domain_by_id(&isin, &wkn)
         .or_else(|| crate::securities::domain_for_isin(&isin))
+        .or_else(|| crate::securities::domain_for_wkn(&wkn))
         .or_else(|| crate::merchants::security_domain_by_name(&name))
         .map(str::to_string)
 }
@@ -147,6 +150,14 @@ mod tests {
         assert_eq!(
             domain(Some(TradeRepublic), AccountKind::Brokerage, "", "").as_deref(),
             Some("traderepublic.com")
+        );
+        assert_eq!(
+            domain(Some(Fnz), AccountKind::Brokerage, "", "").as_deref(),
+            Some("fnz.de")
+        );
+        assert_eq!(
+            institution_domain_for_connection(Fnz).as_deref(),
+            Some("fnz.de")
         );
         assert_eq!(
             domain(Some(AmericanExpress), AccountKind::CreditCard, "", "").as_deref(),
@@ -256,6 +267,28 @@ mod tests {
         );
         // by WKN
         assert_eq!(d("", "A2PB5L", "").as_deref(), Some("franklintempleton.de"));
+        // issuers named in the ETF's name (the ESMA list of 2026-12-05 names them first)
+        for (name, domain) in [
+            ("SS SPDR MSCI Europe Value UCITS ETF", "ssga.com"),
+            ("Lyxor Core STOXX Europe 600 (DR)", "amundi.com"),
+            ("Franklin FTSE China UCITS ETF", "franklintempleton.de"),
+            ("Invesco Cybersecurity UCITS ETF", "invesco.com"),
+            ("WisdomTree Europe High Dividend UCITS ETF", "wisdomtree.eu"),
+            ("Deka DAX UCITS ETF", "deka.de"),
+            ("UBS MSCI World UCITS ETF", "ubs.com"),
+            (
+                "Levler EuroDefence Tech by Xtrackers UCITS ETF",
+                "deutsche-am.com",
+            ),
+        ] {
+            assert_eq!(d("", "", name).as_deref(), Some(domain), "{name}");
+        }
+        // a depot that gives only the WKN and no name (comdirect): `securities.tsv`
+        assert_eq!(d("", "716460", "716460").as_deref(), Some("sap.com"));
+        assert_eq!(
+            d("IE00BP3QZ601", "", "Edge Quality").as_deref(),
+            Some("ishares.com")
+        );
         // by the ETF's own name, before its issuer's
         assert_eq!(
             d("", "", "Vanguard FTSE All-World UCITS ETF").as_deref(),
@@ -263,7 +296,7 @@ mod tests {
         );
         assert_eq!(
             d("", "", "Xtrackers MSCI World Swap UCITS ETF 1C").as_deref(),
-            Some("dws.com")
+            Some("deutsche-am.com")
         );
         // by the ISIN of the securities table, whatever the name says
         assert_eq!(
