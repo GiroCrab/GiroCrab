@@ -61,6 +61,8 @@ Rectangle {
             out.push({ type: "nav", key: "planned", symbol: "calendar.badge.clock", title: qsTr("Geplant"), badge: sm.plannedCount })
             // „Lastschriften“ (#143): mandates and collections
             out.push({ type: "nav", key: "directDebits", symbol: "arrow.down.left.arrow.up.right.square", title: qsTr("Lastschriften"), badge: sm.mandateCount })
+            // „Abos & Verträge“ (#1787): marked recurring expenses and incomes
+            out.push({ type: "nav", key: "subscriptions", symbol: "repeat.circle", title: qsTr("Abos & Verträge"), badge: 0 })
         }
         out.push({ type: "caption", key: "documents", title: qsTr("Dokumente"), open: !sm.documentsCollapsed })
         if (!sm.documentsCollapsed)
