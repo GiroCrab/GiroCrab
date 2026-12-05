@@ -509,6 +509,8 @@ QtObject {
         // a report still waiting to be built holds the previous vault's rows: building it now
         // would add this vault's daily balances; it is dropped with its notice
         if (printBuildTimer.running) { printBuildTimer.stop(); printBuildTimer.args = null; printJob = null }
+        // connection ids belong to one vault: the demo must not show the own vault's progress
+        historyIncomplete = ({})
         revealTimer.stop()
         revealTimer.request++
         cancelLoad("revealBooking")
@@ -2546,7 +2548,10 @@ QtObject {
         } else if (step.Finished) {
             const s = step.Finished.summary
             // what the bank would not give is no success (#1627)
-            logSync(connection.id, s.warnings.length > 0 ? "Partial" : "Ok", s.warnings.concat(s.hints).join(" / "), s.transactions_imported, syncLogSource(connection.id))
+            logSync(connection.id, s.warnings.length > 0 ? "Partial" : "Ok",
+                    connection.connector === "TradeRepublic" ? syncLogMessage(s) : s.warnings.concat(s.hints).join(" / "),
+                    s.transactions_imported, syncLogSource(connection.id))
+            setHistoryIncomplete(connection.id, s.history_incomplete ? { remaining: s.history_remaining, total: s.history_total } : null)
             activeChallenge = null
             syncingConnectionID = null
             activeSession = null
@@ -2567,7 +2572,7 @@ QtObject {
             } else {
                 // scheduled syncs only speak up when something changed
                 if (quietSyncConnectionID !== connection.id || s.transactions_imported > 0 || s.new_accounts.length || s.revoked_accounts.length) {
-                    toast = syncNotice(connection, s)
+                    toast = syncNotice(connection, s) + historyNote(s)
                     if (s.postbox_documents > 0) toast += " · " + postboxNote(s, connection)
                 }
                 if (s.postbox_documents > 0) documentsVersion++
@@ -2591,6 +2596,61 @@ QtObject {
             if (id === undefined || accountSelectionConnection !== null) return
             accountSelectionConnection = connections.find(c => c.id === id) || null
         }, () => {})
+    }
+    // MARK: Trade Republic history in stages
+    /// Connections whose last sync read only part of the history: id → { remaining, total }.
+    property var historyIncomplete: ({})
+    function setHistoryIncomplete(id, progress) {
+        const x = Object.assign({}, historyIncomplete)
+        if (progress) x[id] = progress
+        else delete x[id]
+        historyIncomplete = x
+    }
+    /// HistoryProgress.fraction: 0…1 of the timeline already read; 0 when the total is unknown.
+    function historyFraction(p) { return p.total > 0 ? Math.min(1, Math.max(0, (p.total - p.remaining) / p.total)) : 0 }
+    /// HistoryProgress.text: "noch ca. 600 von 2.900 Trades", empty when the total is unknown.
+    function historyProgressText(p) {
+        return p.total > 0 ? qsTr("noch ca. %1 von %2 Trades").arg(Fmt.count(p.remaining)).arg(Fmt.count(p.total)) : ""
+    }
+    /// Toast suffix after a sync that left history for the next one.
+    function historyNote(s) {
+        if (!s.history_incomplete) return ""
+        const progress = historyProgressText({ remaining: s.history_remaining, total: s.history_total })
+        return " · " + qsTr("Historie noch nicht vollständig – bitte noch einmal abrufen") + (progress ? " (" + progress + ")" : "")
+    }
+    /// SyncLog.syncLogMessage: the bookings, then what else the sync delivered; zero counts stay out.
+    function syncLogMessage(s) {
+        const parts = [s.transactions_imported === 0 ? qsTr("Keine neuen Buchungen") : qsTr("%1 neue Buchungen").arg(s.transactions_imported)]
+        if (s.documents_imported > 0) parts.push(qsTr("%1 neue Dokumente").arg(s.documents_imported))
+        if (s.security_transactions > 0) parts.push(qsTr("%1 Wertpapiergeschäfte").arg(s.security_transactions))
+        if (s.holdings > 0) parts.push(qsTr("%1 Positionen").arg(s.holdings))
+        // the log must show why no document came: the retrieval is switched off for this login
+        if (s.documents_off) parts.push(qsTr("Dokumentenabruf aus"))
+        if (s.history_incomplete) {
+            const progress = historyProgressText({ remaining: s.history_remaining, total: s.history_total })
+            parts.push(qsTr("Historie noch nicht vollständig") + (progress ? " (" + progress + ")" : ""))
+        }
+        return parts.concat(s.warnings, s.hints).join(" · ")
+    }
+    /// „Historie neu aufbauen“: the next syncs read bookings, activities and missing documents again.
+    function resetTradeRepublicHistory(id) {
+        if (syncingConnectionID !== null) return
+        const generation = vaultGeneration
+        // bound to the vault confirmed in: a switch before the worker runs refuses the reset
+        const identity = run(() => core("refund_vault_identity"))
+        if (identity === undefined) return
+        coreAsync("reset_trade_republic_history", { connection_id: id, vault_identity: identity }, () => {
+            if (generation !== vaultGeneration) return
+            const message = qsTr("Historie wird neu aufgebaut")
+            setHistoryIncomplete(id, { remaining: 0, total: 0 })
+            toast = message
+            logSync(id, "Ok", message, 0, "Manual")
+        }, err => {
+            if (generation !== vaultGeneration) return
+            const message = parseCoreError(err).message
+            toast = message
+            logSync(id, "Error", message, 0, "Manual")
+        })
     }
     function syncNotice(connection, s) {
         const parts = [qsTr("%1: %2 neue Buchungen, %3 kategorisiert").arg(connection.display_name).arg(s.transactions_imported).arg(s.transactions_categorized)]
