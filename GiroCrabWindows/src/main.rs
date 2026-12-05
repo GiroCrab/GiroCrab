@@ -1578,6 +1578,14 @@ fn add_bank(
                 String::new(),
             )
             .map_err(e)?,
+        (_, Some(ConnectorKind::SparkassePostfach)) => {
+            // KindAddForm.commit (macOS): the result's id is the per-bank key `spk:<blz>:<host>`.
+            let mut parts = r.id.splitn(3, ':');
+            let (blz, host) = (parts.nth(1).unwrap_or(""), parts.next().unwrap_or(""));
+            vault
+                .add_spk_postfach_connection(blz.into(), host.into(), r.name.clone(), login.into())
+                .map_err(e)?
+        }
         (_, Some(kind)) => {
             if kind == ConnectorKind::PayPal {
                 // the logins that fetched before keep their credentials (#1846)

@@ -2711,6 +2711,7 @@ impl Vault {
                     | ConnectorKind::Bhw
                     | ConnectorKind::HanseaticBank
                     | ConnectorKind::Ffb
+                    | ConnectorKind::SparkassePostfach
             )
         });
         if !supports_statements {

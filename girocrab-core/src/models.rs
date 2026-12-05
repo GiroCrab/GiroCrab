@@ -105,6 +105,10 @@ pub enum ConnectorKind {
     /// BW-Bank credit cards via "Kartenservice online", the card portal's JSON API
     /// (card number + PIN, unofficial; #2084).
     BwBankCard,
+    /// Sparkasse e-Postfach on the Finanz Informatik "myif" platform
+    /// (two-step web login, one pushTAN device registration, then silent).
+    /// The bank lives in the connection's connector key `spk:<blz>:<host>`.
+    SparkassePostfach,
 }
 
 impl ConnectorKind {
@@ -152,6 +156,7 @@ impl ConnectorKind {
             ConnectorKind::AirPlus => "airplus",
             ConnectorKind::AyvensBank => "ayvens",
             ConnectorKind::BwBankCard => "bwbank",
+            ConnectorKind::SparkassePostfach => "spk",
         }
     }
     pub fn from_str(s: &str) -> Option<Self> {
@@ -160,6 +165,9 @@ impl ConnectorKind {
         }
         if Self::fints_blz(s).is_some() {
             return Some(ConnectorKind::FinTsGeneric);
+        }
+        if Self::spk_target(s).is_some() {
+            return Some(ConnectorKind::SparkassePostfach);
         }
         Self::enable_banking_target(s).map(|_| ConnectorKind::EnableBanking)
     }
@@ -170,6 +178,19 @@ impl ConnectorKind {
         (cc.len() == 2 && cc.bytes().all(|b| b.is_ascii_uppercase()) && !name.trim().is_empty())
             .then_some((cc, name))
     }
+    /// `(blz, portal host)` of a `spk:<blz>:<host>` connector key.
+    pub fn spk_target(key: &str) -> Option<(&str, &str)> {
+        let rest = key.strip_prefix("spk:")?;
+        let (blz, host) = rest.split_once(':')?;
+        (blz.len() == 8 && blz.bytes().all(|b| b.is_ascii_digit()) && !host.is_empty())
+            .then_some((blz, host))
+    }
+
+    /// Connector key stored in the DB for a Sparkasse e-Postfach login.
+    pub fn spk_key(blz: &str, host: &str) -> String {
+        format!("spk:{blz}:{host}")
+    }
+
     /// Connector key stored in the DB for a generic Enable Banking bank.
     pub fn enable_banking_key(country: &str, aspsp: &str) -> String {
         format!("enablebanking:{}:{}", country.to_uppercase(), aspsp.trim())
@@ -228,6 +249,7 @@ impl ConnectorKind {
             ConnectorKind::AirPlus,
             ConnectorKind::AyvensBank,
             ConnectorKind::BwBankCard,
+            ConnectorKind::SparkassePostfach,
         ]
     }
 }

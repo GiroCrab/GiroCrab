@@ -176,6 +176,36 @@ extension AppModel {
         }
     }
 
+    /// Sparkasse e-Postfach: the connector key `spk:<blz>:<host>` (the search
+    /// result's id) carries the myif portal host, so unlike `addConnection`
+    /// this stores a keyed connection like the FinTS one.
+    func addSpkConnection(bank: BankSearchResult, login: String) {
+        let history = newLoginHistory
+        withFreshBankingPolicy { [self] in
+            guard Self.isMagicDemoLogin(login) || bankingAllowsAdding(bankingPolicy.gate(for: bank.id)) else { return }
+            let parts = bank.id.split(separator: ":").map(String.init)
+            guard parts.count == 3, parts[0] == "spk" else {
+                showError(String(localized: "Bankverbindung nicht hinzugefügt"),
+                          String(localized: "Das Verzeichnis konnte den Zugang nicht eindeutig bestimmen. Bitte melden Sie das als Fehler."))
+                return
+            }
+            runInOwnVault(allowDemo: Self.isMagicDemoLogin(login)) { [self] in
+                guard let vault else { return }
+                var newID: Int64?
+                runCore {
+                    let id = try vault.addSpkPostfachConnection(blz: parts[1], host: parts[2], displayName: bank.name, loginName: login)
+                    try Self.requestNewLoginHistory(history, for: id, in: vault)
+                    newID = id
+                }
+                reloadAccounts()
+                if let id = newID, let conn = connections.first(where: { $0.id == id }) {
+                    toast = String(localized: "\(conn.displayName) hinzugefügt")
+                    requestSync(conn)
+                }
+            }
+        }
+    }
+
     func beginPsd2Enrollment(bank: BankSearchResult, label: String, applicationID: String?, pem: String?) async throws -> (VaultPin, EnableBankingEnrollment) {
         guard !demoActive, let pin = pinVault() else {
             throw CoreError.InvalidInput(message: String(localized: "Öffnen Sie Ihren eigenen Tresor, um einen PSD2-Bankzugang einzurichten."))

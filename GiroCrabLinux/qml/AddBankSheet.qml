@@ -458,10 +458,13 @@ Sheet {
             spacing: 10
             readonly property string kind: sheet.selected.connector
             readonly property var d: AppModel.descriptor(kind)
-            readonly property bool loginRequired: ["Comdirect", "TradeRepublic", "Advanzia", "VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric"].indexOf(kind) >= 0
+            readonly property bool loginRequired: ["Comdirect", "TradeRepublic", "Advanzia", "VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "SparkassePostfach"].indexOf(kind) >= 0
             readonly property bool canAdd: !loginRequired || login.text.trim() !== ""
+            // BankPicker.swift › KindAddForm.commit: SparkassePostfach keeps its per-bank
+            // key (`spk:<blz>:<host>`) in the search result's id.
             function commit() {
-                AppModel.addConnection(kind, kind === "TradeRepublic" ? AppModel.core("normalize_phone_number", { input: login.text }) : login.text)
+                if (kind === "SparkassePostfach") AppModel.addSpkConnection(sheet.selected, login.text)
+                else AppModel.addConnection(kind, kind === "TradeRepublic" ? AppModel.core("normalize_phone_number", { input: login.text }) : login.text)
             }
             Text { text: qsTr("Zugang"); font.pixelSize: Theme.callout; font.weight: Font.DemiBold; color: Theme.secondary }
             GridLayout {

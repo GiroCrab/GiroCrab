@@ -23,6 +23,8 @@ import GiroCrabCore
 struct KindAddForm: View {
     @Environment(AppModel.self) private var model
     let kind: ConnectorKind
+    /// The directory row for connectors whose key is per-bank (`spk:<blz>:<host>`).
+    var bank: BankSearchResult? = nil
     var onAdded: () -> Void = {}
     /// Inside the "Bank hinzufügen" assistant: no own button; readiness and the
     /// add action go to the assistant's footer.
@@ -33,7 +35,11 @@ struct KindAddForm: View {
     private var loginRequired: Bool { Self.loginRequired(kind) }
 
     private func commit() {
-        model.addConnection(kind, login: kind == .tradeRepublic ? normalizePhoneNumber(input: login) : login)
+        if kind == .sparkassePostfach, let bank {
+            model.addSpkConnection(bank: bank, login: login)
+        } else {
+            model.addConnection(kind, login: kind == .tradeRepublic ? normalizePhoneNumber(input: login) : login)
+        }
         login = ""
         onAdded()
     }
@@ -43,7 +49,7 @@ struct KindAddForm: View {
     static func loginRequired(_ kind: ConnectorKind) -> Bool {
         [.comdirect, .tradeRepublic, .advanzia, .volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .alteLeipziger,
          // their connectors refuse to sign in without it (customer number, user name, token)
-         .hanseaticBank, .easybank, .ibkr, .kontist, .volkswagenBank, .uberspace, .fordMoney, .opelDirektbank, .bhw, .monefit, .goAndGrow, .ayvensBank, .bwBankCard].contains(kind)
+         .hanseaticBank, .easybank, .ibkr, .kontist, .volkswagenBank, .uberspace, .fordMoney, .opelDirektbank, .bhw, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .sparkassePostfach].contains(kind)
     }
 
     /// Page where the bank hands out the API credentials GiroCrab asks for.

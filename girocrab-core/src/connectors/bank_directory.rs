@@ -457,6 +457,399 @@ const BHW_BLZ: &str = "25410200";
 /// German easybank cards (formerly Barclays), no FinTS: served by its own connector.
 const EASYBANK_DE_BLZ: &str = "20130600";
 
+/// Sparkassen whose e-Postfach portal is verified to run on the shared myif
+/// platform (Finanz Informatik): (BLZ, portal host). The full login and
+/// download flow is tested against Sparkasse Bremen; the other hosts were
+/// probed for serving a myif e-Postfach login page, so the markup may still
+/// deviate per institute. Hosts are the effective ones after redirects —
+/// most banks answer the portal paths only on their `www.` host, and a
+/// POST to the bare host would be downgraded to a GET by the redirect.
+const SPK_PORTALS: &[(&str, &str)] = &[
+    ("10050000", "www.berliner-sparkasse.de"),
+    ("13050000", "www.ospa.de"),
+    ("13051042", "www.spk-vorpommern.de"),
+    ("14051000", "www.spk-mecklenburg-nordwest.de"),
+    ("14051362", "www.sparkasse-mecklenburg-schwerin.de"),
+    ("14052000", "www.sparkasse-mecklenburg-schwerin.de"),
+    ("15050100", "www.mueritz-sparkasse.de"),
+    ("15050200", "www.spk-nbdm.de"),
+    ("15050400", "www.sparkasse-uecker-randow.de"),
+    ("15050500", "www.spk-vorpommern.de"),
+    ("15051732", "www.spk-mecklenburg-strelitz.de"),
+    ("16050000", "www.mbs.de"),
+    ("16050101", "www.sparkasse-prignitz.de"),
+    ("16050202", "www.sparkasse-opr.de"),
+    ("17052000", "www.spk-barnim.de"),
+    ("17052302", "www.sparkasse-schwedt.de"),
+    ("17054040", "www.sparkasse-mol.de"),
+    ("17055050", "www.s-os.de"),
+    ("17056060", "www.spk-uckermark.de"),
+    ("18050000", "www.sparkasse-spree-neisse.de"),
+    ("18051000", "www.spk-elbe-elster.de"),
+    ("18055000", "www.sparkasse-niederlausitz.de"),
+    ("20050550", "www.haspa.de"),
+    ("20750000", "www.spkhb.de"),
+    ("21050170", "www.foerde-sparkasse.de"),
+    ("21051275", "www.bordesholmer-sparkasse.de"),
+    ("21352240", "www.sparkasse-holstein.de"),
+    ("21450000", "www.spk-mittelholstein.de"),
+    ("21750000", "www.nospa.de"),
+    ("22150000", "www.sparkasse-elmshorn.de"),
+    ("22151730", "www.sparkasse-wedel.de"),
+    ("22250020", "www.spk-westholstein.de"),
+    ("23050101", "www.spk-luebeck.de"),
+    ("23051030", "www.spk-suedholstein.de"),
+    ("23052750", "www.ksk-ratzeburg.de"),
+    ("24050110", "www.sparkasse-lueneburg.de"),
+    ("24150001", "www.ssk-cuxhaven.de"),
+    ("24151005", "www.sparkasse-stade-altes-land.de"),
+    ("24151116", "www.ksk-stade.de"),
+    ("24151235", "www.spk-row-ohz.de"),
+    ("25050180", "www.sparkasse-hannover.de"),
+    ("25151270", "www.stadtsparkasse-barsinghausen.de"),
+    ("25152375", "www.ksk-walsrode.de"),
+    ("25450110", "www.spkhw.de"),
+    ("25451345", "www.ssk-bad-pyrmont.de"),
+    ("25551480", "www.spk-schaumburg.de"),
+    ("25650106", "www.sparkasse-nienburg.de"),
+    ("25850110", "www.sparkasse-uelzen-luechow-dannenberg.de"),
+    ("25851660", "www.ksk-soltau.de"),
+    ("25950130", "www.sparkasse-hgp.de"),
+    ("26050001", "www.spk-goettingen.de"),
+    ("26051260", "www.sparkasse-duderstadt.de"),
+    ("26250001", "www.ksn-northeim.de"),
+    ("26251425", "www.sparkasse-einbeck.de"),
+    ("26351015", "www.sparkasse-osterode.de"),
+    ("26550105", "www.sparkasse-osnabrueck.de"),
+    ("26551540", "www.ksk-bersenbrueck.de"),
+    ("26552286", "www.ksk-melle.de"),
+    ("26650001", "www.sparkasse-emsland.de"),
+    ("26750001", "www.sparkasse-nordhorn.de"),
+    ("26951311", "www.sparkasse-cgw.de"),
+    ("28050100", "www.lzo.com"),
+    ("28250110", "www.sparkasse-wilhelmshaven.de"),
+    ("28252760", "www.sparkasse-leerwittmund.de"),
+    ("28350000", "www.sparkasse-aurich-norden.de"),
+    ("28450000", "www.sparkasse-emden.de"),
+    ("28550000", "www.sparkasse-leerwittmund.de"),
+    ("29050101", "www.sparkasse-bremen.de"),
+    ("29151700", "www.ksk-diepholz.de"),
+    ("29152550", "www.spk-scheessel.de"),
+    ("29152670", "www.ksk-verden.de"),
+    ("29250000", "www.wespa.de"),
+    ("30050110", "www.sskduesseldorf.de"),
+    ("30150200", "www.kreissparkasse-duesseldorf.de"),
+    ("30351220", "www.stadt-sparkasse-haan.de"),
+    ("30550000", "www.sparkasse-neuss.de"),
+    ("31050000", "www.sparkasse-moenchengladbach.de"),
+    ("31251220", "www.kreissparkasse-heinsberg.de"),
+    ("32050000", "www.sparkasse-krefeld.de"),
+    ("32450000", "www.sparkasse-rhein-maas.de"),
+    ("33050000", "www.sparkasse-wuppertal.de"),
+    ("33450000", "www.sparkasse-hrv.de"),
+    ("34050000", "www.stadtsparkasse-remscheid.de"),
+    ("34051570", "www.sparkasse-wermelskirchen.de"),
+    ("34250000", "www.sparkasse-solingen.de"),
+    ("35050000", "www.sparkasse-duisburg.de"),
+    ("35450000", "www.sparkasse-am-niederrhein.de"),
+    ("35650000", "www.nispa.de"),
+    ("36050105", "www.sparkasse-essen.de"),
+    ("36250000", "www.sparkasse-muelheim-ruhr.de"),
+    ("36550000", "www.stadtsparkasse-oberhausen.de"),
+    ("37050198", "www.sparkasse-koelnbonn.de"),
+    ("37050299", "www.ksk-koeln.de"),
+    ("37551440", "www.sparkasse-lev.de"),
+    ("37551780", "www.sparkasse-langenfeld.de"),
+    ("38250110", "www.kreissparkasse-euskirchen.de"),
+    ("38450000", "www.sparkasse-gm.de"),
+    ("39050000", "www.sparkasse-aachen.de"),
+    ("39550110", "www.sparkasse-dueren.de"),
+    ("40050150", "www.sparkasse-muensterland-ost.de"),
+    ("40153768", "www.ksk-steinfurt.de"),
+    ("40154476", "www.ksk-steinfurt.de"),
+    ("40154530", "www.sparkasse-westmuensterland.de"),
+    ("40350005", "www.ksk-steinfurt.de"),
+    ("40351060", "www.ksk-steinfurt.de"),
+    ("41050095", "www.sparkasse-hamm.de"),
+    ("41051845", "www.spk-bergkamen-boenen.de"),
+    ("41450075", "www.sparkasse-hellweg-lippe.de"),
+    ("41651965", "www.sparkasse-geseke.de"),
+    ("42050001", "www.sparkasse-gelsenkirchen.de"),
+    ("42450040", "www.sparkasse-gladbeck.de"),
+    ("42451220", "www.sparkasse-bottrop.de"),
+    ("42650150", "www.sparkasse-re.de"),
+    ("42850035", "www.stadtsparkasse-bocholt.de"),
+    ("43050001", "www.sparkasse-bochum.de"),
+    ("43051040", "www.sparkasse-hattingen.de"),
+    ("43250030", "www.herner-sparkasse.de"),
+    ("44050199", "www.sparkasse-dortmund.de"),
+    ("44152370", "www.sparkasse-adl.de"),
+    ("44350060", "www.sparkasse-unnakamen.de"),
+    ("44550045", "www.sparkasse-iserlohn.de"),
+    ("44551210", "www.sms-hm.de"),
+    ("45050001", "www.spkvr.de"),
+    ("45250035", "www.sparkasse-witten.de"),
+    ("45450050", "www.sparkasse-en.de"),
+    ("45451555", "www.spken.de"),
+    ("45851020", "www.spk-mk.de"),
+    ("45851665", "www.spkkm.de"),
+    ("46050001", "www.sparkasse-siegen.de"),
+    ("46051240", "www.sparkasse-burbach-neunkirchen.de"),
+    ("46053480", "www.sparkasse-wittgenstein.de"),
+    ("46250049", "www.sparkasse-olpe.de"),
+    ("46251630", "www.sparkasse-alk.de"),
+    ("46650005", "www.sparkasse-mitten-im-sauerland.de"),
+    ("47650130", "www.sparkasse-pdh.de"),
+    ("47850065", "www.sparkasse-guetersloh-rietberg-versmold.de"),
+    ("47853520", "www.kskhwd.de"),
+    ("48050161", "www.sparkasse-bielefeld.de"),
+    ("48250110", "www.sparkasse-lemgo.de"),
+    ("49050101", "www.sparkasse-minden-luebbecke.de"),
+    ("49051065", "www.stadtsparkasse-rahden.de"),
+    ("49051285", "www.spkbopw.de"),
+    ("49450120", "www.sparkasse-herford.de"),
+    ("50050201", "www.frankfurter-sparkasse.de"),
+    ("50050222", "www.frankfurter-sparkasse.de"),
+    ("50550020", "www.sparkasse-offenbach.de"),
+    ("50650023", "www.sparkasse-hanau.de"),
+    ("50652124", "www.sls-direkt.de"),
+    ("50750094", "www.ksk-gelnhausen.de"),
+    ("50850150", "www.sparkasse-dadi.de"),
+    ("50851952", "www.sparkasse-odenwaldkreis.de"),
+    ("50852553", "www.kskgg.de"),
+    ("50950068", "www.sparkasse-bensheim.de"),
+    ("50951469", "www.sparkasse-starkenburg.de"),
+    ("51050015", "www.naspa.de"),
+    ("51150018", "www.ksk-limburg.de"),
+    ("51151919", "www.ksk-weilburg.de"),
+    ("51250000", "www.taunussparkasse.de"),
+    ("51350025", "www.sparkasse-giessen.de"),
+    ("51351526", "www.sparkasse-gruenberg.de"),
+    ("51352227", "www.spk-laubach-hungen.de"),
+    ("51550035", "www.sparkasse-wetzlar.de"),
+    ("51650045", "www.sparkasse-dillenburg.de"),
+    ("51850079", "www.sparkasse-oberhessen.de"),
+    ("52050353", "www.kasseler-sparkasse.de"),
+    ("52051877", "www.stadtsparkasse-grebenstein.de"),
+    ("52052154", "www.kreissparkasse-schwalm-eder.de"),
+    ("52053458", "www.spkbs.de"),
+    ("52250030", "www.sparkasse-werra-meissner.de"),
+    ("52350005", "www.sparkasse-wa-fkb.de"),
+    ("53050180", "www.sparkasse-fulda.de"),
+    ("53051396", "www.ksk-schluechtern.de"),
+    ("53250000", "www.spk-hef.de"),
+    ("53350000", "www.skmb.de"),
+    ("54050220", "www.sparkasse-kl.de"),
+    ("54051550", "www.ksk-kusel.de"),
+    ("54051990", "www.sparkasse-donnersberg.de"),
+    ("54250010", "www.sparkasse-suedwestpfalz.de"),
+    ("54550010", "www.sparkasse-vorderpfalz.de"),
+    ("54550120", "www.sparkasse-vorderpfalz.de"),
+    ("54651240", "www.sparkasse-rhein-haardt.de"),
+    ("54750010", "www.sparkasse-vorderpfalz.de"),
+    ("54850010", "www.sparkasse-suedpfalz.de"),
+    ("55350010", "www.rheinhessen-sparkasse.de"),
+    ("56050180", "www.sparkasse-rhein-nahe.de"),
+    ("56051790", "www.kskrh.de"),
+    ("56250030", "www.ksk-birkenfeld.de"),
+    ("57050120", "www.sparkasse-koblenz.de"),
+    ("57351030", "www.sk-westerwald-sieg.de"),
+    ("57450120", "www.sparkasse-neuwied.de"),
+    ("57650010", "www.kskmayen.de"),
+    ("57751310", "www.kreissparkasse-ahrweiler.de"),
+    ("58550130", "www.sparkasse-trier.de"),
+    ("58650030", "www.kskbitburg-pruem.de"),
+    ("58651240", "www.ksk-vulkaneifel.de"),
+    ("58751230", "www.sparkasse-emh.de"),
+    ("59050101", "www.sparkasse-saarbruecken.de"),
+    ("59251020", "www.kskwnd.de"),
+    ("59252046", "www.sparkasse-neunkirchen.de"),
+    ("59350110", "www.ksk-saarlouis.de"),
+    ("59351040", "www.spkmw.de"),
+    ("59450010", "www.ksk-saarpfalz.de"),
+    ("60250010", "www.kskwn.de"),
+    ("60350130", "www.kskbb.de"),
+    ("60450050", "www.ksklb.de"),
+    ("61050000", "ksk-gp.de"),
+    ("61150020", "www.ksk-es.de"),
+    ("61450050", "www.ksk-ostalb.de"),
+    ("62050000", "www.sparkasse-heilbronn.de"),
+    ("62250030", "www.sparkasse-sha.de"),
+    ("62251550", "www.spk-hohenlohekreis.de"),
+    ("63050000", "www.sparkasse-ulm.de"),
+    ("63250030", "www.ksk-heidenheim.de"),
+    ("64050000", "www.ksk-reutlingen.de"),
+    ("64150020", "www.ksk-tuebingen.de"),
+    ("64250040", "www.sparkasse-rottweil.de"),
+    ("64251060", "www.ksk-fds.de"),
+    ("64350070", "www.ksk-tut.de"),
+    ("65050110", "www.kreissparkasse-ravensburg.de"),
+    ("65351050", "www.ksk-sigmaringen.de"),
+    ("65351260", "www.sparkasse-zollernalb.de"),
+    ("65450070", "www.ksk-bc.de"),
+    ("66050101", "www.sparkasse-karlsruhe.de"),
+    ("66250030", "www.spk-bbg.de"),
+    ("66251434", "www.spk-buehl.de"),
+    ("66350036", "www.sparkasse-kraichgau.de"),
+    ("66450050", "www.sparkasse-offenburg.de"),
+    ("66451548", "www.sparkasse-kinzigtal.de"),
+    ("66451862", "www.sparkasse-kehl.de"),
+    ("66452776", "www.sparkasse-wolfach.de"),
+    ("66550070", "www.spk-rastatt-gernsbach.de"),
+    ("66650085", "www.sparkasse-pforzheim-calw.de"),
+    ("67050505", "www.sparkasse-rhein-neckar-nord.de"),
+    ("67051203", "www.sparkasse-heidelberg.de"),
+    ("67250020", "www.sparkasse-heidelberg.de"),
+    ("67352565", "www.sparkasse-tauberfranken.de"),
+    ("67450048", "www.sparkasse-neckartal-odenwald.de"),
+    ("68050101", "www.sparkasse-freiburg.de"),
+    ("68051004", "www.sparkasse-hochschwarzwald.de"),
+    ("68051207", "www.sparkasse-bonndorf-stuehlingen.de"),
+    ("68052230", "www.sparkasse-st-blasien.de"),
+    ("68052328", "www.sparkasse-staufen-breisach.de"),
+    ("68350048", "www.sparkasse-loerrach.de"),
+    ("68351557", "www.sparkasse-wiesental.de"),
+    ("68351865", "sparkasse-markgraeflerland.de"),
+    ("68452290", "www.sparkasse-hochrhein.de"),
+    ("69050001", "www.sparkasse-bodensee.de"),
+    ("69051410", "www.spk-reichenau.de"),
+    ("69051620", "www.sparkasse-pm.de"),
+    ("69051725", "www.spk-salem.de"),
+    ("69250035", "www.sparkasse-hegau-bodensee.de"),
+    ("69251445", "www.sparkasse-engo.de"),
+    ("69450065", "www.spk-swb.de"),
+    ("70051003", "www.sparkasse-freising-moosburg.de"),
+    ("70051540", "www.sparkasse-dachau.de"),
+    ("70051995", "www.spked.de"),
+    ("70052060", "www.sparkasse-landsberg.de"),
+    ("70053070", "www.sparkasse-ffb.de"),
+    ("70054306", "www.spktw.de"),
+    ("70150000", "www.sskm.de"),
+    ("70250150", "www.kskmse.de"),
+    ("70351030", "www.sparkasse-oberland.de"),
+    ("71050000", "www.sparkasse-bgl.de"),
+    ("71052050", "www.spk-ts.de"),
+    ("71150000", "www.spk-ro-aib.de"),
+    ("71151020", "www.spkam.de"),
+    ("71152570", "www.ksk-mbteg.de"),
+    ("71152680", "www.sparkasse-wasserburg.de"),
+    ("72050000", "www.sska.de"),
+    ("72051210", "www.spk-altbayern.de"),
+    ("72150000", "www.spk-in-ei.de"),
+    ("72151650", "www.sparkasse-pfaffenhofen.de"),
+    ("72251520", "www.sparkasse-nordschwaben.de"),
+    ("73050000", "www.sparkasse-neu-ulm-illertissen.de"),
+    ("73150000", "www.spk-schwaben-bodensee.de"),
+    ("73350000", "www.sparkasse-allgaeu.de"),
+    ("74050000", "www.sparkasse-passau.de"),
+    ("74051230", "www.spk-frg.de"),
+    ("74150000", "www.sparkassedeggendorf.de"),
+    ("74151450", "www.sparkasse-regen-viechtach.de"),
+    ("74250000", "www.sparkasse-niederbayern-mitte.de"),
+    ("74251020", "www.spk-cham.de"),
+    ("74350000", "www.sparkasse-landshut.de"),
+    ("74351430", "www.sparkasse-rottal-inn.de"),
+    ("75050000", "www.sparkasse-regensburg.de"),
+    ("75051040", "www.sparkasse-schwandorf.de"),
+    ("75051565", "www.kreissparkasse-kelheim.de"),
+    ("75250000", "www.sparkasse-amberg-sulzbach.de"),
+    ("75350000", "www.spk-nopf.de"),
+    ("75351960", "www.spk-nopf.de"),
+    ("76050101", "www.sparkasse-nuernberg.de"),
+    ("76052080", "www.sparkasse-neumarkt.de"),
+    ("76250000", "www.sparkasse-fuerth.de"),
+    ("76251020", "www.sparkasse-nea.de"),
+    ("76350000", "www.sparkasse-erlangen.de"),
+    ("76351040", "www.sparkasse-forchheim.de"),
+    ("76351560", "www.sparkasse-erlangen.de"),
+    ("76450000", "www.sparkasse-mittelfranken-sued.de"),
+    ("76550000", "www.sparkasse-ansbach.de"),
+    ("77050000", "www.sparkasse-bamberg.de"),
+    ("77150000", "www.s-kukc.de"),
+    ("77350110", "www.sparkasse-bayreuth.de"),
+    ("78050000", "www.sparkasse-hochfranken.de"),
+    ("78350000", "www.sparkasse-co-lif.de"),
+    ("79050000", "www.sparkasse-mainfranken.de"),
+    ("79350101", "www.sparkasse-sw-has.de"),
+    ("79351010", "www.spk-kg.de"),
+    ("79353090", "www.sparkasse-badneustadt.de"),
+    ("79550000", "www.s-abmil.de"),
+    ("80053000", "www.spk-burgenlandkreis.de"),
+    ("80053572", "www.sparkasse-dessau.de"),
+    ("80053722", "www.ksk-anhalt-bitterfeld.de"),
+    ("80053762", "www.saalesparkasse.de"),
+    ("80055008", "www.sparkasse-msh.de"),
+    ("80055500", "www.salzlandsparkasse.de"),
+    ("80550101", "www.sparkasse-wittenberg.de"),
+    ("81050555", "www.ksk-stendal.de"),
+    ("81052000", "www.harzsparkasse.de"),
+    ("81053272", "www.sparkasse-magdeburg.de"),
+    ("81055000", "www.ksk-boerde.de"),
+    ("81055555", "www.spaw.de"),
+    ("82051000", "www.sparkasse-mittelthueringen.de"),
+    ("82052020", "www.kreissparkasse-gotha.de"),
+    ("82054052", "www.kreissparkasse-nordhausen.de"),
+    ("82055000", "www.kyffhaeusersparkasse.de"),
+    ("82056060", "www.sparkasse-unstrut-hainich.de"),
+    ("82057070", "www.kreissparkasse-eichsfeld.de"),
+    ("83050000", "www.sparkasse-gera-greiz.de"),
+    ("83050200", "www.sparkasse-altenburgerland.de"),
+    ("83050303", "www.sparkasse-saalfeld-rudolstadt.de"),
+    ("83050505", "www.ksk-saale-orla.de"),
+    ("83053030", "www.s-jena.de"),
+    ("84050000", "www.rhoen-rennsteig-sparkasse.de"),
+    ("84051010", "www.spk-arnstadt-ilmenau.de"),
+    ("84054040", "www.sparkasse-hildburghausen.de"),
+    ("84054722", "www.spkson.de"),
+    ("84055050", "www.wartburg-sparkasse.de"),
+    ("85050100", "www.sparkasse-oberlausitz-niederschlesien.de"),
+    ("85050300", "ostsaechsische-sparkasse-dresden.de"),
+    ("85055000", "www.sparkasse-meissen.de"),
+    ("85550000", "www.ksk-bautzen.de"),
+    ("86050200", "www.spk-muldental.de"),
+    ("86055462", "www.sparkasse-doebeln.de"),
+    ("86055592", "www.sparkasse-leipzig.de"),
+    ("87050000", "www.spk-chemnitz.de"),
+    ("87052000", "www.sparkasse-mittelsachsen.de"),
+    ("87054000", "www.erzgebirgssparkasse.de"),
+    ("87055000", "www.spk-zwickau.de"),
+    ("87058000", "www.sparkasse-vogtland.de"),
+];
+
+fn spk_portal(blz: &str) -> Option<&'static str> {
+    SPK_PORTALS.iter().find(|(b, _)| *b == blz).map(|(_, h)| *h)
+}
+
+/// Banks that merged into another Sparkasse but keep their BLZ in older
+/// IBANs; no FinTS row exists, so the display name comes from this list.
+fn spk_merged_name(blz: &str) -> Option<&'static str> {
+    Some(match blz {
+        "13051042" => "Sparkasse Vorpommern",
+        "28252760" => "Sparkasse LeerWittmund",
+        "54550120" | "54750010" => "Sparkasse Vorderpfalz",
+        "67051203" => "Sparkasse Heidelberg",
+        "76351560" => "Sparkasse Erlangen",
+        _ => return None,
+    })
+}
+
+/// Mailbox row next to the Sparkasse's FinTS row: the e-Postfach connector
+/// fetches statements (Kontoauszüge) from the myif web portal, the FinTS
+/// login keeps fetching bookings.
+fn spk_result(blz: &str, host: &str, name: &str) -> BankSearchResult {
+    BankSearchResult {
+        id: ConnectorKind::spk_key(blz, host),
+        name: format!("{name} · e-Postfach"),
+        mode: BankAccessMode::OwnApi,
+        country: "DE".into(),
+        blz: blz.into(),
+        url: String::new(),
+        connector: Some(ConnectorKind::SparkassePostfach),
+        aspsp: String::new(),
+        tested: String::new(),
+    }
+}
+
 fn own_result(kind: ConnectorKind, name: &str) -> BankSearchResult {
     BankSearchResult {
         id: format!("api:{}", kind.as_str()),
@@ -529,7 +922,13 @@ pub fn search(
         } else if blz == "10110600" {
             out.push(own_result(ConnectorKind::Quirion, "quirion"));
         } else if let Some(b) = fints_directory::lookup(&blz) {
+            let spk = spk_portal(&blz).map(|h| spk_result(&blz, h, &b.name));
             out.push(fints_result(b));
+            out.extend(spk);
+        } else if let Some(h) = spk_portal(&blz)
+            && let Some(name) = spk_merged_name(&blz)
+        {
+            out.push(spk_result(&blz, h, name));
         } else if blz == "70013000" {
             out.push(own_result(ConnectorKind::Fnz, "FNZ Bank"));
         } else if blz == EASYBANK_DE_BLZ {
@@ -587,6 +986,19 @@ pub fn search(
     for (kind, name, extra) in own_api() {
         if matches_all(&format!("{} {}", fold(name), extra), &words) {
             out.push(own_result(kind, name));
+        }
+    }
+    for (blz, host) in SPK_PORTALS {
+        if let Some(b) = fints_directory::lookup(blz)
+            && matches_all(
+                &format!(
+                    "{} e-postfach kontoauszug postfach dokumente",
+                    fold(&b.name)
+                ),
+                &words,
+            )
+        {
+            out.push(spk_result(blz, host, &b.name));
         }
     }
     // PSD2: catalog and live list first. The shipped directory fills the
@@ -897,12 +1309,14 @@ mod tests {
             );
         }
 
+        // five FinTS banks; an e-Postfach row may follow in the own-API group
         let r = search("sparkasse", vec![], 5);
-        assert_eq!(r.len(), 5);
-        assert!(
-            r.iter()
-                .all(|b| b.mode == BankAccessMode::FinTs && b.url.starts_with("https://"))
-        );
+        let fints: Vec<_> = r
+            .iter()
+            .filter(|b| b.mode == BankAccessMode::FinTs)
+            .collect();
+        assert_eq!(fints.len(), 5);
+        assert!(fints.iter().all(|b| b.url.starts_with("https://")));
 
         let r = search("ING", vec![], 10);
         assert!(
@@ -1301,6 +1715,23 @@ mod tests {
             ids(&search("62220000", vec![], 10)),
             vec!["api:schwaebischhall"]
         );
+    }
+
+    #[test]
+    fn sparkasse_bremen_offers_e_postfach_next_to_fints() {
+        let id = "spk:29050101:www.sparkasse-bremen.de";
+        for query in ["Sparkasse Bremen", "e-Postfach", "29050101"] {
+            let r = search(query, vec![], 10);
+            assert!(
+                r.iter().any(|b| b.id == id
+                    && b.mode == BankAccessMode::OwnApi
+                    && b.connector == Some(ConnectorKind::SparkassePostfach)),
+                "{query}: {r:?}"
+            );
+        }
+        // the FinTS login stays the primary way and comes first
+        let r = search("29050101", vec![], 10);
+        assert_eq!(r[0].mode, BankAccessMode::FinTs);
     }
 
     fn psd2_ids(r: &[BankSearchResult]) -> Vec<String> {

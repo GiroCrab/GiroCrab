@@ -268,6 +268,17 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             required_settings: vec![],
             note: tr("BW-Bank Kreditkarte über den Kartenservice online: Saldo und gebuchte Umsätze, Anmeldung mit Kreditkartennummer und der PIN des Kartenservice. Partnerkarten landen im Konto ihrer Hauptkarte. Vorgemerkte Umsätze werden noch nicht abgerufen. Wer die Karte im Online-Banking der BW-Bank sieht, nutzt besser den FinTS-Zugang. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich.").into(),
         },
+        ConnectorKind::SparkassePostfach => BankDescriptor {
+            kind,
+            name: tr("Sparkasse (e-Postfach)").into(),
+            protocol: tr("Online-Banking-Portal (Finanz Informatik, myif)").into(),
+            bank_code: String::new(),
+            sf_symbol: "envelope".into(),
+            login_label: tr("Anmeldename").into(),
+            secret_label: tr("Online-Banking-PIN").into(),
+            required_settings: vec![],
+            note: tr("Elektronisches Postfach der Sparkasse: Kontoauszüge und andere Dokumente (PDF) ohne Buchungen – zum Kombinieren mit dem FinTS-Zugang derselben Bank. Beim ersten Login einmalig per pushTAN freigeben („Gerät speichern“), danach läuft der Abruf ohne TAN. Getestet mit der Sparkasse Bremen; andere Sparkassen auf der myif-Plattform können abweichen. Inoffiziell: liest das Web-Portal, Änderungen sind möglich.").into(),
+        },
         ConnectorKind::AyvensBank => BankDescriptor {
             kind,
             name: "Ayvens Bank".into(),
@@ -533,6 +544,15 @@ pub struct MatrixEntry {
 /// FinTS functions (securities, PDF statements) are offered where the bank's
 /// BPD advertises them.
 pub const BANK_MATRIX: &[MatrixEntry] = &[
+    MatrixEntry {
+        name: "Sparkasse e-Postfach",
+        kind: Some(ConnectorKind::SparkassePostfach),
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[Capability::Documents],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
     MatrixEntry {
         name: "Edenred",
         kind: Some(ConnectorKind::Edenred),
@@ -1194,6 +1214,9 @@ pub fn make_connector_for(kind: ConnectorKind, key: &str, demo: bool) -> Box<dyn
         ConnectorKind::GoAndGrow => Box::new(goandgrow::GoAndGrowConnector::new()),
         ConnectorKind::AyvensBank => Box::new(ayvens::AyvensConnector::new()),
         ConnectorKind::BwBankCard => Box::new(bwbank::BwBankCardConnector::new()),
+        ConnectorKind::SparkassePostfach => {
+            Box::new(sparkasse_postfach::SparkassePostfachConnector::for_key(key))
+        }
         ConnectorKind::ScalableCapital => Box::new(scalable::ScalableConnector::new()),
         ConnectorKind::EnableBanking => {
             let (country, aspsp) = ConnectorKind::enable_banking_target(key).unwrap_or(("DE", ""));

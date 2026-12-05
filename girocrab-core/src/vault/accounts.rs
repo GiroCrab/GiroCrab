@@ -423,6 +423,44 @@ impl Vault {
         Ok(id)
     }
 
+    /// Adds a Sparkasse e-Postfach login (`spk:<blz>:<host>` connector key):
+    /// mailbox PDFs via the FI myif web portal, next to the FinTS login for
+    /// bookings. `blz` must be 8 digits, `host` the portal domain.
+    pub fn add_spk_postfach_connection(
+        &self,
+        blz: String,
+        host: String,
+        display_name: String,
+        login_name: String,
+    ) -> Result<i64, CoreError> {
+        let blz = blz.trim().to_string();
+        let host = host.trim().to_lowercase();
+        let key = ConnectorKind::spk_key(&blz, &host);
+        if ConnectorKind::spk_target(&key).is_none() {
+            return Err(CoreError::invalid(tr(
+                "Die BLZ muss aus genau 8 Ziffern bestehen.",
+            )));
+        }
+        if !crate::demo::is_magic_demo_login(&login_name) {
+            crate::banking_gate::check_connector(&key)?;
+        }
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let (id, created) = Self::add_bank_connection_keyed(
+            &tx,
+            ConnectorKind::SparkassePostfach,
+            &key,
+            Some(&blz),
+            display_name,
+            login_name,
+        )?;
+        if created {
+            crate::connectors::history::request_default(&tx, id)?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
     /// Adds a login at a bank reached through Enable Banking (PSD2). `aspsp`
     /// is the Enable Banking bank name, `country` its ISO alpha-2 code.
     /// `login_name` is only a label (defaults to the bank name).

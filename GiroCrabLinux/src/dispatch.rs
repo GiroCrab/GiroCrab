@@ -2074,6 +2074,7 @@ vault_methods! {
     list_bank_connections() list_accounts() list_account_groups()
     connection_key(connection_id) add_bank_connection(connector, display_name, login_name)
     add_fints_connection(blz, url, display_name, login_name, tan_medium)
+    add_spk_postfach_connection(blz, host, display_name, login_name)
     add_enable_banking_connection(aspsp, country, display_name, login_name)
     delete_bank_connection(connection_id) delete_account(account_id)
     update_bank_connection(connection_id, display_name, login_name)

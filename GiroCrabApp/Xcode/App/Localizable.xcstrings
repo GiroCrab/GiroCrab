@@ -7610,6 +7610,17 @@
         }
       }
     },
+    "Bankverbindung nicht hinzugefügt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank connection not added"
+          }
+        }
+      }
+    },
     "Bankverbindungen gesperrt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10957,6 +10968,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sharing via iCloud Keychain requires a signed release build of GiroCrab and is not available in this version. The option stays off. Copy the vault key manually instead (“Copy vault key”) and paste it on the other device."
+          }
+        }
+      }
+    },
+    "Das Verzeichnis konnte den Zugang nicht eindeutig bestimmen. Bitte melden Sie das als Fehler." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The directory could not uniquely determine the access. Please report this as a bug."
           }
         }
       }

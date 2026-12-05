@@ -36,7 +36,8 @@ pub fn auth_for(kind: ConnectorKind) -> Auth {
         | ConnectorKind::FinTsGeneric
         | ConnectorKind::Direkt1822
         | ConnectorKind::Comdirect
-        | ConnectorKind::TradeRepublic => Auth::Secret,
+        | ConnectorKind::TradeRepublic
+        | ConnectorKind::SparkassePostfach => Auth::Secret,
         ConnectorKind::AmericanExpress
         | ConnectorKind::AmazonVisa
         | ConnectorKind::EnableBanking => Auth::Browser,

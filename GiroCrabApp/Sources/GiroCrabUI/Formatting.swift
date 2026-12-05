@@ -646,6 +646,7 @@ extension ConnectorKind {
         case .ayvensBank: return "Ayvens Bank"
         case .airPlus: return "AirPlus"
         case .bwBankCard: return "BW-Bank Kreditkarte"
+        case .sparkassePostfach: return "Sparkasse e-Postfach"
         }
     }
 
@@ -694,6 +695,7 @@ extension ConnectorKind {
         case .ayvensBank: return "#0F3549"
         case .airPlus: return "#003A70"
         case .bwBankCard: return "#E30613"
+        case .sparkassePostfach: return "#FF0000"
         }
     }
 
@@ -749,6 +751,7 @@ extension ConnectorKind {
         case .ayvensBank: return "AY"
         case .airPlus: return "AP"
         case .bwBankCard: return "BW"
+        case .sparkassePostfach: return "SP"
         }
     }
 }

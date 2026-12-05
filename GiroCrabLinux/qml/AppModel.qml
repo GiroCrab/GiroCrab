@@ -2249,6 +2249,19 @@ QtObject {
             addConnectionChecked(kind, login, history)
         })
     }
+    /// AppModel+Connections.swift › addSpkConnection: the search result's id is the
+    /// connector key `spk:<blz>:<host>` and carries the myif portal host.
+    function addSpkConnection(bank, login) {
+        const history = newLoginHistory
+        withFreshBankingPolicy(() => {
+            if (!isMagicDemoLogin(login) && !bankingAllowsAdding(bankingGateForKey(bank.id))) return
+            const parts = (bank.id || "").split(":")
+            if (parts.length !== 3 || parts[0] !== "spk") { showError(qsTr("Bankverbindung nicht hinzugefügt"), qsTr("Das Verzeichnis konnte den Zugang nicht eindeutig bestimmen. Bitte melden Sie das als Fehler.")); return }
+            if (demoActive && hasOwnVault) useVault(false)
+            const id = run(() => core("add_spk_postfach_connection", { blz: parts[1], host: parts[2], display_name: bank.name, login_name: login }))
+            afterAddWithHistory(id, history)
+        })
+    }
     function addEnableBankingConnection(aspsp, country, name, label) {
         const history = newLoginHistory
         withFreshBankingPolicy(() => {

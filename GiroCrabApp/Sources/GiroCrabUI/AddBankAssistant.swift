@@ -447,7 +447,7 @@ struct AddBankSheet: View {
                     } else if s.mode == .finTs {
                         FinTsAddForm(prefill: s.id == Self.manualFinTs.id ? nil : s, onAdded: { dismiss() }, submit: submit)
                     } else if let k = s.connector {
-                        KindAddForm(kind: k, onAdded: { dismiss() }, submit: submit)
+                        KindAddForm(kind: k, bank: s, onAdded: { dismiss() }, submit: submit)
                     } else {
                         Psd2AddForm(bank: s, onAdded: { dismiss() }, submit: submit)
                     }

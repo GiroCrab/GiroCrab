@@ -465,6 +465,45 @@ fn english(de: &str) -> Option<&'static str> {
         "Bitte bei Schwäbisch Hall im Browserfenster anmelden und die Daten abrufen." => {
             "Please sign in to Schwäbisch Hall in the browser window and fetch your data."
         }
+        "Sparkasse (e-Postfach)" => "Sparkasse (e-Postfach)",
+        "Online-Banking-Portal (Finanz Informatik, myif)" => {
+            "Online banking portal (Finanz Informatik, myif)"
+        }
+        "Elektronisches Postfach der Sparkasse: Kontoauszüge und andere Dokumente (PDF) ohne Buchungen – zum Kombinieren mit dem FinTS-Zugang derselben Bank. Beim ersten Login einmalig per pushTAN freigeben („Gerät speichern“), danach läuft der Abruf ohne TAN. Getestet mit der Sparkasse Bremen; andere Sparkassen auf der myif-Plattform können abweichen. Inoffiziell: liest das Web-Portal, Änderungen sind möglich." => {
+            "Electronic mailbox of the Sparkasse: account statements and other documents (PDF) without transactions – meant to be combined with the FinTS connection of the same bank. On first login confirm once via pushTAN (“save device”), afterwards the sync runs without a TAN. Tested with Sparkasse Bremen; other Sparkassen on the myif platform may differ. Unofficial: reads the web portal, changes are possible."
+        }
+        "Anmeldename" => "Login name",
+        "Anmeldename und PIN werden benötigt." => "Login name and PIN are required.",
+        "Der Anmeldename wurde nicht akzeptiert." => "The login name was not accepted.",
+        "PIN wurde nicht akzeptiert." => "The PIN was not accepted.",
+        "Login-Formular der Bank nicht gefunden" => "Bank login form not found",
+        "PIN-Schritt des Logins nicht gefunden" => "PIN step of the login not found",
+        "Legitimations-Formular nicht gefunden" => "Credentials form not found",
+        "Unbekannter Anmeldeschritt der Bank ({0})." => "Unknown bank login step ({0}).",
+        "Sitzung abgelaufen – bitte den Zugang erneut abrufen." => {
+            "Session expired – please fetch the connection again."
+        }
+        "Posteingang nicht erreichbar (Schritt {0})." => "Inbox not reachable (step {0}).",
+        "Posteingang-Formular nicht gefunden" => "Inbox form not found",
+        "Herunterladen-Schalter nicht gefunden" => "Download button not found",
+        "Workflow-Formular nicht gefunden" => "Workflow form not found",
+        "Speichern-Formular nicht gefunden" => "Save form not found",
+        "Bank lieferte keinen Redirect" => "The bank did not return a redirect",
+        "Bank verwies auf fremden Host: {0}" => "Bank redirected to a foreign host: {0}",
+        "Bank lieferte kein Dokument ({0} Bytes, Typ {1})" => {
+            "Bank returned no document ({0} bytes, type {1})"
+        }
+        "Postfach-Dokumente konnten nicht geladen werden: {0}" => {
+            "Mailbox documents could not be loaded: {0}"
+        }
+        "Sparkassen-Konto {0}" => "Sparkasse account {0}",
+        "Kein Sparkassen-Portal-Host" => "Not a Sparkasse portal host",
+        "Nicht angemeldet" => "Not signed in",
+        "Diese Freigabe erwartet keinen Code." => "This confirmation does not expect a code.",
+        "Freigabe erforderlich" => "Confirmation required",
+        "Bitte bestätigen Sie die Anmeldung in der pushTAN-App der Sparkasse." => {
+            "Please confirm the login in the pushTAN app of the Sparkasse."
+        }
         "Sharinbox: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "Sharinbox: Incomplete or invalid portal response. No data was imported."
         }
