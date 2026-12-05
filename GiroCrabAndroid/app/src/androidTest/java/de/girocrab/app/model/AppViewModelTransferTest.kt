@@ -18,6 +18,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
 import uniffi.girocrab_core.Rule as CoreRule
 
 /**
@@ -374,6 +375,7 @@ class AppViewModelTransferTest {
         private val steps: List<TransferStep>,
         private val cancels: List<TransferCancel> = emptyList(),
         private val beginError: Exception? = null,
+        private val recipients: List<CoreKnownRecipient> = emptyList(),
     ) : OwnVault {
 
         val begins = mutableListOf<TransferRequest>()
@@ -442,6 +444,7 @@ class AppViewModelTransferTest {
         override fun applyRules(onlyUncategorized: Boolean): Int = unused("applyRules")
         override fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int = unused("applyRule")
         override fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking> = unused("previewRule")
+        override fun knownRecipients(): List<CoreKnownRecipient> = recipients
         override fun seedDemoData(): Int = unused("seedDemoData")
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = unused("setTransactionCategory")
         override fun updateTransactionNote(bookingId: Long, note: String) = unused("updateTransactionNote")
@@ -471,5 +474,39 @@ class AppViewModelTransferTest {
             Thread.sleep(10)
         }
         throw AssertionError("the write did not finish within $timeoutMs ms")
+    }
+    /**
+     * #2401: die Empfängerliste kommt aus dem Kern (Buchungen **und** Daueraufträge), nicht mehr aus
+     * den Buchungen der App. Der Tresor hier liefert einen Empfänger, der in der Momentaufnahme nicht
+     * vorkommt — stünde er trotzdem im Zustand, wäre er aus der App gerechnet worden.
+     */
+    @Test
+    fun theRecipientsComeFromTheCore() {
+        val vm = AppViewModel()
+        val vault = TransferVault(
+            steps = emptyList(),
+            recipients = listOf(
+                CoreKnownRecipient(
+                    name = "Stadtwerke Spandau",
+                    iban = "DE44500105175407324931",
+                    timesUsed = 0u,
+                    lastUsed = "2026-12-01",
+                    hidden = false,
+                ),
+            ),
+        )
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+        awaitRecipients(vm)
+
+        assertEquals(listOf("Stadtwerke Spandau"), vm.state.value.knownRecipients.map { it.name })
+    }
+
+    private fun awaitRecipients(vm: AppViewModel, timeoutMs: Long = 5_000) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (vm.state.value.knownRecipients.isNotEmpty()) return
+            Thread.sleep(10)
+        }
+        throw AssertionError("the core's recipients did not reach the state within $timeoutMs ms")
     }
 }

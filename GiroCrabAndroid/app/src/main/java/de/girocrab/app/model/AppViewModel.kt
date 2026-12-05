@@ -60,6 +60,12 @@ data class AppUiState(
      */
     val rulePreview: List<Booking> = emptyList(),
     val rulePreviewLoading: Boolean = false,
+    /**
+     * Bekannte Empfänger aus dem Kern (#2401): Buchungen und Daueraufträge, in der Reihenfolge des
+     * Kerns. Leer im Demo-Modus — dort gibt es keinen eigenen Tresor, das Formular rechnet dann aus
+     * den Demodaten.
+     */
+    val knownRecipients: List<KnownRecipient> = emptyList(),
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /**
@@ -189,6 +195,36 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
                 backgroundLocked = locked || it.backgroundLocked,
             )
         }
+        loadKnownRecipients(vault)
+    }
+
+    /**
+     * Die bekannten Empfänger aus dem Kern (#2401). Der Kern kennt Buchungen und Daueraufträge und
+     * entscheidet Reihenfolge und Verstecken; die App fragt einmal je geöffnetem Tresor statt bei
+     * jedem Tastendruck. Ein Fehler wird sichtbar: eine stille leere Liste sähe aus wie "kein
+     * Empfänger bekannt".
+     */
+    private fun loadKnownRecipients(vault: OwnVault?) {
+        if (vault == null) {
+            _state.update { it.copy(knownRecipients = emptyList()) }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val rows = try {
+                VaultSnapshotMapper.knownRecipients(vault.knownRecipients())
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!cleared && ownVault === vault) {
+                    _state.update {
+                        it.copy(knownRecipients = emptyList(), error = errorText("Empfänger", e))
+                    }
+                }
+                return@launch
+            }
+            if (cleared || ownVault !== vault) return@launch
+            _state.update { it.copy(knownRecipients = rows) }
+        }
     }
 
     fun showDemo() {
@@ -285,6 +321,8 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     private fun closeOwnVault() {
         val vault = ownVault
         ownVault = null
+        // Die Empfänger gehören zum geschlossenen Tresor (#2401) - nicht in den nächsten zeigen.
+        _state.update { it.copy(knownRecipients = emptyList()) }
         if (vault != null) closeQuietly(vault)
     }
 

@@ -79,6 +79,8 @@ class AppViewModelWriteTest {
         override fun previewRule(rule: uniffi.girocrab_core.Rule, limit: Int): List<uniffi.girocrab_core.Booking> =
             notWired()
 
+        override fun knownRecipients(): List<uniffi.girocrab_core.KnownRecipient> = notWired()
+
         private fun notWired(): Nothing = throw UnsupportedOperationException("not part of this test")
     }
 
