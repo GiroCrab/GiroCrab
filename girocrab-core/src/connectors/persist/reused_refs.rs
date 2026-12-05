@@ -193,6 +193,10 @@ pub(super) fn separate_reused_camt_refs(
         // includes soft-deleted accounts, like the account lookup of `store_fetch`
         "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
     )?;
+    let mut stored_ids = tx.prepare_cached(
+        "SELECT counterparty_iban, end_to_end_id, mandate_id, creditor_id
+           FROM transactions WHERE account_id = ?1 AND external_id = ?2",
+    )?;
     let mut stored = tx.prepare_cached(
         "SELECT id, booking_date, amount_cents, purpose, counterparty, import_fp != '', deleted_ms IS NULL,
                 counterparty_iban, end_to_end_id, mandate_id, creditor_id, text_ms
@@ -239,7 +243,9 @@ pub(super) fn separate_reused_camt_refs(
             )
         })
         .collect();
-    for t in transactions.iter_mut() {
+    // separated bookings without a parser id, given a content id after the loop
+    let mut pending: Vec<Pending> = Vec::new();
+    for (index, t) in transactions.iter_mut().enumerate() {
         // Every booking counts, so an id is the same whichever of them got the
         // reference; a delivery repeated on a second page counts once. One naming
         // another counterparty IBAN or SEPA reference is another payment and counts.
@@ -345,12 +351,10 @@ pub(super) fn separate_reused_camt_refs(
                         first.insert(key, (fetched, ids.clone()));
                         false
                     }
-                    // also with the same content: an adopted MoneyMoney row or an edited one that
-                    // names another counterparty IBAN or SEPA reference is another payment
-                    (Some(row), _)
-                        if fetched.differs(&row.content)
-                            || ((row.imported || row.edited) && row.ids.conflict(&ids)) =>
-                    {
+                    // also with the same content: a stored row that names another counterparty
+                    // IBAN or SEPA reference is another payment (#2585), adopted, edited or not;
+                    // refreshing it would turn it into this one
+                    (Some(row), _) if fetched.differs(&row.content) || row.ids.conflict(&ids) => {
                         displaced.push((key.0, key.1, row));
                         true
                     }
@@ -363,19 +367,51 @@ pub(super) fn separate_reused_camt_refs(
         };
         if other {
             let (account_ref, external_id, content) = delivery;
-            t.external_id = separated
-                .entry((account_ref, external_id, content, content_id))
-                .or_insert_with_key(|(account_ref, _, content, content_id)| {
-                    parsed
-                        .get_mut(&(account_ref.clone(), content.clone()))
-                        .and_then(|list| {
-                            let i = list.iter().position(|(_, other)| !ids.conflict(other))?;
-                            Some(list.remove(i).0)
-                        })
-                        .unwrap_or_else(|| content_id.clone())
-                })
-                .clone();
+            let key = (account_ref, external_id, content, content_id);
+            if let Some(id) = separated.get(&key) {
+                t.external_id = id.clone();
+            } else if let Some(p) = pending.iter_mut().find(|p| p.key == key) {
+                p.indices.push(index);
+            } else {
+                let parser_id = parsed
+                    .get_mut(&(key.0.clone(), key.2.clone()))
+                    .and_then(|list| {
+                        let i = list.iter().position(|(_, other)| !ids.conflict(other))?;
+                        Some(list.remove(i).0)
+                    });
+                match parser_id {
+                    Some(id) => {
+                        t.external_id = id.clone();
+                        separated.insert(key, id);
+                    }
+                    None => pending.push(Pending {
+                        candidates: (0..STORED_SCAN).map(|n| t.content_id(n)).collect(),
+                        account_id: account_ids.get(&key.0).copied().flatten(),
+                        key,
+                        ids,
+                        indices: vec![index],
+                    }),
+                }
+            }
         }
+    }
+    let ids_of = |account_id: i64, id: &str| -> CoreResult<Option<Ids>> {
+        Ok(stored_ids
+            .query_row(params![account_id, id], |r| {
+                Ok(Ids {
+                    iban: r.get(0)?,
+                    end_to_end: r.get(1)?,
+                    mandate: r.get(2)?,
+                    creditor: r.get(3)?,
+                })
+            })
+            .optional()?)
+    };
+    for (p, id) in assign_stored_ids(&pending, &separated, &parsed, ids_of)? {
+        for &i in &p.indices {
+            transactions[i].external_id = id.clone();
+        }
+        separated.insert(p.key.clone(), id);
     }
     drop_copies_of_adopted(tx, transactions, &adopted)?;
     // content ids carry no account: taken is per account
@@ -458,6 +494,89 @@ pub(super) fn separate_reused_camt_refs(
         }
     }
     Ok(())
+}
+
+/// More identical payments under one reused reference than this are not looked up.
+const STORED_SCAN: u32 = 16;
+
+/// A booking separated from a reused reference that no parser gave a content id.
+struct Pending {
+    /// (account, delivered id, content key, counted content id)
+    key: (String, String, String, String),
+    account_id: Option<i64>,
+    ids: Ids,
+    /// the first content ids of its content
+    candidates: Vec<String>,
+    /// the bookings of the fetch with this key (a repeat on a second page)
+    indices: Vec<usize>,
+}
+
+/// The content ids of the separated bookings (#2585). Counting alone depends on which
+/// identical payments a fetch delivers: a later fetch that leaves one out gives the next
+/// payment the id an earlier fetch stored for another. So each stored row goes to one
+/// booking only, over the whole fetch, best fit first: a row with the same counterparty
+/// IBAN and SEPA references; then the counted id unless a row naming other references
+/// holds it; then a row whose references do not conflict (the bank named one later);
+/// then the first id without a row.
+fn assign_stored_ids<'p>(
+    pending: &'p [Pending],
+    separated: &HashMap<(String, String, String, String), String>,
+    parsed: &HashMap<(String, String), Vec<(String, Ids)>>,
+    mut ids_of: impl FnMut(i64, &str) -> CoreResult<Option<Ids>>,
+) -> CoreResult<Vec<(&'p Pending, String)>> {
+    let mut stored: HashMap<(i64, String), Option<Ids>> = HashMap::new();
+    let mut chosen: Vec<Option<String>> = vec![None; pending.len()];
+    for pass in 0..4 {
+        for (i, p) in pending.iter().enumerate() {
+            if chosen[i].is_some() {
+                continue;
+            }
+            let account = &p.key.0;
+            let used = |id: &str, chosen: &[Option<String>]| {
+                separated.iter().any(|((a, ..), v)| a == account && v == id)
+                    || parsed
+                        .get(&(account.clone(), p.key.2.clone()))
+                        .is_some_and(|l| l.iter().any(|(other, _)| other == id))
+                    || pending
+                        .iter()
+                        .zip(chosen)
+                        .any(|(o, c)| &o.key.0 == account && c.as_deref() == Some(id))
+            };
+            let counted = std::slice::from_ref(&p.key.3);
+            let ids_to_try: &[String] = if pass == 1 { counted } else { &p.candidates };
+            for id in ids_to_try {
+                if used(id, &chosen) {
+                    continue;
+                }
+                let row = match p.account_id {
+                    Some(account_id) => {
+                        let key = (account_id, id.clone());
+                        if !stored.contains_key(&key) {
+                            let ids = ids_of(account_id, id)?;
+                            stored.insert(key.clone(), ids);
+                        }
+                        stored[&key].as_ref()
+                    }
+                    None => None,
+                };
+                let fits = match pass {
+                    0 => row.is_some_and(|row| row.same(&p.ids)),
+                    1 => !row.is_some_and(|row| row.conflict(&p.ids)),
+                    2 => row.is_some_and(|row| !row.conflict(&p.ids)),
+                    _ => row.is_none(),
+                };
+                if fits {
+                    chosen[i] = Some(id.clone());
+                    break;
+                }
+            }
+        }
+    }
+    Ok(pending
+        .iter()
+        .zip(chosen)
+        .map(|(p, id)| (p, id.unwrap_or_else(|| p.key.3.clone())))
+        .collect())
 }
 
 /// A fetch before this check took an adopted MoneyMoney row for another booking under
