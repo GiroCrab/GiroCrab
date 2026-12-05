@@ -18,7 +18,9 @@ mod tests;
 
 pub use offsets::NET_REFUNDS_KEY;
 pub(crate) use offsets::{OffsetSlot, scope_sql};
-pub(crate) use store::{fold_booking, merge_attached, merge_folded, move_booking, move_endpoints};
+pub(crate) use store::{
+    fold_booking, fold_keeps_pairings, merge_attached, merge_folded, move_booking, move_endpoints,
+};
 
 /// One stored link between a refund and an original (docs/adr/0004-refund-links.md).
 ///
