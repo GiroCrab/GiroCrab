@@ -161,7 +161,8 @@ fn switched_source_candidates(
     // `+external_id`: the GLOB's prefix (`c`) would otherwise range-scan the
     // `(account_id, external_id)` key, which also holds every `camt:` row.
     let mut candidates = tx.prepare_cached(
-        "SELECT id, external_id, counterparty, purpose, counterparty_iban FROM transactions
+        "SELECT id, external_id, counterparty, purpose, counterparty_iban,
+                COALESCE(text_ms, 0) FROM transactions
           WHERE account_id = ?1 AND +external_id GLOB ?2 AND deleted_ms IS NULL
             AND booking_date = ?3 AND value_date = ?4 AND amount_cents = ?5
             AND (?6 = '' OR upper(currency) = upper(?6))
@@ -183,6 +184,7 @@ fn switched_source_candidates(
                 r.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                r.get::<_, i64>(5)?,
             ))
         },
     )?;
@@ -191,12 +193,21 @@ fn switched_source_candidates(
     let stored_is_mt940 = t.external_id.starts_with(CAMT_ID_PREFIX);
     let mut found = Vec::new();
     for row in rows {
-        let (id, external_id, counterparty, stored_purpose, stored_iban) = row?;
+        let (id, external_id, counterparty, stored_purpose, stored_iban, text_ms) = row?;
         if fetched.contains(&(account_id, external_id.as_str()))
-            || (switch_purpose(&stored_purpose) != purpose
-                && switch_purpose(without_purpose_code(&stored_purpose, &t.purpose_code))
-                    != purpose)
             || iban_conflict(&stored_iban, &t.counterparty_iban)
+        {
+            continue;
+        }
+        // A row whose text the user edited (`text_ms`, #2429, #2622) no longer
+        // carries the bank's text: purpose and name do not decide, and the rank
+        // does not depend on them. Day, amount and currency were matched in SQL.
+        if text_ms > 0 {
+            found.push(((true, true), id, external_id));
+            continue;
+        }
+        if switch_purpose(&stored_purpose) != purpose
+            && switch_purpose(without_purpose_code(&stored_purpose, &t.purpose_code)) != purpose
         {
             continue;
         }
