@@ -139,7 +139,8 @@ class SyncDocs(unittest.TestCase):
     NEWS_README = (
         "### ✨ Neu in v0.2.0\n\n"
         "- 🧾 **Splits & mehr (#12, #13):** Teile <zählen> mit, siehe `#99` und *kursiv* (`#14`).\n"
-        "- Ohne Titel (#15)\n\n"
+        "- Ohne Titel (#15)\n"
+        "- **Mehrzeilig:** erste Zeile\n  zweite Zeile\n\n"
         "### ✨ Neu in v0.1.0\n\n- **Alt:** alt\n"
     )
 
@@ -149,6 +150,7 @@ class SyncDocs(unittest.TestCase):
         self.assertIn('<div class="card"><h3>🧾 Splits &amp; mehr</h3>'
                       "<p>Teile &lt;zählen&gt; mit, siehe <code>#99</code> und <em>kursiv</em>.</p></div>", out)
         self.assertIn('<div class="card"><p>Ohne Titel</p></div>', out)
+        self.assertIn("<h3>Mehrzeilig</h3><p>erste Zeile zweite Zeile</p>", out)
         self.assertNotIn("Alt", out)
         self.assertIsNone(sd.news_html(self.NEWS_README, "v0.3.0"))
 

@@ -725,7 +725,7 @@ if [ -n "$UPLOAD_TAG" ] && [[ "$UPLOAD_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; the
     else
       # The sync pushes from a temporary clone: bring the sibling checkout up to date as well.
       SITE_DIR="${GIROCRAB_SITE_DIR:-$ROOT/../girocrab.de}"
-      if [ -d "$SITE_DIR/.git" ]; then
+      if git -C "$SITE_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         git -C "$SITE_DIR" pull -q --ff-only \
           || echo "warning: $SITE_DIR could not be fast-forwarded – run 'git -C $SITE_DIR pull' by hand." >&2
       fi

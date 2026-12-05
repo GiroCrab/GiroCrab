@@ -235,7 +235,8 @@ def inline_html(md):
 def news_html(readme, version):
     """Cards for the website section "Neu in vX" from README `### ✨ Neu in vX`; None if missing."""
     m = re.search(rf"^### ✨ Neu in {re.escape(version)}\n(.*?)(?=^#{{1,3}} |\Z)", readme, re.S | re.M)
-    bullets = re.findall(r"^- (.+)$", m.group(1), re.M) if m else []
+    # A bullet with its indented continuation lines, joined into one line.
+    bullets = [" ".join(b.split()) for b in re.findall(r"^- (.+(?:\n[ \t]+\S.*)*)", m.group(1), re.M)] if m else []
     if not bullets:
         return None
     cards = []
