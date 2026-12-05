@@ -2726,6 +2726,17 @@
         }
       }
     },
+    "(Regel)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(rule)"
+          }
+        }
+      }
+    },
     "(verknüpft)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2733,6 +2744,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "(linked)"
+          }
+        }
+      }
+    },
+    "(von Hand)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(by hand)"
           }
         }
       }
@@ -5970,6 +5992,17 @@
         }
       }
     },
+    "Antippen, um diesen Eintrag zu behalten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tap to keep this entry"
+          }
+        }
+      }
+    },
     "Anwendung für diesen Bankzugang gespeichert. Beim nächsten Abruf ist eine neue Zustimmung nötig." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6537,6 +6570,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "From the Deutsche Kreditwirtschaft bank directory. Only change it if your bank states a different one."
+          }
+        }
+      }
+    },
+    "Aus dem Datenimport" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "From the data import"
           }
         }
       }
@@ -7496,6 +7540,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Search bank, bank code or IBAN…"
+          }
+        }
+      }
+    },
+    "Bankabruf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank fetch"
+          }
+        }
+      }
+    },
+    "Bankabruf (zweite Kennung)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank fetch (second ID)"
           }
         }
       }
@@ -13662,6 +13728,17 @@
         }
       }
     },
+    "Dieser Eintrag bleibt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This entry stays"
+          }
+        }
+      }
+    },
     "Dieser Entwickler-Build enthält das Hilfsprogramm nicht. Bauen Sie es mit „cargo build --release -p girocrab-mcp“." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18917,6 +18994,17 @@
         }
       }
     },
+    "Gleiches Konto, gleicher Betrag: ein Bankabruf und ein Eintrag aus dem Datenimport höchstens drei Tage auseinander, oder dieselbe Buchung zweimal von der Bank (gleicher Tag, gleicher Text). Tippen Sie den Eintrag an, dessen Texte bleiben sollen. Nichts, was Sie eingetragen haben, geht verloren: Eine von Hand vergebene Kategorie gewinnt, Notizen werden zusammengefügt, Tags beider bleiben. „wird übernommen“ zeigt, was vom entfernten Eintrag mitkommt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Same account, same amount: a bank booking and an entry from the data import at most three days apart, or the same booking delivered twice by the bank (same day, same text). Tap the entry whose texts should stay. Nothing you entered is lost: a category assigned by hand wins, notes are joined, tags of both stay. “carried over” shows what comes along from the removed entry."
+          }
+        }
+      }
+    },
     "Gläubiger-ID" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21847,6 +21935,17 @@
         }
       }
     },
+    "Kein Doppel" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not a Duplicate"
+          }
+        }
+      }
+    },
     "Kein Einstandskurs geliefert" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22657,6 +22756,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No manual loans created"
+          }
+        }
+      }
+    },
+    "Keine möglichen Doppel gefunden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No possible duplicates found."
           }
         }
       }
@@ -26119,6 +26229,28 @@
         }
       }
     },
+    "Mögliche Doppel" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Possible Duplicates"
+          }
+        }
+      }
+    },
+    "Mögliche Doppel …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Possible Duplicates …"
+          }
+        }
+      }
+    },
     "Müll" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29068,6 +29200,17 @@
         }
       }
     },
+    "Ohne Name" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Name"
+          }
+        }
+      }
+    },
     "Ohne Namen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29642,6 +29785,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Couple"
+          }
+        }
+      }
+    },
+    "Paare (%lld)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pairs (%lld)"
           }
         }
       }
@@ -39884,6 +40038,17 @@
         }
       }
     },
+    "bleibt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "stays"
+          }
+        }
+      }
+    },
     "bunq-API-Schlüssel" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40555,6 +40720,28 @@
         }
       }
     },
+    "wird entfernt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "removed"
+          }
+        }
+      }
+    },
+    "wird ersetzt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "replaced"
+          }
+        }
+      }
+    },
     "wird nicht angelegt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40573,6 +40760,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "not stored"
+          }
+        }
+      }
+    },
+    "wird übernommen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "carried over"
           }
         }
       }
