@@ -27,7 +27,7 @@ struct AssetSectionCard<Content: View>: View {
                     Text(title).appFont(.subheadline, weight: .semibold)
                     Spacer()
                 }
-                .foregroundStyle(Theme.secondary)
+                .foregroundStyle(BandText.secondary)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -38,8 +38,7 @@ struct AssetSectionCard<Content: View>: View {
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
+        .bandCardSurface()
     }
 }
 
@@ -95,7 +94,7 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
         AssetSectionCard(title: "Zusammensetzung", expandedKey: expandedKey) {
             controls
             if let note {
-                Text(note).appFont(.caption).foregroundStyle(Theme.secondary)
+                Text(note).appFont(.caption).foregroundStyle(BandText.secondary)
             }
             if total > 0 {
                 let ring = CompositionDrawing.ringSlices(all, foldsRing: foldsRing, showAll: showAll)
@@ -119,7 +118,7 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
                     .buttonStyle(.plain).appFont(.caption).foregroundStyle(Theme.accent)
                 }
             } else {
-                Text(emptyText).appFont(.caption).foregroundStyle(Theme.secondary)
+                Text(emptyText).appFont(.caption).foregroundStyle(BandText.secondary)
             }
             footer()
         }
@@ -240,13 +239,13 @@ struct AssetCompositionCard: View {
                     Text(excluded == 1
                          ? String(localized: "1 Position ohne positiven Wert ist nicht dargestellt und nicht in der Summe.")
                          : String(localized: "\(excluded) Positionen ohne positiven Wert sind nicht dargestellt und nicht in der Summe."))
-                        .appFont(.caption).foregroundStyle(Theme.secondary)
+                        .appFont(.caption).foregroundStyle(BandText.secondary)
                 }
                 if mode == .position, unclassified > 0 {
                     Text(unclassified == 1
                          ? String(localized: "1 Position ohne Klassifizierung – im Kontextmenü zuordnen.")
                          : String(localized: "\(unclassified) Positionen ohne Klassifizierung – im Kontextmenü einer Position zuordnen."))
-                        .appFont(.caption).foregroundStyle(Theme.secondary)
+                        .appFont(.caption).foregroundStyle(BandText.secondary)
                 }
             })
     }
