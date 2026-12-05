@@ -46,6 +46,32 @@ final class BookingScopeTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
     }
 
+    func testSavingsPlanBookingKeepsItsInspector() async throws {
+        let expected = try ids(for: .investments)
+        let bookingID = try XCTUnwrap(expected.first)
+        model.selectScope(.investments)
+        try await awaitBookings(expected)
+
+        XCTAssertTrue(model.showsInvestmentDashboard)
+        XCTAssertEqual(model.selectedBookingID, bookingID)
+        XCTAssertTrue(model.showsBookingInspector)
+    }
+
+    func testSavingsPlanScopeKeepsInspectorInOtherLists() async throws {
+        model.selectScope(.investments)
+        try await awaitBookings(ids(for: .investments))
+
+        let destinations: [(SidebarItem, MainColumn)] = [
+            (.planned, .planned), (.directDebits, .directDebits), (.subscriptions, .subscriptions),
+        ]
+        for (item, column) in destinations {
+            model.interactiveSidebarSelection = item
+            XCTAssertEqual(model.mainColumn, column)
+            XCTAssertEqual(model.scope, .investments)
+            XCTAssertTrue(model.showsBookingInspector, "\(column) needs its detail inspector")
+        }
+    }
+
     func testRapidSwitchesKeepTheLatestScope() async throws {
         let expected = try ids(for: .everyday)
         model.scope = .investments
