@@ -479,6 +479,8 @@ final class PortalBrowser {
             // its URL must not shove the list aside
             if parsePortalStatementListing(body: body).readable {
                 statementList = (body, url, card)
+            } else {
+                AppModel.debugLog("portal: Visa – Kandidat nicht als Liste lesbar (\(Self.maskedPath(url)))")
             }
         }
         let path = Self.maskedPath(url)
@@ -824,6 +826,13 @@ final class PortalBrowser {
                     return (date, path, nil as PortalStatementRef?)
                 } ?? []
         }
+        if items.isEmpty {
+            if statementList == nil {
+                AppModel.debugLog("portal: Visa – keine Abrechnungsliste erfasst (auch nicht nach dem Laden der Tab-Seite)")
+            } else {
+                AppModel.debugLog("portal: Visa – Liste erfasst, aber kein Eintrag (lesbar=\(readable), rejected=\(rejected), url=\(Self.maskedPath(statementList?.url ?? "")))")
+            }
+        }
         // signed out while discovering (redirect to the login): the rest is lost
         guard onPortal, !onLoginPage else { return ("", "", [], items.count, 1) }
         // only a verifiably empty statement list counts as "nothing new"; neither
@@ -860,27 +869,28 @@ final class PortalBrowser {
           });
         } catch (e) { return ''; }
         """
-        // Open Bank: the entry names its PDF by document id — the first request
-        // (same API host as the statements list) answers `documentUri`, the
-        // second fetches the PDF itself (a signed URL, another host allowed)
-        let downloadByDocumentId = """
+        // Open Bank: the entry names its PDF by document id. The documents
+        // request goes to the API host of the captured statements list and
+        // authenticates with the `accesstoken` header — the portal reads its
+        // value from the `accessToken` cookie (live-checked: no cookies reach
+        // the API host, the header is what decides; the request goes without
+        // credentials, a credentialed one fails on a wildcard CORS answer).
+        // The answer's `documentUri` is a self-authenticating signed URL
+        // (S3): the app downloads it natively, the page need not read it (no
+        // CORS). A failure answers a JSON object naming the step and status
+        // (no secrets), so the debug log shows where the retrieval broke.
+        let resolveDocumentUri = """
         try {
-          if (location.protocol !== 'https:') return '';
-          var r = await fetch(api + '/mb-api-documents/v2/documents/' + encodeURIComponent(id) + '/versions/' + encodeURIComponent(ver), {credentials: 'include'});
-          if (!r.ok) return '';
+          if (location.protocol !== 'https:') return JSON.stringify({step: 'scheme'});
+          var m = document.cookie.match(/(?:^|;\\s*)accessToken=([^;]*)/);
+          if (!m) return JSON.stringify({step: 'token'});
+          var r = await fetch(api + '/mb-api-documents/v2/documents/' + encodeURIComponent(id) + '/versions/' + encodeURIComponent(ver), {credentials: 'omit', headers: {'accesstoken': m[1]}});
+          if (!r.ok) return JSON.stringify({step: 'documents', status: r.status});
           var j = await r.json();
           var uri = j && typeof j.documentUri === 'string' ? j.documentUri : '';
-          if (!uri || uri.indexOf('https:') !== 0) return '';
-          var r2 = await fetch(uri, {credentials: 'include'});
-          if (!r2.ok) return '';
-          var blob = await r2.blob();
-          return await new Promise(function(done) {
-            var f = new FileReader();
-            f.onload = function() { done(String(f.result).split(',')[1] || ''); };
-            f.onerror = function() { done(''); };
-            f.readAsDataURL(blob);
-          });
-        } catch (e) { return ''; }
+          if (!uri || uri.indexOf('https:') !== 0) return JSON.stringify({step: 'documentUri', hasUri: !!uri});
+          return JSON.stringify({uri: uri});
+        } catch (e) { return JSON.stringify({step: 'error', msg: String(e).slice(0, 80)}); }
         """
         // the API host the statements list came from — the document requests
         // go to the same host (live-checked at the real portal)
@@ -894,17 +904,43 @@ final class PortalBrowser {
                 failed += todo.count - n
                 break
             }
-            var b64 = ""
             if let ref = s.ref, !apiBase.isEmpty {
-                b64 = (try? await webView.callAsyncJavaScript(downloadByDocumentId,
-                                                              arguments: ["api": apiBase, "id": ref.documentId,
-                                                                          "ver": ref.version.isEmpty ? "1" : ref.version],
-                                                              contentWorld: .page) as? String) ?? ""
-            } else {
-                b64 = (try? await webView.callAsyncJavaScript(download, arguments: ["path": s.path, "host": keyHost],
-                                                              contentWorld: .page) as? String) ?? ""
+                // the signed URL resolves in the page, the PDF itself loads
+                // natively (the signature authenticates, no portal cookies)
+                let raw = (try? await webView.callAsyncJavaScript(resolveDocumentUri,
+                                                                  arguments: ["api": apiBase, "id": ref.documentId,
+                                                                              "ver": ref.version.isEmpty ? "1" : ref.version],
+                                                                  contentWorld: .page) as? String) ?? ""
+                guard let d = raw.data(using: .utf8),
+                      let info = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+                      let uri = info["uri"] as? String, let url = URL(string: uri),
+                      url.scheme?.lowercased() == "https"
+                else {
+                    AppModel.debugLog("portal: Visa-Dokument nicht auflösbar – \(raw.isEmpty ? "keine Antwort" : String(raw.prefix(120)))")
+                    failed += 1
+                    continue
+                }
+                var bytes: Data?
+                var status = 0
+                if let (data, response) = try? await URLSession.shared.data(from: url) {
+                    bytes = data
+                    status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                }
+                if let bytes, bytes.starts(with: Array("%PDF".utf8)) {
+                    out.append(PortalStatement(date: s.date, bytes: bytes))
+                } else {
+                    AppModel.debugLog("portal: Visa-PDF nicht ladbar – signierte URL (status=\(status))")
+                    failed += 1
+                }
+                continue
             }
+            if s.ref != nil {
+                AppModel.debugLog("portal: Visa – documentId ohne API-Host (Liste-url=\(Self.maskedPath(statementList?.url ?? "")))")
+            }
+            let b64 = (try? await webView.callAsyncJavaScript(download, arguments: ["path": s.path, "host": keyHost],
+                                                              contentWorld: .page) as? String) ?? ""
             guard let data = Data(base64Encoded: b64), data.starts(with: Array("%PDF".utf8)) else {
+                AppModel.debugLog("portal: PDF-Link nicht ladbar – keine Antwort")
                 failed += 1
                 continue
             }
