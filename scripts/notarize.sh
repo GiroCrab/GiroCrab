@@ -185,6 +185,38 @@ generate_release_notes() {
   }
 }
 
+# macOS-only release notes for the Sparkle appcast: commits (feat/perf/fix) that touch at least one
+# path outside the other platforms' directories (GiroCrabLinux/Windows/Android) and whose subject
+# does not name another platform as scope. GitHub's PR list is not used (it can't be filtered by path).
+generate_macos_notes() {
+  local target_tag="$1" prev_tag range sha subj files kind line out=""
+  prev_tag="$(git tag --list 'v*' --sort=-version:refname | grep -v -e '-nightly\.' | grep -vxF "$target_tag" | head -1 || true)"
+  range="HEAD"; [ -n "$prev_tag" ] && range="${prev_tag}..HEAD"
+  local feats="" perfs="" fixes=""
+  while IFS=$'\t' read -r sha subj; do
+    [ -n "$sha" ] || continue
+    case "$subj" in
+      [Ff]eat*|[Pp]erf*|[Ff]ix*) ;;
+      *) continue ;;
+    esac
+    # scope names another platform (e.g. fix(linux): …) -> skip
+    if printf '%s' "$subj" | grep -qiE '^[a-z]+\((linux|windows|android|flatpak|qt|slint)[,)]'; then continue; fi
+    files="$(git diff-tree --no-commit-id --name-only -r "$sha" || true)"
+    # only other-platform files -> skip
+    if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '^(GiroCrabLinux|GiroCrabWindows|GiroCrabAndroid)/'; then continue; fi
+    line="- ${subj} (${sha:0:7})"
+    case "$subj" in
+      [Ff]eat*) feats+="${line}"$'\n' ;;
+      [Pp]erf*) perfs+="${line}"$'\n' ;;
+      *) fixes+="${line}"$'\n' ;;
+    esac
+  done < <(git log "$range" --no-merges --pretty=tformat:'%H%x09%s')
+  [ -n "$feats" ] && out+=$'\n#### ✨ Neue Funktionen\n'"$feats"
+  [ -n "$perfs" ] && out+=$'\n#### ⚡ Performance\n'"$perfs"
+  [ -n "$fixes" ] && out+=$'\n#### 🐛 Fehlerbehebungen\n'"$fixes"
+  printf '### Änderungen in der macOS-App (%s → %s)\n%s' "${prev_tag:-initial}" "$target_tag" "$out"
+}
+
 # Sparkle bundle version for a v* tag: vX.Y.Z -> X.Y.Z, vX.Y.Z-beta.N -> X.Y.ZbN.
 # ("X.Y.Z-beta.N" itself would compare EQUAL to X.Y.Z in Sparkle.)
 bundle_version_for_tag() {
@@ -521,13 +553,28 @@ ${NOTES}"
   [ "$CHANNEL" = "beta" ] && RELEASE_FLAGS=(--prerelease --latest=false)
 
   printf '%s\n' "$NOTES" > build/release-notes.md
+  # Sparkle's update dialog: macOS-relevant changes only (same banners/prefix as above).
+  MAC_NOTES="$(generate_macos_notes "$UPLOAD_TAG")"
+  if [ "$CRITICAL" -eq 1 ]; then
+    MAC_NOTES="> ⚠️ **Sicherheitsupdate** – bitte zeitnah installieren.
+
+${MAC_NOTES}"
+  elif [ "$CHANNEL" = "beta" ]; then
+    MAC_NOTES="> 🧪 **Beta-Version** – Vorabversion zum Testen.
+
+${MAC_NOTES}"
+  fi
+  [ -n "${RELEASE_NOTE_PREFIX:-}" ] && MAC_NOTES="${RELEASE_NOTE_PREFIX}
+
+${MAC_NOTES}"
+  printf '%s\n' "$MAC_NOTES" > build/release-notes-macos.md
   # Do NOT call make_feed inside an `if`: that disables `set -e`, so a failing
   # make-appcast.sh (signing, key mismatch, ...) was silently treated as "no key"
   # and the release went out without appcast.xml (Issue #322, v0.6.2).
   HAVE_FEED=0
   if [ -f scripts/sparkle-public-ed-key.txt ]; then
     rm -f dist/appcast.xml
-    make_feed "$UPLOAD_TAG" build/release-notes.md
+    make_feed "$UPLOAD_TAG" build/release-notes-macos.md
     [ -s dist/appcast.xml ] || { echo "error: appcast.xml was not generated; not publishing" >&2; exit 1; }
     HAVE_FEED=1
   else echo "==> No appcast (no scripts/sparkle-public-ed-key.txt yet – in-app updates off)"; fi
@@ -597,6 +644,8 @@ elif [ "$NIGHTLY" -eq 1 ]; then
   NOTES="$(generate_release_notes "nightly")"
   TITLE="Nightly Build (${BUILD_DATE}, ${SHORT_SHA})"
   printf '%s\n' "$NOTES" > build/release-notes.md
+  # Sparkle's update dialog: macOS-relevant changes only.
+  printf '%s\n' "$(generate_macos_notes "nightly")" > build/release-notes-macos.md
 
   git tag -f nightly HEAD
   git push origin refs/tags/nightly --force
@@ -615,7 +664,7 @@ elif [ "$NIGHTLY" -eq 1 ]; then
   # Not inside an `if` (that would disable `set -e` and skip a failing feed silently).
   if [ -f scripts/sparkle-public-ed-key.txt ]; then
     rm -f dist/appcast.xml
-    make_feed nightly build/release-notes.md
+    make_feed nightly build/release-notes-macos.md
     [ -s dist/appcast.xml ] || { echo "error: nightly appcast.xml was not generated" >&2; exit 1; }
     upload_feed_to_latest_stable
   fi
