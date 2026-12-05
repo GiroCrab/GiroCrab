@@ -13,6 +13,8 @@ Only machine-derivable facts are rewritten; all prose stays untouched:
     institute count of girocrab-core/data/fints_directory.tsv.
   * the notice between `<!-- sync:connector-note:start -->` and `<!-- sync:connector-note:end -->`
     at the top of each docs/<key>-connector.md in CONNECTOR_DOCS (from the matrix field `official`).
+  * website only: the block between `<!-- sync:news:start -->` and `<!-- sync:news:end -->`
+    (section "Neu in vX"), built from the README section `### ✨ Neu in vX` of the synced version.
 Idempotent: a second run changes nothing.
 """
 import argparse
@@ -26,6 +28,7 @@ VERSION_RE = re.compile(r"^v\d+\.\d+\.\d+$")
 START, END = "<!-- sync:connectors:start -->", "<!-- sync:connectors:end -->"
 # The website uses its own markers (the filter input sits above them, outside the generated part).
 SITE_START, SITE_END = "<!-- BEGIN GENERATED BANKS TABLE -->", "<!-- END GENERATED BANKS TABLE -->"
+NEWS_START, NEWS_END = "<!-- sync:news:start -->", "<!-- sync:news:end -->"
 REPO_URL = "https://github.com/GiroCrab/GiroCrab"
 
 CAPS = ["Transactions", "Balances", "Securities", "SecurityTransactions", "Transfers", "StandingOrders", "Documents"]
@@ -217,6 +220,35 @@ def replace_version(text, version):
     return text
 
 
+# Issue references such as " (#1662)", " (`#1992`)" or " (#2084, #2364)": noise on the website.
+ISSUE_REFS = re.compile(r"\s*\((?:`?#\d+`?(?:,\s*)?)+\)")
+
+
+def inline_html(md):
+    """The inline Markdown the README notes use (bold, italics, code) as escaped HTML."""
+    out = html.escape(ISSUE_REFS.sub("", md).strip(), quote=False)
+    out = re.sub(r"`([^`]+)`", r"<code>\1</code>", out)
+    out = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", out)
+    return re.sub(r"(?<![*\w])\*([^*]+)\*(?![*\w])", r"<em>\1</em>", out)
+
+
+def news_html(readme, version):
+    """Cards for the website section "Neu in vX" from README `### ✨ Neu in vX`; None if missing."""
+    m = re.search(rf"^### ✨ Neu in {re.escape(version)}\n(.*?)(?=^#{{1,3}} |\Z)", readme, re.S | re.M)
+    bullets = re.findall(r"^- (.+)$", m.group(1), re.M) if m else []
+    if not bullets:
+        return None
+    cards = []
+    for b in bullets:
+        head = re.match(r"(.*?)\*\*(.+?):\*\*\s*(.*)", b)
+        if head:
+            title, text = inline_html(head.group(1) + head.group(2)), inline_html(head.group(3))
+            cards.append(f'<div class="card"><h3>{title}</h3><p>{text}</p></div>')
+        else:
+            cards.append(f'<div class="card"><p>{inline_html(b)}</p></div>')
+    return f"\n<h2>Neu in {version}</h2>\n<div class=\"grid\">\n" + "\n".join(cards) + "\n</div>\n"
+
+
 def read_facts(root):
     matrix = parse_matrix((root / "girocrab-core/src/connectors/catalog.rs").read_text(encoding="utf-8"))
     if not matrix:
@@ -264,6 +296,10 @@ def run_notes(root, matrix):
 
 def run_site(root, site, version):
     matrix, n = read_facts(root)
+    news = news_html((root / "README.md").read_text(encoding="utf-8"), version)
+    if news is None:
+        print(f"warning: README.md has no '### ✨ Neu in {version}' bullets – website section 'Neu in' unchanged",
+              file=sys.stderr)
 
     def fix(text):
         text = replace_version(text, version)
@@ -271,6 +307,10 @@ def run_site(root, site, version):
                                 SITE_START, SITE_END)
         if k < 1:
             sys.exit("error: index.html has no BEGIN/END GENERATED BANKS TABLE block")
+        if news is not None:
+            text, k = replace_block(text, lambda m: news, NEWS_START, NEWS_END)
+            if k != 1:
+                sys.exit(f"error: index.html needs exactly 1 sync:news block, found {k}")
         return text
 
     edit(site / "index.html", fix)

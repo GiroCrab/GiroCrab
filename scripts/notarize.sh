@@ -1,50 +1,3 @@
-
-# Keep README.md download badges/links and sibling website (../girocrab.de) in sync with release version
-sync_release_docs() {
-  local ver="$1" # e.g. 0.7.5
-  [[ -z "$ver" ]] && return 0
-
-  python3 - "$ver" << 'PY'
-import pathlib, re, sys
-
-ver = sys.argv[1]
-
-# 1. README.md: DMG download URLs + versioned SVG badges
-readme = pathlib.Path("README.md")
-if readme.exists():
-    r = readme.read_text()
-    r2 = re.sub(r'releases/download/v[0-9]+\.[0-9]+\.[0-9]+/GiroCrab-[0-9]+\.[0-9]+\.[0-9]+\.dmg',
-                f'releases/download/v{ver}/GiroCrab-{ver}.dmg', r)
-    r2 = re.sub(r'(download-mac-v)[0-9]+\.[0-9]+\.[0-9]+(\.svg)', rf'\g<1>{ver}\2', r2)
-    r2 = re.sub(r'(alt="[^"]*v)[0-9]+\.[0-9]+\.[0-9]+(")', rf'\g<1>{ver}\2', r2)
-    if r2 != r:
-        readme.write_text(r2)
-        print(f"==> Updated README.md download badges/links to v{ver}")
-
-for svg in pathlib.Path(".").glob("docs/**/*0.*.svg"):
-    new_name = re.sub(r'[0-9]+\.[0-9]+\.[0-9]+', ver, svg.name)
-    s_txt = re.sub(r'v?[0-9]+\.[0-9]+\.[0-9]+', lambda m: ('v' if m.group(0).startswith('v') else '') + ver, svg.read_text())
-    target = svg.with_name(new_name)
-    target.write_text(s_txt)
-    if target != svg:
-        svg.unlink()
-
-# 2. Sibling website ../girocrab.de: DMG links & "Neu in v..." / "What's new in v..." headings
-site = pathlib.Path("../girocrab.de")
-if site.exists():
-    for html in site.glob("*.html"):
-        h = html.read_text()
-        h2 = re.sub(r'releases/download/v[0-9]+\.[0-9]+\.[0-9]+/GiroCrab-[0-9]+\.[0-9]+\.[0-9]+\.dmg',
-                    f'releases/download/v{ver}/GiroCrab-{ver}.dmg', h)
-        h2 = re.sub(r'(Neu in v)[0-9]+\.[0-9]+\.[0-9]+', rf'\g<1>{ver}', h2)
-        h2 = re.sub(r"(What['’]s new in v)[0-9]+\.[0-9]+\.[0-9]+", rf'\g<1>{ver}', h2)
-        h2 = re.sub(r'(Version\s+)[0-9]+\.[0-9]+\.[0-9]+', rf'\g<1>{ver}', h2)
-        if h2 != h:
-            html.write_text(h2)
-            print(f"==> Updated {html} to v{ver}")
-PY
-}
-
 #!/usr/bin/env bash
 # Build, Developer-ID sign, notarize, staple and verify GiroCrab.app (macOS),
 # and optionally archive & upload the iOS build to TestFlight / App Store Connect.
@@ -292,8 +245,9 @@ if [ -n "$UPLOAD_TAG" ]; then
   elif [ "$CHANNEL" = "stable" ] && [ "$BUILD_IOS" -eq 1 ]; then
     echo "==> --ios without IOS_MARKETING_VERSION: MARKETING_VERSION in project.pbxproj stays untouched"
   fi
-  # Lockstep: the marketing site must already show this version (warning only).
-  if [ "$CHANNEL" = "stable" ]; then
+  # Lockstep: with --no-sync the marketing site must already show this version (warning only);
+  # otherwise sync-docs-and-website.sh updates it after the upload (end of this script).
+  if [ "$CHANNEL" = "stable" ] && [ "$NO_SYNC" -eq 1 ]; then
     SITE_DIR="${GIROCRAB_SITE_DIR:-$ROOT/../girocrab.de}"
     if [ -f "$SITE_DIR/index.html" ]; then
       grep -q "v${CLEAN_VER}" "$SITE_DIR/index.html" \
@@ -764,10 +718,18 @@ if [ -n "$UPLOAD_TAG" ] && [[ "$UPLOAD_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; the
     echo "==> --no-sync: skipping README + girocrab.de sync."
     echo "    Later: ./scripts/sync-docs-and-website.sh --push --version $UPLOAD_TAG"
   else
-    echo "==> Syncing README + girocrab.de for $UPLOAD_TAG"
+    echo "==> Syncing README + girocrab.de for $UPLOAD_TAG (versions, 'Neu in' from README, connectors)"
     if ! ./scripts/sync-docs-and-website.sh --push --version "$UPLOAD_TAG"; then
       echo "warning: README/website sync failed; the release itself is done. Retry:" >&2
       echo "    ./scripts/sync-docs-and-website.sh --push --version $UPLOAD_TAG" >&2
+    else
+      # The sync pushes from a temporary clone: bring the sibling checkout up to date as well.
+      SITE_DIR="${GIROCRAB_SITE_DIR:-$ROOT/../girocrab.de}"
+      if [ -d "$SITE_DIR/.git" ]; then
+        git -C "$SITE_DIR" pull -q --ff-only \
+          || echo "warning: $SITE_DIR could not be fast-forwarded – run 'git -C $SITE_DIR pull' by hand." >&2
+      fi
+      echo "    Still manual on girocrab.de: new screenshots (img/screenshots/) and the icon, if they changed."
     fi
   fi
 fi
