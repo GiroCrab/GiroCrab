@@ -5,7 +5,7 @@ main	everyday	BookingListView.swift	--view alltag	macos,ios,ipados	-	1	Alltag & 
 main	search-filter	BookingListView.swift	--demo-filter expense	macos,ios,ipados	-	1	Suche & Filter	list
 main	booking-inspector	BookingDetailView.swift	--pick rewe	macos,ios,ipados	-	1	Buchungsdetails (Inspektor)	inspector
 main	account-overview	BalanceHeaderView.swift	--select girokonto	macos,ios,ipados	-	1	Kontoübersicht	header
-main	sidebar	SidebarView.swift	--view alle --demo-sheet sidebar	macos,ipados	NavigationTests/testSidebarOpens	1	Seitenleiste	window
+main	sidebar	SidebarView.swift	--view alle --demo-sheet sidebar	macos,ipados	NavigationTests/testSidebarOpens	1	Seitenleiste	sidebar
 main	documents	DocumentsUI.swift	--view belege	macos,ios,ipados	NavigationTests/testDocumentsOpen	1	Belege & Postbox	window
 main	planned	PlannedPaymentsView.swift	--view geplant	macos,ios,ipados	NavigationTests/testPlannedOpens	1	Geplante Zahlungen	window
 main	directDebits	DirectDebitsView.swift	--view lastschriften	macos,ios,ipados	NavigationTests/testDirectDebitsOpen	1	Lastschriften	window
@@ -20,9 +20,9 @@ main	tangible-account	TangibleAccountDetailView.swift	--select sachwerte	macos,i
 settings	general	SettingsView.swift	--demo-settings general	macos,ios,ipados	-	1	Einstellungen: Allgemein	window
 settings	banks	SettingsView.swift	--demo-settings banks	macos,ios,ipados	-	1	Einstellungen: Banken	window
 settings	merchants	SettingsView.swift	--demo-settings merchants	macos,ios,ipados	-	1	Einstellungen: Händler	window
-settings	documents	SettingsView.swift	--demo-settings documents	macos	-	1	Einstellungen: Dokumente	window
+settings	documents	SettingsView.swift	--demo-settings documents	macos!	-	1	Einstellungen: Dokumente	window
 settings	security	SettingsView.swift	--demo-settings security	macos,ios,ipados	-	1	Einstellungen: Sicherheit	window
-settings	external	SettingsView.swift	--demo-settings external	macos	-	1	Einstellungen: Externe Dienste	window
+settings	external	SettingsView.swift	--demo-settings external	macos!	-	1	Einstellungen: Externe Dienste	window
 sheet	split	PlanningUI.swift	--demo-sheet split	macos,ios,ipados	-	2	Umsatz aufteilen	window
 sheet	transfer	TransferSheetView.swift	--demo-sheet transfer	macos,ios,ipados	-	2	Überweisung	window
 sheet	new-category	NewCategoryDialog.swift	--demo-sheet category	macos,ios,ipados	-	2	Neue Unterkategorie	window

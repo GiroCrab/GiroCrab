@@ -1,4 +1,4 @@
-import json, os, plistlib, shutil, stat, subprocess, sys, tempfile, time, unittest, urllib.error, urllib.request
+import json, os, plistlib, re, shutil, stat, struct, subprocess, sys, tempfile, time, unittest, urllib.error, urllib.request, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "scripts/ui-shots.py")
@@ -266,6 +266,15 @@ class PageTests(Base):
         self.assertIn("Auf iPhone aktuell nicht möglich: kein Startweg, nur per UI-Test erreichbar (NavigationTests/testSidebarOpens)", text)  # Seitenleiste
         self.assertIn("Startweg funktioniert auf iPhone nicht", text)  # „Bank hinzufügen“ öffnet sich per Startargument nur auf macOS und iPad
 
+    def test_screens_that_only_exist_on_the_mac_say_so(self):
+        out = os.path.join(self.d, "o")
+        self.out = out
+        p, m, _ = self.mac("--only", "settings-documents", "--modes", "light", env={"GOOD": "1"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        _, text = self.page("index", out, "--out", os.path.join(self.d, "page", "i.html"))
+        self.assertIn("Gibt es auf iPad nicht (nur auf macOS)", text)
+        self.assertNotIn("Startweg funktioniert auf iPad nicht", text.split("Einstellungen: Dokumente")[1].split("</div>")[0])
+
     def test_failed_shots_show_the_error(self):
         out = os.path.join(self.d, "x")
         self.out = out
@@ -286,6 +295,13 @@ class PageTests(Base):
         m, log = self.run_mac(os.path.join(self.d, "a"), "--arg=--surface-style", "--arg=neutral")
         self.assertIn("--view belege --surface-style neutral --window-width 1440", log[0])
         self.assertEqual(m["shots"][0]["launch"][-2:], ["--surface-style", "neutral"])
+
+    def test_lists_with_an_inspector_column_show_the_same_booking_on_every_platform(self):
+        _, m, log = self.mac("--only", "main-bookings", "--modes", "light", env={"GOOD": "1"})
+        self.assertIn("--pick rewe", log[0])
+        self.assertEqual(m["shots"][0]["launch"][-2:], ["--pick", "rewe"])
+        _, m, log = self.mac("--only", "main-documents", "--modes", "light", env={"GOOD": "1"})
+        self.assertNotIn("--pick", log[-1])  # Fenster ohne Buchungsliste: unverändert
 
     def test_extra_arguments_cannot_take_the_screenshot_path(self):
         self.out = os.path.join(self.d, "a")
@@ -356,6 +372,95 @@ class RankTests(Base):
         self.assertIn("--demo-sheet split --window-width 1440 --window-height 900", log[0])
 
 
+def real_png(path, w=40, h=25):
+    """Ein echtes PNG (die Ersatz-Bilder der Tests sind nur Rümpfe, `sips` kann sie nicht lesen)."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    raw = b"".join(b"\x00" + bytes([200, 100, 50]) * w for _ in range(h))
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+class PdfTests(Base):
+    def pdf(self, *args, env=None):
+        e = {**os.environ, **(env or {})}
+        return subprocess.run([sys.executable, "-I", SCRIPT, "pdf", *args], capture_output=True, text=True, env=e)
+
+    def run_with_real_images(self):
+        out = os.path.join(self.d, "run")
+        self.out = out
+        p, m, _ = self.mac("--only", "main-documents", env={"GOOD": "1"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        for s in m["shots"]:
+            real_png(os.path.join(out, s["file"]))
+        return out
+
+    @unittest.skipUnless(shutil.which("sips"), "sips gibt es nur auf macOS")
+    def test_one_landscape_page_per_screen_with_both_modes(self):
+        out = self.run_with_real_images()
+        pdf = os.path.join(self.d, "r.pdf")
+        p = self.pdf(out, "--out", pdf)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(pdf, "rb") as f:
+            data = f.read()
+        self.assertTrue(data.startswith(b"%PDF-1.4") and data.rstrip().endswith(b"%%EOF"))
+        self.assertEqual(data.count(b"/Type /Page "), 1)  # eine Zeile der Tabelle, ein Screen: eine Seite
+        self.assertIn(b"/MediaBox [0 0 1600 900]", data)  # Querformat
+        self.assertEqual(data.count(b"/Subtype /Image"), 2)  # hell und dunkel
+        self.assertIn(b"/DCTDecode", data)
+
+    @unittest.skipUnless(shutil.which("sips"), "sips gibt es nur auf macOS")
+    def test_the_sidebar_page_shows_only_the_sidebar(self):
+        out = os.path.join(self.d, "run")
+        self.out = out
+        p, m, _ = self.mac("--only", "main-sidebar", env={"GOOD": "1"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        for s in m["shots"]:
+            real_png(os.path.join(out, s["file"]), w=400, h=200)
+        pdf = os.path.join(self.d, "r.pdf")
+        self.assertEqual(self.pdf(out, "--out", pdf).returncode, 0)
+        with open(pdf, "rb") as f:
+            data = f.read()
+        # 23 % von 400 px Breite: der Ausschnitt ist schmaler als hoch, das ganze Bild wäre doppelt so breit wie hoch
+        widths = [int(x) for x in re.findall(rb"/Width (\d+)", data)]
+        self.assertEqual(widths, [92, 92])
+
+    @unittest.skipUnless(shutil.which("sips"), "sips gibt es nur auf macOS")
+    def test_screens_without_any_image_get_no_page(self):
+        out = self.run_with_real_images()
+        pdf = os.path.join(self.d, "r.pdf")
+        self.assertEqual(self.pdf(out, "--out", pdf).returncode, 0)
+        with open(pdf, "rb") as f:
+            self.assertEqual(f.read().count(b"/Type /Page "), 1)  # die übrigen Zeilen der Tabelle haben kein Bild
+
+    @unittest.skipUnless(shutil.which("sips"), "sips gibt es nur auf macOS")
+    def test_a_rank_changed_since_the_capture_still_gives_one_page(self):
+        out = self.run_with_real_images()
+        path = os.path.join(out, "manifest.json")
+        with open(path, encoding="utf-8") as f:
+            manifest = json.load(f)
+        for shot in manifest["shots"]:
+            shot["rank"] = 3  # die Tabelle führt den Screen mit einem anderen Rang
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(manifest, f)
+        pdf = os.path.join(self.d, "r.pdf")
+        self.assertEqual(self.pdf(out, "--out", pdf).returncode, 0)
+        with open(pdf, "rb") as f:
+            self.assertEqual(f.read().count(b"/Type /Page "), 1)
+
+    def test_without_sips_it_says_so_instead_of_crashing(self):
+        p = self.pdf(self.d, "--out", os.path.join(self.d, "r.pdf"), env={"PATH": os.path.join(self.d, "bin")})
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("braucht macOS", p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "r.pdf")))
+
+    @unittest.skipUnless(shutil.which("sips"), "sips gibt es nur auf macOS")
+    def test_folder_without_manifest_fails_clearly(self):
+        p = self.pdf(self.d, "--out", os.path.join(self.d, "r.pdf"))
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("kein lesbares manifest.json", p.stderr)
+
+
 class ServeTests(Base):
     def setUp(self):
         super().setUp()
@@ -422,6 +527,14 @@ class ServeTests(Base):
         _, text = self.call("/")
         self.assertIn("body.showinfo .info", text)  # `body.info` hätte die ganze Seite ausgeblendet
         self.assertNotIn('classList.toggle("info"', text)
+
+    def test_pdf_button_calls_a_guarded_endpoint(self):
+        self.assertIn("Review-PDF", self.call("/")[1])
+        self.assertEqual(self.call("/api/pdf", "POST")[0], 403)  # ohne Kopfzeile
+        code, body = self.call("/api/pdf", "POST", {"X-UI-Shots": "1"})  # noch kein Lauf (oder kein sips): Fehlertext, kein Absturz
+        self.assertEqual(code, 500)
+        self.assertTrue(json.loads(body)["error"])
+        self.assertEqual(self.call("/api/status")[0], 200)  # der Server lebt weiter
 
     def test_idle_status_and_empty_page(self):
         code, body = self.call("/api/status")
