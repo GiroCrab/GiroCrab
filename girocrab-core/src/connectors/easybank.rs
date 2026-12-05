@@ -111,9 +111,15 @@ fn credit_limit(a: &Value, currency: &str) -> Option<i64> {
     if !code.is_empty() && !code.eq_ignore_ascii_case(currency) {
         return None;
     }
-    crate::money::json_number_to_cents_rounded(amount)
-        .ok()
-        .filter(|cents| *cents >= 0)
+    // the sign is checked before rounding: -0.001 would round to a valid 0 and wipe the stored line
+    let negative = amount.as_f64().is_some_and(|v| v < 0.0)
+        || amount
+            .as_str()
+            .is_some_and(|s| s.trim_start().starts_with('-'));
+    if negative {
+        return None;
+    }
+    crate::money::json_number_to_cents_rounded(amount).ok()
 }
 
 /// One booking; `None` for pending (pre-authorised) card payments, which the
@@ -970,7 +976,10 @@ mod tests {
             json!("viel"),
             json!(1e30),
             json!(-5),
+            json!(-0.001),
+            json!("-0.001"),
             eur(-5.0),
+            eur(-0.001),
             usd,
         ] {
             let mut f = fixture();
