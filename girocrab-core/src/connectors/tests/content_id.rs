@@ -788,3 +788,137 @@ fn repeated_delivery_does_not_shift_the_ids_of_identical_bookings() {
     assert_eq!(s.transactions_imported, 0);
     assert_eq!(ext_ids(&v).len(), 4);
 }
+
+/// A row of a MoneyMoney database import (fingerprint set) in the fetched account.
+fn moneymoney_row(v: &Vault, t: &RemoteTransaction, note: &str) {
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents,
+                                      counterparty, purpose, note, import_fp)
+             SELECT id, 'mm-fp-0', ?1, ?1, ?2, ?3, ?4, ?5, 'fp' FROM accounts",
+            rusqlite::params![t.booking_date, t.amount_cents, t.counterparty, t.purpose, note],
+        )
+        .unwrap();
+}
+
+/// A camt booking whose MoneyMoney row says `mm_day` and `mm_purpose`.
+fn adopted(mm_day: &str, mm_purpose: &str) -> (Arc<Vault>, i64, RemoteTransaction) {
+    let (v, conn) = setup();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![])).unwrap();
+    let mut bank = tx("2026-11-05", -4_990, "Stadtwerke");
+    bank.external_id = "camt:REF0001".into();
+    bank.purpose = "Abschlag Strom Vertrag 4711".into();
+    let mut mm = bank.clone();
+    mm.booking_date = mm_day.into();
+    mm.purpose = mm_purpose.into();
+    moneymoney_row(&v, &mm, "Notiz");
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![bank.clone()]),
+    )
+    .unwrap();
+    assert_eq!(live(&v), [("camt:REF0001".into(), "Notiz".into())]);
+    (v, conn, bank)
+}
+
+#[test]
+fn adopted_moneymoney_row_of_another_day_stays_one() {
+    let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(live(&v), [("camt:REF0001".into(), "Notiz".into())]);
+}
+
+#[test]
+fn adopted_moneymoney_row_with_another_purpose_stays_one() {
+    let (v, conn, bank) = adopted("2026-11-05", "Abschlag Strom Vertr. 4711 November");
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(live(&v), [("camt:REF0001".into(), "Notiz".into())]);
+}
+
+/// The copy an earlier fetch stored under the content id beside the adopted row.
+fn stored_copy(v: &Vault, bank: &RemoteTransaction, note: &str) -> String {
+    let id = ContentIds::default().next(bank);
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents,
+                                      counterparty, purpose, note)
+             SELECT id, ?1, ?2, ?2, ?3, ?4, ?5, ?6 FROM accounts",
+            rusqlite::params![
+                id,
+                bank.booking_date,
+                bank.amount_cents,
+                bank.counterparty,
+                bank.purpose,
+                note
+            ],
+        )
+        .unwrap();
+    id
+}
+
+#[test]
+fn copy_of_an_adopted_moneymoney_row_goes_with_the_next_fetch() {
+    let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let copy = stored_copy(&v, &bank, "");
+    assert_eq!(live(&v).len(), 2);
+    for _ in 0..2 {
+        store_fetch(
+            &v,
+            ConnectorKind::Comdirect,
+            conn,
+            fetch(vec![bank.clone()]),
+        )
+        .unwrap();
+        assert_eq!(live(&v), [("camt:REF0001".into(), "Notiz".into())]);
+    }
+    // removed, not forgotten: the copy stays as a deleted row under its id
+    assert!(ext_ids(&v).contains(&copy));
+}
+
+#[test]
+fn edited_copy_of_an_adopted_moneymoney_row_stays() {
+    let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let copy = stored_copy(&v, &bank, "selbst notiert");
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    assert_eq!(
+        live(&v),
+        [
+            ("camt:REF0001".into(), "Notiz".into()),
+            (copy, "selbst notiert".into()),
+        ]
+    );
+}
+
+#[test]
+fn reference_of_an_older_moneymoney_row_still_keeps_the_new_booking() {
+    let (v, conn, _) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    // the bank gives the reference to a booking a month later (#2343)
+    let mut later = tx("2026-12-05", -4_990, "Stadtwerke");
+    later.external_id = "camt:REF0001".into();
+    later.purpose = "Abschlag Strom Vertrag 4711".into();
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![later])).unwrap();
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(live(&v).len(), 2);
+}
+
+#[test]
+fn copy_stays_when_the_adopted_moneymoney_row_was_deleted() {
+    let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let copy = stored_copy(&v, &bank, "");
+    // the user removed the MoneyMoney row and kept the copy
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET deleted_ms = 1 WHERE external_id = 'camt:REF0001'",
+            [],
+        )
+        .unwrap();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    assert_eq!(live(&v), [(copy, String::new())]);
+}

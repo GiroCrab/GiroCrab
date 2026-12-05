@@ -1941,10 +1941,22 @@ fn take_over(
     Ok(())
 }
 
+/// The bank row `?1` if it is live and untouched by the user: no manual category, note,
+/// check mark, splits, documents or linked receipts. Only such a row may give way to
+/// the MoneyMoney row it duplicates.
+const UNTOUCHED_BANK_ROW_SQL: &str =
+    "SELECT account_id, external_id, counterparty_iban, booking_text FROM transactions
+      WHERE id = ?1
+        AND deleted_ms IS NULL AND category_source != 'manual' AND checked = 0 AND trim(note) = ''
+        AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = transactions.id)
+        AND NOT EXISTS (SELECT 1 FROM booking_documents d WHERE d.booking_id = transactions.id)
+        AND NOT EXISTS (SELECT 1 FROM document_links l
+                         WHERE l.booking_id = transactions.id AND l.deleted_ms IS NULL)";
+
 /// Re-sync repair: the bank booking `bank_id` is stored (old duplicate) while its
-/// MoneyMoney twin is still un-adopted. If the bank row is untouched (no manual category,
-/// note, check mark, splits, documents or linked receipts) it is removed and the rich
-/// MoneyMoney row takes over its external id. Returns true when merged.
+/// MoneyMoney twin is still un-adopted. If the bank row is untouched
+/// ([`UNTOUCHED_BANK_ROW_SQL`]) it is removed and the rich MoneyMoney row takes over its
+/// external id. Returns true when merged.
 pub(crate) fn merge_synced_twin(
     conn: &Connection,
     bank_id: i64,
@@ -1955,16 +1967,10 @@ pub(crate) fn merge_synced_twin(
     purpose: &str,
 ) -> CoreResult<bool> {
     let bank: Option<(i64, String, String, String)> = conn
-        .prepare_cached(
-            "SELECT account_id, external_id, counterparty_iban, booking_text FROM transactions
-              WHERE id = ?1
-                AND deleted_ms IS NULL AND category_source != 'manual' AND checked = 0 AND trim(note) = ''
-                AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = transactions.id)
-                AND NOT EXISTS (SELECT 1 FROM booking_documents d WHERE d.booking_id = transactions.id)
-                AND NOT EXISTS (SELECT 1 FROM document_links l
-                                 WHERE l.booking_id = transactions.id AND l.deleted_ms IS NULL)",
-        )?
-        .query_row([bank_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .prepare_cached(UNTOUCHED_BANK_ROW_SQL)?
+        .query_row([bank_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
         .optional()?;
     let Some((account_id, external_id, bank_iban, bank_text)) = bank else {
         return Ok(false);
@@ -2008,6 +2014,29 @@ pub(crate) fn merge_synced_twin(
     )?;
     crate::document_links::hand_over(conn, bank_id, mm_id)?;
     crate::sync_merge::soft_delete_booking(conn, bank_id)?;
+    Ok(true)
+}
+
+/// Repair of a bank booking `dup_id` that a fetch stored a second time beside the
+/// adopted MoneyMoney row `keep_id`, which already holds the bank's id. An untouched copy
+/// ([`UNTOUCHED_BANK_ROW_SQL`]) hands its refund pairing and receipt links to `keep_id` and
+/// is soft-deleted under its own id, so a fetch that computes that id again finds it
+/// deleted. Returns true when the copy was removed.
+pub(crate) fn drop_untouched_duplicate(
+    conn: &Connection,
+    dup_id: i64,
+    keep_id: i64,
+) -> CoreResult<bool> {
+    if !conn
+        .prepare_cached(UNTOUCHED_BANK_ROW_SQL)?
+        .exists([dup_id])?
+    {
+        return Ok(false);
+    }
+    // untouched: the copy has no splits
+    crate::refunds::fold_booking(conn, dup_id, keep_id, true, false)?;
+    crate::document_links::hand_over(conn, dup_id, keep_id)?;
+    crate::sync_merge::soft_delete_booking(conn, dup_id)?;
     Ok(true)
 }
 

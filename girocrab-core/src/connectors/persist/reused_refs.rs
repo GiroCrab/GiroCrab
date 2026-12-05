@@ -14,6 +14,7 @@ use super::*;
 /// The fields that tell two bookings under one reference apart. The purpose
 /// is compared as the switch between MT940 and camt compares it
 /// ([`switch_purpose`]): no whitespace, no case, the text after `SVWZ+`.
+#[derive(Clone)]
 struct Content {
     booking_date: String,
     amount_cents: i64,
@@ -45,6 +46,29 @@ impl Content {
             || self.amount_cents != other.amount_cents
             || text_differs
     }
+
+    /// A stored MoneyMoney row that took over the reference is the fetched booking when
+    /// the amount is the same and the days are at most two apart: that is how
+    /// `find_twin` adopted it, whatever its purpose. The row keeps its own day and
+    /// purpose, so [`Content::differs`] would take it for another booking.
+    fn adopted_as(&self, fetched: &Self) -> bool {
+        let day = |s: &str| crate::dates::parse_iso(s);
+        self.amount_cents == fetched.amount_cents
+            && day(&self.booking_date)
+                .zip(day(&fetched.booking_date))
+                .is_some_and(|(a, b)| crate::dates::days_between(a, b).abs() <= 2)
+    }
+}
+
+/// The row stored under a fetched `camt:` reference.
+struct StoredRow {
+    id: i64,
+    content: Content,
+    counterparty: String,
+    /// A MoneyMoney row the bank booking adopted (`import_fp` set).
+    imported: bool,
+    /// Not deleted by the user.
+    live: bool,
 }
 
 /// Gives every fetched `camt:` booking whose reference already names another
@@ -74,7 +98,8 @@ pub(super) fn separate_reused_camt_refs(
         "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
     )?;
     let mut stored = tx.prepare_cached(
-        "SELECT booking_date, amount_cents, purpose, counterparty FROM transactions
+        "SELECT id, booking_date, amount_cents, purpose, counterparty, import_fp != '', deleted_ms IS NULL
+           FROM transactions
           WHERE account_id = ?1 AND external_id = ?2",
     )?;
     let mut account_ids: HashMap<String, Option<i64>> = HashMap::new();
@@ -94,6 +119,9 @@ pub(super) fn separate_reused_camt_refs(
         }
     }
     let mut separated: HashMap<(String, String, String), String> = HashMap::new();
+    // adopted MoneyMoney rows the bank delivered again, with the content id an earlier
+    // fetch may have stored a copy under: (account, row, content id, fetched content)
+    let mut adopted: Vec<(String, i64, i64, String, Content)> = Vec::new();
     // stored rows whose reference went to another booking of this fetch, with the payee they hold
     let mut displaced: Vec<(String, String, Content, String)> = Vec::new();
     let was_camt: Vec<bool> = transactions
@@ -140,21 +168,43 @@ pub(super) fn separate_reused_camt_refs(
                 let row = match account_id {
                     Some(id) => stored
                         .query_row(params![id, t.external_id], |r| {
-                            Ok((
-                                Content::of(
-                                    &r.get::<_, String>(0)?,
-                                    r.get(1)?,
-                                    &r.get::<_, String>(2)?,
+                            Ok(StoredRow {
+                                id: r.get(0)?,
+                                content: Content::of(
+                                    &r.get::<_, String>(1)?,
+                                    r.get(2)?,
+                                    &r.get::<_, String>(3)?,
                                 ),
-                                r.get::<_, String>(3)?,
-                            ))
+                                counterparty: r.get(4)?,
+                                imported: r.get(5)?,
+                                live: r.get(6)?,
+                            })
                         })
                         .optional()?,
                     None => None,
                 };
-                match row {
-                    Some((row, counterparty)) if fetched.differs(&row) => {
-                        displaced.push((key.0, key.1, row, counterparty));
+                match (row, account_id) {
+                    // the MoneyMoney row adopted for this booking, under its own day and purpose
+                    (Some(row), Some(account_id))
+                        if row.imported
+                            && fetched.differs(&row.content)
+                            && row.content.adopted_as(&fetched) =>
+                    {
+                        // a copy beside a row the user deleted is the one they kept
+                        if row.live {
+                            adopted.push((
+                                t.account_ref.clone(),
+                                account_id,
+                                row.id,
+                                content_id.clone(),
+                                fetched.clone(),
+                            ));
+                        }
+                        first.insert(key, fetched);
+                        false
+                    }
+                    (Some(row), _) if fetched.differs(&row.content) => {
+                        displaced.push((key.0, key.1, row.content, row.counterparty));
                         true
                     }
                     _ => {
@@ -176,6 +226,7 @@ pub(super) fn separate_reused_camt_refs(
                 .clone();
         }
     }
+    drop_copies_of_adopted(tx, transactions, &adopted)?;
     // content ids carry no account: taken is per account
     let taken: HashSet<(&String, &String)> = separated
         .iter()
@@ -221,6 +272,46 @@ pub(super) fn separate_reused_camt_refs(
             .filter(|t| t.account_ref == account_ref && t.external_id == id)
         {
             t.external_id = camt_id.clone();
+        }
+    }
+    Ok(())
+}
+
+/// A fetch before this check took an adopted MoneyMoney row for another booking under
+/// its reference and stored the bank booking a second time under its content id. The
+/// next fetch computes the same id: an untouched copy there with the content of the
+/// fetched booking goes, unless this fetch itself delivers a booking under that id.
+fn drop_copies_of_adopted(
+    tx: &Connection,
+    transactions: &[RemoteTransaction],
+    adopted: &[(String, i64, i64, String, Content)],
+) -> CoreResult<()> {
+    if adopted.is_empty() {
+        return Ok(());
+    }
+    let mut copy = tx.prepare_cached(
+        "SELECT id, booking_date, amount_cents, purpose FROM transactions
+          WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL AND import_fp = ''",
+    )?;
+    for (account_ref, account_id, keep_id, content_id, fetched) in adopted {
+        if transactions
+            .iter()
+            .any(|t| &t.account_ref == account_ref && &t.external_id == content_id)
+        {
+            continue;
+        }
+        let found = copy
+            .query_row(params![account_id, content_id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    Content::of(&r.get::<_, String>(1)?, r.get(2)?, &r.get::<_, String>(3)?),
+                ))
+            })
+            .optional()?;
+        if let Some((copy_id, content)) = found
+            && !content.differs(fetched)
+        {
+            crate::importers::moneymoney_import::drop_untouched_duplicate(tx, copy_id, *keep_id)?;
         }
     }
     Ok(())
