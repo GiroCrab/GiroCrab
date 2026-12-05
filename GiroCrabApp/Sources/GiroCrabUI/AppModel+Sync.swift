@@ -566,8 +566,6 @@ extension AppModel {
         }
     }
 
-    /// Toast suffix of a sync with the comdirect Postbox (#838) or the
-    /// Consorsbank Online-Archiv (#1024).
     /// Notice after "Kontoauszüge abrufen". The core says when the bank offers none for
     /// the account (#2280); without that, the FinTS caveat only for FinTS logins (#2413).
     static func statementsNote(_ name: String, added n: Int, hints: [String], finTS: Bool) -> String {
@@ -578,6 +576,8 @@ extension AppModel {
             : String(localized: "\(name): keine neuen Kontoauszüge")
     }
 
+    /// Toast suffix of a sync with the comdirect Postbox (#838) or the
+    /// Consorsbank Online-Archiv (#1024).
     static func postboxNote(_ s: SyncSummary, _ c: BankConnection) -> String {
         if c.connector == .finTsGeneric, c.bankCode == "76030080" {
             guard let n = s.postboxDocuments else {
