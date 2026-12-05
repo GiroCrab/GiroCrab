@@ -106,7 +106,7 @@ fn validate(c: &LoanConditions, manual_rate: Option<Option<i64>>) -> CoreResult<
         )));
     }
     if let Some(d) = &c.fixed_until
-        && (d.len() != 10 || parse_iso(d).is_none())
+        && !parse_iso(d).is_some_and(|x| x.to_string() == *d)
     {
         return Err(CoreError::invalid(tr(
             "Das Ende der Zinsbindung muss ein Datum der Form JJJJ-MM-TT sein.",

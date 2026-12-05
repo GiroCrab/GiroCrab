@@ -69,7 +69,16 @@ fn invalid_conditions_are_rejected() {
     for c in bad {
         assert!(v.set_loan_conditions(id, c.clone()).is_err(), "{c:?}");
     }
-    for d in ["2100-02-29", "2025-13-01", "2031-06-30x", "30.06.2031", ""] {
+    for d in [
+        "2100-02-29",
+        "2025-13-01",
+        "2031-06-30x",
+        "30.06.2031",
+        "",
+        " 2031-6-30",
+        "+031-06-30",
+        "-031-06-30",
+    ] {
         let c = LoanConditions {
             fixed_until: Some(d.into()),
             ..Default::default()
@@ -122,6 +131,7 @@ fn bank_and_offline_loans_store_conditions_without_becoming_manual() {
 fn manual_loan_rate_comes_from_its_setup() {
     let (v, _d) = temp_vault();
     let id = manual(&v, Some(29_900));
+    let before = format!("{:?}", (balance(&v, id), v.list_manual_loans().unwrap()));
     assert_eq!(
         v.loan_conditions(id).unwrap().interest_rate_ppm,
         Some(29_900)
@@ -137,6 +147,10 @@ fn manual_loan_rate_comes_from_its_setup() {
     };
     v.set_loan_conditions(id, same.clone()).unwrap();
     assert_eq!(v.loan_conditions(id).unwrap(), same);
+    assert_eq!(
+        format!("{:?}", (balance(&v, id), v.list_manual_loans().unwrap())),
+        before
+    );
     // The rate is not stored twice.
     let stored: Option<i64> = v
         .db()
