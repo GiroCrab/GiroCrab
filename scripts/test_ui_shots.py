@@ -1,4 +1,4 @@
-import json, os, plistlib, shutil, stat, struct, subprocess, sys, tempfile, time, unittest, urllib.error, urllib.request, zlib
+import json, os, plistlib, re, shutil, stat, struct, subprocess, sys, tempfile, time, unittest, urllib.error, urllib.request, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "scripts/ui-shots.py")
@@ -296,6 +296,13 @@ class PageTests(Base):
         self.assertIn("--view belege --surface-style neutral --window-width 1440", log[0])
         self.assertEqual(m["shots"][0]["launch"][-2:], ["--surface-style", "neutral"])
 
+    def test_lists_with_an_inspector_column_show_the_same_booking_on_every_platform(self):
+        _, m, log = self.mac("--only", "main-bookings", "--modes", "light", env={"GOOD": "1"})
+        self.assertIn("--pick rewe", log[0])
+        self.assertEqual(m["shots"][0]["launch"][-2:], ["--pick", "rewe"])
+        _, m, log = self.mac("--only", "main-documents", "--modes", "light", env={"GOOD": "1"})
+        self.assertNotIn("--pick", log[-1])  # Fenster ohne Buchungsliste: unverändert
+
     def test_extra_arguments_cannot_take_the_screenshot_path(self):
         self.out = os.path.join(self.d, "a")
         p, m, _ = self.mac("--only", "main-documents", "--arg=--screenshot", env={"GOOD": "1"})
@@ -401,6 +408,22 @@ class PdfTests(Base):
         self.assertIn(b"/MediaBox [0 0 1600 900]", data)  # Querformat
         self.assertEqual(data.count(b"/Subtype /Image"), 2)  # hell und dunkel
         self.assertIn(b"/DCTDecode", data)
+
+    @unittest.skipUnless(shutil.which("sips"), "sips gibt es nur auf macOS")
+    def test_the_sidebar_page_shows_only_the_sidebar(self):
+        out = os.path.join(self.d, "run")
+        self.out = out
+        p, m, _ = self.mac("--only", "main-sidebar", env={"GOOD": "1"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        for s in m["shots"]:
+            real_png(os.path.join(out, s["file"]), w=400, h=200)
+        pdf = os.path.join(self.d, "r.pdf")
+        self.assertEqual(self.pdf(out, "--out", pdf).returncode, 0)
+        with open(pdf, "rb") as f:
+            data = f.read()
+        # 23 % von 400 px Breite: der Ausschnitt ist schmaler als hoch, das ganze Bild wäre doppelt so breit wie hoch
+        widths = [int(x) for x in re.findall(rb"/Width (\d+)", data)]
+        self.assertEqual(widths, [92, 92])
 
     @unittest.skipUnless(shutil.which("sips"), "sips gibt es nur auf macOS")
     def test_screens_without_any_image_get_no_page(self):

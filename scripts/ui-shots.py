@@ -245,6 +245,14 @@ def prepare_simulator(platform, args, cleanup):
     return udid, {"device": name, "os": os_, "udid": udid, "landscape": landscape, "build": build_info(app)}
 
 
+def pane_selection(platform, r):
+    """Buchungslisten mit Inspektor-Spalte (macOS, iPad) zeigen immer dieselbe Buchung darin, nicht je nach Plattform eine oder keine.
+    Auf dem iPhone öffnete `--pick` den Inspektor als Sheet über der Liste, dort bleibt es ohne."""
+    if platform in ("macos", "ipad") and r["kind"] == "main" and r["focus"] in ("list", "header") and "--pick" not in r["launch"]:
+        return ["--pick", "rewe"]
+    return []
+
+
 def capture(platform, args):
     modes = list(dict.fromkeys(args.modes.split(",")))
     if not set(modes) <= set(MODES):
@@ -254,7 +262,7 @@ def capture(platform, args):
     if not chosen:
         print(f"keine Zeile für {platform} passt zu --only {args.only!r}", file=sys.stderr)
         return 1
-    todo = [dict(r, launch=r["launch"] + args.arg) if r["launch"] else r for r in chosen if r["launch"]]
+    todo = [dict(r, launch=r["launch"] + pane_selection(platform, r) + args.arg) if r["launch"] else r for r in chosen if r["launch"]]
     skipped = [f"{r['kind']}-{r['view']}" for r in chosen if not r["launch"]]
     if not todo:
         print(f"keine Zeile mit Startweg passt zu --only {args.only!r} (ohne Startweg: {', '.join(skipped)})", file=sys.stderr)
@@ -338,6 +346,9 @@ def capture(platform, args):
 
 # Ausschnitte des macOS-Hauptfensters (1440 × 900) als Anteile x, y, Breite, Höhe; Näherung für das Standardlayout
 FOCUS = {"sidebar": (0, 0, .23, 1), "list": (.228, .04, .762, .96), "header": (.228, .04, .762, .593), "inspector": (.775, .04, .225, .96)}
+
+# Seiten, auf denen nur ein Teil des Bildes zählt (die Seitenleiste ohne den Rest rechts): Ausschnitt je Plattform, Anteile x, y, Breite, Höhe
+PDF_CROP = {"sidebar": {"macos": FOCUS["sidebar"], "ipad": (0, 0, .265, 1)}}
 
 PAGE = """<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>%s</title>
 <style>:root{--bg:#f4f5f7;--fg:#1d2026;--mut:#5d6470;--card:#fff;--line:#d9dce2;--sec:#dde1e8;--secl:#98a1af;--bad:#b3261e;--acc:#1f6feb}
@@ -701,11 +712,23 @@ def jpeg_size(path):
     raise ValueError(f"{path}: kein JPEG")
 
 
-def to_jpeg(png, dst, max_px, quality):
-    """PNG nach JPEG (macOS `sips`), höchstens max_px an der langen Seite, nie hochskaliert."""
+def to_jpeg(png, dst, max_px, quality, crop=None):
+    """PNG nach JPEG (macOS `sips`), höchstens max_px an der langen Seite, nie hochskaliert; `crop` = Ausschnitt als Anteile (x, y, Breite, Höhe)."""
     size = png_size(png) or [0, 0]
+    if crop:
+        cw, ch = round(size[0] * crop[2]), round(size[1] * crop[3])
+        oy, ox = round(size[1] * crop[1]), round(size[0] * crop[0])
+        if not oy and not ox:  # sips liest den Versatz 0 0 als „nicht angegeben“ und schneidet aus der Mitte aus
+            oy = 1
+        cmd = ["sips", "-c", str(ch), str(cw), "--cropOffset", str(oy), str(ox), png, "--out", dst + ".png"]
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        if p.returncode or not os.path.isfile(dst + ".png"):
+            sys.exit(f"sips konnte {png} nicht zuschneiden: {last_line(p)}")
+        png, size = dst + ".png", [cw, ch]
     cmd = ["sips", "-s", "format", "jpeg", "-s", "formatOptions", str(quality)] + (["-Z", str(max_px)] if max(size) > max_px else []) + [png, "--out", dst]
     p = subprocess.run(cmd, capture_output=True, text=True)
+    if crop and os.path.exists(png):
+        os.remove(png)
     if p.returncode or not os.path.isfile(dst):
         sys.exit(f"sips konnte {png} nicht umwandeln: {last_line(p)}")
     return jpeg_size(dst)
@@ -815,10 +838,10 @@ def pdf(dirs, out, max_px=1800, quality=92):
     stand = " · ".join(f"{PLAT_NAME.get(pl, pl)} {m.get('repo_commit', '')} {when(m.get('created'))}" for pl, (_, m, _, _) in loaded.items())
     pages, images = [], {}
     with tempfile.TemporaryDirectory(prefix="girocrab-review-pdf.") as tmp:
-        def jpg(pl, shot):
+        def jpg(pl, shot, crop=None):
             if shot["name"] + pl not in images:
                 dst = os.path.join(tmp, f"{pl}-{shot['name']}.jpg")
-                w, h = to_jpeg(os.path.join(loaded[pl][0], shot["file"]), dst, max_px, quality)
+                w, h = to_jpeg(os.path.join(loaded[pl][0], shot["file"]), dst, max_px, quality, crop)
                 with open(dst, "rb") as f:
                     images[shot["name"] + pl] = (f.read(), w, h)
                 os.remove(dst)
@@ -839,7 +862,8 @@ def pdf(dirs, out, max_px=1800, quality=92):
             ar = {}
             for pl in PLAT_NAME:
                 sizes = [s["pixels"] for mode in MODES if pl in loaded and (s := loaded[pl][2].get(f"{kind}-{view}-{mode}")) and s.get("pixels") and s["pixels"][1]]
-                ar[pl] = max(w / h for w, h in sizes) if sizes else PDF_AR_MISSING
+                crop = PDF_CROP.get((row or {}).get("focus"), {}).get(pl)
+                ar[pl] = max(w * (crop[2] if crop else 1) / (h * (crop[3] if crop else 1)) for w, h in sizes) if sizes else PDF_AR_MISSING
             top, bottom = PDF_H - 86, 34
             row_h = (top - bottom - PDF_GAP) / 2
             h = min(row_h - 18, (PDF_W - 2 * PDF_M - 2 * PDF_GAP) / sum(ar.values()))
@@ -852,7 +876,7 @@ def pdf(dirs, out, max_px=1800, quality=92):
                     page.text(x, y_top - 12, 11, f"{PLAT_NAME[pl]} · {MODE_NAME[mode]}", gray=0.35)
                     shot = loaded[pl][2].get(f"{kind}-{view}-{mode}") if pl in loaded else None
                     if shot:
-                        key = jpg(pl, shot)
+                        key = jpg(pl, shot, PDF_CROP.get((row or {}).get("focus"), {}).get(pl))
                         _, iw, ih = images[key]
                         dw, dh = (w, w * ih / iw) if w * ih / iw <= h else (h * iw / ih, h)
                         page.image(key, x, y_top - 18 - dh, dw, dh)
