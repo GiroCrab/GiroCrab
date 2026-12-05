@@ -20561,6 +20561,17 @@
         }
       }
     },
+    "Importieren und Exportieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import and Export"
+          }
+        }
+      }
+    },
     "Importieren …" : {
       "extractionState" : "manual",
       "localizations" : {
