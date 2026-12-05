@@ -615,22 +615,18 @@ impl BankConnector for FinTsConnector {
             self.log_statement_support(upd_allows);
             // Not an error (#449), but said as it is (#2280): "no new statements" would
             // suggest that later fetches might bring some.
-            let Some(tx) = tx.filter(|_| upd_allows.unwrap_or(true)) else {
+            if tx.is_none() || upd_allows == Some(false) {
                 crate::depot_debug::log("statements: no PDF statements offered for this account");
                 result.hints.push(
                     tr("Die Bank bietet für dieses Konto keine elektronischen Kontoauszüge per FinTS an.")
                         .into(),
                 );
                 return Ok(result);
-            };
-            result.documents = match self.statements_pdf(ctx, acc, wanted).await {
-                Ok(d) => d,
-                Err(CoreError::Bank { code, .. }) if matches!(code.as_str(), "9130" | "9140") => {
-                    crate::depot_debug::log(&format!("statements: {tx} unsupported ({code})"));
-                    return Ok(result);
-                }
-                Err(e) => return Err(e),
-            };
+            }
+            // A refusal is shown like any other (#2413): 9130/9140 say that a field of the
+            // request is missing or invalid, not that the bank offers no statements, and
+            // swallowing them looked like "no new statements".
+            result.documents = self.statements_pdf(ctx, acc, wanted).await?;
             result.state = Some(SecretJson::encode(&self.st)?);
             return Ok(result);
         }
