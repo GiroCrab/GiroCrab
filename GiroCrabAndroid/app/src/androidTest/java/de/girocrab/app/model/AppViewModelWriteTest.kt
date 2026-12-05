@@ -79,7 +79,9 @@ class AppViewModelWriteTest {
         override fun previewRule(rule: uniffi.girocrab_core.Rule, limit: Int): List<uniffi.girocrab_core.Booking> =
             notWired()
 
-        override fun knownRecipients(): List<uniffi.girocrab_core.KnownRecipient> = notWired()
+        // #2401: der Tresor dieses Tests kennt keine Empfänger; ein Fehler hier würde als
+        // Fehlermeldung im Zustand landen und die Schreibprüfungen darunter stören.
+        override fun knownRecipients(): List<uniffi.girocrab_core.KnownRecipient> = emptyList()
 
         private fun notWired(): Nothing = throw UnsupportedOperationException("not part of this test")
     }

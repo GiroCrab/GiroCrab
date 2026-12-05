@@ -55,8 +55,8 @@ class AppViewModelHandleTest {
         override fun previewRule(rule: uniffi.girocrab_core.Rule, limit: Int): List<uniffi.girocrab_core.Booking> =
             notWired("previewRule")
 
-        override fun knownRecipients(): List<uniffi.girocrab_core.KnownRecipient> =
-            notWired("knownRecipients")
+        // #2401: kein Empfänger in diesem Test - ein Wurf landete als Fehlermeldung im Zustand.
+        override fun knownRecipients(): List<uniffi.girocrab_core.KnownRecipient> = emptyList()
 
         // #1430: this file is about the handle's lifetime, not about writing; the write calls are
         // covered by AppViewModelWriteTest and NativeVaultWriteTest. A fake that silently accepted
