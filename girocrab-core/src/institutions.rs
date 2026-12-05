@@ -260,7 +260,7 @@ mod tests {
         // issuers named in the ETF's name (the ESMA list of 2026-12-05 names them first)
         for (name, domain) in [
             ("SS SPDR MSCI Europe Value UCITS ETF", "ssga.com"),
-            ("Lyxor Core STOXX Europe 600 (DR)", "amundi.de"),
+            ("Lyxor Core STOXX Europe 600 (DR)", "amundi.com"),
             ("Franklin FTSE China UCITS ETF", "franklintempleton.de"),
             ("Invesco Cybersecurity UCITS ETF", "invesco.com"),
             ("WisdomTree Europe High Dividend UCITS ETF", "wisdomtree.eu"),
