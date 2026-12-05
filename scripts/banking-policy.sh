@@ -120,7 +120,7 @@ download_current() {
 # ML-DSA-65 keys compiled into the app (comma-separated; empty = Ed25519 only).
 pq_keys_csv() {
   awk '
-    !on && match($0, /^[^/]*pqPublicKeys: \[String\] = \[/) {
+    !on && match($0, /^[^\/]*pqPublicKeys: \[String\] = \[/) {
       on = 1
       $0 = substr($0, RSTART + RLENGTH)
     }
