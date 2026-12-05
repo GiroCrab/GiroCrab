@@ -5,7 +5,7 @@
 # One security per line, tab-separated; lines starting with # and blank lines are ignored.
 # Columns: isin, domain (host only: no www, path or country page), name (only for readers of
 # the diff; the core does not read it).
-# Rows are sorted by ISIN, one per ISIN. Only the domain ever leaves the device, never the ISIN.
+# Rows are sorted by key, one per key: an ISIN, or a WKN for a depot that gives none (6 characters). Only the domain ever leaves the device, never the ISIN.
 #
 # Where the rows come from (2026-12-01): two lists out of the ESMA Registers (FIRDS reference data and FITRS equity results, full
 # files of 2026-11-28; https://registers.esma.europa.eu): the 30 shares with the most trades per day (ESMA's average daily number of
@@ -15,10 +15,19 @@
 # was looked at by hand; where the sources disagreed or were out of date, the website of the listed issuer was chosen (not a
 # country site, a subsidiary or a brand). Two shares of these lists are missing because the Wikidata query gave no usable website for their ISIN.
 # To add or correct a row: one line per ISIN, the issuer's main domain, keep the order; the test checks the rest.
+# Added 2026-12-05: positions of three depots that had no logo, ETFs whose name does not name the issuer (they show the issuer's logo), and
+# four shares that had moved into the same two rankings by the files of 2026-12-05. The ETF issuers themselves are rows of merchants.tsv.
+716460	sap.com	SAP (WKN, for depots that give no ISIN)
+A1JX52	de.vanguard	Vanguard FTSE All-World (D) (WKN, for depots that give no ISIN)
+CA11271J1075	brookfield.com	Brookfield Corporation
+CA1130041058	brookfield.com	Brookfield Asset Management
+CA3038971022	fairfaxindia.ca	Fairfax India Holdings
 DE0005140008	db.com	Deutsche Bank
 DE0005190003	bmwgroup.com	BMW
+DE0005202303	quirinprivatbank.de	Quirin Privatbank
 DE0005552004	dhl.com	DHL Group
 DE0005557508	telekom.com	Deutsche Telekom
+DE0005773303	fraport.com	Fraport
 DE0005810055	deutsche-boerse.com	Deutsche Börse
 DE0006047004	heidelbergmaterials.com	Heidelberg Materials
 DE0006231004	infineon.com	Infineon Technologies
@@ -27,30 +36,59 @@ DE0007030009	rheinmetall.com	Rheinmetall AG
 DE0007037129	rwe.com	RWE
 DE0007100000	mercedes-benz.com	Mercedes-Benz Group
 DE0007164600	sap.com	SAP
+DE0007231334	sixt.com	Sixt
 DE0007236101	siemens.com	Siemens
 DE0007500001	thyssenkrupp.com	thyssenkrupp AG
 DE0007664039	volkswagen-group.com	Volkswagen Group
 DE0008232125	lufthansagroup.com	Lufthansa Group
 DE0008404005	allianz.com	Allianz SE
 DE0008430026	munichre.com	Munich Re
+DE000A0F5UH1	ishares.com	iShares STOXX Global Select Dividend 100 (ETF)
 DE000A1EWWW0	adidas.com	Adidas AG
 DE000A1ML7J1	vonovia.de	Vonovia
 DE000BASF111	basf.com	BASF
 DE000BAY0017	bayer.com	Bayer
 DE000CBK1001	commerzbank.com	Commerzbank AG
 DE000DTR0CK8	daimlertruck.com	Daimler Truck
+DE000ENAG999	eon.com	E.ON
 DE000ENER6Y0	siemens-energy.com	Siemens Energy AG
 DE000HAG0005	hensoldt.net	Hensoldt AG
 DE000PAG9113	porsche.com	Porsche
+DE000RENK730	renk.com	Renk Group
 DE000TUAG505	tuigroup.com	TUI Group
 DE000VNC0014	vincorion.com	Vincorion
+DE000ZAL1111	zalando.com	Zalando
+GB0002875804	bat.com	British American Tobacco
+GB0004544929	imperialbrandsplc.com	Imperial Brands
+GB0005603997	legalandgeneral.com	Legal & General
+IE000EGGFVG6	dimensional.com	Dimensional Global Core Equity (ETF)
+IE000QIF5N15	amundi.de	Amundi Prime Global (ETF)
+IE00B2NPKV68	ishares.com	iShares J.P. Morgan USD EM Bond (ETF)
+IE00B48X4842	ssga.com	SPDR MSCI Emerging Markets Small Cap (ETF)
+IE00B7KQ7B66	ubs.com	UBS Core MSCI World (ETF)
+IE00B8KGV557	ishares.com	iShares Edge MSCI EM Minimum Volatility (ETF)
+IE00B9CQXS71	ssga.com	SPDR S&P Global Dividend Aristocrats (ETF)
+IE00BF4RFH31	ishares.com	iShares MSCI World Small Cap (ETF)
+IE00BG0SKF03	ishares.com	iShares MSCI EM Value Factor (ETF)
+IE00BL25JM42	dws.com	Xtrackers MSCI World Value (ETF)
+IE00BL25JN58	dws.com	Xtrackers MSCI World Minimum Volatility (ETF)
+IE00BP3QZ601	ishares.com	iShares Edge MSCI World Quality Factor (ETF)
+IE00BYYXBF44	invesco.com	Invesco FTSE EM High Dividend Low Volatility (ETF)
+IT0005253205	italmobiliare.it	Italmobiliare
+JP3143600009	itochu.co.jp	Itochu
+JP3481800005	daikin.com	Daikin Industries
+JP3711600001	nipponsanso-hd.co.jp	Nippon Sanso Holdings
 KYG596691041	meituan.com	Meituan
 KYG9830T1067	mi.com	Xiaomi
+LU0290358497	dws.com	Xtrackers Euro Overnight Rate Swap (ETF)
+LU0832436512	amundi.de	Amundi SG Global Quality Income (ETF)
+NL0009690239	vaneck.com	VanEck Global Real Estate (ETF)
 US0079031078	amd.com	AMD
 US02079K1079	abc.xyz	Alphabet Inc.
 US02079K3059	abc.xyz	Alphabet Inc.
 US0231351067	amazon.com	Amazon
 US0378331005	apple.com	Apple Inc.
+US04010L1035	arescapital.com	Ares Capital
 US0846707026	berkshirehathaway.com	Berkshire Hathaway
 US09175A2069	bitminetech.io	BitMine Immersion
 US0970231058	boeing.com	Boeing
@@ -59,17 +97,25 @@ US19260Q1076	coinbase.com	Coinbase
 US21873S1087	coreweave.com	CoreWeave
 US2193501051	corning.com	Corning Inc.
 US30303M1027	meta.com	Meta Platforms
+US4330001060	hims.com	Hims & Hers Health
 US4581401001	intel.com	Intel
 US46625H1005	jpmorganchase.com	JPMorgan Chase
+US52567D1072	lemonade.com	Lemonade
 US5324571083	lilly.com	Eli Lilly and Company
+US56035L1044	mainstcapital.com	Main Street Capital
+US5801351017	mcdonalds.com	McDonald's
 US5949181045	microsoft.com	Microsoft
 US5949724083	strategy.com	Strategy
 US5951121038	micron.com	Micron Technology
 US60770K1079	modernatx.com	Moderna
 US64110L1061	netflix.com	Netflix
+US67066G1040	nvidia.com	NVIDIA
 US68389X1054	oracle.com	Oracle Corporation
 US69608A1088	palantir.com	Palantir Technologies
 US7170811035	pfizer.com	Pfizer
+US7181721090	pmi.com	Philip Morris International
 US7475251036	qualcomm.com	Qualcomm
+US7561091049	realtyincome.com	Realty Income
 US76655K1034	rigetti.com	Rigetti Computing
 US88160R1014	tesla.com	Tesla
+US88579Y1010	3m.com	3M
