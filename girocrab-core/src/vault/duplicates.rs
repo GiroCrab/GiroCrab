@@ -9,6 +9,13 @@
 //! imported row (its category, note and check mark) under the bank's id and
 //! with the bank's texts – later fetches deliver them anyway – and removes the
 //! bank row, as the automatic repair does (`merge_synced_twin`).
+//!
+//! The second kind (#2576): the same booking fetched twice from the bank
+//! under two ids (for example once over the REST API and once over FinTS),
+//! which the fetch could not recognise as one. Both rows are bank rows with
+//! the same account, amount, booking date, counterparty and purpose. They
+//! merge the same way: the booking keeps one id, the removed row keeps the
+//! other as its tombstone, so neither id brings the booking back on a fetch.
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -37,7 +44,19 @@ pub struct DuplicateSide {
     pub tags: Vec<String>,
 }
 
-/// A bank booking and an imported MoneyMoney row that may be the same booking.
+/// Where the second entry of a pair comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum DuplicateKind {
+    /// `imported` is a MoneyMoney row not yet taken over by the bank.
+    MoneyMoney,
+    /// `imported` is a second bank row of the same booking (#2576).
+    Bank,
+}
+
+/// A bank booking and a second entry that may be the same booking: an
+/// imported MoneyMoney row, or the same booking fetched again under another
+/// id ([`DuplicateKind`]).
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PossibleDuplicate {
@@ -46,13 +65,19 @@ pub struct PossibleDuplicate {
     /// The account's currency (ISO code), for formatting `amount_cents`.
     pub currency: String,
     pub amount_cents: i64,
+    pub kind: DuplicateKind,
+    /// The row that is removed when `keep_bank` is chosen: the bank row (for
+    /// [`DuplicateKind::Bank`] the one without splits, documents or loan links).
     pub bank: DuplicateSide,
+    /// The row that lives on under the bank's id.
     pub imported: DuplicateSide,
 }
 
 /// Bank rows with what a merge could not carry over (splits, documents, loan
 /// links) are left out: merging would lose them. Tags carry over.
-const PAIRS_SQL: &str = "
+macro_rules! pair_columns {
+    () => {
+        "
     SELECT a.id, a.name, a.currency, b.amount_cents,
            b.id, b.booking_date, b.counterparty, b.purpose, IFNULL(bc.name, ''),
            b.category_id IS NOT NULL AND b.category_source = 'manual', b.note,
@@ -65,17 +90,14 @@ const PAIRS_SQL: &str = "
               JOIN tags g ON g.id = x.tag_id AND g.deleted_ms IS NULL WHERE x.transaction_id = m.id),
            m.external_id
       FROM transactions b
-      JOIN accounts a ON a.id = b.account_id AND a.deleted_ms IS NULL
-      JOIN transactions m ON m.account_id = b.account_id
-                         AND m.amount_cents = b.amount_cents
-                         AND m.id != b.id
-                         AND m.deleted_ms IS NULL
-                         AND m.external_id LIKE 'mm-%'
-                         AND m.external_id NOT LIKE 'mm-switch-pending-%'
-                         -- a range on the date, not abs(julianday(…)): the
-                         -- (account, amount, date) lookup can use the index
-                         AND m.booking_date BETWEEN date(b.booking_date, '-' || ?1 || ' days')
-                                                AND date(b.booking_date, '+' || ?1 || ' days')
+      JOIN accounts a ON a.id = b.account_id AND a.deleted_ms IS NULL"
+    };
+}
+
+/// What the removed row (`b`) must not have: a merge would lose it.
+macro_rules! bank_side_filter {
+    () => {
+        "
       LEFT JOIN categories bc ON bc.id = b.category_id
       LEFT JOIN categories mc ON mc.id = m.category_id
      WHERE b.deleted_ms IS NULL
@@ -86,8 +108,53 @@ const PAIRS_SQL: &str = "
        AND b.external_id NOT LIKE 'pending-%'
        AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = b.id)
        AND NOT EXISTS (SELECT 1 FROM booking_documents d WHERE d.booking_id = b.id)
-       AND NOT EXISTS (SELECT 1 FROM loan_links l WHERE l.transaction_id = b.id)
-     ORDER BY b.booking_date DESC, b.id, abs(julianday(m.booking_date) - julianday(b.booking_date)), m.id";
+       AND NOT EXISTS (SELECT 1 FROM loan_links l WHERE l.transaction_id = b.id)"
+    };
+}
+
+const PAIRS_SQL: &str = concat!(
+    pair_columns!(),
+    "
+      JOIN transactions m ON m.account_id = b.account_id
+                         AND m.amount_cents = b.amount_cents
+                         AND m.id != b.id
+                         AND m.deleted_ms IS NULL
+                         AND m.external_id LIKE 'mm-%'
+                         AND m.external_id NOT LIKE 'mm-switch-pending-%'
+                         -- a range on the date, not abs(julianday(…)): the
+                         -- (account, amount, date) lookup can use the index
+                         AND m.booking_date BETWEEN date(b.booking_date, '-' || ?1 || ' days')
+                                                AND date(b.booking_date, '+' || ?1 || ' days')",
+    bank_side_filter!(),
+    "
+     ORDER BY b.booking_date DESC, b.id, abs(julianday(m.booking_date) - julianday(b.booking_date)), m.id"
+);
+
+/// The same booking fetched twice under two bank ids (#2576): same day, amount,
+/// counterparty and purpose (a card payment's purpose carries its reference).
+/// Each pair is listed once: the row without splits, documents or loan links is
+/// the one removed (`b`); with neither having any, the older row is.
+const BANK_TWINS_SQL: &str = concat!(
+    pair_columns!(),
+    "
+      JOIN transactions m ON m.account_id = b.account_id
+                         AND m.amount_cents = b.amount_cents
+                         AND m.booking_date = b.booking_date
+                         AND m.id != b.id
+                         AND m.deleted_ms IS NULL
+                         AND m.external_id NOT LIKE 'mm-%'
+                         AND m.external_id NOT LIKE 'pending-%'
+                         AND m.counterparty = b.counterparty
+                         AND trim(m.purpose) = trim(b.purpose)
+                         AND trim(b.purpose) != ''
+                         AND (m.id > b.id
+                              OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = m.id)
+                              OR EXISTS (SELECT 1 FROM booking_documents d WHERE d.booking_id = m.id)
+                              OR EXISTS (SELECT 1 FROM loan_links l WHERE l.transaction_id = m.id))",
+    bank_side_filter!(),
+    "
+     ORDER BY b.booking_date DESC, b.id, m.id"
+);
 
 fn dismissed(conn: &Connection) -> CoreResult<Vec<String>> {
     Ok(Vault::setting_inner(conn, DISMISSED_KEY)?
@@ -108,8 +175,34 @@ fn legacy_pair_key(bank_ext: &str, mm_ext: &str) -> String {
 
 fn possible_duplicates(conn: &Connection) -> CoreResult<Vec<PossibleDuplicate>> {
     let dismissed = dismissed(conn)?;
-    let mut st = conn.prepare(PAIRS_SQL)?;
-    let rows = st.query_map([WINDOW_DAYS], |r| {
+    let mut out = pairs(
+        conn,
+        PAIRS_SQL,
+        Some(WINDOW_DAYS),
+        DuplicateKind::MoneyMoney,
+        &dismissed,
+    )?;
+    out.extend(pairs(
+        conn,
+        BANK_TWINS_SQL,
+        None,
+        DuplicateKind::Bank,
+        &dismissed,
+    )?);
+    // newest first across both kinds (stable: each query's order stays)
+    out.sort_by(|a, b| b.bank.booking_date.cmp(&a.bank.booking_date));
+    Ok(out)
+}
+
+fn pairs(
+    conn: &Connection,
+    sql: &str,
+    window_days: Option<i64>,
+    kind: DuplicateKind,
+    dismissed: &[String],
+) -> CoreResult<Vec<PossibleDuplicate>> {
+    let mut st = conn.prepare(sql)?;
+    let rows = st.query_map(rusqlite::params_from_iter(window_days), |r| {
         let side = |o: usize| -> rusqlite::Result<DuplicateSide> {
             Ok(DuplicateSide {
                 booking_id: r.get(o)?,
@@ -130,6 +223,7 @@ fn possible_duplicates(conn: &Connection) -> CoreResult<Vec<PossibleDuplicate>> 
             account_name: r.get(1)?,
             currency: r.get(2)?,
             amount_cents: r.get(3)?,
+            kind,
             bank: side(4)?,
             imported: side(13)?,
         };
@@ -303,7 +397,9 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
 #[uniffi::export]
 impl Vault {
     /// Pairs of a bank booking and an imported MoneyMoney row that may be the
-    /// same booking (same account and amount, at most three days apart),
+    /// same booking (same account and amount, at most three days apart), and
+    /// pairs of two bank rows of the same booking fetched under two ids (same
+    /// day, amount, counterparty and purpose; [`DuplicateKind::Bank`]),
     /// newest first. Dismissed pairs are left out. A booking can appear in
     /// several pairs; merging one removes the others it was part of.
     pub fn possible_duplicates(&self) -> Result<Vec<PossibleDuplicate>, CoreError> {
@@ -312,8 +408,9 @@ impl Vault {
 
     /// Merges a pair from [`Vault::possible_duplicates`] into one booking
     /// under the bank's id. `keep_bank`: it keeps the bank entry's texts,
-    /// category and note, else the imported MoneyMoney entry's; the other
-    /// fills in what is missing.
+    /// category and note, else the imported entry's; the other fills in what
+    /// is missing. For a [`DuplicateKind::Bank`] pair the removed row keeps
+    /// the second id as its tombstone.
     pub fn merge_possible_duplicate(
         &self,
         bank_booking_id: i64,

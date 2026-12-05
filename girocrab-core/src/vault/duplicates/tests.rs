@@ -682,3 +682,206 @@ fn tags_edited_by_hand_stay_closed_to_rule_tags_after_the_merge() {
         .unwrap();
     assert_eq!(tagged, 0, "a tag removed by hand stays removed");
 }
+
+// ---- the same booking fetched twice under two bank ids (#2576) ----
+
+#[test]
+fn lists_the_same_booking_fetched_twice_under_two_ids() {
+    let (_d, v) = vault();
+    let acc = account(&v);
+    // a card payment once over the REST API, once over FinTS: same text and reference
+    let rest = row(
+        &v,
+        acc,
+        "R-185274474303",
+        "2026-10-22",
+        -3224,
+        "EDEKA",
+        "EREF: 185274474303",
+    );
+    let fints = row(
+        &v,
+        acc,
+        "fints-77",
+        "2026-10-22",
+        -3224,
+        "EDEKA",
+        "EREF: 185274474303",
+    );
+    // not twins: other purpose, other day, empty purpose, a reservation
+    row(
+        &v,
+        acc,
+        "fints-78",
+        "2026-10-22",
+        -3224,
+        "EDEKA",
+        "EREF: 185274474304",
+    );
+    row(
+        &v,
+        acc,
+        "fints-79",
+        "2026-10-23",
+        -3224,
+        "EDEKA",
+        "EREF: 185274474303",
+    );
+    row(&v, acc, "fints-80", "2026-10-15", -415, "Bäckerei", "");
+    row(&v, acc, "fints-81", "2026-10-15", -415, "Bäckerei", "");
+    row(
+        &v,
+        acc,
+        "pending-hold-x",
+        "2026-10-22",
+        -3224,
+        "EDEKA",
+        "EREF: 185274474303",
+    );
+    let pairs = v.possible_duplicates().unwrap();
+    assert_eq!(pairs.len(), 1, "{pairs:?}");
+    let p = &pairs[0];
+    assert_eq!(p.kind, super::DuplicateKind::Bank);
+    // the older row is the one removed, the newer lives on
+    assert_eq!(p.bank.booking_id, rest);
+    assert_eq!(p.imported.booking_id, fints);
+}
+
+#[test]
+fn imported_pairs_are_marked_as_moneymoney() {
+    let (_d, v) = vault();
+    let acc = account(&v);
+    row(&v, acc, "fints-1", "2026-05-29", -990, "Kontoführung", "x");
+    row(&v, acc, "mm-1", "2026-05-29", -990, "Kontoführung", "x");
+    let pairs = v.possible_duplicates().unwrap();
+    assert_eq!(
+        pairs.len(),
+        1,
+        "two rows of another source are no bank twins"
+    );
+    assert_eq!(pairs[0].kind, super::DuplicateKind::MoneyMoney);
+}
+
+#[test]
+fn merging_bank_twins_keeps_one_booking_and_both_ids() {
+    let (_d, v) = vault();
+    let acc = account(&v);
+    let old = row(
+        &v,
+        acc,
+        "R-1",
+        "2026-10-15",
+        -675,
+        "EDEKA",
+        "EREF: 183254169403",
+    );
+    let new = row(
+        &v,
+        acc,
+        "fints-1",
+        "2026-10-15",
+        -675,
+        "EDEKA",
+        "EREF: 183254169403",
+    );
+    v.update_transaction_note(old, "Wocheneinkauf".into())
+        .unwrap();
+    let tag = v.create_tag("Haushalt".into(), String::new()).unwrap().id;
+    v.set_booking_tags(new, vec![tag]).unwrap();
+    v.merge_possible_duplicate(old, new, true).unwrap();
+    assert_eq!(live(&v, acc), vec![("R-1".into(), "Wocheneinkauf".into())]);
+    let db = v.db().unwrap();
+    // the removed row keeps the second id: a fetch under either id finds the booking
+    let (tomb, deleted): (String, Option<i64>) = db
+        .query_row(
+            "SELECT external_id, deleted_ms FROM transactions WHERE id = ?1",
+            [old],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(tomb, "fints-1");
+    assert!(deleted.is_some());
+    let tagged: i64 = db
+        .query_row(
+            "SELECT count(*) FROM transaction_tags WHERE transaction_id = ?1 AND tag_id = ?2",
+            params![new, tag],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tagged, 1);
+    drop(db);
+    assert!(v.possible_duplicates().unwrap().is_empty());
+}
+
+#[test]
+fn a_bank_twin_with_a_split_is_the_one_that_stays() {
+    let (_d, v) = vault();
+    let acc = account(&v);
+    let split = row(
+        &v,
+        acc,
+        "R-1",
+        "2026-10-15",
+        -2389,
+        "EDEKA",
+        "EREF: 183311191403",
+    );
+    let plain = row(
+        &v,
+        acc,
+        "fints-1",
+        "2026-10-15",
+        -2389,
+        "EDEKA",
+        "EREF: 183311191403",
+    );
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transaction_splits(transaction_id, amount_cents, uuid, position) VALUES (?1, -2389, 'part-1', 0)",
+            [split],
+        )
+        .unwrap();
+    let pairs = v.possible_duplicates().unwrap();
+    assert_eq!(pairs.len(), 1, "{pairs:?}");
+    assert_eq!(
+        pairs[0].bank.booking_id, plain,
+        "the row without the split is removed"
+    );
+    assert_eq!(pairs[0].imported.booking_id, split);
+    // both with a split: nothing is offered, a merge would lose one
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transaction_splits(transaction_id, amount_cents, uuid, position) VALUES (?1, -2389, 'part-2', 0)",
+            [plain],
+        )
+        .unwrap();
+    assert!(v.possible_duplicates().unwrap().is_empty());
+}
+
+#[test]
+fn dismissed_bank_twins_stay_hidden() {
+    let (_d, v) = vault();
+    let acc = account(&v);
+    let a = row(
+        &v,
+        acc,
+        "R-1",
+        "2026-10-15",
+        -415,
+        "Kalchreuther",
+        "EREF: 183235739603",
+    );
+    let b = row(
+        &v,
+        acc,
+        "fints-1",
+        "2026-10-15",
+        -415,
+        "Kalchreuther",
+        "EREF: 183235739603",
+    );
+    v.dismiss_possible_duplicate(a, b).unwrap();
+    assert!(v.possible_duplicates().unwrap().is_empty());
+}
