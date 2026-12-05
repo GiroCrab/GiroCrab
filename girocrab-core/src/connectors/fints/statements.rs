@@ -494,8 +494,9 @@ impl FinTsConnector {
         let tx = self.statement_tx().unwrap_or("HKEKA");
         let v = self.version(tx);
         let pdf_only = tx == "HKEKP";
-        // HKEKA from v5 and HKEKP from v2 address the account by IBAN (KTI).
-        let acct = if (pdf_only && v >= 2) || (!pdf_only && v >= 5) {
+        // HKEKA from v4 and every HKEKP address the account by IBAN (KTI), only HKEKA up
+        // to v3 nationally (KTV), as in hbci4java, python-fints and AqBanking (#2604).
+        let acct = if pdf_only || v >= 4 {
             Self::kti(acc)
         } else {
             Self::ktv(acc)
