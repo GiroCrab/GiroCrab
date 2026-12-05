@@ -788,3 +788,48 @@ fn repeated_delivery_does_not_shift_the_ids_of_identical_bookings() {
     assert_eq!(s.transactions_imported, 0);
     assert_eq!(ext_ids(&v).len(), 4);
 }
+
+/// An entry of an ING camt document: the bank gives one reference to a whole
+/// statement period (#445), so only the first entry keeps it as id.
+fn period_entry(end_to_end_id: &str) -> String {
+    format!(
+        "<Ntry><Amt Ccy=\"EUR\">9.99</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>\
+         <BookgDt><Dt>2026-11-02</Dt></BookgDt><ValDt><Dt>2026-11-02</Dt></ValDt>\
+         <AcctSvcrRef>PERIODE-11</AcctSvcrRef><NtryDtls><TxDtls>\
+         <Refs><EndToEndId>{end_to_end_id}</EndToEndId></Refs>\
+         <RltdPties><Cdtr><Nm>Parkhaus Mitte</Nm></Cdtr></RltdPties>\
+         <RmtInf><Ustrd>Parken</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>"
+    )
+}
+
+/// Identical bookings of one camt document are no MT940 copies of each other
+/// (#2404): the switch repair (schema step 50, #2114) leaves every one of
+/// them, though all but the first carry a content id as MT940 rows do.
+#[test]
+fn identical_camt_bookings_survive_the_switch_repair() {
+    let cases: [&[&str]; 4] = [
+        &["NOTPROVIDED", "NOTPROVIDED", "NOTPROVIDED"],
+        &["E-1", "E-1"],
+        &["E-A", "E-B"],
+        &["NOTPROVIDED"; 65],
+    ];
+    for refs in cases {
+        let (v, conn) = setup();
+        let entries: String = refs.iter().map(|r| period_entry(r)).collect();
+        let xml = format!(
+            "<Document><BkToCstmrAcctRpt><Rpt>{entries}</Rpt></BkToCstmrAcctRpt></Document>"
+        );
+        let (txs, _) = crate::connectors::fints::camt::parse(&xml, "ACC");
+        store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(txs)).unwrap();
+        let db = v.db().unwrap();
+        merge_switched_duplicates(&db).unwrap();
+        let live: i64 = db
+            .query_row(
+                "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(live as usize, refs.len(), "{refs:?}");
+    }
+}
