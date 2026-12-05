@@ -105,7 +105,9 @@ macro_rules! bank_side_filter {
        -- a row that came from MoneyMoney and was taken over by the bank already
        -- carries its import key: it is the result of a match, not a candidate
        AND b.import_fp = ''
+       -- not booked yet, as `PENDING_SQL` (a reservation is replaced by the booking)
        AND b.external_id NOT LIKE 'pending-%'
+       AND b.external_id NOT LIKE 'advanzia-hold-%'
        AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = b.id)
        AND NOT EXISTS (SELECT 1 FROM booking_documents d WHERE d.booking_id = b.id)
        AND NOT EXISTS (SELECT 1 FROM loan_links l WHERE l.transaction_id = b.id)"
@@ -144,6 +146,7 @@ const BANK_TWINS_SQL: &str = concat!(
                          AND m.deleted_ms IS NULL
                          AND m.external_id NOT LIKE 'mm-%'
                          AND m.external_id NOT LIKE 'pending-%'
+                         AND m.external_id NOT LIKE 'advanzia-hold-%'
                          AND m.counterparty = b.counterparty
                          AND trim(m.purpose) = trim(b.purpose)
                          AND trim(b.purpose) != ''
@@ -228,10 +231,15 @@ fn pairs(
             imported: side(13)?,
         };
         let (bank_ext, mm_ext): (String, String) = (r.get(12)?, r.get(21)?);
-        let keys = [
+        let mut keys = vec![
             pair_key(pair.account_id, &bank_ext, &mm_ext),
             legacy_pair_key(&bank_ext, &mm_ext),
         ];
+        // Two bank rows have no fixed roles: which one is removed follows their
+        // splits, documents and loan links, which may change after "Kein Doppel".
+        if kind == DuplicateKind::Bank {
+            keys.push(pair_key(pair.account_id, &mm_ext, &bank_ext));
+        }
         Ok((pair, keys))
     })?;
     let mut out = Vec::new();
@@ -252,14 +260,15 @@ fn pairs(
 /// of both stay. Without a category the rules run. Checks again that the two
 /// still form a pair: the list may be stale.
 fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> CoreResult<()> {
-    let still_a_pair = possible_duplicates(conn)?
+    let Some(kind) = possible_duplicates(conn)?
         .iter()
-        .any(|p| p.bank.booking_id == bank_id && p.imported.booking_id == imported_id);
-    if !still_a_pair {
+        .find(|p| p.bank.booking_id == bank_id && p.imported.booking_id == imported_id)
+        .map(|p| p.kind)
+    else {
         return Err(CoreError::invalid(tr(
             "Die beiden Buchungen lassen sich nicht (mehr) zusammenführen.",
         )));
-    }
+    };
     struct Side {
         ext: String,
         cat: Option<i64>,
@@ -298,6 +307,16 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
     };
     let bank = read(bank_id)?;
     let mm = read(imported_id)?;
+    // The id the booking keeps, and the one the removed row keeps as tombstone.
+    // With MoneyMoney, the bank's (the next fetch reports it). With two bank ids
+    // the smaller one, whichever row lives on: which row that is follows its
+    // splits, documents and loan links, and may differ between devices. Two
+    // devices merging the same pair before they sync must keep the same id, or
+    // each would delete the booking under the other's id.
+    let (live_ext, tomb_ext) = match kind {
+        DuplicateKind::Bank if mm.ext < bank.ext => (mm.ext.clone(), bank.ext.clone()),
+        _ => (bank.ext.clone(), mm.ext.clone()),
+    };
     let (kept, other) = if keep_bank {
         (&bank, &mm)
     } else {
@@ -342,7 +361,7 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
             pick("counterparty_iban"),
             pick("booking_text"),
         ),
-        params![imported_id, bank.ext, bank_id, keep_bank],
+        params![imported_id, live_ext, bank_id, keep_bank],
     )?;
     // tags of both: the kept booking gets the union
     tx.execute(
@@ -378,7 +397,7 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
     // another device still holding that row drops it on merge
     tx.execute(
         "UPDATE transactions SET external_id = ?2 WHERE id = ?1",
-        params![bank_id, mm.ext],
+        params![bank_id, tomb_ext],
     )?;
     // linked receipts (#590) of the removed copy go to the one that stays
     crate::document_links::hand_over(&tx, bank_id, imported_id)?;

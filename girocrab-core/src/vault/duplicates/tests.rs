@@ -885,3 +885,105 @@ fn dismissed_bank_twins_stay_hidden() {
     v.dismiss_possible_duplicate(a, b).unwrap();
     assert!(v.possible_duplicates().unwrap().is_empty());
 }
+
+fn add_split(v: &Vault, booking: i64, uuid: &str) {
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transaction_splits(transaction_id, amount_cents, uuid, position) VALUES (?1, -100, ?2, 0)",
+            params![booking, uuid],
+        )
+        .unwrap();
+}
+
+/// External id of the live row and of the tombstone after merging the offered
+/// bank twins, on a device where `split_on_rest` decides the pair's orientation.
+fn merge_twins_on_device(split_on_rest: bool) -> (String, String) {
+    let (_d, v) = vault();
+    let acc = account(&v);
+    let rest = row(&v, acc, "R-1", "2026-10-15", -100, "EDEKA", "EREF: 1");
+    row(&v, acc, "fints-1", "2026-10-15", -100, "EDEKA", "EREF: 1");
+    if split_on_rest {
+        add_split(&v, rest, "part-r");
+    }
+    let p = v.possible_duplicates().unwrap().remove(0);
+    v.merge_possible_duplicate(p.bank.booking_id, p.imported.booking_id, true)
+        .unwrap();
+    let db = v.db().unwrap();
+    let ext = |deleted: bool| -> String {
+        db.query_row(
+            &format!(
+                "SELECT external_id FROM transactions WHERE account_id = ?1 AND deleted_ms IS {}NULL",
+                if deleted { "NOT " } else { "" }
+            ),
+            [acc],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    (ext(false), ext(true))
+}
+
+#[test]
+fn bank_twins_keep_the_same_id_on_every_device() {
+    // one device has a split on one row (that row must stay), the other has none:
+    // both keep the booking under the same id, or a sync would delete it twice
+    let plain = merge_twins_on_device(false);
+    let with_split = merge_twins_on_device(true);
+    assert_eq!(plain, ("R-1".to_string(), "fints-1".to_string()));
+    assert_eq!(with_split, plain);
+}
+
+#[test]
+fn dismissed_bank_twins_stay_hidden_when_their_orientation_changes() {
+    let (_d, v) = vault();
+    let acc = account(&v);
+    let a = row(
+        &v,
+        acc,
+        "R-1",
+        "2026-10-15",
+        -415,
+        "Kalchreuther",
+        "EREF: 1",
+    );
+    let b = row(
+        &v,
+        acc,
+        "fints-1",
+        "2026-10-15",
+        -415,
+        "Kalchreuther",
+        "EREF: 1",
+    );
+    v.dismiss_possible_duplicate(a, b).unwrap();
+    // a split on the older row turns the pair around: it is still dismissed
+    add_split(&v, a, "part-a");
+    assert!(v.possible_duplicates().unwrap().is_empty());
+}
+
+#[test]
+fn reservations_are_no_bank_twins() {
+    let (_d, v) = vault();
+    let acc = account(&v);
+    row(
+        &v,
+        acc,
+        "advanzia-hold-1",
+        "2026-10-15",
+        -500,
+        "Shop",
+        "EREF: 9",
+    );
+    row(
+        &v,
+        acc,
+        "advanzia-hold-2",
+        "2026-10-15",
+        -500,
+        "Shop",
+        "EREF: 9",
+    );
+    row(&v, acc, "fints-9", "2026-10-15", -500, "Shop", "EREF: 9");
+    assert!(v.possible_duplicates().unwrap().is_empty());
+}
