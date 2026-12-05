@@ -1680,6 +1680,28 @@ pub(crate) fn store_fetch(
                     params![tx.last_insert_rowid(),remote.classification.asset_class.map(|a|a.as_str()),remote.classification.instrument.map(|a|a.as_str()),remote.direct_crypto])?;
             }
         }
+        // #867: the price this connection reported for a security also values a
+        // depot the user keeps by hand (same ISIN, same vault). A price in another
+        // currency is not taken over — the manual depot is valued in euros (#569).
+        let quoted: Vec<(String, i64, String, String)> = by_account
+            .values()
+            .flatten()
+            .filter_map(|h| {
+                let currency = h.holding.currency.trim();
+                if !currency.is_empty() && currency != "EUR" {
+                    return None;
+                }
+                crate::asset_classification::normalized_isin(&h.holding.isin).map(|i| {
+                    (
+                        i,
+                        h.holding.current_price_cents,
+                        h.holding.name.clone(),
+                        bank_name.clone(),
+                    )
+                })
+            })
+            .collect();
+        crate::manual_depot::apply_prices(&tx, &quoted)?;
         let match_rules = super::document_matching::rules_for_connection(&tx, connection_id, kind)?;
         let mut new_booking_ids = HashSet::new();
         // every booking this fetch inserted or adopted from an import (settles planned

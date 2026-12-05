@@ -292,6 +292,11 @@ fn english(de: &str) -> Option<&'static str> {
             "There is no euro price for the ticker {0}. Please check the ticker."
         }
         "Depotposition" => "Depot position",
+        "Bitte eine gültige ISIN angeben (12 Zeichen, z. B. IE00BK5BQT80)." => {
+            "Please enter a valid ISIN (12 characters, e.g. IE00BK5BQT80)."
+        }
+        "{0} ist bereits in diesem Depot." => "{0} is already in this depot.",
+        "Manuelles Depot {0}" => "Manual depot {0}",
         "Falscher Bankzugang." => "Wrong bank connection.",
         "Ungültiger Sitzungszustand." => "Invalid session state.",
         "Die Konto-Zuordnung hat sich geändert. Bitte erneut anmelden." => {
