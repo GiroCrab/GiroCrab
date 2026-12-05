@@ -2316,6 +2316,18 @@ mod tests {
     }
 
     #[test]
+    fn shell_needle_is_a_whole_word() {
+        // #2590: "Shelly" (smart-home devices) is not the fuel brand Shell.
+        let key = |cp: &str, pu: &str| resolve_merchant(cp.into(), pu.into()).key;
+        assert_ne!(key("Shelly", ""), "shell");
+        assert_ne!(key("Shelly Europe Ltd", "Bestellung 4711"), "shell");
+        assert_ne!(key("Max Muster", "Shelly Plus 1PM"), "shell");
+        assert_eq!(key("SHELL 12345 Station", ""), "shell");
+        assert_eq!(key("Shell Deutschland GmbH", ""), "shell");
+        assert_eq!(key("Shell Recharge Solutions", ""), "shell-recharge");
+    }
+
+    #[test]
     fn clean_name_cuts_legal_forms_as_whole_words() {
         // #1410: " SE" / " AG" / " eG" inside a word cut the name short.
         assert_eq!(clean_name("HOTEL SEEBLICK"), "Hotel Seeblick");
