@@ -996,7 +996,7 @@ fn adopt_legacy_content_id(
 mod legacy_adoption_tests;
 
 mod switch_repair;
-pub(crate) use switch_repair::merge_switched_duplicates;
+pub(crate) use switch_repair::{merge_coded_duplicates, merge_switched_duplicates};
 mod reused_refs;
 
 /// The row stored under a fetched booking's `(account_id, external_id)`,

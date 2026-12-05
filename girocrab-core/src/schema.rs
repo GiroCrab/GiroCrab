@@ -104,6 +104,10 @@
 //! - 55: crypto purchase prices unrounded (#1836): `crypto_positions.purchase_price_eur`
 //!   replaces the whole cents of `purchase_price_cents`.
 //! - 56: credit line of a card (#1143): `accounts.credit_limit_cents`, device-local.
+//! - 57: repair (#2610): pairs of step 50 whose MT940 row carries the SEPA purpose code
+//!   in front of its purpose (`OTHR text`, camt: `text` with `purpose_code` `OTHR`,
+//!   #2278) become one row (`connectors::merge_coded_duplicates`), merged like
+//!   step 50. Only pairs whose purposes match once that code is removed.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -176,6 +180,7 @@ const STEPS: &[Step] = &[
     Step::Hook(advanzia_hold_stamp), // 54 (#2284)
     Step::Hook(crate::crypto::unrounded_purchase_price), // 55 (#1836)
     Step::Hook(account_credit_limit), // 56 (#1143)
+    Step::Hook(crate::connectors::merge_coded_duplicates), // 57: repair (#2610)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1411,7 +1416,77 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 56);
+        assert_eq!(SCHEMA_VERSION, 57);
+    }
+
+    /// A vault written by schema 55 with a pair from the switch to camt whose
+    /// MT940 purpose starts with the purpose code (#2278): opening it runs step
+    /// 57, which merges the pair; the category set on the MT940 row moves.
+    #[test]
+    fn opening_an_older_vault_merges_a_pair_split_by_the_purpose_code() {
+        let dir = crate::test_support::TempDir::new("switch-repair-coded");
+        let path = dir.join("v55.girocrab");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/vault-v55.girocrab"),
+            &path,
+        )
+        .unwrap();
+        let raw = || {
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "key", format!("x'{}'", "47".repeat(32)))
+                .unwrap();
+            conn
+        };
+        let row = |conn: &Connection, external_id: &str, purpose: &str, code: &str| -> i64 {
+            conn.query_row(
+                "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                     amount_cents, counterparty, purpose, purpose_code)
+                 SELECT MIN(id), ?1, '2026-12-01', '2026-11-30', -84512, 'Fixture-Bank',
+                        ?2, ?3 FROM accounts
+                 RETURNING id",
+                rusqlite::params![external_id, purpose, code],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let (mt940, camt) = {
+            let conn = raw();
+            let mt940 = row(
+                &conn,
+                "c00000000000a2610",
+                "OTHR Baufinanzierung, Leistungen zum 30.11.2026",
+                "",
+            );
+            let camt = row(
+                &conn,
+                "camt:REF-2610",
+                "Baufinanzierung, Leistungen zum 30.11.2026",
+                "OTHR",
+            );
+            conn.execute(
+                "UPDATE transactions SET category_id = (SELECT MIN(id) FROM categories),
+                        category_ms = 1 WHERE id = ?1",
+                [mt940],
+            )
+            .unwrap();
+            (mt940, camt)
+        };
+        drop(crate::vault::Vault::open(path.to_string_lossy().into(), vec![0x47; 32]).unwrap());
+        let conn = raw();
+        let state = |id: i64| -> (bool, Option<i64>) {
+            conn.query_row(
+                "SELECT deleted_ms IS NOT NULL, category_id FROM transactions WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        let category: i64 = conn
+            .query_row("SELECT MIN(id) FROM categories", [], |r| r.get(0))
+            .unwrap();
+        assert!(state(mt940).0, "the MT940 row goes");
+        assert_eq!(state(camt), (false, Some(category)));
     }
 
     /// #2164: step 49 adds the three account stamps at 0 and leaves the category roles of

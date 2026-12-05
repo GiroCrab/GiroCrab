@@ -20,6 +20,19 @@ use super::*;
 /// this step agree, and an edit made after the step on any device still wins.
 /// Loan and securities links move to the camt row too.
 pub(crate) fn merge_switched_duplicates(conn: &Connection) -> CoreResult<()> {
+    merge_pairs(conn, false)
+}
+
+/// Schema step 57 (#2610): the pairs step 50 could not find because the MT940
+/// row carries the SEPA purpose code in front of its purpose (`OTHR text`)
+/// where camt names it apart (#2278). Merged like step 50, but only a pair
+/// whose purposes match once that code is removed: two real, identical
+/// bookings (`camt:R` + `c…`, #2404) have the same purpose and stay.
+pub(crate) fn merge_coded_duplicates(conn: &Connection) -> CoreResult<()> {
+    merge_pairs(conn, true)
+}
+
+fn merge_pairs(conn: &Connection, coded: bool) -> CoreResult<()> {
     let mt940 = format!("{CONTENT_ID_PREFIX}{}", "[0-9a-f]".repeat(16));
     // `+m.external_id`: the GLOB's prefix `c` would otherwise range-scan the
     // `(account_id, external_id)` key, which also holds every `camt:` row.
@@ -27,9 +40,11 @@ pub(crate) fn merge_switched_duplicates(conn: &Connection) -> CoreResult<()> {
     // device, so devices pair identical twins alike.
     let mut camt_rows = conn.prepare(
         "SELECT c.id, c.account_id, c.external_id, c.booking_date, c.value_date,
-                c.amount_cents, c.counterparty, c.counterparty_iban, c.purpose, c.currency
+                c.amount_cents, c.counterparty, c.counterparty_iban, c.purpose, c.currency,
+                c.purpose_code
            FROM transactions c
           WHERE c.deleted_ms IS NULL AND c.external_id GLOB ?1
+            AND (?3 = 0 OR c.purpose_code <> '')
             AND EXISTS (SELECT 1 FROM transactions m
                          WHERE m.account_id = c.account_id AND m.booking_date = c.booking_date
                            AND m.value_date = c.value_date AND m.amount_cents = c.amount_cents
@@ -37,7 +52,7 @@ pub(crate) fn merge_switched_duplicates(conn: &Connection) -> CoreResult<()> {
           ORDER BY c.external_id",
     )?;
     let camt: Vec<(i64, i64, RemoteTransaction)> = camt_rows
-        .query_map(params![format!("{CAMT_ID_PREFIX}*"), mt940], |r| {
+        .query_map(params![format!("{CAMT_ID_PREFIX}*"), mt940, coded], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -50,15 +65,27 @@ pub(crate) fn merge_switched_duplicates(conn: &Connection) -> CoreResult<()> {
                     counterparty_iban: r.get(7)?,
                     purpose: r.get(8)?,
                     currency: r.get(9)?,
+                    // step 50 compared without the code, as it shipped
+                    purpose_code: if coded { r.get(10)? } else { String::new() },
                     ..Default::default()
                 },
             ))
         })?
         .collect::<rusqlite::Result<_>>()?;
+    let mut purpose = conn.prepare("SELECT purpose FROM transactions WHERE id = ?1")?;
     let mut lists = Vec::with_capacity(camt.len());
     for (_, account_id, t) in &camt {
-        let rows = switched_source_candidates(conn, *account_id, t, &HashSet::new())?;
-        lists.push(rows.into_iter().map(|(id, _)| id).collect::<Vec<_>>());
+        let mut ids = Vec::new();
+        for (id, _) in switched_source_candidates(conn, *account_id, t, &HashSet::new())? {
+            // step 57: only a row that matched by removing the code
+            if !coded
+                || switch_purpose(&purpose.query_row([id], |r| r.get::<_, String>(0))?)
+                    != switch_purpose(&t.purpose)
+            {
+                ids.push(id);
+            }
+        }
+        lists.push(ids);
     }
     for ((camt_id, ..), mt940_id) in camt.iter().zip(assign_one_to_one(&lists)) {
         let Some(mt940_id) = mt940_id else { continue };
@@ -212,6 +239,34 @@ mod tests {
         };
         assert_eq!(deleted("c0123456789abcdef"), Some(true));
         assert_eq!(deleted("camt:REF-FETCH-1"), Some(false));
+    }
+
+    fn coded_pair(conn: &Connection, mt940_purpose: &str, camt_purpose: &str, code: &str) {
+        insert(conn, "c00000000000b2610", "Bank AG", mt940_purpose);
+        let camt = insert(conn, "camt:REF-B2610", "Bank AG", camt_purpose);
+        conn.execute(
+            "UPDATE transactions SET purpose_code = ?1 WHERE id = ?2",
+            params![code, camt],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn another_purpose_code_in_front_keeps_both_rows() {
+        let conn = vault();
+        coded_pair(&conn, "PENS Rente Dezember", "Rente Dezember", "OTHR");
+        merge_coded_duplicates(&conn).unwrap();
+        assert_eq!(live(&conn).len(), 2);
+    }
+
+    /// #2404: two real, identical bookings under a reused camt reference are
+    /// `camt:R` + `c…` with the same purpose; step 57 leaves them alone.
+    #[test]
+    fn identical_bookings_with_the_same_purpose_stay_for_step_57() {
+        let conn = vault();
+        coded_pair(&conn, "Kartenentgelt", "Kartenentgelt", "OTHR");
+        merge_coded_duplicates(&conn).unwrap();
+        assert_eq!(live(&conn).len(), 2);
     }
 
     fn vault() -> Connection {
