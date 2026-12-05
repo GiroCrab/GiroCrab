@@ -266,6 +266,15 @@ class PageTests(Base):
         self.assertIn("Auf iPhone aktuell nicht möglich: kein Startweg, nur per UI-Test erreichbar (NavigationTests/testSidebarOpens)", text)  # Seitenleiste
         self.assertIn("Startweg funktioniert auf iPhone nicht", text)  # „Bank hinzufügen“ öffnet sich per Startargument nur auf macOS und iPad
 
+    def test_screens_that_only_exist_on_the_mac_say_so(self):
+        out = os.path.join(self.d, "o")
+        self.out = out
+        p, m, _ = self.mac("--only", "settings-documents", "--modes", "light", env={"GOOD": "1"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        _, text = self.page("index", out, "--out", os.path.join(self.d, "page", "i.html"))
+        self.assertIn("Gibt es auf iPad nicht (nur auf macOS)", text)
+        self.assertNotIn("Startweg funktioniert auf iPad nicht", text.split("Einstellungen: Dokumente")[1].split("</div>")[0])
+
     def test_failed_shots_show_the_error(self):
         out = os.path.join(self.d, "x")
         self.out = out

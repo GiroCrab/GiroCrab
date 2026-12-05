@@ -90,6 +90,16 @@ class UiScreensTests(unittest.TestCase):
         _, out = with_table(table, lambda: ui.listing("macos", 3, True))
         self.assertEqual(json.loads(out)[0]["test_platforms"], ["ios", "ipados"])  # der Test läuft nur auf iPhone/iPad
 
+    def test_bang_marks_a_screen_that_exists_only_on_that_platform(self):
+        table = (HEADER + "\nsettings\ta\tSettingsView.swift\t--demo-settings a\tmacos!\t-\t1\tT\twindow\n"
+                 "settings\tb\tSettingsView.swift\t--demo-settings b\tmacos\t-\t1\tT\twindow\n")
+        _, out = with_table(table, lambda: ui.listing(None, 3, True))
+        rows = {r["view"]: r for r in json.loads(out)}
+        self.assertEqual((rows["a"]["platforms"], rows["a"]["exclusive"]), (["macos"], True))  # das `!` bleibt nicht im Namen
+        self.assertEqual((rows["b"]["platforms"], rows["b"]["exclusive"]), (["macos"], False))
+        _, out = with_table(table, lambda: ui.listing("macos", 3, True))
+        self.assertEqual([r["view"] for r in json.loads(out)], ["a", "b"])  # der Filter nach Plattform kennt `macos!`
+
     def test_text_output_shows_platforms_route_and_test(self):
         table = (HEADER + "\nmain\ta\tRootView.swift\t--select 'Muster Konto'\tmacos,ios\t-\t1\tT\twindow\n"
                  "main\tsidebar\tSidebarView.swift\t-\tios,ipados\tNavigationTests/testSidebarOpens\t1\tT\twindow\n")
