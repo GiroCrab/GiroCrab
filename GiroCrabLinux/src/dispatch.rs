@@ -2096,6 +2096,8 @@ vault_methods! {
     list_holdings(account_id) balance_history(account_ids, days)
     // ConnectionEditSheet › „Dokumente neu einsortieren …“ (AppModel+Documents.swift)
     resort_portal_documents(connection_id)
+    // DepotPositionsTable › „Einstandskurs bearbeiten …“ (#1987)
+    set_holding_purchase_price(account_id, isin, wkn, purchase_price_cents)
     rename_account(account_id, name)
     // --- depot / loans / dashboard ---
     set_account_initial_balance(account_id, cents) investment_dashboard(months)
