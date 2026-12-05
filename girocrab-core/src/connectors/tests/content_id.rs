@@ -1532,14 +1532,17 @@ fn copy_stays_when_the_moneymoney_row_is_excluded_from_the_loan() {
     assert!(copy_with_rule_loan_link(Some("excluded")));
 }
 
-/// The text editor of the booking details on the only stored booking.
+/// The text editor of the booking details on the only stored booking: another purpose, the
+/// payee kept.
 fn edit_purpose(v: &Vault, purpose: &str) {
-    let id: i64 = v
+    let (id, payee): (i64, String) = v
         .db()
         .unwrap()
-        .query_row("SELECT id FROM transactions", [], |r| r.get(0))
+        .query_row("SELECT id, counterparty FROM transactions", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
         .unwrap();
-    v.update_transaction_text(id, "Vermieter".into(), purpose.into())
+    v.update_transaction_text(id, payee, purpose.into())
         .unwrap();
 }
 
@@ -1625,4 +1628,50 @@ fn edited_booking_does_not_swallow_a_payment_with_another_end_to_end_id() {
     .unwrap();
     assert_eq!(s.transactions_imported, 0);
     assert_eq!(ext_ids(&v).len(), 2);
+}
+
+/// #2429 with an adopted MoneyMoney row: its edited purpose no longer rules out another payee's
+/// booking of its day, so the reference goes back to the booking that fits the row best (its
+/// payee, a day later), not to the first booking of the day.
+#[test]
+fn edited_moneymoney_row_gets_its_reference_back_from_its_payee() {
+    let (v, conn, _) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    edit_purpose(&v, "Haushalt Energie");
+    let booking = |day: &str, payee: &str| RemoteTransaction {
+        purpose: "Abschlag Strom Vertrag 4711".into(),
+        ..tx(day, -4_990, payee)
+    };
+    // reaching back: October takes the reference, another payee's booking of the MoneyMoney
+    // row's day comes first
+    let mut october = booking("2026-10-05", "Stadtwerke");
+    october.external_id = "camt:REF0001".into();
+    let mut ids = ContentIds::default();
+    let mut other = booking("2026-11-04", "Netzbetreiber");
+    other.external_id = ids.next(&other);
+    let mut own = booking("2026-11-05", "Stadtwerke");
+    own.external_id = ids.next(&own);
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![october, other, own]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 2);
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare(
+            "SELECT counterparty, count(*) FROM transactions
+              WHERE deleted_ms IS NULL GROUP BY counterparty ORDER BY counterparty",
+        )
+        .unwrap();
+    let payees: Vec<(String, i64)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        payees,
+        [("Netzbetreiber".into(), 1), ("Stadtwerke".into(), 2)]
+    );
 }

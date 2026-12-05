@@ -436,7 +436,15 @@ pub(super) fn separate_reused_camt_refs(
                 .min_by(|a, b| a.0.cmp(&b.0))
                 .map(|(_, id)| id)
         };
-        let id = found(true).or_else(|| found(false)).or_else(adopted_by);
+        // An edited row's purpose no longer narrows the loose fit to its booking: any payee's
+        // booking of the day would do, so an adopted row takes its best fit first.
+        let id = found(true).or_else(|| {
+            if stored_row.edited {
+                adopted_by().or_else(|| found(false))
+            } else {
+                found(false).or_else(adopted_by)
+            }
+        });
         if let Some(id) = id {
             reclaimed.push((account_ref.clone(), id, camt_id.clone()));
         }
