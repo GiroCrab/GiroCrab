@@ -120,9 +120,14 @@ fn a_standing_order_payee_is_known_before_its_first_booking() {
     assert_eq!(s[0].name, "Stadtwerke Spandau");
     // the order alone counts no booking, so it does not outrank a paid payee
     assert_eq!(s[0].times_used, 0);
-    // all recipients, orders included, come in the same order
+    // the order starts after the last booking, still it stays behind the payee the app has paid
     let all = v.list_known_recipients(String::new()).unwrap();
-    assert!(ibans(&all).contains(&"DE44500105175407324931"));
+    let at = |iban: &str| ibans(&all).iter().position(|i| *i == iban).unwrap();
+    assert!(
+        at(NEW) < at("DE44500105175407324931"),
+        "paid payees come first"
+    );
+    assert_eq!(ibans(&all).len(), 3);
     // hidden like any other IBAN
     v.set_recipient_hidden("DE44500105175407324931".into(), true)
         .unwrap();

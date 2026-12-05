@@ -98,8 +98,12 @@ fn build(rows: Vec<(String, String, u32, String)>, hidden: &HashSet<String>) -> 
         .collect();
     entries.sort_by(|a, b| {
         let (a, b) = (&a.recipient, &b.recipient);
-        b.last_used
-            .cmp(&a.last_used)
+        // Payees the app has paid come first; a standing order that has not paid yet must not head
+        // the list under a start date in the future (#2401). Within each group the same order.
+        b.times_used
+            .min(1)
+            .cmp(&a.times_used.min(1))
+            .then(b.last_used.cmp(&a.last_used))
             .then(b.times_used.cmp(&a.times_used))
             .then(a.iban.cmp(&b.iban))
     });
