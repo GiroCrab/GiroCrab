@@ -1,0 +1,11 @@
+# Werbe-Screenshots für README (docs/screenshots/) und girocrab.de (img/screenshots/): `python3 -I scripts/ui-shots.py site`.
+# Spalten: Datei, Plattform (macos|iphone), Darstellung (light|dark), Fenster in Punkten (BxH, - = Dialog bzw. Gerät),
+# Startargumente nach --demo-seed, Zielbreite in Pixeln (- = wie aufgenommen). Nur Demo-Daten.
+file	platform	mode	window	launch	width
+overview.png	macos	light	1540x920	--view alle	2200
+overview-dark.png	macos	dark	1540x920	--view alle	2200
+analytics-or-inspector.png	macos	light	1470x849	--pick enbw	-
+loan-progress.png	macos	light	1470x849	--select immobilien	-
+sepa-transfer.png	macos	light	-	--demo-sheet transfer	-
+ios-overview.png	iphone	light	-	-	552
+ios-transactions.png	iphone	light	-	--view alle	552
