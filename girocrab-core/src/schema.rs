@@ -112,6 +112,8 @@
 //!   step 50. Only pairs whose purposes match once that code is removed.
 //! - 59: loan terms (#2247): table `loan_conditions` (rate, repayment rate or monthly
 //!   payment, end of the fixed-rate period), stamped by `updated_ms`.
+//! - 60: amount still available on a card as the bank reports it (#2626):
+//!   `accounts.available_credit_cents`, device-local.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -187,6 +189,7 @@ const STEPS: &[Step] = &[
     Step::Hook(loan_link_parts), // 57 (#2345)
     Step::Hook(crate::connectors::merge_coded_duplicates), // 58: repair (#2610)
     Step::Sql(crate::loans::conditions::SCHEMA), // 59 (#2247)
+    Step::Hook(account_available_credit), // 60 (#2626)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1192,6 +1195,15 @@ fn account_credit_limit(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
+/// Step 60 (#2626): what the bank still lets the card spend (cents, may be negative over the
+/// line), shown as „Verfügbar“. Device-local like the credit line; NULL = the bank gave none.
+fn account_available_credit(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "accounts", "available_credit_cents")? {
+        conn.execute_batch("ALTER TABLE accounts ADD COLUMN available_credit_cents INTEGER;")?;
+    }
+    Ok(())
+}
+
 fn account_bank_label(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "accounts", "bank_label")? {
         conn.execute_batch("ALTER TABLE accounts ADD COLUMN bank_label TEXT;")?;
@@ -1453,7 +1465,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 59);
+        assert_eq!(SCHEMA_VERSION, 60);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose

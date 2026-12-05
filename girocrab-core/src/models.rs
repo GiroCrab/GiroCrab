@@ -462,6 +462,11 @@ pub struct Account {
     #[uniffi(default = None)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub credit_limit_cents: Option<i64>,
+    /// What the bank says is still available on the card (cents), `None` = it did not say (#2626).
+    /// It already deducts pending payments, which the balance does not.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub available_credit_cents: Option<i64>,
     /// User-defined group ("Nach Gruppe" view); `None` = "Ohne Gruppe".
     pub user_group_uuid: Option<String>,
     /// The account's own switch for the overall money totals (#337): whether

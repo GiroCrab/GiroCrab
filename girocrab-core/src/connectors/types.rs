@@ -632,6 +632,9 @@ pub struct FetchResult {
     pub balances_reported: Vec<String>,
     /// Credit line (cents, positive) of accounts (external ref) whose issuer reports one (#1143).
     pub credit_limits: Vec<(String, i64)>,
+    /// Amount the bank reports as still available (cents) of accounts (external ref) (#2626).
+    /// An account of the fetch without an entry loses a stored one.
+    pub available_credits: Vec<(String, i64)>,
     /// Securities transactions (buy, sell, dividend …) of depots; added or
     /// refreshed by `(account, external_id)`, never removed.
     pub security_transactions: Vec<RemoteSecurityTransaction>,
@@ -722,6 +725,7 @@ impl FetchResult {
         self.balances_reported.retain(|r| keep(r));
         self.holds_incomplete.retain(|r| keep(r));
         self.credit_limits.retain(|(r, _)| keep(r));
+        self.available_credits.retain(|(r, _)| keep(r));
         self.security_transactions.retain(|t| keep(&t.account_ref));
         self.standing_orders.retain(|o| keep(&o.account_ref));
         self.standing_orders_fetched.retain(|r| keep(r));

@@ -1442,6 +1442,65 @@ fn a_derived_card_balance_drops_the_removed_legacy_holds() {
     std::fs::remove_file(path).ok();
 }
 
+/// #2626: the amount the bank reports as available is stored per account with the fetch's
+/// balance. A fetch without it clears the old figure, which would no longer match the balance.
+#[test]
+fn the_available_amount_of_the_bank_follows_each_fetch() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::FinTsGeneric, String::new(), "u".into())
+        .unwrap();
+    let account = |external_ref: &str| RemoteAccount {
+        external_ref: external_ref.into(),
+        name: format!("Karte {}", external_ref.to_uppercase()),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::CreditCard,
+        balance_cents: -123_45,
+        balance_date: "2026-11-29".into(),
+    };
+    let fetch = |available: Vec<(String, i64)>| FetchResult {
+        accounts: vec![account("f:a"), account("f:b")],
+        balances_reported: vec!["f:a".into(), "f:b".into()],
+        available_credits: available,
+        ..Default::default()
+    };
+    // read back through the account listing, the way the apps see it
+    let list = |v: &Vault| {
+        let accounts = v.list_accounts().unwrap();
+        ["Karte F:A", "Karte F:B"].map(|name| {
+            accounts
+                .iter()
+                .find(|a| a.name == name)
+                .unwrap()
+                .available_credit_cents
+        })
+    };
+    // only the first card is given a figure; 0 and negative values are real ones
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(vec![("f:a".into(), 2_371_55)]),
+    )
+    .unwrap();
+    assert_eq!(list(&v), [Some(2_371_55), None]);
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(vec![("f:a".into(), 0), ("f:b".into(), -10_50)]),
+    )
+    .unwrap();
+    assert_eq!(list(&v), [Some(0), Some(-10_50)]);
+    // not delivered this time: both figures go
+    store_fetch(&v, ConnectorKind::FinTsGeneric, conn, fetch(vec![])).unwrap();
+    assert_eq!(list(&v), [None, None]);
+    std::fs::remove_file(path).ok();
+}
+
 /// #2155: an old hold stored as a booking is looked for from the first day the card
 /// request covered, not only from the earliest booking the bank reported.
 #[test]
