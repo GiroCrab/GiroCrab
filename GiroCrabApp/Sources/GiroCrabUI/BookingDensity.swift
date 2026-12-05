@@ -16,6 +16,9 @@ enum BookingDensity: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Compact streams show their dates in the rows instead.
+    var showsDatedDayHeaders: Bool { self != .compact }
+
     var verticalPadding: CGFloat {
         switch self {
         case .compact: 3
