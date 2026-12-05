@@ -95,10 +95,13 @@ Die Datei ist eine von Hand geprüfte Startliste (Stand 2026-12-01, 58 Zeilen), 
   Emittenten**. Übernommene, privatisierte und aufgelöste Firmen, alte Kennungen und Anleihen stehen nicht darin. Zwei Titel der Listen fehlen,
   weil die Wikidata-Abfrage keine verwendbare Website zur ISIN lieferte; eine Domain wird nicht geraten.
 
-**Eine Zeile ergänzen oder ändern:** eine Zeile je ISIN (`ISIN<Tab>Domain<Tab>Name`), nur der Host der Hauptdomain, in der Reihenfolge der
-ISINs. Der Test `securities` prüft Format, Sortierung und Eindeutigkeit. Vorher die Domain gegen die Seite des Emittenten prüfen und das
-Logo im Anbieter ansehen: ein falsches Logo ist schlimmer als keins. Fonds und ETFs gehören nicht hierher (sie laufen über das Verzeichnis
-der Emittenten in `merchants.tsv`). Ohne Treffer im Verzeichnis (ISIN/WKN in `merchants.tsv`, ISIN hier, Name des Emittenten) zeigt die Position das Klassensymbol, nie ein geratenes Logo.
+**Eine Zeile ergänzen oder ändern:** eine Zeile je Schlüssel (`Schlüssel<Tab>Domain<Tab>Name`), nur der Host der Hauptdomain. Der Schlüssel ist
+eine ISIN, oder die 6-stellige WKN für ein Depot, das keine ISIN liefert (comdirect); beide stehen sortiert in derselben Spalte. Die Zeile
+trägt die Website des Unternehmens, bei einem ETF mit einem Namen ohne Anbieter die des ETF-Anbieters. Der Test `securities` prüft Format,
+Sortierung und Eindeutigkeit. Vorher die Domain gegen die Seite des Emittenten prüfen und das Logo im Anbieter ansehen: ein falsches Logo ist
+schlimmer als keins. ETFs, deren Name den Anbieter nennt, gehören nicht hierher: der Anbieter steht als Zeile (`EtfIssuer`) in
+`merchants.tsv` und findet sie über den Namen. Ohne Treffer im Verzeichnis (ISIN/WKN in `merchants.tsv`, ISIN oder WKN hier, Name des
+Emittenten) zeigt die Position das Klassensymbol, nie ein geratenes Logo.
 
 ## Darstellung
 
