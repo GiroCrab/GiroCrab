@@ -38,25 +38,61 @@ impl Content {
     /// contains the other. A purpose an older version stored shorter (without
     /// the SEPA tags, say) still counts as the same booking.
     fn differs(&self, other: &Self) -> bool {
-        let text_differs = self.clean
-            && other.clean
-            && !self.purpose.contains(&other.purpose)
-            && !other.purpose.contains(&self.purpose);
         self.booking_date != other.booking_date
             || self.amount_cents != other.amount_cents
-            || text_differs
+            || self.text_differs(other)
     }
 
-    /// A stored MoneyMoney row that took over the reference is the fetched booking when
-    /// the amount is the same and the days are at most two apart: that is how
-    /// `find_twin` adopted it, whatever its purpose. The row keeps its own day and
-    /// purpose, so [`Content::differs`] would take it for another booking.
-    fn adopted_as(&self, fetched: &Self) -> bool {
+    /// Clean purposes of which neither contains the other.
+    fn text_differs(&self, other: &Self) -> bool {
+        self.clean
+            && other.clean
+            && !self.purpose.contains(&other.purpose)
+            && !other.purpose.contains(&self.purpose)
+    }
+
+    /// Days between the two booking dates, `None` when one is no day.
+    fn day_gap(&self, other: &Self) -> Option<i64> {
         let day = |s: &str| crate::dates::parse_iso(s);
-        self.amount_cents == fetched.amount_cents
-            && day(&self.booking_date)
-                .zip(day(&fetched.booking_date))
-                .is_some_and(|(a, b)| crate::dates::days_between(a, b).abs() <= 2)
+        day(&self.booking_date)
+            .zip(day(&other.booking_date))
+            .map(|(a, b)| crate::dates::days_between(a, b).abs())
+    }
+}
+
+/// What a booking names of its own: counterparty IBAN and SEPA references. Both sides
+/// naming one and differing are different payments, as in [`iban_conflict`] (#1715).
+#[derive(Clone)]
+struct Ids {
+    iban: String,
+    end_to_end: String,
+    mandate: String,
+    creditor: String,
+}
+
+impl Ids {
+    fn of(t: &RemoteTransaction) -> Self {
+        Self {
+            iban: t.counterparty_iban.clone(),
+            end_to_end: t.end_to_end_id.clone(),
+            mandate: t.mandate_id.clone(),
+            creditor: t.creditor_id.clone(),
+        }
+    }
+
+    fn conflict(&self, other: &Self) -> bool {
+        iban_conflict(&self.iban, &other.iban)
+            || iban_conflict(&self.end_to_end, &other.end_to_end)
+            || iban_conflict(&self.mandate, &other.mandate)
+            || iban_conflict(&self.creditor, &other.creditor)
+    }
+
+    /// The same values, empty ones included: a row stored from this very delivery.
+    fn same(&self, other: &Self) -> bool {
+        squash(&self.iban) == squash(&other.iban)
+            && squash(&self.end_to_end) == squash(&other.end_to_end)
+            && squash(&self.mandate) == squash(&other.mandate)
+            && squash(&self.creditor) == squash(&other.creditor)
     }
 }
 
@@ -65,10 +101,49 @@ struct StoredRow {
     id: i64,
     content: Content,
     counterparty: String,
+    ids: Ids,
     /// A MoneyMoney row the bank booking adopted (`import_fp` set).
     imported: bool,
     /// Not deleted by the user.
     live: bool,
+}
+
+/// How a fetched booking fits the MoneyMoney row that took over its reference, smaller
+/// is better: purpose, then payee, then days apart. `None` when it cannot be that
+/// booking. `find_twin` adopted the row by amount and at most two days apart, whatever
+/// its purpose, and the row keeps its own day and purpose, so [`Content::differs`]
+/// alone would take it for another booking. A counterparty IBAN or SEPA reference
+/// that says otherwise makes the fetched booking another one (a reused reference).
+fn adopted_fit(
+    row: &StoredRow,
+    fetched: &Content,
+    payee: &str,
+    ids: &Ids,
+) -> Option<(bool, bool, i64)> {
+    let days = row.content.day_gap(fetched)?;
+    (row.imported
+        && row.content.amount_cents == fetched.amount_cents
+        && days <= 2
+        && !row.ids.conflict(ids))
+    .then(|| {
+        (
+            row.content.text_differs(fetched),
+            squash(payee) != squash(&row.counterparty),
+            days,
+        )
+    })
+}
+
+/// An adopted MoneyMoney row whose booking the bank delivered again, for the repair of
+/// copies an earlier fetch stored beside it.
+struct Adopted {
+    account_ref: String,
+    account_id: i64,
+    row_id: i64,
+    content_id: String,
+    content_key: String,
+    fetched: Content,
+    ids: Ids,
 }
 
 /// Gives every fetched `camt:` booking whose reference already names another
@@ -98,7 +173,8 @@ pub(super) fn separate_reused_camt_refs(
         "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
     )?;
     let mut stored = tx.prepare_cached(
-        "SELECT id, booking_date, amount_cents, purpose, counterparty, import_fp != '', deleted_ms IS NULL
+        "SELECT id, booking_date, amount_cents, purpose, counterparty, import_fp != '', deleted_ms IS NULL,
+                counterparty_iban, end_to_end_id, mandate_id, creditor_id
            FROM transactions
           WHERE account_id = ?1 AND external_id = ?2",
     )?;
@@ -119,14 +195,26 @@ pub(super) fn separate_reused_camt_refs(
         }
     }
     let mut separated: HashMap<(String, String, String), String> = HashMap::new();
-    // adopted MoneyMoney rows the bank delivered again, with the content id an earlier
-    // fetch may have stored a copy under: (account, row, content id, fetched content)
-    let mut adopted: Vec<(String, i64, i64, String, Content)> = Vec::new();
-    // stored rows whose reference went to another booking of this fetch, with the payee they hold
-    let mut displaced: Vec<(String, String, Content, String)> = Vec::new();
+    let mut adopted: Vec<Adopted> = Vec::new();
+    // stored rows whose reference went to another booking of this fetch
+    let mut displaced: Vec<(String, String, StoredRow)> = Vec::new();
     let was_camt: Vec<bool> = transactions
         .iter()
         .map(|t| t.external_id.starts_with(CAMT_ID_PREFIX))
+        .collect();
+    // the bookings of the fetch without a reference: (account, content, payee, ids)
+    let unreferenced: Vec<(String, Content, String, Ids)> = transactions
+        .iter()
+        .zip(&was_camt)
+        .filter(|(_, camt)| !**camt)
+        .map(|(t, _)| {
+            (
+                t.account_ref.clone(),
+                Content::of(&t.booking_date, t.amount_cents, &t.purpose),
+                t.counterparty.clone(),
+                Ids::of(t),
+            )
+        })
         .collect();
     for t in transactions.iter_mut() {
         // Every booking counts, so an id is the same whichever of them got the
@@ -178,33 +266,49 @@ pub(super) fn separate_reused_camt_refs(
                                 counterparty: r.get(4)?,
                                 imported: r.get(5)?,
                                 live: r.get(6)?,
+                                ids: Ids {
+                                    iban: r.get(7)?,
+                                    end_to_end: r.get(8)?,
+                                    mandate: r.get(9)?,
+                                    creditor: r.get(10)?,
+                                },
                             })
                         })
                         .optional()?,
                     None => None,
                 };
+                let ids = Ids::of(t);
+                // The MoneyMoney row adopted for this booking, under its own day and purpose:
+                // unless a booking of the fetch without a reference fits it better. Then the
+                // reference went to another booking and goes back to that one below.
+                let adopted_here = row.as_ref().is_some_and(|row| {
+                    fetched.differs(&row.content)
+                        && adopted_fit(row, &fetched, &t.counterparty, &ids).is_some_and(|fit| {
+                            !unreferenced.iter().any(|(a, c, payee, other)| {
+                                a == &t.account_ref
+                                    && adopted_fit(row, c, payee, other).is_some_and(|f| f < fit)
+                            })
+                        })
+                });
                 match (row, account_id) {
-                    // the MoneyMoney row adopted for this booking, under its own day and purpose
-                    (Some(row), Some(account_id))
-                        if row.imported
-                            && fetched.differs(&row.content)
-                            && row.content.adopted_as(&fetched) =>
-                    {
+                    (Some(row), Some(account_id)) if adopted_here => {
                         // a copy beside a row the user deleted is the one they kept
                         if row.live {
-                            adopted.push((
-                                t.account_ref.clone(),
+                            adopted.push(Adopted {
+                                account_ref: t.account_ref.clone(),
                                 account_id,
-                                row.id,
-                                content_id.clone(),
-                                fetched.clone(),
-                            ));
+                                row_id: row.id,
+                                content_id: content_id.clone(),
+                                content_key: delivery.2.clone(),
+                                fetched: fetched.clone(),
+                                ids,
+                            });
                         }
                         first.insert(key, fetched);
                         false
                     }
                     (Some(row), _) if fetched.differs(&row.content) => {
-                        displaced.push((key.0, key.1, row.content, row.counterparty));
+                        displaced.push((key.0, key.1, row));
                         true
                     }
                     _ => {
@@ -233,7 +337,8 @@ pub(super) fn separate_reused_camt_refs(
         .map(|((account_ref, _, _), id)| (account_ref, id))
         .collect();
     let mut reclaimed: Vec<(String, String, String)> = Vec::new();
-    for (account_ref, camt_id, row, counterparty) in &displaced {
+    for (account_ref, camt_id, stored_row) in &displaced {
+        let row = &stored_row.content;
         // the stored booking came under its reference after all
         if transactions
             .iter()
@@ -247,7 +352,7 @@ pub(super) fn separate_reused_camt_refs(
         // The loose content check ignores the payee, so several bookings of the day can fit. The one
         // the stored row was paid to wins; only without such a booking does the first fit do — an
         // identical booking next to it is another one (#2493).
-        let payee = squash(counterparty);
+        let payee = squash(&stored_row.counterparty);
         let found = |same_payee: bool| {
             transactions.iter().zip(&was_camt).find_map(|(t, camt)| {
                 (!camt
@@ -261,7 +366,28 @@ pub(super) fn separate_reused_camt_refs(
                     .then(|| t.external_id.clone())
             })
         };
-        let id = found(true).or_else(|| found(false));
+        let free = |t: &RemoteTransaction| {
+            &t.account_ref == account_ref
+                && !taken.contains(&(account_ref, &t.external_id))
+                && !reclaimed
+                    .iter()
+                    .any(|(a, id, _)| a == account_ref && id == &t.external_id)
+        };
+        // an adopted MoneyMoney row: the booking that fits it best
+        let adopted_by = || {
+            transactions
+                .iter()
+                .zip(&was_camt)
+                .filter(|(t, camt)| !**camt && free(t))
+                .filter_map(|(t, _)| {
+                    let content = Content::of(&t.booking_date, t.amount_cents, &t.purpose);
+                    adopted_fit(stored_row, &content, &t.counterparty, &Ids::of(t))
+                        .map(|fit| (fit, t.external_id.clone()))
+                })
+                .min_by(|a, b| a.0.cmp(&b.0))
+                .map(|(_, id)| id)
+        };
+        let id = found(true).or_else(|| found(false)).or_else(adopted_by);
         if let Some(id) = id {
             reclaimed.push((account_ref.clone(), id, camt_id.clone()));
         }
@@ -279,39 +405,62 @@ pub(super) fn separate_reused_camt_refs(
 
 /// A fetch before this check took an adopted MoneyMoney row for another booking under
 /// its reference and stored the bank booking a second time under its content id. The
-/// next fetch computes the same id: an untouched copy there with the content of the
-/// fetched booking goes, unless this fetch itself delivers a booking under that id.
+/// next fetch computes the same id: the copy there goes when it is untouched and surely
+/// that booking. The content id counts identical bookings of the fetch, so it is used
+/// only when the fetch has no other booking with this content; the copy must also hold
+/// the same counterparty IBAN and SEPA references, and no booking of this fetch may come
+/// under that id. Archived and deleted accounts are left alone, as `store_fetch` stores
+/// nothing for them.
 fn drop_copies_of_adopted(
     tx: &Connection,
     transactions: &[RemoteTransaction],
-    adopted: &[(String, i64, i64, String, Content)],
+    adopted: &[Adopted],
 ) -> CoreResult<()> {
     if adopted.is_empty() {
         return Ok(());
     }
+    let mut open = tx.prepare_cached(
+        "SELECT archived_unix IS NULL AND deleted_ms IS NULL FROM accounts WHERE id = ?1",
+    )?;
     let mut copy = tx.prepare_cached(
-        "SELECT id, booking_date, amount_cents, purpose FROM transactions
+        "SELECT id, booking_date, amount_cents, purpose,
+                counterparty_iban, end_to_end_id, mandate_id, creditor_id
+           FROM transactions
           WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL AND import_fp = ''",
     )?;
-    for (account_ref, account_id, keep_id, content_id, fetched) in adopted {
-        if transactions
+    for a in adopted {
+        let same_content: HashSet<&str> = transactions
             .iter()
-            .any(|t| &t.account_ref == account_ref && &t.external_id == content_id)
+            .filter(|t| t.account_ref == a.account_ref && t.content_key() == a.content_key)
+            .map(|t| t.external_id.as_str())
+            .collect();
+        if same_content.len() != 1
+            || transactions
+                .iter()
+                .any(|t| t.account_ref == a.account_ref && t.external_id == a.content_id)
+            || !open.query_row([a.account_id], |r| r.get::<_, bool>(0))?
         {
             continue;
         }
         let found = copy
-            .query_row(params![account_id, content_id], |r| {
+            .query_row(params![a.account_id, a.content_id], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     Content::of(&r.get::<_, String>(1)?, r.get(2)?, &r.get::<_, String>(3)?),
+                    Ids {
+                        iban: r.get(4)?,
+                        end_to_end: r.get(5)?,
+                        mandate: r.get(6)?,
+                        creditor: r.get(7)?,
+                    },
                 ))
             })
             .optional()?;
-        if let Some((copy_id, content)) = found
-            && !content.differs(fetched)
+        if let Some((copy_id, content, ids)) = found
+            && !content.differs(&a.fetched)
+            && ids.same(&a.ids)
         {
-            crate::importers::moneymoney_import::drop_untouched_duplicate(tx, copy_id, *keep_id)?;
+            crate::importers::moneymoney_import::drop_untouched_duplicate(tx, copy_id, a.row_id)?;
         }
     }
     Ok(())
