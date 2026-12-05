@@ -5335,7 +5335,7 @@ QtObject {
             ListFilters.clearAmount()
             MerchantFocus.sidebarChanged()
             searchTimer.stop()
-        } else if (["documents", "wealth", "planned", "directDebits"].includes(sidebarSelection) || DepotState.presentation !== "bookings") {
+        } else if (["documents", "wealth", "planned", "directDebits", "subscriptions"].includes(sidebarSelection) || DepotState.presentation !== "bookings") {
             sidebarSelection = "all"
         }
         revealTimer.bookingID = id
@@ -5420,6 +5420,7 @@ QtObject {
         case "vermoegen-sachwerte": sidebarSelection = "wealth"; wealthScope = "tangibles"; break
         case "geplant": case "planned": sidebarSelection = "planned"; break
         case "lastschriften": case "debits": sidebarSelection = "directDebits"; break
+        case "abos": case "subscriptions": sidebarSelection = "subscriptions"; break
         }
         const q = launchValue("--select")
         const account = q ? allAccounts.find(a => a.name.toLowerCase().includes(q)) : null

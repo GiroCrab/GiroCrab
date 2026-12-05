@@ -17,7 +17,7 @@ Rectangle {
     onBChanged: if (b !== null) cardBooking = b
     /// The single-booking cards are shown, so their layout can be edited.
     /// BookingDetailView.swift: „Geplant“ and „Lastschriften“ show their own inspector instead of the booking cards.
-    readonly property bool bookingPage: AppModel.sidebarSelection !== "planned" && AppModel.sidebarSelection !== "directDebits"
+    readonly property bool bookingPage: ["planned", "directDebits", "subscriptions"].indexOf(AppModel.sidebarSelection) < 0
     readonly property bool showsBookingCards: bookingPage
                                               && !AppModel.isMultiSelection && b !== null
     /// `--demo-inspector-edit` (LaunchOptions.swift) opens the edit mode, for screenshots.
@@ -151,7 +151,8 @@ Rectangle {
             }
             // PlannedInspector / MandateInspector
             Loader {
-                active: !inspector.bookingPage
+                // „Abos & Verträge“ shows no booking cards (its own inspector follows)
+                active: !inspector.bookingPage && AppModel.sidebarSelection !== "subscriptions"
                 visible: active
                 Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
                 sourceComponent: AppModel.sidebarSelection === "planned" ? plannedInspector : mandateInspector
