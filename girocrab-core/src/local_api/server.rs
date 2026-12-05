@@ -586,7 +586,9 @@ mod tests {
     impl Client {
         fn connect(path: &Path) -> Self {
             let s = UnixStream::connect(path).unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            // Fails (EINVAL on macOS) only on a connection the server already closed,
+            // like a `busy` one: the read then returns at once (as in girocrab-mcp).
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
             Self {
                 writer: s.try_clone().unwrap(),
                 reader: BufReader::new(s),
