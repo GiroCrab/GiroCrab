@@ -7555,6 +7555,17 @@
         }
       }
     },
+    "Bank-Logos in der Seitenleiste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank Logos in the Sidebar"
+          }
+        }
+      }
+    },
     "Bankabruf" : {
       "extractionState" : "manual",
       "localizations" : {

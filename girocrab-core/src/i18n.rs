@@ -2413,6 +2413,10 @@ fn english(de: &str) -> Option<&'static str> {
         "1 = Wertpapierpositionen zeigen ihr Logo, sofern ein Logo-Anbieter eingestellt ist. 0 = nur das Symbol der Anlageklasse. Standard: 1." => {
             "1 = securities positions show their logo if a logo provider is set. 0 = only the asset class symbol. Default: 1."
         }
+        "Bank-Logos in der Seitenleiste" => "Bank logos in the sidebar",
+        "1 = Konten zeigen in der Seitenleiste das Logo ihrer Bank statt des Symbols, sofern ein Logo-Anbieter eingestellt ist und die Bank bekannt ist; nicht in der Ansicht „Nach Bank“, dort trägt der Kopf das Logo. 0 = das Symbol des Kontos. Standard: 1." => {
+            "1 = accounts show the logo of their bank instead of their symbol in the sidebar if a logo provider is set and the bank is known; not when grouped by bank, where the group header carries the logo. 0 = the account's symbol. Default: 1."
+        }
         "Zeitraum beim ersten Abruf" => "Period of the first fetch",
         "max = so weit Bank und Anbindung es zulassen, sonst Anzahl Tage. Gilt für neue Zugänge und Konten ohne Umsätze." => {
             "max = as far back as the bank and the connection allow, otherwise a number of days. Applies to new logins and to accounts without transactions."

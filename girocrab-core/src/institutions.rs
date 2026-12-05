@@ -19,6 +19,8 @@ fn connector_domain(connector: ConnectorKind) -> Option<&'static str> {
         Ibkr => "interactivebrokers.com",
         Quirion => "quirion.de",
         Comdirect => "comdirect.de",
+        // FNZ Bank and the brands behind the one login (ebase, finvesto)
+        Fnz => "fnz.de",
         Direkt1822 => "1822direkt.de",
         Bunq => "bunq.com",
         PayPal => "paypal.com",
@@ -148,6 +150,14 @@ mod tests {
         assert_eq!(
             domain(Some(TradeRepublic), AccountKind::Brokerage, "", "").as_deref(),
             Some("traderepublic.com")
+        );
+        assert_eq!(
+            domain(Some(Fnz), AccountKind::Brokerage, "", "").as_deref(),
+            Some("fnz.de")
+        );
+        assert_eq!(
+            institution_domain_for_connection(Fnz).as_deref(),
+            Some("fnz.de")
         );
         assert_eq!(
             domain(Some(AmericanExpress), AccountKind::CreditCard, "", "").as_deref(),
