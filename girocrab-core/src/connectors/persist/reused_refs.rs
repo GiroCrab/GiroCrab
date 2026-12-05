@@ -17,8 +17,9 @@ struct Content {
     booking_date: String,
     amount_cents: i64,
     purpose: String,
-    /// The purpose is clean text. A stored one with mojibake is healed by the
-    /// next fetch ([`refresh_existing`]), so it does not count as other text.
+    /// The purpose is clean text from the bank. A stored one with mojibake is
+    /// healed by the next fetch ([`refresh_existing`]), and one the user edited
+    /// (`text_ms`) is not the bank's (#2429), so neither counts as other text.
     clean: bool,
 }
 
@@ -122,6 +123,9 @@ struct StoredRow {
     imported: bool,
     /// Not deleted by the user.
     live: bool,
+    /// Counterparty or purpose edited by the user (`text_ms`): the purpose cannot
+    /// tell it from another booking, its counterparty IBAN and SEPA references still can.
+    edited: bool,
 }
 
 /// How a fetched booking fits the MoneyMoney row that took over its reference, smaller
@@ -191,7 +195,7 @@ pub(super) fn separate_reused_camt_refs(
     )?;
     let mut stored = tx.prepare_cached(
         "SELECT id, booking_date, amount_cents, purpose, counterparty, import_fp != '', deleted_ms IS NULL,
-                counterparty_iban, end_to_end_id, mandate_id, creditor_id
+                counterparty_iban, end_to_end_id, mandate_id, creditor_id, text_ms
            FROM transactions
           WHERE account_id = ?1 AND external_id = ?2",
     )?;
@@ -287,16 +291,20 @@ pub(super) fn separate_reused_camt_refs(
                 let row = match account_id {
                     Some(id) => stored
                         .query_row(params![id, t.external_id], |r| {
+                            let mut content = Content::of(
+                                &r.get::<_, String>(1)?,
+                                r.get(2)?,
+                                &r.get::<_, String>(3)?,
+                            );
+                            let edited = r.get::<_, i64>(11)? != 0;
+                            content.clean &= !edited;
                             Ok(StoredRow {
                                 id: r.get(0)?,
-                                content: Content::of(
-                                    &r.get::<_, String>(1)?,
-                                    r.get(2)?,
-                                    &r.get::<_, String>(3)?,
-                                ),
+                                content,
                                 counterparty: r.get(4)?,
                                 imported: r.get(5)?,
                                 live: r.get(6)?,
+                                edited,
                                 ids: Ids {
                                     iban: r.get(7)?,
                                     end_to_end: r.get(8)?,
@@ -337,11 +345,11 @@ pub(super) fn separate_reused_camt_refs(
                         first.insert(key, (fetched, ids.clone()));
                         false
                     }
-                    // also with the same content: an adopted MoneyMoney row that names another
-                    // counterparty IBAN or SEPA reference is another payment
+                    // also with the same content: an adopted MoneyMoney row or an edited one that
+                    // names another counterparty IBAN or SEPA reference is another payment
                     (Some(row), _)
                         if fetched.differs(&row.content)
-                            || (row.imported && row.ids.conflict(&ids)) =>
+                            || ((row.imported || row.edited) && row.ids.conflict(&ids)) =>
                     {
                         displaced.push((key.0, key.1, row));
                         true
@@ -428,7 +436,15 @@ pub(super) fn separate_reused_camt_refs(
                 .min_by(|a, b| a.0.cmp(&b.0))
                 .map(|(_, id)| id)
         };
-        let id = found(true).or_else(|| found(false)).or_else(adopted_by);
+        // An edited row's purpose no longer narrows the loose fit to its booking: any payee's
+        // booking of the day would do, so an adopted row takes its best fit first.
+        let id = found(true).or_else(|| {
+            if stored_row.edited {
+                adopted_by().or_else(|| found(false))
+            } else {
+                found(false).or_else(adopted_by)
+            }
+        });
         if let Some(id) = id {
             reclaimed.push((account_ref.clone(), id, camt_id.clone()));
         }
