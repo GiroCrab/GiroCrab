@@ -3135,6 +3135,39 @@ async fn statements_fetch_says_when_the_bank_offers_none() {
     assert!(seen.lock().unwrap().is_empty(), "nothing asked of the bank");
 }
 
+/// The bank lists HKEKA but refuses the request: 9130 names a missing or invalid field.
+const EKA_9130: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'HIRMS:3:2:3+9130::Pflichtfeld nicht gefunden.'";
+
+#[tokio::test]
+async fn a_refused_statements_request_is_reported() {
+    // #2413: a refusal of "Kontoauszüge abrufen" must not look like "no new statements",
+    // nor be called "the bank offers none": it says the request was refused
+    let (url, seen) = mock_bank(vec![EKA_9130]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKSAL": [7], "HKEKA": [5], "HKTAN": [6]}, "tan_required": {}});
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc(
+        "0532013000",
+        "",
+        IBAN_A,
+        "Girokonto",
+        &["HKSAL", "HKEKA"],
+    )];
+    let ctx = ConnectContext {
+        documents: crate::connectors::Documents::StatementsOnly(IBAN_A.to_string()),
+        ..test_ctx()
+    };
+    let err = c.fetch(&ctx).await.unwrap_err();
+    assert!(
+        matches!(&err, CoreError::Bank { code, message } if code == "9130" && message.contains("HKEKA")),
+        "{err:?}"
+    );
+    assert!(
+        seen.lock().unwrap().iter().flatten().any(|i| i == "HKEKA"),
+        "{:?}",
+        seen.lock().unwrap()
+    );
+}
+
 #[tokio::test]
 async fn a_failed_fetch_hands_back_the_jobs_it_found_out_about() {
     // #1828: a bank that wants a TAN for every job: nothing is read, the sync fails, and the
