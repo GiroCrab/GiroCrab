@@ -17,8 +17,9 @@ struct Content {
     booking_date: String,
     amount_cents: i64,
     purpose: String,
-    /// The purpose is clean text. A stored one with mojibake is healed by the
-    /// next fetch ([`refresh_existing`]), so it does not count as other text.
+    /// The purpose is clean text from the bank. A stored one with mojibake is
+    /// healed by the next fetch ([`refresh_existing`]), and one the user edited
+    /// (`text_ms`) is not the bank's (#2429), so neither counts as other text.
     clean: bool,
 }
 
@@ -191,7 +192,7 @@ pub(super) fn separate_reused_camt_refs(
     )?;
     let mut stored = tx.prepare_cached(
         "SELECT id, booking_date, amount_cents, purpose, counterparty, import_fp != '', deleted_ms IS NULL,
-                counterparty_iban, end_to_end_id, mandate_id, creditor_id
+                counterparty_iban, end_to_end_id, mandate_id, creditor_id, text_ms
            FROM transactions
           WHERE account_id = ?1 AND external_id = ?2",
     )?;
@@ -287,13 +288,15 @@ pub(super) fn separate_reused_camt_refs(
                 let row = match account_id {
                     Some(id) => stored
                         .query_row(params![id, t.external_id], |r| {
+                            let mut content = Content::of(
+                                &r.get::<_, String>(1)?,
+                                r.get(2)?,
+                                &r.get::<_, String>(3)?,
+                            );
+                            content.clean &= r.get::<_, i64>(11)? == 0;
                             Ok(StoredRow {
                                 id: r.get(0)?,
-                                content: Content::of(
-                                    &r.get::<_, String>(1)?,
-                                    r.get(2)?,
-                                    &r.get::<_, String>(3)?,
-                                ),
+                                content,
                                 counterparty: r.get(4)?,
                                 imported: r.get(5)?,
                                 live: r.get(6)?,
