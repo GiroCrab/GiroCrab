@@ -32,6 +32,11 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
     let analysis: () -> Analysis
     let content: (Bool) -> Content
 
+    #if os(macOS)
+    /// Room between the last card on the header band and the band's lower edge, and again below it.
+    private static var bandBottom: CGFloat { 18 }
+    #endif
+
     /// Wide enough for the table layouts. Updated only when the layout switches, so a resize
     /// does not re-run the frame at every step.
     @State private var wide = false
@@ -64,16 +69,27 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
             AnnouncementBanner()
             ScrollView {
                 VStack(alignment: .leading, spacing: ViewLayout.assetBlockSpacing) {
-                    // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
-                    if model.demoActive && LaunchOptions.current.screenshotPath == nil {
-                        // same gap to the first card as above the booking list (#1538)
-                        DemoBanner()
-                            .padding(.bottom, ViewLayout.demoBannerBottomPadding(stackSpacing: ViewLayout.assetBlockSpacing))
+                    VStack(alignment: .leading, spacing: ViewLayout.assetBlockSpacing) {
+                        // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
+                        if model.demoActive && LaunchOptions.current.screenshotPath == nil {
+                            // same gap to the first card as above the booking list (#1538)
+                            DemoBanner()
+                                .modifier(OffBandCard())
+                                .padding(.bottom, ViewLayout.demoBannerBottomPadding(stackSpacing: ViewLayout.assetBlockSpacing))
+                        }
+                        top()
+                        header()
+                        metrics(wide)
+                        analysis()
                     }
-                    top()
-                    header()
-                    metrics(wide)
-                    analysis()
+                    #if os(macOS)
+                    // Header band of the colour style, as above the booking list (`HeaderBand`): header,
+                    // figures and analysis sit on it, the table below on the page.
+                    .padding(.bottom, Self.bandBottom)
+                    .headerBand(horizontalBleed: 20, topBleed: 18)
+                    .overlay(alignment: .bottom) { Divider().padding(.horizontal, -20) }
+                    .padding(.bottom, Self.bandBottom - ViewLayout.assetBlockSpacing)
+                    #endif
                     content(wide)
                 }
                 .frame(maxWidth: .infinity, minHeight: minContentHeight, alignment: .topLeading)
@@ -90,7 +106,12 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
             }
             .scrollBounceBehavior(.basedOnSize)
         }
+        #if os(macOS)
+        // the grey window ground of the booking list below its header band
+        .background(Theme.systemBackground)
+        #else
         .background(Theme.canvas)
+        #endif
         #if os(iOS)
         // in the navigation bar, never as a capsule floating over the scrolling cards
         .searchable(text: searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: searchPrompt)
@@ -116,6 +137,8 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
     @Environment(\.textScale) private var textScale
     @Environment(\.reportRedaction) private var redaction
     @AppStorage(ViewLayout.compactHeaderKey) private var compactHeader = false
+    /// On the header band (macOS): the header lies flat on it like the booking list's, with the palette button.
+    @Environment(\.headerBandTone) private var bandTone
     @State private var showDocuments = false
     /// Too narrow for name and value side by side (iPhone, large text): one below the other.
     @State private var stacked = false
@@ -188,7 +211,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
                 footer
             }
         }
-        .card()
+        .modifier(AssetHeaderSurface(onBand: bandTone != nil))
         .onGeometryChange(for: Bool.self) { [textScale] in $0.size.width > 0 && $0.size.width < 460 * textScale } action: { stacked = $0 }
         .capturableSheet(isPresented: $showDocuments) { AccountDocumentsSheet(account: account) }
         .capturablePopover(isPresented: $model.showCustomPeriod, arrowEdge: .bottom) { CustomPeriodForm() }
@@ -215,7 +238,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
                             .layoutPriority(1)
                         Text(compactLine).sensitive()
                             .appFont(.caption)
-                            .foregroundStyle(Theme.secondary)
+                            .foregroundStyle(BandText.secondary)
                             .lineLimit(1)
                             .help(redaction.masking(compactLine))
                     }
@@ -228,7 +251,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
                     // narrow (iPhone): the line goes below the name instead of beside it
                     Text(compactLine).sensitive()
                         .appFont(.caption)
-                        .foregroundStyle(Theme.secondary)
+                        .foregroundStyle(BandText.secondary)
                         .lineLimit(1)
                         .help(redaction.masking(compactLine))
                 }
@@ -240,7 +263,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
             #if os(iOS)
             // long-press is invisible on iPhone/iPad: show an explicit entry too
             Menu { AccountCopyMenu(account: account) } label: {
-                Image(systemName: "doc.on.doc").appFont(.caption).foregroundStyle(Theme.secondary)
+                Image(systemName: "doc.on.doc").appFont(.caption).foregroundStyle(BandText.secondary)
             }
             .accessibilityLabel("In Zwischenablage kopieren")
             #endif
@@ -255,7 +278,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
                 .appFont(compactHeader ? .title3 : .largeTitle, weight: .semibold, monospacedDigit: true)
                 .foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.6)
             if !compactHeader {
-                Text(valueLabel).appFont(.caption).foregroundStyle(Theme.secondary)
+                Text(valueLabel).appFont(.caption).foregroundStyle(BandText.secondary)
                 valueNote()
             }
         }
@@ -264,6 +287,13 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         .contextMenu {
             Button("\(valueLabel) kopieren", systemImage: "doc.on.doc") { copyToPasteboard(Money.clipboard(valueCents)) }
         }
+    }
+
+    /// The band colour picker, as at the end of the booking list's chart row (macOS, on the band only).
+    @ViewBuilder private var bandColorButton: some View {
+        #if os(macOS)
+        if bandTone != nil { HeaderBandColorButton() }
+        #endif
     }
 
     /// Period and documents stay at hand; the kind-specific actions follow, on a second line if the
@@ -277,14 +307,26 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
             .buttonStyle(.borderless)
         }
         return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { controls; Spacer(minLength: 8); actions() }
+            HStack(spacing: 12) { controls; Spacer(minLength: 8); actions(); bandColorButton }
             VStack(alignment: .leading, spacing: 6) {
                 controls
-                HStack(spacing: 12) { actions() }
+                HStack(spacing: 12) { actions(); Spacer(minLength: 0); bandColorButton }
             }
         }
         .appFont(.caption)
-        .foregroundStyle(Theme.secondary)
+        .foregroundStyle(BandText.secondary)
+    }
+}
+
+/// The header's surface: flat on the header band (as the booking list's header), a card elsewhere.
+private struct AssetHeaderSurface: ViewModifier {
+    let onBand: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if onBand {
+            content.padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            content.card()
+        }
     }
 }
 
@@ -323,7 +365,7 @@ struct AssetValueChart: View {
             VStack(alignment: .leading, spacing: 4) {
                 Label("Verlauf konnte nicht geladen werden", systemImage: "exclamationmark.triangle")
                     .appFont(.caption, weight: .semibold).foregroundStyle(Theme.warning)
-                Text(message).appFont(.caption2).foregroundStyle(Theme.tertiary).lineLimit(2)
+                Text(message).appFont(.caption2).foregroundStyle(BandText.tertiary).lineLimit(2)
                 if let retry { Button("Erneut versuchen", action: retry).buttonStyle(.borderless).appFont(.caption) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -339,7 +381,7 @@ struct AssetValueChart: View {
         } else if points.count == 1, let only = points.first {
             Text("Nur eine Bewertung: \(DateText.medium(only.date)) · \(Money.format(only.valueCents, currency: currency))")
                 .sensitive(.amounts)
-                .appFont(.caption).foregroundStyle(Theme.secondary)
+                .appFont(.caption).foregroundStyle(BandText.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             let period = from.flatMap { DateText.parseISODay($0) }.map { start in
@@ -351,7 +393,7 @@ struct AssetValueChart: View {
             DepotValueChart(points: points, currency: currency, period: period).frame(height: 84).sensitive(.amounts)
             #endif
             if let start = DepotValueHistory.startNote(points, from: from) {
-                Text(start).appFont(.caption2).foregroundStyle(Theme.secondary)
+                Text(start).appFont(.caption2).foregroundStyle(BandText.secondary)
             }
             if let coverage = DepotValueHistory.coverageNote(points) {
                 Label(coverage, systemImage: "chart.line.uptrend.xyaxis")
@@ -362,13 +404,13 @@ struct AssetValueChart: View {
                     .appFont(.caption2, weight: .semibold).foregroundStyle(Theme.warning)
             }
             if let footnote {
-                Text(footnote).appFont(.caption2).foregroundStyle(Theme.tertiary)
+                Text(footnote).appFont(.caption2).foregroundStyle(BandText.tertiary)
             }
         }
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).appFont(.caption).foregroundStyle(Theme.secondary)
+        Text(text).appFont(.caption).foregroundStyle(BandText.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

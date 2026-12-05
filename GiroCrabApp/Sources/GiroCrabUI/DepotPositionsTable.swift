@@ -92,21 +92,22 @@ struct DepotPositionsTable<RowMenu: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if wide { columnHeader } else { narrowHeader }
+            // column and total rows in the day band's colour, like the booking list's day headers
+            Group { if wide { columnHeader } else { narrowHeader } }
+                .background(Theme.dayBand)
             Rectangle().fill(Theme.border).frame(height: 1)
             LazyVStack(spacing: 0) {
                 ForEach(Array(positions.enumerated()), id: \.element.id) { i, p in
                     Group { wide ? AnyView(wideRow(p)) : AnyView(narrowRow(p)) }
                         .background(selectedID == p.id ? Theme.selection : Color.clear)
+                        // alternating row tints of the colour style, like the booking list
+                        .background(i % 2 == 1 ? Theme.rowAlternate : Theme.row)
                         .modifier(RowTaps(position: p, onSelect: onSelect, onOpen: onOpen))
                         .contextMenu { menu(p) }
-                    if i < positions.count - 1 {
-                        Rectangle().fill(Theme.border.opacity(0.7)).frame(height: 1).padding(.leading, 14)
-                    }
                 }
             }
             Rectangle().fill(Theme.border).frame(height: 1)
-            footer
+            footer.background(Theme.dayBand)
         }
         .frame(maxWidth: .infinity)
         .onAppear { if LaunchOptions.current.expandRows, expanded.isEmpty { expanded = Set(positions.prefix(2).map(\.id)) } }

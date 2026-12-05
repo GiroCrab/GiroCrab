@@ -118,8 +118,8 @@ struct TangibleAccountDetailView: View {
             Label("Klassifizierung konnte nicht geladen werden", systemImage: "exclamationmark.triangle")
                 .appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.warning)
             Text("Klassifizierungen fehlen: die Zusammensetzung, das Klassifizieren im Kontextmenü und die Suche nach Klassifizierung sind unvollständig.")
-                .appFont(.caption).foregroundStyle(Theme.secondary)
-            Text(message).appFont(.caption2).foregroundStyle(Theme.tertiary).lineLimit(3)
+                .appFont(.caption).foregroundStyle(BandText.secondary)
+            Text(message).appFont(.caption2).foregroundStyle(BandText.tertiary).lineLimit(3)
             Button("Erneut versuchen") { reloadToken += 1 }.buttonStyle(.borderless).appFont(.caption)
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
@@ -153,14 +153,14 @@ struct TangibleAccountDetailView: View {
         let line = [account.bankName, account.iban.isEmpty ? "" : formatIBAN(account.iban)].filter { !$0.isEmpty }.joined(separator: " · ")
         let note = model.accountNote(for: account.id)
         if !line.isEmpty {
-            Text(line).sensitive().appFont(.caption).foregroundStyle(Theme.secondary)
+            Text(line).sensitive().appFont(.caption).foregroundStyle(BandText.secondary)
         }
         if !note.isEmpty {
-            Text(note).sensitive().appFont(.caption).foregroundStyle(Theme.secondary).lineLimit(2).help(note)
+            Text(note).sensitive().appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(2).help(note)
         }
         statusLine
         if !heldItems.isEmpty {
-            Text("\(heldItems.count) Positionen").appFont(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
+            Text("\(heldItems.count) Positionen").appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(1)
         }
     }
 
@@ -182,7 +182,7 @@ struct TangibleAccountDetailView: View {
             // a date stays with its "vom"/"bis" (no-break space): the line wraps between the statements, not inside a date
             Text(parts.map { $0.replacingOccurrences(of: "vom ", with: "vom\u{00A0}").replacingOccurrences(of: "bis ", with: "bis\u{00A0}") }
                 .joined(separator: " · "))
-                .appFont(.caption).foregroundStyle(Theme.secondary).lineLimit(4)
+                .appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(4)
         }
     }
 
@@ -336,7 +336,7 @@ struct TangibleAssetsList: View {
                         Text("Ehemalige Positionen (\(sold.count))").appFont(.subheadline, weight: .semibold)
                         Spacer()
                     }
-                    .foregroundStyle(Theme.secondary)
+                    .foregroundStyle(BandText.secondary)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -417,7 +417,7 @@ struct TangibleAssetsList: View {
             Text(title).appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.text)
             Spacer()
             if let total {
-                Text(Money.format(total)).sensitive(.amounts).appFont(.subheadline, monospacedDigit: true).foregroundStyle(Theme.secondary)
+                Text(Money.format(total)).sensitive(.amounts).appFont(.subheadline, monospacedDigit: true).foregroundStyle(BandText.secondary)
             }
         }
     }
