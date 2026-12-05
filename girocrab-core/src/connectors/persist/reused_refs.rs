@@ -5,8 +5,6 @@
 //! stored by an earlier fetch. Stored under the same id, the second booking
 //! would be taken for the first and dropped without a word.
 
-use std::collections::VecDeque;
-
 use rusqlite::{Connection, params};
 
 use super::*;
@@ -157,7 +155,8 @@ struct Adopted {
 /// A booking the bank delivers again under its reference keeps it; one it
 /// repeats within the fetch (on a second page) gets the same content id again.
 /// A booking the parser of another document already gave a content id (the
-/// reference came twice there) takes that id, so it is stored once.
+/// reference came twice there) takes that id, so it is stored once; not one that
+/// names another counterparty IBAN or SEPA reference, which is another booking.
 /// The stored booking itself, delivered under its content id by a fetch that
 /// gives the reference to an older booking, gets the reference back (#2343).
 pub(super) fn separate_reused_camt_refs(
@@ -186,14 +185,14 @@ pub(super) fn separate_reused_camt_refs(
     let mut occurrences: HashMap<String, ContentIds> = HashMap::new();
     let mut allocated: HashMap<(String, String, String), String> = HashMap::new();
     // content ids of the fetch per account and content, each taken once
-    let mut parsed: HashMap<(String, String), VecDeque<String>> = HashMap::new();
+    let mut parsed: HashMap<(String, String), Vec<(String, Ids)>> = HashMap::new();
     for t in transactions.iter() {
         if !t.external_id.starts_with(CAMT_ID_PREFIX) {
             let ids = parsed
                 .entry((t.account_ref.clone(), t.content_key()))
                 .or_default();
-            if !ids.contains(&t.external_id) {
-                ids.push_back(t.external_id.clone());
+            if !ids.iter().any(|(id, _)| id == &t.external_id) {
+                ids.push((t.external_id.clone(), Ids::of(t)));
             }
         }
     }
@@ -327,12 +326,16 @@ pub(super) fn separate_reused_camt_refs(
             }
         };
         if other {
+            let own = Ids::of(t);
             t.external_id = separated
                 .entry(delivery)
                 .or_insert_with_key(|(account_ref, _, content)| {
                     parsed
                         .get_mut(&(account_ref.clone(), content.clone()))
-                        .and_then(VecDeque::pop_front)
+                        .and_then(|ids| {
+                            let i = ids.iter().position(|(_, other)| !own.conflict(other))?;
+                            Some(ids.remove(i).0)
+                        })
                         .unwrap_or(content_id)
                 })
                 .clone();
@@ -359,7 +362,8 @@ pub(super) fn separate_reused_camt_refs(
         }
         // The loose content check ignores the payee, so several bookings of the day can fit. The one
         // the stored row was paid to wins; only without such a booking does the first fit do — an
-        // identical booking next to it is another one (#2493).
+        // identical booking next to it is another one (#2493), as is one naming another
+        // counterparty IBAN or SEPA reference.
         let payee = squash(&stored_row.counterparty);
         let found = |same_payee: bool| {
             transactions.iter().zip(&was_camt).find_map(|(t, camt)| {
@@ -370,8 +374,9 @@ pub(super) fn separate_reused_camt_refs(
                         .iter()
                         .any(|(a, id, _)| a == account_ref && id == &t.external_id)
                     && !Content::of(&t.booking_date, t.amount_cents, &t.purpose).differs(row)
-                    && (!same_payee || squash(&t.counterparty) == payee))
-                    .then(|| t.external_id.clone())
+                    && (!same_payee || squash(&t.counterparty) == payee)
+                    && !stored_row.ids.conflict(&Ids::of(t)))
+                .then(|| t.external_id.clone())
             })
         };
         let free = |t: &RemoteTransaction| {

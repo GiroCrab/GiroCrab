@@ -2028,7 +2028,8 @@ pub(crate) fn merge_synced_twin(
 /// A loan link of the bank row `dup` survives its removal only when `keep` is linked to
 /// the same loan: a loan rule may match the bank's text of `dup` alone (the MoneyMoney
 /// row keeps its own purpose), and the payment would drop out of the loan balance.
-/// Links the user set already keep `dup` ([`UNTOUCHED_BANK_ROW_SQL`]).
+/// An `excluded` link of `keep` to that loan does not count: it takes the payment out
+/// of the balance. Links the user set already keep `dup` ([`UNTOUCHED_BANK_ROW_SQL`]).
 fn loan_link_kept(conn: &Connection, dup: i64, keep: i64) -> CoreResult<bool> {
     Ok(conn
         .prepare_cached(
@@ -2036,7 +2037,8 @@ fn loan_link_kept(conn: &Connection, dup: i64, keep: i64) -> CoreResult<bool> {
                                  WHERE d.transaction_id = ?1
                                    AND NOT EXISTS (SELECT 1 FROM loan_links k
                                                     WHERE k.transaction_id = ?2
-                                                      AND k.loan_account_id = d.loan_account_id))",
+                                                      AND k.loan_account_id = d.loan_account_id
+                                                      AND k.source != 'excluded'))",
         )?
         .query_row([dup, keep], |r| r.get(0))?)
 }
