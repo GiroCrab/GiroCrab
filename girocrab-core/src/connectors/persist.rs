@@ -1014,6 +1014,7 @@ struct Stored {
     creditor_id: String,
     item_refs: String,
     booking_text: String,
+    text_ms: i64,
 }
 
 impl Stored {
@@ -1025,7 +1026,7 @@ impl Stored {
         Ok(tx
             .prepare_cached(
                 "SELECT id, deleted_ms IS NOT NULL, counterparty, purpose, purpose_code, gvc,
-                        end_to_end_id, mandate_id, creditor_id, item_refs, booking_text
+                        end_to_end_id, mandate_id, creditor_id, item_refs, booking_text, text_ms
                    FROM transactions WHERE account_id = ?1 AND external_id = ?2",
             )?
             .query_row(params![account_id, external_id], |r| {
@@ -1041,6 +1042,7 @@ impl Stored {
                     creditor_id: r.get(8)?,
                     item_refs: r.get(9)?,
                     booking_text: r.get(10)?,
+                    text_ms: r.get(11)?,
                 })
             })
             .optional()?)
@@ -1055,6 +1057,7 @@ fn refresh_existing(
     tx: &rusqlite::Connection,
     s: &Stored,
     t: &RemoteTransaction,
+    tr_transfer_reference: bool,
 ) -> CoreResult<()> {
     // A group is filled only while all of it is empty, so a row never mixes
     // codes or references of two deliveries.
@@ -1077,12 +1080,24 @@ fn refresh_existing(
     let [named] = fill([&s.counterparty], [&t.counterparty]);
     // likewise a booking text, e.g. the booking key of a Hanseatic interest booking
     let [text] = fill([&s.booking_text], [&t.booking_text]);
+    // Trade Republic used the same status in both fields before it read the
+    // reference. Correct only that legacy value and respect manual text edits.
+    let purpose = if tr_transfer_reference && s.text_ms != 0 {
+        None
+    } else if tr_transfer_reference
+        && s.purpose == s.booking_text
+        && super::trade_republic::is_transfer_status(&s.purpose)
+    {
+        Some(t.purpose.as_str())
+    } else {
+        heal(&s.purpose, &t.purpose)
+    };
     let set = [
         // an ultimate party replaces the `Cdtr`/`Dbtr` name an older version stored (#1721)
         heal(&s.counterparty, &t.counterparty)
             .or(named)
             .or_else(|| ultimate_rename(&s.counterparty, t)),
-        heal(&s.purpose, &t.purpose),
+        purpose,
         code,
         gvc,
         e2e,
@@ -1749,7 +1764,14 @@ pub(crate) fn store_fetch(
                         } else if stored.deleted {
                             continue;
                         }
+                        let tr_transfer_reference = kind == ConnectorKind::TradeRepublic
+                            && t.account_ref == "tr:cash"
+                            && super::trade_republic::is_transfer_status(&t.booking_text)
+                            && !t.purpose.is_empty()
+                            && t.purpose != t.booking_text
+                            && crate::text::is_clean(&t.purpose);
                         if hold
+                            || (tr_transfer_reference && stored.text_ms != 0)
                             || !crate::importers::moneymoney_import::merge_synced_twin_or_original(
                                 &tx,
                                 stored.id,
@@ -1761,7 +1783,7 @@ pub(crate) fn store_fetch(
                                 &t.purpose,
                             )?
                         {
-                            refresh_existing(&tx, &stored, t)?;
+                            refresh_existing(&tx, &stored, t, tr_transfer_reference)?;
                         } else {
                             rename_taken_over(&tx, *acc_id, t)?;
                         }
