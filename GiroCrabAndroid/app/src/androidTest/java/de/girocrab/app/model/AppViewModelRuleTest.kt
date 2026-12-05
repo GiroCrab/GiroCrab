@@ -12,6 +12,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
 import uniffi.girocrab_core.Rule as CoreRule
 
 /**
@@ -88,6 +89,9 @@ class AppViewModelRuleTest {
             if (previewFails) throw IllegalStateException("RegEx nicht fertig")
             return emptyList()
         }
+
+        // #2401: die Empfängerliste kommt aus dem Kern; dieser Test handelt von Regeln.
+        override fun knownRecipients(): List<CoreKnownRecipient> = emptyList()
 
         // Not part of this test: the write path of #1430 has its own.
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = notWired()
