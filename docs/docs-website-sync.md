@@ -23,7 +23,10 @@ stehen in `scripts/sync_docs.py` (Tests: `python3 -m unittest scripts/test_sync_
   dem README-Abschnitt `### ✨ Neu in vX` der synchronisierten Version: je Aufzählungspunkt eine Karte, der fette Teil
   vor dem Doppelpunkt wird Überschrift, Issue-Verweise wie `(#1662)` entfallen. Fehlt der README-Abschnitt, bleibt der
   Block unverändert (Warnung).
-- Alles andere (übrige Prosa, Screenshots, Icon) bleibt Handarbeit.
+- Alles andere (übrige Prosa, Screenshots, Icon) bleibt Handarbeit. Die Screenshots entstehen aber per Skript:
+  `python3 -I scripts/ui-shots.py site [--ios]` nimmt die Bilder aus `docs/screenshots/site-shots.tsv` mit Demo-Daten neu auf
+  (Vergleich bisher | neu in `build/ui-shots/site/index.html`), `python3 -I scripts/site_shots.py apply build/ui-shots/site`
+  übernimmt sie in README und Website.
 
 ## Aufruf
 ```bash

@@ -75,7 +75,7 @@ else skip "relative links in Markdown" "lychee missing"; fi
 run "xcstrings sorted" python3 -I scripts/xcstrings.py check
 run "Linux UI texts have English" python3 -I GiroCrabLinux/scripts/i18n-report.py
 if touched '^(scripts|tools)/.*\.py$'; then
-  run "python tests (scripts, tools)" python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_ui_screens.py scripts/test_ui_shots.py tools/test_export_ai_provenance.py
+  run "python tests (scripts, tools)" python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_site_shots.py scripts/test_ui_screens.py scripts/test_ui_shots.py tools/test_export_ai_provenance.py
 fi
 if touched '^scripts/test-.*\.cjs$|portal|AxaShareplanUI\.swift$|UnionInvestmentUI\.swift$|BerghausCieUI\.swift$'; then
   if command -v node >/dev/null; then

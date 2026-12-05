@@ -8,6 +8,7 @@
   python3 -I scripts/ui-shots.py index [DIR ...] [--out index.html]
   python3 -I scripts/ui-shots.py serve [--port 8765] [--open] [--dir DIR] [--bin PFAD] [--device NAME] [--app PFAD]
   python3 -I scripts/ui-shots.py compare VORHER NACHHER [--out compare.html] [--all]
+  python3 -I scripts/ui-shots.py site [--ios] [--out DIR]   # Werbe-Screenshots (README, girocrab.de): scripts/site_shots.py
 
 `--arg` hängt Startargumente an jede Zeile an (z. B. `--arg=--surface-style --arg=neutral`) und steht im Manifest.
 `serve` zeigt die Seite unter http://127.0.0.1:PORT/ (nur lokal; `--open` öffnet sie im Browser; per Doppelklick auf
@@ -30,7 +31,7 @@ Ein iOS-Bild gilt erst, wenn die App gestartet ist und der Bildschirm zweimal hi
 App danach noch läuft (abgestürzt = kein Bild). Der Simulator bleibt danach gestartet. Ein Abbruch mit Strg-C kann ein
 veraltetes manifest.json hinterlassen.
 """
-import argparse, datetime, hashlib, html, http.server, json, os, plistlib, re, shutil, struct, signal, subprocess, sys, tempfile, threading, time, urllib.parse
+import argparse, datetime, hashlib, html, http.server, importlib.util, json, os, plistlib, re, shutil, struct, signal, subprocess, sys, tempfile, threading, time, urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PNG_END = b"IEND\xaeB`\x82"
@@ -804,6 +805,11 @@ def main():
         a = ap.parse_args(sys.argv[2:])
         extra = [x for k, v in (("--bin", a.bin), ("--device", a.device), ("--app", a.app), ("--orientation", a.orientation)) if v for x in (k, v)]
         sys.exit(serve(a.port, extra, a.dir, a.open))
+    if len(sys.argv) > 1 and sys.argv[1] == "site":  # Werbe-Screenshots für README und Website: scripts/site_shots.py
+        spec = importlib.util.spec_from_file_location("site_shots", os.path.join(ROOT, "scripts/site_shots.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.exit(mod.main(sys.argv[2:], prog="ui-shots.py site"))
     if len(sys.argv) > 1 and sys.argv[1] in ("index", "compare"):
         ap = argparse.ArgumentParser(prog=f"ui-shots.py {sys.argv[1]}")
         if sys.argv[1] == "index":
