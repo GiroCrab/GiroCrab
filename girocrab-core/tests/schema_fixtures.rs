@@ -399,3 +399,94 @@ fn snapshot_merge_refuses_newer_file() {
     assert_eq!(local.list_categories(None, None).unwrap().len(), categories);
     assert_eq!(std::fs::read(&other).unwrap(), other_before);
 }
+
+/// #2345: upgrading a pre-57 vault to 57 keeps existing whole-booking loan links with
+/// `part_uuid = ''`, allows multiple part-level links for the same booking, and lets a v57
+/// vault merge a pre-57 vault whose `loan_links` lacks `part_uuid`.
+#[test]
+fn pre_v57_upgrade_and_merge_preserve_loan_links_and_allow_multiple_parts() {
+    let tmp = Tmp::new("v55-loan-parts");
+    let seed_v55 = |name: &str| -> (String, i64, i64, String, String) {
+        let path = tmp.path(name);
+        std::fs::copy(fixtures().join("vault-v55.girocrab"), &path).unwrap();
+        let c = raw(&path, &KEY);
+        let (tx_id, acc_ext, tx_ext): (i64, String, String) = c
+            .query_row(
+                "SELECT t.id, a.external_ref, t.external_id
+                   FROM transactions t JOIN accounts a ON a.id = t.account_id
+                  WHERE a.kind != 'loan' AND t.deleted_ms IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM loan_links l WHERE l.transaction_id = t.id)
+                  LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        let loan_id: i64 = c
+            .query_row(
+                "SELECT id FROM accounts WHERE kind = 'loan' AND deleted_ms IS NULL LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        c.execute(
+            "INSERT OR REPLACE INTO loan_links(transaction_id, loan_account_id, source)
+             VALUES (?1, ?2, 'manual')",
+            rusqlite::params![tx_id, loan_id],
+        )
+        .unwrap();
+        (path, tx_id, loan_id, acc_ext, tx_ext)
+    };
+
+    // 1. Separate v55 copy for `merge_other_vault` (never pre-upgraded)
+    let (merge_path, _, _, acc_ext, tx_ext) = seed_v55("merge-src.girocrab");
+    assert_eq!(user_version(&merge_path), 55);
+    let target_path = tmp.path("target.girocrab");
+    let target = Vault::open(target_path.clone(), KEY.to_vec()).unwrap();
+    target.merge_other_vault(merge_path, KEY.to_vec()).unwrap();
+    let merged_tx_id: i64 = raw(&target_path, &KEY)
+        .query_row(
+            "SELECT t.id FROM transactions t JOIN accounts a ON a.id = t.account_id
+              WHERE a.external_ref = ?1 AND t.external_id = ?2 AND t.deleted_ms IS NULL",
+            rusqlite::params![acc_ext, tx_ext],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let merged_link = target
+        .list_loan_links()
+        .unwrap()
+        .into_iter()
+        .find(|l| l.transaction_id == merged_tx_id)
+        .expect("seeded manual loan link transferred by merge");
+    assert_eq!(merged_link.part_uuid, "");
+    assert!(!merged_link.by_rule);
+    drop(target);
+
+    // 2. Separate un-upgraded v55 copy for direct `Vault::open` upgrade to v57
+    let (upgrade_path, tx_id, loan_id, _, _) = seed_v55("upgrade-src.girocrab");
+    assert_eq!(user_version(&upgrade_path), 55);
+    let v = Vault::open(upgrade_path.clone(), KEY.to_vec()).unwrap();
+    let links = v.list_loan_links().unwrap();
+    let kept = links
+        .iter()
+        .find(|l| l.transaction_id == tx_id && l.loan_account_id == loan_id)
+        .expect("pre-upgrade whole-booking link preserved");
+    assert_eq!(kept.part_uuid, "");
+    assert!(!kept.by_rule);
+    drop(v);
+    // composite PK (transaction_id, part_uuid) allows multiple parts on the same booking
+    let c = raw(&upgrade_path, &KEY);
+    c.execute(
+        "INSERT INTO loan_links(transaction_id, part_uuid, loan_account_id, source)
+         VALUES (?1, 'part-a', ?2, 'manual'), (?1, 'part-b', ?2, 'manual')",
+        rusqlite::params![tx_id, loan_id],
+    )
+    .unwrap();
+    let count: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM loan_links WHERE transaction_id = ?1",
+            [tx_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 3);
+}

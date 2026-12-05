@@ -1612,3 +1612,147 @@ fn copy_goes_when_the_moneymoney_row_has_the_same_loan() {
 fn copy_stays_when_the_moneymoney_row_is_excluded_from_the_loan() {
     assert!(copy_with_rule_loan_link(Some("excluded")));
 }
+
+/// The text editor of the booking details on the only stored booking: another purpose, the
+/// payee kept.
+fn edit_purpose(v: &Vault, purpose: &str) {
+    let (id, payee): (i64, String) = v
+        .db()
+        .unwrap()
+        .query_row("SELECT id, counterparty FROM transactions", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    v.update_transaction_text(id, payee, purpose.into())
+        .unwrap();
+}
+
+/// A purpose the user edited is not the bank's text (#2429): the booking the bank delivers again
+/// under its reference stays one, and a later booking under the reference is still stored.
+#[test]
+fn edited_purpose_does_not_store_the_booking_again() {
+    let (v, conn) = setup();
+    let rent = |date: &str| RemoteTransaction {
+        purpose: "Miete".into(),
+        external_id: "camt:REF1".into(),
+        ..tx(date, -90_000, "Vermieter")
+    };
+    let nov = || fetch(vec![rent("2026-11-01")]);
+    store_fetch(&v, ConnectorKind::Comdirect, conn, nov()).unwrap();
+    edit_purpose(&v, "Wohnung November");
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, nov()).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    let purpose: String = v
+        .db()
+        .unwrap()
+        .query_row("SELECT purpose FROM transactions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(purpose, "Wohnung November");
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![rent("2026-12-01")]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
+/// #2429 when a fetch reaching further back gives the reference to an older booking: the edited
+/// booking, now delivered under its content id, still gets its reference back.
+#[test]
+fn edited_booking_gets_its_reference_back() {
+    let (v, conn) = setup();
+    let rent = |date: &str| RemoteTransaction {
+        purpose: "Miete".into(),
+        ..tx(date, -90_000, "Vermieter")
+    };
+    let mut dec = rent("2026-12-01");
+    dec.external_id = "camt:REF1".into();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![dec])).unwrap();
+    edit_purpose(&v, "Wohnung Dezember");
+    let mut nov = rent("2026-11-01");
+    nov.external_id = "camt:REF1".into();
+    let mut dec = rent("2026-12-01");
+    dec.external_id = dec.content_id(0);
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![nov, dec])).unwrap();
+    // only November is new
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
+/// #2429: once the user edited the stored booking, its purpose no longer tells another payment
+/// under the reference apart, another end-to-end reference still does. The later fetch holds
+/// only the second payment.
+#[test]
+fn edited_booking_does_not_swallow_a_payment_with_another_end_to_end_id() {
+    let (v, conn) = setup();
+    let pay = |purpose: &str, e2e: &str| RemoteTransaction {
+        purpose: purpose.into(),
+        external_id: "camt:REF1".into(),
+        end_to_end_id: e2e.into(),
+        ..tx("2026-12-01", -90_000, "Vermieter")
+    };
+    let rent = || pay("Miete", "E2E-A");
+    let costs = || pay("Nebenkosten", "E2E-B");
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![rent()])).unwrap();
+    edit_purpose(&v, "Wohnung Dezember");
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![costs()])).unwrap();
+    assert_eq!(s.transactions_imported, 1);
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![rent(), costs()]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
+/// #2429 with an adopted MoneyMoney row: its edited purpose no longer rules out another payee's
+/// booking of its day, so the reference goes back to the booking that fits the row best (its
+/// payee, a day later), not to the first booking of the day.
+#[test]
+fn edited_moneymoney_row_gets_its_reference_back_from_its_payee() {
+    let (v, conn, _) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    edit_purpose(&v, "Haushalt Energie");
+    let booking = |day: &str, payee: &str| RemoteTransaction {
+        purpose: "Abschlag Strom Vertrag 4711".into(),
+        ..tx(day, -4_990, payee)
+    };
+    // reaching back: October takes the reference, another payee's booking of the MoneyMoney
+    // row's day comes first
+    let mut october = booking("2026-10-05", "Stadtwerke");
+    october.external_id = "camt:REF0001".into();
+    let mut ids = ContentIds::default();
+    let mut other = booking("2026-11-04", "Netzbetreiber");
+    other.external_id = ids.next(&other);
+    let mut own = booking("2026-11-05", "Stadtwerke");
+    own.external_id = ids.next(&own);
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![october, other, own]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 2);
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare(
+            "SELECT counterparty, count(*) FROM transactions
+              WHERE deleted_ms IS NULL GROUP BY counterparty ORDER BY counterparty",
+        )
+        .unwrap();
+    let payees: Vec<(String, i64)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        payees,
+        [("Netzbetreiber".into(), 1), ("Stadtwerke".into(), 2)]
+    );
+}

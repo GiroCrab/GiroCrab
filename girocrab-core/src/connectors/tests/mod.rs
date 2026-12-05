@@ -337,6 +337,101 @@ fn store_fetch_keeps_no_purchase_price_when_stored_rows_disagree_or_currency_cha
 }
 
 #[test]
+fn refreshes_only_unedited_transfer_status_purposes() {
+    let dir = crate::test_support::TempDir::new("girocrab-tr-transfer-purpose");
+    let vault = Vault::open(dir.join("v.db").to_string_lossy().into_owned(), vec![7; 32]).unwrap();
+    let kind = ConnectorKind::TradeRepublic;
+    let connection = vault
+        .add_bank_connection(kind, String::new(), "synthetic-login".into())
+        .unwrap();
+    let fetch = |purposes: [&str; 4]| FetchResult {
+        accounts: vec![RemoteAccount {
+            external_ref: "tr:cash".into(),
+            name: "Testkonto".into(),
+            kind: AccountKind::Checking,
+            currency: "EUR".into(),
+            balance_date: "2026-12-05".into(),
+            iban: String::new(),
+            owner: String::new(),
+            account_number: String::new(),
+            balance_cents: 0,
+        }],
+        transactions: purposes
+            .into_iter()
+            .enumerate()
+            .map(|(index, purpose)| RemoteTransaction {
+                account_ref: "tr:cash".into(),
+                external_id: format!("synthetic-transfer-{index}"),
+                booking_date: "2026-12-05".into(),
+                value_date: "2026-12-05".into(),
+                amount_cents: -4000 - index as i64,
+                currency: "EUR".into(),
+                counterparty: "Test Gegenpartei".into(),
+                purpose: purpose.into(),
+                booking_text: "Gesendet".into(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    store_fetch(
+        &vault,
+        kind,
+        connection,
+        fetch(["Gesendet", "Gesendet", "Vorhandener Zweck", "Gesendet"]),
+    )
+    .unwrap();
+    vault
+        .db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET text_ms = 1, note = 'Eigene Notiz'
+         WHERE external_id = 'synthetic-transfer-1'",
+            [],
+        )
+        .unwrap();
+    let rows = || {
+        let db = vault.db().unwrap();
+        let mut query = db
+            .prepare(
+                "SELECT id, purpose, note FROM transactions
+             WHERE deleted_ms IS NULL ORDER BY external_id",
+            )
+            .unwrap();
+        query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    let before = rows();
+    for _ in 0..2 {
+        let summary = store_fetch(
+            &vault,
+            kind,
+            connection,
+            fetch([
+                "Rechnung Test 2588",
+                "Banktext",
+                "Anderer Banktext",
+                "Gesendet",
+            ]),
+        )
+        .unwrap();
+        assert_eq!(summary.transactions_imported, 0);
+    }
+    let mut expected = before;
+    expected[0].1 = "Rechnung Test 2588".into();
+    assert_eq!(rows(), expected);
+}
+
+#[test]
 fn history_bookings_arrive_checked_and_stored_documents_get_linked() {
     let p_dir = crate::test_support::TempDir::new("girocrab-history-docs");
     let p = p_dir.join("v.db");

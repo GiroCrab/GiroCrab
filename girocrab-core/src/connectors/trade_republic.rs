@@ -203,6 +203,26 @@ fn walk_rows(v: &Value, f: &mut dyn FnMut(&str, &str)) {
     }
 }
 
+pub(super) fn is_transfer_status(text: &str) -> bool {
+    matches!(text.trim(), "Fertig" | "Gesendet" | "Completed" | "Sent")
+}
+
+fn transfer_purpose(detail: &Value) -> Option<&str> {
+    detail["sections"]
+        .as_array()?
+        .iter()
+        .filter(|section| {
+            section["type"] == "table"
+                && matches!(section["title"].as_str(), Some("Übersicht" | "Overview"))
+        })
+        .filter_map(|section| section["data"].as_array())
+        .flatten()
+        .filter(|row| matches!(row["title"].as_str(), Some("Referenz" | "Reference")))
+        .filter_map(|row| row["detail"]["text"].as_str())
+        .map(str::trim)
+        .find(|text| !text.is_empty())
+}
+
 fn parse_trade_detail(item_icon: &str, detail: &Value) -> TradeDetail {
     let mut d = TradeDetail {
         isin: isin_of(item_icon),
@@ -1260,6 +1280,54 @@ where
         .map_err(|e| e.error)
 }
 
+/// Adds the bank's transfer reference independently of PDF retrieval. Reuse
+/// detail screens the document pass has already fetched for this sync.
+async fn enrich_transfer_purposes<'a, S>(
+    ws: &mut S,
+    sub_id: &mut u32,
+    token: &str,
+    cancelled: &super::CancelFlag,
+    bookings: impl Iterator<Item = &'a mut RemoteTransaction>,
+    details: &std::collections::HashMap<String, Value>,
+) where
+    S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
+        + futures_util::Sink<Message>
+        + Unpin,
+    <S as futures_util::Sink<Message>>::Error: std::fmt::Display,
+{
+    for booking in bookings {
+        if cancelled.is_set() {
+            break;
+        }
+        let fetched;
+        let detail = match details.get(&booking.external_id) {
+            Some(detail) => detail,
+            None => {
+                *sub_id += 2;
+                fetched = match request_within(
+                    ws,
+                    *sub_id,
+                    json!({"type": "timelineDetailV2", "id": booking.external_id}),
+                    token,
+                    ACCOUNT_WAIT,
+                )
+                .await
+                {
+                    Ok(detail) => detail,
+                    // This is optional metadata. Keep booked transactions if
+                    // the connection ends or the details stop responding.
+                    Err(e) if e.transport || matches!(e.error, CoreError::Network { .. }) => break,
+                    Err(_) => continue,
+                };
+                &fetched
+            }
+        };
+        if let Some(purpose) = transfer_purpose(detail) {
+            booking.purpose = purpose.to_owned();
+        }
+    }
+}
+
 /// The complete depot inventory, largest position first. `None` = it could not
 /// be read reliably (no usable portfolio answer, or the connection failed on
 /// the way): the stored positions and the depot value must stay as they are.
@@ -1952,6 +2020,9 @@ impl BankConnector for TradeRepublicConnector {
         // of moving on with data that is thrown away (a cash-only sync would drop the depot's
         // activities of a history batch for good, review of #1660).
         let single_account = ctx.only_account.is_some();
+        let read_cash_details = ctx.only_account.as_deref().is_none_or(|r| r == "tr:cash")
+            && !ctx.skipped_accounts.contains("tr:cash");
+        let mut transfer_ids = std::collections::HashSet::new();
         let (history_done, resume) = history_scope(&self.session, single_account);
         let mut next_history_page = None;
         let mut seen = std::collections::HashSet::new();
@@ -2002,6 +2073,21 @@ impl BankConnector for TradeRepublicConnector {
                     let item_id = item["id"].as_str().unwrap_or_default().to_string();
                     if !item_id.is_empty() && !seen.insert(item_id.clone()) {
                         continue;
+                    }
+                    if read_cash_details
+                        && !item_id.is_empty()
+                        && is_transfer_status(&subtitle)
+                        && matches!(
+                            item["eventType"].as_str(),
+                            Some(
+                                "BANK_TRANSACTION_INCOMING"
+                                    | "BANK_TRANSACTION_OUTGOING"
+                                    | "INCOMING_TRANSFER"
+                                    | "OUTGOING_TRANSFER"
+                            )
+                        )
+                    {
+                        transfer_ids.insert(item_id.clone());
                     }
                     let kind_text = format!(
                         "{} {} {}",
@@ -2437,6 +2523,17 @@ impl BankConnector for TradeRepublicConnector {
         }
         out.documents_incomplete =
             docs_incomplete || (!documents_off && self.session.doc_listing_open);
+        enrich_transfer_purposes(
+            &mut ws,
+            &mut sub_id,
+            token,
+            &ctx.cancelled,
+            out.transactions
+                .iter_mut()
+                .filter(|booking| transfer_ids.contains(&booking.external_id)),
+            &details,
+        )
+        .await;
         // --- Wertpapierseite (#314): units, price, fees and taxes of the newest
         // trades from their detail screens (cached from the document pass).
         // A trade whose screen fails is skipped; the cash booking stays.
@@ -3567,6 +3664,67 @@ mod tests {
         fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
             Poll::Ready(Ok(()))
         }
+    }
+
+    #[tokio::test]
+    async fn transfer_details_supply_purpose_without_a_document_fetch() {
+        let detail = |title: &str, reference: &str| {
+            json!({"sections": [
+                {"type": "table", "title": "Empfänger", "data": [
+                    {"title": "Referenz", "detail": {"text": "Technische Kennung"}}
+                ]},
+                {"type": "table", "title": title, "data": [
+                    {"title": "Status", "detail": {"text": "Fertig"}},
+                    {"title": if title == "Overview" { "Reference" } else { "Referenz" },
+                     "detail": {"type": "text", "text": reference}}
+                ]}
+            ]})
+        };
+        let mut ws = FakeWs::new(|payload| match payload["id"].as_str().unwrap() {
+            "incoming" => Reply::Answer(detail("Overview", " Test receipt 2588 ")),
+            "refused" => Reply::Refuse,
+            "empty" => Reply::Answer(detail("Übersicht", " ")),
+            _ => panic!("A cached transfer must not fetch its details again"),
+        });
+        let mut bookings = [
+            ("outgoing", "Gesendet"),
+            ("refused", "Gesendet"),
+            ("incoming", "Fertig"),
+            ("empty", "Fertig"),
+        ]
+        .map(|(id, status)| RemoteTransaction {
+            external_id: id.into(),
+            booking_text: status.into(),
+            purpose: status.into(),
+            ..Default::default()
+        });
+        let cached = [(
+            "outgoing".to_owned(),
+            detail("Übersicht", "Rechnung Test 2588"),
+        )]
+        .into_iter()
+        .collect();
+        let mut sub_id = 2;
+        enrich_transfer_purposes(
+            &mut ws,
+            &mut sub_id,
+            "",
+            &super::super::CancelFlag::default(),
+            bookings.iter_mut(),
+            &cached,
+        )
+        .await;
+        assert_eq!(ws.sent, ["timelineDetailV2"; 3]);
+        assert_eq!(
+            bookings.each_ref().map(|booking| booking.purpose.as_str()),
+            [
+                "Rechnung Test 2588",
+                "Gesendet",
+                "Test receipt 2588",
+                "Fertig"
+            ]
+        );
+        assert_eq!(bookings[0].booking_text, "Gesendet");
     }
 
     /// Two positions: a share with a quote and a fund.

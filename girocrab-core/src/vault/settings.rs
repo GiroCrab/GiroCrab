@@ -242,6 +242,14 @@ pub const KNOWN_SETTINGS: &[(&str, &str, &str, &str, bool, &str)] = &[
         "1",
     ),
     (
+        "logos.accounts",
+        "Bank-Logos in der Seitenleiste",
+        "1 = Konten zeigen in der Seitenleiste das Logo ihrer Bank statt des Symbols, sofern ein Logo-Anbieter eingestellt ist und die Bank bekannt ist; nicht in der Ansicht „Nach Bank“, dort trägt der Kopf das Logo. 0 = das Symbol des Kontos. Standard: 1.",
+        "Händler-Logos",
+        false,
+        "1",
+    ),
+    (
         "bitcoin.esplora_url",
         "Eigener Bitcoin-Server (Esplora)",
         "Optional: Adresse eines eigenen Esplora- oder mempool-Servers (z. B. https://node.local/api) für alle Bitcoin-Wallets. Leer = mempool.space. http ist nur im eigenen Netz erlaubt.",
