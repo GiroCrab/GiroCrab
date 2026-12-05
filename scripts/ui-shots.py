@@ -245,6 +245,14 @@ def prepare_simulator(platform, args, cleanup):
     return udid, {"device": name, "os": os_, "udid": udid, "landscape": landscape, "build": build_info(app)}
 
 
+def pane_selection(platform, r):
+    """Buchungslisten mit Inspektor-Spalte (macOS, iPad) zeigen immer dieselbe Buchung darin, nicht je nach Plattform eine oder keine.
+    Auf dem iPhone öffnete `--pick` den Inspektor als Sheet über der Liste, dort bleibt es ohne."""
+    if platform in ("macos", "ipad") and r["kind"] == "main" and r["focus"] in ("list", "header") and "--pick" not in r["launch"]:
+        return ["--pick", "rewe"]
+    return []
+
+
 def capture(platform, args):
     modes = list(dict.fromkeys(args.modes.split(",")))
     if not set(modes) <= set(MODES):
@@ -254,7 +262,7 @@ def capture(platform, args):
     if not chosen:
         print(f"keine Zeile für {platform} passt zu --only {args.only!r}", file=sys.stderr)
         return 1
-    todo = [dict(r, launch=r["launch"] + args.arg) if r["launch"] else r for r in chosen if r["launch"]]
+    todo = [dict(r, launch=r["launch"] + pane_selection(platform, r) + args.arg) if r["launch"] else r for r in chosen if r["launch"]]
     skipped = [f"{r['kind']}-{r['view']}" for r in chosen if not r["launch"]]
     if not todo:
         print(f"keine Zeile mit Startweg passt zu --only {args.only!r} (ohne Startweg: {', '.join(skipped)})", file=sys.stderr)

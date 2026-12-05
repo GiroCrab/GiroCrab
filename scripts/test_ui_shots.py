@@ -296,6 +296,13 @@ class PageTests(Base):
         self.assertIn("--view belege --surface-style neutral --window-width 1440", log[0])
         self.assertEqual(m["shots"][0]["launch"][-2:], ["--surface-style", "neutral"])
 
+    def test_lists_with_an_inspector_column_show_the_same_booking_on_every_platform(self):
+        _, m, log = self.mac("--only", "main-bookings", "--modes", "light", env={"GOOD": "1"})
+        self.assertIn("--pick rewe", log[0])
+        self.assertEqual(m["shots"][0]["launch"][-2:], ["--pick", "rewe"])
+        _, m, log = self.mac("--only", "main-documents", "--modes", "light", env={"GOOD": "1"})
+        self.assertNotIn("--pick", log[-1])  # Fenster ohne Buchungsliste: unverändert
+
     def test_extra_arguments_cannot_take_the_screenshot_path(self):
         self.out = os.path.join(self.d, "a")
         p, m, _ = self.mac("--only", "main-documents", "--arg=--screenshot", env={"GOOD": "1"})
