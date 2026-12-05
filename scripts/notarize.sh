@@ -3,7 +3,7 @@
 # and optionally archive & upload the iOS build to TestFlight / App Store Connect.
 #
 # Usage: scripts/notarize.sh [--upload <TAG> [--critical | --critical-below X.Y.Z]
-#                             [--rotate-key <account> | --lost-key <account>] | --nightly] [--ios] [--no-sync]
+#                             [--rotate-key <account> | --lost-key <account>] | --nightly] [--ios] [--no-sync] [--no-shots]
 #   --upload <TAG>  create/update GitHub release <TAG> with structured changelog and upload the
 #                   signed + notarized macOS disk image (GiroCrab-macOS-arm64.dmg)
 #                   vX.Y.Z          stable release
@@ -23,6 +23,8 @@
 #                   See docs/auto-updates.md ("Schlüsselwechsel").
 #   --no-sync       with --upload of a stable tag: skip the automatic
 #                   scripts/sync-docs-and-website.sh --push (README PR + girocrab.de commit)
+#   --no-shots      with --upload of a stable tag: skip scripts/release-site-shots.sh (re-shoots the README and
+#                   girocrab.de screenshots after larger UI changes since the previous stable tag, asks first)
 #   --nightly       move 'nightly' tag to HEAD, create/update rolling GitHub pre-release and upload the disk image
 #                   (bundle version <last v* tag's version>.<UTC timestamp>)
 # In-app updates: every run merges its item into the one signed appcast.xml on
@@ -60,6 +62,7 @@ IOS_MARKETING_VERSION="${IOS_MARKETING_VERSION:-0.9.0}"
 ROTATE_TO=""
 LOST_TO=""
 NO_SYNC=0
+NO_SHOTS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --upload)
@@ -84,6 +87,9 @@ while [ $# -gt 0 ]; do
     --no-sync)
       NO_SYNC=1
       shift ;;
+    --no-shots)
+      NO_SHOTS=1
+      shift ;;
     --rotate-key)
       ROTATE_TO="${2:-}"
       [ -n "$ROTATE_TO" ] || { echo "error: --rotate-key needs a new keychain account name" >&2; exit 2; }
@@ -95,7 +101,7 @@ while [ $# -gt 0 ]; do
     -h|--help)
       sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
       exit 0 ;;
-    *) echo "usage: $0 [--upload <TAG> [--critical | --critical-below X.Y.Z] [--rotate-key <account> | --lost-key <account>] | --nightly] [--ios] [--no-sync] (see --help)" >&2; exit 2 ;;
+    *) echo "usage: $0 [--upload <TAG> [--critical | --critical-below X.Y.Z] [--rotate-key <account> | --lost-key <account>] | --nightly] [--ios] [--no-sync] [--no-shots] (see --help)" >&2; exit 2 ;;
   esac
 done
 
@@ -729,9 +735,14 @@ if [ -n "$UPLOAD_TAG" ] && [[ "$UPLOAD_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; the
         git -C "$SITE_DIR" pull -q --ff-only \
           || echo "warning: $SITE_DIR could not be fast-forwarded – run 'git -C $SITE_DIR pull' by hand." >&2
       fi
-      echo "    Still manual on girocrab.de: new screenshots (img/screenshots/) and the icon, if they changed."
     fi
   fi
+  if [ "$NO_SHOTS" -eq 1 ]; then
+    echo "==> --no-shots: screenshots kept. Later: ./scripts/release-site-shots.sh $UPLOAD_TAG"
+  elif ! ./scripts/release-site-shots.sh "$UPLOAD_TAG"; then
+    echo "warning: screenshot update failed; the release itself is done. Retry: ./scripts/release-site-shots.sh $UPLOAD_TAG" >&2
+  fi
+  echo "    Still manual on girocrab.de: the icon, if it changed."
 fi
 
 echo "==> Done"
