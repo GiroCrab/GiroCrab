@@ -15,6 +15,7 @@ import uniffi.girocrab_core.CategorySource as CoreCategorySource
 import uniffi.girocrab_core.ConnectorKind as CoreConnector
 import uniffi.girocrab_core.FlowKind as CoreFlowKind
 import uniffi.girocrab_core.Holding as CoreHolding
+import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
 import uniffi.girocrab_core.Mandate as CoreMandate
 import uniffi.girocrab_core.MandateScheme as CoreMandateScheme
 import uniffi.girocrab_core.ManualLoan as CoreManualLoan
@@ -283,6 +284,11 @@ object VaultSnapshotMapper {
 
     /** Booking rows from a core call that returns them (`preview_rule`), for the rule editor. */
     fun previewRows(rows: List<CoreBooking>): List<Booking> = rows.map(::booking)
+
+    /** Die bekannten Empfänger des Kerns (#2401) unverändert in die App-Typen: Reihenfolge und
+     *  Verstecken entscheidet der Kern, nicht die App. */
+    fun knownRecipients(rows: List<CoreKnownRecipient>): List<KnownRecipient> =
+        rows.map { KnownRecipient(name = it.name, iban = it.iban, hidden = it.hidden) }
 
     private fun tag(row: CoreTag): Tag = Tag(
         id = row.id.toString(),
