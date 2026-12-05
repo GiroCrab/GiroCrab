@@ -6,7 +6,7 @@
   view       Name der Ansicht, je Art einmalig; bei `main` heißen die Bereiche wie die `MainColumn`-Fälle (AppModelTypes.swift)
   source     Swift-Datei in GiroCrabApp/Sources/GiroCrabUI, in der der Screen lebt
   launch     Startargumente nach `--demo-seed`, z. B. `--view geplant`; `-` = keiner
-  platforms  wo der Startweg funktioniert (bei `-`: wo es den Screen gibt)
+  platforms  wo der Startweg funktioniert (bei `-`: wo es den Screen gibt); ein `!` hinter einem Namen (`macos!`) heißt: den Screen gibt es nur dort
   test       XCUITest (läuft auf iPhone/iPad), der den Screen öffnet, oder `-`
   title      Name der Seite für Menschen (so heißt sie in der App oder im Menü)
   focus      Ausschnitt des macOS-Fensters für die Bildübersicht: window (ganz), list, inspector, header, sidebar
@@ -59,9 +59,11 @@ def table():
 def listing(platform, rank, as_json):
     out = []
     for _, (kind, view, source, launch, platforms, test, r, title, focus) in table():
-        if (platform and platform not in platforms.split(",")) or int(r) > rank:
+        names = [x.rstrip("!") for x in platforms.split(",")]
+        if (platform and platform not in names) or int(r) > rank:
             continue
-        out.append({"kind": kind, "rank": int(r), "view": view, "title": title, "focus": focus, "source": source, "platforms": platforms.split(","),
+        out.append({"kind": kind, "rank": int(r), "view": view, "title": title, "focus": focus, "source": source, "platforms": names,
+                    "exclusive": "!" in platforms,  # den Screen gibt es nur auf diesen Plattformen, nicht nur der Startweg
                     "source_path": f"GiroCrabApp/Sources/GiroCrabUI/{source}",
                     "launch": None if launch == "-" else ["--demo-seed"] + shlex.split(launch),
                     "test": None if test == "-" else test, "test_platforms": [] if test == "-" else ["ios", "ipados"]})
