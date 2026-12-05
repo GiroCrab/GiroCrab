@@ -106,6 +106,8 @@
 //! - 56: credit line of a card (#1143): `accounts.credit_limit_cents`, device-local.
 //! - 57: loan links on split parts (#2345): `loan_links.part_uuid` ('' = whole booking),
 //!   primary key `(transaction_id, part_uuid)`.
+//! - 58: loan terms (#2247): table `loan_conditions` (rate, repayment rate or monthly
+//!   payment, end of the fixed-rate period), stamped by `updated_ms`.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -179,6 +181,7 @@ const STEPS: &[Step] = &[
     Step::Hook(crate::crypto::unrounded_purchase_price), // 55 (#1836)
     Step::Hook(account_credit_limit), // 56 (#1143)
     Step::Hook(loan_link_parts), // 57 (#2345)
+    Step::Sql(crate::loans::conditions::SCHEMA), // 58 (#2247)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1445,7 +1448,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 57);
+        assert_eq!(SCHEMA_VERSION, 58);
     }
 
     /// #2164: step 49 adds the three account stamps at 0 and leaves the category roles of
