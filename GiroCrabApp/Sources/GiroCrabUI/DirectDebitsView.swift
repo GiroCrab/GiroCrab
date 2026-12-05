@@ -129,11 +129,12 @@ struct DirectDebitsView: View {
                         collectButton
                     }
                     VStack(alignment: .leading, spacing: 10) {
-                        accountPicker
+                        // import and export are rare: in a menu next to the account, so the
+                        // two main actions below keep their room
                         HStack(spacing: 12) {
-                            importButton
-                            exportButton
+                            accountPicker
                             Spacer(minLength: 0)
+                            transferMenu
                         }
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 12) {
@@ -210,6 +211,15 @@ struct DirectDebitsView: View {
     private var importButton: some View {
         Button("Importieren …", systemImage: "square.and.arrow.down") { showImporter = true }
             .help("CSV-Mitgliederliste oder SEPA-Lastschriftdatei (pain.008)")
+    }
+
+    private var transferMenu: some View {
+        Menu {
+            importButton
+            exportButton
+        } label: { Label("Importieren und Exportieren", systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
+            .menuIndicator(.hidden)
+            .fixedSize()
     }
 
     private var exportButton: some View {

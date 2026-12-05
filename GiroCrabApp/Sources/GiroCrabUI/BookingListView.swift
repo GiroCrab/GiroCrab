@@ -22,6 +22,10 @@ struct BookingStreamView: View {
 
     @Environment(AppModel.self) private var model
     @FocusState private var focused: Bool
+    #if os(iOS)
+    /// The scope picker uses the short names only where the width is short (iPhone, a narrow iPad window).
+    @Environment(\.horizontalSizeClass) private var scopeSizeClass
+    #endif
 
     var body: some View {
         @Bindable var model = model
@@ -286,7 +290,7 @@ struct BookingStreamView: View {
                     #if os(iOS)
                     // writes through `selectScope` like the macOS toolbar picker: a chosen category ends
                     Picker("Ansicht", selection: Binding(get: { scope.wrappedValue }, set: { model.selectScope($0) })) {
-                        ForEach(BookingScope.ordered, id: \.self) { Text($0.shortTitle).tag($0) }
+                        ForEach(BookingScope.ordered, id: \.self) { Text(scopeSizeClass == .compact ? $0.shortTitle : $0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     #endif
