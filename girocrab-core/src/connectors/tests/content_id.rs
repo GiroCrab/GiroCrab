@@ -1399,6 +1399,85 @@ fn copy_stays_when_its_refund_pairing_fits_no_part_of_the_split_moneymoney_row()
 }
 
 #[test]
+fn reference_without_end_to_end_id_first_still_keeps_two_named_payments_apart() {
+    // three documents give REF0001 to the same content: without end-to-end reference,
+    // then with E2E-A, then with E2E-B. The first is a repeat of one of them; A and B
+    // are two payments.
+    let (v, conn) = setup();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![])).unwrap();
+    let booking = |e2e: &str| {
+        let mut t = tx("2026-11-05", -4_990, "Stadtwerke");
+        t.purpose = "Abschlag Strom Vertrag 4711".into();
+        t.external_id = "camt:REF0001".into();
+        t.end_to_end_id = e2e.into();
+        t
+    };
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![booking(""), booking("E2E-A"), booking("E2E-B")]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 2);
+    let e2e = live_e2e(&v);
+    assert_eq!(e2e.len(), 2, "{e2e:?}");
+    assert!(e2e.contains(&"E2E-B".to_string()), "{e2e:?}");
+}
+
+#[test]
+fn copy_with_a_corrected_counterparty_stays() {
+    let (rows, copy) = copy_after(
+        "UPDATE transactions SET counterparty = 'Stadtwerke Musterstadt', text_ms = 1
+          WHERE external_id = ?1",
+        "",
+    );
+    assert!(rows.iter().any(|(id, _)| id == &copy), "{rows:?}");
+}
+
+#[test]
+fn copy_stays_when_its_refund_pairing_is_with_the_moneymoney_row_itself() {
+    // the MoneyMoney row is split into -49.90, +30.00 and -30.00; its +30.00 part refunds
+    // the copy. Folding would put both ends on the MoneyMoney row.
+    let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let copy = stored_copy(&v, &bank, "");
+    let id_of = |ext: &str| -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM transactions WHERE external_id = ?1",
+                [ext],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let keep = id_of("camt:REF0001");
+    {
+        let db = v.db().unwrap();
+        for (cents, uuid, position) in [
+            (-4_990, "part-1", 0),
+            (3_000, "part-2", 1),
+            (-3_000, "part-3", 2),
+        ] {
+            db.execute(
+                "INSERT INTO transaction_splits(transaction_id, amount_cents, uuid, position)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![keep, cents, uuid, position],
+            )
+            .unwrap();
+        }
+    }
+    v.link_refund(keep, "part-2".into(), id_of(&copy), String::new())
+        .unwrap();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    assert!(live(&v).iter().any(|(id, _)| id == &copy));
+    let links = v.refund_links(keep).unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].original_id, id_of(&copy));
+    assert!(!links[0].inactive);
+}
+
+#[test]
 fn end_to_end_ids_differing_in_case_are_different_payments() {
     let (s, rows) = delivered_with_e2e(
         "2026-11-04",

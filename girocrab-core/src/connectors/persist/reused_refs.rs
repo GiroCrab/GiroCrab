@@ -88,6 +88,21 @@ impl Ids {
             || iban_conflict(&self.creditor, &other.creditor)
     }
 
+    /// Takes over the values `other` names where this one is empty: a repeat that names
+    /// more says which payment it is, and a later delivery naming another value conflicts.
+    fn fill(&mut self, other: &Self) {
+        for (mine, theirs) in [
+            (&mut self.iban, &other.iban),
+            (&mut self.end_to_end, &other.end_to_end),
+            (&mut self.mandate, &other.mandate),
+            (&mut self.creditor, &other.creditor),
+        ] {
+            if mine.trim().is_empty() && !theirs.trim().is_empty() {
+                mine.clone_from(theirs);
+            }
+        }
+    }
+
     /// The same values, empty ones included: a row stored from this very delivery.
     fn same(&self, other: &Self) -> bool {
         squash(&self.iban) == squash(&other.iban)
@@ -231,8 +246,11 @@ pub(super) fn separate_reused_camt_refs(
         );
         let ids = Ids::of(t);
         let payments = allocated.entry(delivery.clone()).or_default();
-        let content_id = match payments.iter().find(|(other, _)| !ids.conflict(other)) {
-            Some((_, id)) => id.clone(),
+        let content_id = match payments.iter_mut().find(|(other, _)| !ids.conflict(other)) {
+            Some((known, id)) => {
+                known.fill(&ids);
+                id.clone()
+            }
             None => {
                 let id = occurrences
                     .entry(t.account_ref.clone())
@@ -247,8 +265,14 @@ pub(super) fn separate_reused_camt_refs(
         }
         let fetched = Content::of(&t.booking_date, t.amount_cents, &t.purpose);
         let key = (t.account_ref.clone(), t.external_id.clone());
-        let other = match first.get(&key) {
-            Some((earlier, earlier_ids)) => fetched.differs(earlier) || earlier_ids.conflict(&ids),
+        let other = match first.get_mut(&key) {
+            Some((earlier, earlier_ids)) => {
+                let other = fetched.differs(earlier) || earlier_ids.conflict(&ids);
+                if !other {
+                    earlier_ids.fill(&ids);
+                }
+                other
+            }
             None => {
                 let account_id = match account_ids.get(&t.account_ref) {
                     Some(id) => *id,
@@ -426,8 +450,9 @@ pub(super) fn separate_reused_camt_refs(
 /// that booking. The content id counts identical bookings of the fetch, so it is used
 /// only when the fetch has no other booking with this content; the copy must also hold
 /// the same counterparty IBAN and SEPA references, and no booking of this fetch may come
-/// under that id. Archived and deleted accounts are left alone, as `store_fetch` stores
-/// nothing for them.
+/// under that id. A copy whose counterparty or purpose the user corrected (`text_ms`)
+/// stays. Archived and deleted accounts are left alone, as `store_fetch` stores nothing
+/// for them.
 fn drop_copies_of_adopted(
     tx: &Connection,
     transactions: &[RemoteTransaction],
@@ -443,7 +468,8 @@ fn drop_copies_of_adopted(
         "SELECT id, booking_date, amount_cents, purpose,
                 counterparty_iban, end_to_end_id, mandate_id, creditor_id
            FROM transactions
-          WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL AND import_fp = ''",
+          WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL AND import_fp = ''
+            AND text_ms = 0",
     )?;
     // once per fetch: the ids per account and content, and the ids delivered
     let mut by_content: HashMap<(&str, String), HashSet<&str>> = HashMap::new();
