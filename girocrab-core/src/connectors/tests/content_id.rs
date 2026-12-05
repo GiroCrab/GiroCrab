@@ -751,6 +751,39 @@ fn payment_left_out_by_a_later_fetch_does_not_hide_a_new_one() {
     assert_eq!(e2e, ["B", "C", "D"]);
 }
 
+/// #2585 review: identical payments under two reused references, one stored
+/// without the counterparty IBAN the bank names later. Matching that IBAN must
+/// not give it the other payment's id: that one would be stored a second time.
+#[test]
+fn iban_named_later_does_not_take_the_id_of_another_payment() {
+    let (v, conn) = setup();
+    let booking = |r: &str, purpose: &str, e2e: &str, iban: &str| RemoteTransaction {
+        purpose: purpose.into(),
+        external_id: format!("camt:{r}"),
+        end_to_end_id: e2e.into(),
+        counterparty_iban: iban.into(),
+        ..tx("2026-12-02", -500, "Bank")
+    };
+    let first = |p1_iban: &str| {
+        fetch(vec![
+            booking("R", "Miete", "X", ""),
+            booking("R", "Entgelt", "", p1_iban),
+            booking("S", "Miete", "Y", ""),
+            booking("S", "Entgelt", "", "DE02120300000000202051"),
+        ])
+    };
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, first("")).unwrap();
+    assert_eq!(s.transactions_imported, 4);
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        first("DE02120300000000202051"),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 0, "both fees are known");
+}
+
 #[test]
 fn reference_of_a_stored_booking_keeps_the_new_one() {
     let (v, conn) = setup();
