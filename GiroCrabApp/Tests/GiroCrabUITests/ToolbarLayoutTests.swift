@@ -98,6 +98,23 @@ final class ToolbarLayoutTests: XCTestCase {
         XCTAssertTrue(try JSONDecoder().decode(ToolbarLayout.self, from: Data(json.utf8)).toolbarShown)
     }
 
+    func testLayoutStoredWithoutTheDirectionFlagShowsTheDirectionFilter() throws {
+        let json = #"{"showsScope":true,"leading":["sync"],"trailing":[]}"#
+        XCTAssertTrue(try JSONDecoder().decode(ToolbarLayout.self, from: Data(json.utf8)).showsDirection)
+    }
+
+    func testHidingTheDirectionFilterSurvivesSaveLoadAndRowEdits() {
+        var layout = ToolbarLayout.standard
+        layout.showsDirection = false
+        layout.save(to: defaults)
+        XCTAssertFalse(ToolbarLayout.load(from: defaults).showsDirection)
+        XCTAssertFalse(layout.hasStandardArrangement)
+        let rows = layout.listRows(oneGroup: false)
+        let edited = ToolbarLayout.from(rows: rows, shown: layout.shown, showsScope: true, showsDirection: false)
+        XCTAssertFalse(edited.showsDirection)
+        XCTAssertEqual(edited.leading, layout.leading)
+    }
+
     func testTakeoverWithoutItemsKeepsTheDefaultAndDeletesTheOldKey() {
         defaults.set(["TB Is Shown": 1], forKey: ToolbarLayout.legacyDefaultsKey)
         ToolbarLayout.migrateLegacy(in: defaults)
