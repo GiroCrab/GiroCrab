@@ -66,7 +66,8 @@ unter dem Händlernamen und die Kategorie im Zeilenkopf. Bei wenig Platz öffnet
 
 Der Saldo steht einmal pro Tag in der Tagesüberschrift. Den Zwischensaldo nach einer einzelnen Buchung nennt der Tooltip
 des Betrags („Saldo nach dieser Buchung: …“). Die Dichte Kompakt hat keine Tagesüberschriften und zeigt den Zwischensaldo
-deshalb weiter neben dem Betrag. iOS hat keine Tooltips und zeigt ihn in allen Dichten unter dem Betrag.
+deshalb weiter neben dem Betrag. Bei schmaler Buchungsspalte liest man den Zwischensaldo im Tooltip des Betrags.
+Die Kompaktzeile bekommt dafür keine zusätzliche Zeile. iOS hat keine Tooltips und zeigt den Saldo in allen Dichten unter dem Betrag.
 
 ## Problem melden (Redaktion)
 

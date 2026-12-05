@@ -22,6 +22,9 @@ struct BookingStreamView: View {
 
     @Environment(AppModel.self) private var model
     @FocusState private var focused: Bool
+    #if os(macOS)
+    @State private var bookingViewportWidth: CGFloat = .infinity
+    #endif
     #if os(iOS)
     /// The scope picker uses the short names only where the width is short (iPhone, a narrow iPad window).
     @Environment(\.horizontalSizeClass) private var scopeSizeClass
@@ -133,6 +136,8 @@ struct BookingStreamView: View {
                     .padding(.bottom, 14)
                     .frame(maxWidth: .infinity)
                     #if os(macOS)
+                    .environment(\.compactBookingWidth, bookingViewportWidth - scrollerInset
+                                 - (isNewBookings ? 2 * ViewLayout.streamRowInset : 0))
                     // One value, so the view re-runs only when a scroller comes or goes, not at every
                     // step of a resize or sidebar animation.
                     .onGeometryChange(for: CGFloat.self) { proxy in
@@ -141,6 +146,11 @@ struct BookingStreamView: View {
                     #endif
                 }
                 .coordinateSpace(name: StreamDayTracker.space)
+                #if os(macOS)
+                .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.width } action: { _, width in
+                    bookingViewportWidth = width
+                }
+                #endif
                 .onScrollPhaseChange { _, phase in scrollPhase = phase }
                 // Scrolled or dragged to the very end with bookings still missing: a jump past the
                 // rows that fetch the next page early, load the rest and stay at the end (#2372).
@@ -882,9 +892,40 @@ struct BookingRow: View {
     @Environment(\.hiddenCategoryChipAccounts) private var hiddenCategoryChipAccounts
 
     private var showsCategoryChip: Bool { !hiddenCategoryChipAccounts.contains(booking.accountId) }
+    #if os(macOS)
+    @Environment(\.compactBookingWidth) private var compactBookingWidth
+
+    private var compactColumns: CompactBookingColumns {
+        CompactBookingColumns(width: compactBookingWidth, scale: textScale, hasBalance: hasRunningBalanceColumn)
+    }
+
+    private var compactBalanceHelp: String? {
+        density == .compact && !compactColumns.showsBalance ? balanceHelp : nil
+    }
+    #endif
+
+    private var balanceHelp: String? {
+        balance.map { String(localized: "Saldo nach dieser Buchung: \(redaction.masking($0.text, .amounts))") }
+    }
 
     private var showsDetails: Bool {
         density.showsDetails(isActive: model.selectedBookingID == booking.id && !compactDetailsCollapsed)
+    }
+
+    private var categoryInSummary: Bool {
+        #if os(macOS)
+        density == .compact && showsCategoryChip && compactColumns.showsCategory
+        #else
+        false
+        #endif
+    }
+
+    private var wrapsMerchantName: Bool {
+        #if os(macOS)
+        showsDetails && density != .compact
+        #else
+        showsDetails
+        #endif
     }
 
     private var effectiveDensity: BookingDensity { showsDetails ? .spacious : density }
@@ -1168,7 +1209,7 @@ struct BookingRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     BookingRowText(booking.merchant.name.isEmpty ? booking.bookingText : booking.merchant.name,
-                                   prominent: true, wraps: showsDetails, onSingleClick: onTextSingleClick)
+                                   prominent: true, wraps: wrapsMerchantName, onSingleClick: onTextSingleClick)
                         .fixedSize(horizontal: false, vertical: true)
                         .layoutPriority(1)
                     if booking.documentCount > 0 {
@@ -1237,14 +1278,15 @@ struct BookingRow: View {
             }
             #if os(macOS)
             // Keep a readable start of the merchant name before showing a full category badge.
-            .frame(minWidth: density == .compact ? 64 * textScale : 0, maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: density == .compact ? compactColumns.merchantMinimum : 0,
+                   maxWidth: .infinity, alignment: .leading)
             #else
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             #endif
             .layoutPriority(0)
-            Spacer(minLength: isSingleLine ? 0 : 8)
             #if os(macOS)
-            if density == .compact, showsCategoryChip {
+            if density != .compact { Spacer(minLength: 8) }
+            if density == .compact, showsCategoryChip, compactColumns.showsCategory {
                 // The text column gives way first; the amount and icons keep their slots.
                 ViewThatFits(in: .horizontal) {
                     BookingCategoryLabel(booking: booking, asTag: true, onSelection: isSelected)
@@ -1275,6 +1317,7 @@ struct BookingRow: View {
             }
             .fixedSize()
             #else
+            Spacer(minLength: isSingleLine ? 0 : 8)
             HStack(spacing: 4) {
                 BookingNoteIndicator(booking: booking)
                     .bookingNoteOccupied()
@@ -1314,14 +1357,22 @@ struct BookingRow: View {
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(Capsule().fill(ref.isRefund ? Theme.inflowBadge : Theme.outflowBadge))
                         .lineLimit(1).fixedSize()
+                        #if os(macOS)
+                        .help(compactBalanceHelp ?? (ref.isRefund ? String(localized: "Gutschrift (Erstattung)") : String(localized: "Bestellung")))
+                        #else
                         .help(ref.isRefund ? "Gutschrift (Erstattung)" : "Bestellung")
+                        #endif
                         .accessibilityLabel(Text(verbatim: "\(ref.isRefund ? String(localized: "Erstattung") : String(localized: "Belastung")): \(redaction.masking(Money.format(abs(booking.amountCents), currency: booking.currency), .amounts))"))
                 } else {
                     // under a category or a scope only the parts that belong there (#1662)
                     AmountLabel(cents: booking.shownCents ?? booking.amountCents, currency: booking.currency)
                         .lineLimit(1)
                         .fixedSize()
-                        .help(isSingleLine ? "" : balance.map { String(localized: "Saldo nach dieser Buchung: \(redaction.masking($0.text, .amounts))") } ?? "")
+                        #if os(macOS)
+                        .help((density == .compact ? compactBalanceHelp : balanceHelp) ?? "")
+                        #else
+                        .help(isSingleLine ? "" : balanceHelp ?? "")
+                        #endif
                         .padding(.horizontal, booking.isPending ? 6 : 0)
                         .padding(.vertical, booking.isPending ? 2 : 0)
                         .overlay {
@@ -1346,18 +1397,18 @@ struct BookingRow: View {
             #endif
             .bookingNoteOccupied()
             #if os(macOS)
-            if density == .compact, hasRunningBalanceColumn {
+            if density == .compact, compactColumns.showsBalance {
                 // In lists with balances, pending and expanded rows reserve the same slot.
                 Group {
                     if showsRowBalance, let balance {
                         rowBalanceLabel(balance)
-                            .multilineTextAlignment(.trailing)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(1)
+                            .help("Saldo nach dieser Buchung: \(redaction.masking(balance.text, .amounts))")
                     } else {
                         Color.clear.frame(height: 0)
                     }
                 }
-                .frame(width: 84 * textScale, alignment: .trailing)
+                .frame(width: CompactBookingColumns.balanceWidth * textScale, alignment: .trailing)
                 .bookingNoteOccupied()
             }
             #endif
@@ -1370,7 +1421,7 @@ struct BookingRow: View {
         }
         if showsDetails {
             BookingInlineDetails(booking: booking, showsCategoryDropdown: showsCategoryChip,
-                                 categoryInSummary: density == .compact && showsCategoryChip,
+                                 categoryInSummary: categoryInSummary,
                                  onTextSingleClick: onTextSingleClick)
                 .padding(.top, 4)
                 .padding(.leading, detailInset)
@@ -1998,16 +2049,47 @@ private struct AccountChipLayout: Layout {
 }
 
 #if os(macOS)
+extension EnvironmentValues {
+    @Entry var compactBookingWidth: CGFloat = .infinity
+}
+
+/// Shared width budget for the compact list, including its selected row.
+struct CompactBookingColumns {
+    static let balanceWidth: CGFloat = 84
+    let width: CGFloat
+    let scale: CGFloat
+    let hasBalance: Bool
+
+    private var fixedWidth: CGFloat {
+        // Date, expanded signet, status slots and booked amount, with the
+        // four column gaps and the two gaps inside the status group.
+        (80 + 36 + 14 + 18 + 14 + BookingAmountColumn.width) * scale
+            + 2 * ViewLayout.streamRowInset + 4 * 8 + 2 * 4
+    }
+
+    var merchantMinimum: CGFloat { showsCategory || showsBalance ? 64 * scale : 0 }
+
+    var showsBalance: Bool {
+        hasBalance && width >= fixedWidth + (64 + Self.balanceWidth) * scale + 8
+    }
+
+    var showsCategory: Bool {
+        let balanceReservation = showsBalance ? Self.balanceWidth * scale + 8 : 0
+        return width >= fixedWidth + (64 + 24) * scale + balanceReservation + 8
+    }
+}
+
 /// A shared minimum for six integer digits plus sign, currency and badge padding.
 /// Keep the ideal width when a bigger amount needs more room in this row.
 struct BookingAmountColumn: ViewModifier {
+    static let width: CGFloat = 136
     @Environment(\.textScale) private var textScale
 
     func body(content: Content) -> some View {
         content
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .frame(minWidth: 136 * textScale, alignment: .trailing)
+            .frame(minWidth: Self.width * textScale, alignment: .trailing)
             .fixedSize(horizontal: true, vertical: false)
     }
 }

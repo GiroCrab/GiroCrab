@@ -61,6 +61,55 @@ final class BookingDensityTests: XCTestCase {
     }
 
     #if os(macOS)
+    func testCompactColumnsGiveUpOptionalWidthsBeforeTheAmount() {
+        let scale = AppTextSize.larger.scale
+        let narrow = CompactBookingColumns(width: 560, scale: scale, hasBalance: true)
+        XCTAssertFalse(narrow.showsBalance)
+        XCTAssertFalse(narrow.showsCategory)
+        XCTAssertEqual(narrow.merchantMinimum, 0)
+
+        let medium = CompactBookingColumns(width: 690, scale: scale, hasBalance: true)
+        XCTAssertTrue(medium.showsBalance)
+        XCTAssertFalse(medium.showsCategory)
+        XCTAssertGreaterThan(medium.merchantMinimum, 0)
+
+        let wide = CompactBookingColumns(width: 850, scale: scale, hasBalance: true)
+        XCTAssertTrue(wide.showsBalance)
+        XCTAssertTrue(wide.showsCategory)
+        let withoutBalance = CompactBookingColumns(width: 850, scale: scale, hasBalance: false)
+        XCTAssertFalse(withoutBalance.showsBalance)
+        XCTAssertTrue(withoutBalance.showsCategory)
+    }
+
+    func testCompactBalanceFallbackLeavesTheBookedAmountVisible() throws {
+        let domain = "CompactBookingBalance.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(BookingDensity.compact.rawValue, forKey: BookingDensity.defaultsKey)
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
+        booking.shownCents = nil
+        booking.amountCents = 12_345
+        model.selectedBookingID = booking.id
+        let balance = RunningBalance(cents: 23_456, currency: booking.currency)
+
+        func trailingPixels(width: CGFloat, showsBalance: Bool) throws -> Data {
+            let row = BookingRow(booking: booking, balance: showsBalance ? balance : nil,
+                                 hasRunningBalanceColumn: showsBalance)
+                .environment(model).listSettingsEnvironment().defaultAppStorage(defaults)
+                .environment(\.compactBookingWidth, width).appTextSize(.larger).frame(width: width)
+            let image = try XCTUnwrap(ImageRenderer(content: row).cgImage)
+            let crop = try XCTUnwrap(image.cropping(to: CGRect(x: image.width - 180, y: 0, width: 180, height: 36)))
+            return try XCTUnwrap(NSBitmapImageRep(cgImage: crop).representation(using: .png, properties: [:]))
+        }
+
+        let narrowAmount = try trailingPixels(width: 560, showsBalance: false)
+        XCTAssertEqual(try trailingPixels(width: 560, showsBalance: true), narrowAmount)
+        XCTAssertNotEqual(try trailingPixels(width: 850, showsBalance: true), try trailingPixels(width: 850, showsBalance: false))
+        booking.amountCents = 0
+        XCTAssertNotEqual(try trailingPixels(width: 560, showsBalance: true), narrowAmount)
+    }
+
     func testSixDigitAmountsShareAColumnAndExceptionalAmountsStayWhole() {
         for size in AppTextSize.allCases {
             for currency in ["EUR", "CHF", "JPY"] {
