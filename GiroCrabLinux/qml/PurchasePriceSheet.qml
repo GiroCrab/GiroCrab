@@ -33,6 +33,8 @@ Sheet {
 
     function save() {
         if (cents === null || !request) return
+        // Unchanged: the core would clear the bank's profit/loss of this position until the next fetch.
+        if (cents === Math.max(request.currentCents, 0)) { close(); return }
         try {
             AppModel.core("set_holding_purchase_price", { account_id: request.accountId, isin: request.isin,
                                                           wkn: request.wkn, purchase_price_cents: cents })
