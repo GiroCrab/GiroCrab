@@ -1992,6 +1992,9 @@ pub(crate) fn merge_synced_twin(
     else {
         return Ok(false);
     };
+    if !loan_link_kept(conn, bank_id, mm_id)? {
+        return Ok(false);
+    }
     // The twin continues under the bank's external id; the deleted copy
     // keeps the twin's old MoneyMoney id as a tombstone, so another device
     // still holding that row deletes it on merge. (account, external_id) is
@@ -2022,6 +2025,22 @@ pub(crate) fn merge_synced_twin(
     Ok(true)
 }
 
+/// A loan link of the bank row `dup` survives its removal only when `keep` is linked to
+/// the same loan: a loan rule may match the bank's text of `dup` alone (the MoneyMoney
+/// row keeps its own purpose), and the payment would drop out of the loan balance.
+/// Links the user set already keep `dup` ([`UNTOUCHED_BANK_ROW_SQL`]).
+fn loan_link_kept(conn: &Connection, dup: i64, keep: i64) -> CoreResult<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT NOT EXISTS (SELECT 1 FROM loan_links d
+                                 WHERE d.transaction_id = ?1
+                                   AND NOT EXISTS (SELECT 1 FROM loan_links k
+                                                    WHERE k.transaction_id = ?2
+                                                      AND k.loan_account_id = d.loan_account_id))",
+        )?
+        .query_row([dup, keep], |r| r.get(0))?)
+}
+
 /// Repair of a bank booking `dup_id` that a fetch stored a second time beside the
 /// adopted MoneyMoney row `keep_id`, which already holds the bank's id. An untouched copy
 /// ([`UNTOUCHED_BANK_ROW_SQL`]) hands its refund pairing, receipt links and tags to `keep_id` and
@@ -2036,6 +2055,7 @@ pub(crate) fn drop_untouched_duplicate(
     if !conn
         .prepare_cached(UNTOUCHED_BANK_ROW_SQL)?
         .exists([dup_id])?
+        || !loan_link_kept(conn, dup_id, keep_id)?
     {
         return Ok(false);
     }

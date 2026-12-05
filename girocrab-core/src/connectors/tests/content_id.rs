@@ -1129,3 +1129,90 @@ fn copy_stays_while_the_fetch_has_an_identical_booking() {
     assert!(live_ids.contains(&id), "{:?}", live(&v));
     assert_eq!(live(&v).len(), 2);
 }
+
+/// The adopted row names end-to-end reference `stored`; the bank then delivers a booking
+/// under the same reference, with `day`, `purpose` and end-to-end reference `fetched`.
+fn delivered_with_e2e(
+    mm_day: &str,
+    day: &str,
+    purpose: &str,
+    stored: &str,
+    fetched: &str,
+) -> (SyncSummary, usize) {
+    let (v, conn, _) = adopted(mm_day, "Abschlag Strom Vertrag 4711");
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET end_to_end_id = ?1 WHERE external_id = 'camt:REF0001'",
+            [stored],
+        )
+        .unwrap();
+    let mut other = tx(day, -4_990, "Stadtwerke");
+    other.external_id = "camt:REF0001".into();
+    other.purpose = purpose.into();
+    other.end_to_end_id = fetched.into();
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![other])).unwrap();
+    (s, live(&v).len())
+}
+
+#[test]
+fn reused_reference_with_the_same_content_and_another_end_to_end_id_keeps_both() {
+    // MoneyMoney row and delivery agree in day, amount and purpose
+    let (s, rows) = delivered_with_e2e(
+        "2026-11-05",
+        "2026-11-05",
+        "Abschlag Strom Vertrag 4711",
+        "E2E-A",
+        "E2E-B",
+    );
+    assert_eq!((s.transactions_imported, rows), (1, 2));
+}
+
+#[test]
+fn end_to_end_ids_differing_in_case_are_different_payments() {
+    let (s, rows) = delivered_with_e2e(
+        "2026-11-04",
+        "2026-11-05",
+        "Abschlag Strom Vertrag 4711",
+        "E2E-A",
+        "e2e-a",
+    );
+    assert_eq!((s.transactions_imported, rows), (1, 2));
+}
+
+/// The copy carries a rule-made link to a loan; `keep_linked` links the MoneyMoney row
+/// to the same loan too. Returns whether the copy is still live after the next fetch.
+fn copy_with_rule_loan_link(keep_linked: bool) -> bool {
+    let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let copy = stored_copy(&v, &bank, "");
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO loan_links(transaction_id, loan_account_id, source)
+             SELECT id, account_id, 'rule' FROM transactions WHERE external_id = ?1",
+            [copy.as_str()],
+        )
+        .unwrap();
+        if keep_linked {
+            db.execute(
+                "INSERT INTO loan_links(transaction_id, loan_account_id, source)
+                 SELECT id, account_id, 'rule' FROM transactions
+                  WHERE external_id = 'camt:REF0001'",
+                [],
+            )
+            .unwrap();
+        }
+    }
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    live(&v).iter().any(|(id, _)| id == &copy)
+}
+
+#[test]
+fn copy_keeps_a_rule_loan_link_the_moneymoney_row_lacks() {
+    assert!(copy_with_rule_loan_link(false));
+}
+
+#[test]
+fn copy_goes_when_the_moneymoney_row_has_the_same_loan() {
+    assert!(!copy_with_rule_loan_link(true));
+}

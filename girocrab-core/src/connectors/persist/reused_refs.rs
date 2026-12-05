@@ -62,6 +62,8 @@ impl Content {
 
 /// What a booking names of its own: counterparty IBAN and SEPA references. Both sides
 /// naming one and differing are different payments, as in [`iban_conflict`] (#1715).
+/// The end-to-end reference is compared exactly (trimmed), as the import does
+/// (`e2e_differs`); IBAN, mandate and creditor id without spaces and case.
 #[derive(Clone)]
 struct Ids {
     iban: String,
@@ -81,8 +83,9 @@ impl Ids {
     }
 
     fn conflict(&self, other: &Self) -> bool {
+        let (a, b) = (self.end_to_end.trim(), other.end_to_end.trim());
         iban_conflict(&self.iban, &other.iban)
-            || iban_conflict(&self.end_to_end, &other.end_to_end)
+            || (!a.is_empty() && !b.is_empty() && a != b)
             || iban_conflict(&self.mandate, &other.mandate)
             || iban_conflict(&self.creditor, &other.creditor)
     }
@@ -90,7 +93,7 @@ impl Ids {
     /// The same values, empty ones included: a row stored from this very delivery.
     fn same(&self, other: &Self) -> bool {
         squash(&self.iban) == squash(&other.iban)
-            && squash(&self.end_to_end) == squash(&other.end_to_end)
+            && self.end_to_end.trim() == other.end_to_end.trim()
             && squash(&self.mandate) == squash(&other.mandate)
             && squash(&self.creditor) == squash(&other.creditor)
     }
@@ -307,7 +310,12 @@ pub(super) fn separate_reused_camt_refs(
                         first.insert(key, fetched);
                         false
                     }
-                    (Some(row), _) if fetched.differs(&row.content) => {
+                    // also with the same content: an adopted MoneyMoney row that names another
+                    // counterparty IBAN or SEPA reference is another payment
+                    (Some(row), _)
+                        if fetched.differs(&row.content)
+                            || (row.imported && row.ids.conflict(&ids)) =>
+                    {
                         displaced.push((key.0, key.1, row));
                         true
                     }
@@ -428,16 +436,22 @@ fn drop_copies_of_adopted(
            FROM transactions
           WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL AND import_fp = ''",
     )?;
+    // once per fetch: the ids per account and content, and the ids delivered
+    let mut by_content: HashMap<(&str, String), HashSet<&str>> = HashMap::new();
+    let mut delivered: HashSet<(&str, &str)> = HashSet::new();
+    for t in transactions {
+        by_content
+            .entry((t.account_ref.as_str(), t.content_key()))
+            .or_default()
+            .insert(t.external_id.as_str());
+        delivered.insert((t.account_ref.as_str(), t.external_id.as_str()));
+    }
     for a in adopted {
-        let same_content: HashSet<&str> = transactions
-            .iter()
-            .filter(|t| t.account_ref == a.account_ref && t.content_key() == a.content_key)
-            .map(|t| t.external_id.as_str())
-            .collect();
-        if same_content.len() != 1
-            || transactions
-                .iter()
-                .any(|t| t.account_ref == a.account_ref && t.external_id == a.content_id)
+        let same_content = by_content
+            .get(&(a.account_ref.as_str(), a.content_key.clone()))
+            .map_or(0, HashSet::len);
+        if same_content != 1
+            || delivered.contains(&(a.account_ref.as_str(), a.content_id.as_str()))
             || !open.query_row([a.account_id], |r| r.get::<_, bool>(0))?
         {
             continue;
