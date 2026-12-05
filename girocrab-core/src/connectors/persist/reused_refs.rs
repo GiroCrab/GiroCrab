@@ -18,8 +18,9 @@ struct Content {
     booking_date: String,
     amount_cents: i64,
     purpose: String,
-    /// The purpose is clean text. A stored one with mojibake is healed by the
-    /// next fetch ([`refresh_existing`]), so it does not count as other text.
+    /// The purpose is clean text from the bank. A stored one with mojibake is
+    /// healed by the next fetch ([`refresh_existing`]), and one the user edited
+    /// (`text_ms`) is not the bank's (#2429), so neither counts as other text.
     clean: bool,
 }
 
@@ -74,7 +75,7 @@ pub(super) fn separate_reused_camt_refs(
         "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
     )?;
     let mut stored = tx.prepare_cached(
-        "SELECT booking_date, amount_cents, purpose, counterparty FROM transactions
+        "SELECT booking_date, amount_cents, purpose, counterparty, text_ms FROM transactions
           WHERE account_id = ?1 AND external_id = ?2",
     )?;
     let mut account_ids: HashMap<String, Option<i64>> = HashMap::new();
@@ -140,14 +141,13 @@ pub(super) fn separate_reused_camt_refs(
                 let row = match account_id {
                     Some(id) => stored
                         .query_row(params![id, t.external_id], |r| {
-                            Ok((
-                                Content::of(
-                                    &r.get::<_, String>(0)?,
-                                    r.get(1)?,
-                                    &r.get::<_, String>(2)?,
-                                ),
-                                r.get::<_, String>(3)?,
-                            ))
+                            let mut row = Content::of(
+                                &r.get::<_, String>(0)?,
+                                r.get(1)?,
+                                &r.get::<_, String>(2)?,
+                            );
+                            row.clean &= r.get::<_, i64>(4)? == 0;
+                            Ok((row, r.get::<_, String>(3)?))
                         })
                         .optional()?,
                     None => None,

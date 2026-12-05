@@ -788,3 +788,69 @@ fn repeated_delivery_does_not_shift_the_ids_of_identical_bookings() {
     assert_eq!(s.transactions_imported, 0);
     assert_eq!(ext_ids(&v).len(), 4);
 }
+
+/// The text editor of the booking details on the only stored booking.
+fn edit_purpose(v: &Vault, purpose: &str) {
+    let id: i64 = v
+        .db()
+        .unwrap()
+        .query_row("SELECT id FROM transactions", [], |r| r.get(0))
+        .unwrap();
+    v.update_transaction_text(id, "Vermieter".into(), purpose.into())
+        .unwrap();
+}
+
+/// A purpose the user edited is not the bank's text (#2429): the booking the bank delivers again
+/// under its reference stays one, and a later booking under the reference is still stored.
+#[test]
+fn edited_purpose_does_not_store_the_booking_again() {
+    let (v, conn) = setup();
+    let rent = |date: &str| RemoteTransaction {
+        purpose: "Miete".into(),
+        external_id: "camt:REF1".into(),
+        ..tx(date, -90_000, "Vermieter")
+    };
+    let nov = || fetch(vec![rent("2026-11-01")]);
+    store_fetch(&v, ConnectorKind::Comdirect, conn, nov()).unwrap();
+    edit_purpose(&v, "Wohnung November");
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, nov()).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    let purpose: String = v
+        .db()
+        .unwrap()
+        .query_row("SELECT purpose FROM transactions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(purpose, "Wohnung November");
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![rent("2026-12-01")]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
+/// #2429 when a fetch reaching further back gives the reference to an older booking: the edited
+/// booking, now delivered under its content id, still gets its reference back.
+#[test]
+fn edited_booking_gets_its_reference_back() {
+    let (v, conn) = setup();
+    let rent = |date: &str| RemoteTransaction {
+        purpose: "Miete".into(),
+        ..tx(date, -90_000, "Vermieter")
+    };
+    let mut dec = rent("2026-12-01");
+    dec.external_id = "camt:REF1".into();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![dec])).unwrap();
+    edit_purpose(&v, "Wohnung Dezember");
+    let mut nov = rent("2026-11-01");
+    nov.external_id = "camt:REF1".into();
+    let mut dec = rent("2026-12-01");
+    dec.external_id = dec.content_id(0);
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![nov, dec])).unwrap();
+    // only November is new
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
