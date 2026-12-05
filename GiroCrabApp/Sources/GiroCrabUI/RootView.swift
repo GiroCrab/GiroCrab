@@ -977,9 +977,15 @@ struct MainSplitView: View {
             Button("Abbrechen", role: .cancel) { model.splitCategoryRequest = nil }
         } message: { r in
             let name = model.categories.first { $0.id == r.categoryID }?.name ?? ""
-            Text(r.bookings.count == 1
-                ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt."), name)
-                : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt."), r.splitCount, r.bookings.count, name))
+            if r.hasPartLoanLinks {
+                Text(r.bookings.count == 1
+                    ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird die Aufteilung samt Darlehenszuordnung entfernt."), name)
+                    : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird ihre Aufteilung samt Darlehenszuordnung entfernt."), r.splitCount, r.bookings.count, name))
+            } else {
+                Text(r.bookings.count == 1
+                    ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt."), name)
+                    : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt."), r.splitCount, r.bookings.count, name))
+            }
         }
         .alert("Stornierung nicht bestätigt", isPresented: Binding(get: { model.transferCancelNotice != nil }, set: { if !$0 { model.transferCancelNotice = nil } })) {
             Button("Status erneut prüfen") { model.recheckTransferCancel() }

@@ -2113,6 +2113,7 @@ vault_methods! {
     list_manual_loans() list_loan_links() create_manual_loan(setup)
     update_manual_loan(account_id, setup) preview_manual_loan(account_id, setup, limit)
     set_booking_loan(transaction_id, loan_account_id)
+    set_split_part_loan(transaction_id, part_uuid, loan_account_id)
     set_account_opening_balance(account_id, cents, date)
     preview_account_opening_balance(account_id, date)
     // --- documents ---
@@ -3981,6 +3982,73 @@ mod tests {
             json!({ "account_id": id, "setup": setup }),
         );
         assert!(call("list_loan_links", json!({})).is_array());
+        // #2345: split-part loan link round-trip through Linux JSON dispatch
+        let page = call(
+            "list_transactions",
+            json!({ "filter": girocrab_core::models::BookingFilter {
+                direction: girocrab_core::models::BookingDirection::Expense,
+                limit: 50,
+                ..Default::default()
+            } }),
+        );
+        let b = page["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| {
+                !t["is_pending"].as_bool().unwrap_or(false)
+                    && t["currency"] == "EUR"
+                    && t["amount_cents"].as_i64().unwrap_or(0) <= -200
+                    && t["split_count"] == 0
+            })
+            .unwrap();
+        let tx_id = b["id"].as_i64().unwrap();
+        let amount = b["amount_cents"].as_i64().unwrap();
+        let half = amount / 2;
+        call(
+            "set_transaction_splits",
+            json!({
+                "transaction_id": tx_id,
+                "splits": [
+                    { "uuid": null, "category_id": null, "amount_cents": half, "note": "Darlehensteil" },
+                    { "uuid": null, "category_id": null, "amount_cents": amount - half, "note": "Rest" },
+                ],
+            }),
+        );
+        let splits = call(
+            "list_transaction_splits",
+            json!({ "transaction_id": tx_id }),
+        );
+        let part_uuid = splits[0]["uuid"].as_str().unwrap().to_string();
+        call(
+            "set_split_part_loan",
+            json!({ "transaction_id": tx_id, "part_uuid": part_uuid, "loan_account_id": id }),
+        );
+        let loan_page = call(
+            "list_transactions",
+            json!({ "filter": girocrab_core::models::BookingFilter {
+                account_ids: vec![id.as_i64().unwrap()],
+                limit: 20,
+                ..Default::default()
+            } }),
+        );
+        let pulled = loan_page["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == json!(tx_id))
+            .unwrap();
+        assert_eq!(pulled["shown_cents"], json!(half));
+        assert_eq!(pulled["parts"][0]["uuid"], json!(part_uuid));
+        assert_eq!(pulled["parts"][0]["loan_account_id"], id);
+        call(
+            "set_split_part_loan",
+            json!({ "transaction_id": tx_id, "part_uuid": part_uuid, "loan_account_id": null }),
+        );
+        call(
+            "set_transaction_splits",
+            json!({ "transaction_id": tx_id, "splits": [] }),
+        );
 
         let accounts = call("list_accounts", json!({}));
         let derived = accounts

@@ -59,7 +59,11 @@ impl Vault {
         let db = self.db()?;
         // Ids and shares of the filter, then one pass over the tag links: no lookup of a
         // booking row per link (that read ~200 ms on 41k bookings with a third tagged).
-        let kept = if filters_by_class(&filter) {
+        // Loan views also take `kept_shares` so split bookings count only their linked part(s)
+        // and loan + category filters check that the same part matches (#2345).
+        let kept = if filters_by_class(&filter)
+            || crate::vault::bookings::has_loan_account(&db, &filter.account_ids)?
+        {
             self.kept_shares(&db, &filter)?
         } else {
             let (cte, where_sql, args, share_sql) = self.filter_clauses(&db, &filter)?;

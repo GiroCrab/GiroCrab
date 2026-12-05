@@ -488,6 +488,7 @@ impl Vault {
                         "DELETE FROM transaction_splits WHERE transaction_id = ?1",
                         rusqlite::params![id],
                     )?;
+                    crate::planning::enforce_split_rules_for(&tx, id)?;
                 }
                 // Keep the original stable booking key (also used by sync and
                 // attachments); store_fetch must recognise this as the same row.

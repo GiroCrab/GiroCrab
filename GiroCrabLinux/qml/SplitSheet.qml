@@ -30,6 +30,8 @@ Sheet {
     property int focusUid: -1
     /// The part the share buttons fill: the one typed in last, else the last part.
     property int pickUid: -1
+    /// Removing a split whose parts carry loan links asks first (#2345).
+    property bool confirmRemoveSplit: false
     visible: booking !== null
     sheetWidth: 600
     padding: 22
@@ -63,7 +65,7 @@ Sheet {
     function part(categoryID, amount, note, uuid) { return { uid: nextUid++, uuid: uuid || null, categoryID: categoryID, amount: amount, note: note } }
 
     onAboutToShow: {
-        ready = false; error = ""; hasSplits = false; storedPartsDiffer = false; ignoredShare = ""; parts = []
+        ready = false; error = ""; hasSplits = false; storedPartsDiffer = false; ignoredShare = ""; confirmRemoveSplit = false; parts = []
         const b = booking
         AppModel.splitEditorData(b, data => {
             if (sheet.booking !== b) return
@@ -256,11 +258,30 @@ Sheet {
                 visible: sheet.hasSplits
                 text: qsTr("Aufteilung aufheben")
                 palette.buttonText: Theme.negative
-                onClicked: { sheet.error = AppModel.saveSplits([], sheet.booking); if (sheet.error === "") sheet.close() }
+                onClicked: {
+                    if (AppModel.hasPartLoanLinks(sheet.booking)) {
+                        sheet.confirmRemoveSplit = true
+                    } else {
+                        sheet.error = AppModel.saveSplits([], sheet.booking)
+                        if (sheet.error === "") sheet.close()
+                    }
+                }
             }
             Item { Layout.fillWidth: true }
             Button { text: qsTr("Abbrechen"); onClicked: sheet.close() }
             Button { text: qsTr("Speichern"); highlighted: true; enabled: sheet.valid; onClicked: sheet.save() }
+        }
+    }
+    ConfirmDialog {
+        visible: sheet.confirmRemoveSplit
+        parent: Overlay.overlay
+        onClosed: sheet.confirmRemoveSplit = false
+        heading: qsTr("Aufteilung entfernen?")
+        message: qsTr("Mindestens ein Teil dieser Buchung ist einem Darlehen zugeordnet. Wenn Sie die Aufteilung aufheben, fällt die Darlehenszuordnung weg.")
+        actionTitle: qsTr("Aufteilung aufheben")
+        onConfirmed: {
+            sheet.error = AppModel.saveSplits([], sheet.booking)
+            if (sheet.error === "") sheet.close()
         }
     }
 }

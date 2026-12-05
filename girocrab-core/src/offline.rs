@@ -504,6 +504,7 @@ impl Vault {
         if loan_payments::is_mirrored(&tx, booking_id)? {
             loan_payments::reconcile(&tx)?;
         }
+        crate::loans::refresh_all(&tx)?;
         crate::opening_balance::refresh(&tx, account_id)?;
         tx.commit()?;
         Ok(())
