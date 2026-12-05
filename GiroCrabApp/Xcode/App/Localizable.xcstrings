@@ -3127,6 +3127,28 @@
         }
       }
     },
+    "API-Secret" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API secret"
+          }
+        }
+      }
+    },
+    "API-Secret im Tresor speichern" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Store API secret in Vault"
+          }
+        }
+      }
+    },
     "API-Signatur" : {
       "extractionState" : "manual",
       "localizations" : {
