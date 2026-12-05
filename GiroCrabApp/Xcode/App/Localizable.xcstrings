@@ -17973,6 +17973,17 @@
         }
       }
     },
+    "Gegenkonto „%@“ gehört zu Ihren eigenen Konten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The counterparty account „%@“ is one of your own accounts."
+          }
+        }
+      }
+    },
     "Gegenpartei" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35794,6 +35805,50 @@
         }
       }
     },
+    "Umbuchung erkannt: Der Betrag gleicht eine Kreditkartenabrechnung aus." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer detected: the amount settles a credit card statement."
+          }
+        }
+      }
+    },
+    "Umbuchung erkannt: Der Buchungstext deutet auf eine Übertragung zwischen eigenen Konten oder eine Abrechnung hin." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer detected: the booking text points to a transfer between own accounts or a settlement."
+          }
+        }
+      }
+    },
+    "Umbuchung erkannt: Die Buchung gehört zu einem ausgeblendeten Darlehen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer detected: the booking belongs to a hidden loan."
+          }
+        }
+      }
+    },
+    "Umbuchung erkannt: Die Gegenkonto-IBAN gehört zu einem eigenen Konto." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer detected: the counterparty IBAN belongs to one of your own accounts."
+          }
+        }
+      }
+    },
     "Umbuchung erkannt: Die Kategorie der Buchung zählt nicht als Einnahme oder Ausgabe." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35801,6 +35856,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Transfer detected: the booking's category does not count as income or expense."
+          }
+        }
+      }
+    },
+    "Umbuchung erkannt: Übertrag zwischen Ihrem Konto und einem Zahlungsdienst." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer detected: transfer between your account and a payment service."
           }
         }
       }
