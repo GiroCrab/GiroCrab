@@ -29,7 +29,7 @@ etf-core-msci-world	iShares Core MSCI World	core msci world|msci world usd	Etf	c
 etf-core-msci-em-imi	iShares Core MSCI EM IMI	core msci em imi|msci em imi	Etf	chart.line.uptrend.xyaxis	#1A1A1A	ishares.com	IE00BKM4GZ66	A111X9
 etf-core-stoxx-600	Amundi Core STOXX Europe 600	core stoxx europe 600|stoxx europe 600	Etf	chart.line.uptrend.xyaxis	#0F2B5B	amundi.com	LU0908500753	LYX0Q0
 etf-ftse-india	Franklin FTSE India	ftse india	Etf	chart.line.uptrend.xyaxis	#2A5CAA	franklintempleton.de	IE00BHZRQZ17	A2PB5L
-etf-ai-big-data	Xtrackers AI & Big Data	ai & big data|ai and big data|artificial intelligence & big data	Etf	chart.line.uptrend.xyaxis	#0B7FAB	dws.com	IE00BGV5VN51	A2N6LC
+etf-ai-big-data	Xtrackers AI & Big Data	ai & big data|ai and big data|artificial intelligence & big data	Etf	chart.line.uptrend.xyaxis	#0B7FAB	deutsche-am.com	IE00BGV5VN51	A2N6LC
 etf-ftse-all-world	Vanguard FTSE All-World	ftse all-world|ftse all world	Etf	chart.line.uptrend.xyaxis	#96151D	de.vanguard	IE00BK5BQT80	A2PKXG
 etf-core-sp500	iShares Core S&P 500	core s&p 500|s&p 500	Etf	chart.line.uptrend.xyaxis	#1A1A1A	ishares.com	IE00B5BMR087	A0YEDG
 crypto-bitcoin	Bitcoin	bitcoin| btc 	Crypto	bitcoinsign.circle	#F7931A	bitcoin.org
@@ -39,7 +39,7 @@ stock-bayer	Bayer	bayer |de000bay0017|bay001	Stock	chart.bar	#10384F	bayer.com	D
 # --- ETF issuers / brokers ---
 ishares	iShares	ishares	EtfIssuer	chart.line.uptrend.xyaxis	#1A1A1A	ishares.com
 blackrock	BlackRock	blackrock	EtfIssuer	chart.line.uptrend.xyaxis	#000000	blackrock.com
-xtrackers	Xtrackers	xtrackers|levler	EtfIssuer	chart.line.uptrend.xyaxis	#0B7FAB	dws.com
+xtrackers	Xtrackers	xtrackers|levler	EtfIssuer	chart.line.uptrend.xyaxis	#0B7FAB	deutsche-am.com
 vanguard	Vanguard	vanguard	EtfIssuer	chart.line.uptrend.xyaxis	#96151D	de.vanguard
 amundi	Amundi	amundi|lyxor	EtfIssuer	chart.line.uptrend.xyaxis	#0F2B5B	amundi.com
 spdr	SPDR (State Street)	spdr|state street global	EtfIssuer	chart.line.uptrend.xyaxis	#005EB8	ssga.com

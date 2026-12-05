@@ -266,7 +266,7 @@ mod tests {
             ("WisdomTree Europe High Dividend UCITS ETF", "wisdomtree.eu"),
             ("Deka DAX UCITS ETF", "deka.de"),
             ("UBS MSCI World UCITS ETF", "ubs.com"),
-            ("Levler EuroDefence Tech by Xtrackers UCITS ETF", "dws.com"),
+            ("Levler EuroDefence Tech by Xtrackers UCITS ETF", "deutsche-am.com"),
         ] {
             assert_eq!(d("", "", name).as_deref(), Some(domain), "{name}");
         }
@@ -283,7 +283,7 @@ mod tests {
         );
         assert_eq!(
             d("", "", "Xtrackers MSCI World Swap UCITS ETF 1C").as_deref(),
-            Some("dws.com")
+            Some("deutsche-am.com")
         );
         // by the ISIN of the securities table, whatever the name says
         assert_eq!(
