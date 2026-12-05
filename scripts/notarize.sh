@@ -210,7 +210,7 @@ generate_macos_notes() {
       [Pp]erf*) perfs+="${line}"$'\n' ;;
       *) fixes+="${line}"$'\n' ;;
     esac
-  done < <(git log "$range" --no-merges --pretty=format:'%H%x09%s')
+  done < <(git log "$range" --no-merges --pretty=tformat:'%H%x09%s')
   [ -n "$feats" ] && out+=$'\n#### ✨ Neue Funktionen\n'"$feats"
   [ -n "$perfs" ] && out+=$'\n#### ⚡ Performance\n'"$perfs"
   [ -n "$fixes" ] && out+=$'\n#### 🐛 Fehlerbehebungen\n'"$fixes"
