@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    BankConnector, Challenge, ChallengeKind, ChallengeResponse, ConnectContext, Documents,
-    FetchResult, Phase, RemoteAccount, RemoteTransaction,
+    BankConnector, Challenge, ChallengeKind, ChallengeResponse, ConnectContext, ContentIds,
+    Documents, FetchResult, Phase, RemoteAccount, RemoteTransaction,
 };
 use crate::{
     error::{CoreError, CoreResult},
@@ -32,6 +32,8 @@ const BASE: &str = "https://banking.easybank.de";
 const MAX_DAYS: i64 = 730;
 /// Without a fresh SCA the portal serves 90 days (PSD2).
 const NO_TAN_DAYS: i64 = 89;
+/// external_id prefix of pre-authorised card payments (holds, #2640).
+const HOLD_PREFIX: &str = "pending-hold-easybank-";
 /// Session cookies are recreated on every login; everything else (the
 /// browser-tracking cookie) is kept so the portal recognises GiroCrab.
 const SESSION_COOKIES: [&str; 6] = [
@@ -122,12 +124,15 @@ fn credit_limit(a: &Value, currency: &str) -> Option<i64> {
     crate::money::json_number_to_cents_rounded(amount).ok()
 }
 
-/// One booking; `None` for pending (pre-authorised) card payments, which the
-/// portal re-issues with a new id once they are booked.
-fn transaction(account_ref: &str, t: &Value) -> CoreResult<Option<RemoteTransaction>> {
-    if t["IsPending"].as_bool().unwrap_or(false) {
-        return Ok(None);
-    }
+/// A pre-authorised card payment: the booking list marks it with
+/// `TransactionType: "Pending"` (with `IsPending: false`), the dashboard with
+/// `IsPending: true` (#2640).
+fn is_pending(t: &Value) -> bool {
+    t["IsPending"].as_bool() == Some(true) || text(t, "TransactionType") == "Pending"
+}
+
+/// One booking or hold; `snapshot` gives holds their id.
+fn transaction(account_ref: &str, t: &Value) -> CoreResult<RemoteTransaction> {
     let booking_date = date(t, "PostingDate")
         .or_else(|| date(t, "TransactionDate"))
         .ok_or_else(invalid)?;
@@ -180,7 +185,7 @@ fn transaction(account_ref: &str, t: &Value) -> CoreResult<Option<RemoteTransact
     .find(|s| !s.is_empty())
     .unwrap_or("")
     .to_string();
-    Ok(Some(RemoteTransaction {
+    Ok(RemoteTransaction {
         account_ref: account_ref.into(),
         // `InternalID` is regenerated on every login (live-tested: a second
         // sync duplicated every booking) and the portal's reference numbers
@@ -200,11 +205,12 @@ fn transaction(account_ref: &str, t: &Value) -> CoreResult<Option<RemoteTransact
         purpose,
         booking_text,
         ..Default::default()
-    }))
+    })
 }
 
 /// Maps collected cards: `{ "version": 1, "cards": [ { "account": {…},
-/// "transactions": [ … ] } ] }` (field names as the portal returns them).
+/// "transactions": [ … ], "holds_incomplete": bool } ] }` (field names as the
+/// portal returns them; `holds_incomplete` is set by `fetch`).
 pub(crate) fn snapshot(json: &str) -> CoreResult<FetchResult> {
     let v: Value = serde_json::from_str(json).map_err(|_| invalid())?;
     if v["version"].as_u64() != Some(1) {
@@ -214,10 +220,18 @@ pub(crate) fn snapshot(json: &str) -> CoreResult<FetchResult> {
     let mut out = FetchResult::default();
     for card in cards {
         let acc = account(&card["account"])?;
+        let mut hold_ids = ContentIds::default();
         for t in card["transactions"].as_array().ok_or_else(invalid)? {
-            if let Some(tx) = transaction(&acc.external_ref, t)? {
-                out.transactions.push(tx);
+            let mut tx = transaction(&acc.external_ref, t)?;
+            // A hold has no posting date yet, so its content id changes once
+            // it is booked: as a hold it is replaced by the booking.
+            if is_pending(t) {
+                tx.external_id = format!("{HOLD_PREFIX}{}", hold_ids.next(&tx));
             }
+            out.transactions.push(tx);
+        }
+        if card["holds_incomplete"].as_bool() == Some(true) {
+            out.holds_incomplete.push(acc.external_ref.clone());
         }
         if let Some(cents) = credit_limit(&card["account"], &acc.currency) {
             out.credit_limits.push((acc.external_ref.clone(), cents));
@@ -227,6 +241,7 @@ pub(crate) fn snapshot(json: &str) -> CoreResult<FetchResult> {
     if out.accounts.is_empty() {
         return Err(invalid());
     }
+    out.hold_prefix = Some(HOLD_PREFIX.into());
     Ok(out)
 }
 
@@ -662,15 +677,21 @@ impl BankConnector for EasybankConnector {
             .filter(|a| !text(a, "Number").is_empty() && text(a, "AccountStatus") != "Closed")
         {
             let external = format!("card:{}", text(account, "Number"));
-            let days = days_since(ctx.since_for(&external));
-            let transactions = match self.bookings(account, days).await? {
-                Some(t) => t,
-                None => self
-                    .bookings(account, NO_TAN_DAYS)
-                    .await?
-                    .unwrap_or_default(),
+            // At least the window without OTP: the list must hold every open
+            // hold, `hold_prefix` removes the stored ones it lacks (#2640).
+            let days = days_since(ctx.since_for(&external)).max(NO_TAN_DAYS);
+            let (transactions, complete) = match self.bookings(account, days).await? {
+                Some(t) => (t, true),
+                None => match self.bookings(account, NO_TAN_DAYS).await? {
+                    Some(t) => (t, true),
+                    None => (Vec::new(), false),
+                },
             };
-            cards.push(json!({ "account": account, "transactions": transactions }));
+            cards.push(json!({
+                "account": account,
+                "transactions": transactions,
+                "holds_incomplete": !complete,
+            }));
         }
         let mut out = snapshot(&json!({ "version": 1, "cards": cards }).to_string())?;
         let due = ctx.documents.due_statements();
@@ -925,8 +946,16 @@ mod tests {
             (a.external_ref.as_str(), a.kind, a.balance_cents),
             ("card:1234567890", AccountKind::CreditCard, -12345)
         );
-        assert_eq!(r.transactions.len(), 3, "pending booking is skipped");
+        assert_eq!(r.transactions.len(), 4, "pending booking is a hold");
+        assert_eq!(r.hold_prefix.as_deref(), Some(HOLD_PREFIX));
+        assert!(r.holds_incomplete.is_empty());
         let t = &r.transactions;
+        assert!(t[3].external_id.starts_with(HOLD_PREFIX));
+        assert!(HOLD_PREFIX.starts_with("pending-"), "Booking.is_pending");
+        assert_eq!(
+            (t[3].booking_date.as_str(), t[3].amount_cents),
+            ("2026-11-12", -500)
+        );
         assert_eq!(t[0].amount_cents, -1999);
         assert_eq!(
             (t[0].booking_date.as_str(), t[0].value_date.as_str()),
@@ -936,7 +965,7 @@ mod tests {
         assert_eq!(t[0].purpose, "PAYPAL *BEISPIEL SHOP 0123 DE");
         assert_eq!(t[0].booking_text, "6107");
         assert!(
-            t.iter().all(|t| t.external_id.is_empty()),
+            t[..3].iter().all(|t| t.external_id.is_empty()),
             "content ids, not InternalID"
         );
         assert_eq!((t[1].amount_cents, t[1].currency.as_str()), (10000, "EUR"));
@@ -986,7 +1015,7 @@ mod tests {
             f["cards"][0]["account"]["CurrentCreditLimit"] = bad.clone();
             let r = snapshot(&f.to_string()).unwrap_or_else(|_| panic!("{bad}"));
             assert!(r.credit_limits.is_empty(), "{bad}");
-            assert_eq!(r.transactions.len(), 3, "{bad}");
+            assert_eq!(r.transactions.len(), 4, "{bad}");
         }
         // only the available amount: never taken as the line
         let mut f = fixture();
@@ -1090,8 +1119,72 @@ mod tests {
             .unwrap()
             .transactions_imported
         };
-        assert_eq!(store(&first), 3);
+        assert_eq!(store(&first), 4);
         assert_eq!(store(&second), 0, "same bookings, new ids → no duplicates");
+    }
+
+    /// #2640: the booking list marks a hold only by `TransactionType`.
+    #[test]
+    fn pending_transaction_type_is_a_hold_although_is_pending_is_false() {
+        let mut f = fixture();
+        let hold = &mut f["cards"][0]["transactions"][3];
+        hold["IsPending"] = json!(false);
+        hold["TransactionType"] = json!("Pending");
+        let r = snapshot(&f.to_string()).unwrap();
+        assert_eq!(r.transactions.len(), 4);
+        assert!(r.transactions[3].external_id.starts_with(HOLD_PREFIX));
+        assert!(r.transactions[..3].iter().all(|t| t.external_id.is_empty()));
+    }
+
+    #[test]
+    fn booked_hold_replaces_the_hold_and_an_incomplete_card_keeps_it() {
+        use crate::models::ConnectorKind;
+        let dir = crate::test_support::TempDir::new("easybank-hold");
+        let vault =
+            crate::vault::Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32])
+                .unwrap();
+        let card = vault
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        let hold = json!({"PostingDate": "0001-01-01T00:00:00+00:00",
+            "TransactionDate": "2026-11-12T08:00:00+00:00", "TransactionNature": "Debit",
+            "Amount": eur(5.0), "LocalCurrencyAmount": eur(5.0), "Description": "Café",
+            "MerchantName": "CAFE 01 MUSTERSTADT", "TransactionType": "Pending", "IsPending": false});
+        let mut booked = hold.clone();
+        booked["PostingDate"] = json!("2026-11-13T00:00:00+00:00");
+        booked["TransactionType"] = json!("Unbilled");
+        let store = |txs: Vec<Value>, incomplete: bool| {
+            let mut f = fixture();
+            f["cards"][0]["transactions"] = json!(txs);
+            f["cards"][0]["holds_incomplete"] = json!(incomplete);
+            super::super::store_fetch(
+                &vault,
+                ConnectorKind::Easybank,
+                card,
+                snapshot(&f.to_string()).unwrap(),
+            )
+            .unwrap();
+        };
+        let rows = || -> Vec<String> {
+            let db = vault.db().unwrap();
+            let mut q = db
+                .prepare("SELECT external_id FROM transactions WHERE deleted_ms IS NULL ORDER BY 1")
+                .unwrap();
+            q.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        store(vec![hold], false);
+        let r = rows();
+        assert!(r.len() == 1 && r[0].starts_with(HOLD_PREFIX), "{r:?}");
+        // OTP blocked the list: the hold stays
+        store(Vec::new(), true);
+        assert_eq!(rows(), r);
+        // booked: the hold is gone, the booking is there once
+        store(vec![booked], false);
+        let r = rows();
+        assert!(r.len() == 1 && !r[0].starts_with("pending-"), "{r:?}");
     }
 
     #[test]
