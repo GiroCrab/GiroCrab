@@ -1597,3 +1597,32 @@ fn edited_booking_gets_its_reference_back() {
     assert_eq!(s.transactions_imported, 1);
     assert_eq!(ext_ids(&v).len(), 2);
 }
+
+/// #2429: once the user edited the stored booking, its purpose no longer tells another payment
+/// under the reference apart, another end-to-end reference still does. The later fetch holds
+/// only the second payment.
+#[test]
+fn edited_booking_does_not_swallow_a_payment_with_another_end_to_end_id() {
+    let (v, conn) = setup();
+    let pay = |purpose: &str, e2e: &str| RemoteTransaction {
+        purpose: purpose.into(),
+        external_id: "camt:REF1".into(),
+        end_to_end_id: e2e.into(),
+        ..tx("2026-12-01", -90_000, "Vermieter")
+    };
+    let rent = || pay("Miete", "E2E-A");
+    let costs = || pay("Nebenkosten", "E2E-B");
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![rent()])).unwrap();
+    edit_purpose(&v, "Wohnung Dezember");
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![costs()])).unwrap();
+    assert_eq!(s.transactions_imported, 1);
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![rent(), costs()]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v).len(), 2);
+}

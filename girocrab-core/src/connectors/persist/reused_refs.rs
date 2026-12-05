@@ -123,6 +123,9 @@ struct StoredRow {
     imported: bool,
     /// Not deleted by the user.
     live: bool,
+    /// Counterparty or purpose edited by the user (`text_ms`): the purpose cannot
+    /// tell it from another booking, its counterparty IBAN and SEPA references still can.
+    edited: bool,
 }
 
 /// How a fetched booking fits the MoneyMoney row that took over its reference, smaller
@@ -293,13 +296,15 @@ pub(super) fn separate_reused_camt_refs(
                                 r.get(2)?,
                                 &r.get::<_, String>(3)?,
                             );
-                            content.clean &= r.get::<_, i64>(11)? == 0;
+                            let edited = r.get::<_, i64>(11)? != 0;
+                            content.clean &= !edited;
                             Ok(StoredRow {
                                 id: r.get(0)?,
                                 content,
                                 counterparty: r.get(4)?,
                                 imported: r.get(5)?,
                                 live: r.get(6)?,
+                                edited,
                                 ids: Ids {
                                     iban: r.get(7)?,
                                     end_to_end: r.get(8)?,
@@ -340,11 +345,11 @@ pub(super) fn separate_reused_camt_refs(
                         first.insert(key, (fetched, ids.clone()));
                         false
                     }
-                    // also with the same content: an adopted MoneyMoney row that names another
-                    // counterparty IBAN or SEPA reference is another payment
+                    // also with the same content: an adopted MoneyMoney row or an edited one that
+                    // names another counterparty IBAN or SEPA reference is another payment
                     (Some(row), _)
                         if fetched.differs(&row.content)
-                            || (row.imported && row.ids.conflict(&ids)) =>
+                            || ((row.imported || row.edited) && row.ids.conflict(&ids)) =>
                     {
                         displaced.push((key.0, key.1, row));
                         true
