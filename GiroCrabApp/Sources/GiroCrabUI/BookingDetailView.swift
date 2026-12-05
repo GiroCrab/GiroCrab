@@ -1086,6 +1086,16 @@ struct ReceiptControls: View {
     @Environment(AppModel.self) private var model
     let booking: Booking
 
+    @ViewBuilder private var pendingBadge: some View {
+        if booking.isPending {
+            Text("Vorgemerkt")
+                .appFont(.caption2, weight: .medium)
+                .foregroundStyle(Theme.warning)
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Theme.warning.opacity(0.16)))
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Divider()
@@ -1096,6 +1106,10 @@ struct ReceiptControls: View {
                         Text("Geprüft").appFont(.callout, weight: .medium)
                         Text(verbatim: "⇧⌘U").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
                             .accessibilityHidden(true)
+                        #if os(iOS)
+                        // the switch sits at the trailing edge here: the badge goes beside the label, not over the switch
+                        pendingBadge
+                        #endif
                     }
                 }
                 #if os(macOS)
@@ -1105,16 +1119,10 @@ struct ReceiptControls: View {
                 #endif
                 Spacer()
             }
+            #if os(macOS)
             // an overlay: the badge must not change the height, or the cards below move between bookings
-            .overlay(alignment: .trailing) {
-                if booking.isPending {
-                    Text("Vorgemerkt")
-                        .appFont(.caption2, weight: .medium)
-                        .foregroundStyle(Theme.warning)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Theme.warning.opacity(0.16)))
-                }
-            }
+            .overlay(alignment: .trailing) { pendingBadge }
+            #endif
             // two equal buttons with their symbols
             HStack(spacing: 8) {
                 Button { model.openSplit(booking) } label: {
