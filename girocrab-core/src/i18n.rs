@@ -2097,6 +2097,8 @@ fn english(de: &str) -> Option<&'static str> {
             "The interest rate must be between 0 and 30 %."
         }
         "Darlehen {0}" => "loan {0}",
+        "Teilbuchung {0}" => "split part {0}",
+        "Bitte eine Teilbuchung angeben." => "Please specify a split part.",
         "Buchungen eines Darlehenskontos lassen sich keinem anderen Darlehen zuordnen." => {
             "Transactions of a loan account can't be assigned to another loan."
         }

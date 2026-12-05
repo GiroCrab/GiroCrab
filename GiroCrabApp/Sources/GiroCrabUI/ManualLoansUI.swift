@@ -46,7 +46,7 @@ extension AppModel {
         guard let vault else { return }
         do {
             loanStore.loans = try vault.listManualLoans()
-            loanStore.linkByBooking = Dictionary(try vault.listLoanLinks().map { ($0.transactionId, $0) }, uniquingKeysWith: { a, _ in a })
+            loanStore.linkByBooking = Dictionary(try vault.listLoanLinks().filter { $0.partUuid.isEmpty }.map { ($0.transactionId, $0) }, uniquingKeysWith: { a, _ in a })
         } catch {
             errorMessage = describe(error)
         }
@@ -58,7 +58,7 @@ extension AppModel {
             guard let (loans, links) = try await vaultOffMain({ v in (try v.listManualLoans(), try v.listLoanLinks()) }),
                   !Task.isCancelled else { return }
             loanStore.loans = loans
-            loanStore.linkByBooking = Dictionary(links.map { ($0.transactionId, $0) }, uniquingKeysWith: { a, _ in a })
+            loanStore.linkByBooking = Dictionary(links.filter { $0.partUuid.isEmpty }.map { ($0.transactionId, $0) }, uniquingKeysWith: { a, _ in a })
         } catch is CancellationError {
         } catch {
             errorMessage = describe(error)

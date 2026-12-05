@@ -670,7 +670,7 @@ impl Vault {
         };
         let bookings = self.booking_page_after(&db, &filter, &accounts, &shared, None, 0)?;
         let ids: Vec<i64> = bookings.iter().map(|t| t.id).collect();
-        let parts = self.split_part_flows(&db, &ids)?;
+        let parts = self.split_part_flows(&db, &ids, Some(&shared))?;
         let mut totals: BTreeMap<String, ApiCurrencyTotals> = BTreeMap::new();
         for t in bookings {
             let e = totals

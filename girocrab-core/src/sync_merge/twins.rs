@@ -691,16 +691,38 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
         crate::document_links::MOVE_ACCOUNT_SQL,
         params![twin, bank, mark],
     )?;
-    conn.execute(
-        &format!(
-            "UPDATE OR IGNORE loan_links SET transaction_id = {}
-              WHERE transaction_id IN (SELECT id FROM transactions WHERE account_id = ?1)
-                AND {} IS NOT NULL",
-            counterpart.replace("{col}", "loan_links.transaction_id"),
-            counterpart.replace("{col}", "loan_links.transaction_id")
-        ),
-        params![twin, bank],
-    )?;
+    // Loan links follow the exact recorded booking mapping (`folded_bookings` / `booking_map`)
+    // just like `document_links`, so twin bookings sharing an import fingerprint hand over
+    // their part links to their own paired bank booking (#2345); part-level links only move
+    // when the destination still holds that split part.
+    let loan_txs: Vec<i64> = conn
+        .prepare(
+            "SELECT DISTINCT transaction_id FROM loan_links
+              WHERE transaction_id IN (SELECT id FROM transactions WHERE account_id = ?1)",
+        )?
+        .query_map([twin], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for old in loan_txs {
+        let recorded: Option<i64> = conn
+            .query_row(
+                "SELECT copy_id FROM main.folded_bookings WHERE booking_id = ?1",
+                [old],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let copy = recorded.or_else(|| booking_map.get(&old).copied());
+        if let Some(copy) = copy.filter(|copy| *copy != old) {
+            conn.execute(
+                "UPDATE OR IGNORE loan_links SET transaction_id = ?2
+                  WHERE transaction_id = ?1
+                    AND (part_uuid = ''
+                         OR EXISTS (SELECT 1 FROM transaction_splits sp
+                                     WHERE sp.transaction_id = ?2
+                                       AND sp.uuid = loan_links.part_uuid))",
+                params![old, copy],
+            )?;
+        }
+    }
     // so do securities transactions paid from one of its bookings (#1463 review)
     conn.execute(
         &format!(
@@ -721,6 +743,8 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
     // and its archive state with the #998 mark, by the merge's rule (#1691)
     crate::user_groups::pass_archive_on(conn, twin, bank)?;
     super::soft_delete_account(conn, twin)?;
+    // unmoved loan links on the deleted twin's bookings may affect manual loan balances (#2345)
+    crate::loans::refresh_all(conn)?;
     // and its kind, owner and original loan amount, the same way (#2164);
     // after the twin is gone, so a new kind revalues the bank account alone
     super::accounts::pass_kind_owner_amount_on(conn, twin, bank)?;
