@@ -3436,7 +3436,7 @@ QtObject {
         if (a.connection_id !== null && documentsOffConnectionIDs.indexOf(a.connection_id) >= 0) return false
         if (a.connector === "Advanzia")
             return !isDemo && a.kind === "CreditCard" && a.connection_id !== null && a.archived_unix === null
-        return ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "Easybank", "FordMoney", "OpelDirektbank", "Ffb", "Bhw"].indexOf(a.connector) >= 0
+        return ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "Easybank", "FordMoney", "OpelDirektbank", "Ffb", "Bhw", "VolkswagenBank"].indexOf(a.connector) >= 0
     }
     function fetchStatements(a, months) {
         if (syncingConnectionID !== null) return

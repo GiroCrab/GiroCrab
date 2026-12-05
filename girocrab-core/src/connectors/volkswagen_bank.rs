@@ -14,6 +14,7 @@
 //!    `X-REQUEST-KEY`) finishes the sign-in.
 //! 4. `GET AccountListService/accountlist`, then per account
 //!    `POST CashFlowService/cashflow/list/get` for the bookings.
+//! 5. PDF account statements: see [`statements`].
 //!
 //! Every response carries a fresh `Authorization: bearer …` header; the newest
 //! one is sent with the next request. The browser capture hides request
@@ -29,14 +30,17 @@
 //! cents, debits are negative, secrets are never logged, and bookings without
 //! a stable bank id leave `external_id` empty so `store_fetch` derives a
 //! content id.
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use jiff::civil::{Date, DateTime, Weekday};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, ORIGIN, REFERER};
 use serde_json::{Value, json};
 
 use super::{
-    BankConnector, Challenge, ChallengeKind, ChallengeResponse, ConnectContext, FetchResult, Phase,
-    RemoteAccount, RemoteTransaction, http_client_same_host,
+    BankConnector, Challenge, ChallengeKind, ChallengeResponse, ConnectContext, Documents,
+    FetchResult, KnownDocuments, MAX_DOC_BYTES, Phase, RemoteAccount, RemoteTransaction,
+    http_client_same_host, read_body_limited,
 };
 use crate::{
     error::{CoreError, CoreResult},
@@ -45,6 +49,8 @@ use crate::{
     money,
     secret::SecretJson,
 };
+
+mod statements;
 
 const BASE: &str = "https://banking.volkswagenbank.de";
 const API: &str = "https://services.banking.volkswagenbank.de";
@@ -147,9 +153,7 @@ impl HttpPortal {
         self.client.clone().ok_or_else(bad_response)
     }
 
-    /// One call to the services API. `body: None` on a POST sends an empty
-    /// body. The newest `Authorization` response header is kept for the next
-    /// call.
+    /// One call to the services API with a JSON answer.
     async fn call(
         &mut self,
         post: bool,
@@ -157,6 +161,24 @@ impl HttpPortal {
         body: Option<Value>,
         request_key: Option<&str>,
     ) -> CoreResult<(Value, HeaderMap)> {
+        let resp = self.send(post, path, &[], body, request_key).await?;
+        let headers = resp.headers().clone();
+        let raw = super::read_text_limited(resp).await?;
+        let value: Value = serde_json::from_str(&raw).map_err(|_| bad_response())?;
+        Ok((value, headers))
+    }
+
+    /// One successful request to the services API. `body: None` on a POST
+    /// sends an empty body. The newest `Authorization` response header is kept
+    /// for the next call.
+    async fn send(
+        &mut self,
+        post: bool,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<Value>,
+        request_key: Option<&str>,
+    ) -> CoreResult<reqwest::Response> {
         let client = self.client()?;
         let url = format!("{API}/{path}");
         let mut req = if post {
@@ -165,6 +187,7 @@ impl HttpPortal {
             client.get(url)
         };
         req = req
+            .query(query)
             .header(ACCEPT, "application/json")
             .header(ORIGIN, BASE)
             .header(REFERER, format!("{BASE}/"))
@@ -204,9 +227,7 @@ impl HttpPortal {
                 message: http_error_message(status.as_u16(), path, &body),
             });
         }
-        let raw = super::read_text_limited(resp).await?;
-        let value: Value = serde_json::from_str(&raw).map_err(|_| bad_response())?;
-        Ok((value, headers))
+        Ok(resp)
     }
 
     /// Finishes the sign-in after the second factor was confirmed.
@@ -321,6 +342,32 @@ impl Portal for HttpPortal {
             .call(false, "AccountListService/accountlist", None, None)
             .await?;
         let accounts = parse_accounts(&list, today)?;
+        // account number → external ref of the accounts the statements are for
+        let numbers = |refs: &[String]| -> HashMap<String, String> {
+            accounts
+                .iter()
+                .map(|a| &a.remote)
+                .filter(|a| refs.contains(&a.external_ref))
+                .filter(|a| !ctx.skipped_accounts.contains(&a.external_ref))
+                .map(|a| (a.account_number.clone(), a.external_ref.clone()))
+                .collect()
+        };
+        let mut known = KnownDocuments::from_state(&ctx.state);
+        if let Documents::StatementsOnly(only) = &ctx.documents {
+            let wanted = numbers(std::slice::from_ref(only));
+            let fetched =
+                statements::fetch(self, &wanted, &mut known, today, statements::ALL_YEARS).await?;
+            return Ok(FetchResult {
+                documents: fetched.documents,
+                documents_incomplete: fetched.incomplete,
+                warnings: fetched.warnings,
+                hints: fetched.hints,
+                state: known.to_state(),
+                ..Default::default()
+            });
+        }
+        let due = ctx.documents.due_statements();
+        let wanted = numbers(due);
         let mut out = FetchResult::default();
         for account in accounts {
             if account.cash_flow {
@@ -342,7 +389,54 @@ impl Portal for HttpPortal {
             }
             out.accounts.push(account.remote);
         }
+        if !wanted.is_empty() {
+            // Optional: a failed statement fetch never fails the sync.
+            let mut fetched_ids = known.clone();
+            match statements::fetch(self, &wanted, &mut fetched_ids, today, 1).await {
+                Ok(fetched) => {
+                    if !fetched.incomplete {
+                        out.statements_fetched = due.to_vec();
+                    }
+                    out.documents = fetched.documents;
+                    out.documents_incomplete = fetched.incomplete;
+                    out.warnings.extend(fetched.warnings);
+                    out.state = fetched_ids.to_state();
+                }
+                Err(e) => {
+                    out.documents_incomplete = true;
+                    out.warnings.push(e.to_string());
+                }
+            }
+        }
         Ok(out)
+    }
+}
+
+#[async_trait]
+impl statements::Archive for HttpPortal {
+    async fn list(&mut self, from: Date, to: Date) -> CoreResult<Value> {
+        let query = [
+            ("AccountStatementsFrom", format!("{from}T00:00:00.000Z")),
+            ("AccountStatementsTo", format!("{to}T23:59:59.000Z")),
+            ("GetOnlyAccountStatements", "true".to_string()),
+        ];
+        let path = "MailboxService/archivedocumentinfos";
+        let resp = self.send(false, path, &query, None, None).await?;
+        let raw = super::read_text_limited(resp).await?;
+        serde_json::from_str(&raw).map_err(|_| bad_response())
+    }
+
+    async fn download(&mut self, id: &str) -> CoreResult<Vec<u8>> {
+        // The portal sends `SetReadFlag: true`; fetching here must not mark
+        // anything as read in the user's mailbox.
+        let body = json!({
+            "DocumentIds": [id],
+            "FileName": "Kontoauszüge.zip",
+            "SetReadFlag": false,
+        });
+        let path = "MailboxService/archivedocuments";
+        let resp = self.send(true, path, &[], Some(body), None).await?;
+        read_body_limited(resp, MAX_DOC_BYTES).await
     }
 }
 

@@ -1475,8 +1475,8 @@ fn english(de: &str) -> Option<&'static str> {
             "Online banking portal (direct login, photoTAN/pushTAN)"
         }
         "Passwort / PIN" => "Password / PIN",
-        "Volkswagen Bank: Konten, Salden und Umsätze; die Anmeldung wird per pushTAN in der Volkswagen-Bank-App freigegeben. photoTAN wird noch nicht unterstützt. Interne Portal-API; Änderungen sind möglich." => {
-            "Volkswagen Bank: accounts, balances and transactions; sign-in is approved with pushTAN in the Volkswagen Bank app. photoTAN is not supported yet. Internal portal API; subject to change."
+        "Volkswagen Bank: Konten, Salden, Umsätze und PDF-Kontoauszüge; die Anmeldung wird per pushTAN in der Volkswagen-Bank-App freigegeben. photoTAN wird noch nicht unterstützt. Interne Portal-API; Änderungen sind möglich." => {
+            "Volkswagen Bank: accounts, balances, transactions and PDF statements; sign-in is approved with pushTAN in the Volkswagen Bank app. photoTAN is not supported yet. Internal portal API; subject to change."
         }
         "Volkswagen Bank: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "Volkswagen Bank: incomplete or invalid portal response. No data was imported."
@@ -1503,6 +1503,21 @@ fn english(de: &str) -> Option<&'static str> {
             "Please approve the request with pushTAN in the Volkswagen Bank app."
         }
         "Bitte die photoTAN eingeben." => "Please enter the photoTAN.",
+        "Volkswagen Bank: Nicht alle Kontoauszüge konnten geladen werden (fehlgeschlagen: {0}). Bitte später erneut abrufen." => {
+            "Volkswagen Bank: not all statements could be downloaded (failed: {0}). Please try again later."
+        }
+        "Volkswagen Bank: Das Archiv enthält Dokumente, aber keines ließ sich dem gewählten Konto zuordnen." => {
+            "Volkswagen Bank: the archive holds documents, but none could be matched to the chosen account."
+        }
+        "Volkswagen Bank: Das gewählte Konto fehlt in der Kontoliste der Bank." => {
+            "Volkswagen Bank: the chosen account is missing from the bank's account list."
+        }
+        "Volkswagen Bank: Das Online-Archiv der Bank hat für den angefragten Zeitraum keine Kontoauszüge gemeldet." => {
+            "Volkswagen Bank: the bank's online archive reported no statements for the requested period."
+        }
+        "Volkswagen Bank: Keine neuen Kontoauszüge; bereits früher geladen: {0}." => {
+            "Volkswagen Bank: no new statements; already downloaded earlier: {0}."
+        }
         "Volkswagen Bank: Unerwartete Antwort auf die TAN-Abfrage." => {
             "Volkswagen Bank: unexpected answer to the TAN request."
         }
