@@ -117,7 +117,7 @@ extension AppModel {
     /// The order a refund booking belongs to: same account, same order code.
     /// Returns its display items, full item list and booking id, so the row can
     /// show what the refund is for and the detail view can jump to the original.
-    func amazonRefundSource(_ booking: Booking) -> (items: String, list: [String], id: Booking.ID)? {
+    func amazonRefundSource(_ booking: Booking, requiresItems: Bool = false) -> (items: String, list: [String], id: Booking.ID)? {
         guard let ref = AmazonOrderRef.parse(purpose: booking.purpose,
                                              merchantDomain: booking.merchantDomain,
                                              bookingText: booking.bookingText),
@@ -126,7 +126,7 @@ extension AppModel {
             guard let o = AmazonOrderRef.parse(purpose: other.purpose,
                                                merchantDomain: other.merchantDomain,
                                                bookingText: other.bookingText),
-                  o.code == ref.code, !o.isRefund else { continue }
+                  o.code == ref.code, !o.isRefund, !requiresItems || !o.itemList.isEmpty else { continue }
             return (o.items, o.itemList, other.id)
         }
         return nil

@@ -1,6 +1,9 @@
 // test: serial-defaults
 import XCTest
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 @testable import GiroCrabUI
 
 @MainActor
@@ -53,6 +56,32 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertTrue(BookingDensity.spacious.showsDetails(isActive: false))
     }
 
+    func testOnlyNonCompactStreamsHaveDatedDayHeaders() {
+        XCTAssertEqual(BookingDensity.allCases.filter(\.showsDatedDayHeaders), [.standard, .spacious])
+    }
+
+    #if os(macOS)
+    func testSixDigitAmountsShareAColumnAndExceptionalAmountsStayWhole() {
+        for size in AppTextSize.allCases {
+            for currency in ["EUR", "CHF", "JPY"] {
+                let small = amountColumnWidth(0, currency: currency, scale: size.scale)
+                XCTAssertEqual(amountColumnWidth(99_999_999, currency: currency, scale: size.scale), small, accuracy: 1)
+                XCTAssertEqual(amountColumnWidth(-99_999_999, currency: currency, scale: size.scale), small, accuracy: 1)
+                let wide = amountColumnWidth(9_000_000_000_000_000_000, currency: currency, scale: size.scale)
+                let unframed = NSHostingView(rootView: AmountLabel(cents: 9_000_000_000_000_000_000, currency: currency)
+                    .fixedSize().environment(\.textScale, size.scale)).fittingSize.width
+                XCTAssertGreaterThan(wide, small)
+                XCTAssertEqual(wide, unframed, accuracy: 1)
+            }
+        }
+    }
+
+    private func amountColumnWidth(_ cents: Int64, currency: String, scale: CGFloat) -> CGFloat {
+        NSHostingView(rootView: AmountLabel(cents: cents, currency: currency)
+            .modifier(BookingAmountColumn()).environment(\.textScale, scale)).fittingSize.width
+    }
+    #endif
+
     func testReferenceValuesKeepSpacesAndIgnoreMissingReferences() {
         let fields = BookingInlineDetails.sepaFields(in: "SVWZ+Erfundene Pflanzen 🌱 EREF+DEMO 123 MREF+Mandat Beispiel CRED+DE00ZZZDEMO KREF+NOTPROVIDED")
         XCTAssertEqual(fields["EREF"], "DEMO 123")
@@ -93,6 +122,11 @@ final class BookingDensityTests: XCTestCase {
             .first { $0.id == "category" }
         XCTAssertEqual(field?.value, String(localized: "Ohne Kategorie"))
         XCTAssertEqual(field?.redaction, .labels)
+        XCTAssertFalse(BookingInlineDetails.fields(for: booking, includesUncategorized: true, categoryInSummary: true)
+            .contains { $0.id == "category" })
+        booking.categoryName = "Fiktive Einkäufe"
+        XCTAssertFalse(BookingInlineDetails.fields(for: booking, categoryInSummary: true).contains { $0.id == "category" })
+        XCTAssertTrue(BookingInlineDetails.fields(for: booking).contains { $0.id == "category" })
     }
 
     func testFullPurposePreservesOriginalCardTextAndMovesOnlyTaggedReferences() throws {
@@ -182,8 +216,6 @@ final class BookingDensityTests: XCTestCase {
                     .environment(model).listSettingsEnvironment().defaultAppStorage(defaults).appTextSize(size).frame(width: width))
                 let image = try XCTUnwrap(expanded.cgImage)
                 if size == .standard { expandedHeights[width] = image.height }
-                // The Mac's standard/spacious rows carry a wider date-and-category column than
-                // compact's date, so compact details are no longer at least as tall as spacious.
                 XCTAssertGreaterThan(image.height, heights[0], "Compact details grow the selected row")
                 let collapsed = ImageRenderer(content: BookingRow(booking: booking, compactDetailsCollapsed: true)
                     .environment(model).listSettingsEnvironment().defaultAppStorage(defaults).appTextSize(size).frame(width: width))
