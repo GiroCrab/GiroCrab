@@ -266,7 +266,10 @@ mod tests {
             ("WisdomTree Europe High Dividend UCITS ETF", "wisdomtree.eu"),
             ("Deka DAX UCITS ETF", "deka.de"),
             ("UBS MSCI World UCITS ETF", "ubs.com"),
-            ("Levler EuroDefence Tech by Xtrackers UCITS ETF", "deutsche-am.com"),
+            (
+                "Levler EuroDefence Tech by Xtrackers UCITS ETF",
+                "deutsche-am.com",
+            ),
         ] {
             assert_eq!(d("", "", name).as_deref(), Some(domain), "{name}");
         }
