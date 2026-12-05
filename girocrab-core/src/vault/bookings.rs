@@ -279,13 +279,16 @@ pub(crate) fn attach_tags(
 pub(crate) fn attach_split_categories(
     db: &rusqlite::Connection,
     bookings: &mut [Booking],
+    visible: Option<&[i64]>,
 ) -> Result<(), CoreError> {
-    attach_matching_split_parts(db, bookings, None)
+    attach_matching_split_parts(db, bookings, visible, None)
 }
 
+/// [`attach_split_categories`], keeping only the parts in `matching` (by uuid) when given.
 fn attach_matching_split_parts(
     db: &rusqlite::Connection,
     bookings: &mut [Booking],
+    visible: Option<&[i64]>,
     matching: Option<&HashSet<String>>,
 ) -> Result<(), CoreError> {
     for chunk in bookings.chunks_mut(500) {
@@ -298,28 +301,42 @@ fn attach_matching_split_parts(
             continue;
         }
         let mut st = db.prepare(&format!(
-            "SELECT sp.transaction_id, c.id, c.name, c.color_hex, c.sf_symbol, sp.amount_cents, sp.note, sp.uuid
+            "SELECT sp.transaction_id, sp.uuid, c.id, c.name, c.color_hex, c.sf_symbol,
+                    sp.amount_cents, sp.note, la.id, la.name
                FROM transaction_splits sp
                LEFT JOIN categories c ON c.id = sp.category_id AND c.deleted_ms IS NULL
+               LEFT JOIN loan_links ll
+                 ON ll.transaction_id = sp.transaction_id AND ll.part_uuid = sp.uuid
+                AND ll.source != 'excluded'
+               LEFT JOIN accounts la ON la.id = ll.loan_account_id AND la.deleted_ms IS NULL AND la.kind = 'loan'
               WHERE sp.transaction_id IN ({}) ORDER BY sp.position, sp.id",
             ids.join(",")
         ))?;
         let mut parts: HashMap<i64, Vec<BookingPart>> = HashMap::new();
         let rows = st.query_map([], |r| {
             if let Some(matching) = matching
-                && !matching.contains(&r.get::<_, String>(7)?)
+                && !matching.contains(&r.get::<_, String>(1)?)
             {
                 return Ok(None);
             }
+            let loan_id: Option<i64> = r.get(8)?;
+            let loan_name: String = r.get::<_, Option<String>>(9)?.unwrap_or_default();
+            let (loan_account_id, loan_account_name) = match (loan_id, visible) {
+                (Some(id), Some(v)) if !v.contains(&id) => (None, String::new()),
+                (id, _) => (id, loan_name),
+            };
             Ok(Some((
                 r.get::<_, i64>(0)?,
                 BookingPart {
-                    category_id: r.get(1)?,
-                    category_name: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                    category_color_hex: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                    category_symbol: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
-                    amount_cents: r.get(5)?,
-                    note: r.get(6)?,
+                    uuid: r.get(1)?,
+                    category_id: r.get(2)?,
+                    category_name: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    category_color_hex: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    category_symbol: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                    amount_cents: r.get(6)?,
+                    note: r.get(7)?,
+                    loan_account_id,
+                    loan_account_name,
                 },
             )))
         })?;
@@ -377,6 +394,8 @@ pub(super) struct BookingFinisher {
     /// Both legs of detected bank ↔ payment-service transfers (#302).
     pair_transfers: HashSet<i64>,
     loan_links: HashMap<i64, i64>,
+    /// Split-part links indexed by `transaction_id` → `(part_uuid, loan_account_id)` (#2345).
+    part_loan_links: HashMap<i64, Vec<(String, i64)>>,
     paypal_accounts: HashSet<i64>,
     /// Merchant recognition with the user's changes (#1373).
     merchants: Arc<MerchantRules>,
@@ -391,6 +410,7 @@ impl BookingFinisher {
         let paths = Vault::category_paths(db)?;
         let category_roles = Vault::category_roles(db)?;
         let loan_links = crate::loans::link_map(db)?;
+        let part_loan_links = crate::loans::part_link_map(db)?;
         let salary_ibans = crate::salary::marked_salary_ibans(db)?;
         let overrides = crate::insights::load_overrides(db)?;
         // Own IBANs: uncategorised bookings to / from them are transfers (Issue #94).
@@ -422,6 +442,7 @@ impl BookingFinisher {
             own_ibans,
             pair_transfers,
             loan_links,
+            part_loan_links,
             paypal_accounts,
             merchants,
         })
@@ -434,14 +455,30 @@ impl BookingFinisher {
     }
 
     /// The flow of one part of the split booking `t`, which is not finished yet (#1662):
-    /// the same rules with the part's amount and category. A loan link belongs to the
-    /// whole payment, so it does not apply to a part.
-    fn part_flow(&self, t: &Booking, part: &SplitPart) -> FlowKind {
+    /// the same rules with the part's amount and category, plus any part-level manual loan
+    /// link (#2345; outside `visible`, reads as a transfer like whole-booking links).
+    fn part_flow(&self, t: &Booking, part: &SplitPart, visible: Option<&[i64]>) -> FlowKind {
         let mut p = t.clone();
         p.amount_cents = part.amount_cents;
         p.category_id = part.category_id;
-        self.finish_with(&mut p, None, false);
+        self.finish_with(&mut p, visible, false);
+        if let Some(loan) = self
+            .part_loan_links
+            .get(&t.id)
+            .and_then(|v| v.iter().find(|(u, _)| u == &part.uuid).map(|(_, l)| l))
+        {
+            p.flow = match visible {
+                Some(v) if !v.contains(loan) => FlowKind::Transfer,
+                _ => FlowKind::Loan,
+            };
+        }
         p.flow
+    }
+
+    fn has_hidden_part_loan(&self, transaction_id: i64, visible: &[i64]) -> bool {
+        self.part_loan_links
+            .get(&transaction_id)
+            .is_some_and(|v| v.iter().any(|(_, loan)| !visible.contains(loan)))
     }
 
     fn finish_with(&self, t: &mut Booking, visible: Option<&[i64]>, loans: bool) {
@@ -635,6 +672,7 @@ impl Vault {
         }
         let mut args: Vec<Box<dyn ToSql>> = vec![];
         let mut cte = String::new();
+        let mut loan_filter_ids: Vec<i64> = Vec::new();
         if !filter.account_ids.is_empty() {
             let ph: Vec<String> = filter
                 .account_ids
@@ -655,6 +693,7 @@ impl Vault {
             };
             let loan_ids: Vec<i64> = loans.iter().map(|l| l.0).collect();
             for (id, iban, number) in loans.iter().filter(|l| filter.account_ids.contains(&l.0)) {
+                loan_filter_ids.push(*id);
                 let digits: String = number.chars().filter(|c| c.is_ascii_digit()).collect();
                 let trimmed = digits.trim_start_matches('0').to_string();
                 let mut ors: Vec<String> = Vec::new();
@@ -681,10 +720,15 @@ impl Vault {
                 }
                 let _ = id;
             }
-            // manual loans (#36): bookings linked by hand or by the loan's expression
+            // manual loans (#36, #2345): bookings or split parts linked by hand or by expression
             clause.push_str(&format!(
-                " OR t.id IN (SELECT transaction_id FROM loan_links WHERE source != 'excluded' AND loan_account_id IN ({}))",
-                filter.account_ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")
+                " OR t.id IN (SELECT l.transaction_id FROM loan_links l \
+                               JOIN accounts la ON la.id = l.loan_account_id AND la.deleted_ms IS NULL AND la.kind = 'loan' \
+                               WHERE l.source != 'excluded' AND l.loan_account_id IN ({}) \
+                                 AND (l.part_uuid = '' OR EXISTS (SELECT 1 FROM transaction_splits sp \
+                                                                   WHERE sp.transaction_id = l.transaction_id \
+                                                                     AND sp.uuid = l.part_uuid)))",
+                sql_int_list(&filter.account_ids)
             ));
             wh.push(format!("({clause})"));
         }
@@ -865,11 +909,28 @@ impl Vault {
             Some(scope) => format!("sp.amount_cents - refund_offset(t.id, sp.uuid, {scope})"),
             None => "sp.amount_cents".into(),
         };
-        let part_condition = cat_match
+        let mut part_condition = cat_match
             .as_ref()
             .map(|m| format!(" AND sp.category_id {m}"))
             .unwrap_or_default();
-        let parts_as_stored = cat_match.is_none() && refund_scope.is_none();
+        // Loan view (#2345): when a split booking of another account is pulled in by part-level
+        // loan links, only those linked parts count and show (`shown_cents`). Only live loan
+        // accounts in `filter.account_ids` match `loan_links` (a former loan turned into Cash
+        // must not distort an active loan's part filter).
+        if !loan_filter_ids.is_empty() {
+            let accts = sql_int_list(&filter.account_ids);
+            let loan_accts = sql_int_list(&loan_filter_ids);
+            part_condition.push_str(&format!(
+                " AND (t.account_id IN ({accts}) \
+                   OR NOT EXISTS (SELECT 1 FROM loan_links l \
+                                   WHERE l.transaction_id = t.id AND l.part_uuid != '' \
+                                     AND l.source != 'excluded' AND l.loan_account_id IN ({loan_accts})) \
+                   OR EXISTS (SELECT 1 FROM loan_links l \
+                               WHERE l.transaction_id = t.id AND l.part_uuid = sp.uuid \
+                                 AND l.source != 'excluded' AND l.loan_account_id IN ({loan_accts})))"
+            ));
+        }
+        let parts_as_stored = part_condition.is_empty() && refund_scope.is_none();
         Ok(FilterSql {
             cte,
             where_sql: wh.join(" AND "),
@@ -1076,7 +1137,7 @@ impl Vault {
                                 let flow = class.and_then(|c| c.part_flow(&p.uuid));
                                 (
                                     p.uuid.as_str(),
-                                    flow.unwrap_or_else(|| finisher.part_flow(&t, p)),
+                                    flow.unwrap_or_else(|| finisher.part_flow(&t, p, None)),
                                     p.share,
                                 )
                             })
@@ -1085,6 +1146,12 @@ impl Vault {
                 }
             };
             finisher.finish(&mut t, None);
+            // A split booking whose parts all failed `part_condition` (e.g. loan view + another
+            // part's category) must be dropped, never emitted as an unsplit booking (#2345).
+            let parts = match parts {
+                None if t.split_count > 0 => Some(Vec::new()),
+                other => other,
+            };
             match parts {
                 None => {
                     if keeps(filter, t.flow, &t.merchant.key) {
@@ -1118,12 +1185,24 @@ impl Vault {
         &self,
         db: &rusqlite::Connection,
         ids: &[i64],
+        visible: Option<&[i64]>,
     ) -> Result<HashMap<i64, Vec<(FlowKind, i64)>>, CoreError> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        // the classes cover every live booking of this connection's data
-        if let Some(classes) = self.cached_booking_classes(db) {
+        let mut finisher: Option<Arc<BookingFinisher>> = None;
+        let hidden_loan = if let Some(v) = visible {
+            let f = self.booking_finisher(db)?;
+            let hidden = !f.part_loan_links.is_empty()
+                && ids.iter().any(|id| f.has_hidden_part_loan(*id, v));
+            finisher = Some(f);
+            hidden
+        } else {
+            false
+        };
+        // the classes cover every live booking of this connection's data; skip them only when
+        // `visible` hides a manual loan linked to a split part (it must read as Transfer)
+        if !hidden_loan && let Some(classes) = self.cached_booking_classes(db) {
             return Ok(ids
                 .iter()
                 .filter_map(|id| {
@@ -1152,7 +1231,10 @@ impl Vault {
             return Ok(HashMap::new());
         }
         let split: Vec<i64> = parts.keys().copied().collect();
-        let finisher = self.booking_finisher(db)?;
+        let finisher = match finisher {
+            Some(f) => f,
+            None => self.booking_finisher(db)?,
+        };
         let sql = booking_select(
             "",
             &format!("t.id IN ({})", sql_int_list(&split)),
@@ -1168,7 +1250,7 @@ impl Vault {
             };
             let flows = parts
                 .iter()
-                .map(|p| (finisher.part_flow(&t, p), p.amount_cents))
+                .map(|p| (finisher.part_flow(&t, p, visible), p.amount_cents))
                 .collect();
             out.insert(t.id, flows);
         }
@@ -1205,7 +1287,7 @@ impl Vault {
             })
             .collect::<Result<Vec<_>, CoreError>>()?;
         attach_tags(db, &mut out)?;
-        attach_split_categories(db, &mut out)?;
+        attach_split_categories(db, &mut out, visible)?;
         Ok(out)
     }
 }
@@ -1269,6 +1351,21 @@ fn booking_select(cte: &str, where_sql: &str, share_sql: &str) -> String {
     )
 }
 
+/// Whether `ids` contains at least one live loan account (#2345).
+pub(crate) fn has_loan_account(db: &rusqlite::Connection, ids: &[i64]) -> Result<bool, CoreError> {
+    if ids.is_empty() {
+        return Ok(false);
+    }
+    Ok(db.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE kind = 'loan' AND deleted_ms IS NULL AND id IN ({}))",
+            sql_int_list(ids)
+        ),
+        [],
+        |r| r.get::<_, bool>(0),
+    )?)
+}
+
 #[uniffi::export]
 impl Vault {
     /// Marks every booking matching `filter` as checked / unchecked in one
@@ -1280,9 +1377,13 @@ impl Vault {
         filter: BookingFilter,
         checked: bool,
     ) -> Result<Vec<i64>, CoreError> {
-        // Filters on the enriched booking (`filters_by_class`): take the ids from
-        // `visit_bookings`, so the update touches exactly what the list shows.
-        if filters_by_class(&filter) {
+        // Filters on the enriched booking (`filters_by_class`), or loan view + category filter
+        // where only part-level evaluation knows whether the same part matches (#2345):
+        // take the ids from `visit_bookings`, so the update touches exactly what the list shows.
+        let needs_visit = filters_by_class(&filter)
+            || (filter.category_id.is_some()
+                && has_loan_account(&*self.db()?, &filter.account_ids)?);
+        if needs_visit {
             let mut ids = Vec::new();
             self.visit_bookings(&*self.db()?, &filter, |_, b| {
                 if b.checked != checked {
@@ -1332,6 +1433,12 @@ impl Vault {
             return Ok(self.list_page(filter, false)?.total_count);
         }
         let db = self.db()?;
+        // Loan view + category filter (#2345): a booking can have one part linked to the loan
+        // and another part in the category; only `list_page` checks that the same part matches.
+        if filter.category_id.is_some() && has_loan_account(&db, &filter.account_ids)? {
+            drop(db);
+            return Ok(self.list_page(filter, false)?.total_count);
+        }
         let (cte, where_sql, args, _) = self.filter_clauses(&db, &filter)?;
         let sql = format!(
             "{cte}SELECT count(*) FROM transactions t JOIN accounts a ON a.id = t.account_id \
@@ -1771,7 +1878,7 @@ impl Vault {
                 parts
                     .iter()
                     .map(|p| {
-                        let flow = finisher.part_flow(&t, p);
+                        let flow = finisher.part_flow(&t, p, None);
                         (p.uuid.as_str().into(), flow, p.amount_cents)
                     })
                     .collect()
@@ -2046,7 +2153,7 @@ impl Vault {
         })?;
         // only the returned page carries its tags
         attach_tags(db, &mut txs)?;
-        attach_split_categories(db, &mut txs)?;
+        attach_split_categories(db, &mut txs, None)?;
         Ok(sums.page(txs, total as u32))
     }
 }
@@ -2203,7 +2310,7 @@ impl Vault {
         if request.columns.tags {
             attach_tags(&db, &mut bookings)?;
         }
-        attach_matching_split_parts(&db, &mut bookings, matching.as_ref())?;
+        attach_matching_split_parts(&db, &mut bookings, None, matching.as_ref())?;
         let balances = if request.columns.running_balance || request.columns.daily_balance {
             super::balances::page_balances(&db, &request.filter.account_ids, &bookings)?
         } else {
@@ -4169,6 +4276,245 @@ mod list_cache_tests {
             .find(|t| t.id == b.id)
             .unwrap();
         assert_eq!(named.category_name, "Mein Anteil, Depot");
+    }
+
+    /// #2345: the TV example — a split booking with one part linked to a manual loan keeps
+    /// its category in category sums & budgets, moves that part's flow to `Loan` (out of
+    /// consumption), and shows only the linked part (`shown_cents`) in the loan view.
+    #[test]
+    fn split_part_linked_to_loan_counts_in_category_and_loan_view_not_consumption() {
+        let (v, _dir) = demo("split-loan-part-view");
+        let b = purchase(&v);
+        let (elec, neutral) = (
+            category(&v, "Elektronik", None),
+            category(&v, "Ausgelegt", Some(CategoryRole::Neutral)),
+        );
+        let (half, rest) = split(&v, &b, elec, neutral);
+        let splits = v.list_transaction_splits(b.id).unwrap();
+        let elec_uuid = splits
+            .iter()
+            .find(|s| s.category_id == Some(elec))
+            .unwrap()
+            .uuid
+            .clone();
+        let loan_id = loan(&v, "");
+        let loan_name = v
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == loan_id)
+            .unwrap()
+            .name;
+
+        let before = v
+            .list_transactions(BookingFilter {
+                account_ids: vec![b.account_id],
+                limit: 5_000,
+                ..Default::default()
+            })
+            .unwrap();
+        v.set_split_part_loan(b.id, elec_uuid.clone(), Some(loan_id))
+            .unwrap();
+
+        // both light and full paths agree on the giro account
+        let giro_filter = BookingFilter {
+            account_ids: vec![b.account_id],
+            limit: 5_000,
+            ..Default::default()
+        };
+        let after = v.list_transactions(giro_filter.clone()).unwrap();
+        same(&v, giro_filter);
+        // consumption drops by the loan-linked part (`half` is negative, so consumption moves toward 0)
+        assert_eq!(after.consumption_cents - before.consumption_cents, -half);
+        // expense stays the same (both Consumption and Loan outflows are KpiSide::Expense)
+        assert_eq!(after.expense_cents, before.expense_cents);
+        // BookingPart exposes uuid and loan linkage
+        let row = after.transactions.iter().find(|t| t.id == b.id).unwrap();
+        assert_eq!(row.shown_cents, None);
+        assert_eq!(row.parts.len(), 2);
+        let elec_part = row.parts.iter().find(|p| p.uuid == elec_uuid).unwrap();
+        assert_eq!(elec_part.loan_account_id, Some(loan_id));
+        assert_eq!(elec_part.loan_account_name, loan_name);
+        let other_part = row.parts.iter().find(|p| p.uuid != elec_uuid).unwrap();
+        assert_eq!(other_part.loan_account_id, None);
+        assert_eq!(other_part.loan_account_name, "");
+
+        // category totals still count the loan-linked part under `Elektronik`
+        let elec_cat = v
+            .list_categories(None, None)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == elec)
+            .unwrap();
+        assert_eq!(elec_cat.total_cents, half);
+
+        // loan view pulls the booking in with `shown_cents == Some(half)` on both paths
+        let loan_filter = BookingFilter {
+            account_ids: vec![loan_id],
+            limit: 5_000,
+            ..Default::default()
+        };
+        let loan_page = v.list_transactions(loan_filter.clone()).unwrap();
+        same(&v, loan_filter);
+        let in_loan = loan_page
+            .transactions
+            .iter()
+            .find(|t| t.id == b.id)
+            .unwrap();
+        assert_eq!(in_loan.shown_cents, Some(half));
+        assert_eq!(loan_page.consumption_cents, 0);
+        assert_eq!(loan_page.expense_cents, half);
+
+        // loan view + category of the OTHER (unlinked) part must drop the booking on BOTH
+        // light and full paths as well as `count_transactions` (#2345)
+        let mismatch_filter = BookingFilter {
+            account_ids: vec![loan_id],
+            category_id: Some(neutral),
+            limit: 5_000,
+            ..Default::default()
+        };
+        let mismatch_page = v.list_transactions(mismatch_filter.clone()).unwrap();
+        same(&v, mismatch_filter.clone());
+        assert!(mismatch_page.transactions.is_empty());
+        assert_eq!(mismatch_page.total_count, 0);
+        assert_eq!(v.count_transactions(mismatch_filter.clone()).unwrap(), 0);
+        assert!(
+            v.set_checked_for_filter(mismatch_filter.clone(), !b.checked)
+                .unwrap()
+                .is_empty()
+        );
+        // tagged booking in loan view: tag_totals uses the linked part share (`half`), and
+        // excludes the booking under the mismatched category filter (#2345)
+        let tag = v.create_tag("TV-Rate".into(), String::new()).unwrap();
+        v.add_tag_to_bookings(vec![b.id], tag.id).unwrap();
+        let loan_tags = v
+            .tag_totals(BookingFilter {
+                account_ids: vec![loan_id],
+                ..Default::default()
+            })
+            .unwrap();
+        let tv_tag = loan_tags.iter().find(|t| t.tag_id == Some(tag.id)).unwrap();
+        assert_eq!(tv_tag.booking_count, 1);
+        assert_eq!(tv_tag.sum_cents, half);
+        assert!(v.tag_totals(mismatch_filter).unwrap().is_empty());
+        // loan view + category of the LINKED part keeps it on all paths
+        let match_filter = BookingFilter {
+            account_ids: vec![loan_id],
+            category_id: Some(elec),
+            limit: 5_000,
+            ..Default::default()
+        };
+        let match_page = v.list_transactions(match_filter.clone()).unwrap();
+        same(&v, match_filter.clone());
+        assert_eq!(match_page.total_count, 1);
+        assert_eq!(v.count_transactions(match_filter.clone()).unwrap(), 1);
+        assert_eq!(
+            v.set_checked_for_filter(match_filter, !b.checked).unwrap(),
+            vec![b.id]
+        );
+
+        // combined view (giro + loan) shows the full booking (`shown_cents == None`)
+        let combined_filter = BookingFilter {
+            account_ids: vec![b.account_id, loan_id],
+            limit: 5_000,
+            ..Default::default()
+        };
+        let combined = v.list_transactions(combined_filter.clone()).unwrap();
+        same(&v, combined_filter);
+        let in_combined = combined.transactions.iter().find(|t| t.id == b.id).unwrap();
+        assert_eq!(in_combined.shown_cents, None);
+        let _ = rest;
+    }
+
+    /// #2345: editing or removing splits on a booking with a loan-linked part preserves UUIDs
+    /// on matching-amount replacement, refreshes loan balances on amount changes/deletes, and
+    /// keeps valid part links intact across `enforce_split_rules`.
+    #[test]
+    fn editing_and_removing_splits_updates_part_loan_links() {
+        let (v, _dir) = demo("split-loan-part-lifecycle");
+        let b = purchase(&v);
+        let (a, c) = (category(&v, "Teil A", None), category(&v, "Teil B", None));
+        let input = |uuid, category_id, amount_cents| TransactionSplitInput {
+            uuid,
+            category_id: Some(category_id),
+            amount_cents,
+            note: String::new(),
+        };
+        // distinct amounts so matching-amount UUID inheritance (ADR 0004) is unambiguous
+        let part_a = -4_00;
+        let part_b = b.amount_cents - part_a;
+        assert_ne!(part_a, part_b);
+        v.set_transaction_splits(b.id, vec![input(None, a, part_a), input(None, c, part_b)])
+            .unwrap();
+        let splits = v.list_transaction_splits(b.id).unwrap();
+        let u1 = splits[0].uuid.clone();
+        let loan_id = loan(&v, "");
+        let anchor_bal = v
+            .list_manual_loans()
+            .unwrap()
+            .into_iter()
+            .find(|l| l.account_id == loan_id)
+            .unwrap()
+            .status
+            .remaining_cents;
+
+        v.set_split_part_loan(b.id, u1.clone(), Some(loan_id))
+            .unwrap();
+        let remaining = || {
+            v.list_manual_loans()
+                .unwrap()
+                .into_iter()
+                .find(|l| l.account_id == loan_id)
+                .unwrap()
+                .status
+                .remaining_cents
+        };
+        let links_for_b = || {
+            v.list_loan_links()
+                .unwrap()
+                .into_iter()
+                .filter(|l| l.transaction_id == b.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(remaining(), anchor_bal + part_a);
+
+        // 1. Editing splits is allowed and matching-amount replacement (`uuid: None`) inherits u1
+        v.set_transaction_splits(b.id, vec![input(None, a, part_a), input(None, c, part_b)])
+            .unwrap();
+        let links = links_for_b();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].part_uuid, u1);
+        assert_eq!(remaining(), anchor_bal + part_a);
+
+        // 2. Changing the linked part's amount (keeping u1) refreshes the loan balance
+        let new_a = part_a + 1_00; // 1 € smaller outflow
+        let new_b = b.amount_cents - new_a;
+        v.set_transaction_splits(
+            b.id,
+            vec![input(Some(u1.clone()), a, new_a), input(None, c, new_b)],
+        )
+        .unwrap();
+        assert_eq!(remaining(), anchor_bal + new_a);
+
+        // 3. `enforce_split_rules` keeps the valid part link while dropping orphaned part links
+        {
+            let db = v.db().unwrap();
+            db.execute(
+                "INSERT INTO loan_links(transaction_id, part_uuid, loan_account_id, source)
+                 VALUES (?1, 'orphan-uuid', ?2, 'manual')",
+                params![b.id, loan_id],
+            )
+            .unwrap();
+            crate::planning::enforce_split_rules(&db).unwrap();
+        }
+        let links = links_for_b();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].part_uuid, u1);
+
+        // 4. Removing the split removes the part loan link and restores the loan balance
+        v.replace_split_with_category(b.id, Some(a)).unwrap();
+        assert!(links_for_b().is_empty());
+        assert_eq!(remaining(), anchor_bal);
     }
 
     #[test]

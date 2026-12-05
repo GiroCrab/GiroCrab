@@ -166,11 +166,20 @@ fn merge_into(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
     // One loan link per booking: a user decision of `from` (manual link or
     // exclusion) replaces an automatic rule link of `to`; of two user
     // decisions, `to`'s stays.
-    conn.execute(
-        "DELETE FROM loan_links WHERE transaction_id = ?2 AND source = 'rule'
-            AND EXISTS (SELECT 1 FROM loan_links WHERE transaction_id = ?1 AND source != 'rule')",
-        params![from, to],
-    )?;
+    // Step 50 runs before step 57 adds `loan_links.part_uuid` (#2345).
+    if crate::schema::has_column(conn, "main", "loan_links", "part_uuid")? {
+        conn.execute(
+            "DELETE FROM loan_links WHERE transaction_id = ?2 AND part_uuid = '' AND source = 'rule'
+                AND EXISTS (SELECT 1 FROM loan_links WHERE transaction_id = ?1 AND part_uuid = '' AND source != 'rule')",
+            params![from, to],
+        )?;
+    } else {
+        conn.execute(
+            "DELETE FROM loan_links WHERE transaction_id = ?2 AND source = 'rule'
+                AND EXISTS (SELECT 1 FROM loan_links WHERE transaction_id = ?1 AND source != 'rule')",
+            params![from, to],
+        )?;
+    }
     conn.execute(
         "UPDATE OR IGNORE loan_links SET transaction_id = ?2 WHERE transaction_id = ?1",
         params![from, to],
@@ -404,6 +413,36 @@ mod tests {
             )
             .unwrap();
         assert_eq!(links, (c, c));
+    }
+
+    /// #2345: step 50 (`merge_switched_duplicates`) runs before step 57 adds `loan_links.part_uuid`;
+    /// upgrading a schema-49 vault with a switch duplicate pair and loan links must succeed.
+    #[test]
+    fn pre_v50_upgrade_merges_switch_duplicates_before_part_uuid_exists() {
+        let mut conn = crate::schema::tests::schema_at(49);
+        conn.execute_batch(
+            "INSERT INTO account_groups(id, name) VALUES (1, 'G');
+             INSERT INTO accounts(id, group_id, external_ref, name) VALUES
+               (1, 1, 'a', 'Giro'), (2, 1, 'l', 'Darlehen'), (3, 1, 'k', 'Kredit');",
+        )
+        .unwrap();
+        let m = mt940(&conn, 1);
+        let c = camt(&conn, "R1");
+        conn.execute_batch(&format!(
+            "INSERT INTO loan_links(transaction_id, loan_account_id, source)
+                 VALUES ({m}, 2, 'manual'), ({c}, 3, 'rule');"
+        ))
+        .unwrap();
+        crate::schema::migrate(&mut conn).unwrap();
+        assert_eq!(live(&conn), [c]);
+        let row: (i64, String, i64, String) = conn
+            .query_row(
+                "SELECT transaction_id, part_uuid, loan_account_id, source FROM loan_links",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (c, String::new(), 2, "manual".into()));
     }
 
     /// The camt row only has an automatic rule link; the MT940 row carries the
