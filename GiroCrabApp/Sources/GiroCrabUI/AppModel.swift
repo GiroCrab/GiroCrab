@@ -1578,12 +1578,18 @@ public final class AppModel {
         return v
     }
 
+    /// `--demo-logos`: a demo vault starts with a logo provider set.
+    private func applyDemoLogos(_ v: Vault) {
+        if let provider = options.demoLogos { try? v.setSetting(key: "merchants.online_logos", value: provider) }
+    }
+
     private func adoptDemoVault(_ v: Vault, emptyVaultFallback: Bool = false) {
         demoIsEmptyVaultFallback = emptyVaultFallback
         resetSubscriptionState()
         cancelPsd2Enrollment()
         // pairs of the previous vault must not stay on screen
         closeDuplicates()
+        applyDemoLogos(v)
         vault = v
         accountsLoaded = false
         lockPreview = false
@@ -1644,6 +1650,7 @@ public final class AppModel {
             cancelPsd2Enrollment()
             // pairs of the own vault must not stay on screen over the demo
             closeDuplicates()
+            applyDemoLogos(v)
             vault = v
             accountsLoaded = false
             lockPreview = false

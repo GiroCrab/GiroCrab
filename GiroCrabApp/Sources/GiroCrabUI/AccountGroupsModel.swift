@@ -355,6 +355,12 @@ extension Account {
     /// The bank in the sidebar row (#1467): the user's label, else the bank name.
     var sidebarBankName: String { bankLabel ?? bankName }
 
+    /// Website domain of the account's institution for the logo in the sidebar (core: `institutions.rs`);
+    /// nil when the bank is not known.
+    var logoDomain: String? {
+        institutionDomain(connector: connector, kind: kind, iban: iban, bankName: bankName)
+    }
+
     /// The subtitle combines the chosen bank label with the distinction for namesakes.
     func sidebarSubtitle(distinction: String) -> String {
         [sidebarBankName, distinction].filter { !$0.isEmpty }.joined(separator: " · ")
