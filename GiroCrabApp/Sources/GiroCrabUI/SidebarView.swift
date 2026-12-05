@@ -997,7 +997,7 @@ struct AccountRow: View {
     /// The bank's logo instead of the account's symbol when „Bank-Logos in der Seitenleiste“ is on, the
     /// accounts are not grouped by bank and the bank is known; the symbol shows while the logo loads or is
     /// missing (`docs/LOGOS_UI.md`).
-    private var accountIcon: some View {
+    @ViewBuilder private var accountIcon: some View {
         #if os(macOS)
         Group {
             if let domain = model.sidebarLogoDomain(account) {
