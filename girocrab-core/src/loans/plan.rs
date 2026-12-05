@@ -78,11 +78,16 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
         )));
     }
     let fixed = match &input.fixed_until {
-        Some(f) => Some(strict_date(f).and_then(|d| {
-            (d >= start).then_some(d).ok_or_else(|| {
-                CoreError::invalid(tr("Die Zinsbindung darf nicht vor dem Start enden."))
-            })
-        })?),
+        Some(f) => {
+            let d = strict_date(f)
+                .map_err(|_| CoreError::invalid(tr("Ungültiges Ende der Zinsbindung.")))?;
+            if d < start {
+                return Err(CoreError::invalid(tr(
+                    "Die Zinsbindung darf nicht vor dem Start enden.",
+                )));
+            }
+            Some(d)
+        }
         None => None,
     };
     let mut plan = LoanSchedule {
@@ -146,9 +151,9 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
         let year = &m.period[..4];
         match plan.years.last_mut().filter(|y| y.period == year) {
             Some(y) => {
-                y.payment_cents += m.payment_cents;
+                y.payment_cents = y.payment_cents.saturating_add(m.payment_cents);
                 y.interest_cents = y.interest_cents.saturating_add(m.interest_cents);
-                y.principal_cents += m.principal_cents;
+                y.principal_cents = y.principal_cents.saturating_add(m.principal_cents);
                 y.balance_cents = m.balance_cents;
                 y.after_fixed = m.after_fixed;
             }

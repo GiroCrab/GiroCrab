@@ -114,6 +114,9 @@ fn repayment_rate_gives_the_payment() {
         2_000_00
     );
     assert_eq!(by_rate(300_000_00, None, 0, None), 0);
+    // a payment of 0 or an original amount of 0 counts as not given
+    assert_eq!(by_rate(300_000_00, None, 20_000, Some(0)), 1_250_00);
+    assert_eq!(by_rate(300_000_00, Some(0), 20_000, None), 1_250_00);
 }
 
 #[test]
@@ -141,6 +144,25 @@ fn fixed_rate_end_and_repayment_rate_are_checked() {
         };
         assert!(compute_schedule(&i).is_err(), "{f}");
     }
+    let message = |start: &str, fixed: &str| {
+        let i = LoanScheduleInput {
+            fixed_until: Some(fixed.into()),
+            ..input(start, 100, None, 10)
+        };
+        compute_schedule(&i).unwrap_err().to_string()
+    };
+    assert!(message("2027-01-15", "2027-02-30").contains("Ende der Zinsbindung"));
+    assert!(message("2027-01-15", "2027-01-14").contains("nicht vor dem Start"));
+    let bad_start = LoanScheduleInput {
+        fixed_until: Some("2027-06-15".into()),
+        ..input("2027-13-01", 100, None, 10)
+    };
+    assert!(
+        compute_schedule(&bad_start)
+            .unwrap_err()
+            .to_string()
+            .contains("Stichtag")
+    );
     for rep in [-1, MAX_RATE_PPM + 1] {
         let i = LoanScheduleInput {
             repayment_rate_ppm: Some(rep),

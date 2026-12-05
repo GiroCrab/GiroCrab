@@ -2070,6 +2070,7 @@ fn english(de: &str) -> Option<&'static str> {
             "The name is too long (at most {0} characters)."
         }
         "Ungültiges Stichtagsdatum." => "Invalid balance date.",
+        "Ungültiges Ende der Zinsbindung." => "Invalid end of the fixed interest rate.",
         "Der Stichtag darf nicht in der Zukunft liegen." => {
             "The balance date can't be in the future."
         }
