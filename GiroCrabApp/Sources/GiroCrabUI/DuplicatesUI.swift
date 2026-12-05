@@ -22,7 +22,7 @@ struct DuplicatesSheet: View {
             }
             .padding([.horizontal, .top], 16)
             // Above the list, not as its footer: a List footer is cut off on macOS.
-            Text("Gleiches Konto, gleicher Betrag: ein Bankabruf und ein MoneyMoney-Import höchstens drei Tage auseinander, oder dieselbe Buchung zweimal von der Bank (gleicher Tag, gleicher Text). Tippen Sie den Eintrag an, dessen Texte bleiben sollen. Nichts, was Sie eingetragen haben, geht verloren: Eine von Hand vergebene Kategorie gewinnt, Notizen werden zusammengefügt, Tags beider bleiben. „wird übernommen“ zeigt, was vom entfernten Eintrag mitkommt.")
+            Text("Gleiches Konto, gleicher Betrag: ein Bankabruf und ein Eintrag aus dem Datenimport höchstens drei Tage auseinander, oder dieselbe Buchung zweimal von der Bank (gleicher Tag, gleicher Text). Tippen Sie den Eintrag an, dessen Texte bleiben sollen. Nichts, was Sie eingetragen haben, geht verloren: Eine von Hand vergebene Kategorie gewinnt, Notizen werden zusammengefügt, Tags beider bleiben. „wird übernommen“ zeigt, was vom entfernten Eintrag mitkommt.")
                 .appFont(.caption)
                 .foregroundStyle(Theme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -77,7 +77,7 @@ struct DuplicatesSheet: View {
                 keepsBank[Self.key(pair)] = true
             }
             choice(pair.imported, symbol: pair.kind == .bank ? "building.columns" : "square.and.arrow.down",
-                   label: pair.kind == .bank ? "Bankabruf (zweite Kennung)" : "Import aus MoneyMoney", kept: !keepBank,
+                   label: pair.kind == .bank ? "Bankabruf (zweite Kennung)" : "Aus dem Datenimport", kept: !keepBank,
                    marks: Self.marks(pair.imported, kept: !keepBank, partner: pair.bank)) {
                 keepsBank[Self.key(pair)] = false
             }

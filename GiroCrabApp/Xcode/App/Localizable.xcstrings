@@ -6574,6 +6574,17 @@
         }
       }
     },
+    "Aus dem Datenimport" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "From the data import"
+          }
+        }
+      }
+    },
     "Aus dem Datum und dem Turnus berechnet GiroCrab die nächste Zahlung. Eine Notiz trägst du danach in der rechten Spalte ein." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18983,13 +18994,13 @@
         }
       }
     },
-    "Gleiches Konto, gleicher Betrag: ein Bankabruf und ein MoneyMoney-Import höchstens drei Tage auseinander, oder dieselbe Buchung zweimal von der Bank (gleicher Tag, gleicher Text). Tippen Sie den Eintrag an, dessen Texte bleiben sollen. Nichts, was Sie eingetragen haben, geht verloren: Eine von Hand vergebene Kategorie gewinnt, Notizen werden zusammengefügt, Tags beider bleiben. „wird übernommen“ zeigt, was vom entfernten Eintrag mitkommt." : {
+    "Gleiches Konto, gleicher Betrag: ein Bankabruf und ein Eintrag aus dem Datenimport höchstens drei Tage auseinander, oder dieselbe Buchung zweimal von der Bank (gleicher Tag, gleicher Text). Tippen Sie den Eintrag an, dessen Texte bleiben sollen. Nichts, was Sie eingetragen haben, geht verloren: Eine von Hand vergebene Kategorie gewinnt, Notizen werden zusammengefügt, Tags beider bleiben. „wird übernommen“ zeigt, was vom entfernten Eintrag mitkommt." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Same account, same amount: a bank booking and a MoneyMoney import at most three days apart, or the same booking delivered twice by the bank (same day, same text). Tap the entry whose texts should stay. Nothing you entered is lost: a category assigned by hand wins, notes are joined, tags of both stay. “carried over” shows what comes along from the removed entry."
+            "value" : "Same account, same amount: a bank booking and an entry from the data import at most three days apart, or the same booking delivered twice by the bank (same day, same text). Tap the entry whose texts should stay. Nothing you entered is lost: a category assigned by hand wins, notes are joined, tags of both stay. “carried over” shows what comes along from the removed entry."
           }
         }
       }
@@ -20506,17 +20517,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Import complete"
-          }
-        }
-      }
-    },
-    "Import aus MoneyMoney" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Imported from MoneyMoney"
           }
         }
       }
