@@ -788,3 +788,746 @@ fn repeated_delivery_does_not_shift_the_ids_of_identical_bookings() {
     assert_eq!(s.transactions_imported, 0);
     assert_eq!(ext_ids(&v).len(), 4);
 }
+
+/// A row of a MoneyMoney database import (fingerprint set) in the fetched account.
+fn moneymoney_row(v: &Vault, t: &RemoteTransaction, note: &str) {
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents,
+                                      counterparty, purpose, note, import_fp)
+             SELECT id, 'mm-fp-0', ?1, ?1, ?2, ?3, ?4, ?5, 'fp' FROM accounts",
+            rusqlite::params![t.booking_date, t.amount_cents, t.counterparty, t.purpose, note],
+        )
+        .unwrap();
+}
+
+/// A camt booking whose MoneyMoney row says `mm_day` and `mm_purpose`.
+fn adopted(mm_day: &str, mm_purpose: &str) -> (Arc<Vault>, i64, RemoteTransaction) {
+    let (v, conn) = setup();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![])).unwrap();
+    let mut bank = tx("2026-11-05", -4_990, "Stadtwerke");
+    bank.external_id = "camt:REF0001".into();
+    bank.purpose = "Abschlag Strom Vertrag 4711".into();
+    let mut mm = bank.clone();
+    mm.booking_date = mm_day.into();
+    mm.purpose = mm_purpose.into();
+    moneymoney_row(&v, &mm, "Notiz");
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![bank.clone()]),
+    )
+    .unwrap();
+    assert_eq!(live(&v), [("camt:REF0001".into(), "Notiz".into())]);
+    (v, conn, bank)
+}
+
+#[test]
+fn adopted_moneymoney_row_of_another_day_stays_one() {
+    let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(live(&v), [("camt:REF0001".into(), "Notiz".into())]);
+}
+
+#[test]
+fn adopted_moneymoney_row_with_another_purpose_stays_one() {
+    let (v, conn, bank) = adopted("2026-11-05", "Abschlag Strom Vertr. 4711 November");
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(live(&v), [("camt:REF0001".into(), "Notiz".into())]);
+}
+
+/// The copy an earlier fetch stored under the content id beside the adopted row.
+fn stored_copy(v: &Vault, bank: &RemoteTransaction, note: &str) -> String {
+    let id = ContentIds::default().next(bank);
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents,
+                                      counterparty, purpose, note)
+             SELECT id, ?1, ?2, ?2, ?3, ?4, ?5, ?6 FROM accounts",
+            rusqlite::params![
+                id,
+                bank.booking_date,
+                bank.amount_cents,
+                bank.counterparty,
+                bank.purpose,
+                note
+            ],
+        )
+        .unwrap();
+    id
+}
+
+#[test]
+fn copy_of_an_adopted_moneymoney_row_goes_with_the_next_fetch() {
+    let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let copy = stored_copy(&v, &bank, "");
+    assert_eq!(live(&v).len(), 2);
+    for _ in 0..2 {
+        store_fetch(
+            &v,
+            ConnectorKind::Comdirect,
+            conn,
+            fetch(vec![bank.clone()]),
+        )
+        .unwrap();
+        assert_eq!(live(&v), [("camt:REF0001".into(), "Notiz".into())]);
+    }
+    // removed, not forgotten: the copy stays as a deleted row under its id
+    assert!(ext_ids(&v).contains(&copy));
+}
+
+#[test]
+fn edited_copy_of_an_adopted_moneymoney_row_stays() {
+    let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let copy = stored_copy(&v, &bank, "selbst notiert");
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    assert_eq!(
+        live(&v),
+        [
+            ("camt:REF0001".into(), "Notiz".into()),
+            (copy, "selbst notiert".into()),
+        ]
+    );
+}
+
+#[test]
+fn reference_of_an_older_moneymoney_row_still_keeps_the_new_booking() {
+    let (v, conn, _) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    // the bank gives the reference to a booking a month later (#2343)
+    let mut later = tx("2026-12-05", -4_990, "Stadtwerke");
+    later.external_id = "camt:REF0001".into();
+    later.purpose = "Abschlag Strom Vertrag 4711".into();
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![later])).unwrap();
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(live(&v).len(), 2);
+}
+
+#[test]
+fn copy_stays_when_the_adopted_moneymoney_row_was_deleted() {
+    let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let copy = stored_copy(&v, &bank, "");
+    // the user removed the MoneyMoney row and kept the copy
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET deleted_ms = 1 WHERE external_id = 'camt:REF0001'",
+            [],
+        )
+        .unwrap();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    assert_eq!(live(&v), [(copy, String::new())]);
+}
+
+#[test]
+fn reference_moving_to_another_card_keeps_both_fees() {
+    let (v, conn) = setup();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![])).unwrap();
+    let mut mm = card_fee("1111");
+    mm.booking_date = "2026-12-01".into(); // MoneyMoney a day earlier
+    moneymoney_row(&v, &mm, "Notiz");
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![card_fee("1111")]),
+    )
+    .unwrap();
+    assert_eq!(live(&v), [("camt:REF1".into(), "Notiz".into())]);
+    // the next document gives the reference to card 2222; card 1111 comes under its content id
+    let mut again = card_fee("1111");
+    again.external_id = again.content_id(0);
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![card_fee("2222"), again]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 1);
+    let db = v.db().unwrap();
+    let rows: Vec<(String, String, String)> = db
+        .prepare(
+            "SELECT external_id, purpose, note FROM transactions
+              WHERE deleted_ms IS NULL ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(
+        (rows[0].0.as_str(), rows[0].2.as_str()),
+        ("camt:REF1", "Notiz")
+    );
+    assert!(rows[1].1.contains("2222"), "{rows:?}");
+}
+
+#[test]
+fn reused_reference_with_another_end_to_end_id_keeps_the_new_booking() {
+    let (v, conn, _) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET end_to_end_id = 'E2E-A' WHERE external_id = 'camt:REF0001'",
+            [],
+        )
+        .unwrap();
+    // same amount, a day later, under the same reference: another payment
+    let mut other = tx("2026-11-06", -4_990, "Stadtwerke");
+    other.external_id = "camt:REF0001".into();
+    other.purpose = "Abschlag Gas Vertrag 4712".into();
+    other.end_to_end_id = "E2E-B".into();
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![other])).unwrap();
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(live(&v).len(), 2);
+}
+
+/// After `adopted` and a copy beside it, `edit` (SQL on the copy `?1`) runs, then the
+/// booking is fetched again; returns the live rows.
+fn copy_after(edit: &str, bank_e2e: &str) -> (Vec<(String, String)>, String) {
+    let (v, conn, mut bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let copy = stored_copy(&v, &bank, "");
+    if !edit.is_empty() {
+        let db = v.db().unwrap();
+        db.execute(edit, [copy.as_str()]).unwrap();
+    }
+    bank.end_to_end_id = bank_e2e.into();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    (live(&v), copy)
+}
+
+#[test]
+fn copy_with_other_bank_references_is_another_booking() {
+    let (rows, copy) = copy_after(
+        "UPDATE transactions SET end_to_end_id = 'E2E-B' WHERE external_id = ?1",
+        "E2E-A",
+    );
+    assert!(rows.iter().any(|(id, _)| id == &copy), "{rows:?}");
+}
+
+#[test]
+fn copy_in_an_archived_account_stays() {
+    let (rows, copy) = copy_after(
+        "UPDATE accounts SET archived_unix = 1
+          WHERE id = (SELECT account_id FROM transactions WHERE external_id = ?1)",
+        "",
+    );
+    assert!(rows.iter().any(|(id, _)| id == &copy), "{rows:?}");
+}
+
+/// The tag names of the live booking `external_id`.
+fn tags_of(v: &Vault, external_id: &str) -> Vec<String> {
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare(
+            "SELECT g.name FROM transaction_tags x JOIN tags g ON g.id = x.tag_id
+               JOIN transactions t ON t.id = x.transaction_id
+              WHERE t.external_id = ?1 AND t.deleted_ms IS NULL ORDER BY g.name",
+        )
+        .unwrap();
+    st.query_map([external_id], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// A copy beside the adopted row carrying tag `name`, set by hand (`by_rule` false) or
+/// stamped as a tag rule does; fetched again, returns the live rows.
+fn tagged_copy(name: &str, by_rule: bool) -> (Arc<Vault>, Vec<(String, String)>) {
+    let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let copy = stored_copy(&v, &bank, "");
+    let copy_id: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM transactions WHERE external_id = ?1",
+            [copy.as_str()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let tag = v.create_tag(name.into(), "#336699".into()).unwrap();
+    if by_rule {
+        // what `tag_by_rules` writes: the tag, and the stamp on the booking
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO transaction_tags(transaction_id, tag_id) VALUES (?1, ?2)",
+            [copy_id, tag.id],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE transactions SET tags_ms = 1 WHERE id = ?1",
+            [copy_id],
+        )
+        .unwrap();
+    } else {
+        v.set_booking_tags(copy_id, vec![tag.id]).unwrap();
+    }
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    let rows = live(&v);
+    (v, rows)
+}
+
+#[test]
+fn copy_hands_its_own_tags_to_the_moneymoney_row() {
+    let (v, rows) = tagged_copy("Urlaub", false);
+    assert_eq!(rows, [("camt:REF0001".into(), "Notiz".into())]);
+    assert_eq!(tags_of(&v, "camt:REF0001"), ["Urlaub"]);
+}
+
+#[test]
+fn copy_with_rule_tags_is_repaired_and_keeps_them() {
+    let (v, rows) = tagged_copy("Strom", true);
+    assert_eq!(rows, [("camt:REF0001".into(), "Notiz".into())]);
+    assert_eq!(tags_of(&v, "camt:REF0001"), ["Strom"]);
+}
+
+#[test]
+fn copy_with_a_manual_loan_assignment_stays() {
+    let (rows, copy) = copy_after(
+        "INSERT INTO loan_links(transaction_id, loan_account_id, source)
+         SELECT id, account_id, 'manual' FROM transactions WHERE external_id = ?1",
+        "",
+    );
+    assert!(rows.iter().any(|(id, _)| id == &copy), "{rows:?}");
+}
+
+#[test]
+fn copy_stays_while_the_fetch_has_an_identical_booking() {
+    let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let copy = stored_copy(&v, &bank, "");
+    let row_id = |v: &Vault| -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM transactions WHERE external_id = ?1",
+                [copy.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let id = row_id(&v);
+    // a second, identical payment under its own reference: the content ids count both,
+    // so the copy is not taken for the adopted booking's (it becomes the second one)
+    let mut twin = bank.clone();
+    twin.external_id = "camt:REF0002".into();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank, twin])).unwrap();
+    let live_ids: Vec<i64> = v
+        .db()
+        .unwrap()
+        .prepare("SELECT id FROM transactions WHERE deleted_ms IS NULL")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(live_ids.contains(&id), "{:?}", live(&v));
+    assert_eq!(live(&v).len(), 2);
+}
+
+/// The adopted row names end-to-end reference `stored`; the bank then delivers a booking
+/// under the same reference, with `day`, `purpose` and end-to-end reference `fetched`.
+fn delivered_with_e2e(
+    mm_day: &str,
+    day: &str,
+    purpose: &str,
+    stored: &str,
+    fetched: &str,
+) -> (SyncSummary, usize) {
+    let (v, conn, _) = adopted(mm_day, "Abschlag Strom Vertrag 4711");
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET end_to_end_id = ?1 WHERE external_id = 'camt:REF0001'",
+            [stored],
+        )
+        .unwrap();
+    let mut other = tx(day, -4_990, "Stadtwerke");
+    other.external_id = "camt:REF0001".into();
+    other.purpose = purpose.into();
+    other.end_to_end_id = fetched.into();
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![other])).unwrap();
+    (s, live(&v).len())
+}
+
+#[test]
+fn reused_reference_with_the_same_content_and_another_end_to_end_id_keeps_both() {
+    // MoneyMoney row and delivery agree in day, amount and purpose
+    let (s, rows) = delivered_with_e2e(
+        "2026-11-05",
+        "2026-11-05",
+        "Abschlag Strom Vertrag 4711",
+        "E2E-A",
+        "E2E-B",
+    );
+    assert_eq!((s.transactions_imported, rows), (1, 2));
+}
+
+#[test]
+fn reused_reference_twice_beside_a_moneymoney_row_keeps_all_three() {
+    // The bank gives REF0001 to two new payments of the same content; the parser gives
+    // the second its content id. All three name other end-to-end references.
+    let (v, conn, _) = adopted("2026-11-05", "Abschlag Strom Vertrag 4711");
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET end_to_end_id = 'E2E-A' WHERE external_id = 'camt:REF0001'",
+            [],
+        )
+        .unwrap();
+    let mut first = tx("2026-11-05", -4_990, "Stadtwerke");
+    first.purpose = "Abschlag Strom Vertrag 4711".into();
+    first.external_id = "camt:REF0001".into();
+    first.end_to_end_id = "E2E-B".into();
+    let mut second = first.clone();
+    second.end_to_end_id = "E2E-C".into();
+    let mut ids = ContentIds::default();
+    ids.next(&first);
+    second.external_id = ids.next(&second);
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![first, second]),
+    )
+    .unwrap();
+    assert_eq!((s.transactions_imported, live(&v).len()), (2, 3));
+    let e2e: Vec<String> = {
+        let db = v.db().unwrap();
+        let mut st = db
+            .prepare("SELECT end_to_end_id FROM transactions WHERE deleted_ms IS NULL ORDER BY end_to_end_id")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(e2e, ["E2E-A", "E2E-B", "E2E-C"]);
+}
+
+#[test]
+fn reference_goes_back_past_a_twin_with_another_end_to_end_id() {
+    // MoneyMoney row A (E2E-A) holds REF0001. The bank gives REF0001 to B (another payee,
+    // E2E-B); C looks like A to the day and payee but names E2E-C; A's own booking comes a
+    // day later under its content id with E2E-A. The reference goes back to that one.
+    let (v, conn, _) = adopted("2026-11-05", "Abschlag Strom Vertrag 4711");
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET end_to_end_id = 'E2E-A' WHERE external_id = 'camt:REF0001'",
+            [],
+        )
+        .unwrap();
+    let booking = |day: &str, payee: &str, e2e: &str| {
+        let mut t = tx(day, -4_990, payee);
+        t.purpose = "Abschlag Strom Vertrag 4711".into();
+        t.end_to_end_id = e2e.into();
+        t
+    };
+    let mut b = booking("2026-11-05", "Netzbetreiber", "E2E-B");
+    b.external_id = "camt:REF0001".into();
+    let mut ids = ContentIds::default();
+    let mut c = booking("2026-11-05", "Stadtwerke", "E2E-C");
+    c.external_id = ids.next(&c);
+    let mut a = booking("2026-11-06", "Stadtwerke", "E2E-A");
+    a.external_id = ids.next(&a);
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![b, c, a])).unwrap();
+    assert_eq!(s.transactions_imported, 2);
+    let rows: Vec<(String, String, String)> = {
+        let db = v.db().unwrap();
+        let mut st = db
+            .prepare(
+                "SELECT end_to_end_id, note, external_id LIKE 'camt:%' FROM transactions
+                  WHERE deleted_ms IS NULL ORDER BY end_to_end_id",
+            )
+            .unwrap();
+        st.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get::<_, bool>(2)?.to_string()))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    };
+    assert_eq!(
+        rows,
+        [
+            ("E2E-A".into(), "Notiz".into(), "true".into()),
+            ("E2E-B".into(), "".into(), "false".into()),
+            ("E2E-C".into(), "".into(), "false".into()),
+        ]
+    );
+}
+
+/// End-to-end references of the live bookings, sorted.
+fn live_e2e(v: &Vault) -> Vec<String> {
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare(
+            "SELECT end_to_end_id FROM transactions WHERE deleted_ms IS NULL ORDER BY end_to_end_id",
+        )
+        .unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// Two camt documents of one fetch each give REF0001 to a payment of the same content,
+/// with end-to-end reference `E2E-B` and `E2E-C`; the first document comes again on
+/// another page. Returns the bookings imported.
+fn reference_in_two_documents(v: &Vault, conn: i64) -> u32 {
+    let booking = |e2e: &str| {
+        let mut t = tx("2026-11-05", -4_990, "Stadtwerke");
+        t.purpose = "Abschlag Strom Vertrag 4711".into();
+        t.external_id = "camt:REF0001".into();
+        t.end_to_end_id = e2e.into();
+        t
+    };
+    let (b, c) = (booking("E2E-B"), booking("E2E-C"));
+    store_fetch(
+        v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![b.clone(), c, b]),
+    )
+    .unwrap()
+    .transactions_imported
+}
+
+#[test]
+fn reference_in_two_documents_beside_a_moneymoney_row_keeps_both_payments() {
+    let (v, conn, _) = adopted("2026-11-05", "Abschlag Strom Vertrag 4711");
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET end_to_end_id = 'E2E-A' WHERE external_id = 'camt:REF0001'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(reference_in_two_documents(&v, conn), 2);
+    assert_eq!(live_e2e(&v), ["E2E-A", "E2E-B", "E2E-C"]);
+}
+
+#[test]
+fn new_reference_in_two_documents_keeps_both_payments() {
+    let (v, conn) = setup();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![])).unwrap();
+    assert_eq!(reference_in_two_documents(&v, conn), 2);
+    assert_eq!(live_e2e(&v), ["E2E-B", "E2E-C"]);
+    // the next fetch finds both stored
+    assert_eq!(reference_in_two_documents(&v, conn), 0);
+    assert_eq!(live_e2e(&v), ["E2E-B", "E2E-C"]);
+}
+
+/// The copy is the original of a refund; `split` splits the MoneyMoney row into parts of
+/// other amounts. Returns whether the copy is still live and the external id of the
+/// booking the live pairing names as original.
+fn copy_with_refund_pairing(split: bool) -> (bool, String) {
+    let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let copy = stored_copy(&v, &bank, "");
+    let id_of = |ext: &str| -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM transactions WHERE external_id = ?1",
+                [ext],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents,
+                                      counterparty, purpose)
+             SELECT id, 'refund-1', '2026-11-10', '2026-11-10', 4990, 'Stadtwerke', 'Erstattung'
+               FROM accounts",
+            [],
+        )
+        .unwrap();
+    v.link_refund(
+        id_of("refund-1"),
+        String::new(),
+        id_of(&copy),
+        String::new(),
+    )
+    .unwrap();
+    if split {
+        let keep = id_of("camt:REF0001");
+        let db = v.db().unwrap();
+        for (cents, uuid, position) in [(-3_000, "part-1", 0), (-1_990, "part-2", 1)] {
+            db.execute(
+                "INSERT INTO transaction_splits(transaction_id, amount_cents, uuid, position)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![keep, cents, uuid, position],
+            )
+            .unwrap();
+        }
+    }
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    let original: String = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT t.external_id FROM refund_links l JOIN transactions t ON t.id = l.original_id
+              WHERE l.deleted_ms IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    (live(&v).iter().any(|(id, _)| id == &copy), original)
+}
+
+#[test]
+fn copy_hands_its_refund_pairing_to_the_moneymoney_row() {
+    assert_eq!(
+        copy_with_refund_pairing(false),
+        (false, "camt:REF0001".into())
+    );
+}
+
+#[test]
+fn copy_stays_when_its_refund_pairing_fits_no_part_of_the_split_moneymoney_row() {
+    let (copy_live, original) = copy_with_refund_pairing(true);
+    assert!(copy_live);
+    assert!(original.starts_with(CONTENT_ID_PREFIX), "{original}");
+}
+
+#[test]
+fn reference_without_end_to_end_id_first_still_keeps_two_named_payments_apart() {
+    // three documents give REF0001 to the same content: without end-to-end reference,
+    // then with E2E-A, then with E2E-B. The first is a repeat of one of them; A and B
+    // are two payments.
+    let (v, conn) = setup();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![])).unwrap();
+    let booking = |e2e: &str| {
+        let mut t = tx("2026-11-05", -4_990, "Stadtwerke");
+        t.purpose = "Abschlag Strom Vertrag 4711".into();
+        t.external_id = "camt:REF0001".into();
+        t.end_to_end_id = e2e.into();
+        t
+    };
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![booking(""), booking("E2E-A"), booking("E2E-B")]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 2);
+    let e2e = live_e2e(&v);
+    assert_eq!(e2e.len(), 2, "{e2e:?}");
+    assert!(e2e.contains(&"E2E-B".to_string()), "{e2e:?}");
+}
+
+#[test]
+fn copy_with_a_corrected_counterparty_stays() {
+    let (rows, copy) = copy_after(
+        "UPDATE transactions SET counterparty = 'Stadtwerke Musterstadt', text_ms = 1
+          WHERE external_id = ?1",
+        "",
+    );
+    assert!(rows.iter().any(|(id, _)| id == &copy), "{rows:?}");
+}
+
+#[test]
+fn copy_stays_when_its_refund_pairing_is_with_the_moneymoney_row_itself() {
+    // the MoneyMoney row is split into -49.90, +30.00 and -30.00; its +30.00 part refunds
+    // the copy. Folding would put both ends on the MoneyMoney row.
+    let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let copy = stored_copy(&v, &bank, "");
+    let id_of = |ext: &str| -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM transactions WHERE external_id = ?1",
+                [ext],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let keep = id_of("camt:REF0001");
+    {
+        let db = v.db().unwrap();
+        for (cents, uuid, position) in [
+            (-4_990, "part-1", 0),
+            (3_000, "part-2", 1),
+            (-3_000, "part-3", 2),
+        ] {
+            db.execute(
+                "INSERT INTO transaction_splits(transaction_id, amount_cents, uuid, position)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![keep, cents, uuid, position],
+            )
+            .unwrap();
+        }
+    }
+    v.link_refund(keep, "part-2".into(), id_of(&copy), String::new())
+        .unwrap();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    assert!(live(&v).iter().any(|(id, _)| id == &copy));
+    let links = v.refund_links(keep).unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].original_id, id_of(&copy));
+    assert!(!links[0].inactive);
+}
+
+#[test]
+fn end_to_end_ids_differing_in_case_are_different_payments() {
+    let (s, rows) = delivered_with_e2e(
+        "2026-11-04",
+        "2026-11-05",
+        "Abschlag Strom Vertrag 4711",
+        "E2E-A",
+        "e2e-a",
+    );
+    assert_eq!((s.transactions_imported, rows), (1, 2));
+}
+
+/// The copy carries a rule-made link to a loan; `keep_link` links the MoneyMoney row
+/// to the same loan with that source. Returns whether the copy is still live after the
+/// next fetch.
+fn copy_with_rule_loan_link(keep_link: Option<&str>) -> bool {
+    let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let copy = stored_copy(&v, &bank, "");
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO loan_links(transaction_id, loan_account_id, source)
+             SELECT id, account_id, 'rule' FROM transactions WHERE external_id = ?1",
+            [copy.as_str()],
+        )
+        .unwrap();
+        if let Some(source) = keep_link {
+            db.execute(
+                "INSERT INTO loan_links(transaction_id, loan_account_id, source)
+                 SELECT id, account_id, ?1 FROM transactions
+                  WHERE external_id = 'camt:REF0001'",
+                [source],
+            )
+            .unwrap();
+        }
+    }
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    live(&v).iter().any(|(id, _)| id == &copy)
+}
+
+#[test]
+fn copy_keeps_a_rule_loan_link_the_moneymoney_row_lacks() {
+    assert!(copy_with_rule_loan_link(None));
+}
+
+#[test]
+fn copy_goes_when_the_moneymoney_row_has_the_same_loan() {
+    assert!(!copy_with_rule_loan_link(Some("rule")));
+}
+
+#[test]
+fn copy_stays_when_the_moneymoney_row_is_excluded_from_the_loan() {
+    assert!(copy_with_rule_loan_link(Some("excluded")));
+}
