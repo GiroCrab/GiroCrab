@@ -1942,14 +1942,14 @@ fn take_over(
 }
 
 /// The bank row `?1` if it is live and untouched by the user: no manual category, note,
-/// check mark, tag edit, splits, loan assignment, documents or linked receipts. Only such
-/// a row may give way to the MoneyMoney row it duplicates. A loan link the loan's match
+/// check mark, splits, loan assignment, documents or linked receipts. Only such a row may
+/// give way to the MoneyMoney row it duplicates. Its tags do not count: rules stamp
+/// them like an edit (`tag_by_rules`), so they go over to the row that stays. A loan link the loan's match
 /// rule made is no edit; the user's own (`manual`, `excluded`) is.
 const UNTOUCHED_BANK_ROW_SQL: &str =
     "SELECT account_id, external_id, counterparty_iban, booking_text FROM transactions
       WHERE id = ?1
         AND deleted_ms IS NULL AND category_source != 'manual' AND checked = 0 AND trim(note) = ''
-        AND tags_ms = 0
         AND NOT EXISTS (SELECT 1 FROM loan_links k
                          WHERE k.transaction_id = transactions.id AND k.source != 'rule')
         AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = transactions.id)
@@ -2017,13 +2017,14 @@ pub(crate) fn merge_synced_twin(
         params![bank_id, mm_ext],
     )?;
     crate::document_links::hand_over(conn, bank_id, mm_id)?;
+    crate::tags::hand_over_tags(conn, bank_id, mm_id)?;
     crate::sync_merge::soft_delete_booking(conn, bank_id)?;
     Ok(true)
 }
 
 /// Repair of a bank booking `dup_id` that a fetch stored a second time beside the
 /// adopted MoneyMoney row `keep_id`, which already holds the bank's id. An untouched copy
-/// ([`UNTOUCHED_BANK_ROW_SQL`]) hands its refund pairing and receipt links to `keep_id` and
+/// ([`UNTOUCHED_BANK_ROW_SQL`]) hands its refund pairing, receipt links and tags to `keep_id` and
 /// is soft-deleted under its own id, so a fetch that computes that id again finds it
 /// deleted. A loan link the loan's match rule made goes with it; one the user set keeps
 /// the copy ([`UNTOUCHED_BANK_ROW_SQL`]). Returns true when the copy was removed.
@@ -2041,6 +2042,7 @@ pub(crate) fn drop_untouched_duplicate(
     // untouched: the copy has no splits
     crate::refunds::fold_booking(conn, dup_id, keep_id, true, false)?;
     crate::document_links::hand_over(conn, dup_id, keep_id)?;
+    crate::tags::hand_over_tags(conn, dup_id, keep_id)?;
     crate::sync_merge::soft_delete_booking(conn, dup_id)?;
     Ok(true)
 }

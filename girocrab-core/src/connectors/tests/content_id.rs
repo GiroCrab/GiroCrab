@@ -1021,8 +1021,25 @@ fn copy_in_an_archived_account_stays() {
     assert!(rows.iter().any(|(id, _)| id == &copy), "{rows:?}");
 }
 
-#[test]
-fn copy_with_edited_tags_stays() {
+/// The tag names of the live booking `external_id`.
+fn tags_of(v: &Vault, external_id: &str) -> Vec<String> {
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare(
+            "SELECT g.name FROM transaction_tags x JOIN tags g ON g.id = x.tag_id
+               JOIN transactions t ON t.id = x.transaction_id
+              WHERE t.external_id = ?1 AND t.deleted_ms IS NULL ORDER BY g.name",
+        )
+        .unwrap();
+    st.query_map([external_id], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// A copy beside the adopted row carrying tag `name`, set by hand (`by_rule` false) or
+/// stamped as a tag rule does; fetched again, returns the live rows.
+fn tagged_copy(name: &str, by_rule: bool) -> (Arc<Vault>, Vec<(String, String)>) {
     let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
     let copy = stored_copy(&v, &bank, "");
     let copy_id: i64 = v
@@ -1034,11 +1051,40 @@ fn copy_with_edited_tags_stays() {
             |r| r.get(0),
         )
         .unwrap();
-    // only the tags change, as in the app
-    let tag = v.create_tag("Urlaub".into(), "#336699".into()).unwrap();
-    v.set_booking_tags(copy_id, vec![tag.id]).unwrap();
+    let tag = v.create_tag(name.into(), "#336699".into()).unwrap();
+    if by_rule {
+        // what `tag_by_rules` writes: the tag, and the stamp on the booking
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO transaction_tags(transaction_id, tag_id) VALUES (?1, ?2)",
+            [copy_id, tag.id],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE transactions SET tags_ms = 1 WHERE id = ?1",
+            [copy_id],
+        )
+        .unwrap();
+    } else {
+        v.set_booking_tags(copy_id, vec![tag.id]).unwrap();
+    }
     store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
-    assert!(live(&v).iter().any(|(id, _)| id == &copy), "{:?}", live(&v));
+    let rows = live(&v);
+    (v, rows)
+}
+
+#[test]
+fn copy_hands_its_own_tags_to_the_moneymoney_row() {
+    let (v, rows) = tagged_copy("Urlaub", false);
+    assert_eq!(rows, [("camt:REF0001".into(), "Notiz".into())]);
+    assert_eq!(tags_of(&v, "camt:REF0001"), ["Urlaub"]);
+}
+
+#[test]
+fn copy_with_rule_tags_is_repaired_and_keeps_them() {
+    let (v, rows) = tagged_copy("Strom", true);
+    assert_eq!(rows, [("camt:REF0001".into(), "Notiz".into())]);
+    assert_eq!(tags_of(&v, "camt:REF0001"), ["Strom"]);
 }
 
 #[test]
