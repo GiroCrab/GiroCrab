@@ -193,14 +193,18 @@ fn is_graphql_rate_limited(errs: &[Value]) -> bool {
     })
 }
 
-/// Verwirft Retry-Einträge verschwundener Portfolios oder mit leerer ID.
+/// Verwirft Retry-Einträge mit leerer ID und offene Erstanreicherungen
+/// verschwundener Portfolios. Ein Reload eines schon angereicherten Umsatzes
+/// schützt die vorhandenen Details auch dann, wenn das Portfolio zeitweise fehlt.
 /// Bei leerer Portfolio-Liste (z. B. transienter Antwort) wird nicht geprunt.
 fn prune_detail_retries(retries: &mut Vec<PendingDetail>, portfolios: &[String]) {
     if portfolios.is_empty() {
         return;
     }
     let known: HashSet<&str> = portfolios.iter().map(String::as_str).collect();
-    retries.retain(|p| !p.id.is_empty() && known.contains(p.portfolio_id.as_str()));
+    retries.retain(|p| {
+        !p.id.is_empty() && (p.was_enriched || known.contains(p.portfolio_id.as_str()))
+    });
 }
 
 struct DetailPassOutcome {
@@ -3771,6 +3775,38 @@ mod tests {
             (1, 2, 0)
         );
         assert!(retries.is_empty());
+    }
+
+    #[test]
+    fn returning_portfolio_does_not_overwrite_enriched_trades_with_summaries() {
+        let mut enriched = Vec::new();
+        let mut retries = vec![PendingDetail {
+            portfolio_id: "returning".into(),
+            id: "tx-protected".into(),
+            attempts: 0,
+            was_enriched: true,
+        }];
+        // A partial portfolio list temporarily omits the portfolio with an
+        // already enriched trade awaiting a reload.
+        prune_detail_retries(&mut retries, &["other".into()]);
+
+        let mut pass = DetailPass::start(
+            "returning",
+            vec![synth_buy("tx-protected")],
+            &mut enriched,
+            &mut retries,
+            false,
+            MAX_ENRICHED_IDS,
+            &HashSet::new(),
+        );
+        assert!(pass.next_id(0, false, false).is_none());
+        let outcome = pass.finish(&mut enriched, &mut retries);
+        assert!(
+            outcome.emitted.is_empty(),
+            "a bare summary would overwrite the enriched trade"
+        );
+        assert_eq!(outcome.remaining, 1);
+        assert!(retries[0].was_enriched);
     }
 
     #[test]
