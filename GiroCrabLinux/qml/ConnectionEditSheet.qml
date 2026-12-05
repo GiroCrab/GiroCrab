@@ -327,6 +327,13 @@ Sheet {
             sheet.status = AppModel.connectionStatus(sheet.connection.id)
         }
     }
+    ConfirmDialog {
+        id: confirmRebuild
+        heading: qsTr("Historie neu aufbauen?")
+        message: qsTr("Die folgenden Abrufe holen Buchungen, Wertpapieraktivitäten und noch fehlende Dokumente nach. Das kann einige Abrufe dauern.")
+        actionTitle: qsTr("Neu aufbauen")
+        onConfirmed: AppModel.resetTradeRepublicHistory(sheet.connection.id)
+    }
     FileDialog {
         id: statementDialog
         title: qsTr("CSV- oder PDF-Kontoauszug importieren …")
@@ -627,6 +634,13 @@ Sheet {
                         visible: sheet.isTR && sheet.status !== null && sheet.status.has_session
                         text: qsTr("Sitzung löschen …"); palette.buttonText: Theme.negative
                         onClicked: { confirmClear.kind = "tradeRepublic"; confirmClear.open() }
+                    }
+                    // ConnectionsUI.swift: the next syncs read the whole history again
+                    Button {
+                        visible: sheet.isTR && sheet.status !== null
+                        text: qsTr("Historie neu aufbauen …")
+                        enabled: AppModel.syncingConnectionID === null
+                        onClicked: confirmRebuild.open()
                     }
                     SettingsFormRow { visible: sheet.connection !== null && sheet.connection.last_sync_unix !== null; label: qsTr("Letzter Abruf")
                               value: sheet.connection && sheet.connection.last_sync_unix !== null ? Fmt.relative(sheet.connection.last_sync_unix) : "" }

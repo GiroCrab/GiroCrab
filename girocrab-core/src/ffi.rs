@@ -11,6 +11,7 @@ use crate::connectors::fints::bank_keys::Rah10KeyfileInfo;
 use crate::connectors::fints_directory::FinTsBankInfo;
 use crate::connectors::fints_presets::FinTsPreset;
 use crate::export::{ExportCsvBalanceLine, ExportCsvColumns, ExportCsvRow};
+use crate::loans::{LoanSchedule, LoanScheduleInput};
 use crate::mandates::MandateCsvImport;
 use crate::models::{
     AccountKind, AccountKindSection, CategoryRole, CategoryRoleChoice, ConnectorKind, Holding,
@@ -35,6 +36,11 @@ fn category_role_choices(
     has_parent: bool,
 ) -> Vec<CategoryRoleChoice> {
     crate::models::category_role_choices(role, inherited_role, has_parent)
+}
+
+#[uniffi::export]
+fn loan_schedule_for(input: LoanScheduleInput) -> Result<LoanSchedule, CoreError> {
+    crate::loans::loan_schedule_for(input)
 }
 
 #[uniffi::export]

@@ -4721,7 +4721,7 @@ mod stats_netting {
         assert_eq!(months, [("2026-01", 0, 7_000), ("2026-02", 0, 0)]);
         let history =
             l.f.v
-                .category_history(l.shop, Vec::new(), None, None)
+                .category_history(l.shop, Vec::new(), None, Some("2026-01-31".into()))
                 .unwrap();
         assert_eq!(
             history
@@ -4732,7 +4732,7 @@ mod stats_netting {
         );
         let back =
             l.f.v
-                .category_history(l.back, Vec::new(), None, None)
+                .category_history(l.back, Vec::new(), None, Some("2026-02-28".into()))
                 .unwrap();
         assert_eq!(
             back.iter()
