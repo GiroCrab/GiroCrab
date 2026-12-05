@@ -134,10 +134,10 @@ const CAMT_ID_PREFIX: &str = "camt:";
 /// row of a merged pair deleted, its booking lives on under its camt id, and a
 /// new identical camt booking must not take that row (it would stay hidden).
 /// The MT940 id keeps its deleted row, so an MT940 fetch still skips it.
-/// Users cannot delete bank bookings, and the other deleted MT940 rows
-/// (pending, pre-booked or no-movement entries an older version stored) have
-/// no matching camt booking, so excluding them suppresses nothing that a fetch
-/// would bring back.
+/// An MT940 row the user deleted comes back anyway, as the new camt row (#2502),
+/// and the other deleted MT940 rows (pending, pre-booked or no-movement entries
+/// an older version stored) have no matching camt booking, so excluding them
+/// suppresses nothing that a fetch would bring back.
 /// The other way round is never a switch: a stored `camt:<AcctSvcrRef>` is the
 /// only copy of the bank reference (the camt export writes it from there), so a
 /// fetched MT940 booking must not rename that row.
@@ -1746,7 +1746,16 @@ pub(crate) fn store_fetch(
                             if !super::advanzia::report_open_hold(&tx, stored.id, observed_ms)? {
                                 continue;
                             }
-                        } else if stored.deleted {
+                        } else if stored.deleted
+                            // a bank booking the user deleted comes back (#2502),
+                            // any other deletion stays
+                            && (hold
+                                || !crate::sync_merge::restore_withdrawn_booking(
+                                    &tx,
+                                    stored.id,
+                                    observed_ms,
+                                )?)
+                        {
                             continue;
                         }
                         if hold

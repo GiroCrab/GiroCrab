@@ -809,6 +809,7 @@ struct MainSplitView: View {
         .manualLoanSheets(model)
         .openingBalanceSheet(model)
         .offlineAccountSheets(model)
+        .bookingDeletionAlert(model)
         .cryptoHoldingSheets(model)
         .tangibleAssetSheets(model)
         .modifier(AdvanziaBackgroundModifier())

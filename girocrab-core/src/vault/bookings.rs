@@ -1323,6 +1323,55 @@ impl Vault {
         Ok(())
     }
 
+    /// Deletes bookings of any account, e.g. duplicates after an import (#2502).
+    /// Soft, so the deletion reaches other devices. A booking the bank delivered
+    /// to an account with a connection comes back when a fetch delivers it again
+    /// (`withdraw_booking`); imported (MoneyMoney id or fingerprint), manual and
+    /// pending ones stay deleted. A computed balance follows its bookings
+    /// (offline accounts as `delete_manual_booking`). Ids that are unknown or
+    /// already deleted are skipped; returns how many bookings went.
+    pub fn delete_bookings(&self, booking_ids: Vec<i64>) -> Result<u32, CoreError> {
+        use rusqlite::OptionalExtension;
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        let mut accounts = Vec::new();
+        let mut deleted = 0;
+        let now = crate::dates::now_ms();
+        for id in booking_ids {
+            let row: Option<(i64, bool)> = tx
+                .query_row(
+                    "SELECT t.account_id, a.connection_id IS NOT NULL
+                            AND t.external_id NOT LIKE 'mm-%' AND t.import_fp = ''
+                            AND t.external_id NOT LIKE 'manual-%'
+                            AND t.external_id NOT LIKE 'pending-%'
+                            AND t.external_id NOT LIKE 'advanzia-hold-%'
+                       FROM transactions t JOIN accounts a ON a.id = t.account_id
+                      WHERE t.id = ?1 AND t.deleted_ms IS NULL",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((account, from_bank)) = row else {
+                continue;
+            };
+            if !accounts.contains(&account) {
+                crate::offline::anchor_before_delete(&tx, account)?;
+                accounts.push(account);
+            }
+            if from_bank {
+                crate::sync_merge::withdraw_booking(&tx, id, now)?;
+            } else {
+                crate::sync_merge::soft_delete_booking(&tx, id)?;
+            }
+            deleted += 1;
+        }
+        for account in accounts {
+            crate::opening_balance::refresh(&tx, account)?;
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
+
     /// Number of bookings matching `filter` (`limit`/`offset` ignored) as one SQL
     /// count, without enriching every row like `list_transactions` (#266). Scope,
     /// merchant and "Ohne Kategorie" (which leaves out detected own transfers,

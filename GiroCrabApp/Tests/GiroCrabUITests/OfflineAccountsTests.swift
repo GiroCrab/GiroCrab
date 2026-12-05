@@ -64,7 +64,7 @@ final class OfflineAccountsTests: XCTestCase {
         XCTAssertEqual(b.counterparty, "Kiosk")
         XCTAssertTrue(model.isManuallyEditable(b))
 
-        model.deleteManualBooking(b)
+        await model.deleteBookings([b.id])
         try await awaitBalance(of: cash.id, before)
     }
 

@@ -798,6 +798,8 @@ public final class AppModel {
     /// Run after the command palette sheet has been dismissed (opens the next sheet).
     @ObservationIgnored var afterPaletteDismiss: (@MainActor () -> Void)?
     var showCategorizer = false
+    /// Waiting for the answer of "Buchung löschen …" (#2502, `BookingDeletion.swift`); empty: no question.
+    var bookingsToDelete: [Booking.ID] = []
     /// Booking whose inspector note field should take focus (double-click / Return in the list).
     /// Carries the id because the NoteCard is recreated per booking and claims it on appear.
     var pendingNoteFocus: Booking.ID?
@@ -1426,6 +1428,10 @@ public final class AppModel {
         case "categorizer":
             if selectedBookingID == nil { selectedBookingID = bookings.first?.id }
             showCategorizer = true
+        case "delete-bookings":
+            // the question before deleting two bookings (#2502)
+            selectedBookingIDs = Set(bookings.prefix(2).map(\.id))
+            askDeleteSelectedBookings()
         case "error":
             if let c = connections.first {
                 showError(String(localized: "Abruf von „\(c.displayName)“ fehlgeschlagen"),
