@@ -789,6 +789,15 @@ def pdf_write(path, pages, images):
             os.remove(tmp)
 
 
+def screen_ranks(meta, loaded):
+    """Jeder Screen einmal, mit dem Rang der aktuellen Tabelle (sonst dem aus dem Manifest): ein inzwischen geänderter Rang gäbe sonst zwei Seiten."""
+    ranks = {(r["kind"], r["view"]): r["rank"] for r in meta.values()}
+    for _, (_, _, shots, _) in loaded.items():
+        for rank, kind, view in order(shots.values()):
+            ranks.setdefault((kind, view), rank)
+    return {(rank, kind, view) for (kind, view), rank in ranks.items()}
+
+
 def pdf(dirs, out, max_px=1800, quality=92):
     """Review-PDF aus den Läufen: je Screen eine Seite 1600 × 900 pt, Zeile 1 hell, Zeile 2 dunkel, Spalten macOS | iPad | iPhone."""
     if not shutil.which("sips"):
@@ -802,9 +811,7 @@ def pdf(dirs, out, max_px=1800, quality=92):
     for d in dirs:
         m, shots = load(d)
         loaded[m.get("platform", os.path.basename(d))] = (d, m, shots, {x["name"]: x for x in m.get("shots", [])})
-    universe = {(r["rank"], r["kind"], r["view"]) for r in meta.values()}
-    for _, (_, _, shots, _) in loaded.items():
-        universe |= set(order(shots.values()))
+    universe = screen_ranks(meta, loaded)
     stand = " · ".join(f"{PLAT_NAME.get(pl, pl)} {m.get('repo_commit', '')} {when(m.get('created'))}" for pl, (_, m, _, _) in loaded.items())
     pages, images = [], {}
     with tempfile.TemporaryDirectory(prefix="girocrab-review-pdf.") as tmp:
@@ -981,7 +988,7 @@ def serve(port, passthrough, root=None, open_page=False):
             if not todo:
                 return self.reply(404, {"error": "keine passende Zeile"})
             with lock:
-                if job["running"]:
+                if job["running"] or box.get("pdf"):  # während das PDF entsteht, dürfen keine Bilder ersetzt werden
                     return self.reply(409, dict(job))
                 box["cancel"] = False
                 box["p"] = None

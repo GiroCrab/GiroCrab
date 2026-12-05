@@ -410,6 +410,21 @@ class PdfTests(Base):
         with open(pdf, "rb") as f:
             self.assertEqual(f.read().count(b"/Type /Page "), 1)  # die übrigen Zeilen der Tabelle haben kein Bild
 
+    @unittest.skipUnless(shutil.which("sips"), "sips gibt es nur auf macOS")
+    def test_a_rank_changed_since_the_capture_still_gives_one_page(self):
+        out = self.run_with_real_images()
+        path = os.path.join(out, "manifest.json")
+        with open(path, encoding="utf-8") as f:
+            manifest = json.load(f)
+        for shot in manifest["shots"]:
+            shot["rank"] = 3  # die Tabelle führt den Screen mit einem anderen Rang
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(manifest, f)
+        pdf = os.path.join(self.d, "r.pdf")
+        self.assertEqual(self.pdf(out, "--out", pdf).returncode, 0)
+        with open(pdf, "rb") as f:
+            self.assertEqual(f.read().count(b"/Type /Page "), 1)
+
     def test_without_sips_it_says_so_instead_of_crashing(self):
         p = self.pdf(self.d, "--out", os.path.join(self.d, "r.pdf"), env={"PATH": os.path.join(self.d, "bin")})
         self.assertNotEqual(p.returncode, 0)
