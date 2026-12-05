@@ -130,14 +130,35 @@ const READ_ORDERS: &str = "SELECT s.recipient_iban, s.recipient_name, 0,
     WHERE a.deleted_ms IS NULL AND s.recipient_iban <> '' AND s.recipient_name <> ''";
 
 fn read(conn: &Connection) -> CoreResult<Read> {
-    let mut rows = conn
+    let mut rows: Vec<(String, String, u32, String)> = conn
         .prepare(READ)?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, u32>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
         .collect::<Result<Vec<_>, _>>()?;
+    // Only the IBANs the bookings do not know: an IBAN that was paid stays under the names it was
+    // paid under, the order does not add a second name to it (#2401).
+    let paid: HashSet<String> = rows.iter().map(|(iban, ..)| normalize_iban(iban)).collect();
+    let orders = conn
+        .prepare(READ_ORDERS)?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, u32>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<(String, String, u32, String)>, _>>()?;
     rows.extend(
-        conn.prepare(READ_ORDERS)?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-            .collect::<Result<Vec<_>, _>>()?,
+        orders
+            .into_iter()
+            .filter(|(iban, ..)| !paid.contains(&normalize_iban(iban))),
     );
     let hidden = conn
         .prepare("SELECT iban FROM hidden_recipients WHERE hidden = 1")?

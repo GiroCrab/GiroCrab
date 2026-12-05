@@ -314,3 +314,18 @@ fn hiding_wins_an_equal_stamp_in_either_merge_order() {
     assert_eq!(hidden_rows(&a), [(OLD.into(), 1)]);
     assert_eq!(hidden_rows(&b), [(OLD.into(), 1)]);
 }
+
+/// The demo pays "Hausverwaltung Nord GmbH" to its IBAN and has a standing order to the same IBAN
+/// under "Hausverwaltung Nord". The paid IBAN keeps the names it was paid under: the order adds no
+/// second name, so the search finds one entry — the same expectation the Apple client holds.
+#[test]
+fn an_order_does_not_add_a_second_name_to_a_paid_iban() {
+    let dir = TempDir::new("recipients-order-on-paid-iban");
+    let v = open(&dir, "v.db");
+    v.seed_demo_data().unwrap();
+
+    let found = v.suggest_recipients("hausverwaltung".into(), 5).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].name, "Hausverwaltung Nord GmbH");
+    assert_eq!(found[0].times_used, 3);
+}
