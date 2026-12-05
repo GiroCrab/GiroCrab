@@ -132,6 +132,20 @@ final class AmazonOrderRefTests: XCTestCase {
         XCTAssertFalse(AmazonOrderRef.isASIN("B08XYZ123"))
     }
 
+    @MainActor
+    func testRefundItemDetailsRequireARealItemInTheMatchingAccount() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let refunds = model.bookings.filter { $0.purpose == "Erstattung für Bestellung 302-1234567-8901234" }
+        let cardCredit = try XCTUnwrap(refunds.first { $0.bookingText == "GUTSCHRIFT" })
+        let importedRefund = try XCTUnwrap(refunds.first { $0.bookingText == "Amazon-Erstattung" })
+        XCTAssertNotNil(model.amazonRefundSource(cardCredit), "The itemless matching order is still a valid jump target")
+        XCTAssertNil(model.amazonRefundSource(cardCredit, requiresItems: true), "Do not borrow items from the order account")
+        XCTAssertEqual(model.amazonRefundSource(importedRefund, requiresItems: true)?.list, ["USB-Kabel"])
+        var unmatched = importedRefund
+        unmatched.purpose = "Erstattung für Bestellung 302-0000000-0000000"
+        XCTAssertNil(model.amazonRefundSource(unmatched, requiresItems: true))
+    }
+
     func testRefundsAndItemlessOrdersHaveNoItemLinks() {
         let refund = AmazonOrderRef.parse(purpose: "Erstattung für Bestellung 028-1234567-7654321", merchantDomain: "amazon.de", itemRefs: "B08XYZ1234")!
         XCTAssertNil(refund.productURL(at: 0))

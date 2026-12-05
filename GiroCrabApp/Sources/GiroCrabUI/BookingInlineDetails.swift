@@ -6,6 +6,7 @@ import GiroCrabCore
 struct BookingInlineDetails: View {
     let booking: Booking
     var showsCategoryDropdown = false
+    var categoryInSummary = false
     var onTextSingleClick: (() -> Void)?
     @Environment(\.textScale) private var textScale
 
@@ -16,7 +17,7 @@ struct BookingInlineDetails: View {
         let redaction: ReportRedaction
     }
 
-    static func fields(for booking: Booking, includesUncategorized: Bool = false) -> [Field] {
+    static func fields(for booking: Booking, includesUncategorized: Bool = false, categoryInSummary: Bool = false) -> [Field] {
         var result: [Field] = []
         func add(_ id: String, _ title: String, _ raw: String, hides: ReportRedaction = .personal) {
             let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -27,9 +28,11 @@ struct BookingInlineDetails: View {
         if booking.counterparty != title {
             add("counterparty", String(localized: "Gegenpartei"), booking.counterparty)
         }
-        let category = booking.categoryPath.isEmpty ? booking.categoryName : booking.categoryPath
-        add("category", String(localized: "Kategorie"),
-            category.isEmpty && includesUncategorized ? String(localized: "Ohne Kategorie") : category, hides: .labels)
+        if !categoryInSummary {
+            let category = booking.categoryPath.isEmpty ? booking.categoryName : booking.categoryPath
+            add("category", String(localized: "Kategorie"),
+                category.isEmpty && includesUncategorized ? String(localized: "Ohne Kategorie") : category, hides: .labels)
+        }
         // tag names often name people: hidden like personal data (#228)
         add("tags", String(localized: "Tags"), booking.tags.map(\.name).joined(separator: ", "))
         add("note", String(localized: "Notiz"), booking.note)
@@ -102,9 +105,14 @@ struct BookingInlineDetails: View {
     }
 
     var body: some View {
-        BookingDetailGrid(minimumColumnWidth: 240 * textScale, horizontalSpacing: 20 * textScale, verticalSpacing: 4 * textScale) {
+        #if os(macOS)
+        let layout = BookingDetailFlow(horizontalSpacing: 20 * textScale, verticalSpacing: 4 * textScale)
+        #else
+        let layout = BookingDetailGrid(minimumColumnWidth: 240 * textScale, horizontalSpacing: 20 * textScale, verticalSpacing: 4 * textScale)
+        #endif
+        layout {
             #if os(macOS)
-            ForEach(Self.fields(for: booking, includesUncategorized: showsCategoryDropdown)) { field in
+            ForEach(Self.fields(for: booking, includesUncategorized: showsCategoryDropdown, categoryInSummary: categoryInSummary)) { field in
                 if field.id == "category", showsCategoryDropdown {
                     BookingCategoryLabel(booking: booking, showsPath: true)
                         .bookingNoteOccupied()
@@ -137,6 +145,51 @@ struct BookingInlineDetails: View {
     }
 }
 
+#if os(macOS)
+/// Keep each label and its value together. Only wrap a field internally when
+/// it is wider than the whole row, so short fields leave room for longer ones.
+struct BookingDetailFlow: Layout {
+    let horizontalSpacing: CGFloat
+    let verticalSpacing: CGFloat
+
+    private func arrangement(width: CGFloat?, subviews: Subviews) -> (frames: [CGRect], size: CGSize) {
+        let availableWidth = width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? .infinity
+        var frames: [CGRect] = []
+        var lineEnd: CGFloat = 0
+        var lineTop: CGFloat = 0
+        var lineHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+        for subview in subviews {
+            let ideal = subview.sizeThatFits(.unspecified)
+            let size = ideal.width > availableWidth
+                ? subview.sizeThatFits(ProposedViewSize(width: availableWidth, height: nil)) : ideal
+            var x = lineEnd == 0 ? 0 : lineEnd + horizontalSpacing
+            if x > 0, x + size.width > availableWidth {
+                x = 0
+                lineTop += lineHeight + verticalSpacing
+                lineHeight = 0
+            }
+            frames.append(CGRect(origin: CGPoint(x: x, y: lineTop), size: size))
+            lineEnd = x + size.width
+            lineHeight = max(lineHeight, size.height)
+            usedWidth = max(usedWidth, lineEnd)
+        }
+        return (frames, CGSize(width: availableWidth.isFinite ? availableWidth : usedWidth, height: lineTop + lineHeight))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrangement(width: proposal.width, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let result = arrangement(width: bounds.width, subviews: subviews)
+        for (subview, frame) in zip(subviews, result.frames) {
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                          anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+        }
+    }
+}
+#else
 /// Equal-width columns keep labels aligned across rows. Fewer columns at
 /// narrow widths allow every value to wrap without truncation.
 private struct BookingDetailGrid: Layout {
@@ -179,3 +232,4 @@ private struct BookingDetailGrid: Layout {
         }
     }
 }
+#endif
