@@ -705,8 +705,7 @@ struct MainSplitView: View {
             .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
             .presentationDragIndicator(.visible)
         }
-        // A booking tapped while the column was showing left the flag set; the savings-plan
-        // dashboard (a scope switch changes no selection) must not inherit it.
+        // Clear any pending sheet request when navigating to a view that hides the inspector.
         .onChange(of: model.showsBookingInspector) { _, shows in
             if !shows { model.showBookingSheet = false }
         }
@@ -729,9 +728,7 @@ struct MainSplitView: View {
     }
 
     /// Room for the booking column (about a phone's width) next to the detail
-    /// column. The documents view has its own preview, and „Vermögen“, a depot, a
-    /// Sachwerte account and the savings plans have nothing to select: the column would show the
-    /// booking picked last in another list (`AppModel.showsBookingInspector`).
+    /// column. The current view must also support the inspector.
     private var inspectorFits: Bool {
         model.showsBookingInspector && span.full >= 760 * textScale
     }
@@ -756,8 +753,6 @@ struct MainSplitView: View {
     /// The list in the booking column has a selection the detail sheet can show.
     private var hasDetailSelection: Bool {
         switch model.mainColumn {
-        // Not over a depot, a Sachwerte account or the savings-plan dashboard: no booking is
-        // shown there, an old selection must not open a sheet on its own.
         case .bookings: model.showsBookingInspector && model.selectedBookingID != nil
         case .planned: model.selectedPlannedID != nil
         case .directDebits: model.selectedMandateID != nil
