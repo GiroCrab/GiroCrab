@@ -1512,7 +1512,9 @@ mod tests {
         tx(&v, "2", "2025-01-20", -500, Some(sub));
         tx(&v, "3", "2025-03-01", -2_000, Some(sub));
         tx(&v, "4", "2025-03-02", -9_999, Some(other));
-        let h = v.category_history(ins, vec![], None, None).unwrap();
+        let h = v
+            .category_history(ins, vec![], None, Some("2025-03-31".into()))
+            .unwrap();
         let got: Vec<(&str, i64)> = h.iter().map(|p| (p.period.as_str(), p.cents)).collect();
         // months without bookings between the first and last one count as 0 (#2320)
         assert_eq!(
@@ -1520,7 +1522,12 @@ mod tests {
             vec![("2025-01", -1_500), ("2025-02", 0), ("2025-03", -2_000)]
         );
         let h = v
-            .category_history(ins, vec![], Some("2025-02-01".into()), None)
+            .category_history(
+                ins,
+                vec![],
+                Some("2025-02-01".into()),
+                Some("2025-03-31".into()),
+            )
             .unwrap();
         let got: Vec<(&str, i64)> = h.iter().map(|p| (p.period.as_str(), p.cents)).collect();
         assert_eq!(got, vec![("2025-02", 0), ("2025-03", -2_000)]);
@@ -1528,6 +1535,37 @@ mod tests {
             v.category_history(ins, vec![-1], None, None)
                 .unwrap()
                 .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn category_history_without_an_end_fills_empty_periods_up_to_today() {
+        let (v, dir) = vault();
+        let ins = cat(&v, "Test-Versicherung", None);
+        tx(&v, "1", "2022-04-05", -1_000, Some(ins));
+        let today = crate::dates::today_iso();
+        // "Alle" has no `date_to`: trailing years and months without bookings still count as 0 (#2434)
+        let years = v
+            .category_history_by_unit(ins, vec![], None, None, 4)
+            .unwrap();
+        let this_year: i32 = today[..4].parse().unwrap();
+        assert_eq!(years.len(), (this_year - 2022 + 1) as usize);
+        assert_eq!((years[0].period.as_str(), years[0].cents), ("2022", -1_000));
+        assert_eq!(years.last().unwrap().period, today[..4]);
+        assert!(years[1..].iter().all(|p| p.cents == 0));
+        let months = v.category_history(ins, vec![], None, None).unwrap();
+        assert_eq!(months[0].period, "2022-04");
+        assert_eq!(months.last().unwrap().period, today[..7]);
+        assert!(months[1..].iter().all(|p| p.cents == 0));
+        // a booking after today extends the range to its period
+        tx(&v, "2", "2099-02-01", 500, Some(ins));
+        let years = v
+            .category_history_by_unit(ins, vec![], None, None, 4)
+            .unwrap();
+        assert_eq!(
+            years.last().map(|p| (p.period.as_str(), p.cents)),
+            Some(("2099", 500))
         );
         let _ = std::fs::remove_dir_all(dir);
     }
