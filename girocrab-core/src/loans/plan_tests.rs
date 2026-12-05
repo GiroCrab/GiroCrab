@@ -1,5 +1,4 @@
 use super::plan::compute_schedule;
-use super::tests::{seed, setup, temp_vault};
 use super::*;
 
 fn input(start: &str, balance: i64, ppm: Option<i64>, payment: i64) -> LoanScheduleInput {
@@ -7,7 +6,8 @@ fn input(start: &str, balance: i64, ppm: Option<i64>, payment: i64) -> LoanSched
         start_date: start.into(),
         balance_cents: balance,
         interest_rate_ppm: ppm,
-        payment_cents: payment,
+        payment_cents: Some(payment),
+        ..Default::default()
     }
 }
 
@@ -87,45 +87,65 @@ fn bad_input_is_rejected() {
     }
 }
 
-#[test]
-fn manual_loan_plan_starts_at_the_stand_and_matches_the_next_booking() {
-    for ppm in [None, Some(49_900)] {
-        let (v, _dir) = temp_vault();
-        let (giro, _, _) = seed(&v);
-        let loan = v
-            .create_manual_loan(setup("2026-08-01", 8_400_00, ppm, "Autobank"))
-            .unwrap();
-        let p = v.loan_schedule(loan).unwrap();
-        assert_eq!(p.start_date, "2026-10-01");
-        if ppm.is_none() {
-            assert_eq!(p.start_balance_cents, 7_800_00);
-            assert_eq!(p.months.len(), 26);
-            assert_eq!(p.payoff_date.as_deref(), Some("2028-12-01"));
-        }
-        v.db()
-            .unwrap()
-            .execute(
-                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
-                 VALUES (?1, 'r3', '2026-11-01', -30000, 'Autobank AG', 'Rate Kreditvertrag 4711')",
-                [giro],
-            )
-            .unwrap();
-        v.apply_rules(false).unwrap();
-        let stand = v.list_manual_loans().unwrap()[0].status.remaining_cents;
-        assert_eq!(stand, p.months[0].balance_cents, "{ppm:?}");
-    }
+fn with(f: impl FnOnce(&mut LoanScheduleInput)) -> LoanSchedule {
+    let mut i = input("2027-01-15", 12_000_00, Some(30_000), 1_000_00);
+    f(&mut i);
+    compute_schedule(&i).unwrap()
+}
+
+fn by_rate(balance: i64, original: Option<i64>, rep: i64, pay: Option<i64>) -> i64 {
+    with(|i| {
+        (i.balance_cents, i.original_cents) = (balance, original);
+        (i.repayment_rate_ppm, i.payment_cents) = (Some(rep), pay);
+    })
+    .payment_cents
 }
 
 #[test]
-fn manual_loan_without_payment_or_other_accounts_have_no_plan() {
-    let (v, _dir) = temp_vault();
-    let (giro, _, _) = seed(&v);
-    let loan = v
-        .create_manual_loan(setup("2026-08-01", 8_400_00, Some(49_900), ""))
-        .unwrap();
-    assert!(v.loan_schedule(loan).unwrap().months.is_empty());
-    assert!(matches!(
-        v.loan_schedule(giro),
-        Err(CoreError::NotFound { .. })
-    ));
+fn repayment_rate_gives_the_payment() {
+    // 300,000.00 × (3 % + 2 %) / 12 = 1,250.00, from the amount, not the balance
+    assert_eq!(
+        by_rate(250_000_00, Some(300_000_00), 20_000, None),
+        1_250_00
+    );
+    assert_eq!(by_rate(300_000_00, None, 20_000, None), 1_250_00);
+    assert_eq!(
+        by_rate(300_000_00, Some(400_000_00), 20_000, Some(2_000_00)),
+        2_000_00
+    );
+    assert_eq!(by_rate(300_000_00, None, 0, None), 0);
+}
+
+#[test]
+fn fixed_rate_end_marks_later_rows_and_reports_the_balance() {
+    let fixed = |until: &str, balance| {
+        with(|i| (i.fixed_until, i.balance_cents) = (Some(until.into()), balance))
+    };
+    let p = fixed("2027-06-15", 12_000_00);
+    assert_eq!(
+        p.balance_at_fixed_end_cents,
+        Some(p.months[4].balance_cents)
+    );
+    assert!(!p.months[4].after_fixed && p.months[5].after_fixed);
+    let y = fixed("2027-12-15", 24_000_00);
+    assert!(!y.years[0].after_fixed && y.years[1].after_fixed);
+    assert_eq!(fixed("2027-01-15", 5).balance_at_fixed_end_cents, Some(5));
+}
+
+#[test]
+fn fixed_rate_end_and_repayment_rate_are_checked() {
+    for f in ["2027-01-14", "2027-02-30", "2027-06-15T00:00"] {
+        let i = LoanScheduleInput {
+            fixed_until: Some(f.into()),
+            ..input("2027-01-15", 100, None, 10)
+        };
+        assert!(compute_schedule(&i).is_err(), "{f}");
+    }
+    for rep in [-1, MAX_RATE_PPM + 1] {
+        let i = LoanScheduleInput {
+            repayment_rate_ppm: Some(rep),
+            ..input("2027-01-15", 100, None, 10)
+        };
+        assert!(compute_schedule(&i).is_err(), "{rep}");
+    }
 }

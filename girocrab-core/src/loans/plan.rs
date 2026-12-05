@@ -9,14 +9,20 @@ use super::*;
 use crate::dates::{clamped_ymd, iso};
 
 /// Input of the calculator; tied to no account, so any loan can use it.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LoanScheduleInput {
     pub start_date: String,
     pub balance_cents: i64,
     pub interest_rate_ppm: Option<i64>,
-    /// 0 or less = no plan.
-    pub payment_cents: i64,
+    /// Monthly payment; wins over the repayment rate. 0 or less = not given.
+    pub payment_cents: Option<i64>,
+    /// Initial repayment rate p. a. in millionths, used without a payment.
+    pub repayment_rate_ppm: Option<i64>,
+    /// Loan amount, basis of the repayment rate (without it the balance).
+    pub original_cents: Option<i64>,
+    /// End of the fixed interest rate (`YYYY-MM-DD`); the plan goes on after it.
+    pub fixed_until: Option<String>,
 }
 
 /// One month (`2027-03`) or one year (`2027`) of the plan.
@@ -28,6 +34,8 @@ pub struct LoanSchedulePeriod {
     pub interest_cents: i64,
     pub principal_cents: i64,
     pub balance_cents: i64,
+    /// Due after the end of the fixed rate (a year: its last month is).
+    pub after_fixed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -39,6 +47,11 @@ pub struct LoanSchedule {
     pub years: Vec<LoanSchedulePeriod>,
     pub payoff_date: Option<String>,
     pub total_interest_cents: i64,
+    /// Payment used (0 without a plan).
+    pub payment_cents: i64,
+    pub fixed_until: Option<String>,
+    /// Balance after the last step on or before `fixed_until` (the start balance without one).
+    pub balance_at_fixed_end_cents: Option<i64>,
 }
 
 /// `YYYY-MM-DD` exactly: ten characters, a real day, no trailing text
@@ -58,6 +71,20 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
             "Der Zinssatz muss zwischen 0 und 30 % liegen.",
         )));
     }
+    let rep = input.repayment_rate_ppm.unwrap_or(0);
+    if !(0..=MAX_RATE_PPM).contains(&rep) {
+        return Err(CoreError::invalid(tr(
+            "Der Tilgungssatz muss zwischen 0 und 30 % liegen.",
+        )));
+    }
+    let fixed = match &input.fixed_until {
+        Some(f) => Some(strict_date(f).and_then(|d| {
+            (d >= start).then_some(d).ok_or_else(|| {
+                CoreError::invalid(tr("Die Zinsbindung darf nicht vor dem Start enden."))
+            })
+        })?),
+        None => None,
+    };
     let mut plan = LoanSchedule {
         start_date: input.start_date.clone(),
         start_balance_cents: input.balance_cents,
@@ -65,11 +92,24 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
         years: vec![],
         payoff_date: None,
         total_interest_cents: 0,
+        payment_cents: 0,
+        fixed_until: input.fixed_until.clone(),
+        balance_at_fixed_end_cents: fixed.map(|_| input.balance_cents),
     };
-    let (mut balance, payment) = (input.balance_cents, input.payment_cents);
+    let payment = match input.payment_cents.filter(|p| *p > 0) {
+        Some(p) => p,
+        None if rep > 0 => {
+            let base = input.original_cents.filter(|o| *o > 0);
+            let base = base.unwrap_or(input.balance_cents) as i128;
+            ((base * (ppm + rep) as i128 + 6_000_000) / 12_000_000) as i64
+        }
+        None => 0,
+    };
+    let mut balance = input.balance_cents;
     if balance <= 0 || payment <= 0 {
         return Ok(plan);
     }
+    plan.payment_cents = payment;
     let (mut last, mut month_index) = (start, start.year() as i32 * 12 + start.month() as i32 - 1);
     for _ in 0..MAX_MONTHS {
         month_index += 1;
@@ -92,7 +132,11 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
             interest_cents: int,
             principal_cents: paid - int,
             balance_cents: balance,
+            after_fixed: fixed.is_some_and(|f| due > f),
         });
+        if fixed.is_some_and(|f| due <= f) {
+            plan.balance_at_fixed_end_cents = Some(balance);
+        }
         if balance == 0 {
             plan.payoff_date = Some(iso(due));
             break;
@@ -106,6 +150,7 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
                 y.interest_cents = y.interest_cents.saturating_add(m.interest_cents);
                 y.principal_cents += m.principal_cents;
                 y.balance_cents = m.balance_cents;
+                y.after_fixed = m.after_fixed;
             }
             None => plan.years.push(LoanSchedulePeriod {
                 period: year.to_string(),
@@ -118,21 +163,4 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
 
 pub fn loan_schedule_for(input: LoanScheduleInput) -> Result<LoanSchedule, CoreError> {
     compute_schedule(&input)
-}
-
-#[uniffi::export]
-impl Vault {
-    /// Plan of a manual loan from its Stand with the last counted payment (none
-    /// = empty plan). Other accounts: `NotFound` (rate and payment not stored).
-    pub fn loan_schedule(&self, account_id: i64) -> Result<LoanSchedule, CoreError> {
-        let db = self.db()?;
-        let setup = require_setup(&db, account_id)?;
-        let st = compute_status(&setup, &linked_bookings(&db, account_id)?);
-        compute_schedule(&LoanScheduleInput {
-            start_date: st.as_of_date,
-            balance_cents: st.remaining_cents,
-            interest_rate_ppm: setup.interest_rate_ppm,
-            payment_cents: st.last_payment_cents.unwrap_or(0),
-        })
-    }
 }

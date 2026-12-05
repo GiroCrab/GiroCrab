@@ -1653,10 +1653,6 @@ fn soft_deleted_rows_appear_in_no_public_api() {
     both!("balance_history(all)", |v| v.balance_history(vec![], 120));
     both!("list_manual_loans", |v| v.list_manual_loans());
     both!("list_loan_links", |v| v.list_loan_links());
-    for l in a.list_manual_loans().unwrap() {
-        both!(format!("loan_schedule({})", l.account_id), |v| v
-            .loan_schedule(l.account_id));
-    }
     both!("list_transfer_templates", |v| v.list_transfer_templates());
     both!("investment_dashboard", |v| v.investment_dashboard(6));
     both!("list_recurring(all)", |v| v.list_recurring(vec![]));

@@ -2078,6 +2078,12 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Zinssatz muss zwischen 0 und 30 % liegen." => {
             "The interest rate must be between 0 and 30 %."
         }
+        "Der Tilgungssatz muss zwischen 0 und 30 % liegen." => {
+            "The repayment rate must be between 0 and 30 %."
+        }
+        "Die Zinsbindung darf nicht vor dem Start enden." => {
+            "The fixed rate can't end before the start."
+        }
         "Darlehen {0}" => "loan {0}",
         "Buchungen eines Darlehenskontos lassen sich keinem anderen Darlehen zuordnen." => {
             "Transactions of a loan account can't be assigned to another loan."

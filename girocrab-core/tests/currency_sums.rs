@@ -334,8 +334,6 @@ struct EurSnapshot {
 
     // Darlehen
     manual_loans: Vec<(i64, i64, i64, i64)>,
-    /// Repayment plan of the first manual loan: (interest total, payoff date, months).
-    loan_schedule: (i64, Option<String>, usize),
 
     // Wiederkehrende Buchungen
     recurring_month_totals: (i64, i64, i64),
@@ -628,11 +626,6 @@ impl EurSnapshot {
                 mhist.account.average_cents,
             ),
 
-            loan_schedule: {
-                let loan = v.list_manual_loans().unwrap().remove(0);
-                let p = v.loan_schedule(loan.account_id).unwrap();
-                (p.total_interest_cents, p.payoff_date, p.months.len())
-            },
             manual_loans: v
                 .list_manual_loans()
                 .unwrap()
