@@ -181,9 +181,10 @@ pub(super) fn separate_reused_camt_refs(
           WHERE account_id = ?1 AND external_id = ?2",
     )?;
     let mut account_ids: HashMap<String, Option<i64>> = HashMap::new();
-    let mut first: HashMap<(String, String), Content> = HashMap::new();
+    let mut first: HashMap<(String, String), (Content, Ids)> = HashMap::new();
     let mut occurrences: HashMap<String, ContentIds> = HashMap::new();
-    let mut allocated: HashMap<(String, String, String), String> = HashMap::new();
+    // per delivery: the content id of each payment under it (a repeat names no other ids)
+    let mut allocated: HashMap<(String, String, String), Vec<(Ids, String)>> = HashMap::new();
     // content ids of the fetch per account and content, each taken once
     let mut parsed: HashMap<(String, String), Vec<(String, Ids)>> = HashMap::new();
     for t in transactions.iter() {
@@ -196,7 +197,8 @@ pub(super) fn separate_reused_camt_refs(
             }
         }
     }
-    let mut separated: HashMap<(String, String, String), String> = HashMap::new();
+    // per delivery and its content id (one per payment): the id it is stored under
+    let mut separated: HashMap<(String, String, String, String), String> = HashMap::new();
     let mut adopted: Vec<Adopted> = Vec::new();
     // stored rows whose reference went to another booking of this fetch
     let mut displaced: Vec<(String, String, StoredRow)> = Vec::new();
@@ -220,20 +222,23 @@ pub(super) fn separate_reused_camt_refs(
         .collect();
     for t in transactions.iter_mut() {
         // Every booking counts, so an id is the same whichever of them got the
-        // reference; a delivery repeated on a second page counts once.
+        // reference; a delivery repeated on a second page counts once. One naming
+        // another counterparty IBAN or SEPA reference is another payment and counts.
         let delivery = (
             t.account_ref.clone(),
             t.external_id.clone(),
             t.content_key(),
         );
-        let content_id = match allocated.get(&delivery) {
-            Some(id) => id.clone(),
+        let ids = Ids::of(t);
+        let payments = allocated.entry(delivery.clone()).or_default();
+        let content_id = match payments.iter().find(|(other, _)| !ids.conflict(other)) {
+            Some((_, id)) => id.clone(),
             None => {
                 let id = occurrences
                     .entry(t.account_ref.clone())
                     .or_default()
                     .next(t);
-                allocated.insert(delivery.clone(), id.clone());
+                payments.push((ids.clone(), id.clone()));
                 id
             }
         };
@@ -243,7 +248,7 @@ pub(super) fn separate_reused_camt_refs(
         let fetched = Content::of(&t.booking_date, t.amount_cents, &t.purpose);
         let key = (t.account_ref.clone(), t.external_id.clone());
         let other = match first.get(&key) {
-            Some(earlier) => fetched.differs(earlier),
+            Some((earlier, earlier_ids)) => fetched.differs(earlier) || earlier_ids.conflict(&ids),
             None => {
                 let account_id = match account_ids.get(&t.account_ref) {
                     Some(id) => *id,
@@ -279,7 +284,6 @@ pub(super) fn separate_reused_camt_refs(
                         .optional()?,
                     None => None,
                 };
-                let ids = Ids::of(t);
                 // The MoneyMoney row adopted for this booking, under its own day and purpose:
                 // unless a booking of the fetch without a reference fits it better. Then the
                 // reference went to another booking and goes back to that one below.
@@ -303,10 +307,10 @@ pub(super) fn separate_reused_camt_refs(
                                 content_id: content_id.clone(),
                                 content_key: delivery.2.clone(),
                                 fetched: fetched.clone(),
-                                ids,
+                                ids: ids.clone(),
                             });
                         }
-                        first.insert(key, fetched);
+                        first.insert(key, (fetched, ids.clone()));
                         false
                     }
                     // also with the same content: an adopted MoneyMoney row that names another
@@ -319,24 +323,24 @@ pub(super) fn separate_reused_camt_refs(
                         true
                     }
                     _ => {
-                        first.insert(key, fetched);
+                        first.insert(key, (fetched, ids.clone()));
                         false
                     }
                 }
             }
         };
         if other {
-            let own = Ids::of(t);
+            let (account_ref, external_id, content) = delivery;
             t.external_id = separated
-                .entry(delivery)
-                .or_insert_with_key(|(account_ref, _, content)| {
+                .entry((account_ref, external_id, content, content_id))
+                .or_insert_with_key(|(account_ref, _, content, content_id)| {
                     parsed
                         .get_mut(&(account_ref.clone(), content.clone()))
-                        .and_then(|ids| {
-                            let i = ids.iter().position(|(_, other)| !own.conflict(other))?;
-                            Some(ids.remove(i).0)
+                        .and_then(|list| {
+                            let i = list.iter().position(|(_, other)| !ids.conflict(other))?;
+                            Some(list.remove(i).0)
                         })
-                        .unwrap_or(content_id)
+                        .unwrap_or_else(|| content_id.clone())
                 })
                 .clone();
         }
@@ -345,7 +349,7 @@ pub(super) fn separate_reused_camt_refs(
     // content ids carry no account: taken is per account
     let taken: HashSet<(&String, &String)> = separated
         .iter()
-        .map(|((account_ref, _, _), id)| (account_ref, id))
+        .map(|((account_ref, _, _, _), id)| (account_ref, id))
         .collect();
     let mut reclaimed: Vec<(String, String, String)> = Vec::new();
     for (account_ref, camt_id, stored_row) in &displaced {

@@ -1263,6 +1263,141 @@ fn reference_goes_back_past_a_twin_with_another_end_to_end_id() {
     );
 }
 
+/// End-to-end references of the live bookings, sorted.
+fn live_e2e(v: &Vault) -> Vec<String> {
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare(
+            "SELECT end_to_end_id FROM transactions WHERE deleted_ms IS NULL ORDER BY end_to_end_id",
+        )
+        .unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// Two camt documents of one fetch each give REF0001 to a payment of the same content,
+/// with end-to-end reference `E2E-B` and `E2E-C`; the first document comes again on
+/// another page. Returns the bookings imported.
+fn reference_in_two_documents(v: &Vault, conn: i64) -> u32 {
+    let booking = |e2e: &str| {
+        let mut t = tx("2026-11-05", -4_990, "Stadtwerke");
+        t.purpose = "Abschlag Strom Vertrag 4711".into();
+        t.external_id = "camt:REF0001".into();
+        t.end_to_end_id = e2e.into();
+        t
+    };
+    let (b, c) = (booking("E2E-B"), booking("E2E-C"));
+    store_fetch(
+        v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![b.clone(), c, b]),
+    )
+    .unwrap()
+    .transactions_imported
+}
+
+#[test]
+fn reference_in_two_documents_beside_a_moneymoney_row_keeps_both_payments() {
+    let (v, conn, _) = adopted("2026-11-05", "Abschlag Strom Vertrag 4711");
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET end_to_end_id = 'E2E-A' WHERE external_id = 'camt:REF0001'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(reference_in_two_documents(&v, conn), 2);
+    assert_eq!(live_e2e(&v), ["E2E-A", "E2E-B", "E2E-C"]);
+}
+
+#[test]
+fn new_reference_in_two_documents_keeps_both_payments() {
+    let (v, conn) = setup();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![])).unwrap();
+    assert_eq!(reference_in_two_documents(&v, conn), 2);
+    assert_eq!(live_e2e(&v), ["E2E-B", "E2E-C"]);
+    // the next fetch finds both stored
+    assert_eq!(reference_in_two_documents(&v, conn), 0);
+    assert_eq!(live_e2e(&v), ["E2E-B", "E2E-C"]);
+}
+
+/// The copy is the original of a refund; `split` splits the MoneyMoney row into parts of
+/// other amounts. Returns whether the copy is still live and the external id of the
+/// booking the live pairing names as original.
+fn copy_with_refund_pairing(split: bool) -> (bool, String) {
+    let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let copy = stored_copy(&v, &bank, "");
+    let id_of = |ext: &str| -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM transactions WHERE external_id = ?1",
+                [ext],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents,
+                                      counterparty, purpose)
+             SELECT id, 'refund-1', '2026-11-10', '2026-11-10', 4990, 'Stadtwerke', 'Erstattung'
+               FROM accounts",
+            [],
+        )
+        .unwrap();
+    v.link_refund(
+        id_of("refund-1"),
+        String::new(),
+        id_of(&copy),
+        String::new(),
+    )
+    .unwrap();
+    if split {
+        let keep = id_of("camt:REF0001");
+        let db = v.db().unwrap();
+        for (cents, uuid, position) in [(-3_000, "part-1", 0), (-1_990, "part-2", 1)] {
+            db.execute(
+                "INSERT INTO transaction_splits(transaction_id, amount_cents, uuid, position)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![keep, cents, uuid, position],
+            )
+            .unwrap();
+        }
+    }
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    let original: String = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT t.external_id FROM refund_links l JOIN transactions t ON t.id = l.original_id
+              WHERE l.deleted_ms IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    (live(&v).iter().any(|(id, _)| id == &copy), original)
+}
+
+#[test]
+fn copy_hands_its_refund_pairing_to_the_moneymoney_row() {
+    assert_eq!(
+        copy_with_refund_pairing(false),
+        (false, "camt:REF0001".into())
+    );
+}
+
+#[test]
+fn copy_stays_when_its_refund_pairing_fits_no_part_of_the_split_moneymoney_row() {
+    let (copy_live, original) = copy_with_refund_pairing(true);
+    assert!(copy_live);
+    assert!(original.starts_with(CONTENT_ID_PREFIX), "{original}");
+}
+
 #[test]
 fn end_to_end_ids_differing_in_case_are_different_payments() {
     let (s, rows) = delivered_with_e2e(

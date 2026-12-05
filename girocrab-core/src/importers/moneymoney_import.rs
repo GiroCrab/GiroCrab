@@ -2048,7 +2048,9 @@ fn loan_link_kept(conn: &Connection, dup: i64, keep: i64) -> CoreResult<bool> {
 /// ([`UNTOUCHED_BANK_ROW_SQL`]) hands its refund pairing, receipt links and tags to `keep_id` and
 /// is soft-deleted under its own id, so a fetch that computes that id again finds it
 /// deleted. A loan link the loan's match rule made goes with it; one the user set keeps
-/// the copy ([`UNTOUCHED_BANK_ROW_SQL`]). Returns true when the copy was removed.
+/// the copy ([`UNTOUCHED_BANK_ROW_SQL`]), as does a refund pairing that has no part of the
+/// same amount on `keep_id` to go to ([`crate::refunds::fold_keeps_pairings`]). Returns
+/// true when the copy was removed.
 pub(crate) fn drop_untouched_duplicate(
     conn: &Connection,
     dup_id: i64,
@@ -2058,6 +2060,7 @@ pub(crate) fn drop_untouched_duplicate(
         .prepare_cached(UNTOUCHED_BANK_ROW_SQL)?
         .exists([dup_id])?
         || !loan_link_kept(conn, dup_id, keep_id)?
+        || !crate::refunds::fold_keeps_pairings(conn, dup_id, keep_id)?
     {
         return Ok(false);
     }

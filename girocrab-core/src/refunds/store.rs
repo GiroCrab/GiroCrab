@@ -347,6 +347,25 @@ pub(crate) fn move_booking(conn: &Connection, from: i64, to: i64) -> CoreResult<
     move_endpoints(conn, &endpoints)
 }
 
+/// Whether [`fold_booking`] of `from` into `to` keeps every live pairing of `from`: a
+/// whole-booking end moves only to the one part of `to` with the same amount
+/// ([`survivor_part`]); without one it would stay on `from` and go inactive with it. A
+/// repair that only removes a duplicate checks this first; `merge_synced_twin` accepts
+/// the inactive pairing, as `move_booking` does.
+pub(crate) fn fold_keeps_pairings(conn: &Connection, from: i64, to: i64) -> CoreResult<bool> {
+    for row in rows_of_booking(conn, from)? {
+        if row.deleted_ms.is_some() {
+            continue;
+        }
+        for end in [&row.key.refund, &row.key.original] {
+            if end.0 == from && survivor_part(conn, "main", end, to, true)?.is_none() {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 pub(crate) fn fold_booking(
     conn: &Connection,
     from: i64,
