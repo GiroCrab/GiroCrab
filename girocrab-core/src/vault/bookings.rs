@@ -280,6 +280,14 @@ pub(crate) fn attach_split_categories(
     db: &rusqlite::Connection,
     bookings: &mut [Booking],
 ) -> Result<(), CoreError> {
+    attach_matching_split_parts(db, bookings, None)
+}
+
+fn attach_matching_split_parts(
+    db: &rusqlite::Connection,
+    bookings: &mut [Booking],
+    matching: Option<&HashSet<String>>,
+) -> Result<(), CoreError> {
     for chunk in bookings.chunks_mut(500) {
         let ids: Vec<String> = chunk
             .iter()
@@ -290,7 +298,7 @@ pub(crate) fn attach_split_categories(
             continue;
         }
         let mut st = db.prepare(&format!(
-            "SELECT sp.transaction_id, c.id, c.name, c.color_hex, c.sf_symbol, sp.amount_cents, sp.note
+            "SELECT sp.transaction_id, c.id, c.name, c.color_hex, c.sf_symbol, sp.amount_cents, sp.note, sp.uuid
                FROM transaction_splits sp
                LEFT JOIN categories c ON c.id = sp.category_id AND c.deleted_ms IS NULL
               WHERE sp.transaction_id IN ({}) ORDER BY sp.position, sp.id",
@@ -298,7 +306,12 @@ pub(crate) fn attach_split_categories(
         ))?;
         let mut parts: HashMap<i64, Vec<BookingPart>> = HashMap::new();
         let rows = st.query_map([], |r| {
-            Ok((
+            if let Some(matching) = matching
+                && !matching.contains(&r.get::<_, String>(7)?)
+            {
+                return Ok(None);
+            }
+            Ok(Some((
                 r.get::<_, i64>(0)?,
                 BookingPart {
                     category_id: r.get(1)?,
@@ -308,11 +321,12 @@ pub(crate) fn attach_split_categories(
                     amount_cents: r.get(5)?,
                     note: r.get(6)?,
                 },
-            ))
+            )))
         })?;
         for row in rows {
-            let (tx, part) = row?;
-            parts.entry(tx).or_default().push(part);
+            if let Some((tx, part)) = row? {
+                parts.entry(tx).or_default().push(part);
+            }
         }
         for b in chunk.iter_mut() {
             let Some(parts) = parts.remove(&b.id) else {
@@ -1005,9 +1019,21 @@ impl Vault {
         &self,
         db: &rusqlite::Connection,
         filter: &BookingFilter,
-        mut visit: impl FnMut(&[(FlowKind, i64)], Booking),
+        visit: impl FnMut(&[(FlowKind, i64)], Booking),
     ) -> Result<(), CoreError> {
         let f = self.filter_sql(db, filter)?;
+        self.visit_bookings_matching(db, filter, &f, None, visit)
+    }
+
+    /// The same visit, optionally recording the exact parts that pass for CSV export.
+    fn visit_bookings_matching(
+        &self,
+        db: &rusqlite::Connection,
+        filter: &BookingFilter,
+        f: &FilterSql,
+        mut matching: Option<&mut HashSet<String>>,
+        mut visit: impl FnMut(&[(FlowKind, i64)], Booking),
+    ) -> Result<(), CoreError> {
         let sql = booking_select(&f.cte, &f.where_sql, &f.share_sql);
         let args = params_from_iter(f.args.iter().map(|b| b.as_ref()));
         let cached = self.cached_booking_classes(db);
@@ -1018,10 +1044,11 @@ impl Vault {
         let finisher = self.booking_finisher(db)?;
         let mut split: Option<HashMap<i64, Vec<SplitPart>>> = None;
         if stored.is_none() {
-            split = Some(Self::split_parts(db, &f)?);
+            split = Some(Self::split_parts(db, f)?);
         }
         let mut stmt = db.prepare(&sql)?;
         let mut rows = stmt.query(args)?;
+        let mut kept = Vec::new();
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
             let class = cached.as_ref().and_then(|c| c.get(&id));
@@ -1029,25 +1056,29 @@ impl Vault {
                 continue;
             }
             let (share, mut t) = booking_from_row(row)?;
-            let parts: Option<Vec<(FlowKind, i64)>> = match stored.and_then(|c| c.get(&id)) {
+            let parts: Option<Vec<(&str, FlowKind, i64)>> = match stored.and_then(|c| c.get(&id)) {
                 Some(c) => (!c.parts.is_empty()).then(|| {
                     c.parts
                         .iter()
-                        .map(|&(_, flow, cents)| (flow, cents))
+                        .map(|(uuid, flow, cents)| (uuid.as_ref(), *flow, *cents))
                         .collect()
                 }),
                 None => {
                     // the parts take the booking before `finish`: their own amount and
                     // category (the class cache has their flows already)
                     if split.is_none() {
-                        split = Some(Self::split_parts(db, &f)?);
+                        split = Some(Self::split_parts(db, f)?);
                     }
                     split.as_ref().and_then(|s| s.get(&id)).map(|parts| {
                         parts
                             .iter()
                             .map(|p| {
                                 let flow = class.and_then(|c| c.part_flow(&p.uuid));
-                                (flow.unwrap_or_else(|| finisher.part_flow(&t, p)), p.share)
+                                (
+                                    p.uuid.as_str(),
+                                    flow.unwrap_or_else(|| finisher.part_flow(&t, p)),
+                                    p.share,
+                                )
                             })
                             .collect()
                     })
@@ -1061,10 +1092,15 @@ impl Vault {
                     }
                 }
                 Some(parts) => {
-                    let kept: Vec<(FlowKind, i64)> = parts
-                        .into_iter()
-                        .filter(|(flow, _)| keeps(filter, *flow, &t.merchant.key))
-                        .collect();
+                    kept.clear();
+                    for (uuid, flow, share) in parts {
+                        if keeps(filter, flow, &t.merchant.key) {
+                            kept.push((flow, share));
+                            if let Some(matches) = matching.as_deref_mut() {
+                                matches.insert(uuid.to_owned());
+                            }
+                        }
+                    }
                     if !kept.is_empty() {
                         visit(&kept, t);
                     }
@@ -2139,44 +2175,112 @@ impl Vault {
         Ok(())
     }
 
-    /// Exports all bookings matching `filter` (its paging is ignored) as UTF-8 CSV
-    /// with BOM, semicolon-separated, for Excel.
-    pub fn export_bookings_csv(&self, filter: BookingFilter) -> Result<String, CoreError> {
-        let mut out = String::from(
-            "\u{FEFF}Datum;Konto;Name;IBAN;Verwendungszweck;Kategorie;Betrag;Währung;Tags\r\n",
-        );
-        // One pass: paging through `list_transactions` would finish the whole
-        // filter again for every page.
+    /// Count according to the same selection as the actual CSV.
+    pub fn count_booking_csv(
+        &self,
+        request: crate::export::BookingCsvRequest,
+    ) -> Result<u32, CoreError> {
         let db = self.db()?;
-        let mut bookings = self.collect_bookings(&db, &filter)?;
-        attach_tags(&db, &mut bookings)?;
-        attach_split_categories(&db, &mut bookings)?;
-        for b in &bookings {
-            let row = [
-                csv_field(&b.booking_date),
-                csv_text(&b.account_name),
-                csv_text(&b.counterparty),
-                csv_text(&b.counterparty_iban),
-                csv_text(&b.purpose),
-                csv_text(&b.category_path),
-                csv_amount(b.amount_cents),
-                csv_text(&b.currency),
-                csv_text(
-                    &b.tags
-                        .iter()
-                        .map(|t| t.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                ),
-            ];
-            out.push_str(&row.join(";"));
-            out.push_str("\r\n");
+        let mut count = 0usize;
+        self.visit_booking_csv(&db, &request, None, |_| count += 1)?;
+        Ok(count as u32)
+    }
+
+    /// Renders the standard booking CSV from one vault snapshot.
+    pub fn export_booking_csv(
+        &self,
+        request: crate::export::BookingCsvRequest,
+    ) -> Result<crate::export::BookingCsvFile, CoreError> {
+        let db = self.db()?;
+        let parts_filtered = request.filter.category_id.is_some()
+            || request.filter.uncategorized_only
+            || request.filter.scope != BookingScope::All;
+        let mut matching = parts_filtered.then(HashSet::new);
+        let mut bookings = Vec::new();
+        self.visit_booking_csv(&db, &request, matching.as_mut(), |booking| {
+            bookings.push(booking)
+        })?;
+        if request.columns.tags {
+            attach_tags(&db, &mut bookings)?;
         }
-        Ok(out)
+        attach_matching_split_parts(&db, &mut bookings, matching.as_ref())?;
+        let balances = if request.columns.running_balance || request.columns.daily_balance {
+            super::balances::page_balances(&db, &request.filter.account_ids, &bookings)?
+        } else {
+            Default::default()
+        };
+        let mut account_ids = HashSet::new();
+        if request.current_balance {
+            account_ids.extend(bookings.iter().map(|b| b.account_id));
+            if account_ids.is_empty() {
+                account_ids.extend(request.filter.account_ids.iter().copied());
+            }
+        }
+        let mut lines = Vec::new();
+        if !account_ids.is_empty() {
+            lines.extend(
+                Self::list_accounts_locked(&db)?
+                    .into_iter()
+                    .filter(|a| account_ids.contains(&a.id))
+                    .map(|a| crate::export::ExportCsvBalanceLine {
+                        name: a.name,
+                        balance_cents: a.balance_cents,
+                        currency: a.currency,
+                        date: a.balance_date,
+                    }),
+            );
+        }
+        Ok(crate::export::render_booking_csv(
+            bookings, &request, balances, lines,
+        ))
+    }
+
+    /// Exports all bookings matching `filter` with the standard CSV's IBAN and tag columns.
+    pub fn export_bookings_csv(&self, filter: BookingFilter) -> Result<String, CoreError> {
+        self.export_booking_csv(crate::export::BookingCsvRequest {
+            filter,
+            columns: crate::export::ExportCsvColumns {
+                category: true,
+                iban: true,
+                tags: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .map(|file| file.text)
     }
 }
 
-use crate::export::{csv_amount, csv_field, csv_text};
+impl Vault {
+    fn visit_booking_csv(
+        &self,
+        db: &rusqlite::Connection,
+        request: &crate::export::BookingCsvRequest,
+        matching: Option<&mut HashSet<String>>,
+        mut visit: impl FnMut(Booking),
+    ) -> Result<(), CoreError> {
+        let mut filter = request.filter.clone();
+        let ids = request.booking_ids.as_deref();
+        if ids.is_some_and(<[i64]>::is_empty)
+            || (request.direction != BookingDirection::All
+                && filter.direction != BookingDirection::All
+                && filter.direction != request.direction)
+        {
+            return Ok(());
+        }
+        if request.direction != BookingDirection::All {
+            filter.direction = request.direction;
+        }
+        let mut sql = self.filter_sql(db, &filter)?;
+        if let Some(ids) = ids {
+            let ids = sql_int_list(ids);
+            sql.where_sql.push_str(&format!(" AND t.id IN ({ids})"));
+            sql.part_condition
+                .push_str(&format!(" AND sp.transaction_id IN ({ids})"));
+        }
+        self.visit_bookings_matching(db, &filter, &sql, matching, |_, booking| visit(booking))
+    }
+}
 
 #[cfg(test)]
 mod paging_tests {

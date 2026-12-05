@@ -566,6 +566,16 @@ extension AppModel {
         }
     }
 
+    /// Notice after "Kontoauszüge abrufen". The core says when the bank offers none for
+    /// the account (#2280); without that, the FinTS caveat only for FinTS logins (#2413).
+    static func statementsNote(_ name: String, added n: Int, hints: [String], finTS: Bool) -> String {
+        if n > 0 { return String(localized: "\(name): \(n) neue Kontoauszüge") }
+        if !hints.isEmpty { return "\(name): " + hints.joined(separator: " / ") }
+        return finTS
+            ? String(localized: "\(name): keine neuen Kontoauszüge. Falls die Bank keine elektronischen Kontoauszüge per FinTS anbietet, lassen sie sich hier nicht abrufen.")
+            : String(localized: "\(name): keine neuen Kontoauszüge")
+    }
+
     /// Toast suffix of a sync with the comdirect Postbox (#838) or the
     /// Consorsbank Online-Archiv (#1024).
     static func postboxNote(_ s: SyncSummary, _ c: BankConnection) -> String {
@@ -756,15 +766,11 @@ extension AppModel {
                 let name = connection.displayName
                 let warnings = s.warnings
                 let hints = s.hints
+                let finTS = [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric].contains(connection.connector)
                 let report = { [self] (unplaced: Int) in
                     documentsVersion += 1
                     let n = max(0, accountDocuments(accountID).count - before)
-                    // the core says when the bank offers none for the account (#2280)
-                    var note = n > 0
-                        ? String(localized: "\(name): \(n) neue Kontoauszüge")
-                        : hints.isEmpty
-                            ? String(localized: "\(name): keine neuen Kontoauszüge. Falls die Bank keine elektronischen Kontoauszüge per FinTS anbietet, lassen sie sich hier nicht abrufen.")
-                            : "\(name): " + hints.joined(separator: " / ")
+                    var note = Self.statementsNote(name, added: n, hints: hints, finTS: finTS)
                     // a partial download or a failed placement must not look like a finished fetch
                     if !warnings.isEmpty { note += " · " + warnings.joined(separator: " / ") }
                     if unplaced > 0 { note += " · " + String(localized: "\(unplaced) Dokumente konnten keinem Konto zugeordnet werden.") }

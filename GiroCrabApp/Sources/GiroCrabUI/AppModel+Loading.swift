@@ -304,6 +304,8 @@ extension AppModel {
         loadMoreTask = nil
         isLoadingMoreBookings = false
         isSelectingAllBookings = false
+        // Ende's load is cancelled with the page: its completion never clears the flag
+        pendingEndMove = false
     }
 
     /// More bookings match the current filter than are loaded (list limit reached).
@@ -350,8 +352,9 @@ extension AppModel {
     func loadRestOfStream() {
         // a new list on its way drops the page anyway; „Neue Umsätze“ sorts appended bookings
         // into its account cards, not below them, and keeps loading page by page (footer);
-        // a pending ⌘A loads the rest already: replacing its load would lose its selection
-        guard !isReloadingList, !showsNewBookings, !isSelectingAllBookings else { return }
+        // a pending ⌘A or Ende loads the rest already: replacing its load would lose its
+        // selection (#2436)
+        guard !isReloadingList, !showsNewBookings, !isSelectingAllBookings, !pendingEndMove else { return }
         appendBookings(limit: UInt32(remainingBookingCount)) { [weak self] error in
             if error == nil { self?.streamEndRequest &+= 1 }
         }
@@ -1450,6 +1453,19 @@ extension AppModel {
         return uncategorizedCountFilter(CategorySumQuery(from: from, to: to, filter: sums))
     }
 
+    /// Loads the badge alone, off the main thread, for a change that moves only its count (archived accounts hidden or
+    /// shown outside the category views, #2431). A newer query by then publishes its own count.
+    func reloadUncategorizedCount() {
+        uncategorizedCountTask?.cancel()
+        let query = uncategorizedCountFilter(categorySumsRequest)
+        // a count published meanwhile (after a write, by a selection load) cancels this one (#2479)
+        uncategorizedCountTask = Task { [weak self] in
+            guard let self, let count = try? await self.vaultOffMain({ Int(try $0.countTransactions(filter: query)) }),
+                  !Task.isCancelled, self.uncategorizedCountFilter(self.categorySumsRequest) == query else { return }
+            self.uncategorizedFilteredCount = count
+        }
+    }
+
     /// The badge's query for the request: „Ohne Kategorie“ counts by its own filters where the categories do.
     func uncategorizedCountFilter(_ request: CategorySumsRequest) -> BookingFilter {
         uncategorizedCountFilter(request.uncategorized ?? request.base)
@@ -1485,6 +1501,8 @@ extension AppModel {
     var consumptionThisMonth: Int64 { selectionFlow?.consumption ?? dashboard?.monthly.last?.consumptionCents ?? 0 }
     var investedThisMonth: Int64 { selectionFlow?.invested ?? dashboard?.monthly.last?.investmentCents ?? 0 }
     var incomeThisMonth: Int64 { selectionFlow?.income ?? dashboard?.monthly.last?.incomeCents ?? 0 }
+    /// „Frei verfügbar“: what income leaves after consumption and investments (EUR only, #569).
+    var freeThisMonth: Int64 { FreeCash.cents(income: incomeThisMonth, consumption: consumptionThisMonth, invested: investedThisMonth) }
 
     /// Number of bookings matching the list filter (the list itself loads them page by page).
     var bookingCountLabel: Int {

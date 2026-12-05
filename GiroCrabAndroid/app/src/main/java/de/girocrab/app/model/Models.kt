@@ -55,12 +55,44 @@ data class Booking(
     val checked: Boolean = true,
     val documentCount: Int = 0,
     val isTransfer: Boolean = false,
+    /** Why the core counts this as a transfer (#2211); `null` for every other booking. */
+    val transferCause: TransferCause? = null,
     val transferReason: String = "",
     val counterpartyIban: String = "",
     /** Separate from [purpose] in the core; rules can match it on its own. */
     val bookingText: String = "",
 ) {
     val isIncome get() = amountCents > 0
+}
+
+/**
+ * The core's [TransferReason] translated into the app's own vocabulary (#2211).
+ *
+ * The app does not decide what a transfer is any more: it renders this cause. Keeping the
+ * uniffi type out of the UI models is #1429's rule (androidTest stays free of native types).
+ */
+enum class TransferCause {
+    NeutralCategory,
+    OwnAccount,
+    CardSettlement,
+    PaymentServicePair,
+    LoanOutsideView,
+    TextHint,
+}
+
+/**
+ * The loaded account whose IBAN matches [iban], ignoring spaces.
+ *
+ * One rule for two places that must agree: the detail sheet names the target account from it, and
+ * the demo transfer takes its cause from it (#2211). [excludeAccountId] drops the booking's own
+ * account — it can be neither the target nor the other side of a transfer to itself.
+ */
+fun ownAccountFor(iban: String, accounts: List<Account>, excludeAccountId: String? = null): Account? {
+    val needle = iban.filterNot(Char::isWhitespace)
+    if (needle.isEmpty()) return null
+    return accounts.firstOrNull { account ->
+        account.id != excludeAccountId && account.iban?.filterNot(Char::isWhitespace) == needle
+    }
 }
 
 data class Category(

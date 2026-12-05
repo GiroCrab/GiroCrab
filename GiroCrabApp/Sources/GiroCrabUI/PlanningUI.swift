@@ -171,7 +171,7 @@ struct BudgetProgressCard: View {
     @State private var editing: IDBox?
     /// Budget row under the pointer: shows its pencil.
     @State private var hovered: Int64?
-    @AppStorage(ViewLayout.budgetsCollapsedKey) private var collapsed = false
+    @AppStorage(ViewLayout.budgetsCollapsedKey) private var collapsed = true
 
     private var totalSpent: Int64 { items.reduce(0) { $0 + $1.spentCents } }
     private var totalBudget: Int64 { items.reduce(0) { $0 + $1.budgetCents } }
@@ -639,7 +639,7 @@ struct CashflowCard: View {
     @State private var rows: [PeriodCashflow] = []
     @State private var loadedContext: String?
     @State private var loadedGranularity: PeriodGranularity?
-    @AppStorage(ViewLayout.cashflowCollapsedKey) private var collapsed = false
+    @AppStorage(ViewLayout.cashflowCollapsedKey) private var collapsed = true
     /// Period (x label) under the pointer and where the pointer is (#889).
     @State private var hovered: String?
     @State private var spot: HoverCardSpot?
@@ -1019,6 +1019,58 @@ struct SplitSheet: View {
     /// Amount fields hold up to "−1.234.567,89" at every text size (#343).
     private var amountWidth: CGFloat { 120 * textScale }
 
+    @ViewBuilder private func categoryPicker(_ p: Binding<Part>) -> some View {
+        Picker("Kategorie", selection: p.categoryID) {
+            Text(model.uncategorizedLabel).tag(Int64?.none)
+            ForEach(model.categories, id: \.id) { c in Text(c.path).tag(Int64?.some(c.id)) }
+        }
+        .labelsHidden().frame(maxWidth: stacked ? .infinity : 190, alignment: .leading)
+        .sensitive(.labels)
+    }
+
+    @ViewBuilder private func amountField(_ p: Binding<Part>, isRest: Bool, draft: SplitDraft) -> some View {
+        if isRest {
+            // what the parts below leave, never typed (#1663)
+            TextField(Money.plain(0), text: .constant(draft.restCents.map { SplitMath.amountText($0, bookingCents: booking.amountCents) } ?? "–"))
+                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                .appFont(.body, monospacedDigit: true).frame(width: amountWidth)
+                .foregroundStyle(draft.restIsNegative ? Theme.warning : Theme.secondary)
+                .disabled(true)
+                .help("Bekommt automatisch, was die anderen Teile übrig lassen")
+                .accessibilityLabel("Rest")
+                .sensitive(.amounts)
+        } else {
+            TextField(Money.plain(0), text: p.amount)
+                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                .appFont(.body, monospacedDigit: true).frame(width: amountWidth)
+                .focused($focusedPart, equals: p.wrappedValue.id)
+                .onSubmit { settle(p.wrappedValue.id) }
+                .help("Betrag oder Anteil, z. B. „50 %“")
+                .sensitive(.amounts)
+        }
+    }
+
+    private func noteField(_ p: Binding<Part>) -> some View {
+        TextField("Notiz", text: p.note).textFieldStyle(.roundedBorder).sensitive()
+    }
+
+    @ViewBuilder private func removeButton(_ p: Part, isRest: Bool) -> some View {
+        if !isRest, parts.count > 2 {
+            Button { parts.removeAll { $0.id == p.id } } label: { Label("Aufteilung entfernen", systemImage: "minus.circle") }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help("Aufteilung entfernen")
+        }
+    }
+
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    /// iPhone only: a narrow iPad window (Slide Over, Split View) is compact too but keeps the one-line rows.
+    private var stacked: Bool { sizeClass == .compact && UIDevice.current.userInterfaceIdiom == .phone }
+    #else
+    private var stacked: Bool { false }
+    #endif
+
     var body: some View {
         let draft = calculateSplitDraft(bookingCents: booking.amountCents, splitOffTexts: parts.dropFirst().map(\.amount))
         VStack(alignment: .leading, spacing: 14) {
@@ -1032,38 +1084,18 @@ struct SplitSheet: View {
                 ForEach($parts) { $p in
                     let isRest = p.id == parts.first?.id
                     GridRow {
-                        Picker("Kategorie", selection: $p.categoryID) {
-                            Text(model.uncategorizedLabel).tag(Int64?.none)
-                            ForEach(model.categories, id: \.id) { c in Text(c.path).tag(Int64?.some(c.id)) }
+                        categoryPicker($p)
+                        amountField($p, isRest: isRest, draft: draft)
+                        if !stacked {
+                            noteField($p)
+                            removeButton(p, isRest: isRest)
                         }
-                        .labelsHidden().frame(maxWidth: 190)
-                        .sensitive(.labels)
-                        if isRest {
-                            // what the parts below leave, never typed (#1663)
-                            TextField(Money.plain(0), text: .constant(draft.restCents.map { SplitMath.amountText($0, bookingCents: booking.amountCents) } ?? "–"))
-                                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
-                                .appFont(.body, monospacedDigit: true).frame(width: amountWidth)
-                                .foregroundStyle(draft.restIsNegative ? Theme.warning : Theme.secondary)
-                                .disabled(true)
-                                .help("Bekommt automatisch, was die anderen Teile übrig lassen")
-                                .accessibilityLabel("Rest")
-                                .sensitive(.amounts)
-                        } else {
-                            TextField(Money.plain(0), text: $p.amount)
-                                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
-                                .appFont(.body, monospacedDigit: true).frame(width: amountWidth)
-                                .focused($focusedPart, equals: p.id)
-                                .onSubmit { settle(p.id) }
-                                .help("Betrag oder Anteil, z. B. „50 %“")
-                                .sensitive(.amounts)
-                        }
-                        TextField("Notiz", text: $p.note).textFieldStyle(.roundedBorder)
-                            .sensitive()
-                        if !isRest, parts.count > 2 {
-                            Button { parts.removeAll { $0.id == p.id } } label: { Label("Aufteilung entfernen", systemImage: "minus.circle") }
-                                .labelStyle(.iconOnly)
-                                .buttonStyle(.borderless)
-                                .help("Aufteilung entfernen")
+                    }
+                    if stacked {
+                        // iPhone: category and amount share a line, the note and the remove button get their own
+                        GridRow {
+                            HStack(spacing: 8) { noteField($p); removeButton(p, isRest: isRest) }
+                                .gridCellColumns(2)
                         }
                     }
                 }
@@ -1168,7 +1200,7 @@ struct SplitSheet: View {
         HStack(spacing: 4) {
             ForEach(SplitMath.shares, id: \.self) { percent in
                 let label = SplitMath.label(percent)
-                Button { pick(percent) } label: { Text(verbatim: label) }
+                Button { pick(percent) } label: { Text(verbatim: label).lineLimit(1).fixedSize() }
                     .help("\(label) abspalten").accessibilityLabel("\(label) abspalten")
             }
         }

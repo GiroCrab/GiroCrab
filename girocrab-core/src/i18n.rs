@@ -997,6 +997,13 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Kontenliste (HKSPA) – {0}" => "Account list (HKSPA) – {0}",
         "Kontoauszug {0}" => "Statement {0}",
+        "Die heruntergeladene Datei ist kein PDF-Dokument der norisbank." => {
+            "The downloaded file is not a norisbank PDF document."
+        }
+        "Dieser Bankzugang hat kein Postfach, aus dem GiroCrab Dokumente übernehmen kann." => {
+            "This bank connection has no mailbox GiroCrab can take documents from."
+        }
+        "norisbank Dokument" => "norisbank document",
         "Konto {0} bei der Bank{1}" => "account {0} at the bank{1}",
         "{0}: Saldo – {1}" => "{0}: balance – {1}",
         "{0}: Depotbestand (HKWPD) – {1}" => "{0}: holdings (HKWPD) – {1}",
@@ -1311,6 +1318,15 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Scalable: {0} Buchung(en) mit unlesbarem Datum wurden nicht übernommen. Falls Umsätze fehlen, bitte melden." => {
             "Scalable: {0} booking(s) with an unreadable date were not imported. Please report if transactions are missing."
+        }
+        "Scalable Capital: Ratenlimit beim Laden der Transaktionsdetails erreicht – offene Details werden in späteren Abrufen portionsweise nachgeladen." => {
+            "Scalable Capital: rate limit reached while loading transaction details – remaining details will be fetched in batches on later syncs."
+        }
+        "Scalable Capital: Anmeldung vorübergehend abgelehnt – offene Details werden später nachgeladen." => {
+            "Scalable Capital: sign-in temporarily rejected – remaining details will be fetched later."
+        }
+        "Scalable Capital: {0} Transaktionsdetail(s) konnten nicht geladen werden – offene Details werden in späteren Abrufen erneut versucht." => {
+            "Scalable Capital: {0} transaction detail(s) could not be loaded – remaining details will be retried on later syncs."
         }
         "Scalable Capital: Anmeldung konnte nicht gestartet werden ({0}: {1})." => {
             "Scalable Capital: could not start the login ({0}: {1})."
@@ -1931,6 +1947,8 @@ fn english(de: &str) -> Option<&'static str> {
         "FFB-Fondsdepot: Fondsbestände (auch VL-Sparverträge) und Depotumsätze wie Sparplankäufe, Erträge und Entgelte. Das Abwicklungskonto wird nicht abgerufen. Depot- und Kontoauszüge, Abrechnungen und Steuerunterlagen aus dem Postfach lassen sich abrufen; ungelesene Dokumente können danach bei der FFB als gelesen gelten. Nur Lesezugriff. Inoffiziell: liest die Seiten des Kundenbereichs, Änderungen sind möglich." => {
             "FFB fund depot: fund positions (including VL savings contracts) and depot transactions such as savings plan purchases, income and fees. The settlement account is not fetched. Depot and account statements, settlements and tax documents from the mailbox can be fetched; unread documents may then count as read at FFB. Read-only. Unofficial: reads the pages of the customer area, changes are possible."
         }
+        "FFB-Postfach wird geladen" => "Loading the FFB mailbox",
+        "{0} von {1} Dokumenten geladen." => "{0} of {1} documents loaded.",
         "FFB: Anmeldeseite nicht erkannt (Webseite geändert?)." => {
             "FFB: login page not recognised (website changed?)."
         }

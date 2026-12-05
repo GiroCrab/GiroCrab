@@ -508,7 +508,9 @@ struct MainSplitView: View {
     #else
     /// The sidebar opens on request (toolbar button): next to the detail column
     /// the booking column needs the width.
-    @State private var columns: NavigationSplitViewVisibility = .detailOnly
+    /// `--demo-sheet sidebar|icon-color…` (screenshot inventory) start with it open: the popover hangs on a row of it.
+    @State private var columns: NavigationSplitViewVisibility =
+        LaunchOptions.current.demoSheetName.map { $0 == "sidebar" || $0.hasPrefix("icon-color") } == true ? .all : .detailOnly
     @Environment(\.horizontalSizeClass) private var hSize
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -560,7 +562,7 @@ struct MainSplitView: View {
                 bookingColumn
                 // Belege & Postbox has its own preview and Vermögen no booking list (#1808): the booking
                 // inspector has nothing to show there.
-                if showInspector, model.mainColumn.hasInspector {
+                if showInspector, model.showsBookingInspector {
                     inspectorSplitter
                         .zIndex(1) // the grab zone overlaps the inspector's edge
                     InspectorView()
@@ -572,8 +574,8 @@ struct MainSplitView: View {
             // min widths: 240 (sidebar) + 560 + 280 (inspector) keep the minimum window size.
             // Must not depend on `inspectorWidth`: the split view re-lays out whenever these
             // change, which made the column jump while the splitter was dragged (#828).
-            .macColumnWidth(min: showInspector && model.mainColumn.hasInspector ? 560 + InspectorWidth.minimum * textScale : 560,
-                            ideal: showInspector && model.mainColumn.hasInspector ? 700 + InspectorWidth.standard * textScale : 700)
+            .macColumnWidth(min: showInspector && model.showsBookingInspector ? 560 + InspectorWidth.minimum * textScale : 560,
+                            ideal: showInspector && model.showsBookingInspector ? 700 + InspectorWidth.standard * textScale : 700)
         }
         .navigationSplitViewStyle(.balanced)
         .sidebarDividerToTop()
@@ -703,6 +705,10 @@ struct MainSplitView: View {
             .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
             .presentationDragIndicator(.visible)
         }
+        // Clear any pending sheet request when navigating to a view that hides the inspector.
+        .onChange(of: model.showsBookingInspector) { _, shows in
+            if !shows { model.showBookingSheet = false }
+        }
         // Unfolding or widening the window (compact → regular) would otherwise
         // bring the sidebar back as an overlay on top of the booking column.
         .onChange(of: hSize) { _, new in
@@ -722,10 +728,9 @@ struct MainSplitView: View {
     }
 
     /// Room for the booking column (about a phone's width) next to the detail
-    /// column. The documents view has its own preview, and „Vermögen“ has nothing to
-    /// select: the column would show the booking picked last in another list.
+    /// column. The current view must also support the inspector.
     private var inspectorFits: Bool {
-        model.mainColumn != .documents && model.mainColumn != .wealth && span.full >= 760 * textScale
+        model.showsBookingInspector && span.full >= 760 * textScale
     }
 
     /// The detail column is on screen: there is room for it and the user has not
@@ -748,7 +753,7 @@ struct MainSplitView: View {
     /// The list in the booking column has a selection the detail sheet can show.
     private var hasDetailSelection: Bool {
         switch model.mainColumn {
-        case .bookings: model.selectedBookingID != nil
+        case .bookings: model.showsBookingInspector && model.selectedBookingID != nil
         case .planned: model.selectedPlannedID != nil
         case .directDebits: model.selectedMandateID != nil
         case .subscriptions: model.selectedSubscriptionID != nil
@@ -1081,18 +1086,75 @@ struct MacHeroIcon: View {
 #if os(macOS)
 import AppKit
 
-/// Bearbeiten › Suchen … (⌘F): puts the cursor into the window's toolbar search
-/// field (`.searchable(placement: .toolbar)`; `searchFocused` needs macOS 15).
+/// Bearbeiten › Suchen … (⌘F): puts the cursor into the window's toolbar search field:
+/// a `.searchable(placement: .toolbar)` field (`searchFocused` needs macOS 15), else the booking
+/// list's own `ToolbarSearchField` (via `focusRequest`).
 enum ToolbarSearch {
+    static let focusRequest = Notification.Name("ToolbarSearch.focusRequest")
+
     @MainActor
     static func focus() {
         let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.toolbar != nil }
-        // A view without search has no search item: ⌘F does nothing there.
-        guard let window, let item = window.toolbar?.items.compactMap({ $0 as? NSSearchToolbarItem }).first else {
-            FileHandle.standardError.write("ToolbarSearch: no search field\n".data(using: .utf8)!)
-            return
+        if let window, let item = window.toolbar?.items.compactMap({ $0 as? NSSearchToolbarItem }).first {
+            window.makeFirstResponder(item.searchField)
+        } else {
+            // A view without search does not listen: ⌘F does nothing there.
+            NotificationCenter.default.post(name: focusRequest, object: nil)
         }
-        window.makeFirstResponder(item.searchField)
+    }
+}
+
+/// Toolbar search of the booking list (macOS), a capsule in the style of `PillSearchField`:
+/// `.searchable(placement: .toolbar)` gets AppKit's square `NSSearchFieldCell` bezel drawn over
+/// any rounding. ⌘F focuses it (`ToolbarSearch`), Escape clears it and gives up the focus.
+struct ToolbarSearchField: View {
+    @Binding var text: String
+    @FocusState private var focused: Bool
+    @Environment(\.textScale) private var textScale
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(Theme.tertiary)
+                .accessibilityHidden(true)
+            TextField("Suchen (Händler, Tag, IBAN) …", text: $text)
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .onExitCommand {
+                    text = ""
+                    focused = false
+                }
+                .sensitive()
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.tertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Suche löschen")
+            }
+        }
+        .appFont(.callout)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .frame(width: 208 * textScale)
+        .modifier(SearchCapsule())
+        .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.focusRequest)) { _ in focused = true }
+    }
+}
+
+/// The search field's capsule: from macOS 26 the toolbar item's Liquid Glass (the system draws
+/// it, and opaque with "Transparenz reduzieren"); before, a plain capsule with a hairline.
+private struct SearchCapsule: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content
+        } else {
+            content
+                .background(Theme.systemSurface, in: Capsule())
+                .overlay { Capsule().strokeBorder(Theme.border, lineWidth: 1) }
+        }
     }
 }
 #endif

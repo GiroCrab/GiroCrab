@@ -15,9 +15,10 @@ struct TagFilterButton: View {
 
     var body: some View {
         Button { model.showTagFilter.toggle() } label: {
-            // as large as the period and status menus beside it
+            // as large as the period, status and account menus beside it: menus stay at the
+            // system size (TextSize.swift), so the pill does not follow the text size setting
             Label(model.tagFilterTitle, systemImage: model.tagFilter.isActive ? "tag.fill" : "tag")
-                .appFont(.body)
+                .font(.app(.body))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }

@@ -247,6 +247,22 @@ extension AppModel {
         refreshAfterEdit()
     }
 
+    /// "IBAN kopieren" (row actions, Buchung menu ⇧⌘C): the counterparty's IBAN without spaces; nil
+    /// without one and in privacy mode, which hides personal data (like `exportAllowed`).
+    func counterpartyIBANToCopy(for booking: Booking?) -> String? {
+        guard let booking, !AppDefaults.store.bool(forKey: PrivacyMode.enabledKey) else { return nil }
+        let iban = booking.counterpartyIban.filter { !$0.isWhitespace }
+        return iban.isEmpty ? nil : iban
+    }
+
+    /// The check circle of a Mac booking row: flips the state the list holds now (the row's copy
+    /// may be older), like `setChecked` for a multiple selection that contains it. The selection stays.
+    func toggleChecked(_ booking: Booking) {
+        let current = self.booking(withID: booking.id)
+            ?? (stickyBooking?.id == booking.id ? stickyBooking : nil) ?? booking
+        setChecked(!current.checked, for: current)
+    }
+
     /// "Alle Buchungen als gelesen markieren" (GitHub #236): everything new in the list as
     /// filtered now, or – with `accountIDs`, from a sidebar entry – in those
     /// accounts regardless of period, search and scope. One SQL update off the

@@ -17,12 +17,18 @@ struct InspectorSectionCard: View {
             #if os(macOS)
             if standardLayout {
                 // Long purposes and wrapped names can exceed a normal receipt. Keep the controls
-                // below anchored and allow scrolling the complete receipt when needed.
-                ViewThatFits(in: .vertical) {
-                    ReceiptCard(booking: booking).fixedSize(horizontal: false, vertical: true)
-                    ScrollView { ReceiptCard(booking: booking) }.id(booking.id)
+                // below anchored and allow scrolling the complete receipt when needed; „Geprüft“
+                // and the actions stay below that area, never scrolled away.
+                VStack(spacing: 0) {
+                    ViewThatFits(in: .vertical) {
+                        ReceiptCard(booking: booking, includesControls: false).fixedSize(horizontal: false, vertical: true)
+                        ScrollView { ReceiptCard(booking: booking, includesControls: false) }.id(booking.id)
+                    }
+                    .frame(height: 160 * textScale, alignment: .top)
+                    ReceiptControls(booking: booking)
+                        .flatSection(vertical: 0)
+                        .padding(.bottom, ViewLayout.sectionPadding)
                 }
-                .frame(height: 180 * textScale, alignment: .top)
             } else {
                 ReceiptCard(booking: booking)
             }

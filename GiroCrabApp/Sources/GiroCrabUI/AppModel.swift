@@ -133,7 +133,10 @@ public final class AppModel {
     /// Flows of the selected account/group in the selected period; nil = not loaded yet.
     var selectionFlow: (consumption: Int64, invested: Int64, income: Int64)? { didSet { refreshOtherCurrencies() } }
     /// „Ohne Kategorie“ badge while list filters narrow the sums; nil = the accounts' own counts (#357).
-    var uncategorizedFilteredCount: Int?
+    /// Any count published here is newer than the one `reloadUncategorizedCount` may still be loading (#2479).
+    var uncategorizedFilteredCount: Int? { didSet { uncategorizedCountTask?.cancel() } }
+    /// The badge's background count (`reloadUncategorizedCount`).
+    @ObservationIgnored var uncategorizedCountTask: Task<Void, Never>?
     var dashboard: InvestmentDashboard?
     var merchantStats: MerchantStats?
     /// The same history restricted to the booking's own account (#299).
@@ -301,6 +304,8 @@ public final class AppModel {
     var merchantFocus: MerchantFocus?
     /// Sidebar selection and list filters to return to when the merchant list is left.
     @ObservationIgnored var merchantFocusReturn: MerchantFocusReturn?
+    /// The selection the „Ohne Kategorie“ pill of the stream header returns to (#1866).
+    @ObservationIgnored var uncategorizedPillReturn: SidebarItem?
     /// True while `focusMerchant` / `leaveMerchantFocus` set the sidebar selection themselves.
     @ObservationIgnored var appliesMerchantFocus = false
     /// Segmented control of the wealth view (shown in the toolbar instead of the booking scope).
@@ -660,7 +665,10 @@ public final class AppModel {
     var showArchivedAccounts: Bool = AppDefaults.store.object(forKey: "sidebar.showArchived") as? Bool ?? true {
         didSet {
             AppDefaults.store.set(showArchivedAccounts, forKey: "sidebar.showArchived")
-            if showArchivedAccounts != oldValue, showsCategoryView { reloadAfterFilterChange() }
+            guard showArchivedAccounts != oldValue else { return }
+            // „Ohne Kategorie“ counts only the shown accounts (#2317): in the category views the list and badge
+            // reload, elsewhere just the badge, which the sidebar always shows (#2431)
+            if showsCategoryView { reloadAfterFilterChange() } else { reloadUncategorizedCount() }
         }
     }
     /// Explicit per-device choice; `nil` = "Nach Gruppe" once groups exist.
@@ -1098,7 +1106,8 @@ public final class AppModel {
     /// once it is published, not on the rows of the previous one (#1696).
     var selectAllAfterReload = false
     /// Ende waits for the rest of the list (`moveSelectionToEnd`); a newer selection cancels its
-    /// final move, also one that comes back to the same row (#2372).
+    /// final move, also one that comes back to the same row (#2372), and so does ⌘A, which takes
+    /// over its load (#2461).
     @ObservationIgnored var pendingEndMove = false
     /// The filter the list on screen was loaded with: further pages continue that list,
     /// even when `listFilter` already describes the next one (#1696).
@@ -1249,7 +1258,7 @@ public final class AppModel {
             default: break
             }
             reloadBookings()
-            if let q = options.pickBooking, let b = bookings.first(where: { $0.merchantName.lowercased().contains(q) || $0.counterparty.lowercased().contains(q) }) {
+            if let q = options.pickBooking, let b = bookings.first(where: { Self.pickMatches($0, q) }) {
                 selectedBookingID = b.id
                 // iPhone: the inspector is a sheet that otherwise only a tap opens; UI audits and
                 // simulator screenshots need it (docs/ui-audit.md). Ignored where it is a column.
@@ -1277,7 +1286,15 @@ public final class AppModel {
                 let groups = parts[0] == "groups"   // the group editor is a sheet of the main window now
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 600_000_000)
-                    if groups { self?.showGroupManager = true } else { self?.settingsRequested = true }
+                    if groups {
+                        self?.showGroupManager = true
+                    } else {
+                        #if os(iOS)
+                        self?.showSettings = true   // the settings sheet of RootView (no settings window on iOS)
+                        #else
+                        self?.settingsRequested = true
+                        #endif
+                    }
                 }
             }
             if options.demoSync {
@@ -1286,6 +1303,16 @@ public final class AppModel {
                     self?.requestSyncAll()
                 }
             }
+        }
+    }
+
+    /// `--pick <text>`: the first booking whose merchant or counterparty contains <text>;
+    /// `--pick pending` / `--pick split`: the first pending / split booking (UI screenshots of those states).
+    static func pickMatches(_ b: Booking, _ q: String) -> Bool {
+        switch q {
+        case "pending": return b.isPending
+        case "split": return b.splitCount > 0
+        default: return b.merchantName.lowercased().contains(q) || b.counterparty.lowercased().contains(q)
         }
     }
 
@@ -1303,7 +1330,7 @@ public final class AppModel {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 await self.reloadMandates()
-                if name == "mandate" { self.newMandate(); self.mandateDraft?.name = "Mia Beispiel"; self.mandateDraft?.iban = "DE89 3704 0044 0532 0130 00"
+                if name == "mandate" { self.newMandate(); self.mandateDraft?.name = "Mia Beispiel"; self.mandateDraft?.iban = "DE50 4306 0967 1001 2345 00"
                     self.mandateDraft?.reference = "M-2026-001"; self.mandateDraft?.amountText = "12,50"
                     self.mandateDraft?.purpose = "Mitgliedsbeitrag" }
                 else if name == "mandate-select" {
@@ -1361,7 +1388,7 @@ public final class AppModel {
         case "standing-order", "standing-order-confirm":
             newStandingOrder()
             standingDraft.name = "Stadtwerke München"
-            standingDraft.iban = BatchRow.grouped("DE89370400440532013000")
+            standingDraft.iban = BatchRow.grouped(ParsedPayment.demo.iban ?? "")
             standingDraft.amountText = Money.plain(8500)
             standingDraft.purpose = "Abschlag Strom Kd-Nr 482910"
             standingDraft.execDay = 3
@@ -1408,7 +1435,7 @@ public final class AppModel {
             guard let connection = connections.first else { break }
             let result: PayeeMatch = name == "payee-match" ? .match : name == "payee-close" ? .closeMatch : .noMatch
             payeeCheck = PendingPayeeCheck(connection: connection, check: PayeeCheck(
-                result: result, enteredName: "Stadtwerke Muenchen", iban: "DE89370400440532013000",
+                result: result, enteredName: "Stadtwerke Muenchen", iban: ParsedPayment.demo.iban ?? "",
                 bankName: result == .closeMatch ? "Stadtwerke München GmbH" : nil, reason: nil,
                 notice: result == .noMatch ? "Wenn Sie die Überweisung trotzdem freigeben, kann das Geld an einen anderen Empfänger gehen." : nil))
         case let n where n == "add-bank" || n.hasPrefix("add-bank:"):

@@ -96,6 +96,13 @@ struct BookingCommands: Commands {
             Button("Regel für diesen Händler erstellen …") { model.openRuleEditor(from: model.selectedBooking) }
                 .keyboardShortcut("r", modifiers: [.command, .control])
                 .disabled(model.selectedBooking == nil)
+            // pending bookings and loan payments linked by hand can't be split (#1662)
+            Button("Umsatz aufteilen …") { if let b = model.selectedBooking { model.openSplit(b) } }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+                .disabled(model.selectedBooking.map { model.splitBlockReason(for: $0) != nil } ?? true)
+            Button("IBAN kopieren") { if let iban = model.counterpartyIBANToCopy(for: model.selectedBooking) { copyToPasteboard(iban) } }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+                .disabled(model.counterpartyIBANToCopy(for: model.selectedBooking) == nil)
             // A checkmark item like "Als Gehalt / Rente zählen"; ⇧⌘U as in Mail
             Toggle("Geprüft", isOn: Binding(
                 get: { model.selectedBooking?.checked ?? false },

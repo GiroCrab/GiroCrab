@@ -11,12 +11,12 @@
 <p align="center">FinTS 3.0 · PSD2 · SEPA · Datenimport — 100&nbsp;% lokal verschlüsselt, kostenlos, Daten bleiben auf deinem Gerät.</p>
 
 <p align="center">
-  <a href="https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg"><img src="docs/assets/download-macos.svg" alt="Für macOS laden – v0.9.1 · Apple Silicon (.dmg)" width="260" height="56"></a>
+  <a href="https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg"><img src="docs/assets/download-macos.svg" alt="Für macOS laden – v0.9.2 · Apple Silicon (.dmg)" width="260" height="56"></a>
   &nbsp;
   <a href="https://testflight.apple.com/join/KBmvKVpT"><img src="docs/assets/download-ios.svg" alt="iOS &amp; iPadOS App – kostenlos via Apple TestFlight" width="260" height="56"></a>
 </p>
 
-<p align="center"><sub>✓ Offiziell von Apple notarisiert · ✓ Automatische Updates · ✓ Version v0.9.1</sub></p>
+<p align="center"><sub>✓ Offiziell von Apple notarisiert · ✓ Automatische Updates · ✓ Version v0.9.2</sub></p>
 <p align="center">
   <a href="https://github.com/GiroCrab/GiroCrab/releases/latest/download/girocrab-windows-x86_64-setup.exe"><img src="docs/assets/download-windows-alpha.svg" alt="Für Windows laden (Alpha – Frühe Vorschau)" width="260" height="56"></a>
   &nbsp;
@@ -53,6 +53,14 @@ zu Ihren Banken per **FinTS 3.0 / HBCI** und **PSD2 (Enable Banking)** – ohne 
 ### Für wen ist GiroCrab?
 
 GiroCrab ist eine freie, quelloffene Banking-App (GPLv3) für macOS, Linux (Qt 6 / QML) und – derzeit als Beta über TestFlight – für iPhone und iPad. Alle Daten liegen verschlüsselt auf deinem Gerät. GiroCrab ist ein junges Community-Projekt: Die Bankenabdeckung wächst noch (siehe Bank-Tabelle), und PSD2-Zugänge laufen über einen eigenen, kostenlosen Enable-Banking-Zugang.
+
+### ✨ Neu in v0.9.2
+
+- 🧾 **Splitbuchungen (#1662):** Teile einer Splitbuchung erscheinen in Liste und Details und zählen in Kategoriesummen, Tags, Sparplan-Übersicht und lokaler Schnittstelle nach den Kategorien ihrer Teile.
+- 🏦 **Banken & Konnektoren (#2084, #2364, #2336, #2399, #2379, #2244):** BW-Bank-Kreditkarte über den Kartenservice, Raisin / WeltSparen als Portal-Anbindung, automatische Saveback-Gutschrift bei Trade Republic, Wertpapierumsätze und Ausschüttungen bei Scalable, norisbank-Postfach-Downloads sowie gespeicherte AirPlus-Anmeldedaten. Europäische PSD2-Banken lassen sich ohne eigene Zugangsdaten in der Banksuche finden.
+- 🔧 **FinTS & Abruf (#2276, #2280, #2326, #2343, #2278, #2283, #2382):** Stabilere TAN-Anmeldung, klare Meldung, wenn eine Bank keine Kontoauszüge per FinTS anbietet, Kartensaldo auch bei 0, keine verlorenen ING-Buchungen bei wiederverwendeter camt-Referenz, sauberer Wechsel MT940 → camt und kein Einmal-Code mehr beim automatischen Abruf von Ayvens und BHW.
+- 🖥️ **macOS & iOS:** Überarbeitete Buchungsliste mit Zeilenfarben und Kategorie-Etikett, neue Seitenleiste und Inspektor, wählbare Farbe des Kopfbereichs, Kreditlimit und verfügbarer Betrag bei Karten (#1143), Cashflow-Balken mit Buchungsdetails sowie Schutz des Tresors vor parallelem Öffnen.
+- 🐧 **Linux, Windows & Android (#1140, #1632, #578, #761, #1846, #1430, #1880):** Linux mit Abrufintervall je Bankzugang, Vermögen nach Liquiditätsgrad und Wertverlauf der Depots; PayPal-Zugangsdaten je Verbindung auf allen Plattformen; Android-Regeln, Schreibpfade und Überweisungen laufen über den gemeinsamen Kern. Die Windows-, Linux- und Android-Pakete hängen wieder vollständig am Release.
 
 ### ✨ Neu in v0.9.1
 
@@ -327,7 +335,7 @@ Die Demo enthält fiktive Konten und erfundene Buchungen – keine echten Daten.
 ### 📦 Download (macOS)
 
 Das fertige Disk-Image [`GiroCrab-macOS-arm64.dmg`](https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg) (Apple Silicon, macOS 15+) gibt es unter [GitHub Releases](../../releases) – ohne Rust oder Xcode.
-Aktuelle Version: **v0.9.1**. DMG öffnen und `GiroCrab.app` nach `/Programme` ziehen – die App ist **von Apple notarisiert** und aktualisiert sich per Sparkle selbst.
+Aktuelle Version: **v0.9.2**. DMG öffnen und `GiroCrab.app` nach `/Programme` ziehen – die App ist **von Apple notarisiert** und aktualisiert sich per Sparkle selbst.
 **iPhone / iPad:** [TestFlight-Beta beitreten](https://testflight.apple.com/join/KBmvKVpT).
 
 **Intel-Macs:** Die offiziellen Binaries sind nur für Apple Silicon (`arm64`). Auf Intel-Macs lässt sich GiroCrab mit Swift/Xcode selbst aus dem Quellcode bauen (siehe [Schnellstart](#schnellstart)).
@@ -362,6 +370,14 @@ recognition, savings-plan view, loan repayment progress and direct connections t
 ### Who is GiroCrab for?
 
 GiroCrab is a free, open-source banking app (GPLv3) for macOS, Linux (Qt 6 / QML) and – currently in beta via TestFlight – for iPhone and iPad. All data stays encrypted on your device. GiroCrab is a young community project: bank coverage is still growing (see the bank table), and PSD2 access works through your own free Enable Banking account.
+
+### ✨ What's new in v0.9.2
+
+- 🧾 **Split transactions (#1662):** The parts of a split transaction appear in the list and details and count towards category totals, tags, the savings-plan overview and the local API by the categories of their parts.
+- 🏦 **Banks & connectors (#2084, #2364, #2336, #2399, #2379, #2244):** BW-Bank credit card via the card service, Raisin / WeltSparen as a portal connection, automatic Saveback credits for Trade Republic, securities transactions and distributions for Scalable, norisbank mailbox downloads, and stored AirPlus login data. European PSD2 banks can be found in the bank search without own credentials.
+- 🔧 **FinTS & fetching (#2276, #2280, #2326, #2343, #2278, #2283, #2382):** More reliable TAN login, a clear message when a bank offers no statements via FinTS, card balance taken over even at 0, no lost ING bookings with a reused camt reference, clean MT940 → camt transition, and no more one-time code on automatic fetches for Ayvens and BHW.
+- 🖥️ **macOS & iOS:** Reworked booking list with row colours and category label, new sidebar and inspector, selectable header colour, credit limit and available amount for cards (#1143), cashflow bars with booking details, and protection of the vault against being opened twice in parallel.
+- 🐧 **Linux, Windows & Android (#1140, #1632, #578, #761, #1846, #1430, #1880):** Linux gains a fetch interval per bank login, wealth grouped by liquidity and portfolio value history; PayPal credentials per connection on all platforms; Android rules, write paths and transfers go through the shared core. The Windows, Linux and Android packages are attached to the release again.
 
 ### ✨ What's new in v0.9.1
 
@@ -600,7 +616,7 @@ Adding a bank usually takes under 100 lines – start from
 ### Download (macOS)
 
 The pre-built disk image [`GiroCrab-macOS-arm64.dmg`](https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg) (Apple Silicon, macOS 15+) is available under
-[GitHub Releases](../../releases) – no Rust or Xcode required. Current version: **v0.9.1**.
+[GitHub Releases](../../releases) – no Rust or Xcode required. Current version: **v0.9.2**.
 
 > 🧪 **Windows & Android (Early Alpha):** Experimental preview installers for [Windows (`x86_64-setup.exe`)](https://github.com/GiroCrab/GiroCrab/releases/latest/download/girocrab-windows-x86_64-setup.exe) and [Android (`.apk`)](https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-Android-alpha.apk) are available for early testing (best tried in demo mode). Open the DMG and drag `GiroCrab.app` to `/Applications` – the app is **notarized by Apple** and updates itself via Sparkle.
 **iPhone / iPad:** [join the TestFlight beta](https://testflight.apple.com/join/KBmvKVpT).

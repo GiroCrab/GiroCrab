@@ -97,6 +97,11 @@ Rectangle {
         return [quantityText(p) + " " + unitShort(p), p.hidesPrice ? null : priceText(p), c === "" ? null : c].filter(x => x).join(" · ")
     }
     function classify(p) { AssetClassification.edit(p.holding.name, p.asset.classification) }
+    /// DepotPositionsTable.purchasePrice(edit:) (#1987): set by a single depot; called with a
+    /// position whose purchase price the user may set
+    property var purchasePriceEdit: null
+    /// Only securities with an ISIN or WKN, never a Sachwert (it has its own purchase data).
+    function editsPurchasePrice(p) { return table.purchasePriceEdit !== null && !!p && !p.isOwnItem && !!p.identifier }
     function toggle(id) { const e = Object.assign({}, expanded); if (e[id]) delete e[id]; else e[id] = true; expanded = e }
 
     ColumnLayout {
@@ -358,7 +363,7 @@ Rectangle {
                 if (a.separator) built.push(actionDivider.createObject(null))
                 else built.push(actionEntry.createObject(null, { text: a.title, run: a.action }))
             }
-            built.forEach((o, i) => insertItem(i + 2, o))
+            built.forEach((o, i) => insertItem(i + 3, o))
             entries = built
         }
         AppMenuItem { text: qsTr("Klassifizierung bearbeiten"); icon.name: SF.icon("pencil")
@@ -367,6 +372,9 @@ Rectangle {
         AppMenuItem { text: qsTr("Wertverlauf anzeigen"); icon.name: SF.icon("chart.xyaxis.line")
                       visible: table.hasHistory(rowMenu.position); height: visible ? implicitHeight : 0
                       onTriggered: table.historyRequested(rowMenu.position) }
+        AppMenuItem { text: qsTr("Einstandskurs bearbeiten …"); icon.name: SF.icon("eurosign")
+                      visible: table.editsPurchasePrice(rowMenu.position); height: visible ? implicitHeight : 0
+                      onTriggered: table.purchasePriceEdit(rowMenu.position) }
         AppMenuItem { text: qsTr("Position kopieren"); icon.name: SF.icon("doc.on.doc")
                       onTriggered: AppModel.copyToClipboard(DepotMetrics.clipboardLine(rowMenu.position.holding, table.currency)) }
         AppMenuItem { text: qsTr("Alle Positionen kopieren"); icon.name: SF.icon("doc.on.doc"); onTriggered: table.copyAll() }
@@ -464,17 +472,29 @@ Rectangle {
         EditButton { p: rb.p }
     }
     /// Edits asset class and instrument; only where the position has a stable classification key.
+    /// Where the purchase price may be set too (#1987), the pencil is a menu with both.
     component EditButton: Item {
         id: eb
         property var p
+        readonly property bool classifies: !!eb.p.asset.classification.security_key
+        readonly property bool prices: table.editsPurchasePrice(eb.p)
         implicitWidth: 22; implicitHeight: 22
         IconButton {
             anchors.centerIn: parent
-            visible: !!eb.p.asset.classification.security_key
+            visible: eb.classifies || eb.prices
             symbol: "pencil"; symbolSize: 12
-            onClicked: table.classify(eb.p)
-            ToolTip.visible: hovered; ToolTip.delay: 600; ToolTip.text: qsTr("Klassifizierung bearbeiten")
-            Accessible.name: qsTr("Klassifizierung bearbeiten")
+            onClicked: eb.prices ? editMenu.popup(this, 0, height) : table.classify(eb.p)
+            ToolTip.visible: hovered; ToolTip.delay: 600
+            ToolTip.text: eb.prices ? qsTr("Position bearbeiten") : qsTr("Klassifizierung bearbeiten")
+            Accessible.name: eb.prices ? qsTr("Position bearbeiten") : qsTr("Klassifizierung bearbeiten")
+        }
+        AppMenu {
+            id: editMenu
+            AppMenuItem { text: qsTr("Klassifizierung bearbeiten"); icon.name: SF.icon("pencil")
+                          visible: eb.classifies; height: visible ? implicitHeight : 0
+                          onTriggered: table.classify(eb.p) }
+            AppMenuItem { text: qsTr("Einstandskurs bearbeiten …"); icon.name: SF.icon("eurosign")
+                          onTriggered: table.purchasePriceEdit(eb.p) }
         }
     }
     component DetailLine: RowLayout {

@@ -154,18 +154,10 @@ struct TagEntryField: View {
     var body: some View {
         let intent = self.intent
         VStack(alignment: .leading, spacing: 6) {
-            TextField("Tag hinzufügen …", text: $draft)
-                .textFieldStyle(.roundedBorder)
-                .appFont(.callout)
-                .focused(focused)
+            // coloured edge only when something needs a look: orange already set or a
+            // look-alike exists, red too long
+            PillSearchField(placeholder: "Tag hinzufügen …", text: $draft, focused: focused, edge: edgeColor(intent))
                 .sensitive()
-                // coloured edge only when something needs a look: orange already set or a
-                // look-alike exists, red too long
-                .overlay {
-                    if let edge = edgeColor(intent) {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(edge, lineWidth: 1.5)
-                    }
-                }
                 .onSubmit { submit(intent) }
                 .onKeyPress(.escape) {
                     draft = ""
@@ -284,7 +276,7 @@ struct TagsCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("Tags", systemImage: "number").appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.text)
+                Text("Tags").paneCaption()
                 Spacer()
                 #if os(macOS)
                 // the tag sheet (rename, merge, delete); also Konten › Tags verwalten …
@@ -358,7 +350,7 @@ struct MultiSelectionTags: View {
         let usage = model.tagUsage(of: bookings)
         let ids = bookings.map(\.id)
         VStack(alignment: .leading, spacing: 8) {
-            Label("Tags", systemImage: "number").appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.text)
+            Text("Tags").paneCaption()
             if !usage.isEmpty {
                 TagFlow {
                     ForEach(usage, id: \.tag.id) { u in

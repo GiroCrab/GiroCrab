@@ -296,6 +296,21 @@ final class DepotMetricsTests: XCTestCase {
         XCTAssertEqual(model.presentation, .bookings)
     }
 
+    func testInspectorIsOnlyNextToABookingList() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        func select(_ name: String) throws { model.sidebarSelection = .account(try XCTUnwrap(model.allAccounts.first { $0.name == name }).id) }
+        try select("Musterbank Girokonto")
+        XCTAssertTrue(model.showsBookingInspector)
+        try select("Welt-Depot ETF")
+        XCTAssertFalse(model.showsBookingInspector, "a depot lists no bookings")
+        try select("Sachwerte")
+        XCTAssertFalse(model.showsBookingInspector, "a Sachwerte account lists no bookings")
+        model.sidebarSelection = .allAccounts
+        XCTAssertTrue(model.showsBookingInspector)
+        model.sidebarSelection = .wealth
+        XCTAssertFalse(model.showsBookingInspector, "Vermögen had no inspector before")
+    }
+
     func testDepotPeriodIgnoresTheSalaryCycle() {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         model.period = .sinceSalary

@@ -117,7 +117,7 @@ struct DocumentsCard: View {
         let docs = model.documents(for: booking)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Belege & Abrechnungen", systemImage: "paperclip").appFont(.subheadline, weight: .semibold)
+                Text("Belege & Abrechnungen").paneCaption()
                 Spacer()
                 if !docs.isEmpty {
                     Text("\(docs.count)").appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
@@ -499,18 +499,27 @@ struct DocumentsView: View {
                     filterRows(choices)
                 }
                 documentsOffHint
-                ViewThatFits(in: .horizontal) {
+                if isCompact {
+                    // iPhone: only the main action in the row, the export goes into the menu
                     HStack(spacing: 8) {
                         importButton
                         Spacer(minLength: 12)
-                        exportButton(docs)
-                        moreMenu(docs)
+                        moreMenu(docs, withExport: true)
                     }
-                    VStack(alignment: .leading, spacing: 8) {
-                        importButton
+                } else {
+                    ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) {
+                            importButton
+                            Spacer(minLength: 12)
                             exportButton(docs)
                             moreMenu(docs)
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            importButton
+                            HStack(spacing: 8) {
+                                exportButton(docs)
+                                moreMenu(docs)
+                            }
                         }
                     }
                 }
@@ -575,14 +584,21 @@ struct DocumentsView: View {
         search = ""
     }
 
+    private func startExport(_ docs: [DocumentInfo]) {
+        exportIDs = isFiltered ? docs.map(\.id) : nil
+        chooseExportFolder(model: model, fallback: $exporting, ids: exportIDs, subfolder: exportSubfolder)
+    }
+
+    private func exportTitle(_ docs: [DocumentInfo]) -> String {
+        isFiltered ? String(localized: "\(docs.count) exportieren …") : String(localized: "Alle exportieren …")
+    }
+
     private func exportButton(_ docs: [DocumentInfo]) -> some View {
         let filtered = isFiltered
         return Button {
-            exportIDs = filtered ? docs.map(\.id) : nil
-            chooseExportFolder(model: model, fallback: $exporting, ids: exportIDs, subfolder: exportSubfolder)
+            startExport(docs)
         } label: {
-            Label(filtered ? String(localized: "\(docs.count) exportieren …") : String(localized: "Alle exportieren …"),
-                  systemImage: "square.and.arrow.up")
+            Label(exportTitle(docs), systemImage: "square.and.arrow.up")
                 .lineLimit(isCompact ? nil : 1).fixedSize(horizontal: !isCompact, vertical: true)
         }
         .disabled(filtered && docs.isEmpty)
@@ -591,9 +607,14 @@ struct DocumentsView: View {
     }
 
     /// Less frequent list actions, next to the export (#1543).
-    private func moreMenu(_ docs: [DocumentInfo]) -> some View {
+    private func moreMenu(_ docs: [DocumentInfo], withExport: Bool = false) -> some View {
         let unread = docs.filter { !$0.seen }.map(\.id)
         return Menu {
+            if withExport {
+                Button(exportTitle(docs), systemImage: "square.and.arrow.up") { startExport(docs) }
+                    .disabled(isFiltered && docs.isEmpty)
+                Divider()
+            }
             Button("Alle als gelesen markieren") { model.markDocumentsSeen(unread, seen: true) }
                 .disabled(unread.isEmpty)
                 .help("Markiert die Dokumente, die gerade in der Liste stehen, als gelesen")

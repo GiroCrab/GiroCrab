@@ -42,10 +42,17 @@ Sheet {
                 }
             }
         }
+        // „Abos & Verträge“ (#1787)
+        AppMenuItem {
+            id: subscriptionItem
+            readonly property bool marked: actions.series !== null && Subscriptions.isSubscription(actions.series)
+            text: qsTr("Als Abo markieren"); checkable: true; checked: marked
+            onTriggered: { checked = Qt.binding(() => subscriptionItem.marked); if (actions.series !== null) Subscriptions.setMarked(actions.series, !marked) }
+        }
         AppMenuItem { visible: actions.series !== null && actions.series.source === "Manual"; height: visible ? implicitHeight : 0
                    text: qsTr("Automatisch erkennen"); onTriggered: AppModel.resetRecurring(actions.series.series_key) }
         AppMenuItem { text: qsTr("Nicht wiederkehrend"); onTriggered: AppModel.ignoreRecurring(actions.series) }
-        function openFor(series, bookingID, booked) { actions.series = series; actions.bookingID = bookingID; actions.booked = booked; popup() }
+        function openFor(series, bookingID, booked) { if (!Subscriptions.loaded) Subscriptions.load(); actions.series = series; actions.bookingID = bookingID; actions.booked = booked; popup() }
     }
 
     ColumnLayout {

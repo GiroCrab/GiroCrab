@@ -132,7 +132,12 @@ extension AppModel {
                     self.selectLoadedBookings()
                 }
             }
-            if !started { isSelectingAllBookings = false }
+            if started {
+                // ⌘A took over Ende's load: its completion never runs to clear the flag (#2461)
+                pendingEndMove = false
+            } else {
+                isSelectingAllBookings = false
+            }
             return
         }
         selectLoadedBookings()
@@ -383,7 +388,10 @@ extension AppModel {
                 // categories reloads it. Edits reload it themselves.
                 let categoriesChanged = self.categories.map(\.id) != loaded.categories.map(\.id)
                 self.categories = loaded.categories
-                self.uncategorizedFilteredCount = loaded.uncategorized
+                // archived accounts hidden or shown meanwhile: `reloadUncategorizedCount` counts by the new query (#2431)
+                if self.uncategorizedCountFilter(self.categorySumsRequest) == uncategorizedQuery {
+                    self.uncategorizedFilteredCount = loaded.uncategorized
+                }
                 self.categoryTree = Self.buildTree(loaded.categories)
                 if self.scopeCategoriesAwaitRefresh || categoriesChanged { self.loadScopeCategories() }
                 self.history = Self.trimmedHistory(loaded.history, from: from, to: to)
@@ -432,6 +440,25 @@ extension AppModel {
         default: break
         }
         scope = newScope
+    }
+
+    // MARK: - One-click filter pills of the stream header (Golden Gate, #1866)
+
+    /// „Ohne Kategorie“ pill: opens the sidebar's „Ohne Kategorie“ list; clicked again, it returns to the view it came from.
+    func toggleUncategorizedPill() {
+        if sidebarSelection == .uncategorized {
+            let back = uncategorizedPillReturn ?? .allAccounts
+            uncategorizedPillReturn = nil
+            interactiveSidebarSelection = back
+        } else {
+            uncategorizedPillReturn = sidebarSelection ?? .allAccounts
+            interactiveSidebarSelection = .uncategorized
+        }
+    }
+
+    /// „Nur ungeprüfte“ pill: the status filter „Neu“ on or off.
+    func toggleUncheckedPill() {
+        interactiveStatusFilter = statusFilter == .new ? .all : .new
     }
 
     // MARK: - Merchant list (GitHub #495)

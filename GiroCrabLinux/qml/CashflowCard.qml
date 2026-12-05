@@ -31,9 +31,17 @@ Card {
     function load() {
         // hidden (Auswertungen off, budgets alone above the list, #544): nothing to load
         if (!AppModel.isUnlocked || !visible) return
+        loading = true
         AppModel.loadOffMain("cashflow", () => [["cashflow_by_period", { granularity: card.granularity, count: card.granularity === "Year" ? 5 : 6 }]],
-                             r => { card.rows = r[0] })
+                             r => { card.rows = r[0]; card.loading = false },
+                             err => { card.loading = false; AppModel.errorMessage = AppModel.parseCoreError(err).message })
     }
+    /// The figures are on their way (a large vault takes a moment): skeleton bars instead of an empty
+    /// grid or the previous selection's bars, in the same place, so nothing moves when they arrive.
+    property bool loading: false
+    readonly property bool placeholder: (loading && rows.length === 0) || AppModel.isLoadingSelection
+    property real shimmer: 0
+    NumberAnimation on shimmer { from: 0; to: 1; duration: 1200; loops: Animation.Infinite; running: card.placeholder && card.visible }
     onGranularityChanged: load()
     onVisibleChanged: if (visible) load()
     Connections { target: AppModel; function onBookingsChanged() { card.load() } }
@@ -105,6 +113,7 @@ Card {
                     readonly property real v: card.maxValue * (3 - index) / 3
                     y: index * (140 / 3); width: parent.width; height: 1
                     Text { text: Number(v / 100).toLocaleString(Qt.locale(), "f", 0); font.pixelSize: Theme.caption; color: Theme.secondary; anchors.verticalCenter: parent.verticalCenter
+                           opacity: card.placeholder ? 0 : 1
                            Sensitive { amounts: true } }   // chart axis values
                     Row {
                         x: 44; width: parent.width - 44; spacing: 3; clip: true
@@ -112,7 +121,37 @@ Card {
                     }
                 }
             }
+            // skeleton bars while the figures load
             Row {
+                visible: card.placeholder
+                x: 44; width: parent.width - 44; height: 140
+                Repeater {
+                    model: 6
+                    Item {
+                        required property int index
+                        width: parent.width / 6; height: 140
+                        Row {
+                            anchors.bottom: parent.bottom; anchors.horizontalCenter: parent.horizontalCenter
+                            spacing: width / 8
+                            Repeater {
+                                model: 2
+                                Rectangle {
+                                    required property int index
+                                    anchors.bottom: parent.bottom
+                                    width: Math.min(46, parent.parent.width / 4)
+                                    // fixed, uneven heights: a chart in outline, no figure behind it
+                                    height: 140 * [0.55, 0.7, 0.45, 0.8, 0.6, 0.5][(parent.parent.index + index * 2) % 6]
+                                    radius: 5
+                                    color: Theme.neutralTile
+                                    opacity: 0.6 + 0.4 * Math.sin(Math.PI * ((card.shimmer + parent.parent.index / 6) % 1))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Row {
+                visible: !card.placeholder
                 x: 44; width: parent.width - 44; height: 140
                 Repeater {
                     model: card.rows

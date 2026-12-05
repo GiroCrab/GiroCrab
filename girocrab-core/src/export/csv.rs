@@ -1,4 +1,10 @@
-//! Excel CSV export of rows the app prepared.
+//! Excel CSV export and the booking CSV contract shared by the apps.
+
+use std::collections::{BTreeMap, HashMap};
+
+use crate::models::{
+    Booking, BookingBalance, BookingDirection, BookingFilter, BookingPart, DailyBalance,
+};
 
 /// One CSV line, already in output order.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -26,6 +32,35 @@ pub struct ExportCsvRow {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub balance_cents: Option<i64>,
+    /// Split parts in their stored order, already narrowed by the export filter.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub parts: Vec<BookingPart>,
+}
+
+impl ExportCsvRow {
+    /// Write one line for an ordinary booking, or one line per selected split part.
+    /// The bank's balance belongs to the end of the booking, after all its parts.
+    pub(crate) fn write_lines(mut self, mut write: impl FnMut(&Self)) {
+        let mut parts = std::mem::take(&mut self.parts).into_iter().peekable();
+        if parts.peek().is_none() {
+            write(&self);
+            return;
+        }
+        while let Some(part) = parts.next() {
+            let mut row = self.clone();
+            row.amount_cents = part.amount_cents;
+            row.category = part.category_name;
+            if !part.note.is_empty() {
+                row.note = part.note;
+            }
+            if parts.peek().is_some() {
+                row.balance_cents = None;
+                row.day_balance_cents = None;
+            }
+            write(&row);
+        }
+    }
 }
 
 /// `# Konto;Saldo;Währung;Datum` line above the header.
@@ -57,6 +92,169 @@ pub struct ExportCsvColumns {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub tags: bool,
+}
+
+/// Options for exporting bookings from the vault as the standard CSV.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BookingCsvRequest {
+    pub filter: BookingFilter,
+    /// None selects the current filter. An empty selection exports no bookings.
+    pub booking_ids: Option<Vec<i64>>,
+    pub direction: BookingDirection,
+    pub columns: ExportCsvColumns,
+    pub current_balance: bool,
+    pub first_line_only: bool,
+    pub newest_first: bool,
+}
+
+impl Default for BookingCsvRequest {
+    fn default() -> Self {
+        Self {
+            filter: BookingFilter::default(),
+            booking_ids: None,
+            direction: BookingDirection::All,
+            columns: ExportCsvColumns {
+                category: true,
+                ..ExportCsvColumns::default()
+            },
+            current_balance: false,
+            first_line_only: true,
+            newest_first: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BookingCsvFile {
+    pub text: String,
+    pub filename: String,
+    pub booking_count: u32,
+}
+
+pub(crate) fn render_booking_csv(
+    mut bookings: Vec<Booking>,
+    request: &BookingCsvRequest,
+    balances: (Vec<BookingBalance>, Vec<DailyBalance>),
+    mut balance_lines: Vec<ExportCsvBalanceLine>,
+) -> BookingCsvFile {
+    let accounts: BTreeMap<_, _> = bookings
+        .iter()
+        .map(|b| (b.account_id, &b.account_name))
+        .collect();
+    let clean_name = |name: &str| {
+        name.trim()
+            .chars()
+            .take(80)
+            .map(|c| {
+                if c.is_control() || "<>:\"/\\|?*".contains(c) {
+                    '-'
+                } else {
+                    c
+                }
+            })
+            .collect::<String>()
+    };
+    let account = match accounts.len() {
+        0 => "Umsaetze".into(),
+        1 => format!("Umsaetze-{}", clean_name(accounts.values().next().unwrap())),
+        n => format!("Umsaetze-{n}-Konten"),
+    };
+    let filename = match (bookings.last(), bookings.first()) {
+        (Some(oldest), Some(newest)) if oldest.booking_date != newest.booking_date => {
+            format!(
+                "{account}-{}_{}.csv",
+                clean_name(&oldest.booking_date),
+                clean_name(&newest.booking_date)
+            )
+        }
+        (_, Some(newest)) => format!("{account}-{}.csv", clean_name(&newest.booking_date)),
+        _ => format!("{account}.csv"),
+    };
+    if !request.newest_first {
+        bookings.reverse();
+    }
+    let booking_count = bookings.len() as u32;
+    let running: HashMap<_, _> = balances
+        .0
+        .into_iter()
+        .map(|b| (b.booking_id, b.balance_cents))
+        .collect();
+    let daily: HashMap<_, _> = balances
+        .1
+        .into_iter()
+        .map(|b| (b.date, b.balance_cents))
+        .collect();
+    balance_lines.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut bookings = bookings.into_iter().peekable();
+    let mut previous_date = None;
+    let mut rows = Vec::with_capacity(booking_count as usize);
+    while let Some(b) = bookings.next() {
+        let day_edge = if request.newest_first {
+            previous_date.as_ref() != Some(&b.booking_date)
+        } else {
+            bookings
+                .peek()
+                .is_none_or(|next| next.booking_date != b.booking_date)
+        };
+        let day_balance_cents = day_edge
+            .then(|| daily.get(&b.booking_date).copied())
+            .flatten();
+        previous_date = Some(b.booking_date.clone());
+        let counterparty = if b.merchant_name.is_empty() {
+            b.counterparty
+        } else {
+            b.merchant_name
+        };
+        let mut purpose = if request.first_line_only {
+            let first = b
+                .purpose
+                .trim()
+                .split(['\r', '\n'])
+                .next()
+                .unwrap_or_default()
+                .trim();
+            let clean = crate::merchants::clean_purpose(first);
+            if clean.is_empty() {
+                first.into()
+            } else {
+                clean
+            }
+        } else if b.clean_purpose.is_empty() {
+            b.purpose
+        } else {
+            b.clean_purpose
+        };
+        if purpose.trim().to_lowercase() == counterparty.trim().to_lowercase() {
+            purpose.clear();
+        }
+        rows.push(ExportCsvRow {
+            date: b.booking_date,
+            account_name: b.account_name,
+            counterparty,
+            counterparty_iban: b.counterparty_iban,
+            purpose,
+            category: b.category_path,
+            note: b.note,
+            tags: b
+                .tags
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            amount_cents: b.amount_cents,
+            currency: b.currency,
+            day_balance_cents,
+            balance_cents: running.get(&b.id).copied(),
+            parts: b.parts,
+        });
+    }
+    BookingCsvFile {
+        text: export_csv(rows, request.columns, balance_lines),
+        filename,
+        booking_count,
+    }
 }
 
 /// Excel CSV (UTF-8 BOM, semicolon, decimal comma, CRLF).
@@ -98,35 +296,37 @@ pub fn export_csv(
     }
     out.push_str(&header.join(";"));
     out.push_str("\r\n");
-    for r in &rows {
-        let mut cols = vec![
-            csv_text(&r.date),
-            csv_text(&r.account_name),
-            csv_text(&r.counterparty),
-        ];
-        if columns.iban {
-            cols.push(csv_text(&r.counterparty_iban));
-        }
-        cols.push(csv_text(&r.purpose));
-        if columns.category {
-            cols.push(csv_text(&r.category));
-        }
-        if columns.note {
-            cols.push(csv_text(&r.note));
-        }
-        if columns.tags {
-            cols.push(csv_text(&r.tags));
-        }
-        cols.push(csv_amount(r.amount_cents));
-        cols.push(csv_text(&r.currency));
-        if columns.running_balance {
-            cols.push(r.balance_cents.map(csv_amount).unwrap_or_default());
-        }
-        if columns.daily_balance {
-            cols.push(r.day_balance_cents.map(csv_amount).unwrap_or_default());
-        }
-        out.push_str(&cols.join(";"));
-        out.push_str("\r\n");
+    for booking in rows {
+        booking.write_lines(|r| {
+            let mut cols = vec![
+                csv_text(&r.date),
+                csv_text(&r.account_name),
+                csv_text(&r.counterparty),
+            ];
+            if columns.iban {
+                cols.push(csv_text(&r.counterparty_iban));
+            }
+            cols.push(csv_text(&r.purpose));
+            if columns.category {
+                cols.push(csv_text(&r.category));
+            }
+            if columns.note {
+                cols.push(csv_text(&r.note));
+            }
+            if columns.tags {
+                cols.push(csv_text(&r.tags));
+            }
+            cols.push(csv_amount(r.amount_cents));
+            cols.push(csv_text(&r.currency));
+            if columns.running_balance {
+                cols.push(r.balance_cents.map(csv_amount).unwrap_or_default());
+            }
+            if columns.daily_balance {
+                cols.push(r.day_balance_cents.map(csv_amount).unwrap_or_default());
+            }
+            out.push_str(&cols.join(";"));
+            out.push_str("\r\n");
+        });
     }
     out
 }
@@ -164,6 +364,295 @@ mod tests {
     use super::*;
 
     #[test]
+    fn standard_booking_csv_has_deterministic_selection_and_text() {
+        use crate::offline::ManualBookingSetup;
+        use crate::{AccountKind, Vault};
+        let dir = crate::test_support::TempDir::new("standard-csv");
+        let vault = Vault::open(dir.join("v.db").display().to_string(), vec![7; 32]).unwrap();
+        let account = vault
+            .create_offline_account("Kasse / Test".into(), AccountKind::Cash, "EUR".into(), 0)
+            .unwrap();
+        let save = |day: &str, counterparty: &str, purpose: &str, amount_cents| {
+            vault
+                .save_manual_booking(
+                    account,
+                    None,
+                    ManualBookingSetup {
+                        booking_date: day.into(),
+                        amount_cents,
+                        counterparty: counterparty.into(),
+                        purpose: purpose.into(),
+                        category_id: None,
+                        note: String::new(),
+                    },
+                )
+                .unwrap()
+        };
+        let expense = save(
+            "2025-03-01",
+            "Kassenprobe",
+            "Erste Zeile\nZweite Zeile",
+            -1500,
+        );
+        let income = save("2025-03-02", "Testeingang", "", 2000);
+        let request = BookingCsvRequest {
+            filter: BookingFilter {
+                account_ids: vec![account],
+                ..Default::default()
+            },
+            booking_ids: Some(vec![income, expense, expense]),
+            ..Default::default()
+        };
+        let file = vault.export_booking_csv(request.clone()).unwrap();
+        assert_eq!(file.booking_count, 2);
+        assert_eq!(
+            file.filename,
+            "Umsaetze-Kasse - Test-2025-03-01_2025-03-02.csv"
+        );
+        assert_eq!(
+            file.text,
+            concat!(
+                "\u{FEFF}Datum;Konto;Name;Verwendungszweck;Kategorie;Betrag;Währung\r\n",
+                "2025-03-01;Kasse / Test;Kassenprobe;Erste Zeile;;-15,00;EUR\r\n",
+                "2025-03-02;Kasse / Test;Testeingang;;;20,00;EUR\r\n",
+            )
+        );
+        let expenses = BookingCsvRequest {
+            direction: BookingDirection::Expense,
+            ..request.clone()
+        };
+        assert_eq!(vault.count_booking_csv(expenses.clone()).unwrap(), 1);
+        assert!(
+            vault
+                .export_booking_csv(expenses)
+                .unwrap()
+                .text
+                .ends_with(";;-15,00;EUR\r\n")
+        );
+        for empty in [
+            BookingCsvRequest {
+                booking_ids: Some(vec![]),
+                ..request.clone()
+            },
+            BookingCsvRequest {
+                filter: BookingFilter {
+                    direction: BookingDirection::Income,
+                    ..request.filter.clone()
+                },
+                direction: BookingDirection::Expense,
+                ..request
+            },
+        ] {
+            assert_eq!(vault.count_booking_csv(empty.clone()).unwrap(), 0);
+            assert_eq!(vault.export_booking_csv(empty).unwrap().booking_count, 0);
+        }
+    }
+
+    #[test]
+    fn booking_csv_balances_follow_the_requested_account_scope() {
+        use crate::offline::ManualBookingSetup;
+        use crate::{AccountKind, Vault};
+        let dir = crate::test_support::TempDir::new("csv-balance-scope");
+        let vault = Vault::open(dir.join("v.db").display().to_string(), vec![7; 32]).unwrap();
+        let account = vault
+            .create_offline_account("Kasse".into(), AccountKind::Cash, "EUR".into(), 10_000)
+            .unwrap();
+        let reserve = vault
+            .create_offline_account("Reserve".into(), AccountKind::Cash, "EUR".into(), 5_000)
+            .unwrap();
+        let booking = vault
+            .save_manual_booking(
+                account,
+                None,
+                ManualBookingSetup {
+                    booking_date: crate::dates::iso(crate::dates::today()),
+                    amount_cents: -1_000,
+                    counterparty: "Kassenprobe".into(),
+                    purpose: String::new(),
+                    category_id: None,
+                    note: String::new(),
+                },
+            )
+            .unwrap();
+        let mut request = BookingCsvRequest {
+            booking_ids: Some(vec![booking]),
+            columns: ExportCsvColumns {
+                daily_balance: true,
+                running_balance: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let all_accounts = vault.export_booking_csv(request.clone()).unwrap();
+        assert_eq!(all_accounts.booking_count, 1);
+        assert!(
+            all_accounts.text.ends_with(";140,00;140,00\r\n"),
+            "{all_accounts:?}"
+        );
+
+        request.filter.account_ids = vec![account];
+        let one_account = vault.export_booking_csv(request.clone()).unwrap();
+        assert!(
+            one_account.text.ends_with(";90,00;90,00\r\n"),
+            "{one_account:?}"
+        );
+
+        request.filter.account_ids = vec![reserve];
+        request.booking_ids = None;
+        request.current_balance = true;
+        let empty_period = vault.export_booking_csv(request).unwrap();
+        assert_eq!(empty_period.booking_count, 0);
+        assert!(
+            empty_period
+                .text
+                .starts_with("\u{FEFF}# Reserve;50,00;EUR;"),
+            "{empty_period:?}"
+        );
+        assert_eq!(empty_period.text.lines().count(), 2);
+    }
+
+    #[test]
+    fn standard_csv_exports_selected_split_parts_and_one_balance() {
+        use crate::models::{BookingScope, CategoryRole, TransactionSplitInput};
+        use crate::offline::ManualBookingSetup;
+        use crate::{AccountKind, Vault};
+        let dir = crate::test_support::TempDir::new("standard-split-csv");
+        let vault = Vault::open(dir.join("v.db").display().to_string(), vec![7; 32]).unwrap();
+        let account = vault
+            .create_offline_account("Kasse".into(), AccountKind::Cash, "EUR".into(), 50_000)
+            .unwrap();
+        let groceries = vault
+            .create_category("Lebensmittel".into(), None, String::new(), String::new())
+            .unwrap();
+        let depot = vault
+            .create_category("Depot".into(), None, String::new(), String::new())
+            .unwrap();
+        vault
+            .set_category_role(depot, Some(CategoryRole::Investment))
+            .unwrap();
+        let id = vault
+            .save_manual_booking(
+                account,
+                None,
+                ManualBookingSetup {
+                    booking_date: crate::dates::iso(crate::dates::today()),
+                    amount_cents: -15_000,
+                    counterparty: "Kassenprobe".into(),
+                    purpose: String::new(),
+                    category_id: None,
+                    note: String::new(),
+                },
+            )
+            .unwrap();
+        vault
+            .set_transaction_splits(
+                id,
+                vec![
+                    TransactionSplitInput {
+                        uuid: None,
+                        category_id: Some(depot),
+                        amount_cents: -10_000,
+                        note: String::new(),
+                    },
+                    TransactionSplitInput {
+                        uuid: None,
+                        category_id: Some(groceries),
+                        amount_cents: -6_000,
+                        note: String::new(),
+                    },
+                    TransactionSplitInput {
+                        uuid: None,
+                        category_id: None,
+                        amount_cents: 1_000,
+                        note: String::new(),
+                    },
+                ],
+            )
+            .unwrap();
+        let request = BookingCsvRequest {
+            filter: BookingFilter {
+                account_ids: vec![account],
+                ..Default::default()
+            },
+            booking_ids: Some(vec![id, id]),
+            columns: ExportCsvColumns {
+                category: true,
+                daily_balance: true,
+                running_balance: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let file = vault.export_booking_csv(request.clone()).unwrap();
+        let lines: Vec<_> = file.text.lines().collect();
+        assert_eq!(file.booking_count, 1);
+        assert_eq!(lines.len(), 4);
+        assert!(lines[1].ends_with(";Depot;-100,00;EUR;;"), "{file:?}");
+        assert!(lines[2].ends_with(";Lebensmittel;-60,00;EUR;;"), "{file:?}");
+        assert!(lines[3].ends_with(";;10,00;EUR;350,00;350,00"), "{file:?}");
+
+        let mut filtered = request.clone();
+        filtered.filter.category_id = Some(groceries);
+        let file = vault.export_booking_csv(filtered).unwrap();
+        assert_eq!(file.booking_count, 1);
+        assert_eq!(file.text.lines().count(), 2);
+        assert!(
+            file.text
+                .ends_with(";Lebensmittel;-60,00;EUR;350,00;350,00\r\n"),
+            "{file:?}"
+        );
+
+        let mut scoped = request.clone();
+        scoped.filter.scope = BookingScope::Investments;
+        let file = vault.export_booking_csv(scoped).unwrap();
+        assert_eq!(file.text.lines().count(), 2);
+        assert!(
+            file.text.ends_with(";Depot;-100,00;EUR;350,00;350,00\r\n"),
+            "{file:?}"
+        );
+
+        let mut uncategorized = request.clone();
+        uncategorized.filter.uncategorized_only = true;
+        let file = vault.export_booking_csv(uncategorized).unwrap();
+        assert_eq!(file.text.lines().count(), 2);
+        assert!(
+            file.text.ends_with(";;10,00;EUR;350,00;350,00\r\n"),
+            "{file:?}"
+        );
+
+        // A filter keeps the balances of ordinary bookings as well.
+        vault
+            .save_manual_booking(
+                account,
+                None,
+                ManualBookingSetup {
+                    booking_date: crate::dates::iso(crate::dates::today() - crate::dates::days(1)),
+                    amount_cents: -2_000,
+                    counterparty: "Bäckerei".into(),
+                    purpose: String::new(),
+                    category_id: Some(groceries),
+                    note: String::new(),
+                },
+            )
+            .unwrap();
+        let mut plain = request;
+        plain.booking_ids = None;
+        plain.filter.category_id = Some(groceries);
+        let file = vault.export_booking_csv(plain).unwrap();
+        let lines: Vec<_> = file.text.lines().collect();
+        assert_eq!(lines.len(), 3, "{file:?}");
+        let line = |name: &str| lines.iter().find(|l| l.contains(name)).unwrap();
+        assert!(
+            line("Kassenprobe").ends_with(";Lebensmittel;-60,00;EUR;330,00;330,00"),
+            "{file:?}"
+        );
+        assert!(
+            line("Bäckerei").ends_with(";Lebensmittel;-20,00;EUR;480,00;480,00"),
+            "{file:?}"
+        );
+    }
+
+    #[test]
     fn csv_formula_guard_and_escaping() {
         assert_eq!(csv_text("-2+3"), "'-2+3");
         assert_eq!(csv_text("=SUM(A1)"), "'=SUM(A1)");
@@ -190,6 +679,7 @@ mod tests {
             currency: "EUR".into(),
             day_balance_cents: Some(1_000_000),
             balance_cents: Some(2_500),
+            parts: Vec::new(),
         };
         let line = ExportCsvBalanceLine {
             name: "=HYPERLINK(\"x\")".into(),
@@ -235,6 +725,7 @@ mod tests {
             currency: "EUR".into(),
             day_balance_cents: None,
             balance_cents: None,
+            parts: Vec::new(),
         };
         let line = ExportCsvBalanceLine {
             name: "Giro".into(),

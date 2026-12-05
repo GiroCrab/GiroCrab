@@ -19,7 +19,14 @@ stehen in `scripts/sync_docs.py` (Tests: `python3 -m unittest scripts/test_sync_
   Schnittstelle offiziell oder inoffiziell laut Feld `official` in `BANK_MATRIX`. Nur diese Blöcke neu erzeugen:
   `python3 scripts/sync_docs.py notes .`. Die Tests verlangen für jede Konnektor-Doku einen Eintrag und den aktuellen
   Hinweis, er gehört also schon in den PR des Konnektors.
-- Alles andere (Prosa, Screenshots, „Neu in v…“) bleibt Handarbeit.
+- Website: der Block zwischen `<!-- sync:news:start -->` und `<!-- sync:news:end -->` (Abschnitt „Neu in vX“) aus
+  dem README-Abschnitt `### ✨ Neu in vX` der synchronisierten Version: je Aufzählungspunkt eine Karte, der fette Teil
+  vor dem Doppelpunkt wird Überschrift, Issue-Verweise wie `(#1662)` entfallen. Fehlt der README-Abschnitt, bleibt der
+  Block unverändert (Warnung).
+- Alles andere (übrige Prosa, Screenshots, Icon) bleibt Handarbeit. Die Screenshots entstehen aber per Skript:
+  `python3 -I scripts/ui-shots.py site [--ios]` nimmt die Bilder aus `docs/screenshots/site-shots.tsv` mit Demo-Daten neu auf
+  (Vergleich bisher | neu in `build/ui-shots/site/index.html`), `python3 -I scripts/site_shots.py apply build/ui-shots/site`
+  übernimmt sie in README und Website.
 
 ## Aufruf
 ```bash

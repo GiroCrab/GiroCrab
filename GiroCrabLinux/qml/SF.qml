@@ -54,7 +54,7 @@ QtObject {
         "phone": "phone", "tv": "video-television", "washer": "configure", "wrench.and.screwdriver": "tools",
         "bus": "car", "train.side.front.car": "car", "bicycle": "car", "scooter": "car",
         "airplane": "transport-mode-flight", "ferry": "transport-mode-flight", "parkingsign": "car", "figure.walk": "im-user",
-        "film": "media-optical-video", "music.note": "folder-music", "book": "address-book-new", "sportscourt": "games-highscores",
+        "film": "media-optical-video", "newspaper": "news-subscribe", "music.note": "folder-music", "book": "address-book-new", "sportscourt": "games-highscores",
         "dumbbell": "games-highscores", "tent": "weather-clear-night", "beach.umbrella": "weather-clear",
         "camera": "camera-photo", "ticket": "view-financial-list", "party.popper": "draw-star", "person.2": "system-users",
         "person.3": "system-users", "figure.and.child.holdinghands": "system-users", "figure.2.and.child.holdinghands": "system-users",

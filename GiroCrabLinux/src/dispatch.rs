@@ -2094,6 +2094,10 @@ vault_methods! {
     set_document_account(doc_id, account_id)
     fints_product_id_mode() set_fints_product_id_mode(mode) fints_product_id_source()
     list_holdings(account_id) balance_history(account_ids, days)
+    // ConnectionEditSheet › „Dokumente neu einsortieren …“ (AppModel+Documents.swift)
+    resort_portal_documents(connection_id)
+    // DepotPositionsTable › „Einstandskurs bearbeiten …“ (#1987)
+    set_holding_purchase_price(account_id, isin, wkn, purchase_price_cents)
     rename_account(account_id, name)
     // --- depot / loans / dashboard ---
     set_account_initial_balance(account_id, cents) investment_dashboard(months)
@@ -2168,7 +2172,7 @@ vault_methods! {
     set_category_budget(category_id, budget_cents) set_category_role(category_id, role)
     list_transaction_splits(transaction_id)
     // --- import / export ---
-    export_bookings_csv(filter)
+    export_bookings_csv(filter) count_booking_csv(request) export_booking_csv(request)
     // --- transfer ---
     suggest_recipients(query, limit) list_known_recipients(query) set_recipient_hidden(iban, hidden)
     list_transfer_templates() save_transfer_template(template) delete_transfer_template(id)
@@ -4302,6 +4306,37 @@ mod tests {
         );
     }
 
+    /// „Dokumente neu einsortieren …“ (ConnectionEditSheet): the call answers with the counts the
+    /// toast and the sync log show, for a login of the demo and for one that is gone.
+    #[test]
+    fn resort_portal_documents_call() {
+        let path =
+            std::env::temp_dir().join(format!("girocrab-resort-{}.girocrab", std::process::id()));
+        let v = Vault::open(path.display().to_string(), vec![9; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let tr = dispatch_vault(&v, "list_bank_connections", &json!({}))
+            .unwrap()
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["connector"] == json!("TradeRepublic"))
+            .unwrap()["id"]
+            .clone();
+        for id in [tr, json!(-1)] {
+            let r = dispatch_vault(
+                &v,
+                "resort_portal_documents",
+                &json!({ "connection_id": id }),
+            )
+            .unwrap()
+            .unwrap_or_else(|e| panic!("{e}"));
+            assert!(r["resorted"].is_u64() && r["linked"].is_u64(), "{r}");
+        }
+        drop(v);
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn transfer_helpers() {
         assert_eq!(
@@ -4856,6 +4891,16 @@ mod tests {
         let bookings =
             call("list_transactions", json!({ "filter": filter }))["transactions"].clone();
         let first = &bookings.as_array().unwrap()[0];
+        let request = girocrab_core::export::BookingCsvRequest {
+            filter: serde_json::from_value(filter).unwrap(),
+            booking_ids: Some(vec![first["id"].as_i64().unwrap()]),
+            ..Default::default()
+        };
+        let expected = v.export_booking_csv(request.clone()).unwrap();
+        let file = call("export_booking_csv", json!({ "request": request }));
+        assert_eq!(file["text"], expected.text);
+        assert_eq!(file["booking_count"], 1);
+        assert_eq!(call("count_booking_csv", json!({ "request": request })), 1);
         let rows = json!([{ "date": first["booking_date"], "account_name": account["name"],
             "counterparty": "=SUMME(A1)", "purpose": "Miete; März", "category": "Wohnen",
             "note": "", "amount_cents": -123456, "currency": "EUR", "day_balance_cents": 50 }]);

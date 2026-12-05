@@ -657,6 +657,17 @@
         }
       }
     },
+    "%@: keine neuen Kontoauszüge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@: no new statements"
+          }
+        }
+      }
+    },
     "%@: keine neuen Kontoauszüge. Falls die Bank keine elektronischen Kontoauszüge per FinTS anbietet, lassen sie sich hier nicht abrufen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1749,6 +1760,16 @@
         }
       }
     },
+    "%lld neu" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld new"
+          }
+        }
+      }
+    },
     "%lld neue Buchungen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2705,6 +2726,17 @@
         }
       }
     },
+    "(Regel)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(rule)"
+          }
+        }
+      }
+    },
     "(verknüpft)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2712,6 +2744,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "(linked)"
+          }
+        }
+      }
+    },
+    "(von Hand)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(by hand)"
           }
         }
       }
@@ -4678,6 +4721,23 @@
         }
       }
     },
+    "Alle Umsätze" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle Umsätze"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All transactions"
+          }
+        }
+      }
+    },
     "Alle Verbindungen sind belegt. Versuchen Sie es gleich noch einmal." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5932,6 +5992,17 @@
         }
       }
     },
+    "Antippen, um diesen Eintrag zu behalten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tap to keep this entry"
+          }
+        }
+      }
+    },
     "Anwendung für diesen Bankzugang gespeichert. Beim nächsten Abruf ist eine neue Zustimmung nötig." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6383,6 +6454,16 @@
         }
       }
     },
+    "Aufteilen …" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Split …"
+          }
+        }
+      }
+    },
     "Aufteilung aufheben" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6489,6 +6570,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "From the Deutsche Kreditwirtschaft bank directory. Only change it if your bank states a different one."
+          }
+        }
+      }
+    },
+    "Aus dem Datenimport" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "From the data import"
           }
         }
       }
@@ -6886,6 +6978,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Export Selected Tag …"
+          }
+        }
+      }
+    },
+    "Ausgänge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ausgänge"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outgoing"
           }
         }
       }
@@ -7431,6 +7540,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Search bank, bank code or IBAN…"
+          }
+        }
+      }
+    },
+    "Bankabruf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank fetch"
+          }
+        }
+      }
+    },
+    "Bankabruf (zweite Kennung)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank fetch (second ID)"
           }
         }
       }
@@ -12893,6 +13024,17 @@
         }
       }
     },
+    "Die PSD2-Schnittstelle der Banken liefert keine PDF-Kontoauszüge. Importierte oder abgelegte Dokumente dieses Kontos erscheinen hier." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The banks’ PSD2 interface does not provide PDF statements. Imported or filed documents of this account appear here."
+          }
+        }
+      }
+    },
     "Die PSD2-Zustimmung für %@ ist abgelaufen. Bitte in GiroCrab neu verbinden." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13582,6 +13724,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "This beta build does not include GiroCrab’s FinTS registration. Please report this to the developers."
+          }
+        }
+      }
+    },
+    "Dieser Eintrag bleibt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This entry stays"
           }
         }
       }
@@ -15010,6 +15163,40 @@
         }
       }
     },
+    "Eingänge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eingänge"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incoming"
+          }
+        }
+      }
+    },
+    "Eingänge oder Ausgänge zeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eingänge oder Ausgänge zeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show incoming or outgoing transactions"
+          }
+        }
+      }
+    },
     "Einheit" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15143,6 +15330,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Income %1$@ · Expenses %2$@"
+          }
+        }
+      }
+    },
+    "Einnahmen abzüglich Konsumausgaben und Investitionen im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Income minus consumer spending and investments in the period"
           }
         }
       }
@@ -17208,6 +17406,17 @@
         }
       }
     },
+    "Frei verfügbar" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Available"
+          }
+        }
+      }
+    },
     "Freigabe starten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18785,6 +18994,17 @@
         }
       }
     },
+    "Gleiches Konto, gleicher Betrag: ein Bankabruf und ein Eintrag aus dem Datenimport höchstens drei Tage auseinander, oder dieselbe Buchung zweimal von der Bank (gleicher Tag, gleicher Text). Tippen Sie den Eintrag an, dessen Texte bleiben sollen. Nichts, was Sie eingetragen haben, geht verloren: Eine von Hand vergebene Kategorie gewinnt, Notizen werden zusammengefügt, Tags beider bleiben. „wird übernommen“ zeigt, was vom entfernten Eintrag mitkommt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Same account, same amount: a bank booking and an entry from the data import at most three days apart, or the same booking delivered twice by the bank (same day, same text). Tap the entry whose texts should stay. Nothing you entered is lost: a category assigned by hand wins, notes are joined, tags of both stay. “carried over” shows what comes along from the removed entry."
+          }
+        }
+      }
+    },
     "Gläubiger-ID" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19740,6 +19960,17 @@
         }
       }
     },
+    "Händler, Zweck, IBAN …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Merchant, purpose, IBAN …"
+          }
+        }
+      }
+    },
     "Händler, Zweck, IBAN, Betrag" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20414,6 +20645,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Import (%lld)"
+          }
+        }
+      }
+    },
+    "Importieren und Exportieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import and Export"
           }
         }
       }
@@ -21287,6 +21529,16 @@
         }
       }
     },
+    "Kategorie filtern …" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filter categories …"
+          }
+        }
+      }
+    },
     "Kategorie in der Buchungszeile anzeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21679,6 +21931,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No database password set? Set one first in the program that created the database."
+          }
+        }
+      }
+    },
+    "Kein Doppel" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not a Duplicate"
           }
         }
       }
@@ -22493,6 +22756,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No manual loans created"
+          }
+        }
+      }
+    },
+    "Keine möglichen Doppel gefunden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No possible duplicates found."
           }
         }
       }
@@ -25702,13 +25976,13 @@
         }
       }
     },
-    "Mit „Kontoauszüge abrufen“ lädt GiroCrab die PDF-Kontoauszüge per FinTS (ggf. mit TAN)." : {
+    "Mit „Kontoauszüge abrufen“ lädt GiroCrab die PDF-Kontoauszüge von der Bank (ggf. mit TAN oder Freigabe)." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“Fetch statements” downloads the PDF statements via FinTS (a TAN may be required)."
+            "value" : "“Fetch statements” downloads the PDF statements from the bank (a TAN or an approval may be required)."
           }
         }
       }
@@ -25951,6 +26225,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Furniture"
+          }
+        }
+      }
+    },
+    "Mögliche Doppel" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Possible Duplicates"
+          }
+        }
+      }
+    },
+    "Mögliche Doppel …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Possible Duplicates …"
           }
         }
       }
@@ -27484,6 +27780,16 @@
         }
       }
     },
+    "Nicht geprüft" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not checked"
+          }
+        }
+      }
+    },
     "Nicht gestartet: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28232,6 +28538,23 @@
         }
       }
     },
+    "Nur Buchungen ohne Kategorie zeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur Buchungen ohne Kategorie zeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show only uncategorised bookings"
+          }
+        }
+      }
+    },
     "Nur Dokumente dieses Kalenderjahres" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28546,6 +28869,40 @@
         }
       }
     },
+    "Nur ungeprüfte" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur ungeprüfte"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unchecked only"
+          }
+        }
+      }
+    },
+    "Nur ungeprüfte Buchungen zeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur ungeprüfte Buchungen zeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show only unchecked bookings"
+          }
+        }
+      }
+    },
     "Nur unkategorisierte Buchungen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28839,6 +29196,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No Account"
+          }
+        }
+      }
+    },
+    "Ohne Name" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Name"
           }
         }
       }
@@ -29417,6 +29785,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Couple"
+          }
+        }
+      }
+    },
+    "Paare (%lld)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pairs (%lld)"
           }
         }
       }
@@ -33686,6 +34065,16 @@
         }
       }
     },
+    "Suchen (Händler, Tag, IBAN) …" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search (merchant, tag, IBAN) …"
+          }
+        }
+      }
+    },
     "Suchen Sie Ihre Bank nach Name, Bankleitzahl oder IBAN." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34385,6 +34774,16 @@
         }
       }
     },
+    "Tagessaldo %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Day balance %@"
+          }
+        }
+      }
+    },
     "Tagessaldo (alle Konten)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34645,6 +35044,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Keyboard shortcuts (macOS)"
+          }
+        }
+      }
+    },
+    "Taste C" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Key C"
           }
         }
       }
@@ -35392,6 +35801,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Split booking…"
+          }
+        }
+      }
+    },
+    "Umsatz aufteilen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Split Booking …"
           }
         }
       }
@@ -39292,6 +39712,23 @@
         }
       }
     },
+    "Zurück zur vorherigen Ansicht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zurück zur vorherigen Ansicht"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back to the previous view"
+          }
+        }
+      }
+    },
     "Zurücksetzen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39597,6 +40034,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "until cancelled"
+          }
+        }
+      }
+    },
+    "bleibt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "stays"
           }
         }
       }
@@ -40272,6 +40720,28 @@
         }
       }
     },
+    "wird entfernt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "removed"
+          }
+        }
+      }
+    },
+    "wird ersetzt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "replaced"
+          }
+        }
+      }
+    },
     "wird nicht angelegt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40290,6 +40760,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "not stored"
+          }
+        }
+      }
+    },
+    "wird übernommen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "carried over"
           }
         }
       }

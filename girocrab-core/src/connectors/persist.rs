@@ -3031,6 +3031,13 @@ impl Vault {
             cancelled: Default::default(),
         };
         let mut connector = make_connector_for(kind, &key_str, demo);
+        // FFB: the Postfach documents in the vault, so a sync loads only newer ones
+        if !demo && kind == ConnectorKind::Ffb && ctx.documents.enabled() {
+            connector = Box::new(super::ffb::FfbConnector::with_stored(
+                self.ffb_stored_documents()?,
+                self.newest_document_dates(connection_id)?,
+            ));
+        }
         if !demo && is_comdirect_fints(&key_str) {
             if let Some(since) = self.postbox_since(connection_id, &ctx, postbox, true)? {
                 connector = Box::new(super::comdirect_postbox::FintsWithPostbox::new(
@@ -3114,6 +3121,56 @@ impl Vault {
     /// archive documents already stored for this login: fetched before, or
     /// imported under the bank's file name. They are not downloaded again,
     /// which would also mark them read at the bank.
+    /// Ids of the FFB Postfach documents in the vault (from `source_url`),
+    /// read from the unique `source_url` index: the PDF bytes are never read.
+    pub(crate) fn ffb_stored_documents(&self) -> CoreResult<std::collections::HashSet<String>> {
+        let db = self.db()?;
+        let prefix = super::ffb::POSTFACH_SOURCE;
+        // `;` follows `:`: the range is every source_url with the prefix
+        let end = format!("{};", prefix.trim_end_matches(':'));
+        let mut st = db.prepare(
+            "SELECT source_url FROM booking_documents
+              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
+        )?;
+        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
+        let mut stored = std::collections::HashSet::new();
+        for source in rows {
+            if let Some(id) = source?.strip_prefix(prefix) {
+                stored.insert(id.to_string());
+            }
+        }
+        Ok(stored)
+    }
+
+    /// Newest document date (`YYYY-MM-DD`) per account of the login (external
+    /// ref), its bookings' documents included, whatever brought the document
+    /// (bank, import, the user). Accounts without a dated document are missing.
+    pub(crate) fn newest_document_dates(
+        &self,
+        connection_id: i64,
+    ) -> CoreResult<HashMap<String, String>> {
+        let db = self.db()?;
+        // from the covering index only: the PDF bytes are never read
+        let mut st = db.prepare(
+            "SELECT a.external_ref, max(NULLIF(d.doc_date, ''))
+               FROM booking_documents d INDEXED BY booking_documents_info
+               LEFT JOIN transactions t ON t.id = d.booking_id
+               JOIN accounts a ON a.id = coalesce(d.account_id, t.account_id)
+              WHERE a.connection_id = ?1
+              GROUP BY a.external_ref",
+        )?;
+        let rows = st.query_map([connection_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            if let (ext, Some(date)) = row? {
+                out.insert(ext, date);
+            }
+        }
+        Ok(out)
+    }
+
     pub(crate) fn consorsbank_known_documents(
         &self,
         connection_id: i64,

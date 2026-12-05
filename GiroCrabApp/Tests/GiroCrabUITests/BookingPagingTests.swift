@@ -342,6 +342,50 @@ final class BookingPagingTests: XCTestCase {
         XCTAssertEqual(model.selectedBookingID, all.last?.id)
     }
 
+    /// Scrolled away from the end and back while Ende loads the rest: Ende's load stays, so it
+    /// still selects the oldest booking (#2436).
+    func testReachingTheEndWhileEndLoadsKeepsItsSelection() async throws {
+        let all = try allMatching()
+        loadFirstPage(of: 20)
+        let firstPage = model.bookings.count
+        model.moveSelectionToEnd()
+        model.loadRestOfStream()
+        try await awaitCount(above: firstPage)
+        XCTAssertFalse(model.hasMoreBookings)
+        XCTAssertEqual(model.selectedBookingID, all.last?.id)
+    }
+
+    /// A reload drops Ende's load before it is in: reaching the end afterwards loads the rest
+    /// again instead of waiting for an Ende that never finishes (#2436).
+    func testAReloadDuringEndLetsTheEndLoadTheRestAgain() async throws {
+        loadFirstPage(of: 20)
+        model.moveSelectionToEnd()
+        model.reloadBookings()
+        XCTAssertFalse(model.isLoadingMoreBookings, "the reload dropped Ende's load")
+        let loaded = model.bookings.count
+        XCTAssertTrue(model.hasMoreBookings)
+        model.loadRestOfStream()
+        XCTAssertTrue(model.isLoadingMoreBookings)
+        try await awaitCount(above: loaded)
+        XCTAssertFalse(model.hasMoreBookings)
+    }
+
+    /// ⌘A while Ende loads the rest takes over the load: Ende no longer waits for it, so reaching
+    /// the end still loads the rest when ⌘A's own load does not bring it (#2461).
+    func testSelectAllDuringEndTakesOverItsLoad() async throws {
+        let all = try allMatching()
+        loadFirstPage(of: 20)
+        let firstPage = model.bookings.count
+        model.selectedBookingID = model.bookings[5].id
+        model.moveSelectionToEnd()
+        model.selectAllBookings()
+        XCTAssertTrue(model.isSelectingAllBookings)
+        XCTAssertFalse(model.pendingEndMove, "Ende's load was cancelled with its final move")
+        try await awaitCount(above: firstPage)
+        try await awaitSelectAll()
+        XCTAssertEqual(model.selectedBookingIDs, Set(all.map(\.id)), "⌘A wins over the earlier Ende")
+    }
+
     func testASelectionWhileTheRestLoadsIsKept() async throws {
         loadFirstPage(of: 20)
         let firstPage = model.bookings.count

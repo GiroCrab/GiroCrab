@@ -100,10 +100,25 @@ struct AccountsSectionHeader: View {
                     .accessibilityLabel(open ? "Konten einklappen" : "Konten ausklappen")
                     .accessibilityValue(open ? "Ausgeklappt" : "Eingeklappt")
                 Text("Konten")
-                    .appFont(.caption, weight: .semibold)
-                    .foregroundStyle(Theme.secondary)
+                    .paneCaption()
                     .onTapGesture(perform: toggle)
                 Spacer()
+                // grouping as a compact icon menu instead of a wide segmented control
+                Menu {
+                    Picker("Konten anzeigen nach", selection: $model.accountView) {
+                        ForEach(AccountSidebarMode.allCases) { mode in
+                            Label(mode.title, systemImage: mode.symbol).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Image(systemName: model.accountView.symbol).frame(width: 24, height: 18).contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Konten anzeigen nach")
+                .accessibilityLabel("Konten anzeigen nach")
                 if model.hasArchivedAccounts {
                     Button { withAnimation(Motion.animation(.easeInOut(duration: 0.15))) { model.showArchivedAccounts.toggle() } } label: {
                         Image(systemName: model.showArchivedAccounts ? "archivebox.fill" : "archivebox")
@@ -130,43 +145,9 @@ struct AccountsSectionHeader: View {
             .foregroundStyle(Theme.secondary)
             // same height in every view (#596): the buttons only exist under „Gruppen“
             .frame(minHeight: 18)
-            Picker("Konten anzeigen nach", selection: $model.accountView) {
-                ForEach(AccountSidebarMode.allCases) { mode in
-                    Text(mode.shortTitle).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .appFont(.caption)
-                    .foregroundStyle(Theme.tertiary)
-                TextField("Suchen…", text: $model.sidebarAccountSearch)
-                    .textFieldStyle(.plain)
-                    .sensitive() // typed owner names / IBANs (#301)
-                    .appFont(.caption)
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    #endif
-                if !model.sidebarAccountSearch.isEmpty {
-                    Button {
-                        model.sidebarAccountSearch = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .appFont(.caption)
-                            .foregroundStyle(Theme.tertiary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Suche löschen")
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(Theme.tertiary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Konten suchen")
+            PillSearchField(placeholder: "Suchen…", text: $model.sidebarAccountSearch)
+                .sensitive() // typed owner names / IBANs (#301)
+                .accessibilityLabel("Konten suchen")
         }
         .padding(.top, 12)
     }
@@ -321,6 +302,14 @@ enum ColorChoices {
 /// "Symbol & Farbe …" of an account, group or category: colour palette and
 /// symbol grid in one popover, like MoneyMoney. A click applies immediately.
 struct IconColorPopover: View {
+    /// Where the popover hangs on a sidebar row: right of it. On iPadOS `.trailing`
+    /// puts it to the left, over the sidebar, where only its width is free.
+    #if os(iOS)
+    static let arrowEdge = Edge.leading
+    #else
+    static let arrowEdge = Edge.trailing
+    #endif
+
     @Environment(AppModel.self) private var model
     let target: IconColorTarget
 

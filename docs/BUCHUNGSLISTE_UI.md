@@ -1,14 +1,14 @@
 # Buchungsliste (UI-Aufbau)
 
 Diese Seite beschreibt die Buchungsliste im Hauptfenster (`BookingStreamView`, `DayHeader`, `DayCardRow`, `BookingRow` in
-`GiroCrabApp/Sources/GiroCrabUI/BookingListView.swift`). Der Tabellenaufbau gilt für macOS in den Dichten **Standard** und
-**Großzügig** (Ansicht › Dichte). **Kompakt** bleibt einzeilig, iOS behält die Karten-Optik.
+`GiroCrabApp/Sources/GiroCrabUI/BookingListView.swift`). Auf macOS stehen **Standard**, **Großzügig** und **Kompakt**
+unter Ansicht › Dichte zur Wahl. Standard bleibt zweizeilig und zeigt die Details im Inspektor. Großzügig zeigt die Details
+unter jeder Buchung. Kompakt klappt die Details für die ausgewählte Buchung auf.
 
 ## Grundprinzip
 
 Die Liste liest sich wie eine Tabelle: Jeder Tag beginnt mit einem grauen Band, die Zeilen darunter wechseln zwischen fast
-weiß und hellgrau, und zwischen den Tagen gibt es keinen Abstand. Links steht immer dieselbe Spalte (Datum und Kategorie),
-rechts der Betrag. Logos und Händler-Signets bleiben.
+weiß und hellgrau, und zwischen den Tagen gibt es keinen Abstand. Links stehen Signet und Buchungstext, rechts der Betrag.
 
 ## Kopfbereich (macOS)
 
@@ -37,17 +37,21 @@ Karten Cashflow und Monatsbudgets darunter liegen auf einem durchgehenden farbig
 
 ## Buchungszeile (`BookingRow`)
 
-| Spalte / Zeile | Inhalt |
+| Element | Anzeige auf dem Mac |
 | --- | --- |
-| Linke Spalte, oben | Buchungsdatum (`TT.MM.JJJJ`) |
-| Linke Spalte, unten | Kategorie als Etikett: Versalien, weiße Schrift, gefüllt mit der Kategoriefarbe, rechts eine Spitze. Die Füllung wird so weit abgedunkelt, bis weiße Schrift einen Kontrast von 4,5:1 hat (`ReadableColor.tagFill`), in Hell und Dunkel dieselbe. Ohne Kategorie: gestrichelter Umriss in der Warnfarbe. Klick öffnet die Kategorieauswahl; der Tooltip nennt den vollen Kategoriepfad. |
-| Signet | Logo oder Händler-Signet wie bisher |
-| Zeile 1 | Name fett, dahinter Beleg-, Wiederkehr- und Erstattungsmarker, Kontokennung (in gemischten Listen), Tags und Zahlungsart oder Gegenkonto |
-| Zeile 2 | Verwendungszweck in normaler Schrift; bei Bestellungen die Artikel in Zeile 1 |
-| Rechts | Geprüft-Haken, Notiz, Betrag |
+| Buchungsdatum | Im Tageskopf. In Ansichten ohne datierten Tageskopf steht das Datum in der Buchungszeile, etwa in „Kompakt“ oder „Neue Umsätze“. |
+| Betrag | Rechtsbündig. Die Spalte reserviert 136 pt bei Standardschrift, mit `textScale` skaliert. Sehr lange Beträge erweitern die Spalte der einzelnen Zeile. |
+| Kategorie | In Standard und Großzügig rechts oberhalb der Symbole. Der vollständige Kategoriename bleibt sichtbar und der Klick öffnet die Kategorieauswahl. Kompakt zeigt die Kategorie links neben den Symbolen, wenn der vollständige Name hineinpasst. |
+| Symbole | Feste Plätze für Vormerkung, Notiz und Geprüft-Status in allen drei Dichten. Beleg, Wiederkehr, Aufteilung und Erstattung stehen beim Händler. |
+| Verwendungszweck | Im Textbereich. Standard kürzt ihn bei Platzmangel. Großzügig zeigt die Details unter der Zusammenfassung. |
 
-Die Spaltenbreite (136 pt) wird mit der Schriftgröße (`textScale`) multipliziert. Die ausgewählte Zeile klappt die Details
-unter Zeile 2 auf, eingerückt bis hinter das Signet.
+### Aufgeklappte Details
+
+Auf dem Mac stehen die Detailfelder in ihrer Reihenfolge nebeneinander und nutzen die verfügbare Breite.
+Passt das nächste Feld nicht mehr daneben, beginnt es in einer neuen Zeile. Ein Wert kann umbrechen,
+wenn sein Feld breiter als die gesamte Zeile ist. In der aufgeklappten Kompaktzeile steht der Verwendungszweck
+unter dem Händlernamen und die Kategorie im Zeilenkopf. Bei wenig Platz öffnet das Kategoriesymbol die Auswahl. Amazon-Gutschriften zeigen den Block
+„Erstattung zu“ in der Buchungsliste, wenn die zugehörige Bestellung Artikeldaten enthält.
 
 ### Zeilenfarben
 
@@ -62,7 +66,8 @@ unter Zeile 2 auf, eingerückt bis hinter das Signet.
 
 Der Saldo steht einmal pro Tag in der Tagesüberschrift. Den Zwischensaldo nach einer einzelnen Buchung nennt der Tooltip
 des Betrags („Saldo nach dieser Buchung: …“). Die Dichte Kompakt hat keine Tagesüberschriften und zeigt den Zwischensaldo
-deshalb weiter neben dem Betrag. iOS hat keine Tooltips und zeigt ihn in allen Dichten unter dem Betrag.
+deshalb weiter neben dem Betrag. Bei schmaler Buchungsspalte liest man den Zwischensaldo im Tooltip des Betrags.
+Die Kompaktzeile bekommt dafür keine zusätzliche Zeile. iOS hat keine Tooltips und zeigt den Saldo in allen Dichten unter dem Betrag.
 
 ## Problem melden (Redaktion)
 

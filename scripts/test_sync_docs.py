@@ -136,6 +136,47 @@ class SyncDocs(unittest.TestCase):
             self.assertIn("| Volksbank X | FinTS 3.0 |", first)
             self.assertIn("| Amazon orders | Web-Portal |", first)
 
+    NEWS_README = (
+        "### ✨ Neu in v0.2.0\n\n"
+        "- 🧾 **Splits & mehr (#12, #13):** Teile <zählen> mit, siehe `#99` und *kursiv* (`#14`).\n"
+        "- Ohne Titel (#15)\n"
+        "- **Mehrzeilig:** erste Zeile\n  zweite Zeile\n\n"
+        "### ✨ Neu in v0.1.0\n\n- **Alt:** alt\n"
+    )
+
+    def test_news_cards_from_readme_section(self):
+        out = sd.news_html(self.NEWS_README, "v0.2.0")
+        self.assertIn("<h2>Neu in v0.2.0</h2>", out)
+        self.assertIn('<div class="card"><h3>🧾 Splits &amp; mehr</h3>'
+                      "<p>Teile &lt;zählen&gt; mit, siehe <code>#99</code> und <em>kursiv</em>.</p></div>", out)
+        self.assertIn('<div class="card"><p>Ohne Titel</p></div>', out)
+        self.assertIn("<h3>Mehrzeilig</h3><p>erste Zeile zweite Zeile</p>", out)
+        self.assertNotIn("Alt", out)
+        self.assertIsNone(sd.news_html(self.NEWS_README, "v0.3.0"))
+
+    def test_site_news_block_end_to_end_idempotent(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, site = Path(d) / "repo", Path(d) / "site"
+            (root / "girocrab-core/src/connectors").mkdir(parents=True)
+            (root / "girocrab-core/data").mkdir()
+            (site / "img").mkdir(parents=True)
+            (root / "girocrab-core/src/connectors/catalog.rs").write_text(CATALOG, encoding="utf-8")
+            (root / "girocrab-core/data/fints_directory.tsv").write_text("1\ta\tu\n", encoding="utf-8")
+            (root / "README.md").write_text(self.NEWS_README, encoding="utf-8")
+            (site / "img/download-macos.svg").write_text("v0.1.0 · Apple Silicon", encoding="utf-8")
+            index = site / "index.html"
+            index.write_text(f"{sd.SITE_START}{sd.SITE_END}\n{sd.NEWS_START}<h2>Neu in v0.0.1</h2>{sd.NEWS_END}",
+                             encoding="utf-8")
+            sd.run_site(root, site, "v0.2.0")
+            first = index.read_text(encoding="utf-8")
+            sd.run_site(root, site, "v0.2.0")
+            self.assertEqual(first, index.read_text(encoding="utf-8"))
+            self.assertIn("<h2>Neu in v0.2.0</h2>", first)
+            self.assertNotIn("v0.0.1", first)
+            # A version without README notes leaves the block as it is.
+            sd.run_site(root, site, "v0.3.0")
+            self.assertIn("<h2>Neu in v0.2.0</h2>", index.read_text(encoding="utf-8"))
+
 
 
 ROOT = Path(__file__).resolve().parent.parent

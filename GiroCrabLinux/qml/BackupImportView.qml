@@ -93,7 +93,7 @@ ColumnLayout {
     ConfirmDialog {
         id: confirmReplace
         heading: qsTr("Tresor ersetzen?")
-        message: qsTr("Ihr Tresor enthält bereits Konten. Sie werden durch den Inhalt der Sicherung ersetzt. Bank-Adressen, gespeicherte PINs und das Abrufintervall dieses Geräts bleiben erhalten.")
+        message: qsTr("Ihr Tresor enthält bereits Konten. Sie werden durch den Inhalt der Sicherung ersetzt. Bank-Adressen und gespeicherte PINs dieses Geräts bleiben erhalten. Vorhandene Abrufintervalle pro Bankzugang werden aus der Sicherung übernommen. Fehlt für einen Zugang ein Intervall, gilt der bisherige globale Wert dieses Geräts.")
         actionTitle: qsTr("Ersetzen")
         onConfirmed: v.restore()
     }

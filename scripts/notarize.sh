@@ -1,56 +1,9 @@
-
-# Keep README.md download badges/links and sibling website (../girocrab.de) in sync with release version
-sync_release_docs() {
-  local ver="$1" # e.g. 0.7.5
-  [[ -z "$ver" ]] && return 0
-
-  python3 - "$ver" << 'PY'
-import pathlib, re, sys
-
-ver = sys.argv[1]
-
-# 1. README.md: DMG download URLs + versioned SVG badges
-readme = pathlib.Path("README.md")
-if readme.exists():
-    r = readme.read_text()
-    r2 = re.sub(r'releases/download/v[0-9]+\.[0-9]+\.[0-9]+/GiroCrab-[0-9]+\.[0-9]+\.[0-9]+\.dmg',
-                f'releases/download/v{ver}/GiroCrab-{ver}.dmg', r)
-    r2 = re.sub(r'(download-mac-v)[0-9]+\.[0-9]+\.[0-9]+(\.svg)', rf'\g<1>{ver}\2', r2)
-    r2 = re.sub(r'(alt="[^"]*v)[0-9]+\.[0-9]+\.[0-9]+(")', rf'\g<1>{ver}\2', r2)
-    if r2 != r:
-        readme.write_text(r2)
-        print(f"==> Updated README.md download badges/links to v{ver}")
-
-for svg in pathlib.Path(".").glob("docs/**/*0.*.svg"):
-    new_name = re.sub(r'[0-9]+\.[0-9]+\.[0-9]+', ver, svg.name)
-    s_txt = re.sub(r'v?[0-9]+\.[0-9]+\.[0-9]+', lambda m: ('v' if m.group(0).startswith('v') else '') + ver, svg.read_text())
-    target = svg.with_name(new_name)
-    target.write_text(s_txt)
-    if target != svg:
-        svg.unlink()
-
-# 2. Sibling website ../girocrab.de: DMG links & "Neu in v..." / "What's new in v..." headings
-site = pathlib.Path("../girocrab.de")
-if site.exists():
-    for html in site.glob("*.html"):
-        h = html.read_text()
-        h2 = re.sub(r'releases/download/v[0-9]+\.[0-9]+\.[0-9]+/GiroCrab-[0-9]+\.[0-9]+\.[0-9]+\.dmg',
-                    f'releases/download/v{ver}/GiroCrab-{ver}.dmg', h)
-        h2 = re.sub(r'(Neu in v)[0-9]+\.[0-9]+\.[0-9]+', rf'\g<1>{ver}', h2)
-        h2 = re.sub(r"(What['’]s new in v)[0-9]+\.[0-9]+\.[0-9]+", rf'\g<1>{ver}', h2)
-        h2 = re.sub(r'(Version\s+)[0-9]+\.[0-9]+\.[0-9]+', rf'\g<1>{ver}', h2)
-        if h2 != h:
-            html.write_text(h2)
-            print(f"==> Updated {html} to v{ver}")
-PY
-}
-
 #!/usr/bin/env bash
 # Build, Developer-ID sign, notarize, staple and verify GiroCrab.app (macOS),
 # and optionally archive & upload the iOS build to TestFlight / App Store Connect.
 #
 # Usage: scripts/notarize.sh [--upload <TAG> [--critical | --critical-below X.Y.Z]
-#                             [--rotate-key <account> | --lost-key <account>] | --nightly] [--ios] [--no-sync]
+#                             [--rotate-key <account> | --lost-key <account>] | --nightly] [--ios] [--no-sync] [--no-shots]
 #   --upload <TAG>  create/update GitHub release <TAG> with structured changelog and upload the
 #                   signed + notarized macOS disk image (GiroCrab-macOS-arm64.dmg)
 #                   vX.Y.Z          stable release
@@ -70,6 +23,8 @@ PY
 #                   See docs/auto-updates.md ("Schlüsselwechsel").
 #   --no-sync       with --upload of a stable tag: skip the automatic
 #                   scripts/sync-docs-and-website.sh --push (README PR + girocrab.de commit)
+#   --no-shots      with --upload of a stable tag: skip scripts/release-site-shots.sh (re-shoots the README and
+#                   girocrab.de screenshots after larger UI changes since the previous stable tag, asks first)
 #   --nightly       move 'nightly' tag to HEAD, create/update rolling GitHub pre-release and upload the disk image
 #                   (bundle version <last v* tag's version>.<UTC timestamp>)
 # In-app updates: every run merges its item into the one signed appcast.xml on
@@ -107,6 +62,7 @@ IOS_MARKETING_VERSION="${IOS_MARKETING_VERSION:-0.9.0}"
 ROTATE_TO=""
 LOST_TO=""
 NO_SYNC=0
+NO_SHOTS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --upload)
@@ -131,6 +87,9 @@ while [ $# -gt 0 ]; do
     --no-sync)
       NO_SYNC=1
       shift ;;
+    --no-shots)
+      NO_SHOTS=1
+      shift ;;
     --rotate-key)
       ROTATE_TO="${2:-}"
       [ -n "$ROTATE_TO" ] || { echo "error: --rotate-key needs a new keychain account name" >&2; exit 2; }
@@ -142,7 +101,7 @@ while [ $# -gt 0 ]; do
     -h|--help)
       sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
       exit 0 ;;
-    *) echo "usage: $0 [--upload <TAG> [--critical | --critical-below X.Y.Z] [--rotate-key <account> | --lost-key <account>] | --nightly] [--ios] [--no-sync] (see --help)" >&2; exit 2 ;;
+    *) echo "usage: $0 [--upload <TAG> [--critical | --critical-below X.Y.Z] [--rotate-key <account> | --lost-key <account>] | --nightly] [--ios] [--no-sync] [--no-shots] (see --help)" >&2; exit 2 ;;
   esac
 done
 
@@ -226,6 +185,38 @@ generate_release_notes() {
   }
 }
 
+# macOS-only release notes for the Sparkle appcast: commits (feat/perf/fix) that touch at least one
+# path outside the other platforms' directories (GiroCrabLinux/Windows/Android) and whose subject
+# does not name another platform as scope. GitHub's PR list is not used (it can't be filtered by path).
+generate_macos_notes() {
+  local target_tag="$1" prev_tag range sha subj files kind line out=""
+  prev_tag="$(git tag --list 'v*' --sort=-version:refname | grep -v -e '-nightly\.' | grep -vxF "$target_tag" | head -1 || true)"
+  range="HEAD"; [ -n "$prev_tag" ] && range="${prev_tag}..HEAD"
+  local feats="" perfs="" fixes=""
+  while IFS=$'\t' read -r sha subj; do
+    [ -n "$sha" ] || continue
+    case "$subj" in
+      [Ff]eat*|[Pp]erf*|[Ff]ix*) ;;
+      *) continue ;;
+    esac
+    # scope names another platform (e.g. fix(linux): …) -> skip
+    if printf '%s' "$subj" | grep -qiE '^[a-z]+\((linux|windows|android|flatpak|qt|slint)[,)]'; then continue; fi
+    files="$(git diff-tree --no-commit-id --name-only -r "$sha" || true)"
+    # only other-platform files -> skip
+    if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '^(GiroCrabLinux|GiroCrabWindows|GiroCrabAndroid)/'; then continue; fi
+    line="- ${subj} (${sha:0:7})"
+    case "$subj" in
+      [Ff]eat*) feats+="${line}"$'\n' ;;
+      [Pp]erf*) perfs+="${line}"$'\n' ;;
+      *) fixes+="${line}"$'\n' ;;
+    esac
+  done < <(git log "$range" --no-merges --pretty=tformat:'%H%x09%s')
+  [ -n "$feats" ] && out+=$'\n#### ✨ Neue Funktionen\n'"$feats"
+  [ -n "$perfs" ] && out+=$'\n#### ⚡ Performance\n'"$perfs"
+  [ -n "$fixes" ] && out+=$'\n#### 🐛 Fehlerbehebungen\n'"$fixes"
+  printf '### Änderungen in der macOS-App (%s → %s)\n%s' "${prev_tag:-initial}" "$target_tag" "$out"
+}
+
 # Sparkle bundle version for a v* tag: vX.Y.Z -> X.Y.Z, vX.Y.Z-beta.N -> X.Y.ZbN.
 # ("X.Y.Z-beta.N" itself would compare EQUAL to X.Y.Z in Sparkle.)
 bundle_version_for_tag() {
@@ -264,6 +255,16 @@ if [ -n "$UPLOAD_TAG" ]; then
       exit 2
     fi
   fi
+  # The Linux and Windows release builds run `cargo … --locked` on the tag: their lockfiles must
+  # already carry the bumped girocrab-core version (v0.9.1 shipped without Linux/Windows packages).
+  # ALLOW_VERSION_MISMATCH=1 (re-upload of an old tag) skips it like the version check above.
+  [ "${ALLOW_VERSION_MISMATCH:-0}" = "1" ] || for m in GiroCrabLinux GiroCrabWindows; do
+    if ! cargo metadata -q --locked --format-version 1 --manifest-path "$m/Cargo.toml" >/dev/null; then
+      echo "error: $m/Cargo.lock does not match the workspace; run" \
+        "\`cargo update -w --manifest-path $m/Cargo.toml\` and commit it before tagging $UPLOAD_TAG." >&2
+      exit 2
+    fi
+  done
   PBXPROJ="GiroCrabApp/Xcode/GiroCrab.xcodeproj/project.pbxproj"
   # One multiplatform target shares MARKETING_VERSION with iOS. With --ios the pbxproj value
   # is the iOS version: it is only rewritten when IOS_MARKETING_VERSION is passed explicitly
@@ -282,8 +283,9 @@ if [ -n "$UPLOAD_TAG" ]; then
   elif [ "$CHANNEL" = "stable" ] && [ "$BUILD_IOS" -eq 1 ]; then
     echo "==> --ios without IOS_MARKETING_VERSION: MARKETING_VERSION in project.pbxproj stays untouched"
   fi
-  # Lockstep: the marketing site must already show this version (warning only).
-  if [ "$CHANNEL" = "stable" ]; then
+  # Lockstep: with --no-sync the marketing site must already show this version (warning only);
+  # otherwise sync-docs-and-website.sh updates it after the upload (end of this script).
+  if [ "$CHANNEL" = "stable" ] && [ "$NO_SYNC" -eq 1 ]; then
     SITE_DIR="${GIROCRAB_SITE_DIR:-$ROOT/../girocrab.de}"
     if [ -f "$SITE_DIR/index.html" ]; then
       grep -q "v${CLEAN_VER}" "$SITE_DIR/index.html" \
@@ -551,13 +553,28 @@ ${NOTES}"
   [ "$CHANNEL" = "beta" ] && RELEASE_FLAGS=(--prerelease --latest=false)
 
   printf '%s\n' "$NOTES" > build/release-notes.md
+  # Sparkle's update dialog: macOS-relevant changes only (same banners/prefix as above).
+  MAC_NOTES="$(generate_macos_notes "$UPLOAD_TAG")"
+  if [ "$CRITICAL" -eq 1 ]; then
+    MAC_NOTES="> ⚠️ **Sicherheitsupdate** – bitte zeitnah installieren.
+
+${MAC_NOTES}"
+  elif [ "$CHANNEL" = "beta" ]; then
+    MAC_NOTES="> 🧪 **Beta-Version** – Vorabversion zum Testen.
+
+${MAC_NOTES}"
+  fi
+  [ -n "${RELEASE_NOTE_PREFIX:-}" ] && MAC_NOTES="${RELEASE_NOTE_PREFIX}
+
+${MAC_NOTES}"
+  printf '%s\n' "$MAC_NOTES" > build/release-notes-macos.md
   # Do NOT call make_feed inside an `if`: that disables `set -e`, so a failing
   # make-appcast.sh (signing, key mismatch, ...) was silently treated as "no key"
   # and the release went out without appcast.xml (Issue #322, v0.6.2).
   HAVE_FEED=0
   if [ -f scripts/sparkle-public-ed-key.txt ]; then
     rm -f dist/appcast.xml
-    make_feed "$UPLOAD_TAG" build/release-notes.md
+    make_feed "$UPLOAD_TAG" build/release-notes-macos.md
     [ -s dist/appcast.xml ] || { echo "error: appcast.xml was not generated; not publishing" >&2; exit 1; }
     HAVE_FEED=1
   else echo "==> No appcast (no scripts/sparkle-public-ed-key.txt yet – in-app updates off)"; fi
@@ -627,6 +644,8 @@ elif [ "$NIGHTLY" -eq 1 ]; then
   NOTES="$(generate_release_notes "nightly")"
   TITLE="Nightly Build (${BUILD_DATE}, ${SHORT_SHA})"
   printf '%s\n' "$NOTES" > build/release-notes.md
+  # Sparkle's update dialog: macOS-relevant changes only.
+  printf '%s\n' "$(generate_macos_notes "nightly")" > build/release-notes-macos.md
 
   git tag -f nightly HEAD
   git push origin refs/tags/nightly --force
@@ -645,7 +664,7 @@ elif [ "$NIGHTLY" -eq 1 ]; then
   # Not inside an `if` (that would disable `set -e` and skip a failing feed silently).
   if [ -f scripts/sparkle-public-ed-key.txt ]; then
     rm -f dist/appcast.xml
-    make_feed nightly build/release-notes.md
+    make_feed nightly build/release-notes-macos.md
     [ -s dist/appcast.xml ] || { echo "error: nightly appcast.xml was not generated" >&2; exit 1; }
     upload_feed_to_latest_stable
   fi
@@ -754,12 +773,25 @@ if [ -n "$UPLOAD_TAG" ] && [[ "$UPLOAD_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; the
     echo "==> --no-sync: skipping README + girocrab.de sync."
     echo "    Later: ./scripts/sync-docs-and-website.sh --push --version $UPLOAD_TAG"
   else
-    echo "==> Syncing README + girocrab.de for $UPLOAD_TAG"
+    echo "==> Syncing README + girocrab.de for $UPLOAD_TAG (versions, 'Neu in' from README, connectors)"
     if ! ./scripts/sync-docs-and-website.sh --push --version "$UPLOAD_TAG"; then
       echo "warning: README/website sync failed; the release itself is done. Retry:" >&2
       echo "    ./scripts/sync-docs-and-website.sh --push --version $UPLOAD_TAG" >&2
+    else
+      # The sync pushes from a temporary clone: bring the sibling checkout up to date as well.
+      SITE_DIR="${GIROCRAB_SITE_DIR:-$ROOT/../girocrab.de}"
+      if git -C "$SITE_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        git -C "$SITE_DIR" pull -q --ff-only \
+          || echo "warning: $SITE_DIR could not be fast-forwarded – run 'git -C $SITE_DIR pull' by hand." >&2
+      fi
     fi
   fi
+  if [ "$NO_SHOTS" -eq 1 ]; then
+    echo "==> --no-shots: screenshots kept. Later: ./scripts/release-site-shots.sh $UPLOAD_TAG"
+  elif ! ./scripts/release-site-shots.sh "$UPLOAD_TAG"; then
+    echo "warning: screenshot update failed; the release itself is done. Retry: ./scripts/release-site-shots.sh $UPLOAD_TAG" >&2
+  fi
+  echo "    Still manual on girocrab.de: the icon, if it changed."
 fi
 
 echo "==> Done"

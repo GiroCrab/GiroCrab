@@ -354,6 +354,8 @@ struct State {
     reveal_limit: u32,
     /// Bookings ticked for a batch action.
     marked: std::collections::HashSet<i64>,
+    /// The marked export writes one fixed filename, so only one job may run.
+    marked_export_running: bool,
     /// Drops the result of a superseded background load.
     generation: u64,
     vault: std::sync::Weak<Vault>,
@@ -363,6 +365,8 @@ struct State {
     transfer_rules: Vec<transfer_flow::RecipientRule>,
     /// What the sidebar selected; decides which bookings `reload` loads.
     target: Target,
+    /// Sidebar target that produced the rows currently on screen.
+    rows_target: Target,
     /// Amount range / direction (#357); applied by the core in `load_rows`, not in memory.
     amount: amount_filter::AmountFilter,
     /// Decoded merchant logos by candidate key (`logos::key`); lives for the session.
@@ -371,6 +375,26 @@ struct State {
     logos_requested: std::collections::HashSet<String>,
     /// Running/day balances of a one-account scope (#577); empty otherwise.
     balances: daily::Balances,
+}
+
+impl State {
+    fn begin_marked_csv_export(&mut self) -> Option<(BookingFilter, Vec<i64>)> {
+        if self.marked_export_running {
+            return None;
+        }
+        let ids: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|row| self.marked.contains(&row.id))
+            .map(|row| row.id)
+            .collect();
+        if ids.is_empty() {
+            return None;
+        }
+        self.marked_export_running = true;
+        // The displayed IDs already include the client-side and amount filters.
+        Some((nav::booking_filter(self.rows_target), ids))
+    }
 }
 
 /// One-booking edit run against the vault for the selected booking id.
@@ -909,11 +933,13 @@ fn commit_load(
     rows: Vec<Row>,
     balances: daily::Balances,
     cats: Vec<Category>,
+    target: Target,
     amount: amount_filter::AmountFilter,
 ) {
     let ids: std::collections::HashSet<i64> = rows.iter().map(|r| r.id).collect();
     st.marked.retain(|id| ids.contains(id));
     st.rows = rows;
+    st.rows_target = target;
     st.balances = balances;
     st.categories = cats;
     st.amount = amount;
@@ -1001,7 +1027,7 @@ fn reload_with(win: &MainWindow, vault: Arc<Vault>, amount: amount_filter::Amoun
                     // The tag list derives from the rows: keep the selected tag by name, not by index.
                     let tag_index = with_state(|st| {
                         let tag = st.filter.tag.clone();
-                        commit_load(st, rows, balances, cats, amount);
+                        commit_load(st, rows, balances, cats, target, amount);
                         amount_filter::tag_index(&tag_names(&st.rows), &tag)
                     });
                     win.set_tag_index(tag_index);
@@ -1827,6 +1853,7 @@ fn show(win: &MainWindow, vault: &Arc<Vault>, selected: Option<i64>) {
                 {
                     with_state(|st| {
                         st.rows = rows;
+                        st.rows_target = target;
                         st.balances = balances;
                         if missing {
                             st.reveal_limit = 0;
@@ -3502,43 +3529,72 @@ fn wire_batch_actions(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>>) {
         });
     }
     {
+        let handle = vault.clone();
         let weak = win.as_weak();
         win.on_batch_export(move || {
             let Some(win) = weak.upgrade() else { return };
-            // Privacy mode or a locked vault: nothing leaves the app.
             if privacy_on(&win) {
                 win.set_sync_status("Export im Privatmodus nicht möglich".into());
                 return;
             }
-            let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
-            let csv = with_state(|st| {
-                let mut out = String::from("Datum;Gegenpartei;Verwendungszweck;Kategorie;Betrag\n");
-                for r in st.rows.iter().filter(|r| st.marked.contains(&r.id)) {
-                    out.push_str(&format!(
-                        "{};{};{};{};{}\n",
-                        r.booking_date,
-                        q(&r.counterparty),
-                        q(&r.purpose),
-                        q(&r.category_name),
-                        format!("{:.2}", r.amount_cents as f64 / 100.0).replace('.', ",")
-                    ));
-                }
-                out
-            });
-            let base = std::env::var_os("USERPROFILE")
-                .or_else(|| std::env::var_os("HOME"))
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir);
-            let dir = if base.join("Downloads").is_dir() {
-                base.join("Downloads")
-            } else {
-                base
+            let Some(vault) = handle.lock().unwrap().clone() else {
+                return;
             };
-            let path = dir.join("GiroCrab-Auswahl.csv");
-            match std::fs::write(&path, csv) {
-                Ok(()) => win.set_sync_status(format!("Exportiert: {}", path.display()).into()),
-                Err(e) => win.set_sync_status(format!("Export fehlgeschlagen: {e}").into()),
-            }
+            let Some((filter, marked)) = with_state(State::begin_marked_csv_export) else {
+                return;
+            };
+            win.set_sync_status("Wird exportiert …".into());
+            let weak = win.as_weak();
+            std::thread::spawn(move || {
+                let count = marked.len();
+                let csv = vault
+                    .export_booking_csv(girocrab_core::export::BookingCsvRequest {
+                        filter,
+                        booking_ids: Some(marked),
+                        ..Default::default()
+                    })
+                    .map_err(|err| err.to_string())
+                    .and_then(|file| {
+                        if file.booking_count as usize != count {
+                            return Err("Die Buchungsauswahl hat sich geändert.".to_string());
+                        }
+                        Ok(file.text)
+                    });
+                let _ = weak.upgrade_in_event_loop(move |win| {
+                    if !is_current(&vault) {
+                        return;
+                    }
+                    // A completion from before lock must leave the new session's export alone.
+                    with_state(|st| st.marked_export_running = false);
+                    if privacy_on(&win) {
+                        win.set_sync_status("Export im Privatmodus nicht möglich".into());
+                        return;
+                    }
+                    let csv = match csv {
+                        Ok(csv) => csv,
+                        Err(err) => {
+                            win.set_sync_status(format!("Export fehlgeschlagen: {err}").into());
+                            return;
+                        }
+                    };
+                    let base = std::env::var_os("USERPROFILE")
+                        .or_else(|| std::env::var_os("HOME"))
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_else(std::env::temp_dir);
+                    let dir = if base.join("Downloads").is_dir() {
+                        base.join("Downloads")
+                    } else {
+                        base
+                    };
+                    let path = dir.join("GiroCrab-Auswahl.csv");
+                    match std::fs::write(&path, csv) {
+                        Ok(()) => {
+                            win.set_sync_status(format!("Exportiert: {}", path.display()).into())
+                        }
+                        Err(e) => win.set_sync_status(format!("Export fehlgeschlagen: {e}").into()),
+                    }
+                });
+            });
         });
     }
     depot_export_ui::wire(win, vault.clone());
@@ -3553,6 +3609,10 @@ fn wire_export_statements(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>
     let weak = win.as_weak();
     win.on_export_statements(move |format, range, iban, tags| {
         let Some(win) = weak.upgrade() else { return };
+        if privacy_on(&win) {
+            win.set_sync_status("Export im Privatmodus nicht möglich".into());
+            return;
+        }
         let Some(v) = vault.lock().unwrap().clone() else {
             return;
         };
@@ -3582,19 +3642,18 @@ fn wire_export_statements(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>
                     date_from,
                     ..Default::default()
                 };
-                v.export_bookings_csv(filter)
-                    .map(|csv| {
-                        // The core CSV always has the IBAN and Tags columns; drop them when not wanted.
-                        (
-                            if iban && tags {
-                                csv
-                            } else {
-                                strip_csv_columns(&csv, iban, tags)
-                            },
-                            "GiroCrab-Umsaetze.csv".to_string(),
-                        )
-                    })
-                    .map_err(|e| e.to_string())
+                v.export_booking_csv(girocrab_core::export::BookingCsvRequest {
+                    filter,
+                    columns: girocrab_core::export::ExportCsvColumns {
+                        category: true,
+                        iban,
+                        tags,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .map(|file| (file.text, file.filename))
+                .map_err(|e| e.to_string())
             }
             2 => match account {
                 None => Err("CAMT.053: bitte zuerst ein Konto auswählen.".to_string()),
@@ -3623,46 +3682,6 @@ fn wire_export_statements(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>
             Err(e) => win.set_sync_status(format!("Export fehlgeschlagen: {e}").into()),
         }
     });
-}
-
-/// Removes the IBAN and/or Tags column from the core's bookings CSV (`;`-separated, CRLF).
-/// Fields are quoted only when needed, so a header-index based cut is applied row by row
-/// through a small quote-aware splitter.
-fn strip_csv_columns(csv: &str, keep_iban: bool, keep_tags: bool) -> String {
-    fn split(line: &str) -> Vec<String> {
-        let (mut out, mut cur, mut q) = (Vec::new(), String::new(), false);
-        let mut it = line.chars().peekable();
-        while let Some(c) = it.next() {
-            match c {
-                '"' if q && it.peek() == Some(&'"') => {
-                    cur.push_str("\"\"");
-                    it.next();
-                }
-                '"' => {
-                    q = !q;
-                    cur.push(c);
-                }
-                ';' if !q => out.push(std::mem::take(&mut cur)),
-                _ => cur.push(c),
-            }
-        }
-        out.push(cur);
-        out
-    }
-    let body = csv.trim_start_matches('\u{FEFF}');
-    let mut out = String::from("\u{FEFF}");
-    for line in body.split("\r\n").filter(|l| !l.is_empty()) {
-        let cols = split(line);
-        let kept: Vec<&str> = cols
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !(*i == 3 && !keep_iban) && !(*i == 8 && !keep_tags))
-            .map(|(_, c)| c.as_str())
-            .collect();
-        out.push_str(&kept.join(";"));
-        out.push_str("\r\n");
-    }
-    out
 }
 
 #[cfg(test)]
@@ -3932,9 +3951,15 @@ mod tests {
         let mut st = State::default();
         st.marked.extend([kept, i64::MIN]);
         let income = amount_filter::AmountFilter::parse("", "", 1).unwrap();
-        commit_load(&mut st, rows, balances, vec![], income);
+        commit_load(&mut st, rows, balances, vec![], Target::AllAccounts, income);
         assert_eq!(st.amount, income);
         assert_eq!(st.marked, std::collections::HashSet::from([kept]));
+        // A sidebar change sets the target before the replacement rows arrive.
+        st.target = Target::Category(42);
+        let (filter, marked) = st.begin_marked_csv_export().unwrap();
+        assert_eq!(filter.category_id, None);
+        assert_eq!(marked, vec![kept]);
+        assert!(st.begin_marked_csv_export().is_none());
         let _ = std::fs::remove_file(&path);
     }
 

@@ -10,6 +10,8 @@ struct BookingRowText: View {
     let prominent: Bool
     let wraps: Bool
     let onSingleClick: (() -> Void)?
+    /// Overrides the text colour (white on a selected Mac row).
+    let tint: Color?
 
     #if os(macOS)
     @Environment(\.reportRedaction) private var redaction
@@ -17,7 +19,8 @@ struct BookingRowText: View {
     @State private var textView = BookingTextViewPresence()
     #endif
 
-    init(_ value: String, prominent: Bool = false, wraps: Bool = false, onSingleClick: (() -> Void)?) {
+    init(_ value: String, prominent: Bool = false, wraps: Bool = false, tint: Color? = nil, onSingleClick: (() -> Void)?) {
+        self.tint = tint
         self.value = value
         self.prominent = prominent
         self.wraps = wraps
@@ -26,7 +29,7 @@ struct BookingRowText: View {
 
     private var style: Font.TextStyle { prominent ? .body : .callout }
     private var weight: Font.Weight? { prominent ? .semibold : nil }
-    private var color: Color { prominent ? Theme.text : Theme.secondary }
+    private var color: Color { tint ?? (prominent ? Theme.text : Theme.secondary) }
 
     var body: some View {
         let text = Text(value)

@@ -16,7 +16,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Science
@@ -92,7 +91,16 @@ enum class SequenceType(val code: String, val label: String) {
     FRST("FRST", "Erstlastschrift"), RCUR("RCUR", "Folgelastschrift"), OOFF("OOFF", "Einmalig")
 }
 
-enum class VopResult { None, Match, CloseMatch, NoMatch, Unavailable }
+/**
+ * Where a hint about the recipient comes from. Only the bank checks the name — and only at
+ * release; the entries below are from the user's own history (#2401).
+ */
+enum class CheckSource { LocalHistory, None }
+
+/** What the source says about name and IBAN; `Unavailable` means "no statement at all". */
+enum class CheckResult { Match, CloseMatch, NoMatch, Unavailable }
+
+data class RecipientCheck(val source: CheckSource, val result: CheckResult)
 
 /** One planned payment, either from a standing order or a detected recurring contract. */
 data class PlannedPayment(
@@ -236,30 +244,67 @@ private fun isDigitGrouped(s: String, sep: Char): Boolean {
         parts.drop(1).all { p -> p.length == 3 && p.all { it.isDigit() } }
 }
 
-/** Offline stand-in for the bank's Verification of Payee: compares the name with known recipients. */
-fun verifyPayee(name: String, iban: String, known: List<KnownRecipient>): VopResult {
-    if (name.isBlank() || !isValidIban(iban)) return VopResult.None
-    val hit = known.firstOrNull { it.iban.filter { c -> !c.isWhitespace() } == iban.filter { c -> !c.isWhitespace() } }
-        ?: return VopResult.Unavailable
+/**
+ * Compares the name with the user's own history — the app has no bank answer before sending.
+ * A hit is therefore `LocalHistory`, never a verification: the bank's own check (Verification of
+ * Payee) comes out of the core as `PayeeCheck` at release (#2401).
+ *
+ * `null` means the form cannot say anything yet (no name or no valid IBAN) — the banner stays away
+ * instead of claiming something about an empty form.
+ */
+fun localRecipientCheck(name: String, iban: String, known: List<KnownRecipient>): RecipientCheck? {
+    if (name.isBlank() || !isValidIban(iban)) return null
+    fun ibanKey(s: String) = s.filter { c -> !c.isWhitespace() }.uppercase(Locale.ROOT)
+    val needle = ibanKey(iban)
+    val hit = known.firstOrNull { ibanKey(it.iban) == needle }
+        ?: return RecipientCheck(CheckSource.None, CheckResult.Unavailable)
     fun norm(s: String) = s.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
     val a = norm(name); val b = norm(hit.name)
-    return when {
-        a == b -> VopResult.Match
-        a.isNotEmpty() && (a in b || b in a) -> VopResult.CloseMatch
-        else -> VopResult.NoMatch
+    val result = when {
+        a == b -> CheckResult.Match
+        a.isNotEmpty() && (a in b || b in a) -> CheckResult.CloseMatch
+        else -> CheckResult.NoMatch
+    }
+    return RecipientCheck(CheckSource.LocalHistory, result)
+}
+
+/** The banner text. A history hit is labelled as one; "Empfängerprüfung" is the bank's wording. */
+fun recipientCheckText(check: RecipientCheck): String = when (check.source) {
+    CheckSource.None ->
+        "Die Bank prüft den Empfängernamen erst bei der Freigabe (Verification of Payee)."
+    CheckSource.LocalHistory -> when (check.result) {
+        CheckResult.Match ->
+            "Bekannter Empfänger aus deinem Verlauf, Name dort genauso gespeichert. " +
+                "Keine Bankbestätigung — die Bank prüft den Namen erst bei der Freigabe."
+        CheckResult.CloseMatch ->
+            "Bekannter Empfänger aus deinem Verlauf, aber der Name weicht dort ab. Bitte prüfen. " +
+                "Die Bank prüft den Namen erst bei der Freigabe."
+        CheckResult.NoMatch ->
+            "Diese IBAN steht in deinem Verlauf unter einem anderen Namen. Bitte prüfen. " +
+                "Die Bank prüft den Namen erst bei der Freigabe."
+        CheckResult.Unavailable ->
+            "Die Bank prüft den Empfängernamen erst bei der Freigabe (Verification of Payee)."
     }
 }
 
 data class KnownRecipient(val name: String, val iban: String)
 
-/** Known recipients from past outgoing bookings (name + IBAN pairs stored in the reference field if IBAN-like). */
+/** Known recipients from our own payments: past outgoing bookings and standing orders (core-side in the vault). */
 fun knownRecipients(state: AppUiState): List<KnownRecipient> {
     val fromOrders = state.data.standingOrders.map { KnownRecipient(it.recipient, it.iban) }
     val fromBookings = state.data.bookings.filter { it.amountCents < 0 }.mapNotNull { b ->
-        b.reference?.takeIf { isValidIban(it) }?.let { KnownRecipient(b.counterparty, it) }
+        b.counterpartyIban.takeIf { isValidIban(it) }?.let { KnownRecipient(b.counterparty, it) }
     }
     return (fromOrders + fromBookings).distinctBy { it.name.lowercase(Locale.ROOT) + it.iban }
 }
+
+/**
+ * One row of the suggestion list under the recipient field. Privacy mode hides the payee's name
+ * and IBAN there like everywhere else (#2499); the last four characters tell the rows apart.
+ */
+fun recipientSuggestionLabel(k: KnownRecipient, masked: Boolean): String =
+    if (masked) "•••••• · •••• •••• ${k.iban.filter { !it.isWhitespace() }.takeLast(4)}"
+    else "${k.name} · ${formatIban(k.iban)}"
 
 /** EPC-QR (GiroCode) payload: BCD/001/…; returns null if it is not a valid EPC payload. */
 data class EpcPayload(val name: String, val iban: String, val amountCents: Long?, val purpose: String)
@@ -810,7 +855,7 @@ private fun TransferSheet(
 
     val cents = parseCents(amount)
     val ibanOk = isValidIban(iban)
-    val vop = remember(recipient, iban, known) { verifyPayee(recipient, iban, known) }
+    val check = remember(recipient, iban, known) { localRecipientCheck(recipient, iban, known) }
     val suggestions = remember(recipient, known) {
         if (recipient.length < 2) emptyList() else known.filter { it.name.contains(recipient, ignoreCase = true) && it.name != recipient }.take(4)
     }
@@ -839,7 +884,7 @@ private fun TransferSheet(
                 )
                 if (suggestOpen) suggestions.forEach { k ->
                     Text(
-                        "${k.name} · ${formatIban(k.iban)}",
+                        recipientSuggestionLabel(k, masked = state.privacyMode),
                         Modifier.fillMaxWidth().clickable { recipient = k.name; iban = formatIban(k.iban); suggestOpen = false }.padding(8.dp),
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -856,7 +901,7 @@ private fun TransferSheet(
                     }
                 },
             )
-            VopBanner(vop)
+            RecipientNotice(check)
             OutlinedTextField(
                 amount, { amount = it }, label = { Text("Betrag (EUR)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -1167,23 +1212,25 @@ private fun PayeeCheckBody(check: de.girocrab.app.security.PayeeCheck, masked: B
 }
 
 @Composable
-private fun VopBanner(vop: VopResult) {
-    val (text, icon, ok) = when (vop) {
-        VopResult.None -> return
-        VopResult.Match -> Triple("Empfängerprüfung: Name stimmt überein.", Icons.Default.CheckCircle, true)
-        VopResult.CloseMatch -> Triple("Empfängerprüfung: Name stimmt nahezu überein. Bitte prüfen.", Icons.Default.Warning, false)
-        VopResult.NoMatch -> Triple("Empfängerprüfung: Name passt nicht zur IBAN. Bei Fortfahren haftest du für Fehlüberweisungen.", Icons.Default.Warning, false)
-        VopResult.Unavailable -> Triple("Empfängerprüfung (VoP) erfolgt durch deine Bank bei der Freigabe.", Icons.Default.Info, true)
+private fun RecipientNotice(check: RecipientCheck?) {
+    if (check == null) return
+    // A history hit is not a confirmation: it stays in the neutral colour and says where it comes
+    // from. Only a differing name is worth a warning, because the IBAN is known under another name.
+    val (icon, container) = when (check.result) {
+        CheckResult.NoMatch, CheckResult.CloseMatch ->
+            Icons.Default.Warning to MaterialTheme.colorScheme.errorContainer
+        CheckResult.Match, CheckResult.Unavailable ->
+            Icons.Default.Info to MaterialTheme.colorScheme.surfaceVariant
     }
     Surface(
         Modifier.fillMaxWidth(),
-        color = if (ok) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.errorContainer,
+        color = container,
         shape = MaterialTheme.shapes.small,
     ) {
         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text(text, style = MaterialTheme.typography.bodySmall)
+            Text(recipientCheckText(check), style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -1193,7 +1240,7 @@ private fun TransferHome(onNew: () -> Unit, onQuickFill: () -> Unit) {
     Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("SEPA-Überweisung", style = MaterialTheme.typography.titleMedium)
         Text(
-            "Die IBAN wird live per Prüfsumme (#571) kontrolliert; der Empfängername wird vor dem Senden mit bekannten Empfängern abgeglichen (Empfängerprüfung).",
+            "Die IBAN wird live per Prüfsumme (#571) kontrolliert. Der Name wird mit deinen bisherigen Zahlungen an diese IBAN verglichen — das ist dein Verlauf, keine Prüfung durch die Bank; die passiert erst bei der Freigabe (Verification of Payee).",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedButton(onClick = onQuickFill, modifier = Modifier.fillMaxWidth()) {

@@ -8,8 +8,12 @@ enum SidebarDensity: String, CaseIterable, Identifiable {
     case compact
 
     static let defaultsKey = "sidebarDensity"
-    /// The one-line row is the default (#884); compact is the option.
+    /// macOS: one-line source-list rows by default; iOS keeps the spacious rows (#884).
+    #if os(macOS)
+    static let defaultValue: SidebarDensity = .compact
+    #else
     static let defaultValue: SidebarDensity = .spacious
+    #endif
     var id: String { rawValue }
 
     var usesTighterAccountSpacing: Bool {

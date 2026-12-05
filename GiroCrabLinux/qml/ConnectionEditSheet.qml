@@ -41,9 +41,13 @@ Sheet {
         if (JSON.stringify(values) !== initialValues) return true
         if (documentsSupported && documentsFetch !== initialDocumentsFetch) return true
         if (fullHistory !== initialFullHistory) return true
+        if (syncSchedule !== initialSyncSchedule) return true
         return selection.hasChanges
     }
     readonly property bool isFinTs: ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric"].indexOf(kind) >= 0
+    /// ConnectionsUI.swift › „Abrufintervall“ (#1140): this login's automatic fetch (AutoSync.qml)
+    property int syncSchedule: 0
+    property int initialSyncSchedule: 0
     /// Full fetch at the next sync (#1043): `max`, days, or "" for none.
     property string fullHistory: ""
     property string initialFullHistory: ""
@@ -131,6 +135,8 @@ Sheet {
         initialDocumentsFetch = documentsFetch
         fullHistory = AppModel.pendingFullHistory(connection.id)
         initialFullHistory = fullHistory
+        syncSchedule = AutoSync.schedule(connection)
+        initialSyncSchedule = syncSchedule
         revealed = ({})
         showAdvanced = false
         const v = {}
@@ -167,6 +173,10 @@ Sheet {
         if (documentsSupported && documentsFetch !== initialDocumentsFetch) {
             if (!AppModel.setDocumentsFetch(connection.id, documentsFetch)) return false
             initialDocumentsFetch = documentsFetch
+        }
+        if (syncSchedule !== initialSyncSchedule) {
+            AppModel.saveSetting(AutoSync.scheduleKey(connection.id), String(syncSchedule))
+            initialSyncSchedule = syncSchedule
         }
         const l = isTR ? AppModel.core("normalize_phone_number", { input: login }) : login.trim()
         // Advanzia: another login is another profile with its own session (AdvanziaConnectionSettingsState.save)
@@ -288,6 +298,19 @@ Sheet {
         actionTitle: qsTr("Umstellen")
         onConfirmed: { const id = sheet.connection.id; sheet.close(); AppModel.switchComdirectAccess(id) }
     }
+    // ConnectionsUI.swift › „Dokumente neu einsortieren?“
+    property bool resorting: false
+    ConfirmDialog {
+        id: confirmResort
+        destructive: false
+        heading: qsTr("Dokumente neu einsortieren?")
+        message: qsTr("GiroCrab prüft die vorhandenen Belege dieses Bankzugangs erneut. Dabei können sich Dokumenttypen und manuell gewählte Ablagekonten ändern. Bestehende Buchungsverknüpfungen bleiben erhalten. Offene Belege können eine neue Verknüpfung erhalten, auch wenn Sie diese zuvor gelöst haben.")
+        actionTitle: qsTr("Neu einsortieren")
+        onConfirmed: {
+            sheet.resorting = true
+            AppModel.resortPortalDocuments(sheet.connection.id, () => sheet.resorting = false)
+        }
+    }
     ConfirmDialog {
         id: confirmClear
         /// "portal" (web-portal cookies) or "tradeRepublic" (stored session + browser cookies).
@@ -389,6 +412,24 @@ Sheet {
                     visible: sheet.keys.length > 0
                     title: sheet.sectionTitle
                     Repeater { model: sheet.keys; KeyField { required property string modelData; key: modelData } }
+                }
+                // ConnectionsUI.swift › Section „Abruf“: not for portals and file imports
+                SettingsFormSection {
+                    visible: sheet.connection !== null && AutoSync.supports(sheet.connection)
+                    title: qsTr("Abruf")
+                    SettingsFormRow {
+                        label: qsTr("Abrufintervall")
+                        AppComboBox {
+                            // a value set elsewhere stays selectable
+                            readonly property var options: AutoSync.scheduleOptions.indexOf(sheet.syncSchedule) >= 0
+                                ? AutoSync.scheduleOptions : AutoSync.scheduleOptions.concat([sheet.syncSchedule])
+                            Layout.preferredWidth: 200 * Theme.textScale
+                            model: options.map(h => ({ id: h, title: AutoSync.label(h) }))
+                            textRole: "title"; valueRole: "id"
+                            currentIndex: options.indexOf(sheet.syncSchedule)
+                            onActivated: sheet.syncSchedule = currentValue
+                        }
+                    }
                 }
                 // Prototype #156: classic NVP API (API signature) instead of the REST app.
                 SettingsFormSection {
@@ -589,6 +630,13 @@ Sheet {
                     }
                     SettingsFormRow { visible: sheet.connection !== null && sheet.connection.last_sync_unix !== null; label: qsTr("Letzter Abruf")
                               value: sheet.connection && sheet.connection.last_sync_unix !== null ? Fmt.relative(sheet.connection.last_sync_unix) : "" }
+                    // ConnectionsUI.swift: logins whose documents GiroCrab files itself
+                    Button {
+                        visible: sheet.connection !== null && (sheet.isTR || sheet.isComdirect || sheet.kind === "Fnz" || sheet.kind === "Quirion")
+                        text: qsTr("Dokumente neu einsortieren …")
+                        enabled: !sheet.resorting && AppModel.syncingConnectionID === null && AppModel.webLoginConnection === null
+                        onClicked: confirmResort.open()
+                    }
                     IconButton {
                         visible: sheet.isTR
                         symbol: "safari"; text: qsTr("Im Browser-Fenster anmelden …"); tint: Theme.accent

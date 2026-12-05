@@ -1727,6 +1727,66 @@ pub(crate) fn classify_by_kind(
     .0
 }
 
+/// Trade Republic writes the perk a card payment earned into its purpose —
+/// "Saveback · 1%: 0,49 €", "Saveback: 0,10 €", "Round up: 0,45 €" — a rate
+/// annotation on the paying transaction, not the perk booking itself
+/// (#2561). Only TR's words get annotation handling; how other banks label
+/// their perks is unknown, so [`OTHER_PERK_WORDS`] keep the plain match.
+const TR_PERK_WORDS: &[&str] = &["saveback", "round up"];
+
+/// Perk words beyond Trade Republic's (#2561): plain substring match, no
+/// annotation handling.
+const OTHER_PERK_WORDS: &[&str] = &["roundup", "round-up", "aufrunden"];
+
+/// True if `s` begins with a money amount — `0,32`, `1%`, `-0,10`, `€ 5` —
+/// so a `:`/`·` after a perk keyword is a rate annotation ("Saveback · 1%:
+/// 0,49 €"), not a label ("Saveback · Ausgeführt") (#2561). A digit-led
+/// token counts only when its number ends at an amount boundary (space,
+/// `%`, currency, end of text): `21Shares` is an ETF name, not an amount.
+fn starts_amountish(s: &str) -> bool {
+    let mut it = s.trim_start().chars();
+    match it.next() {
+        Some('€' | '$' | '£') => true,
+        Some('+' | '-' | '−') => it
+            .next()
+            .is_some_and(|c| c.is_ascii_digit() || matches!(c, '€' | '$' | '£')),
+        Some(c) if c.is_ascii_digit() => {
+            let tail = it.as_str();
+            let n = tail
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || matches!(c, ',' | '.'))
+                .count();
+            match tail[n..].chars().next() {
+                None => true,
+                Some(c) => c.is_whitespace() || matches!(c, '%' | '€' | '$' | '£'),
+            }
+        }
+        _ => false,
+    }
+}
+
+/// True if `t` ([`normalise`]d) names a Trade Republic perk booking itself,
+/// not a card payment that merely earned one: a keyword directly followed
+/// by `:`/`·` and an amount is TR's rate annotation on the earning payment
+/// ("Saveback · 1%: 0,49 €", "Saveback: 0,10 €", "Round up: 0,45 €")
+/// (#2561). A bare keyword or one followed by a label stays a perk
+/// ("Saveback · Ausgeführt", "Saveback: Core MSCI World").
+fn has_perk_keyword(t: &str, words: &[&str]) -> bool {
+    words.iter().any(|w| {
+        let mut rest = t;
+        while let Some(i) = rest.find(w) {
+            let mut tail = rest[i + w.len()..].trim_start().chars();
+            let annotation =
+                matches!(tail.next(), Some('·' | ':')) && starts_amountish(tail.as_str());
+            if !annotation {
+                return true;
+            }
+            rest = &rest[i + w.len()..];
+        }
+        false
+    })
+}
+
 /// [`classify_by_kind`] plus the reason a booking was read as a transfer (#2211).
 ///
 /// The reason names the mechanism, the front ends translate it. `None` for every
@@ -1742,10 +1802,7 @@ pub(crate) fn classify_with_reason(
 ) -> (FlowKind, Option<TransferReason>) {
     use crate::models::CategoryRole;
     let t = normalise(&format!("{counterparty} {purpose} {booking_text}"));
-    if contains_any(
-        &t,
-        &["saveback", "round up", "roundup", "round-up", "aufrunden"],
-    ) {
+    if has_perk_keyword(&t, TR_PERK_WORDS) || contains_any(&t, OTHER_PERK_WORDS) {
         return (FlowKind::Perk, None);
     }
     if category_role == Some(CategoryRole::Investment)
@@ -1823,9 +1880,9 @@ pub fn payment_method(
         "Bestellung"
     } else if booking_text == "Amazon-Erstattung" {
         "Erstattung"
-    } else if contains_any(&t, &["saveback"]) {
+    } else if has_perk_keyword(&t, &["saveback"]) {
         "Saveback"
-    } else if contains_any(&t, &["round up", "roundup"]) {
+    } else if has_perk_keyword(&t, &["round up"]) || t.contains("roundup") {
         "Round up"
     } else if t.contains("sparplan") {
         "Sparplan"
@@ -2162,7 +2219,7 @@ mod tests {
         );
         assert_eq!(
             MerchantResolver::resolve("Core Stoxx Europe 600 EUR (Acc)", "").domain,
-            "amundi.de"
+            "amundi.com"
         );
         assert_eq!(
             MerchantResolver::resolve("ALDI TALK", "").domain,
@@ -2259,6 +2316,18 @@ mod tests {
     }
 
     #[test]
+    fn shell_needle_is_a_whole_word() {
+        // #2590: "Shelly" (smart-home devices) is not the fuel brand Shell.
+        let key = |cp: &str, pu: &str| resolve_merchant(cp.into(), pu.into()).key;
+        assert_ne!(key("Shelly", ""), "shell");
+        assert_ne!(key("Shelly Europe Ltd", "Bestellung 4711"), "shell");
+        assert_ne!(key("Max Muster", "Shelly Plus 1PM"), "shell");
+        assert_eq!(key("SHELL 12345 Station", ""), "shell");
+        assert_eq!(key("Shell Deutschland GmbH", ""), "shell");
+        assert_eq!(key("Shell Recharge Solutions", ""), "shell-recharge");
+    }
+
+    #[test]
     fn clean_name_cuts_legal_forms_as_whole_words() {
         // #1410: " SE" / " AG" / " eG" inside a word cut the name short.
         assert_eq!(clean_name("HOTEL SEEBLICK"), "Hotel Seeblick");
@@ -2340,6 +2409,136 @@ mod tests {
             ),
             FlowKind::Perk
         );
+        // A payment that only earned a perk keeps its own flow (#2561): the
+        // rate subtitle is an annotation, not the perk booking itself. TR
+        // fills purpose and booking text with it, so it appears twice.
+        assert_eq!(
+            classify(
+                -31_96,
+                "Rewe",
+                "Saveback · 1%: 0,32 €",
+                "Saveback · 1%: 0,32 €",
+                &m("Rewe"),
+                "",
+                AccountKind::Checking
+            ),
+            FlowKind::Consumption
+        );
+        assert_eq!(
+            classify(
+                -9_47,
+                "Rewe",
+                "Originalbetrag: -107,00 SEK, Wechselkurs: 0,088505, Saveback: 0,09 €",
+                "CARD_TRANSACTION",
+                &m("Rewe"),
+                "",
+                AccountKind::Checking
+            ),
+            FlowKind::Consumption
+        );
+        assert_eq!(
+            classify(
+                -1_20,
+                "Rewe",
+                "Saveback: 0,10 €, Round up: 0,45 €",
+                "",
+                &m("Rewe"),
+                "",
+                AccountKind::Checking
+            ),
+            FlowKind::Consumption
+        );
+        // A label or status behind `:`/`·` is no rate annotation: the keyword
+        // still names the perk booking itself.
+        assert_eq!(
+            classify(
+                -4_04,
+                "Core MSCI World USD (Acc)",
+                "Saveback: Core MSCI World USD (Acc)",
+                "",
+                &m("Core MSCI World USD (Acc)"),
+                "",
+                AccountKind::Checking
+            ),
+            FlowKind::Perk
+        );
+        assert_eq!(
+            classify(
+                -4_04,
+                "Kleingeldsparen",
+                "Aufrunden: Kleingeldsparen",
+                "",
+                &m("Kleingeldsparen"),
+                "",
+                AccountKind::Checking
+            ),
+            FlowKind::Perk
+        );
+        // A digit-led label is no amount either — ETF names like 21Shares
+        // start with digits, so the token must end at an amount boundary.
+        assert_eq!(
+            classify(
+                -4_04,
+                "21Shares Bitcoin ETP",
+                "Saveback: 21Shares Bitcoin ETP",
+                "",
+                &m("21Shares Bitcoin ETP"),
+                "",
+                AccountKind::Checking
+            ),
+            FlowKind::Perk
+        );
+        // Deliberately TR-only: rate annotations of non-TR perk words keep
+        // the plain match — how other banks write theirs is unknown (#2561).
+        assert_eq!(
+            classify(
+                -4_04,
+                "Rewe",
+                "Aufrunden: 0,45 €",
+                "",
+                &m("Rewe"),
+                "",
+                AccountKind::Checking
+            ),
+            FlowKind::Perk
+        );
+        assert_eq!(
+            classify(
+                -4_04,
+                "Core MSCI World USD (Acc)",
+                "Saveback · Ausgeführt",
+                "",
+                &m("Core MSCI World USD (Acc)"),
+                "",
+                AccountKind::Checking
+            ),
+            FlowKind::Perk
+        );
+        // One bare keyword wins over annotations elsewhere in the text.
+        assert_eq!(
+            classify(
+                -4_04,
+                "Core MSCI World USD (Acc)",
+                "Saveback · Ausgeführt, Saveback · 1%: 0,04 €",
+                "",
+                &m("Core MSCI World USD (Acc)"),
+                "",
+                AccountKind::Checking
+            ),
+            FlowKind::Perk
+        );
+        assert_eq!(
+            classify(
+                -4_04,
+                "Core MSCI World USD (Acc)",
+                "Round up",
+                "",
+                &m("Core MSCI World USD (Acc)"),
+                "",
+                AccountKind::Checking
+            ),
+            FlowKind::Perk
+        );
         assert_eq!(
             classify(
                 -100_00,
@@ -2387,6 +2586,40 @@ mod tests {
                 AccountKind::Checking
             ),
             FlowKind::Income
+        );
+    }
+
+    #[test]
+    fn perk_rate_annotations_are_no_perk_payment_method() {
+        // The earned-perk subtitle stays with the payment (#2561); the method
+        // labels "Saveback"/"Round up" belong to the perk booking itself.
+        assert_eq!(
+            payment_method(
+                "Saveback · 1%: 0,32 €",
+                "Saveback · 1%: 0,32 €",
+                AccountKind::Checking,
+                -31_96,
+                false
+            ),
+            "Buchung"
+        );
+        assert_eq!(
+            payment_method(
+                "CARD_TRANSACTION",
+                "Round up: 0,45 €",
+                AccountKind::Checking,
+                -1_20,
+                false
+            ),
+            "Buchung"
+        );
+        assert_eq!(
+            payment_method("Saveback", "Saveback", AccountKind::Checking, -4_04, false),
+            "Saveback"
+        );
+        assert_eq!(
+            payment_method("Round up", "", AccountKind::Checking, -4_04, false),
+            "Round up"
         );
     }
 

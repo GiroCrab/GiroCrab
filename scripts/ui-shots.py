@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
 """Screenshot-Inventar der Hauptscreens (aus `docs/ui-screens.tsv`) für UI-Reviews. Lokal, nicht für CI.
 
-  python3 -I scripts/ui-shots.py macos|iphone|ipad [--out DIR] [--modes light,dark] [--only VIEW] [--rank N] [--arg ARG ...]
+  python3 -I scripts/ui-shots.py macos|ipad|iphone [--out DIR] [--modes light,dark] [--only VIEW] [--rank N] [--arg ARG ...]
       macos:         [--bin PFAD zu GiroCrabMac] [--width 1440] [--height 900]
-      iphone, ipad:  [--device NAME|UDID] [--app PFAD zu GiroCrab.app, sonst wird gebaut] [--wait 40]
+      ipad, iphone:  [--device NAME|UDID] [--app PFAD zu GiroCrab.app, sonst wird gebaut] [--orientation landscape|portrait] [--wait 40]
 
   python3 -I scripts/ui-shots.py index [DIR ...] [--out index.html]
+  python3 -I scripts/ui-shots.py pdf [DIR ...] [--out datei.pdf] [--max-px N] [--quality N]
   python3 -I scripts/ui-shots.py serve [--port 8765] [--open] [--dir DIR] [--bin PFAD] [--device NAME] [--app PFAD]
   python3 -I scripts/ui-shots.py compare VORHER NACHHER [--out compare.html] [--all]
+  python3 -I scripts/ui-shots.py site [--ios] [--out DIR]   # Werbe-Screenshots (README, girocrab.de): scripts/site_shots.py
 
 `--arg` hängt Startargumente an jede Zeile an (z. B. `--arg=--surface-style --arg=neutral`) und steht im Manifest.
 `serve` zeigt die Seite unter http://127.0.0.1:PORT/ (nur lokal; `--open` öffnet sie im Browser; per Doppelklick auf
 `scripts/ui-shots.command` startet alles in einem Schritt) und startet über Knöpfe auf der Seite die Läufe für macOS,
 iPhone und iPad mit Fortschrittsanzeige; `--bin`, `--device` und `--app` gelten für diese Läufe. Es läuft höchstens ein
 Lauf, die Seite kann ihn abbrechen (wie Strg-C). Anfragen mit fremdem Host oder Origin werden abgewiesen.
+`pdf` schreibt ein Review-PDF (nur macOS: `sips` wandelt die Bilder in JPEG): je Screen eine Seite 1600 × 900 pt,
+oben hell, unten dunkel, die Plattformen nebeneinander, kein Umbruch mitten in einer Zeile. Es ist eine Datei zum
+Hochladen. Ohne Angaben entstehen zwei Dateien (`review.pdf` hochauflösend, `review-klein.pdf` klein), mit `--out`,
+`--max-px` oder `--quality` eine eigene. Auf der Seite von `serve` gibt es dafür den Knopf „Review-PDF“: er schreibt `review.pdf` (hochauflösend, ~53 MB, für
+Gemini bis 100 MB) und `review-klein.pdf` (~19 MB, für die GitHub-Discussion bis 25 MB) in den Bilderordner.
 `index` schreibt eine HTML-Seite mit allen Bildern der Ordner (Standard: `build/ui-shots/*`), nach Rang sortiert, hell
 und dunkel nebeneinander. `compare` stellt zwei Läufe (Ordner mit `manifest.json`) gegenüber, z. B. `main` und ein Branch,
 je ein Lauf mit `--out`; ohne `--all` nur Bilder, die sich unterscheiden. Beide Seiten verlinken die Bilder relativ.
@@ -23,23 +30,23 @@ Je Zeile mit Startweg und je Modus ein Bild `<kind>-<view>-<mode>.png`; `manifes
 Exit 1, wenn ein Bild fehlt oder keine Zeile passt. Zeilen ohne Startweg (Sidebar, mobile Einstellungen) stehen im
 Manifest unter `skipped`: sie decken die XCUITests ab.
 macOS: `--screenshot` blendet Demo-Hinweise und Mitteilungen aus; Hauptfenster haben feste Größe (sonst gilt die
-gemerkte Position). iPhone/iPad (Simulator): eigene Bundle-ID (`de.girocrab.app.uiaudit`), feste Statusleiste (9:41),
+gemerkte Position). iPhone/iPad (Simulator): eigene Bundle-ID (`de.girocrab.app.uiaudit`), feste Statusleiste (17:44),
 Textgröße „large“; Darstellung und Textgröße werden zurückgesetzt, die Statusleiste wird zurückgesetzt (ein schon gesetzter
 Override geht dabei verloren), auch nach Fehler oder Abbruch; schlägt das fehl, endet der Lauf mit Exit 1.
 Ein iOS-Bild gilt erst, wenn die App gestartet ist und der Bildschirm zweimal hintereinander gleich aussieht und die
 App danach noch läuft (abgestürzt = kein Bild). Der Simulator bleibt danach gestartet. Ein Abbruch mit Strg-C kann ein
 veraltetes manifest.json hinterlassen.
 """
-import argparse, datetime, hashlib, html, http.server, json, os, plistlib, re, shutil, struct, signal, subprocess, sys, tempfile, threading, time, urllib.parse
+import argparse, datetime, hashlib, html, http.server, importlib.util, json, os, plistlib, re, shutil, struct, signal, subprocess, sys, tempfile, threading, time, urllib.parse, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PNG_END = b"IEND\xaeB`\x82"
 MIN_BYTES = 5000  # kleiner = leeres oder abgebrochenes Bild
 APP_ID = "de.girocrab.app.uiaudit"
-TABLE_NAME = {"macos": "macos", "iphone": "ios", "ipad": "ipados"}
-DEVICES = {"iphone": "iPhone 17", "ipad": "iPad Pro 11-inch (M5)"}
+TABLE_NAME = {"macos": "macos", "ipad": "ipados", "iphone": "ios"}  # Reihenfolge: auch die der Läufe und der Spalten
+DEVICES = {"ipad": "iPad Pro 11-inch (M5)", "iphone": "iPhone 17"}
 MODES = ("light", "dark")
-PLAT_NAME = {"macos": "macOS", "iphone": "iPhone", "ipad": "iPad"}
+PLAT_NAME = {"macos": "macOS", "ipad": "iPad", "iphone": "iPhone"}
 MODE_NAME = {"light": "hell", "dark": "dunkel"}
 KIND_NAME = {"main": "Hauptscreens", "settings": "Einstellungen", "sheet": "Dialoge", "helper": "Hilfsmittel", "state": "Zustände"}
 POLL = float(os.environ.get("UI_SHOTS_POLL", "2"))  # Sekunden zwischen zwei Aufnahmen beim Warten (Tests: kurz)
@@ -114,20 +121,21 @@ def shoot_ios(udid, launch, png, wait):
                    env={**os.environ, "SIMCTL_CHILD_GIROCRAB_DEMO_SEED": "1"})
         if p.returncode:
             return "launch: " + last_line(p)  # kein Bild von einem App-Start, der nicht geklappt hat
-        # Warten, bis zwei Aufnahmen hintereinander gleich sind (App geladen, nicht mehr im Startbild)
-        prev, deadline, probe = None, time.time() + wait, f"{png}.probe{os.getpid()}"
+        # Warten, bis eine Aufnahme einer der beiden vorigen gleicht (App geladen, nicht mehr im Startbild;
+        # ein blinkender Cursor hat nur zwei Zustände, also trifft das spätestens bei der dritten Aufnahme zu)
+        seen, deadline, probe = [], time.time() + wait, f"{png}.probe{os.getpid()}"
         try:
             while time.time() < deadline:
                 time.sleep(POLL)
                 if simctl("io", udid, "screenshot", probe).returncode == 0 and good(probe):
                     with open(probe, "rb") as f:
                         cur = f.read()
-                    if cur == prev:
+                    if cur in seen[-2:]:
                         if app_running(udid) is False:  # nicht prüfbar (None) blockiert nichts
                             return "App läuft nicht mehr (abgestürzt?)"
                         os.replace(probe, png)
                         return ""
-                    prev = cur
+                    seen.append(cur)
         finally:
             if os.path.lexists(probe):
                 os.remove(probe)
@@ -149,9 +157,15 @@ def need(p, what):
         sys.exit(f"{what} fehlgeschlagen: {last_line(p)}")
 
 
-def build_app(udid, tmp):
+# Querformat: nur im Bild-Build erlaubt der iPad-Build keine anderen Ausrichtungen, die App selbst bleibt unverändert.
+# Ohne UIRequiresFullScreen: damit liefert simctl ein Querformat-Bild; mit läge der Inhalt gedreht im Hochformat-Bild, und die Symbolleiste überdeckte die Statusleiste.
+LANDSCAPE = ["INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad=UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"]
+
+
+def build_app(udid, tmp, landscape=False):
     p = run(["xcodebuild", "-quiet", "-project", "GiroCrab.xcodeproj", "-scheme", "GiroCrab", "-destination", f"id={udid}",
-             "-derivedDataPath", tmp, f"PRODUCT_BUNDLE_IDENTIFIER={APP_ID}", "CODE_SIGNING_ALLOWED=NO", "build"],
+             "-derivedDataPath", tmp, f"PRODUCT_BUNDLE_IDENTIFIER={APP_ID}", "CODE_SIGNING_ALLOWED=NO",
+             *(LANDSCAPE if landscape else []), "build"],
             timeout=3600, cwd=os.path.join(ROOT, "GiroCrabApp/Xcode"))
     if p.returncode:
         sys.exit("xcodebuild fehlgeschlagen:\n" + "\n".join((p.stdout.splitlines() + p.stderr.splitlines())[-15:]))
@@ -177,6 +191,17 @@ def bundle_id(app):
         return None
 
 
+def app_landscape(app):
+    """Erlaubt die fertig gebaute App auf dem iPad nur Querformat? Das Manifest nennt, was sie tatsächlich nutzt."""
+    try:
+        with open(os.path.join(app, "Info.plist"), "rb") as f:
+            plist = plistlib.load(f)
+        o = plist.get("UISupportedInterfaceOrientations~ipad") or plist.get("UISupportedInterfaceOrientations") or []
+        return bool(o) and all(str(x).startswith("UIInterfaceOrientationLandscape") for x in o)
+    except (OSError, plistlib.InvalidFileException, ValueError, AttributeError):
+        return False
+
+
 def prepare_simulator(platform, args, cleanup):
     """Startet den Simulator und stellt ihn für die Aufnahmen ein; `cleanup` bekommt alles, was danach zurückmuss."""
     udid, name, os_ = find_device(args.device or DEVICES[platform])
@@ -198,19 +223,26 @@ def prepare_simulator(platform, args, cleanup):
         return run_it
     tmp = tempfile.mkdtemp(prefix="girocrab-ui-shots.")
     cleanup.append(lambda: shutil.rmtree(tmp, ignore_errors=True) or "")
-    app = args.app or build_app(udid, tmp)
+    landscape = platform == "ipad" and args.orientation == "landscape"  # iPhone bleibt hoch
+    app = args.app or build_app(udid, tmp, landscape)
+    if args.app and platform == "ipad":
+        landscape = app_landscape(app)  # eine fertige App behält ihre Ausrichtung: `--orientation` gilt nur fürs Bauen
     if bundle_id(app) != APP_ID:
         sys.exit(f"{app}: Bundle-ID muss {APP_ID} sein (sonst startet das Skript eine andere App)")
     need(simctl("install", udid, app, timeout=300), "App installieren")
     # ab hier ändert der Lauf den Simulator: alles Weitere wird danach zurückgesetzt
     cleanup.append(undo("terminate", udid, APP_ID))
+    # Der erste Start nach dem Installieren dauert lange; das Startbild stünde im ersten Bild, weil zwei gleiche Aufnahmen als „fertig“ gelten
+    if simctl("launch", udid, APP_ID, "--demo-seed").returncode == 0:
+        time.sleep(5 * POLL)
+    simctl("terminate", udid, APP_ID)
     for k, v in old.items():
         cleanup.append(undo("ui", udid, k, v))
     cleanup.append(undo("status_bar", udid, "clear"))  # vor dem Setzen: auch ein Abbruch währenddessen wird zurückgesetzt
-    need(simctl("status_bar", udid, "override", "--time", "9:41", "--batteryState", "charged", "--batteryLevel", "100",
+    need(simctl("status_bar", udid, "override", "--time", "17:44", "--batteryState", "charged", "--batteryLevel", "100",
                 "--cellularBars", "4", "--wifiBars", "3"), "Statusleiste setzen")
     need(simctl("ui", udid, "content_size", "large"), "Textgröße setzen")
-    return udid, {"device": name, "os": os_, "udid": udid, "build": build_info(app)}
+    return udid, {"device": name, "os": os_, "udid": udid, "landscape": landscape, "build": build_info(app)}
 
 
 def capture(platform, args):
@@ -275,14 +307,19 @@ def capture(platform, args):
                 print(f"WARNUNG: nicht zurückgesetzt: {msg}", file=sys.stderr)
     # Manifest: Einträge früherer Läufe bleiben, solange ihr Bild noch im Ordner liegt
     path = os.path.join(out, "manifest.json")
-    kept = []
+    kept, prev_full = [], None
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             current = {f"{r['kind']}-{r['view']}" for r in rows(platform)}  # Zeilen, die es nicht mehr gibt, fallen heraus
-            kept = [s for s in json.load(f).get("shots", []) if os.path.exists(os.path.join(out, s["file"])) and f"{s['kind']}-{s['view']}" in current]
+            before = json.load(f)
+            prev_full = before.get("full_run")
+            kept = [s for s in before.get("shots", []) if os.path.exists(os.path.join(out, s["file"])) and f"{s['kind']}-{s['view']}" in current]
     new = {s["name"] for s in result}
+    now = datetime.datetime.now().isoformat(timespec="seconds")
+    # „vollständig“: alle Zeilen mit Startweg, beide Darstellungen, ohne Zusatzargumente, kein Bild fehlt
+    full = not args.only and args.rank == 3 and set(modes) == set(MODES) and not args.arg and all(x["ok"] for x in result)
     manifest = {"platform": platform, "repo_commit": commit,
-                "created": datetime.datetime.now().isoformat(timespec="seconds"), **info,
+                "created": now, "full_run": {"created": now, "commit": commit} if full else prev_full, **info,
                 "skipped": [f"{r['kind']}-{r['view']}" for r in all_rows if not r["launch"]],
                 "shots": [s for s in kept if s["name"] not in new] + result}
     fd, tmp_manifest = tempfile.mkstemp(prefix="manifest.", suffix=".tmp", dir=out)  # neue Datei: kein Symlink, kein Zweitlauf
@@ -303,11 +340,11 @@ def capture(platform, args):
 FOCUS = {"sidebar": (0, 0, .23, 1), "list": (.228, .04, .762, .96), "header": (.228, .04, .762, .593), "inspector": (.775, .04, .225, .96)}
 
 PAGE = """<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>%s</title>
-<style>:root{--bg:#f4f5f7;--fg:#1d2026;--mut:#5d6470;--card:#fff;--line:#d9dce2;--bad:#b3261e;--acc:#1f6feb}
-@media(prefers-color-scheme:dark){:root{--bg:#0d1016;--fg:#e5e7eb;--mut:#9ca3af;--card:#171a21;--line:#384152;--bad:#f87171;--acc:#6ea8ff}}
+<style>:root{--bg:#f4f5f7;--fg:#1d2026;--mut:#5d6470;--card:#fff;--line:#d9dce2;--sec:#dde1e8;--secl:#98a1af;--bad:#b3261e;--acc:#1f6feb}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1016;--fg:#e5e7eb;--mut:#9ca3af;--card:#171a21;--line:#384152;--sec:#171a21;--secl:#384152;--bad:#f87171;--acc:#6ea8ff}}
 body{font:14px system-ui;margin:0 16px 40px;background:var(--bg);color:var(--fg)}h1{font-size:20px}h2{font-size:16px;margin:28px 0 4px;scroll-margin-top:var(--top,120px)}
-.row{display:flex;gap:12px;align-items:flex-start;justify-content:center;margin:6px 0 14px}figure{margin:0;min-width:0;--fl:var(--r);flex:var(--fl) 1 0;max-width:calc(var(--fl) * (100vh - var(--top,160px) - 56px))}
-.cw{display:block}body.crop figure[data-f]{--fl:var(--rc)}body.crop figure[data-f] .cw{overflow:hidden;aspect-ratio:var(--rc)}
+.row{display:flex;gap:12px;align-items:flex-start;justify-content:center;margin:6px 0 14px}figure{margin:0;min-width:0;--fl:var(--r);flex:var(--fl) 1 0;max-width:calc(var(--fl) * (100vh - var(--top,160px) - 130px))}
+.cw{display:block}.scr:not([data-k="main"]) figure:not(.ph)[data-pl="macos"]{--fl:calc(var(--r) * var(--ph) / 834)}body.crop figure[data-f]{--fl:var(--rc)}body.crop figure[data-f] .cw{overflow:hidden;aspect-ratio:var(--rc)}
 body.crop figure[data-f] .cw img{width:calc(100%% / var(--wf));max-width:none;margin-left:calc(-100%% * var(--x) / var(--wf));margin-top:calc(-100%% * var(--y) / var(--wf) / var(--r))}figcaption{font-size:12px;color:var(--mut)}
 img{width:100%%;height:auto;border:1px solid var(--line);background:#fff;display:block;box-sizing:border-box}.m{color:var(--bad)}.s{color:var(--mut);font-size:12px}
 details{margin:8px 0}summary{cursor:pointer}details ul{margin:4px 0;padding-left:20px}.info{display:none;font:11px ui-monospace,monospace;color:var(--mut);overflow-wrap:anywhere}body.showinfo .info{display:block}
@@ -321,20 +358,19 @@ details{margin:8px 0}summary{cursor:pointer}details ul{margin:4px 0;padding-left
 .pop button{font:inherit;text-align:left;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:none;color:var(--fg);cursor:pointer}.pop button:disabled{opacity:.5;cursor:default}.pop label{display:flex;gap:6px;align-items:center}.pop hr{width:100%%;border:0;border-top:1px solid var(--line);margin:2px 0}.tg{display:inline-flex;gap:6px;align-items:center;padding:4px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);font-size:12px;cursor:pointer}.reset{order:99;margin-left:auto;font-size:15px;line-height:1;padding:4px 9px;border:1px solid var(--line);border-radius:8px;background:none;color:var(--fg);cursor:pointer}.cancel{order:98;font-size:12px;border:1px solid var(--bad);color:var(--bad);background:none;border-radius:6px;cursor:pointer}
 
 h1.pt{font-size:18px;margin:14px 0 2px}section>h1{font-size:15px;margin:18px 0 0}h3.grp{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:26px 0 4px;padding-bottom:4px;border-bottom:1px solid var(--line)}
-.scr{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:2px 14px 4px;margin:12px 0}.scr h2{margin:12px 0 4px}.rk{font-size:11px;font-weight:400;color:var(--mut);border:1px solid var(--line);border-radius:10px;padding:0 7px;margin-left:4px;vertical-align:middle}
+.scr{background:var(--sec);border:1px solid var(--secl);border-radius:12px;padding:2px 14px 4px;margin:12px 0}.scr h2{margin:12px 0 4px}.rk{font-size:11px;font-weight:400;color:var(--mut);border:1px solid var(--line);border-radius:10px;padding:0 7px;margin-left:4px;vertical-align:middle}
 button:focus-visible,summary:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}.reset:disabled{opacity:.45;cursor:default}.dd summary.dirty{border-color:var(--acc);color:var(--acc)}
 @media(max-width:760px){.row{flex-direction:column;align-items:stretch}figure{max-width:none!important;flex:none}.pop{min-width:min(300px,86vw)}}
 figure.ph{--fl:.9}.phb{border:1px dashed var(--line);border-radius:8px;padding:26px 14px;text-align:center;color:var(--mut);font-size:13px;min-height:110px;display:flex;align-items:center;justify-content:center;box-sizing:border-box}
 [hidden]{display:none!important}
 body.nat .row{flex-wrap:wrap}body.nat figure{flex:none!important;max-width:none!important;width:calc(var(--pw) * 1px)}body.nat.crop figure[data-f]{width:calc(var(--pw) * var(--cw) * 1px)}
-#st{font-size:13px;color:var(--mut)}#st:not(:empty){margin-top:4px}.re{font-size:12px;border:1px solid var(--line);border-radius:6px;background:none;color:var(--acc);cursor:pointer;padding:0 6px}
+#st{font-size:13px;color:var(--mut)}#st:not(:empty){margin-top:4px}.old{color:var(--bad)}#stand{margin:6px 0 0}.re{font-size:12px;border:1px solid var(--line);border-radius:6px;background:none;color:var(--acc);cursor:pointer;padding:0 6px}
 #box{position:fixed;inset:0;background:#000;display:none;flex-direction:column;align-items:center;justify-content:center;gap:8px;cursor:zoom-out;z-index:5}
 #strip{display:flex;gap:12px;align-items:flex-start;justify-content:center}#strip img{max-height:84vh;width:auto;object-fit:contain;border:0}#box.on{display:flex}#stack{position:relative;cursor:default}#stack img{max-width:96vw;max-height:84vh;width:auto;border:0}
 #stack img+img{position:absolute;inset:0;width:100%%;height:100%%}#box div{color:#fff;font-size:13px}#cur{width:min(480px,80vw)}</style>
 <div id="box"><div id="strip" hidden></div><div id="stack"><img alt=""><img alt=""></div><input id="cur" type="range" min="0" max="100" value="50" hidden><div id="cap"></div></div>
 <header id="top"><nav id="f"></nav><nav id="f2"></nav><nav id="f3"></nav><div id="st"></div></header>
 <h1 class="pt">%s</h1>
-<details class="s"><summary>Was bedeuten die Ränge?</summary><ul><li><b>1 Hauptscreen:</b> immer prüfen, in der Tabelle vollständig</li><li><b>2 Aufgabe:</b> ändert Daten, bewegt Geld oder meldet an; prüfen, wenn die Änderung den Bereich berührt</li><li><b>3 Hilfsmittel:</b> Picker, Popover, Vorschau; nur prüfen, wenn berührt</li></ul>Rang 1 ist vollständig. Rang 2 und 3 sind nur Beispiele, keine vollständige Liste: Ein Dialog, der hier fehlt, ist nicht automatisch geprüft.</details>
 %s
 <script>
 const PC=String.fromCharCode(37),strip=document.getElementById("strip"),box=document.getElementById("box"),imgs=box.querySelectorAll("#stack img"),cap=document.getElementById("cap"),cur=document.getElementById("cur"),bar=document.getElementById("f"),bar2=document.getElementById("f2"),bar3=document.getElementById("f3");
@@ -345,26 +381,23 @@ function seg(label,opts,key,init){const g=document.createElement("div");g.classN
 const mark=()=>[...g.querySelectorAll("button")].forEach((x,i)=>{const on=String(opts[i][0])===String(st[key]);x.className=on?"on":"";x.setAttribute("aria-pressed",on)});
 opts.forEach(([v,t])=>{const b=document.createElement("button");b.textContent=t;b.onclick=()=>{st[key]=v;mark();apply()};g.append(b)});st[key]=init;mark();bar.append(g);resets.push(()=>{st[key]=init;mark()});return g}
 if(sbs){v0=secs.length>1?"sbs":"plat";seg("Ansicht",[["sbs","nebeneinander"],["plat","je Plattform"]],"v",v0)}
-{const g=seg("Plattform",[["","alle"],["macos","macOS"],["iphone","iPhone"],["ipad","iPad"]],"p","");
-g.querySelectorAll("button").forEach((b,i)=>{const n=["","macos","iphone","ipad"][i];if(n&&!secs.some(e=>e.dataset.p===n)){b.disabled=true;b.style.opacity=".45";b.title="noch keine Bilder: oben bei Neu erzeugen starten"}})}
+{const g=seg("Plattform",[["","alle"],["macos","macOS"],["ipad","iPad"],["iphone","iPhone"]],"p","");
+g.querySelectorAll("button").forEach((b,i)=>{const n=["","macos","ipad","iphone"][i];if(n&&!secs.some(e=>e.dataset.p===n)){b.disabled=true;b.style.opacity=".45";b.title="noch keine Bilder: oben bei Neu erzeugen starten"}})}
 seg("Modus",[["light","hell"],["dark","dunkel"],["","beide"]],"m","light");
 function menu(label,host){const d=document.createElement("details");d.className="dd";const sm=document.createElement("summary");sm.textContent=label;const b=document.createElement("div");b.className="pop";d.append(sm,b);(host||bar2).append(d);return b}
 document.addEventListener("click",e=>document.querySelectorAll("details.dd[open]").forEach(d=>{if(!d.contains(e.target))d.open=false}));
 function chk(parent,label,on,fn,hint){const l=document.createElement("label");const c=document.createElement("input");c.type="checkbox";c.checked=on;c.onchange=()=>{fn(c.checked);apply()};resets.push(()=>{c.checked=on;fn(on)});l.append(c," "+label);if(hint)l.title=hint;if(parent===bar2)l.className="tg";parent.append(l)}
-if(document.querySelector("figure[data-f]"))chk(bar2,"nur Ausschnitt",false,on=>st.c=on?"crop":"","nur den betroffenen Bereich zeigen statt des ganzen Fensters (macOS-Hauptscreens)");
-{const view=menu("Anzeige ▾");view.closest("details").id="anz";
-[[1,"1 Hauptscreens","immer prüfen"],[2,"2 Aufgaben","ändern Daten, bewegen Geld oder melden an"],[3,"3 Hilfsmittel","Picker, Popover, Vorschau"]].forEach(([v,t,h])=>chk(view,t,true,on=>on?st.r.add(v):st.r.delete(v),h));
-view.append(document.createElement("hr"));
-chk(view,"Originalgröße statt Fensterbreite",false,on=>st.z=on?"nat":"");
-chk(view,"Technische Details (ID, Quelle, Startweg)",false,on=>st.i=on?"info":"")}
+if(document.querySelector("figure[data-f]"))chk(bar2,"nur Ausschnitt",false,on=>st.c=on?"crop":"","Schneidet das macOS-Bild auf den Bereich zu, um den es geht (z. B. nur die Buchungsliste), und lässt Seitenleiste, Werkzeugleiste und Reiter weg. Aus: das ganze Fenster.");
+chk(bar2,"Originalgröße",false,on=>st.z=on?"nat":"","Originalgröße statt Fensterbreite");
+chk(bar2,"Technische Details",false,on=>st.i=on?"info":"","ID, Quelle und Startweg unter jedem Screen");
 {const rb=document.createElement("button");rb.textContent="↺";rb.className="reset";rb.title="Zurücksetzen: alle Anzeige-Einstellungen auf den Startzustand";rb.setAttribute("aria-label","Zurücksetzen");rb.onclick=()=>{resets.forEach(f=>f());apply()};bar2.append(rb);rbtn=rb}
 {const jp=menu("Springen zu ▾",bar3);jp.closest("details").classList.add("jump");jq=document.createElement("input");jq.type="search";jq.placeholder="Screen suchen …";jq.className="jq";jq.oninput=nav;jl=document.createElement("div");jl.className="jl";jp.append(jq,jl);
 jp.closest("details").addEventListener("toggle",e=>{if(e.target.open){jq.value="";nav();jq.focus()}})}
 function apply(){const side=st.v==="sbs";secs.forEach(e=>e.hidden=side||(!!st.p&&e.dataset.p!==st.p));if(sbs)sbs.hidden=!side;all.forEach(e=>e.hidden=!st.r.has(+e.dataset.r));
 document.body.classList.toggle("showinfo",!!st.i);document.body.classList.toggle("nat",!!st.z);document.body.classList.toggle("crop",!!st.c);
 figs.forEach(f=>f.hidden=(!!st.m&&f.dataset.m!==st.m)||(!!st.p&&!!f.dataset.pl&&f.dataset.pl!==st.p));document.querySelectorAll(".row").forEach(r=>r.hidden=!!st.m&&!!r.dataset.m&&r.dataset.m!==st.m);if(typeof nav==="function")nav();
-const n=(st.r.size<3)+(!!st.z)+(!!st.i),dirty=n||st.p||st.m!=="light"||st.v!==v0||(!!st.c);
-if(rbtn)rbtn.disabled=!dirty;const am=document.getElementById("anz");if(am){am.querySelector("summary").textContent=n?"Anzeige ("+n+") ▾":"Anzeige ▾";am.querySelector("summary").classList.toggle("dirty",!!n)}
+const dirty=st.z||st.i||st.p||st.m!=="light"||st.v!==v0||(!!st.c);
+if(rbtn)rbtn.disabled=!dirty;
 document.querySelectorAll(".grp").forEach(h=>{h.hidden=![...h.parentElement.querySelectorAll('.scr[data-k="'+h.dataset.k+'"]')].some(e=>!e.hidden)})}
 const shown=()=>all.filter(e=>!e.closest("[hidden]"));
 function nav(){if(!jl)return;const q=jq.value.trim().toLowerCase(),names={main:"Hauptscreens",settings:"Einstellungen",sheet:"Dialoge",helper:"Hilfsmittel",state:"Zustände"};jl.replaceChildren();
@@ -406,15 +439,21 @@ const J={"Content-Type":"application/json","X-UI-Shots":"1"};let was=false,lastp
 function live(s){const stx=document.getElementById("st");
 function handle(r){return r.json().then(s=>{if(r.ok||r.status===409)poll(s);else stx.textContent="Nicht gestartet: "+(s.error||("HTTP "+r.status))}).catch(()=>{stx.textContent="Nicht gestartet: keine Antwort vom Server"})}
 const g=menu("Neu erzeugen ▾"),note=document.createElement("div");note.className="s";note.textContent="Zeiten auf einem Apple M4 gemessen";g.append(note);
-const est={all:"etwa 15 bis 17 Min",macos:"etwa 4 Min",iphone:"etwa 5 bis 6 Min, beim ersten Mal länger (App wird gebaut)",ipad:"etwa 5 bis 6 Min, beim ersten Mal länger (App wird gebaut)"},names={all:"Alle drei",macos:"macOS",iphone:"iPhone",ipad:"iPad"};
+const est={all:"etwa 20 bis 22 Min",macos:"etwa 4 Min",iphone:"etwa 8 Min, beim ersten Mal länger (App wird gebaut)",ipad:"etwa 10 Min, beim ersten Mal länger (App wird gebaut)"},names={all:"Alle drei",macos:"macOS",ipad:"iPad",iphone:"iPhone"};
 Object.keys(names).forEach(v=>{const b=document.createElement("button");b.dataset.run=v;b.onclick=()=>{g.parentNode.open=false;fetch("/api/run?platform="+v,{method:"POST",headers:J}).then(handle)};g.append(b)});
+const pb=document.createElement("button");pb.textContent="Review-PDF";pb.className="pdfb";pb.title="Eine Datei zum Hochladen: je Screen eine Seite (hell oben, dunkel unten, alle Plattformen nebeneinander)";
+pb.onclick=()=>{pb.disabled=true;stx.textContent="PDF wird erzeugt …";fetch("/api/pdf",{method:"POST",headers:J}).then(r=>r.json().then(s=>({ok:r.ok,s}))).then(({ok,s})=>{pb.disabled=false;stx.textContent="";
+if(!ok){const m=document.createElement("div");m.className="m";m.textContent="PDF nicht erzeugt: "+(s.error||"unbekannter Fehler");stx.append(m);return}
+s.files.forEach((f,i)=>{const a=document.createElement("a");a.href=f.url;a.target="_blank";a.textContent=f.url;stx.append(i?" · ":"",a," ("+f.label+", "+(f.bytes/1048576).toFixed(0)+" MB)")});stx.append(" · "+s.files[0].pages+" Seiten")}).catch(()=>{pb.disabled=false;stx.textContent="PDF nicht erzeugt: keine Antwort vom Server"})};bar2.append(pb);
 const c=document.createElement("button");c.textContent="Abbrechen";c.hidden=true;c.className="cancel";c.onclick=()=>fetch("/api/cancel",{method:"POST",headers:J});bar2.append(c);
-document.querySelectorAll("section[data-p] .scr").forEach(sc=>{const p=sc.closest("section").dataset.p,b=document.createElement("button");b.textContent="↻";b.title="nur diesen Screen neu erzeugen ("+p+")";b.className="re";b.dataset.run="1";
-b.onclick=()=>fetch("/api/run?platform="+p+"&only="+encodeURIComponent(sc.id.slice(p.length+1)),{method:"POST",headers:J}).then(handle);sc.querySelector("h2").append(" ",b)});
+document.querySelectorAll(".scr").forEach(sc=>{const sec=sc.closest("section[data-p]"),side=sc.id.startsWith("sbs-");if(!sec&&!side)return;
+const ps=sec?[sec.dataset.p]:[...new Set([...sc.querySelectorAll("figure[data-pl]")].filter(f=>f.querySelector("img")||/noch nicht erzeugt|fehlgeschlagen/.test(f.textContent)).map(f=>f.dataset.pl))],only=sec?sc.id.slice(sec.dataset.p.length+1):sc.id.slice(4);
+ps.forEach(p=>{const b=document.createElement("button");b.textContent="↻ "+(side?names[p]:"neu erzeugen");b.title="nur diesen Screen neu erzeugen ("+names[p]+"), hell und dunkel";b.className="re";b.dataset.run="1";
+b.onclick=()=>fetch("/api/run?platform="+p+"&only="+encodeURIComponent(only),{method:"POST",headers:J}).then(handle);sc.querySelector("h2").append(" ",b)})});
 function show(s){g.querySelectorAll("button[data-run]").forEach(b=>{const t=(s.took||{})[b.dataset.run];b.textContent=names[b.dataset.run]+" · "+est[b.dataset.run]+(t?" · zuletzt hier "+t+" Min":"")});document.querySelectorAll("[data-run]").forEach(b=>b.disabled=s.running);c.hidden=!s.running;
 if(s.running){was=true;if(lastp&&s.platform!==lastp){location.reload();return}lastp=s.platform;stx.textContent=s.done+" von "+s.total+" Bildern · "+s.platform+" · "+s.line}
 else if(was&&s.exit===0){stx.textContent="fertig, Seite wird neu geladen";setTimeout(()=>location.reload(),600)}
-else if(s.exit!==null){stx.textContent="";const m=document.createElement("div");m.className="m";m.textContent=s.platform+": Lauf endete mit Exit "+s.exit+(s.tail.length?"; letzte Zeilen:":"");const pre=document.createElement("pre");pre.className="s";pre.textContent=s.tail.join("\\n");stx.append(m,pre)}}
+else if(s.exit){stx.textContent="";const m=document.createElement("div");m.className="m";m.textContent=s.platform+": Lauf endete mit Exit "+s.exit+(s.tail.length?"; letzte Zeilen:":"");const pre=document.createElement("pre");pre.className="s";pre.textContent=s.tail.join("\\n");stx.append(m,pre)}}
 window.poll=function(s){show(s);if(s.running)setTimeout(()=>fetch("/api/status").then(r=>r.json()).then(poll),1000);else show(s)};
 poll(s)}
 if(location.protocol.startsWith("http"))fetch("/api/status").then(r=>r.ok?r.json():null).then(s=>{if(s)live(s)}).catch(()=>{});
@@ -439,7 +478,12 @@ def load(d):
         if r:
             s["title"] = r["title"]
             s["focus"] = r["focus"] if m.get("platform") == "macos" and s["kind"] == "main" else "window"
+        s["old"] = bool(s.get("commit")) and s.get("commit") != m.get("repo_commit")  # Bild stammt von einem anderen Commit als der letzte Lauf
     return m, {s["name"]: s for s in m.get("shots", []) if s.get("ok") and os.path.isfile(os.path.join(d, s["file"]))}
+
+
+def older(shot):
+    return f' · <span class="old" title="Bild von Commit {html.escape(str(shot.get("commit")))}, nicht vom letzten Lauf">älter</span>' if shot.get("old") else ""
 
 
 def figure(base, d, shot, label, mode, side="", pl=""):
@@ -450,14 +494,14 @@ def figure(base, d, shot, label, mode, side="", pl=""):
     px = shot.get("pixels")
     if px and px[1]:  # Breite nach Seitenverhältnis: alle Bilder einer Zeile gleich hoch, die Zeile ganz gefüllt (Stil in der Kopfzeile der Seite)
         r = px[0] / px[1]
-        vars_ = f"--r:{r:.4f};--rc:{r:.4f};--pw:{px[0] // 2}"
+        vars_ = f"--r:{r:.4f};--rc:{r:.4f};--pw:{px[0] // 2};--ph:{px[1] // 2}"
         box = FOCUS.get(shot.get("focus", "window"))
         if box:
             x, y, w, h = box
             attrs += f' data-f="{shot["focus"]}"'
-            vars_ = f"--r:{r:.4f};--rc:{r * w / h:.4f};--x:{x};--y:{y};--wf:{w};--pw:{px[0] // 2};--cw:{w}"
+            vars_ = f"--r:{r:.4f};--rc:{r * w / h:.4f};--x:{x};--y:{y};--wf:{w};--pw:{px[0] // 2};--ph:{px[1] // 2};--cw:{w}"
         attrs += f' style="{vars_}"'
-    return f'<figure{attrs}><a class="cw" href="{src}"><img loading="lazy" src="{src}" alt="{html.escape(shot["name"], quote=True)}"></a><figcaption>{html.escape(label)}</figcaption></figure>'
+    return f'<figure{attrs}><a class="cw" href="{src}"><img loading="lazy" src="{src}" alt="{html.escape(shot["name"], quote=True)}"></a><figcaption>{html.escape(label)}{older(shot)}</figcaption></figure>'
 
 
 def info(shot, prefix=""):
@@ -474,6 +518,12 @@ def order(shots):
     return sorted({(s["rank"], s["kind"], s["view"]) for s in shots})
 
 
+def sort_key(meta):
+    """Reihenfolge der Screens: Rang, Art, Reihenfolge der Tabelle."""
+    pos, kinds = {k: i for i, k in enumerate(meta)}, list(KIND_NAME)
+    return lambda r: (r[0], kinds.index(r[1]) if r[1] in kinds else 99, pos.get((r[1], r[2]), 999), r[2])
+
+
 def write_page(path, title, body):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix="page.", suffix=".tmp", dir=os.path.dirname(os.path.abspath(path)))
@@ -487,7 +537,7 @@ def write_page(path, title, body):
     print(path)
 
 
-PLAT_TABLE = {"macos": "macos", "iphone": "ios", "ipad": "ipados"}
+PLAT_TABLE = {"macos": "macos", "ipad": "ipados", "iphone": "ios"}
 
 
 def why(row, pl, shot):
@@ -497,6 +547,10 @@ def why(row, pl, shot):
     if row is None:
         return "Steht nicht mehr in der Tabelle"
     if PLAT_TABLE[pl] not in row["platforms"]:
+        if row["exclusive"]:  # z. B. Einstellungen: Dokumente: im Code nur für macOS
+            return f"Gibt es auf {PLAT_NAME[pl]} nicht (nur auf {' und '.join(PLAT_NAME[k] for k, v in PLAT_TABLE.items() if v in row['platforms'])})"
+        if row["launch"] and row["test"]:  # z. B. die Seitenleiste: auf dem iPhone nur der UI-Test öffnet sie
+            return f"Auf {PLAT_NAME[pl]} aktuell nicht möglich: kein Startweg, nur per UI-Test erreichbar ({row['test']})"
         if row["launch"]:  # `platforms` nennt bei einem Startweg nur die Plattformen, auf denen er geprüft funktioniert
             return f"Startweg funktioniert auf {PLAT_NAME[pl]} nicht (oder ist dort nicht geprüft)"
         return f"Gibt es auf {PLAT_NAME[pl]} nicht"
@@ -510,25 +564,41 @@ def placeholder(text, label, mode="", pl=""):
     return f'<figure class="ph"{attrs}><div class="phb">{html.escape(text)}</div><figcaption>{html.escape(label)}</figcaption></figure>'
 
 
+def when(iso):
+    try:
+        return datetime.datetime.fromisoformat(iso).strftime("%d.%m. %H:%M")
+    except (TypeError, ValueError):
+        return str(iso or "")
+
+
 def index(dirs, out, empty_ok=False):
-    dirs = dirs or [os.path.join(ROOT, "build/ui-shots", p) for p in ("macos", "iphone", "ipad")
+    dirs = dirs or [os.path.join(ROOT, "build/ui-shots", p) for p in ("macos", "ipad", "iphone")
                     if os.path.isfile(os.path.join(ROOT, "build/ui-shots", p, "manifest.json"))]
     if not dirs and not empty_ok:
-        sys.exit("keine Läufe in build/ui-shots: erst `ui-shots.py macos|iphone|ipad` ausführen")
+        sys.exit("keine Läufe in build/ui-shots: erst `ui-shots.py macos|ipad|iphone` ausführen")
     out = out or os.path.join(ROOT, "build/ui-shots/index.html")
     base, body = os.path.dirname(os.path.abspath(out)), []
     meta = table_meta()
-    pos = {k: i for i, k in enumerate(meta)}
-    kinds = list(KIND_NAME)
     loaded = {}  # Plattform -> (Ordner, Manifest, gute Bilder, alle Einträge nach Name)
     for d in dirs:
         m, shots = load(d)
         loaded[m.get("platform", os.path.basename(d))] = (d, m, shots, {x["name"]: x for x in m.get("shots", [])})
+    if loaded:
+        head = git("rev-parse", "--short", "HEAD")
+        stand = []
+        for plat, (d, m, shots, byname) in loaded.items():
+            fr = m.get("full_run")
+            t = f"{PLAT_NAME.get(plat, plat)}: " + (f"vollständig {when(fr['created'])} · {fr['commit']}" if fr else "noch kein vollständiger Lauf")
+            if fr and not fr["commit"].startswith(head):
+                t += " (seitdem neuer Commit)"
+            if not fr or (fr["created"], fr["commit"]) != (m.get("created"), m.get("repo_commit")):
+                t += f" · letzter Lauf {when(m.get('created'))} · {m.get('repo_commit', '')}"
+            stand.append(html.escape(t))
+        body.append('<p class="s" id="stand">' + "<br>".join(stand) + "</p>")
     if not dirs:
         body.append('<p class="s">Noch keine Bilder: oben „Neu erzeugen“ wählen.</p>')
 
-    def key(r):
-        return (r[0], kinds.index(r[1]) if r[1] in kinds else 99, pos.get((r[1], r[2]), 999), r[2])
+    key = sort_key(meta)
     universe = {(r["rank"], r["kind"], r["view"]) for r in meta.values()}
     for _, (_, _, shots, _) in loaded.items():
         universe |= set(order(shots.values()))
@@ -608,6 +678,198 @@ def compare(before, after, out, show_all):
     return 0
 
 
+# ---- Review-PDF: ein Screen je Seite (Querformat), hell oben, dunkel unten, die Plattformen nebeneinander ----
+PDF_W, PDF_H, PDF_M, PDF_GAP = 1600, 900, 32, 18
+PDF_PROFILES = (("review.pdf", 1800, 92, "hochauflösend"), ("review-klein.pdf", 900, 85, "klein"))  # Datei, lange Bildseite in px, JPEG-Qualität, Name; ~53 MB (Gemini: bis 100) und ~19 MB (GitHub-Discussion: bis 25)
+PDF_AR_MISSING = 0.8  # Seitenverhältnis der Spalte einer Plattform ohne Bild: schmal, damit die Bilder daneben groß bleiben
+
+
+def jpeg_size(path):
+    """Breite und Höhe aus dem SOF-Block einer JPEG-Datei."""
+    with open(path, "rb") as f:
+        data = f.read()
+    i = 2
+    while i + 9 < len(data):
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        marker = data[i + 1]
+        if marker in (0xC0, 0xC1, 0xC2):
+            h, w = struct.unpack(">HH", data[i + 5:i + 9])
+            return w, h
+        i += 2 + struct.unpack(">H", data[i + 2:i + 4])[0]
+    raise ValueError(f"{path}: kein JPEG")
+
+
+def to_jpeg(png, dst, max_px, quality):
+    """PNG nach JPEG (macOS `sips`), höchstens max_px an der langen Seite, nie hochskaliert."""
+    size = png_size(png) or [0, 0]
+    cmd = ["sips", "-s", "format", "jpeg", "-s", "formatOptions", str(quality)] + (["-Z", str(max_px)] if max(size) > max_px else []) + [png, "--out", dst]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if p.returncode or not os.path.isfile(dst):
+        sys.exit(f"sips konnte {png} nicht umwandeln: {last_line(p)}")
+    return jpeg_size(dst)
+
+
+def pdf_text(text):
+    """Text für einen PDF-String in Klammern (WinAnsi: Umlaute und „ “ – · gehen)."""
+    return text.encode("cp1252", "replace").replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+
+
+def pdf_width(text, size, bold=False):
+    return len(text) * size * (0.56 if bold else 0.52)  # Näherung für Helvetica
+
+
+def pdf_wrap(text, size, width):
+    lines, line = [], ""
+    for word in text.split():
+        if line and pdf_width(line + " " + word, size) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = f"{line} {word}".strip()
+    return lines + [line] if line else lines
+
+
+class PdfPage:
+    def __init__(self):
+        self.ops, self.images = [], []
+
+    def text(self, x, y, size, text, bold=False, gray=0.0, right=False):
+        if right:
+            x -= pdf_width(text, size, bold)
+        self.ops.append(b"BT /F%d %g Tf %g g %g %g Td (" % (2 if bold else 1, size, gray, x, y) + pdf_text(text) + b") Tj ET")
+
+    def box(self, x, y, w, h, dash=False):
+        self.ops.append(b"q 0.5 w 0.75 G " + (b"[4 3] 0 d " if dash else b"") + b"%g %g %g %g re S Q" % (x, y, w, h))
+
+    def image(self, obj, x, y, w, h):
+        self.images.append(obj)
+        self.ops.append(b"q %g 0 0 %g %g %g cm /Im%d Do Q" % (w, h, x, y, len(self.images)))
+        self.box(x, y, w, h)
+
+
+def pdf_write(path, pages, images):
+    """Schreibt ein PDF 1.4: `pages` sind PdfPage, `images` Name -> (jpeg-Bytes, Breite, Höhe)."""
+    objs = []
+
+    def add(body):
+        objs.append(body)
+        return len(objs)
+    add(b"")  # 1: Katalog
+    add(b"")  # 2: Seitenbaum
+    add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+    image_obj = {}
+    for name, (data, w, h) in images.items():
+        image_obj[name] = add(b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n" % (w, h, len(data)) + data + b"\nendstream")
+    kids = []
+    for page in pages:
+        content = zlib.compress(b"\n".join(page.ops))
+        c = add(b"<< /Filter /FlateDecode /Length %d >>\nstream\n" % len(content) + content + b"\nendstream")
+        xo = b" ".join(b"/Im%d %d 0 R" % (i + 1, image_obj[n]) for i, n in enumerate(page.images))
+        kids.append(add(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << %s >> >> >>" % (PDF_W, PDF_H, c, xo)))
+    objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
+    objs[1] = b"<< /Type /Pages /Count %d /Kids [%s] >>" % (len(kids), b" ".join(b"%d 0 R" % k for k in kids))
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for n, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % n + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix="review.", suffix=".tmp", dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(out)
+        os.replace(tmp, path)
+    finally:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+
+
+def screen_ranks(meta, loaded):
+    """Jeder Screen einmal, mit dem Rang der aktuellen Tabelle (sonst dem aus dem Manifest): ein inzwischen geänderter Rang gäbe sonst zwei Seiten."""
+    ranks = {(r["kind"], r["view"]): r["rank"] for r in meta.values()}
+    for _, (_, _, shots, _) in loaded.items():
+        for rank, kind, view in order(shots.values()):
+            ranks.setdefault((kind, view), rank)
+    return {(rank, kind, view) for (kind, view), rank in ranks.items()}
+
+
+def pdf(dirs, out, max_px=1800, quality=92):
+    """Review-PDF aus den Läufen: je Screen eine Seite 1600 × 900 pt, Zeile 1 hell, Zeile 2 dunkel, Spalten macOS | iPad | iPhone."""
+    if not shutil.which("sips"):
+        sys.exit("Das Review-PDF braucht macOS (`sips` wandelt die Bilder in JPEG um).")
+    if dirs is None:  # ohne Angabe die Läufe in build/ui-shots; eine leere Liste (der Server ohne Läufe) bleibt leer
+        dirs = [os.path.join(ROOT, "build/ui-shots", p) for p in PLAT_NAME if os.path.isfile(os.path.join(ROOT, "build/ui-shots", p, "manifest.json"))]
+    if not dirs:
+        sys.exit("keine Läufe: erst `ui-shots.py macos|ipad|iphone` ausführen")
+    out = out or os.path.join(ROOT, "build/ui-shots/review.pdf")
+    meta, loaded = table_meta(), {}
+    for d in dirs:
+        m, shots = load(d)
+        loaded[m.get("platform", os.path.basename(d))] = (d, m, shots, {x["name"]: x for x in m.get("shots", [])})
+    universe = screen_ranks(meta, loaded)
+    stand = " · ".join(f"{PLAT_NAME.get(pl, pl)} {m.get('repo_commit', '')} {when(m.get('created'))}" for pl, (_, m, _, _) in loaded.items())
+    pages, images = [], {}
+    with tempfile.TemporaryDirectory(prefix="girocrab-review-pdf.") as tmp:
+        def jpg(pl, shot):
+            if shot["name"] + pl not in images:
+                dst = os.path.join(tmp, f"{pl}-{shot['name']}.jpg")
+                w, h = to_jpeg(os.path.join(loaded[pl][0], shot["file"]), dst, max_px, quality)
+                with open(dst, "rb") as f:
+                    images[shot["name"] + pl] = (f.read(), w, h)
+                os.remove(dst)
+            return shot["name"] + pl
+        for rank, kind, view in sorted(universe, key=sort_key(meta)):
+            row = meta.get((kind, view))
+            if not any(f"{kind}-{view}-{mode}" in loaded[pl][2] for pl in loaded for mode in MODES):
+                continue  # nirgends ein Bild: keine Seite
+            page = PdfPage()
+            title = (row or {}).get("title") or view
+            page.text(PDF_M, PDF_H - 50, 28, title, bold=True)
+            page.text(PDF_W - PDF_M, PDF_H - 46, 13, f"{KIND_NAME.get(kind, kind)} · Rang {rank}", gray=0.4, right=True)
+            first = next((loaded[pl][2][f"{kind}-{view}-{mode}"] for pl in loaded for mode in MODES if f"{kind}-{view}-{mode}" in loaded[pl][2]), None)
+            page.text(PDF_M, PDF_H - 70, 10, f"{kind}-{view} · {first['source']} · {' '.join(first['launch'][1:])}", gray=0.4)
+            page.text(PDF_M, 14, 9, stand, gray=0.5)
+            page.text(PDF_W - PDF_M, 14, 9, f"Seite {len(pages) + 1}", gray=0.5, right=True)
+            # Spaltenbreite je Plattform: alle Bilder einer Zeile gleich hoch, beide Zeilen gleich
+            ar = {}
+            for pl in PLAT_NAME:
+                sizes = [s["pixels"] for mode in MODES if pl in loaded and (s := loaded[pl][2].get(f"{kind}-{view}-{mode}")) and s.get("pixels") and s["pixels"][1]]
+                ar[pl] = max(w / h for w, h in sizes) if sizes else PDF_AR_MISSING
+            top, bottom = PDF_H - 86, 34
+            row_h = (top - bottom - PDF_GAP) / 2
+            h = min(row_h - 18, (PDF_W - 2 * PDF_M - 2 * PDF_GAP) / sum(ar.values()))
+            x0 = PDF_M + (PDF_W - 2 * PDF_M - (sum(ar.values()) * h + 2 * PDF_GAP)) / 2
+            for r, mode in enumerate(MODES):
+                y_top = top - r * (row_h + PDF_GAP)
+                x = x0
+                for pl in PLAT_NAME:
+                    w = ar[pl] * h
+                    page.text(x, y_top - 12, 11, f"{PLAT_NAME[pl]} · {MODE_NAME[mode]}", gray=0.35)
+                    shot = loaded[pl][2].get(f"{kind}-{view}-{mode}") if pl in loaded else None
+                    if shot:
+                        key = jpg(pl, shot)
+                        _, iw, ih = images[key]
+                        dw, dh = (w, w * ih / iw) if w * ih / iw <= h else (h * iw / ih, h)
+                        page.image(key, x, y_top - 18 - dh, dw, dh)
+                    else:
+                        page.box(x, y_top - 18 - h, w, h, dash=True)
+                        reason = why(row, pl, loaded[pl][3].get(f"{kind}-{view}-{mode}") if pl in loaded else None)
+                        for i, line in enumerate(pdf_wrap(reason, 12, w - 24)):  # linksbündig: die Breite ist nur geschätzt, Zentrieren säße schief
+                            page.text(x + 12, y_top - 18 - 24 - i * 15, 12, line, gray=0.4)
+                    x += w + PDF_GAP
+            pages.append(page)
+        if not pages:
+            sys.exit("keine Bilder in den Läufen")
+        pdf_write(out, pages, images)
+    print(out)
+    return len(pages)
+
+
 def serve(port, passthrough, root=None, open_page=False):
     root = os.path.abspath(root or os.path.join(ROOT, "build/ui-shots"))
     os.makedirs(root, exist_ok=True)
@@ -615,7 +877,7 @@ def serve(port, passthrough, root=None, open_page=False):
     lock, box = threading.Lock(), {}
 
     def rebuild():
-        dirs = [os.path.join(root, n) for n in ("macos", "iphone", "ipad") if os.path.isfile(os.path.join(root, n, "manifest.json"))]
+        dirs = [os.path.join(root, n) for n in ("macos", "ipad", "iphone") if os.path.isfile(os.path.join(root, n, "manifest.json"))]
         try:
             index(dirs, os.path.join(root, "index.html"), empty_ok=True)
         except (SystemExit, Exception) as e:  # eine kaputte Tabelle darf weder den Server noch einen Lauf beenden
@@ -699,6 +961,24 @@ def serve(port, passthrough, root=None, open_page=False):
                             p.send_signal(signal.SIGINT)
                     status = dict(job)
                 return self.reply(200, status)
+            if url.path == "/api/pdf":
+                with lock:
+                    if job["running"] or box.get("pdf"):
+                        return self.reply(409, {"error": "ein Lauf oder ein PDF ist noch in Arbeit"})
+                    box["pdf"] = True
+                try:
+                    dirs = [os.path.join(root, n) for n in TABLE_NAME if os.path.isfile(os.path.join(root, n, "manifest.json"))]
+                    files = []
+                    for name, max_px, quality, label in PDF_PROFILES:
+                        out = os.path.join(root, name)
+                        pages = pdf(dirs, out, max_px, quality)
+                        files.append({"url": name, "label": label, "pages": pages, "bytes": os.path.getsize(out)})
+                    return self.reply(200, {"files": files})
+                except (SystemExit, Exception) as e:  # kein Lauf, kein sips …: als Text zurück, der Server läuft weiter
+                    return self.reply(500, {"error": str(e.code if isinstance(e, SystemExit) else e)})
+                finally:
+                    with lock:
+                        box["pdf"] = False
             q = urllib.parse.parse_qs(url.query)
             platform, only = q.get("platform", [""])[0], q.get("only", [""])[0]
             platforms = list(TABLE_NAME) if platform == "all" else [platform]
@@ -708,7 +988,7 @@ def serve(port, passthrough, root=None, open_page=False):
             if not todo:
                 return self.reply(404, {"error": "keine passende Zeile"})
             with lock:
-                if job["running"]:
+                if job["running"] or box.get("pdf"):  # während das PDF entsteht, dürfen keine Bilder ersetzt werden
                     return self.reply(409, dict(job))
                 box["cancel"] = False
                 box["p"] = None
@@ -737,6 +1017,7 @@ def serve(port, passthrough, root=None, open_page=False):
 
 
 def main():
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # aus dem Hintergrund (`&`) gestartet wäre SIGINT sonst ignoriert: Abbrechen ginge nicht
     if len(sys.argv) > 1 and sys.argv[1] == "serve":
         ap = argparse.ArgumentParser(prog="ui-shots.py serve")
         ap.add_argument("--port", type=int, default=8765)
@@ -745,9 +1026,28 @@ def main():
         ap.add_argument("--bin")
         ap.add_argument("--device")
         ap.add_argument("--app")
+        ap.add_argument("--orientation", choices=("landscape", "portrait"))
         a = ap.parse_args(sys.argv[2:])
-        extra = [x for k, v in (("--bin", a.bin), ("--device", a.device), ("--app", a.app)) if v for x in (k, v)]
+        extra = [x for k, v in (("--bin", a.bin), ("--device", a.device), ("--app", a.app), ("--orientation", a.orientation)) if v for x in (k, v)]
         sys.exit(serve(a.port, extra, a.dir, a.open))
+    if len(sys.argv) > 1 and sys.argv[1] == "site":  # Werbe-Screenshots für README und Website: scripts/site_shots.py
+        spec = importlib.util.spec_from_file_location("site_shots", os.path.join(ROOT, "scripts/site_shots.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.exit(mod.main(sys.argv[2:], prog="ui-shots.py site"))
+    if len(sys.argv) > 1 and sys.argv[1] == "pdf":
+        ap = argparse.ArgumentParser(prog="ui-shots.py pdf")
+        ap.add_argument("dirs", nargs="*")
+        ap.add_argument("--out")
+        ap.add_argument("--max-px", type=int, help="lange Bildseite höchstens so viele Pixel (Standard 1800; auf der Seite sind die Bilder etwa 380 pt hoch)")
+        ap.add_argument("--quality", type=int, help="JPEG-Qualität 1–100 (Standard 92)")
+        a = ap.parse_args(sys.argv[2:])
+        if a.out or a.max_px or a.quality:  # eigene Werte: eine Datei
+            pdf(a.dirs or None, a.out, a.max_px or 1800, a.quality or 92)
+        else:  # ohne Angaben dieselben zwei Dateien wie der Knopf
+            for name, max_px, quality, _ in PDF_PROFILES:
+                pdf(a.dirs or None, os.path.join(ROOT, "build/ui-shots", name), max_px, quality)
+        sys.exit(0)
     if len(sys.argv) > 1 and sys.argv[1] in ("index", "compare"):
         ap = argparse.ArgumentParser(prog=f"ui-shots.py {sys.argv[1]}")
         if sys.argv[1] == "index":
@@ -771,6 +1071,8 @@ def main():
     ap.add_argument("--height", type=int, default=900)
     ap.add_argument("--device", help="iPhone/iPad: Name oder UDID des Simulators")
     ap.add_argument("--app", help="iPhone/iPad: fertig gebautes GiroCrab.app mit der Bundle-ID " + APP_ID)
+    ap.add_argument("--orientation", choices=("landscape", "portrait"), default="landscape",
+                    help="iPad: Ausrichtung (Standard: Querformat, mit einem Bild-Build nur dieser Ausrichtung; iPhone bleibt hoch)")
     ap.add_argument("--wait", type=float, default=40, help="iPhone/iPad: höchstens so viele Sekunden bis der Bildschirm stabil ist")
     args = ap.parse_args()
     sys.exit(capture(args.platform, args))

@@ -328,11 +328,19 @@ fn field_for(header: &str) -> Option<Field> {
         | "empfaengerauftraggeber"
         | "payee"
         | "counterparty"
-        | "payer" => Field::Name,
+        | "payer"
+        // VIMpay: „Absender / Empfänger“, „IBAN des Absenders / Empfängers“.
+        | "absenderempfänger"
+        | "absenderempfaenger" => Field::Name,
         "verwendungszweck" | "purpose" | "zweck" | "reference" => Field::Purpose,
-        "konto" | "iban" | "account" | "kontonummer" | "accountnumber" | "gegenkonto" => {
-            Field::Iban
-        }
+        "konto"
+        | "iban"
+        | "account"
+        | "kontonummer"
+        | "accountnumber"
+        | "gegenkonto"
+        | "ibandesabsendersempfängers"
+        | "ibandesabsendersempfaengers" => Field::Iban,
         "bank" | "bic" | "blz" | "bankcode" | "bankleitzahl" => Field::Bic,
         "betrag" | "amount" | "umsatz" | "value" => Field::Amount,
         "währung" | "waehrung" | "currency" => Field::Currency,
@@ -1933,10 +1941,26 @@ fn take_over(
     Ok(())
 }
 
+/// The bank row `?1` if it is live and untouched by the user: no manual category, note,
+/// check mark, splits, loan assignment, documents or linked receipts. Only such a row may
+/// give way to the MoneyMoney row it duplicates. Its tags do not count: rules stamp
+/// them like an edit (`tag_by_rules`), so they go over to the row that stays. A loan link the loan's match
+/// rule made is no edit; the user's own (`manual`, `excluded`) is.
+const UNTOUCHED_BANK_ROW_SQL: &str =
+    "SELECT account_id, external_id, counterparty_iban, booking_text FROM transactions
+      WHERE id = ?1
+        AND deleted_ms IS NULL AND category_source != 'manual' AND checked = 0 AND trim(note) = ''
+        AND NOT EXISTS (SELECT 1 FROM loan_links k
+                         WHERE k.transaction_id = transactions.id AND k.source != 'rule')
+        AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = transactions.id)
+        AND NOT EXISTS (SELECT 1 FROM booking_documents d WHERE d.booking_id = transactions.id)
+        AND NOT EXISTS (SELECT 1 FROM document_links l
+                         WHERE l.booking_id = transactions.id AND l.deleted_ms IS NULL)";
+
 /// Re-sync repair: the bank booking `bank_id` is stored (old duplicate) while its
-/// MoneyMoney twin is still un-adopted. If the bank row is untouched (no manual category,
-/// note, check mark, splits, documents or linked receipts) it is removed and the rich
-/// MoneyMoney row takes over its external id. Returns true when merged.
+/// MoneyMoney twin is still un-adopted. If the bank row is untouched
+/// ([`UNTOUCHED_BANK_ROW_SQL`]) it is removed and the rich MoneyMoney row takes over its
+/// external id. Returns true when merged.
 pub(crate) fn merge_synced_twin(
     conn: &Connection,
     bank_id: i64,
@@ -1947,16 +1971,10 @@ pub(crate) fn merge_synced_twin(
     purpose: &str,
 ) -> CoreResult<bool> {
     let bank: Option<(i64, String, String, String)> = conn
-        .prepare_cached(
-            "SELECT account_id, external_id, counterparty_iban, booking_text FROM transactions
-              WHERE id = ?1
-                AND deleted_ms IS NULL AND category_source != 'manual' AND checked = 0 AND trim(note) = ''
-                AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = transactions.id)
-                AND NOT EXISTS (SELECT 1 FROM booking_documents d WHERE d.booking_id = transactions.id)
-                AND NOT EXISTS (SELECT 1 FROM document_links l
-                                 WHERE l.booking_id = transactions.id AND l.deleted_ms IS NULL)",
-        )?
-        .query_row([bank_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .prepare_cached(UNTOUCHED_BANK_ROW_SQL)?
+        .query_row([bank_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
         .optional()?;
     let Some((account_id, external_id, bank_iban, bank_text)) = bank else {
         return Ok(false);
@@ -1974,6 +1992,9 @@ pub(crate) fn merge_synced_twin(
     else {
         return Ok(false);
     };
+    if !loan_link_kept(conn, bank_id, mm_id)? {
+        return Ok(false);
+    }
     // The twin continues under the bank's external id; the deleted copy
     // keeps the twin's old MoneyMoney id as a tombstone, so another device
     // still holding that row deletes it on merge. (account, external_id) is
@@ -1999,7 +2020,55 @@ pub(crate) fn merge_synced_twin(
         params![bank_id, mm_ext],
     )?;
     crate::document_links::hand_over(conn, bank_id, mm_id)?;
+    crate::tags::hand_over_tags(conn, bank_id, mm_id)?;
     crate::sync_merge::soft_delete_booking(conn, bank_id)?;
+    Ok(true)
+}
+
+/// A loan link of the bank row `dup` survives its removal only when `keep` is linked to
+/// the same loan: a loan rule may match the bank's text of `dup` alone (the MoneyMoney
+/// row keeps its own purpose), and the payment would drop out of the loan balance.
+/// An `excluded` link of `keep` to that loan does not count: it takes the payment out
+/// of the balance. Links the user set already keep `dup` ([`UNTOUCHED_BANK_ROW_SQL`]).
+fn loan_link_kept(conn: &Connection, dup: i64, keep: i64) -> CoreResult<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT NOT EXISTS (SELECT 1 FROM loan_links d
+                                 WHERE d.transaction_id = ?1
+                                   AND NOT EXISTS (SELECT 1 FROM loan_links k
+                                                    WHERE k.transaction_id = ?2
+                                                      AND k.loan_account_id = d.loan_account_id
+                                                      AND k.source != 'excluded'))",
+        )?
+        .query_row([dup, keep], |r| r.get(0))?)
+}
+
+/// Repair of a bank booking `dup_id` that a fetch stored a second time beside the
+/// adopted MoneyMoney row `keep_id`, which already holds the bank's id. An untouched copy
+/// ([`UNTOUCHED_BANK_ROW_SQL`]) hands its refund pairing, receipt links and tags to `keep_id` and
+/// is soft-deleted under its own id, so a fetch that computes that id again finds it
+/// deleted. A loan link the loan's match rule made goes with it; one the user set keeps
+/// the copy ([`UNTOUCHED_BANK_ROW_SQL`]), as does a refund pairing that has no part of the
+/// same amount on `keep_id` to go to ([`crate::refunds::fold_keeps_pairings`]). Returns
+/// true when the copy was removed.
+pub(crate) fn drop_untouched_duplicate(
+    conn: &Connection,
+    dup_id: i64,
+    keep_id: i64,
+) -> CoreResult<bool> {
+    if !conn
+        .prepare_cached(UNTOUCHED_BANK_ROW_SQL)?
+        .exists([dup_id])?
+        || !loan_link_kept(conn, dup_id, keep_id)?
+        || !crate::refunds::fold_keeps_pairings(conn, dup_id, keep_id)?
+    {
+        return Ok(false);
+    }
+    // untouched: the copy has no splits
+    crate::refunds::fold_booking(conn, dup_id, keep_id, true, false)?;
+    crate::document_links::hand_over(conn, dup_id, keep_id)?;
+    crate::tags::hand_over_tags(conn, dup_id, keep_id)?;
+    crate::sync_merge::soft_delete_booking(conn, dup_id)?;
     Ok(true)
 }
 
@@ -2435,6 +2504,23 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         assert_eq!((r[0].amount_cents, r[0].note.as_str()), (-123_456, "hi"));
         let tab = "Buchungstag\tBetrag\tName\n03.02.2023\t-5,00\tX\n";
         assert_eq!(parse_export(tab.as_bytes()).unwrap()[0].amount_cents, -500);
+    }
+
+    #[test]
+    fn csv_vimpay_export_keeps_counterparty_and_iban() {
+        // Latin-1 wie die App ihn exportiert; Kartenzahlungen ohne Gegenpartei.
+        let text = "Datum;Kontoinhaber;Verwendungszweck;Absender / Empfänger;IBAN des Absenders / Empfängers;Betrag;Währung\n\
+            01.12.2026;Erika Mustermann;Umbuchung;Erika Mustermann;DE89 3704 0044 0532 0130 00;1.500,00;EUR\n\
+            30.11.2026;Erika Mustermann;ALDI SUED - Groebenzell, DEU;;;-139,07;EUR\n";
+        let latin1: Vec<u8> = text.chars().map(|c| c as u32 as u8).collect();
+        let rows = parse_export(&latin1).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "Erika Mustermann");
+        assert_eq!(rows[0].iban, "DE89370400440532013000");
+        assert_eq!(rows[0].amount_cents, 150_000);
+        assert_eq!(rows[1].name, "");
+        assert_eq!(rows[1].purpose, "ALDI SUED - Groebenzell, DEU");
+        assert_eq!(rows[1].booking_date, "2026-11-30");
     }
 
     #[test]

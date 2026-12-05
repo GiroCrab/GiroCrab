@@ -62,7 +62,7 @@ Die Zuordnung liegt im Kern (`institutions::security_logo_domain`, FFI `security
 dasselbe Verzeichnis wie die Händler (`merchants.tsv`). Reihenfolge:
 
 1. **ISIN oder WKN** einer Zeile des Händlerverzeichnisses (ETF, Emittent, Aktie).
-2. **ISIN** in `securities.tsv`: eine Zeile je Wertpapier mit der Website des Unternehmens (`girocrab-core/data/`, nach ISIN
+2. **ISIN** (oder, wenn das Depot keine liefert wie bei comdirect, die 6-stellige **WKN**) in `securities.tsv`: eine Zeile je Wertpapier mit der Website des Unternehmens oder des ETF-Anbieters (`girocrab-core/data/`, nach ISIN
    sortiert, nur Hostnamen). Ein exakter Treffer ohne Suchwörter, sie erfasst also nie einen Buchungstext. Die Datei steckt in der App,
    es wird nichts nachgeladen. Sie wird von Hand gepflegt (siehe unten).
 3. **Name der Position**, wie ein Buchungstext verglichen: „iShares Core MSCI World UCITS ETF (Acc)“ trifft die ETF-Zeile,
