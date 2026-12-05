@@ -62,7 +62,8 @@ and `migrate` runs the missing ones in a single transaction.
 | 55 | crypto purchase prices unrounded (#1836): `crypto_positions.purchase_price_eur` (filled from the whole cents of `purchase_price_cents`, which is no longer read). |
 | 56 | `accounts.credit_limit_cents`: credit line a card issuer reports, device-local (#1143) |
 | 57 | loan links on split parts (#2345): `loan_links.part_uuid` (`''` = whole booking), `updated_ms` sync stamp, primary key `(transaction_id, part_uuid)` |
-| 58+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 58 | repair (#2610): like 50 for the pairs it missed because the MT940 row carries the SEPA purpose code in front of its purpose (`OTHR text`, camt: `text` with `purpose_code` `OTHR`, #2278). Only pairs whose purposes match once that code is removed; two real, identical bookings with the same purpose stay (#2404). No tables change. |
+| 59+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 
