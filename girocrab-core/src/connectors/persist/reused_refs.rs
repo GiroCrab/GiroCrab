@@ -189,6 +189,10 @@ pub(super) fn separate_reused_camt_refs(
         // includes soft-deleted accounts, like the account lookup of `store_fetch`
         "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
     )?;
+    let mut stored_ids = tx.prepare_cached(
+        "SELECT counterparty_iban, end_to_end_id, mandate_id, creditor_id
+           FROM transactions WHERE account_id = ?1 AND external_id = ?2",
+    )?;
     let mut stored = tx.prepare_cached(
         "SELECT id, booking_date, amount_cents, purpose, counterparty, import_fp != '', deleted_ms IS NULL,
                 counterparty_iban, end_to_end_id, mandate_id, creditor_id
@@ -337,12 +341,10 @@ pub(super) fn separate_reused_camt_refs(
                         first.insert(key, (fetched, ids.clone()));
                         false
                     }
-                    // also with the same content: an adopted MoneyMoney row that names another
-                    // counterparty IBAN or SEPA reference is another payment
-                    (Some(row), _)
-                        if fetched.differs(&row.content)
-                            || (row.imported && row.ids.conflict(&ids)) =>
-                    {
+                    // also with the same content: a stored row that names another counterparty
+                    // IBAN or SEPA reference is another payment (#2585); refreshing it would
+                    // turn it into this one
+                    (Some(row), _) if fetched.differs(&row.content) || row.ids.conflict(&ids) => {
                         displaced.push((key.0, key.1, row));
                         true
                     }
@@ -355,18 +357,30 @@ pub(super) fn separate_reused_camt_refs(
         };
         if other {
             let (account_ref, external_id, content) = delivery;
-            t.external_id = separated
-                .entry((account_ref, external_id, content, content_id))
-                .or_insert_with_key(|(account_ref, _, content, content_id)| {
-                    parsed
-                        .get_mut(&(account_ref.clone(), content.clone()))
-                        .and_then(|list| {
-                            let i = list.iter().position(|(_, other)| !ids.conflict(other))?;
-                            Some(list.remove(i).0)
-                        })
-                        .unwrap_or_else(|| content_id.clone())
-                })
-                .clone();
+            let key = (account_ref, external_id, content, content_id);
+            if !separated.contains_key(&key) {
+                let parser_id = parsed
+                    .get_mut(&(key.0.clone(), key.2.clone()))
+                    .and_then(|list| {
+                        let i = list.iter().position(|(_, other)| !ids.conflict(other))?;
+                        Some(list.remove(i).0)
+                    });
+                let id = match parser_id {
+                    Some(id) => id,
+                    None => {
+                        let account_id = account_ids.get(&key.0).copied().flatten();
+                        let used = |id: &str| {
+                            separated.iter().any(|((a, ..), v)| a == &key.0 && v == id)
+                                || parsed
+                                    .get(&(key.0.clone(), key.2.clone()))
+                                    .is_some_and(|l| l.iter().any(|(p, _)| p == id))
+                        };
+                        stored_content_id(&mut stored_ids, account_id, t, &ids, &key.3, used)?
+                    }
+                };
+                separated.insert(key.clone(), id);
+            }
+            t.external_id = separated[&key].clone();
         }
     }
     drop_copies_of_adopted(tx, transactions, &adopted)?;
@@ -442,6 +456,56 @@ pub(super) fn separate_reused_camt_refs(
         }
     }
     Ok(())
+}
+
+/// More identical payments under one reused reference than this are not looked up.
+const STORED_SCAN: u32 = 16;
+
+/// The content id of a booking separated from a reused reference (#2585). Counting
+/// alone depends on which identical payments a fetch delivers: a later fetch that
+/// leaves one out gives the next payment the id an earlier fetch stored for another.
+/// So the id a row of this payment is stored under comes first (same counterparty
+/// IBAN and SEPA references). Otherwise the counted id, unless a row naming other
+/// references holds it or this fetch already gave it out: then the next free one.
+fn stored_content_id(
+    stored_ids: &mut rusqlite::CachedStatement<'_>,
+    account_id: Option<i64>,
+    t: &RemoteTransaction,
+    ids: &Ids,
+    counted: &str,
+    used: impl Fn(&str) -> bool,
+) -> CoreResult<String> {
+    let Some(account_id) = account_id else {
+        return Ok(counted.to_string());
+    };
+    let mut ids_at = |id: &str| -> CoreResult<Option<Ids>> {
+        Ok(stored_ids
+            .query_row(params![account_id, id], |r| {
+                Ok(Ids {
+                    iban: r.get(0)?,
+                    end_to_end: r.get(1)?,
+                    mandate: r.get(2)?,
+                    creditor: r.get(3)?,
+                })
+            })
+            .optional()?)
+    };
+    for n in 0..STORED_SCAN {
+        let id = t.content_id(n);
+        if !used(&id) && ids_at(&id)?.is_some_and(|row| row.same(ids)) {
+            return Ok(id);
+        }
+    }
+    if !used(counted) && !ids_at(counted)?.is_some_and(|row| row.conflict(ids)) {
+        return Ok(counted.to_string());
+    }
+    for n in 0..STORED_SCAN {
+        let id = t.content_id(n);
+        if !used(&id) && ids_at(&id)?.is_none() {
+            return Ok(id);
+        }
+    }
+    Ok(counted.to_string())
 }
 
 /// A fetch before this check took an adopted MoneyMoney row for another booking under

@@ -703,6 +703,54 @@ fn reference_comes_back_although_another_account_separated_the_same_content() {
     assert_eq!(ext_ids(&v).len(), 4);
 }
 
+/// #2585: identical payments under one reused reference, told apart by their
+/// end-to-end reference. A later fetch that leaves the first one out must not
+/// give the new payment the id stored for another.
+#[test]
+fn payment_left_out_by_a_later_fetch_does_not_hide_a_new_one() {
+    let (v, conn) = setup();
+    let fee = |e2e: &str| RemoteTransaction {
+        purpose: "Entgelt".into(),
+        external_id: "camt:REF1".into(),
+        end_to_end_id: e2e.into(),
+        ..tx("2026-12-02", -500, "Bank")
+    };
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![fee("B"), fee("C")]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 2);
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![fee("C"), fee("D")]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 1, "D is new, C is known");
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![fee("B"), fee("C"), fee("D")]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare("SELECT end_to_end_id FROM transactions ORDER BY end_to_end_id")
+        .unwrap();
+    let e2e: Vec<String> = st
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(e2e, ["B", "C", "D"]);
+}
+
 #[test]
 fn reference_of_a_stored_booking_keeps_the_new_one() {
     let (v, conn) = setup();
