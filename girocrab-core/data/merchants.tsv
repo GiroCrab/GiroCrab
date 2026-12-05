@@ -27,9 +27,9 @@ deutsche-post	Deutsche Post / DHL	deutsche post| dhl 	OnlineShop	bag	#FFCC00	dhl
 # --- ETFs, crypto, stocks (savings plans) ---
 etf-core-msci-world	iShares Core MSCI World	core msci world|msci world usd	Etf	chart.line.uptrend.xyaxis	#1A1A1A	ishares.com	IE00B4L5Y983	A0RPWH
 etf-core-msci-em-imi	iShares Core MSCI EM IMI	core msci em imi|msci em imi	Etf	chart.line.uptrend.xyaxis	#1A1A1A	ishares.com	IE00BKM4GZ66	A111X9
-etf-core-stoxx-600	Amundi Core STOXX Europe 600	core stoxx europe 600|stoxx europe 600	Etf	chart.line.uptrend.xyaxis	#0F2B5B	amundi.de	LU0908500753	LYX0Q0
+etf-core-stoxx-600	Amundi Core STOXX Europe 600	core stoxx europe 600|stoxx europe 600	Etf	chart.line.uptrend.xyaxis	#0F2B5B	amundi.com	LU0908500753	LYX0Q0
 etf-ftse-india	Franklin FTSE India	ftse india	Etf	chart.line.uptrend.xyaxis	#2A5CAA	franklintempleton.de	IE00BHZRQZ17	A2PB5L
-etf-ai-big-data	Xtrackers AI & Big Data	ai & big data|ai and big data|artificial intelligence & big data	Etf	chart.line.uptrend.xyaxis	#0B7FAB	dws.com	IE00BGV5VN51	A2N6LC
+etf-ai-big-data	Xtrackers AI & Big Data	ai & big data|ai and big data|artificial intelligence & big data	Etf	chart.line.uptrend.xyaxis	#0B7FAB	deutsche-am.com	IE00BGV5VN51	A2N6LC
 etf-ftse-all-world	Vanguard FTSE All-World	ftse all-world|ftse all world	Etf	chart.line.uptrend.xyaxis	#96151D	de.vanguard	IE00BK5BQT80	A2PKXG
 etf-core-sp500	iShares Core S&P 500	core s&p 500|s&p 500	Etf	chart.line.uptrend.xyaxis	#1A1A1A	ishares.com	IE00B5BMR087	A0YEDG
 crypto-bitcoin	Bitcoin	bitcoin| btc 	Crypto	bitcoinsign.circle	#F7931A	bitcoin.org
@@ -39,9 +39,20 @@ stock-bayer	Bayer	bayer |de000bay0017|bay001	Stock	chart.bar	#10384F	bayer.com	D
 # --- ETF issuers / brokers ---
 ishares	iShares	ishares	EtfIssuer	chart.line.uptrend.xyaxis	#1A1A1A	ishares.com
 blackrock	BlackRock	blackrock	EtfIssuer	chart.line.uptrend.xyaxis	#000000	blackrock.com
-xtrackers	Xtrackers	xtrackers	EtfIssuer	chart.line.uptrend.xyaxis	#0B7FAB	dws.com
+xtrackers	Xtrackers	xtrackers|levler	EtfIssuer	chart.line.uptrend.xyaxis	#0B7FAB	deutsche-am.com
 vanguard	Vanguard	vanguard	EtfIssuer	chart.line.uptrend.xyaxis	#96151D	de.vanguard
-amundi	Amundi	amundi	EtfIssuer	chart.line.uptrend.xyaxis	#0F2B5B	amundi.de
+amundi	Amundi	amundi|lyxor	EtfIssuer	chart.line.uptrend.xyaxis	#0F2B5B	amundi.com
+spdr	SPDR (State Street)	spdr|state street global	EtfIssuer	chart.line.uptrend.xyaxis	#005EB8	ssga.com
+invesco	Invesco	invesco	EtfIssuer	chart.line.uptrend.xyaxis	#0033A0	invesco.com
+vaneck	VanEck	vaneck	EtfIssuer	chart.line.uptrend.xyaxis	#003A70	vaneck.eu
+wisdomtree	WisdomTree	wisdomtree	EtfIssuer	chart.line.uptrend.xyaxis	#00A3E0	wisdomtree.eu
+franklin-etf	Franklin Templeton	franklin templeton|franklin ftse|franklin global|franklin european|franklin msci|franklin s&p	EtfIssuer	chart.line.uptrend.xyaxis	#0F4C81	franklintempleton.de
+globalx	Global X	global x	EtfIssuer	chart.line.uptrend.xyaxis	#1C1C1C	globalxetfs.eu
+deka-etf	Deka	 deka 	EtfIssuer	chart.line.uptrend.xyaxis	#E4002B	deka.de
+ubs-etf	UBS	ubs etf|ubs core|ubs msci|ubs (lux)|ubs (irl)	EtfIssuer	chart.line.uptrend.xyaxis	#E60000	ubs.com
+bnp-easy	BNP Paribas Easy	bnp paribas easy|bnp paribas etf	EtfIssuer	chart.line.uptrend.xyaxis	#00915A	bnpparibas-am.com
+jpm-etf	JPMorgan ETFs	jpmorgan etf|jpmorgan betabuilders|jpmorgan usd|jpmorgan global|jpmorgan us |jpmorgan eur|jpmorgan nasdaq|jpmorgan carbon	EtfIssuer	chart.line.uptrend.xyaxis	#5A3E2B	jpmorgan.com
+dimensional	Dimensional	dimensional	EtfIssuer	chart.line.uptrend.xyaxis	#1B365D	dimensional.com
 trade-republic	Trade Republic	trade republic	Broker	chart.line.uptrend.xyaxis.circle	#111111	traderepublic.com
 finpension	finpension	finpension	Broker	chart.line.uptrend.xyaxis.circle	#1A2B4C	finpension.ch
 
