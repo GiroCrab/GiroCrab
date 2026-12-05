@@ -12,6 +12,9 @@ struct ToolbarCustomizeSheet: View {
     /// The list order, hidden buttons included: kept here so that unchecking a button does not move its row.
     @State private var rows = ToolbarLayoutStore.shared.layout.listRows(oneGroup: !Self.twoGroups)
 
+    /// Left edge of the texts above and below the list: where the list's own checkboxes start.
+    private static let edge: CGFloat = 16
+
     /// Before macOS 26 the toolbar has no flexible spacer: one group, no „Flexibler Zwischenraum“ row.
     private static var twoGroups: Bool {
         if #available(macOS 26, *) { return true }
@@ -22,14 +25,18 @@ struct ToolbarCustomizeSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Symbolleiste anpassen")
                 .appFont(.headline)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, Self.edge)
                 .padding(.top, 16)
                 .padding(.bottom, 6)
             // fixed in the middle of the bar: not a row of the list
             Toggle("Ansichtsfilter in der Mitte anzeigen", isOn: $store.layout.showsScope)
                 .appFont(.body)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, Self.edge)
                 .padding(.vertical, 6)
+            Toggle("Buchungsart-Filter in der Mitte anzeigen", isOn: $store.layout.showsDirection)
+                .appFont(.body)
+                .padding(.horizontal, Self.edge)
+                .padding(.bottom, 6)
             List {
                 ForEach(rows, id: \.self) { row in
                     Group {
@@ -59,7 +66,7 @@ struct ToolbarCustomizeSheet: View {
                 .appFont(.caption)
                 .foregroundStyle(Theme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, Self.edge)
                 .padding(.vertical, 10)
             Divider()
             HStack {
@@ -75,7 +82,7 @@ struct ToolbarCustomizeSheet: View {
             .padding(16)
         }
         // room for every row at once (13 at most) without scrolling
-        .frame(width: 400 * textScale, height: CGFloat(rows.count + 1) * 25 * textScale + 180)
+        .frame(width: 400 * textScale, height: CGFloat(rows.count + 1) * 25 * textScale + 210)
     }
 
     /// „Nach oben“, „Nach unten“ and the side switch: in the context menu (disabled where they do nothing) and as
@@ -111,7 +118,7 @@ struct ToolbarCustomizeSheet: View {
     }
 
     private func apply(shown: Set<ToolbarLayout.Item>) {
-        store.arrange(.from(rows: rows, shown: shown, showsScope: store.layout.showsScope))
+        store.arrange(.from(rows: rows, shown: shown, showsScope: store.layout.showsScope, showsDirection: store.layout.showsDirection))
     }
 }
 

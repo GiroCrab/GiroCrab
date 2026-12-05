@@ -2212,11 +2212,14 @@ struct MainToolbar: ViewModifier {
         #else
         let layout = ToolbarLayoutStore.shared.layout
         content.toolbar {
-            // one centred item: two separate ones touch and read as a single segmented control
-            ToolbarItem(placement: .principal) {
-                HStack(spacing: 12) {
-                    if layout.showsScope { ScopeToolbarControl() }
-                    DirectionToolbarControl()
+            // one centred item: two separate ones touch and read as a single segmented control.
+            // Without a filter there is no item at all: an empty one still keeps the buttons from the left edge (#2558)
+            if layout.showsScope || layout.showsDirection {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 12) {
+                        if layout.showsScope { ScopeToolbarControl() }
+                        if layout.showsDirection { DirectionToolbarControl() }
+                    }
                 }
             }
             if #available(macOS 26, *) {

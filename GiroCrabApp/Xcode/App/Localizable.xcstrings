@@ -10184,6 +10184,17 @@
         }
       }
     },
+    "Buchungsart-Filter in der Mitte anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Transaction Type Filter in the Middle"
+          }
+        }
+      }
+    },
     "Buchungsdichte" : {
       "extractionState" : "manual",
       "localizations" : {
