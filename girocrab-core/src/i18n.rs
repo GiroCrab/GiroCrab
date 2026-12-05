@@ -2088,6 +2088,7 @@ fn english(de: &str) -> Option<&'static str> {
             "The name is too long (at most {0} characters)."
         }
         "Ungültiges Stichtagsdatum." => "Invalid balance date.",
+        "Ungültiges Ende der Zinsbindung." => "Invalid end of the fixed interest rate.",
         "Der Stichtag darf nicht in der Zukunft liegen." => {
             "The balance date can't be in the future."
         }
@@ -2095,6 +2096,12 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Kreditbetrag muss größer als 0 sein." => "The loan amount must be greater than 0.",
         "Der Zinssatz muss zwischen 0 und 30 % liegen." => {
             "The interest rate must be between 0 and 30 %."
+        }
+        "Der Tilgungssatz muss zwischen 0 und 30 % liegen." => {
+            "The repayment rate must be between 0 and 30 %."
+        }
+        "Die Zinsbindung darf nicht vor dem Start enden." => {
+            "The fixed rate can't end before the start."
         }
         "Darlehen {0}" => "loan {0}",
         "Teilbuchung {0}" => "split part {0}",

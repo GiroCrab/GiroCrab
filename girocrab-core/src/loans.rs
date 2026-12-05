@@ -24,6 +24,11 @@ use crate::schema::has_table;
 use crate::search_expr::SearchExpr;
 use crate::vault::{LIVE_BOOKINGS_SQL, Vault, sql_int_list};
 
+mod plan;
+#[cfg(test)]
+mod plan_tests;
+pub use plan::{LoanSchedule, LoanScheduleInput, LoanSchedulePeriod, loan_schedule_for};
+
 pub(crate) const LOAN_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS loan_terms (
     account_id           INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
