@@ -1065,7 +1065,8 @@ struct SplitSheet: View {
 
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
-    private var stacked: Bool { sizeClass == .compact }
+    /// iPhone only: a narrow iPad window (Slide Over, Split View) is compact too but keeps the one-line rows.
+    private var stacked: Bool { sizeClass == .compact && UIDevice.current.userInterfaceIdiom == .phone }
     #else
     private var stacked: Bool { false }
     #endif
