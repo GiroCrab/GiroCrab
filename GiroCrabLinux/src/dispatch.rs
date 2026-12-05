@@ -309,6 +309,19 @@ fn set_connection_account_choices(v: &Arc<Vault>, a: &Value) -> R {
     ok(())
 }
 
+/// ConnectionEditSheet › „Historie neu aufbauen …“: `vault_identity` (`refund_vault_identity`
+/// when the user confirmed) binds the reset to that vault, so a request that reaches the worker
+/// after a lock or switch cannot reset a login with the same id in the vault now in front.
+fn reset_trade_republic_history(v: &Vault, a: &Value) -> R {
+    let identity: String = arg(a, "vault_identity")?;
+    if !is_pinned_vault(v, &identity) {
+        return Err(crate::i18n::tr("Tresor ist gesperrt"));
+    }
+    v.reset_trade_republic_history(arg(a, "connection_id")?)
+        .map_err(|e| e.to_string())?;
+    ok(())
+}
+
 /// Largest Finpension export read (a CSV/JSON of holdings and cash bookings is far smaller).
 const MAX_FINPENSION_FILE: u64 = 32 * 1024 * 1024;
 
@@ -837,6 +850,8 @@ fn call(method: &str, a: &Value) -> R {
         "set_connection_account_choices" => set_connection_account_choices(&vault()?, a),
         // Finpension export (#975), a local file: no login, no network
         "import_finpension_file" => import_finpension_file(&vault()?, a),
+        // Trade Republic: the next syncs read the history again
+        "reset_trade_republic_history" => reset_trade_republic_history(&*vault()?, a),
         // catalog / directory (free functions of the core)
         "bank_catalog" => ok(girocrab_core::bank_catalog()),
         "fints_presets" => ok(girocrab_core::connectors::fints_presets::fints_presets()),
@@ -2079,8 +2094,6 @@ vault_methods! {
     update_bank_connection(connection_id, display_name, login_name)
     set_connection_pin(connection_id, pin) connection_status(connection_id)
     clear_connection_session(connection_id) set_connection_session(connection_id, cookies)
-    // Trade Republic: the next syncs read the history again
-    reset_trade_republic_history(connection_id)
     switch_comdirect_access(connection_id)
     // full fetch of a login at its next sync (#1043)
     request_full_history(connection_id, range) pending_full_history(connection_id)
@@ -5815,16 +5828,13 @@ mod tests {
             .as_millis() as f64
     }
 
-    /// „Historie neu aufbauen …“: resets a Trade Republic login, refuses other logins.
+    /// „Historie neu aufbauen …“: resets a Trade Republic login, refuses other logins, and a
+    /// reset confirmed before another vault came to the front (CodeRabbit #2454).
     #[test]
     fn reset_trade_republic_history_call() {
-        let path =
-            std::env::temp_dir().join(format!("girocrab-trhist-{}.girocrab", std::process::id()));
-        let v = Vault::open(path.display().to_string(), vec![9; 32]).unwrap();
-        v.seed_demo_data().unwrap();
-        let connections = dispatch_vault(&v, "list_bank_connections", &json!({}))
-            .unwrap()
-            .unwrap();
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let connections = call_ok("list_bank_connections", json!({}));
         let id_of = |kind: &str| {
             connections
                 .as_array()
@@ -5834,18 +5844,20 @@ mod tests {
                 .unwrap()["id"]
                 .clone()
         };
-        let reset = |id| {
-            dispatch_vault(
-                &v,
+        let identity = call_ok("refund_vault_identity", json!({}));
+        let reset = |id: &Value| -> Value {
+            serde_json::from_str(&call_json(
                 "reset_trade_republic_history",
-                &json!({ "connection_id": id }),
-            )
+                &json!({ "connection_id": id, "vault_identity": identity }).to_string(),
+            ))
             .unwrap()
         };
-        assert!(reset(id_of("TradeRepublic")).is_ok());
-        assert!(reset(id_of("VolksbankKasselGoettingen")).is_err());
-        drop(v);
-        let _ = std::fs::remove_file(&path);
+        let tr = id_of("TradeRepublic");
+        assert!(reset(&tr)["err"].is_null(), "{}", reset(&tr));
+        assert!(reset(&id_of("VolksbankKasselGoettingen"))["err"].is_string());
+        // confirmed before another vault came to the front: refused there
+        call_ok("open_demo", json!({}));
+        assert!(reset(&tr)["err"].is_string(), "a stale reset is refused");
     }
 
     /// Einstellungen › Analyse (#136, AppModel+LocalApi.swift): the socket starts only for the
