@@ -61,6 +61,7 @@ pub mod raisin;
 pub mod scalable;
 pub mod schwaebisch_hall;
 pub mod sharinbox;
+pub(crate) mod sparkasse_postfach;
 pub mod template;
 pub mod trade_republic;
 pub mod uberspace;

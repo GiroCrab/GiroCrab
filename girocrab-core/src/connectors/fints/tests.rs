@@ -4385,3 +4385,271 @@ async fn the_zero_of_a_debit_card_is_not_a_reported_balance() {
     assert_eq!(r.accounts[0].balance_cents, 0);
     assert!(r.balances_reported.is_empty());
 }
+
+#[tokio::test]
+async fn sparkasse_statements_fall_back_to_e_postfach_when_fints_offers_none() {
+    // #2633: Sparkasse BLZ (29050101) whose HIUPD omits HKEKA/HKEKP falls back
+    // directly to the myif e-Postfach instead of returning the "no statements" hint.
+    use crate::connectors::sparkasse_postfach::{Binary, Page, Portal, PostfachState, ScaStatus};
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    struct StubPortal {
+        gets: Mutex<VecDeque<Page>>,
+        posts: Mutex<VecDeque<Page>>,
+        bins: Mutex<VecDeque<Binary>>,
+    }
+    #[async_trait::async_trait]
+    impl Portal for StubPortal {
+        fn seed_cookies(&self, _: &[(String, String)]) {}
+        fn cookies(&self) -> Vec<(String, String)> {
+            vec![("DeviceID".into(), "dev1".into())]
+        }
+        async fn get(&self, _: &str) -> CoreResult<Page> {
+            Ok(self.gets.lock().unwrap().pop_front().unwrap())
+        }
+        async fn post(&self, path: &str, _: &[(String, String)]) -> CoreResult<Page> {
+            if path.contains("logout") {
+                return Ok(Page::default());
+            }
+            Ok(self.posts.lock().unwrap().pop_front().unwrap())
+        }
+        async fn post_binary(&self, _: &str, _: &[(String, String)]) -> CoreResult<Binary> {
+            Ok(self.bins.lock().unwrap().pop_front().unwrap())
+        }
+        async fn post_multipart(&self, _: &str, _: &[(String, String)]) -> CoreResult<Binary> {
+            Ok(self.bins.lock().unwrap().pop_front().unwrap())
+        }
+        async fn get_binary(&self, _: &str) -> CoreResult<Binary> {
+            Ok(self.bins.lock().unwrap().pop_front().unwrap())
+        }
+        async fn sca_status(&self, _: &str) -> CoreResult<ScaStatus> {
+            Ok(ScaStatus::Approved)
+        }
+    }
+
+    let iban = "DE93290501010012345678";
+    let inbox = r##"<html><body data-wfid="NBF_POSTBOX_INBOX">
+        <form action="/de/home/onlinebanking/e_postfach/Posteingang.html?sp:ac=p1" method="post">
+            <button type="submit" name="dl" disabled>Herunterladen</button>
+            <tr class="postbox-message-row"><td>
+                <input type="checkbox" name="cb" value="t1">
+                <a class="postbox-message" href="/doc1">Kontoauszug 11/2026 vom 01.12.2026 zu Konto 12345678</a>
+            </td></tr>
+        </form></body></html>"##
+        .to_string();
+    let sammel = r#"<html><body data-wfid="NBF_POSTBOX_MULTIDOWNLOAD">
+        <form action="/de/home/onlinebanking/e_postfach/sammeldownload.html?sp:ac=m1" method="post">
+            <input type="submit" name="s" value="Senden">
+        </form></body></html>"#;
+
+    let portal = std::sync::Arc::new(StubPortal {
+        gets: Mutex::new(VecDeque::from([Page {
+            body: inbox,
+            location: None,
+        }])),
+        posts: Mutex::new(VecDeque::from([Page {
+            body: sammel.into(),
+            location: None,
+        }])),
+        bins: Mutex::new(VecDeque::from([Binary {
+            bytes: b"%PDF-1.4 statement".to_vec(),
+            content_type: "application/pdf".into(),
+            location: None,
+        }])),
+    });
+
+    let (url, seen) = mock_bank(vec![ACCEPT]);
+    let state = serde_json::json!({
+        "system_id": "123",
+        "sec_func": "923",
+        "tan_method_name": "pushTAN 2.0",
+        "tan_medium": "",
+        "versions": {"HKSAL": [7], "HKEKA": [3], "HKTAN": [7]},
+        "tan_required": {},
+        "postfach": PostfachState {
+            cookies: vec![("DeviceID".into(), "dev1".into())],
+            documents: Vec::new(),
+        }
+    });
+    let mut c = two_step_connector(&url, state);
+    c.blz = "29050101".into();
+    c.upd = vec![upd_acc(
+        "12345678",
+        "",
+        iban,
+        "Girokonto",
+        &["HKSAL", "HKCAZ"],
+    )];
+    c.postfach_portal = Some(portal);
+
+    let ctx = ConnectContext {
+        documents: crate::connectors::Documents::StatementsOnly(iban.to_string()),
+        ..test_ctx()
+    };
+    let r = c.fetch(&ctx).await.unwrap();
+    assert_eq!(r.documents.len(), 1);
+    assert_eq!(r.documents[0].account_ref, iban);
+    assert_eq!(r.documents[0].doc_type, "kontoauszug");
+    assert!(r.single_account);
+    assert!(r.hints.is_empty());
+    // FinTS must NOT have attempted HKEKA since HIUPD omitted it.
+    assert!(
+        !seen.lock().unwrap().iter().flatten().any(|s| s == "HKEKA"),
+        "HKEKA must not be sent when HIUPD omits it"
+    );
+    // Persisted FinTsState keeps the downloaded doc id inside `postfach`.
+    let saved: FinTsState = r.state.unwrap().decode().unwrap();
+    assert_eq!(saved.postfach.unwrap().documents.len(), 1);
+}
+
+#[tokio::test]
+async fn sparkasse_statements_fall_back_to_e_postfach_when_hkeka_returns_9370() {
+    // Even if HIUPD does not exclude HKEKA, a 9370 ("keine Auftragsberechtigung")
+    // on HKEKA triggers the Sparkasse e-Postfach fallback instead of failing.
+    use crate::connectors::sparkasse_postfach::{Binary, Page, Portal, PostfachState, ScaStatus};
+
+    struct EmptyInboxPortal;
+    #[async_trait::async_trait]
+    impl Portal for EmptyInboxPortal {
+        fn seed_cookies(&self, _: &[(String, String)]) {}
+        fn cookies(&self) -> Vec<(String, String)> {
+            vec![("DeviceID".into(), "dev1".into())]
+        }
+        async fn get(&self, _: &str) -> CoreResult<Page> {
+            Ok(Page {
+                body: r#"<body data-wfid="NBF_POSTBOX_INBOX"></body>"#.into(),
+                location: None,
+            })
+        }
+        async fn post(&self, _: &str, _: &[(String, String)]) -> CoreResult<Page> {
+            Ok(Page::default())
+        }
+        async fn post_binary(&self, _: &str, _: &[(String, String)]) -> CoreResult<Binary> {
+            unreachable!()
+        }
+        async fn post_multipart(&self, _: &str, _: &[(String, String)]) -> CoreResult<Binary> {
+            unreachable!()
+        }
+        async fn get_binary(&self, _: &str) -> CoreResult<Binary> {
+            unreachable!()
+        }
+        async fn sca_status(&self, _: &str) -> CoreResult<ScaStatus> {
+            Ok(ScaStatus::Approved)
+        }
+    }
+
+    let iban = "DE93290501010012345678";
+    let reject_9370 = "HNHBK:1:3+000000000000+300+D1+2'HIRMG:2:2+9050::Die Nachricht enthaelt Fehler.'HIRMS:3:2:3+9010::Der Auftrag wurde nicht ausgefuehrt.+9370::Es ist keine Auftragsberechtigung vorhanden.'";
+    let (url, seen) = mock_bank(vec![reject_9370, ACCEPT]);
+    let state = serde_json::json!({
+        "system_id": "123",
+        "sec_func": "923",
+        "tan_method_name": "pushTAN 2.0",
+        "tan_medium": "",
+        "versions": {"HKSAL": [7], "HKEKA": [3], "HKTAN": [7]},
+        "tan_required": {},
+        "postfach": PostfachState {
+            cookies: vec![("DeviceID".into(), "dev1".into())],
+            documents: Vec::new(),
+        }
+    });
+    let mut c = two_step_connector(&url, state);
+    c.blz = "29050101".into();
+    c.upd = vec![upd_acc(
+        "12345678",
+        "",
+        iban,
+        "Girokonto",
+        &["HKSAL", "HKEKA"],
+    )];
+    c.postfach_portal = Some(std::sync::Arc::new(EmptyInboxPortal));
+
+    let ctx = ConnectContext {
+        documents: crate::connectors::Documents::StatementsOnly(iban.to_string()),
+        ..test_ctx()
+    };
+    let r = c.fetch(&ctx).await.unwrap();
+    assert!(r.documents.is_empty());
+    assert!(r.warnings.is_empty());
+    assert!(seen.lock().unwrap().iter().flatten().any(|s| s == "HKEKA"));
+}
+
+#[tokio::test]
+async fn sparkasse_statements_skip_fints_dialog_only_for_denied_account() {
+    let iban_denied = "DE93290501010012345678";
+    let iban_other = "DE64290501010087654321";
+    let (url, seen) = mock_bank(vec![]);
+    let state = serde_json::json!({
+        "system_id": "123",
+        "sec_func": "923",
+        "tan_method_name": "pushTAN 2.0",
+        "tan_medium": "",
+        "versions": {"HKSAL": [7]},
+        "tan_required": {},
+        "postfach": {"cookies": [["DeviceID", "dev1"]], "documents": []},
+        "fints_statements_denied": [iban_denied]
+    });
+    let mut c = FinTsConnector::new("29050101");
+    let mut ctx = ConnectContext {
+        documents: crate::connectors::Documents::StatementsOnly(iban_denied.to_string()),
+        state: crate::secret::SecretJson::encode(&state).unwrap(),
+        ..test_ctx()
+    };
+    ctx.settings.insert(
+        "fints.url.29050101".into(),
+        crate::secret::SecretString::new(url.clone()),
+    );
+    ctx.settings.insert(
+        "fints.product_id".into(),
+        crate::secret::SecretString::new("TESTPRODUCT".into()),
+    );
+
+    let phase = c.begin(&ctx).await.unwrap();
+    assert!(matches!(phase, Phase::Ready));
+    assert!(c.postfach_only);
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "FinTS must not be contacted when this account is in fints_statements_denied"
+    );
+
+    // Another account on the same login (even with `postfach` set) must NOT skip FinTS.
+    let (url2, seen2) = mock_bank(vec!["HNHBK:1:3+000000000000+300+D1+1'HIRMG:2:2+0010::ok'"]);
+    let mut c2 = FinTsConnector::new("29050101");
+    let mut ctx2 = ConnectContext {
+        documents: crate::connectors::Documents::StatementsOnly(iban_other.to_string()),
+        state: crate::secret::SecretJson::encode(&state).unwrap(),
+        ..test_ctx()
+    };
+    ctx2.settings.insert(
+        "fints.url.29050101".into(),
+        crate::secret::SecretString::new(url2),
+    );
+    ctx2.settings.insert(
+        "fints.product_id".into(),
+        crate::secret::SecretString::new("TESTPRODUCT".into()),
+    );
+    let phase2 = c2.begin(&ctx2).await.unwrap();
+    assert!(matches!(phase2, Phase::Ready));
+    assert!(!c2.postfach_only);
+    assert!(!seen2.lock().unwrap().is_empty());
+}
+
+#[test]
+fn failed_fetch_keeps_postfach_trust_cookies_but_drops_unsaved_doc_ids() {
+    use crate::connectors::sparkasse_postfach::PostfachState;
+    let mut c = FinTsConnector::new("29050101");
+    c.stored.postfach = Some(PostfachState {
+        cookies: Vec::new(),
+        documents: vec!["old_doc|2026-01-01".into()],
+    });
+    c.st.postfach = Some(PostfachState {
+        cookies: vec![("DeviceID".into(), "fresh_dev".into())],
+        documents: vec!["old_doc|2026-01-01".into(), "unsaved_doc|2026-02-01".into()],
+    });
+    c.postfach_changed = true;
+    let kept: FinTsState = c.state_after_failed_fetch().unwrap().decode().unwrap();
+    let pf = kept.postfach.unwrap();
+    assert_eq!(pf.cookies, vec![("DeviceID".into(), "fresh_dev".into())]);
+    assert_eq!(pf.documents, vec!["old_doc|2026-01-01"]);
+}
