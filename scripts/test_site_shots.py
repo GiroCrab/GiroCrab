@@ -29,6 +29,8 @@ class Table(unittest.TestCase):
         rows = ss.load()
         self.assertTrue(any(r["platform"] == "macos" for r in rows))
         self.assertEqual(len({r["file"] for r in rows}), len(rows))
+        routes = [(r["platform"], tuple(r["launch"]), r["mode"], r["window"]) for r in rows]
+        self.assertEqual(len(set(routes)), len(routes), "zwei Bilder zeigten dasselbe")
 
     def test_launch_is_split_and_dash_is_empty(self):
         rows = ss.load(self.table("a.png\tmacos\tdark\t100x50\t--view alle\t-", "b.png\tiphone\tlight\t-\t-\t552"))

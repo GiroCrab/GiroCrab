@@ -74,6 +74,8 @@ def capture(rows, out, args):
             if not err and r["width"] != "-":
                 p = subprocess.run(["sips", "--resampleWidth", r["width"], png], capture_output=True, text=True)
                 err = p.stderr.strip() if p.returncode else ""
+            if err and os.path.lexists(png):  # `apply` übernimmt nur, was hier fertig wurde
+                os.remove(png)
             print("ok   " if not err else "FEHLT", r["file"], err, flush=True)
             (failed if err else done).append(r)
     finally:
