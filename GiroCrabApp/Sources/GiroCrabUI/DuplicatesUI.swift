@@ -2,7 +2,7 @@ import SwiftUI
 import GiroCrabCore
 
 /// Pairs of a bank booking and an imported MoneyMoney row that may be the same
-/// booking. The user taps the entry whose texts stay (green, "bleibt"); the
+/// booking, or the same booking fetched twice under two bank ids (#2576). The user taps the entry whose texts stay (green, "bleibt"); the
 /// other is shown red ("wird entfernt"); category, notes and tags of both are
 /// kept by the core. Nothing is merged without the user's click.
 struct DuplicatesSheet: View {
@@ -22,7 +22,7 @@ struct DuplicatesSheet: View {
             }
             .padding([.horizontal, .top], 16)
             // Above the list, not as its footer: a List footer is cut off on macOS.
-            Text("Gleiches Konto, gleicher Betrag, höchstens drei Tage auseinander. Tippen Sie den Eintrag an, dessen Texte bleiben sollen. Nichts, was Sie eingetragen haben, geht verloren: Eine von Hand vergebene Kategorie gewinnt, Notizen werden zusammengefügt, Tags beider bleiben. „wird übernommen“ zeigt, was vom entfernten Eintrag mitkommt.")
+            Text("Gleiches Konto, gleicher Betrag: ein Bankabruf und ein Eintrag aus dem Datenimport höchstens drei Tage auseinander, oder dieselbe Buchung zweimal von der Bank (gleicher Tag, gleicher Text). Tippen Sie den Eintrag an, dessen Texte bleiben sollen. Nichts, was Sie eingetragen haben, geht verloren: Eine von Hand vergebene Kategorie gewinnt, Notizen werden zusammengefügt, Tags beider bleiben. „wird übernommen“ zeigt, was vom entfernten Eintrag mitkommt.")
                 .appFont(.caption)
                 .foregroundStyle(Theme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -76,7 +76,8 @@ struct DuplicatesSheet: View {
                    marks: Self.marks(pair.bank, kept: keepBank, partner: pair.imported)) {
                 keepsBank[Self.key(pair)] = true
             }
-            choice(pair.imported, symbol: "square.and.arrow.down", label: "Import aus MoneyMoney", kept: !keepBank,
+            choice(pair.imported, symbol: pair.kind == .bank ? "building.columns" : "square.and.arrow.down",
+                   label: pair.kind == .bank ? "Bankabruf (zweite Kennung)" : "Aus dem Datenimport", kept: !keepBank,
                    marks: Self.marks(pair.imported, kept: !keepBank, partner: pair.bank)) {
                 keepsBank[Self.key(pair)] = false
             }
