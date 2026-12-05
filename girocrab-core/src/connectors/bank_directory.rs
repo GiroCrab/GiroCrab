@@ -230,7 +230,7 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str)> {
         (
             ConnectorKind::Advanzia,
             "Advanzia Bank",
-            "advanzia mein.advanzia.com mastercard kreditkarte",
+            "advanzia mein.advanzia.com mastercard kreditkarte tagesgeld advanziakonto savings",
         ),
         (ConnectorKind::Comdirect, "comdirect", "comdirect"),
         (

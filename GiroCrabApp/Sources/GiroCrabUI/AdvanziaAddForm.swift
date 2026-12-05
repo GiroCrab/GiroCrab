@@ -9,6 +9,7 @@ final class AdvanziaAddState {
     var password = ""
     var storePassword = true
     var method = AdvanziaAuthMethod.sms
+    var portal = AdvanziaPortal.card
     private(set) var busy = false
     private(set) var error: String?
     private let keychain: AdvanziaKeychainClient
@@ -52,12 +53,14 @@ final class AdvanziaAddState {
         guard model.isCurrent(pin), generation == token, !Task.isCancelled else { return nil }
         let username = login.trimmingCharacters(in: .whitespacesAndNewlines)
         let secret = password, method = method.rawValue, store = storePassword
+        let portal = portal.rawValue
         let history = model.newLoginHistory
         guard !username.isEmpty, !secret.isEmpty else { return nil }
         do {
             let result = try await pin.run { vault -> (BankConnection, AdvanziaProfile) in
                 let id = try vault.addBankConnection(connector: .advanzia, displayName: "", loginName: username)
                 try AppModel.requestNewLoginHistory(history, for: id, in: vault)
+                try vault.setAdvanziaPortal(connectionId: id, portal: portal)
                 try vault.setAdvanziaAuthMethod(connectionId: id, method: method)
                 let profile = try vault.advanziaProfile(connectionId: id)
                 guard let connection = try vault.listBankConnections().first(where: { $0.id == id }) else { throw AdvanziaBrowserError(code: "ACCOUNT") }
@@ -94,6 +97,9 @@ struct AdvanziaAddForm: View {
             TextField("Advanzia-Benutzername", text: $draft.login)
                 .textContentType(.username).autocorrectionDisabled().sensitive()
             SecureField("Advanzia-Passwort", text: $draft.password).textContentType(.password).sensitive()
+            Picker("Advanzia-Portal", selection: $draft.portal) {
+                ForEach(AdvanziaPortal.allCases) { portal in Text(portal.title).tag(portal) }
+            }
             Toggle("Passwort lokal im Schlüsselbund speichern", isOn: $draft.storePassword)
             Picker("Freigabeverfahren", selection: $draft.method) {
                 ForEach(AdvanziaAuthMethod.allCases) { method in Text(method.title).tag(method) }
@@ -104,7 +110,7 @@ struct AdvanziaAddForm: View {
         } header: { Text("Advanzia-Anmeldung").appSectionHeader() }
         footer: {
             VStack(alignment: .leading, spacing: 4) {
-            Text("Für Karten mit Zugang über mein.advanzia.com. Nach dem Hinzufügen läuft die Anmeldung im Hintergrund; nur eine erforderliche Freigabe wird angezeigt.")
+            Text("Kreditkarten laufen über mein.advanzia.com, Tagesgeldkonten über mein.advanziakonto.com. Nach dem Hinzufügen läuft die Anmeldung im Hintergrund; nur eine erforderliche Freigabe wird angezeigt.")
             Text(draft.storePassword
                  ? String(localized: "Das Passwort wird lokal im Schlüsselbund gespeichert und für spätere Abrufe verwendet.")
                  : String(localized: "Das Passwort wird nur für diesen Abruf verwendet. Bei einem späteren Abruf kann GiroCrab erneut danach fragen."))

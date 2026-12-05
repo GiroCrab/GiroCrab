@@ -28,6 +28,29 @@ private final class FictionalAdvanziaSession: AdvanziaSessionDriving {
 }
 
 @MainActor
+private final class FictionalSavingsSession: AdvanziaSessionDriving {
+    let profile: AdvanziaProfile
+    var portal: PortalBrowser? { nil }
+    var accountID: String? = "LU620012345678901234"
+    var ready = false
+    var error: String?
+    var authentication = AdvanziaAuthentication.sms
+    var collected = 0
+    var stopped = false
+    init(profile: AdvanziaProfile) { self.profile = profile }
+    func tick(loginName: String) async {}
+    func submitSMS(_ code: String) async throws {}
+    func submitCredentials(loginName: String, password: String) async throws {}
+    func stop() { stopped = true }
+    func collect() async throws -> AdvanziaCapture {
+        collected += 1
+        let details = #"{"advanziaIban":"LU620012345678901234","coreBankingAccountNumber":"0012345678901234","currencyIso3":"EUR","currentBalance":100.50,"beneficiary":"FICTIONAL OWNER"}"#
+        let transactions = #"{"transactions":[{"amount":-12.34,"currency":"EUR","referenceNumber":"FICTIONAL-REF","text":"FICTIONAL TEXT","transactionCode":"1001","transactionDate":"2026-11-12T10:00:00","transactionDateTime":"2026-11-12T10:00:00","type":"debit","uniqueReference":"fictional-reference"}]}"#
+        return AdvanziaCapture(details: details, transactions: transactions)
+    }
+}
+
+@MainActor
 final class AdvanziaBackgroundTests: XCTestCase {
     private var model: AppModel!
     private var flow: AdvanziaWorkflow?
@@ -143,7 +166,7 @@ final class AdvanziaBackgroundTests: XCTestCase {
         model.accountsByID[account.id] = account
         original.cancel()
         let profile = AdvanziaProfile(profileId: namespace, bankAccountId: nil, hasAccount: false,
-            authMethod: "sms", legacyAccountId: account.id)
+            authMethod: "sms", portal: "card", legacyAccountId: account.id)
         let driver = FictionalAdvanziaSession(profile: profile)
         driver.ready = true
         fake = driver
@@ -193,5 +216,30 @@ final class AdvanziaBackgroundTests: XCTestCase {
         model.releaseVaultState()
         XCTAssertFalse(job.active); XCTAssertTrue(fake.stopped)
         XCTAssertNil(model.advanziaWorkflow)
+    }
+    func testTagesgeldPortalImportsASavingsAccountWithoutACardChoice() async throws {
+        let original = try XCTUnwrap(flow); original.cancel()
+        let id = original.connection.id
+        _ = try await pin.run { try $0.setAdvanziaPortal(connectionId: id, portal: "tagesgeld") }
+        let profile = try await pin.run { try $0.advanziaProfile(connectionId: id) }
+        XCTAssertEqual(profile.portal, "tagesgeld")
+        let driver = FictionalSavingsSession(profile: profile)
+        driver.ready = true
+        let job = AdvanziaWorkflow(connection: original.connection, model: model, pin: pin,
+            keychain: FakeAdvanziaKeychain().client, makeSession: { _, _, _ in driver })
+        model.advanziaWorkflow = job; flow = job
+        _ = try await started()
+        for _ in 0..<200 {
+            if job.phase == .finished { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(job.error, job.error ?? "")
+        XCTAssertEqual(job.phase, .finished)
+        XCTAssertEqual(driver.collected, 1)
+        XCTAssertTrue(job.candidates.isEmpty)
+        let account = try await pin.run { try $0.listAccounts().first { $0.connectionId == id } }
+        XCTAssertEqual(account?.kind, .savings)
+        XCTAssertEqual(account?.currency, "EUR")
+        XCTAssertEqual(account?.balanceCents, 10050)
     }
 }
