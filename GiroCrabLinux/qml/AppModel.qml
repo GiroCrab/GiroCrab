@@ -2636,7 +2636,10 @@ QtObject {
     function resetTradeRepublicHistory(id) {
         if (syncingConnectionID !== null) return
         const generation = vaultGeneration
-        coreAsync("reset_trade_republic_history", { connection_id: id }, () => {
+        // bound to the vault confirmed in: a switch before the worker runs refuses the reset
+        const identity = run(() => core("refund_vault_identity"))
+        if (identity === undefined) return
+        coreAsync("reset_trade_republic_history", { connection_id: id, vault_identity: identity }, () => {
             if (generation !== vaultGeneration) return
             const message = qsTr("Historie wird neu aufgebaut")
             setHistoryIncomplete(id, { remaining: 0, total: 0 })
