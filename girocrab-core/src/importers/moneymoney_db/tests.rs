@@ -815,6 +815,44 @@ fn reimport_carries_tags_receipts_and_checkmarks_of_old_parts() {
     assert_eq!(links, 1);
 }
 
+/// #877: without MoneyMoney's categories and notes the fold still keeps what is in
+/// GiroCrab already: the old parts' categories and notes become the splits.
+#[test]
+fn reimport_folds_old_parts_without_categories_and_notes() {
+    let v = vault();
+    let path = fake_db();
+    let giro = import_giro(&v, &path, true);
+    let ids = pre_877_parts(&v, giro, OLD_PARTS);
+    let own = v
+        .create_category("Geschenke".into(), None, String::new(), String::new())
+        .unwrap();
+    v.set_transaction_category(ids[1], Some(own)).unwrap();
+    v.update_transaction_note(ids[0], "Wocheneinkauf".into())
+        .unwrap();
+    let r = import_with(&v, &path, |o| {
+        o.import_categories = false;
+        o.import_notes = false;
+    });
+    assert_eq!(r.bookings_new, 1);
+    let whole = one_booking(&v, giro, -10_000);
+    let lines = split_lines(&v, whole.id);
+    assert_eq!(
+        lines
+            .iter()
+            .map(|l| (l.0, l.1.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(-6000, ""), (-4000, "Geschenke")]
+    );
+    assert!(lines[0].2.starts_with("Wocheneinkauf"), "{lines:?}");
+    assert!(!bookings(&v, giro).iter().any(|b| ids.contains(&b.id)));
+    let check = r
+        .account_checks
+        .iter()
+        .find(|c| c.name == "Girokonto")
+        .unwrap();
+    assert_eq!(check.found_bookings, check.mm_bookings, "{check:?}");
+}
+
 /// #877: a category the user set on the bank's booking gives way to the parts, as in
 /// the card portal repair (#1662): a split booking shows its parts.
 #[test]
