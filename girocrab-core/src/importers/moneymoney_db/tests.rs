@@ -753,6 +753,19 @@ fn reimport_checks_the_folded_booking_when_every_part_was() {
     assert!(one_booking(&v, giro, -10_000).checked);
 }
 
+/// Only some parts checked: the folded booking stays unchecked; the parts' check
+/// marks are not handed over one by one.
+#[test]
+fn reimport_leaves_the_folded_booking_unchecked_when_one_part_was_not() {
+    let v = vault();
+    let path = fake_db();
+    let giro = import_giro(&v, &path, true);
+    let ids = pre_877_parts(&v, giro, OLD_PARTS);
+    v.set_transaction_checked(ids[0], true).unwrap();
+    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 1);
+    assert!(!one_booking(&v, giro, -10_000).checked);
+}
+
 /// #877: the bank already delivered the whole booking next to the old parts (the
 /// duplicate): it becomes the split booking and the parts go.
 #[test]
