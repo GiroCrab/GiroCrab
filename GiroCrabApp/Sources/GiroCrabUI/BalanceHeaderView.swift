@@ -233,14 +233,16 @@ struct StreamHeaderCard: View {
                         if let a = account {
                             Text(accountSubtitle(a))
                                 .sensitive()
-                            if let holder = accountHolderLine(a) {
-                                Text(holder)
-                                    .sensitive()
-                                    .appFont(.caption)
-                                    .foregroundStyle(BandText.secondary)
-                                    .lineLimit(1)
-                                    .help(redaction.masking(holder))
-                            }
+                            // Zeile immer rendern: ohne Inhaber bleibt die Höhe erhalten (#2612)
+                            let holder = accountHolderLine(a)
+                            Text(holderLineText(holder))
+                                .sensitive()
+                                .appFont(.caption)
+                                .foregroundStyle(BandText.secondary)
+                                .lineLimit(1)
+                                .help(holder.map { redaction.masking($0) } ?? "")
+                                .opacity(holder == nil ? 0 : 1)
+                                .accessibilityHidden(holder == nil)
                             let note = model.accountNote(for: a.id)
                             if !note.isEmpty {
                                 Text(note)
