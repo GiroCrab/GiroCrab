@@ -933,6 +933,7 @@ fn split_booking_lists_its_parts_with_their_flows() {
           "category_path": "Ausgelegt", "flow": "transfer" },
     ]);
     // right after the write the class cache is empty: the parts are classified here
+    assert!(v.cached_booking_classes(&v.db().unwrap()).is_none());
     let cold = row(json!({}));
     assert_eq!(cold["flow"], "split");
     assert_eq!(cold["amount_cents"], b.amount_cents);
@@ -961,4 +962,28 @@ fn split_booking_lists_its_parts_with_their_flows() {
             .sum();
         assert_eq!(sum, t["amount_cents"].as_i64().unwrap(), "{t}");
     }
+
+    // #2345: a part linked to a manual loan reads `loan` only while the loan is shared
+    let first = v.list_transaction_splits(b.id).unwrap()[0].uuid.clone();
+    let loan = v
+        .create_manual_loan(crate::loans::LoanSetup {
+            name: "Privatkredit".into(),
+            anchor_date: "2020-01-01".into(),
+            anchor_balance_cents: 100_000,
+            original_cents: None,
+            interest_rate_ppm: None,
+            match_expr: String::new(),
+        })
+        .unwrap();
+    v.set_split_part_loan(b.id, first, Some(loan)).unwrap();
+    let first_flow = |accounts: &[i64]| {
+        share(&v, accounts, |_| {});
+        row(json!({ "account_ids": [giro] }))["parts"][0]["flow"].clone()
+    };
+    assert!(v.cached_booking_classes(&v.db().unwrap()).is_none());
+    assert_eq!(first_flow(&[giro]), "transfer");
+    assert_eq!(first_flow(&[giro, loan]), "loan");
+    v.booking_classes(&v.db().unwrap()).unwrap();
+    assert_eq!(first_flow(&[giro]), "transfer");
+    assert_eq!(first_flow(&[giro, loan]), "loan");
 }

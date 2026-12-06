@@ -958,9 +958,10 @@ fn api_transaction(
     part_flows: Option<&Vec<(String, FlowKind, i64)>>,
 ) -> ApiTransaction {
     let part_flow = |uuid: &str| {
-        part_flows
-            .and_then(|f| f.iter().find(|(u, _, _)| u == uuid))
-            .map_or(t.flow, |(_, flow, _)| *flow)
+        let found = part_flows.and_then(|f| f.iter().find(|(u, _, _)| u == uuid));
+        // both come from the same stored parts; the booking's flow is only a fallback
+        debug_assert!(found.is_some(), "no flow for part {uuid}");
+        found.map_or(t.flow, |(_, flow, _)| *flow)
     };
     ApiTransaction {
         id: t.id,
