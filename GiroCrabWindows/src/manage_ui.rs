@@ -57,16 +57,17 @@ pub fn refocus_later(win: &MainWindow) {
     let weak = win.as_weak();
     slint::Timer::single_shot(Duration::from_millis(50), move || {
         if let Some(win) = weak.upgrade()
-            && may_refocus(win.get_offline_open())
+            && may_refocus(win.get_offline_open() || win.get_cat_open())
         {
             win.invoke_refocus();
         }
     });
 }
 
-/// Whether a deferred refocus may take the focus: not while the offline dialog holds a draft.
-pub(crate) fn may_refocus(offline_open: bool) -> bool {
-    !offline_open
+/// Whether a deferred refocus may take the focus: not while a dialog that stays open after a
+/// save holds the focus (offline booking draft, category editor).
+pub(crate) fn may_refocus(dialog_open: bool) -> bool {
+    !dialog_open
 }
 
 fn vault_of(slot: &VaultSlot) -> Option<Arc<Vault>> {
@@ -205,6 +206,24 @@ fn show_role(win: &MainWindow, cat: Option<&Category>) {
     win.set_cat_role_labels(ModelRc::new(VecModel::from(labels)));
     win.set_cat_role_index(index);
     with_ui(|u| u.role_choices = choices);
+}
+
+/// Lock (`views_ui::on_lock`): the category dialog closes and forgets the tree, the form and
+/// the role list.
+pub fn on_lock(win: &MainWindow) {
+    win.set_cat_open(false);
+    win.set_cat_rows(ModelRc::default());
+    win.set_cat_selected(-1);
+    win.set_cat_name(SharedString::new());
+    win.set_cat_color(-1);
+    win.set_cat_sub(false);
+    win.set_cat_armed(false);
+    win.set_cat_status(SharedString::new());
+    show_role(win, None);
+    with_ui(|u| {
+        u.categories.clear();
+        u.category_gate.reset();
+    });
 }
 
 fn refresh_categories(win: &MainWindow, v: &Arc<Vault>, select: Option<i64>) {
@@ -445,6 +464,9 @@ fn wire_categories(win: &MainWindow, vault: &VaultSlot) {
                 // The reload refills name and colour from the vault: keep what was typed
                 // but not saved yet, the role touches neither.
                 let (name, color) = (win.get_cat_name(), win.get_cat_color());
+                // A failed reload must not leave the old list: with it, picking the role just
+                // replaced would write nothing. Empty, every pick waits for a fresh list.
+                with_ui(|u| u.role_choices.clear());
                 refresh_categories(&win, &v, Some(current.id));
                 win.set_cat_name(name);
                 win.set_cat_color(color);

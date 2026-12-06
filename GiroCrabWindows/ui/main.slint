@@ -2751,10 +2751,8 @@ export component MainWindow inherits Window {
     if cat-open: Dialog {
         dialog-width: 640px;
         Text { text: "Kategorien"; font-size: 18px; font-weight: 700; color: Theme.text; }
-        // shrinks first when the window is low, so the buttons stay inside the dialog
         Rectangle {
-            min-height: 120px;
-            preferred-height: 220px;
+            height: 220px;
             border-width: 1px;
             border-color: Theme.border;
             border-radius: 8px;
@@ -2775,28 +2773,38 @@ export component MainWindow inherits Window {
                 }
             }
         }
-        LineEdit { placeholder-text: "Name der Kategorie"; text <=> root.cat-name; }
-        Text { text: "Farbe"; font-size: 11px; color: Theme.muted; }
-        Swatches { colors: root.palette; choice <=> root.cat-color; }
-        // #931, ADR 0003: the role from the core's list, applied at once
-        // names the row it writes to: the role applies at once, also while a new name is typed
-        Text {
-            text: root.cat-selected >= 0 && root.cat-selected < root.cat-rows.length
-                ? "Rolle in Auswertungen von „" + root.cat-rows[root.cat-selected].name + "“"
-                : "Rolle in Auswertungen";
-            font-size: 11px; color: Theme.muted; overflow: elide;
-        }
-        ComboBox {
-            model: root.cat-role-labels;
-            current-index <=> root.cat-role-index;
-            enabled: root.cat-selected >= 0 && !root.cat-busy;
-            selected(_) => { root.category-role(self.current-index); }
-        }
-        CheckBox { text: "Neue Kategorie als Unterkategorie der Auswahl anlegen"; checked <=> root.cat-sub; enabled: root.cat-selected >= 0; }
-        if root.cat-status != "": Text { text: root.cat-status; color: Theme.negative; font-size: 12px; wrap: word-wrap; }
-        Text {
-            text: "Löschen entfernt auch Unterkategorien und deren Regeln; die Umsätze bleiben, werden aber unkategorisiert.";
-            color: Theme.muted; font-size: 11px; wrap: word-wrap;
+        // Growing form body scrolls; the buttons below stay reachable.
+        cat-form-scroll := ScrollView {
+            vertical-stretch: 0;
+            min-height: 96px;
+            preferred-height: cat-form.preferred-height;
+            cat-form := VerticalLayout {
+                width: cat-form-scroll.visible-width;
+                spacing: 10px;
+                LineEdit { placeholder-text: "Name der Kategorie"; text <=> root.cat-name; }
+                Text { text: "Farbe"; font-size: 11px; color: Theme.muted; }
+                Swatches { colors: root.palette; choice <=> root.cat-color; }
+                // #931, ADR 0003: the role from the core's list, applied at once; the label names
+                // the row it writes to, also while a name for a new category is typed
+                Text {
+                    text: root.cat-selected >= 0 && root.cat-selected < root.cat-rows.length
+                        ? "Rolle in Auswertungen von „" + root.cat-rows[root.cat-selected].name + "“"
+                        : "Rolle in Auswertungen";
+                    font-size: 11px; color: Theme.muted; overflow: elide;
+                }
+                ComboBox {
+                    model: root.cat-role-labels;
+                    current-index <=> root.cat-role-index;
+                    enabled: root.cat-selected >= 0 && !root.cat-busy;
+                    selected(_) => { root.category-role(self.current-index); }
+                }
+                CheckBox { text: "Neue Kategorie als Unterkategorie der Auswahl anlegen"; checked <=> root.cat-sub; enabled: root.cat-selected >= 0; }
+                if root.cat-status != "": Text { text: root.cat-status; color: Theme.negative; font-size: 12px; wrap: word-wrap; }
+                Text {
+                    text: "Löschen entfernt auch Unterkategorien und deren Regeln; die Umsätze bleiben, werden aber unkategorisiert.";
+                    color: Theme.muted; font-size: 11px; wrap: word-wrap;
+                }
+            }
         }
         HorizontalLayout {
             spacing: 8px;
