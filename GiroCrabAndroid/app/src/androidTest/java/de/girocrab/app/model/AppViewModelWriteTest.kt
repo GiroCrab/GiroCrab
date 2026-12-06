@@ -22,6 +22,19 @@ import org.junit.runner.RunWith
  * The fake answers every write with a snapshot that differs from what the ViewModel would have
  * shown on its own, so a test can tell "the reload was adopted" from "the local edit stayed".
  */
+/** Ein Kern-Bankzugang für die Fakes; auf Dateiebene, damit auch die verschachtelte `RecordingVault` ihn nutzt. */
+private fun coreBank(id: Long, loginName: String, displayName: String) =
+    uniffi.girocrab_core.BankConnection(
+        id = id,
+        connector = uniffi.girocrab_core.ConnectorKind.FIN_TS_GENERIC,
+        displayName = displayName,
+        loginName = loginName,
+        bankCode = "",
+        sfSymbol = "",
+        lastSyncUnix = null,
+        allAccountsArchived = false,
+    )
+
 @RunWith(AndroidJUnit4::class)
 class AppViewModelWriteTest {
 
@@ -81,7 +94,7 @@ class AppViewModelWriteTest {
         override fun addBankConnection(connector: String, displayName: String, loginName: String): Long {
             write("addBankConnection($connector, $displayName, $loginName)")
             val id = nextBankId++
-            banks.add(bank(id, loginName, displayName))
+            banks.add(coreBank(id, loginName, displayName))
             return id
         }
 
@@ -162,6 +175,30 @@ class AppViewModelWriteTest {
         assertNull(vm.state.value.error)
     }
 
+    /**
+     * Zwei FinTS-Banken mit demselben Login würden im Kern zu einem Zugang verschmelzen
+     * (`add_bank_connection` unterscheidet nur am Anmeldenamen). Die App lehnt das sichtbar ab,
+     * statt den ersten Zugang still umzubenennen.
+     */
+    @Test
+    fun aSecondBankWithTheSameLoginIsRefused() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(3, "demo", "Alte Bank"))
+            nextBankId = 4
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.addBankConnection(ConnectorKind.FinTS, "Neue Bank", "demo")
+        await(vm)
+
+        assertEquals("nichts geschrieben", emptyList<String>(), vault.calls)
+        val error = vm.state.value.error.orEmpty()
+        assertTrue("die Meldung nennt den bestehenden Zugang: $error", error.contains("Alte Bank"))
+        assertEquals("die Liste bleibt, wie sie war", 1, vm.state.value.bankConnections.size)
+    }
+
     /** Ein leerer Anmeldename ist ein Eingabefehler und erreicht den Kern nicht. */
     @Test
     fun aBlankLoginNeverReachesTheCore() {
@@ -181,7 +218,7 @@ class AppViewModelWriteTest {
     fun deletingABankConnectionReloadsTheListFromTheCore() {
         val vm = AppViewModel()
         val vault = RecordingVault().apply {
-            banks.add(bank(7, "demo", "Testbank"))
+            banks.add(coreBank(7, "demo", "Testbank"))
             nextBankId = 8
         }
         vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
@@ -195,17 +232,6 @@ class AppViewModelWriteTest {
         assertEquals("die Liste ist leer", 0, vm.state.value.bankConnections.size)
     }
 
-    private fun bank(id: Long, loginName: String, displayName: String) =
-        uniffi.girocrab_core.BankConnection(
-            id = id,
-            connector = uniffi.girocrab_core.ConnectorKind.FIN_TS_GENERIC,
-            displayName = displayName,
-            loginName = loginName,
-            bankCode = "",
-            sfSymbol = "",
-            lastSyncUnix = null,
-            allAccountsArchived = false,
-        )
 
     /** A demo id must not be coerced into a number: it would write to a different row. */
     @Test

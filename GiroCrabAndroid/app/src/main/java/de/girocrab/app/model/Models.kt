@@ -21,7 +21,13 @@ data class AccountGroup(
  */
 data class BankConnection(
     val id: Long,
-    val connector: ConnectorKind,
+    /**
+     * Der Connector, wie die App ihn kennt; `null` bei Anbietern ohne Gegenstück in der App (etwa
+     * Bunq oder Scalable). Die App fasst Anbieter nicht zu einem falschen Namen zusammen.
+     */
+    val connector: ConnectorKind?,
+    /** Was in der Liste steht — auch für Anbieter, die die App nicht führt. */
+    val connectorLabel: String,
     /** Name aus dem Tresor; leer, dann steht dort der Anmeldename. */
     val displayName: String,
     val loginName: String,

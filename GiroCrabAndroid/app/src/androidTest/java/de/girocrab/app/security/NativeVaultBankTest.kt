@@ -1,6 +1,8 @@
 package de.girocrab.app.security
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import de.girocrab.app.model.ConnectorKind
+import de.girocrab.app.model.VaultSnapshotMapper
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.security.SecureRandom
@@ -49,7 +51,8 @@ class NativeVaultBankTest {
             val id = vault.addBankConnection("FinTS", "Testbank", "demo")
             assertTrue("die Id ist echt", id > 0)
             val row = vault.listBankConnections().single { it.id == id }
-            assertEquals("FinTS", row.connector.name)
+            // Der Kern liefert sein eigenes Enum; der App-Name entsteht erst im Mapper.
+            assertEquals(uniffi.girocrab_core.ConnectorKind.FIN_TS_GENERIC, row.connector)
             assertEquals("Testbank", row.displayName)
             assertEquals("demo", row.loginName)
             id
@@ -88,6 +91,21 @@ class NativeVaultBankTest {
                 "nach dem Löschen ist der Zugang weg",
                 vault.listBankConnections().none { it.id == id },
             )
+        }
+    }
+
+    /** Der Mapper macht aus dem Kern-Enum den Namen, der in der Liste steht. */
+    @Test
+    fun theMapperNamesTheConnectorLikeTheListShowsIt() {
+        open { vault ->
+            vault.seedDemoData()
+            val id = vault.addBankConnection("FinTS", "Testbank", "demo")
+            val row = VaultSnapshotMapper.bankConnection(
+                vault.listBankConnections().single { it.id == id },
+            )
+            assertEquals("FinTS", row.connectorLabel)
+            assertEquals(ConnectorKind.FinTS, row.connector)
+            assertEquals("Testbank", row.displayName)
         }
     }
 
