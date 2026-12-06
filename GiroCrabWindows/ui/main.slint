@@ -1260,6 +1260,8 @@ export component MainWindow inherits Window {
     in property <bool> cat-can-up: false;
     in property <bool> cat-can-down: false;
     in property <bool> cat-busy: false;
+    in property <[string]> cat-role-labels;
+    in-out property <int> cat-role-index: -1;
     callback account-new();
     in-out property <bool> offline-open: false;
     in-out property <bool> offline-busy: false;
@@ -1281,6 +1283,7 @@ export component MainWindow inherits Window {
     callback category-delete();
     callback category-move(int);
     callback category-duplicate();
+    callback category-role(int);
     callback shortcut(string, bool) -> bool;
     in property <int> search-focus-tick: 0;
     public function refocus() { fs.focus(); }
@@ -2773,6 +2776,14 @@ export component MainWindow inherits Window {
         LineEdit { placeholder-text: "Name der Kategorie"; text <=> root.cat-name; }
         Text { text: "Farbe"; font-size: 11px; color: Theme.muted; }
         Swatches { colors: root.palette; choice <=> root.cat-color; }
+        // #931, ADR 0003: the role from the core's list, applied at once
+        Text { text: "Rolle in Auswertungen"; font-size: 11px; color: Theme.muted; }
+        ComboBox {
+            model: root.cat-role-labels;
+            current-index <=> root.cat-role-index;
+            enabled: root.cat-selected >= 0 && !root.cat-busy;
+            selected(_) => { root.category-role(self.current-index); }
+        }
         CheckBox { text: "Neue Kategorie als Unterkategorie der Auswahl anlegen"; checked <=> root.cat-sub; enabled: root.cat-selected >= 0; }
         if root.cat-status != "": Text { text: root.cat-status; color: Theme.negative; font-size: 12px; wrap: word-wrap; }
         Text {

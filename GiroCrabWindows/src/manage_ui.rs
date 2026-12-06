@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use girocrab_core::{Category, Vault};
+use girocrab_core::{Category, CategoryRoleChoice, Vault};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::manage::{self, Command, Context, DeleteGate, Modal, Modals};
@@ -19,6 +19,8 @@ type VaultSlot = Arc<Mutex<Option<Arc<Vault>>>>;
 struct Ui {
     palette: Vec<String>,
     categories: Vec<Category>,
+    /// The role list shown for the selected category (#931), as the core built it.
+    role_choices: Vec<CategoryRoleChoice>,
     account_gate: DeleteGate,
     category_gate: DeleteGate,
     /// A reorder is being written; further ▲/▼ clicks are ignored until it is back.
@@ -176,11 +178,28 @@ fn render_categories(win: &MainWindow, cats: Vec<Category>, select: Option<i64>)
         }
     }
     win.set_cat_armed(false);
+    show_role(win, index.map(|i| &cats[i]));
     set_move_buttons(win, &sibling_order(&cats), index.map(|i| cats[i].id));
     with_ui(|u| {
         u.categories = cats;
         u.category_gate.reset();
     });
+}
+
+/// "Rolle in Auswertungen" (#931) of `cat`: the core's list as it is, "inherit" first.
+fn show_role(win: &MainWindow, cat: Option<&Category>) {
+    let choices = cat.map_or_else(Vec::new, |c| {
+        girocrab_core::category_role_choices(c.role, c.inherited_role, c.parent_id.is_some())
+    });
+    let labels: Vec<SharedString> = choices.iter().map(|c| c.label.as_str().into()).collect();
+    win.set_cat_role_labels(ModelRc::new(VecModel::from(labels)));
+    win.set_cat_role_index(
+        choices
+            .iter()
+            .position(|c| c.selected)
+            .map_or(-1, |i| i as i32),
+    );
+    with_ui(|u| u.role_choices = choices);
 }
 
 fn refresh_categories(win: &MainWindow, v: &Arc<Vault>, select: Option<i64>) {
@@ -392,8 +411,40 @@ fn wire_categories(win: &MainWindow, vault: &VaultSlot) {
         win.set_cat_color(manage::palette_index(&palette, &cat.color_hex).map_or(-1, |i| i as i32));
         win.set_cat_armed(false);
         win.set_cat_status(SharedString::new());
+        show_role(&win, Some(&cat));
         let order = with_ui(|u| sibling_order(&u.categories));
         set_move_buttons(&win, &order, Some(cat.id));
+    });
+
+    // The role decides how the bookings of the category and of the sub-categories that inherit
+    // it count, so every figure reloads (as after a rename).
+    let (weak, slot) = (win.as_weak(), vault.clone());
+    win.on_category_role(move |index| {
+        let (Some(win), Some(v)) = (weak.upgrade(), vault_of(&slot)) else {
+            return;
+        };
+        let (change, current) = with_ui(|u| {
+            (
+                manage::role_change(&u.role_choices, index),
+                usize::try_from(win.get_cat_selected())
+                    .ok()
+                    .and_then(|i| u.categories.get(i).cloned()),
+            )
+        });
+        let (Some(role), Some(current)) = (change, current) else {
+            return;
+        };
+        match v.set_category_role(current.id, role) {
+            Ok(()) => {
+                win.set_cat_status(SharedString::new());
+                refresh_categories(&win, &v, Some(current.id));
+                reload_all(&win, &v);
+            }
+            Err(e) => {
+                win.set_cat_status(e.to_string().into());
+                show_role(&win, Some(&current));
+            }
+        }
     });
 
     let (weak, slot) = (win.as_weak(), vault.clone());
