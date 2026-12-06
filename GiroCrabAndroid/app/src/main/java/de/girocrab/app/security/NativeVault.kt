@@ -13,7 +13,9 @@ import uniffi.girocrab_core.Mandate as CoreMandate
 import uniffi.girocrab_core.ManualLoan as CoreManualLoan
 import uniffi.girocrab_core.StandingOrderInfo as CoreStandingOrder
 import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
+import uniffi.girocrab_core.BankConnection as CoreBankConnection
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.ConnectorKind as CoreConnector
 import uniffi.girocrab_core.AccountGroup as CoreGroup
 import uniffi.girocrab_core.BookingPage as CorePage
 import uniffi.girocrab_core.Category as CoreCategory
@@ -29,6 +31,9 @@ import uniffi.girocrab_core.SepaTransferRequest as CoreTransferRequest
 import uniffi.girocrab_core.TransferOutcome as CoreTransferOutcome
 import uniffi.girocrab_core.TransferSession as CoreTransferSession
 import uniffi.girocrab_core.TransferStep as CoreTransferStep
+import uniffi.girocrab_core.SyncSession as CoreSyncSession
+import uniffi.girocrab_core.SyncStep as CoreSyncStep
+import uniffi.girocrab_core.SyncSummary as CoreSyncSummary
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -50,6 +55,26 @@ interface OwnVault : AutoCloseable {
 
     /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
     fun restoreBackup(backupPath: String, password: String)
+
+    /**
+     * Die Bankzugänge des Tresors (`list_bank_connections`, Stufe 3). Sie stehen nicht im
+     * Speicherabzug: der Kern führt sie in einer eigenen Tabelle, und die App liest sie nach dem
+     * Öffnen und nach jeder Änderung neu.
+     */
+    fun listBankConnections(): List<CoreBankConnection> =
+        throw UnsupportedOperationException("listBankConnections läuft hier nicht über den Kern")
+
+    /**
+     * Legt einen Bankzugang an (`add_bank_connection`) und gibt seine Id zurück. [connector] ist
+     * der Name des App-Connectors (`FinTS`, `Comdirect`, `EnableBanking`, `PayPal`,
+     * `TradeRepublic`). Die PIN wird **nicht** gespeichert — sie geht je Abruf in die Session.
+     */
+    fun addBankConnection(connector: String, displayName: String, loginName: String): Long =
+        throw UnsupportedOperationException("addBankConnection läuft hier nicht über den Kern")
+
+    /** Entfernt einen Bankzugang samt seiner Konten (`delete_bank_connection`). */
+    fun deleteBankConnection(connectionId: Long): Unit =
+        throw UnsupportedOperationException("deleteBankConnection läuft hier nicht über den Kern")
 
     /**
      * Creates a local account — needed to prove an import really brought data along (#1428, 2.6)
@@ -147,6 +172,14 @@ interface OwnVault : AutoCloseable {
      * execution date) and answers with its own message — the app does not pre-check any of it.
      */
     fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun
+
+    /**
+     * Starts the bank fetch for one connection (`Vault::begin_sync`); [SyncRun] is the state machine
+     * that follows. `secret` is the banking PIN — an empty string means the PIN stored in the vault —
+     * and the core simulates the bank for a connection whose login is the magic `demo`, so the whole
+     * path is testable without a bank or a network.
+     */
+    fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun
 
     /** Löscht eine Kategorie samt Unterkategorien; ihre Buchungen werden unkategorisiert. */
     fun deleteCategory(categoryId: Long)
@@ -393,6 +426,35 @@ class NativeVaultOpener {
             callWith("setBookingTags", bookingId, tagIds)
         }
 
+        @Suppress("UNCHECKED_CAST")
+        override fun listBankConnections(): List<CoreBankConnection> =
+            callWith("listBankConnections") as? List<CoreBankConnection>
+                ?: throw IllegalStateException("listBankConnections did not return a list")
+
+        override fun addBankConnection(connector: String, displayName: String, loginName: String): Long =
+            callWith("addBankConnection", coreConnector(connector), displayName, loginName) as? Long
+                ?: throw IllegalStateException("addBankConnection did not return an id")
+
+        override fun deleteBankConnection(connectionId: Long) {
+            callWith("deleteBankConnection", connectionId)
+        }
+
+        /**
+         * Der App-Name des Connectors als Kern-Enum. `Import` und `Manual` sind keine Bankzugaenge —
+         * ein Zugang laesst sich damit nicht anlegen, und ein stiller Ersatz waere falsch.
+         */
+        private fun coreConnector(name: String): CoreConnector = when (name) {
+            "FinTS" -> CoreConnector.FIN_TS_GENERIC
+            "Comdirect" -> CoreConnector.COMDIRECT
+            "TradeRepublic" -> CoreConnector.TRADE_REPUBLIC
+            "EnableBanking" -> CoreConnector.ENABLE_BANKING
+            "PayPal" -> CoreConnector.PAY_PAL
+            else -> throw IllegalArgumentException(
+                "'$name' ist kein anlegbarer Bankzugang (nur FinTS, Comdirect, TradeRepublic, " +
+                    "EnableBanking, PayPal)",
+            )
+        }
+
         override fun createTag(name: String, colorHex: String) {
             callWith("createTag", name, colorHex)
         }
@@ -439,6 +501,12 @@ class NativeVaultOpener {
             return CoreTransferRun(session as CoreTransferSession)
         }
 
+        override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
+            val session = callWith("beginSync", connectionId, secret, demo)
+                ?: throw IllegalStateException("beginSync did not return a session")
+            return CoreSyncRun(session as CoreSyncSession)
+        }
+
         private fun callNoArgs(name: String): Any? = callWith(name)
 
         /**
@@ -478,6 +546,38 @@ class NativeVaultOpener {
         override suspend fun confirmPayee(): TransferStep = session.confirmPayee().toApp()
 
         override suspend fun cancel(): TransferCancel = session.cancel().toApp()
+
+        override fun close() {
+            // UniFFI objects implement AutoCloseable; older bindings only had `destroy`.
+            val close = runCatching { session.javaClass.getMethod("close") }.getOrNull()
+            if (close != null) {
+                invoke(close, session)
+            } else {
+                runCatching { session.javaClass.getMethod("destroy").invoke(session) }
+                    .getOrElse { throw it.cause ?: it }
+            }
+        }
+    }
+
+    /**
+     * The generated session behind [SyncRun]. Same split as [CoreTransferRun]: the step methods are
+     * `suspend` and run on the typed session, only the vault itself is reached by reflection.
+     */
+    private class CoreSyncRun(private val session: CoreSyncSession) : SyncRun {
+
+        override fun isFetching(): Boolean = session.isFetching()
+
+        override suspend fun start(): SyncStep = session.start().toApp()
+
+        override suspend fun submitCode(code: String): SyncStep = session.submitCode(code).toApp()
+
+        override suspend fun poll(): SyncStep = session.poll().toApp()
+
+        override suspend fun skip(): SyncStep = session.skip().toApp()
+
+        override suspend fun cancel() {
+            session.cancel()
+        }
 
         override fun close() {
             // UniFFI objects implement AutoCloseable; older bindings only had `destroy`.
@@ -566,3 +666,27 @@ private fun CoreCancelOutcome.toApp(): TransferCancel = when (this) {
     is CoreCancelOutcome.CancellationUnknown -> TransferCancel.Unknown(reason)
     is CoreCancelOutcome.CancellationFailed -> TransferCancel.Failed(reason)
 }
+
+// --- core sync types → app types ------------------------------------------------------------
+
+private fun CoreSyncStep.toApp(): SyncStep = when (this) {
+    is CoreSyncStep.NeedsChallenge -> SyncStep.NeedsChallenge(challenge.toApp())
+    is CoreSyncStep.StillWaiting -> SyncStep.StillWaiting(challenge.toApp())
+    is CoreSyncStep.Finished -> SyncStep.Finished(summary.toApp())
+}
+
+private fun CoreSyncSummary.toApp(): SyncSummary = SyncSummary(
+    accountsUpdated = accountsUpdated.toInt(),
+    transactionsImported = transactionsImported.toInt(),
+    transactionsCategorized = transactionsCategorized.toInt(),
+    transactionsSkippedArchived = transactionsSkippedArchived.toInt(),
+    documentsImported = documentsImported.toInt(),
+    securityTransactions = securityTransactions.toInt(),
+    holdings = holdings.toInt(),
+    newAccounts = newAccounts,
+    revokedAccounts = revokedAccounts,
+    postboxDocuments = postboxDocuments?.toInt(),
+    warnings = warnings,
+    hints = hints,
+    historyIncomplete = historyIncomplete,
+)
