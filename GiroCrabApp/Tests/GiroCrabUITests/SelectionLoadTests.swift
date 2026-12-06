@@ -598,4 +598,19 @@ final class SelectionLoadTests: XCTestCase {
         XCTAssertEqual(model.salaryCycle?.lastDate, allCycle)
         XCTAssertEqual(model.recurringMonth?.openExpenseCents, allOpen)
     }
+
+    /// #2710: `freshBooking` reads the booking by its id at the vault's current state, also when
+    /// the held copy's date and account are out of date; a booking that is gone reads as nil.
+    func testFreshBookingFindsTheBookingByIdWhenTheCopyIsOutdated() throws {
+        let vault = try XCTUnwrap(model.vault)
+        var held = try XCTUnwrap(vault.listTransactions(filter: model.currentFilter).transactions.first)
+        try vault.updateTransactionNote(transactionId: held.id, note: "neu")
+        held.bookingDate = "1999-01-01"
+        held.accountId = -1
+        let fresh = try XCTUnwrap(model.freshBooking(held))
+        XCTAssertEqual(fresh.id, held.id)
+        XCTAssertEqual(fresh.note, "neu")
+        held.id = -1
+        XCTAssertNil(model.freshBooking(held))
+    }
 }

@@ -114,13 +114,8 @@ extension AppModel {
     /// shows its merchant under the new settings.
     private func refreshStickyBooking() async {
         guard let sticky = stickyBooking else { return }
-        let filter = BookingFilter(accountIds: [sticky.accountId], categoryId: nil, includeSubcategories: true,
-                                   uncategorizedOnly: false, search: nil, dateFrom: sticky.bookingDate,
-                                   dateTo: sticky.bookingDate, limit: 0, offset: 0, scope: .all,
-                                   merchantKey: nil, direction: .all, checked: nil, wholeDays: false)
-        let found = try? await vaultOffMain { try $0.listTransactions(filter: filter).transactions }
-        guard let fresh = (found ?? nil)?.first(where: { $0.id == sticky.id }),
-              stickyBooking?.id == sticky.id else { return }
+        let found = try? await vaultOffMain { try $0.listBookingsByIds(ids: [sticky.id]) }
+        guard let fresh = (found ?? nil)?.first, stickyBooking?.id == sticky.id else { return }
         stickyBooking = fresh
     }
 }
