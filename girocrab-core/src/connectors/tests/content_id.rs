@@ -668,6 +668,158 @@ fn reference_goes_back_to_the_stored_payee_not_the_first_fit() {
     assert_eq!(ext_ids(&v).len(), 3);
 }
 
+fn rows_of(v: &Vault, date: &str, payee: &str) -> i64 {
+    v.db()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM transactions WHERE booking_date = ?1 AND counterparty = ?2",
+            [date, payee],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// #2539: without a booking of the stored payee, the fallback must not hand the reference to a
+/// booking naming another payee; that booking is stored on its own.
+#[test]
+fn fallback_does_not_give_the_reference_to_another_payee() {
+    let (v, conn) = setup();
+    let rent = |date: &str, payee: &str, id: &str| RemoteTransaction {
+        purpose: "Miete".into(),
+        external_id: id.into(),
+        ..tx(date, -90_000, payee)
+    };
+    let dec = rent("2026-12-01", "Vermieter", "camt:REF1");
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![dec])).unwrap();
+    let mut other = rent("2026-12-01", "Falscher", "");
+    other.external_id = other.content_id(0);
+    let back = vec![rent("2026-11-01", "Vermieter", "camt:REF1"), other];
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(back)).unwrap();
+    assert_eq!(rows_of(&v, "2026-12-01", "Falscher"), 1);
+    assert_eq!(rows_of(&v, "2026-12-01", "Vermieter"), 1);
+    assert_eq!(ext_ids(&v).len(), 3);
+}
+
+/// #2539 with #1721: a booking that now names the ultimate party and still carries the stored
+/// ordinary name as `original_counterparty` is the stored booking, not another payee's.
+#[test]
+fn fallback_takes_the_booking_naming_the_stored_payee_as_original_counterparty() {
+    let (v, conn) = setup();
+    let buy = |date: &str, payee: &str, id: &str| RemoteTransaction {
+        purpose: "Einkauf".into(),
+        external_id: id.into(),
+        ..tx(date, -4_200, payee)
+    };
+    let dec = buy("2026-12-01", "Zahlungsdienstleister", "camt:REF1");
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![dec])).unwrap();
+    let mut dec = buy("2026-12-01", "Laden", "");
+    dec.original_counterparty = "Zahlungsdienstleister".into();
+    dec.external_id = dec.content_id(0);
+    let back = vec![buy("2026-11-01", "Zahlungsdienstleister", "camt:REF1"), dec];
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(back)).unwrap();
+    // only November is new
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
+/// #2539: a payee the user renamed (`text_ms`) is not the bank's name. Without a counterparty
+/// IBAN the fallback still takes the bank's booking instead of storing it a second time.
+#[test]
+fn fallback_takes_the_booking_of_a_payee_the_user_renamed() {
+    let (v, conn) = setup();
+    let rent = |date: &str, id: &str| RemoteTransaction {
+        purpose: "Miete".into(),
+        external_id: id.into(),
+        ..tx(date, -90_000, "Vermieter")
+    };
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![rent("2026-12-01", "camt:REF1")]),
+    )
+    .unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET counterparty = 'Wohnung', text_ms = 1
+              WHERE external_id = 'camt:REF1'",
+            [],
+        )
+        .unwrap();
+    let mut dec = rent("2026-12-01", "");
+    dec.external_id = dec.content_id(0);
+    let back = vec![rent("2026-11-01", "camt:REF1"), dec];
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(back)).unwrap();
+    // only November is new; December is the renamed row, not a second payment
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
+/// #2539: a payee the user renamed is not the bank's; the same counterparty IBAN still tells the
+/// stored booking, so it gets its reference back instead of being stored a second time.
+#[test]
+fn fallback_takes_the_booking_of_a_renamed_payee_by_its_iban() {
+    let (v, conn) = setup();
+    let rent = |date: &str, id: &str| RemoteTransaction {
+        purpose: "Miete".into(),
+        counterparty_iban: "DE89370400440532013000".into(),
+        external_id: id.into(),
+        ..tx(date, -90_000, "Vermieter")
+    };
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![rent("2026-12-01", "camt:REF1")]),
+    )
+    .unwrap();
+    let id = v
+        .db()
+        .unwrap()
+        .query_row("SELECT id FROM transactions", [], |r| r.get(0))
+        .unwrap();
+    v.update_transaction_text(id, "Wohnung".into(), "Miete".into())
+        .unwrap();
+    let mut dec = rent("2026-12-01", "");
+    dec.external_id = dec.content_id(0);
+    let back = vec![rent("2026-11-01", "camt:REF1"), dec];
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(back)).unwrap();
+    // only November is new
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(ext_ids(&v).len(), 2);
+    assert_eq!(rows_of(&v, "2026-12-01", "Wohnung"), 1);
+}
+
+/// #2539: an earlier displaced row without a payee must not take, by its fallback, the booking
+/// a later displaced row was paid to.
+#[test]
+fn payee_pass_runs_for_every_displaced_row_before_a_fallback() {
+    let (v, conn) = setup();
+    let rent = |date: &str, payee: &str, id: &str| RemoteTransaction {
+        purpose: "Miete".into(),
+        external_id: id.into(),
+        ..tx(date, -90_000, payee)
+    };
+    let first = vec![
+        rent("2026-12-01", "", "camt:REF1"),
+        rent("2026-12-01", "Vermieter", "camt:REF2"),
+    ];
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(first)).unwrap();
+    // reaching back: November takes both references, December's rent comes once without one
+    let mut dec = rent("2026-12-01", "Vermieter", "");
+    dec.external_id = dec.content_id(0);
+    let back = vec![
+        rent("2026-11-01", "", "camt:REF1"),
+        rent("2026-11-02", "Vermieter", "camt:REF2"),
+        dec,
+    ];
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(back)).unwrap();
+    // the rent goes back to its own row; the row without a payee is not filled with it
+    assert_eq!(rows_of(&v, "2026-12-01", "Vermieter"), 1);
+    assert_eq!(ext_ids(&v).len(), 4);
+}
+
 #[test]
 fn reference_comes_back_although_another_account_separated_the_same_content() {
     let (v, conn) = setup();
@@ -1755,4 +1907,82 @@ fn edited_moneymoney_row_gets_its_reference_back_from_its_payee() {
         payees,
         [("Netzbetreiber".into(), 1), ("Stadtwerke".into(), 2)]
     );
+}
+
+fn salary(who: &str) -> RemoteTransaction {
+    RemoteTransaction {
+        purpose: "Gehalt 11/2026".into(),
+        ..tx("2026-11-05", 250_000, who)
+    }
+}
+
+fn store_mt940(v: &Vault, conn: i64, rows: &[RemoteTransaction]) {
+    let mut ids = ContentIds::default();
+    let rows = rows
+        .iter()
+        .cloned()
+        .map(|mut t| {
+            t.external_id = ids.next(&t);
+            t
+        })
+        .collect();
+    store_fetch(v, ConnectorKind::Comdirect, conn, fetch(rows)).unwrap();
+}
+
+fn edit_text(v: &Vault, payee: &str, purpose: &str) {
+    let id: i64 = v
+        .db()
+        .unwrap()
+        .query_row("SELECT id FROM transactions ORDER BY id LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    v.update_transaction_text(id, payee.into(), purpose.into())
+        .unwrap();
+}
+
+fn camt(refs: &[&str]) -> FetchResult {
+    fetch(
+        refs.iter()
+            .map(|r| RemoteTransaction {
+                external_id: format!("camt:{r}"),
+                ..salary("Arbeitgeber")
+            })
+            .collect(),
+    )
+}
+
+/// #2622: A switch MT940 → camt pairs a row whose purpose the user edited.
+#[test]
+fn switching_to_camt_pairs_row_with_edited_purpose() {
+    let (v, conn) = setup();
+    store_mt940(&v, conn, &[salary("Arbeitgeber")]);
+    edit_text(&v, "Arbeitgeber", "Lohn November");
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, camt(&["REF1"])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v), ["camt:REF1"]);
+}
+
+/// #2622: Same for an edited counterparty (purpose unchanged).
+#[test]
+fn switching_to_camt_pairs_row_with_edited_counterparty() {
+    let (v, conn) = setup();
+    store_mt940(&v, conn, &[salary("Arbeitgeber")]);
+    edit_text(&v, "Mein Job", "Gehalt 11/2026");
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, camt(&["REF1"])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v), ["camt:REF1"]);
+}
+
+/// #2622: Two equal bookings on one day, one edited: both pair one to one.
+#[test]
+fn switching_to_camt_pairs_two_equal_rows_one_edited() {
+    let (v, conn) = setup();
+    store_mt940(&v, conn, &[salary("Arbeitgeber"), salary("Arbeitgeber")]);
+    edit_text(&v, "Mein Job", "Lohn November");
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, camt(&["REF1", "REF2"])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    let mut ids = ext_ids(&v);
+    ids.sort();
+    assert_eq!(ids, ["camt:REF1", "camt:REF2"]);
 }

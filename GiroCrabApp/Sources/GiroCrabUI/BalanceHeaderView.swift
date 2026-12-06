@@ -233,14 +233,16 @@ struct StreamHeaderCard: View {
                         if let a = account {
                             Text(accountSubtitle(a))
                                 .sensitive()
-                            if let holder = accountHolderLine(a) {
-                                Text(holder)
-                                    .sensitive()
-                                    .appFont(.caption)
-                                    .foregroundStyle(BandText.secondary)
-                                    .lineLimit(1)
-                                    .help(redaction.masking(holder))
-                            }
+                            // Zeile immer rendern: ohne Inhaber bleibt die Höhe erhalten (#2612)
+                            let holder = accountHolderLine(a)
+                            Text(holderLineText(holder))
+                                .sensitive()
+                                .appFont(.caption)
+                                .foregroundStyle(BandText.secondary)
+                                .lineLimit(1)
+                                .help(holder.map { redaction.masking($0) } ?? "")
+                                .opacity(holder == nil ? 0 : 1)
+                                .accessibilityHidden(holder == nil)
                             let note = model.accountNote(for: a.id)
                             if !note.isEmpty {
                                 Text(note)
@@ -698,7 +700,8 @@ struct StreamHeaderCard: View {
                     Text(model.uncategorizedLabel).sensitive(.labels)
                     Text(verbatim: "(\(model.uncategorizedCount))")
                 }
-                .appFont(.caption, weight: active ? .semibold : .medium)
+                // system size like the filter pills beside it (same height as the pills with an icon)
+                .font(.app(.body).weight(active ? .semibold : .medium))
                 .lineLimit(1).fixedSize()
             }
             .buttonStyle(.plain)
@@ -708,7 +711,7 @@ struct StreamHeaderCard: View {
         let unchecked = model.statusFilter == .new
         Button { model.toggleUncheckedPill() } label: {
             Text("Nur ungeprüfte")
-                .appFont(.caption, weight: unchecked ? .semibold : .medium)
+                .font(.app(.body).weight(unchecked ? .semibold : .medium))
                 .lineLimit(1).fixedSize()
         }
         .buttonStyle(.plain)

@@ -111,10 +111,15 @@ fi
 
 # PR context: payment files touched -> the security checklist item must be ticked.
 # Fails closed: a base that cannot be fetched or diffed, or an empty PR body, is an error.
+# Diff against the merge base, not the base tip: commits that landed on the base after the PR
+# branched (or after its merge commit was built) are not the PR's changes (#2519). Needs the full
+# history (pr-checklist.yml: fetch-depth 0).
 if [[ -n "${GITHUB_BASE_REF:-}" ]]; then
-  if ! git fetch -q --no-tags --depth=1 origin "$GITHUB_BASE_REF" 2>/dev/null; then
+  if ! git fetch -q --no-tags origin "$GITHUB_BASE_REF" 2>/dev/null; then
     err "cannot fetch base '$GITHUB_BASE_REF': the PR's payment-path changes cannot be checked"
-  elif ! changed=$(git diff --name-only FETCH_HEAD HEAD); then
+  elif ! base=$(git merge-base FETCH_HEAD HEAD); then
+    err "no common history with base '$GITHUB_BASE_REF': the PR's payment-path changes cannot be checked"
+  elif ! changed=$(git diff --name-only "$base" HEAD); then
     err "cannot diff against base '$GITHUB_BASE_REF': the PR's payment-path changes cannot be checked"
   else
     touched=()
@@ -123,7 +128,7 @@ if [[ -n "${GITHUB_BASE_REF:-}" ]]; then
     done
     # Added/removed source lines naming payment fields count too (#946). No `grep -q` in the
     # pipe: with `pipefail` an early exit would turn a hit into a miss.
-    if ! hunks=$(git diff -U0 FETCH_HEAD HEAD -- '*.rs' '*.swift' '*.kt' '*.qml' '*.slint'); then
+    if ! hunks=$(git diff -U0 "$base" HEAD -- '*.rs' '*.swift' '*.kt' '*.qml' '*.slint'); then
       err "cannot diff against base '$GITHUB_BASE_REF': the PR's payment-path changes cannot be checked"
     else
       field_hits=$(grep -Ei "^[+-].*($PAYMENT_FIELDS)" <<<"$hunks" | grep -vE '^(\+\+\+|---) ' || true)

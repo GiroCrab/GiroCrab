@@ -1003,12 +1003,19 @@ final class PortalBrowser {
                                                                   arguments: ["api": apiBase, "id": ref.documentId,
                                                                               "ver": ref.version.isEmpty ? "1" : ref.version],
                                                                   contentWorld: .page) as? String) ?? ""
-                guard let d = raw.data(using: .utf8),
-                      let info = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
-                      let uri = info["uri"] as? String, let url = URL(string: uri),
-                      url.scheme?.lowercased() == "https"
+                let info = raw.data(using: .utf8)
+                    .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+                guard let uri = info?["uri"] as? String, let url = URL(string: uri),
+                      PortalSignedURL.isAllowed(url)
                 else {
-                    AppModel.debugLog("portal: Visa-Dokument nicht auflösbar – \(raw.isEmpty ? "keine Antwort" : String(raw.prefix(120)))")
+                    // never log `raw` or the URI: it is the signed document URL
+                    if info?["uri"] != nil {
+                        AppModel.debugLog("portal: Visa-Dokument nicht auflösbar – signierte URL nicht parsbar oder Host nicht erlaubt")
+                    } else {
+                        let step = (info?["step"] as? String).map { String($0.prefix(40)) } ?? "?"
+                        let status = info?["status"].map { String("\($0)".prefix(20)) } ?? "?"
+                        AppModel.debugLog("portal: Visa-Dokument nicht auflösbar – \(raw.isEmpty ? "keine Antwort" : "step=\(step) status=\(status)")")
+                    }
                     failed += 1
                     continue
                 }

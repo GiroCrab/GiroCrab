@@ -1075,10 +1075,19 @@ struct SplitSheet: View {
         let draft = calculateSplitDraft(bookingCents: booking.amountCents, splitOffTexts: parts.dropFirst().map(\.amount))
         VStack(alignment: .leading, spacing: 14) {
             Text("Umsatz aufteilen").appFont(.title3, weight: .bold)
-            HStack(spacing: 8) {
-                Text("\(booking.merchantName) · \(Money.format(booking.amountCents))").foregroundStyle(BandText.secondary).sensitive([.personal, .amounts])
-                Spacer(minLength: 8)
-                quickPicks
+            let headline = Text("\(booking.merchantName) · \(Money.format(booking.amountCents))")
+                .foregroundStyle(BandText.secondary).sensitive([.personal, .amounts])
+            // One line while it fits; at large text sizes the share buttons move under the text (#2581).
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    headline.lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    quickPicks
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    headline
+                    quickPicks
+                }
             }
             Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 8) {
                 ForEach($parts) { $p in

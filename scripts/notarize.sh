@@ -189,25 +189,29 @@ generate_release_notes() {
 # path outside the other platforms' directories (GiroCrabLinux/Windows/Android) and whose subject
 # does not name another platform as scope. GitHub's PR list is not used (it can't be filtered by path).
 generate_macos_notes() {
-  local target_tag="$1" prev_tag range sha subj files kind line out=""
+  local target_tag="$1" prev_tag range sha subj lsubj scope files kind line out=""
   prev_tag="$(git tag --list 'v*' --sort=-version:refname | grep -v -e '-nightly\.' | grep -vxF "$target_tag" | head -1 || true)"
   range="HEAD"; [ -n "$prev_tag" ] && range="${prev_tag}..HEAD"
   local feats="" perfs="" fixes=""
   while IFS=$'\t' read -r sha subj; do
     [ -n "$sha" ] || continue
-    case "$subj" in
-      [Ff]eat*|[Pp]erf*|[Ff]ix*) ;;
+    lsubj="$(printf '%s' "$subj" | tr '[:upper:]' '[:lower:]')"
+    case "$lsubj" in
+      feat*|perf*|fix*) ;;
       *) continue ;;
     esac
-    # scope names another platform (e.g. fix(linux): …) -> skip
-    if printf '%s' "$subj" | grep -qiE '^[a-z]+\((linux|windows|android|flatpak|qt|slint)[,)]'; then continue; fi
-    files="$(git diff-tree --no-commit-id --name-only -r "$sha" || true)"
+    # every scope entry names another platform (e.g. fix(linux): …) -> skip; fix(linux,macos) stays
+    scope="$(printf '%s' "$lsubj" | sed -nE 's/^[a-z]+\(([^)]*)\).*/\1/p' | tr -d ' ')"
+    if [ -n "$scope" ] && ! grep -qvxE '(linux|windows|android|flatpak|qt|slint)' <<<"$(printf '%s\n' "$scope" | tr ',' '\n')"; then continue; fi
+    # --root: the very first commit has no parent and would otherwise list no files
+    files="$(git diff-tree --root --no-commit-id --name-only -r "$sha" || true)"
     # only other-platform files -> skip
-    if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '^(GiroCrabLinux|GiroCrabWindows|GiroCrabAndroid)/'; then continue; fi
+    # here-string, not a pipe: grep -q exits early and printf would get SIGPIPE (141 under pipefail) on big file lists
+    if [ -n "$files" ] && ! grep -qvE '^(GiroCrabLinux|GiroCrabWindows|GiroCrabAndroid)/' <<<"$files"; then continue; fi
     line="- ${subj} (${sha:0:7})"
-    case "$subj" in
-      [Ff]eat*) feats+="${line}"$'\n' ;;
-      [Pp]erf*) perfs+="${line}"$'\n' ;;
+    case "$lsubj" in
+      feat*) feats+="${line}"$'\n' ;;
+      perf*) perfs+="${line}"$'\n' ;;
       *) fixes+="${line}"$'\n' ;;
     esac
   done < <(git log "$range" --no-merges --pretty=tformat:'%H%x09%s')
@@ -258,6 +262,16 @@ if [ -n "$UPLOAD_TAG" ]; then
   # The Linux and Windows release builds run `cargo … --locked` on the tag: their lockfiles must
   # already carry the bumped girocrab-core version (v0.9.1 shipped without Linux/Windows packages).
   # ALLOW_VERSION_MISMATCH=1 (re-upload of an old tag) skips it like the version check above.
+  # The tag points at HEAD, so the files checked here must be committed, not only in the working tree.
+  if [ "${ALLOW_VERSION_MISMATCH:-0}" != "1" ]; then
+    UNCOMMITTED="$(git status --porcelain -- Cargo.toml GiroCrabLinux/Cargo.lock GiroCrabWindows/Cargo.lock)"
+    if [ -n "$UNCOMMITTED" ]; then
+      echo "error: uncommitted changes in files the release build reads from the tag $UPLOAD_TAG:" >&2
+      echo "$UNCOMMITTED" >&2
+      echo "Commit them first (\`git commit\`), the tag points at HEAD (or ALLOW_VERSION_MISMATCH=1)." >&2
+      exit 2
+    fi
+  fi
   [ "${ALLOW_VERSION_MISMATCH:-0}" = "1" ] || for m in GiroCrabLinux GiroCrabWindows; do
     if ! cargo metadata -q --locked --format-version 1 --manifest-path "$m/Cargo.toml" >/dev/null; then
       echo "error: $m/Cargo.lock does not match the workspace; run" \
