@@ -164,6 +164,61 @@ struct BudgetBar: View {
     }
 }
 
+/// One budget row: the row itself selects the category (its bookings then fill the
+/// booking list, GitHub #2500); the pencil button on the right opens the editor.
+/// Splitting them keeps a nested SwiftUI button from swallowing the tap or the
+/// hover state of either.
+struct BudgetRow: View {
+    @Environment(AppModel.self) private var model
+    let s: CategoryBudgetStatus
+    @Binding var hoveredID: Int64?
+    let showBookings: () -> Void
+    let editBudget: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(action: showBookings) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(s.name).appFont(.callout).foregroundStyle(Theme.text).sensitive(.labels)
+                        Spacer()
+                        Text("\(Money.format(s.spentCents)) / \(Money.format(s.budgetCents))")
+                            .sensitive(.amounts)
+                            .appFont(.caption, monospacedDigit: true).foregroundStyle(BudgetTone.text(s.percent))
+                    }
+                    BudgetBar(percent: s.percent)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            // the button merges its children; keep the bar's value
+            .accessibilityValue(BudgetBar.spokenValue(s.percent))
+            .accessibilityHint(Text("Buchungen dieser Kategorie anzeigen"))
+            .accessibilityAction(named: Text("Budget bearbeiten …"), editBudget)
+            .onHover { inside in
+                if inside { hoveredID = s.categoryId } else if hoveredID == s.categoryId { hoveredID = nil }
+            }
+            .help("Buchungen der Kategorie anzeigen – Kontextmenü für Budget-Aktionen")
+            Button(action: editBudget) {
+                Image(systemName: "pencil")
+                    .appFont(.caption)
+                    .foregroundStyle(BandText.secondary)
+                    .padding(4)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Budget bearbeiten …")
+            .accessibilityLabel(Text("Budget bearbeiten …"))
+        }
+        .contextMenu {
+            Button("Budget bearbeiten …", systemImage: "pencil", action: editBudget)
+            Button("Budget entfernen", systemImage: "trash", role: .destructive) {
+                model.setBudget(nil, for: s.categoryId)
+            }
+        }
+    }
+}
+
 /// Monthly category budgets of the current month with progress bars.
 struct BudgetProgressCard: View {
     @Environment(AppModel.self) private var model
@@ -209,38 +264,11 @@ struct BudgetProgressCard: View {
                     .appFont(.caption).foregroundStyle(BandText.secondary)
             }
             if !collapsed { ForEach(items, id: \.categoryId) { s in
-                Button { editing = IDBox(id: s.categoryId) } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(s.name).appFont(.callout).foregroundStyle(Theme.text).sensitive(.labels)
-                            Spacer()
-                            Text("\(Money.format(s.spentCents)) / \(Money.format(s.budgetCents))")
-                                .sensitive(.amounts)
-                                .appFont(.caption, monospacedDigit: true).foregroundStyle(BudgetTone.text(s.percent))
-                            // shows the row opens the editor (it looked read-only)
-                            Image(systemName: "pencil")
-                                .appFont(.caption)
-                                .foregroundStyle(BandText.secondary)
-                                .opacity(hovered == s.categoryId ? 1 : 0)
-                                .accessibilityHidden(true)
-                        }
-                        BudgetBar(percent: s.percent)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                // the button merges its children; keep the bar's value
-                .accessibilityValue(BudgetBar.spokenValue(s.percent))
-                .onHover { inside in
-                    if inside { hovered = s.categoryId } else if hovered == s.categoryId { hovered = nil }
-                }
-                .help("Budget bearbeiten …")
-                .contextMenu {
-                    Button("Budget bearbeiten …", systemImage: "pencil") { editing = IDBox(id: s.categoryId) }
-                    Button("Budget entfernen", systemImage: "trash", role: .destructive) {
-                        model.setBudget(nil, for: s.categoryId)
-                    }
-                }
+                // Tap on the row filters the booking list by this category (#2500); the
+                // pencil next to it opens the editor so the two actions stay reachable.
+                BudgetRow(s: s, hoveredID: $hovered,
+                          showBookings: { model.sidebarSelection = .category(s.categoryId) },
+                          editBudget: { editing = IDBox(id: s.categoryId) })
             } }
         }
         .flatSection(vertical: collapsed ? 4 : ViewLayout.sectionPadding)

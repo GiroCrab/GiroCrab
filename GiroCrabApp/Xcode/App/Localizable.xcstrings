@@ -9921,6 +9921,28 @@
         }
       }
     },
+    "Buchungen der Kategorie anzeigen – Kontextmenü für Budget-Aktionen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Bookings for This Category – Context Menu for Budget Actions"
+          }
+        }
+      }
+    },
+    "Buchungen dieser Kategorie anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Bookings for This Category"
+          }
+        }
+      }
+    },
     "Buchungen dieses Tages zeigen" : {
       "extractionState" : "manual",
       "localizations" : {
