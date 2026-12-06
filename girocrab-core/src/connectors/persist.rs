@@ -1512,6 +1512,22 @@ pub(crate) fn store_fetch(
                     id
                 }
             };
+            // An unconfirmed card zero can mean “no balance” (see kept_kind and
+            // card_open_balance below). Depot totals of zero can likewise be placeholders.
+            // Their position-based history already has its own sync path.
+            if !data.simulated
+                && !data.adjust_balances
+                && !data.balances_unknown.contains(&acc.external_ref)
+                && (acc.balance_cents != 0
+                    || data.balances_reported.contains(&acc.external_ref)
+                    || (!matches!(
+                        kept_kind(&tx, id, acc.kind)?,
+                        AccountKind::CreditCard | AccountKind::Brokerage
+                    ) && !is_amex_name(&acc.name)
+                        && !is_amex_name(&bank_name)))
+            {
+                crate::bank_balance::record(&tx, id, crate::dates::now_ms())?;
+            }
             if let Some((_, cents)) = data
                 .credit_limits
                 .iter()
