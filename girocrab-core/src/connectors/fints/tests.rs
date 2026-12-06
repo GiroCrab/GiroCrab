@@ -1273,6 +1273,26 @@ fn dkb_statements_go_through_hkekp_when_hkeka_is_missing() {
     assert_eq!(c.statement_tx(), Some("HKEKA"));
 }
 
+/// Kreissparkasse BPD (#2575): HKEKA v2/v3 only as MT940 (format 1), PDF through HKEKP v1.
+const SPARKASSE_STATEMENT_BPD: &str =
+    "HIEKAS:30:2:4+1+1+0+J:J:N:1'HIEKAS:31:3:4+1+1+0+J:J:N:1'HIEKPS:32:1:4+1+1+0+J:J:N'";
+
+#[test]
+fn pdf_statements_skip_hkeka_when_it_offers_no_pdf() {
+    // #2575: the Sparkasse refuses HKEKA format 3 (9010 "Unerlaubter Wert für das
+    // Auszugsformat"): its PDF statements come through HKEKP
+    let mut c = FinTsConnector::new("40351060");
+    c.learn_bpd(&reply(SPARKASSE_STATEMENT_BPD.as_bytes()));
+    assert_eq!(c.statement_tx(), Some("HKEKP"));
+    // without HKEKP the bank offers no PDF statements at all
+    let mut c = FinTsConnector::new("40351060");
+    c.learn_bpd(&reply(b"HIEKAS:30:3:4+1+1+0+J:J:N:1'"));
+    assert_eq!(c.statement_tx(), None);
+    // PDF among several formats keeps HKEKA
+    c.learn_bpd(&reply(b"HIEKAS:30:3:4+1+1+0+J:J:N:1:3'"));
+    assert_eq!(c.statement_tx(), Some("HKEKA"));
+}
+
 #[test]
 fn dkkku_is_learned_from_dikkus_and_hipins() {
     // comdirect (#807): card bookings only as the bank-specific DKKKU v2.
@@ -3133,6 +3153,49 @@ async fn statements_fetch_says_when_the_bank_offers_none() {
     );
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     assert!(seen.lock().unwrap().is_empty(), "nothing asked of the bank");
+}
+
+#[tokio::test]
+async fn sparkasse_statements_are_asked_for_as_hkekp() {
+    // #2575: "Kontoauszüge abrufen" at a Sparkasse whose HKEKA offers only MT940 asks
+    // for the PDF with HKEKP, and says there are none when the account lacks HKEKP
+    for (allowed, hkekp) in [
+        (&["HKSAL", "HKEKA", "HKEKP"][..], true),
+        (&["HKSAL", "HKEKA"][..], false),
+    ] {
+        let (url, seen) = mock_bank_with(vec![ACCEPT], statement_account);
+        let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKSAL": [7], "HKTAN": [6]}, "tan_required": {}});
+        let mut c = two_step_connector(&url, state);
+        c.learn_bpd(&reply(SPARKASSE_STATEMENT_BPD.as_bytes()));
+        c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Girokonto", allowed)];
+        let ctx = ConnectContext {
+            documents: crate::connectors::Documents::StatementsOnly(IBAN_A.to_string()),
+            ..test_ctx()
+        };
+        let r = c.fetch(&ctx).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(
+            !seen.iter().flatten().any(|i| i.starts_with("HKEKA")),
+            "{seen:?}"
+        );
+        if hkekp {
+            assert!(
+                seen.iter()
+                    .flatten()
+                    .any(|i| *i == format!("HKEKP:1 {IBAN_A}")),
+                "{seen:?}"
+            );
+            assert!(r.hints.is_empty(), "{:?}", r.hints);
+        } else {
+            assert!(seen.is_empty(), "nothing asked of the bank: {seen:?}");
+            assert_eq!(
+                r.hints,
+                [
+                    "Die Bank bietet für dieses Konto keine elektronischen Kontoauszüge per FinTS an."
+                ]
+            );
+        }
+    }
 }
 
 /// The bank lists HKEKA but refuses the request: 9130 names a missing or invalid field.
