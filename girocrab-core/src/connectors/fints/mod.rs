@@ -120,6 +120,10 @@ struct FinTsState {
     /// camt descriptors from HICAZS, best first.
     #[serde(default)]
     camt_formats: Vec<String>,
+    /// Statement formats HIEKAS offers per HKEKA version ("1" MT940, "2" ISO 8583, "3" PDF).
+    /// Sparkassen offer only MT940 there and PDF through HKEKP (#2575).
+    #[serde(default)]
+    hkeka_formats: HashMap<u32, Vec<String>>,
     /// Receipt codes (hex) of statements stored with this state; acknowledged
     /// with HKQTG at the next statements fetch, so the bank stops re-sending
     /// them. Saved in the same transaction as the PDFs (`store_fetch`).
@@ -609,7 +613,7 @@ impl BankConnector for FinTsConnector {
                     what: trf("Konto {0}", &[wanted]),
                 });
             };
-            // HKEKA, or HKEKP when the bank offers only that (DKB, #449)
+            // HKEKA when it offers PDF, else HKEKP (DKB #449, Sparkassen #2575)
             let tx = self.statement_tx();
             let upd_allows = upd.as_ref().map(|u| u.allows(tx.unwrap_or("HKEKA")));
             self.log_statement_support(upd_allows);

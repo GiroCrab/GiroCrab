@@ -431,6 +431,13 @@ impl FinTsConnector {
                         s.version(),
                         params.join("+")
                     ));
+                    // ParKontoauszug: index allowed, receipt needed, max entries allowed (J/N),
+                    // then the formats offered
+                    if let Some(par) = s.elements.get(4) {
+                        let formats = par.iter().skip(3).map(|v| v.text().to_string());
+                        let formats = formats.filter(|f| !f.is_empty()).collect();
+                        self.st.hkeka_formats.insert(s.version(), formats);
+                    }
                 }
             }
             if id == "HIPINS" {
