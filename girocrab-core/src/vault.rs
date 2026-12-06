@@ -259,6 +259,25 @@ impl Drop for VaultLock {
     }
 }
 
+/// Removes the lock files of vaults still open when the process exits (#2670): the
+/// apps quit without dropping their `Vault` (macOS keeps the model in a static). The
+/// process holds the locks until it is gone, so this is the same order as
+/// `VaultLock::drop`, only without closing SQLite first.
+#[cfg(unix)]
+extern "C" fn remove_held_lock_files() {
+    remove_held_lock_files_where(|_| true);
+}
+
+#[cfg(unix)]
+fn remove_held_lock_files_where(select: impl Fn(&std::path::Path) -> bool) {
+    // `try_lock`: another thread may hold the mutex at exit; never block the quit.
+    if let Ok(held) = HELD_LOCKS.try_lock() {
+        for path in held.iter().flatten().filter(|p| select(p)) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Vaults alive in this process (the app's own plus peer copies a merge opens).
 static OPEN_VAULTS: AtomicUsize = AtomicUsize::new(0);
 
@@ -583,6 +602,10 @@ impl Vault {
     /// still names the locked file (#2670). Windows leaves it on disk: a file there can
     /// be removed while open without that check being possible with std alone. After a
     /// crash it stays too; the kernel releases the lock and the next open reuses it.
+    /// A build from before #2670 does not check the file after locking: if it opens the
+    /// file just before this build removes it on close, both can end up holding a lock.
+    /// That needs two versions starting and quitting on one vault within microseconds;
+    /// accepted for the removal the issue asks for.
     fn lock_path(db_path: &std::path::Path) -> std::path::PathBuf {
         let resolved = std::fs::canonicalize(db_path).unwrap_or_else(|_| {
             let parent = db_path
@@ -647,6 +670,11 @@ impl Vault {
                     if !same {
                         return Ok(None);
                     }
+                }
+                #[cfg(unix)]
+                {
+                    static AT_EXIT: std::sync::Once = std::sync::Once::new();
+                    AT_EXIT.call_once(|| crate::sys::at_exit(remove_held_lock_files));
                 }
                 HELD_LOCKS
                     .lock()
@@ -1110,6 +1138,26 @@ mod lock_tests {
         );
         drop(second);
         assert!(!lock_file.exists());
+    }
+
+    /// #2670: quitting the app does not drop its vault; the exit handler removes the file.
+    #[cfg(unix)]
+    #[test]
+    fn exit_handler_removes_lock_file_of_open_vault() {
+        let dir = crate::test_support::TempDir::new("gc-vault-lock-exit");
+        let path: String = dir.join("own.girocrab").to_string_lossy().into();
+        let lock_file = dir.join("own.girocrab.lock");
+
+        let vault = Vault::open(path, vec![7u8; 32]).unwrap();
+        assert!(lock_file.exists());
+        // only this test's file: the other lock tests run in parallel
+        let canonical = std::fs::canonicalize(&lock_file).unwrap();
+        super::remove_held_lock_files_where(|p| p == canonical);
+        assert!(
+            !lock_file.exists(),
+            "exit handler must remove the lock file"
+        );
+        drop(vault);
     }
 
     #[test]

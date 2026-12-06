@@ -8,6 +8,13 @@ use std::io;
 use std::os::unix::io::{AsRawFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 
+/// Runs `f` when the process exits normally (`exit`, the end of `main`, the macOS
+/// app's quit), not on a crash or a kill.
+pub(crate) fn at_exit(f: extern "C" fn()) {
+    // SAFETY: registers a plain function pointer; libc keeps it for the whole process.
+    unsafe { libc::atexit(f) };
+}
+
 /// The real user ID of this process.
 pub(crate) fn getuid() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.
