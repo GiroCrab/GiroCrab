@@ -161,7 +161,8 @@ fn switched_source_candidates(
     // `+external_id`: the GLOB's prefix (`c`) would otherwise range-scan the
     // `(account_id, external_id)` key, which also holds every `camt:` row.
     let mut candidates = tx.prepare_cached(
-        "SELECT id, external_id, counterparty, purpose, counterparty_iban FROM transactions
+        "SELECT id, external_id, counterparty, purpose, counterparty_iban,
+                COALESCE(text_ms, 0) FROM transactions
           WHERE account_id = ?1 AND +external_id GLOB ?2 AND deleted_ms IS NULL
             AND booking_date = ?3 AND value_date = ?4 AND amount_cents = ?5
             AND (?6 = '' OR upper(currency) = upper(?6))
@@ -183,6 +184,7 @@ fn switched_source_candidates(
                 r.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                r.get::<_, i64>(5)?,
             ))
         },
     )?;
@@ -191,12 +193,21 @@ fn switched_source_candidates(
     let stored_is_mt940 = t.external_id.starts_with(CAMT_ID_PREFIX);
     let mut found = Vec::new();
     for row in rows {
-        let (id, external_id, counterparty, stored_purpose, stored_iban) = row?;
+        let (id, external_id, counterparty, stored_purpose, stored_iban, text_ms) = row?;
         if fetched.contains(&(account_id, external_id.as_str()))
-            || (switch_purpose(&stored_purpose) != purpose
-                && switch_purpose(without_purpose_code(&stored_purpose, &t.purpose_code))
-                    != purpose)
             || iban_conflict(&stored_iban, &t.counterparty_iban)
+        {
+            continue;
+        }
+        // A row whose text the user edited (`text_ms`, #2429, #2622) no longer
+        // carries the bank's text: purpose and name do not decide, and the rank
+        // does not depend on them. Day, amount and currency were matched in SQL.
+        if text_ms > 0 {
+            found.push(((true, true), id, external_id));
+            continue;
+        }
+        if switch_purpose(&stored_purpose) != purpose
+            && switch_purpose(without_purpose_code(&stored_purpose, &t.purpose_code)) != purpose
         {
             continue;
         }
@@ -371,6 +382,7 @@ mod switch_planning_tests {
                external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
                deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
+               text_ms INTEGER NOT NULL DEFAULT 0,
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -614,6 +626,7 @@ mod joint_planning_tests {
                external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
                deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
+               text_ms INTEGER NOT NULL DEFAULT 0,
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -823,6 +836,7 @@ mod source_switch_tests {
                 external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                 amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
                 deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
+                text_ms INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -1092,11 +1106,19 @@ fn refresh_existing(
     } else {
         heal(&s.purpose, &t.purpose)
     };
-    let set = [
+    // A name the user edited or cleared (`text_ms`, #2622) stays as it is:
+    // neither the bank's name nor an ultimate party refills it, also not after
+    // a source switch adopted the row or a reference match reused it.
+    let counterparty_update = if s.text_ms != 0 {
+        None
+    } else {
         // an ultimate party replaces the `Cdtr`/`Dbtr` name an older version stored (#1721)
         heal(&s.counterparty, &t.counterparty)
             .or(named)
-            .or_else(|| ultimate_rename(&s.counterparty, t)),
+            .or_else(|| ultimate_rename(&s.counterparty, t))
+    };
+    let set = [
+        counterparty_update,
         purpose,
         code,
         gvc,

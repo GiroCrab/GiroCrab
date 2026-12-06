@@ -1908,3 +1908,81 @@ fn edited_moneymoney_row_gets_its_reference_back_from_its_payee() {
         [("Netzbetreiber".into(), 1), ("Stadtwerke".into(), 2)]
     );
 }
+
+fn salary(who: &str) -> RemoteTransaction {
+    RemoteTransaction {
+        purpose: "Gehalt 11/2026".into(),
+        ..tx("2026-11-05", 250_000, who)
+    }
+}
+
+fn store_mt940(v: &Vault, conn: i64, rows: &[RemoteTransaction]) {
+    let mut ids = ContentIds::default();
+    let rows = rows
+        .iter()
+        .cloned()
+        .map(|mut t| {
+            t.external_id = ids.next(&t);
+            t
+        })
+        .collect();
+    store_fetch(v, ConnectorKind::Comdirect, conn, fetch(rows)).unwrap();
+}
+
+fn edit_text(v: &Vault, payee: &str, purpose: &str) {
+    let id: i64 = v
+        .db()
+        .unwrap()
+        .query_row("SELECT id FROM transactions ORDER BY id LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    v.update_transaction_text(id, payee.into(), purpose.into())
+        .unwrap();
+}
+
+fn camt(refs: &[&str]) -> FetchResult {
+    fetch(
+        refs.iter()
+            .map(|r| RemoteTransaction {
+                external_id: format!("camt:{r}"),
+                ..salary("Arbeitgeber")
+            })
+            .collect(),
+    )
+}
+
+/// #2622: A switch MT940 → camt pairs a row whose purpose the user edited.
+#[test]
+fn switching_to_camt_pairs_row_with_edited_purpose() {
+    let (v, conn) = setup();
+    store_mt940(&v, conn, &[salary("Arbeitgeber")]);
+    edit_text(&v, "Arbeitgeber", "Lohn November");
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, camt(&["REF1"])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v), ["camt:REF1"]);
+}
+
+/// #2622: Same for an edited counterparty (purpose unchanged).
+#[test]
+fn switching_to_camt_pairs_row_with_edited_counterparty() {
+    let (v, conn) = setup();
+    store_mt940(&v, conn, &[salary("Arbeitgeber")]);
+    edit_text(&v, "Mein Job", "Gehalt 11/2026");
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, camt(&["REF1"])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v), ["camt:REF1"]);
+}
+
+/// #2622: Two equal bookings on one day, one edited: both pair one to one.
+#[test]
+fn switching_to_camt_pairs_two_equal_rows_one_edited() {
+    let (v, conn) = setup();
+    store_mt940(&v, conn, &[salary("Arbeitgeber"), salary("Arbeitgeber")]);
+    edit_text(&v, "Mein Job", "Lohn November");
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, camt(&["REF1", "REF2"])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    let mut ids = ext_ids(&v);
+    ids.sort();
+    assert_eq!(ids, ["camt:REF1", "camt:REF2"]);
+}
