@@ -966,7 +966,6 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
             Capability::Transactions,
             Capability::Balances,
             Capability::Securities,
-            Capability::SecurityTransactions,
         ],
         status: Status::TestingWanted,
         issues: &[2671],
@@ -1477,7 +1476,6 @@ mod matrix_tests {
             kinds,
             [
                 "Bitcoin",
-                "Bitvavo",
                 "Comdirect",
                 "Ffb",
                 "Fnz",

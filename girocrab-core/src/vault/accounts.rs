@@ -603,13 +603,7 @@ impl Vault {
         account_id: i64,
     ) -> Result<Vec<SecurityTransaction>, CoreError> {
         let db = self.db()?;
-        let mut activities = crate::security_transactions::list(&db, account_id)?;
-        if let Some(report) = crate::connectors::bitvavo::valuation::report(&db, account_id)? {
-            for activity in &mut activities {
-                report.apply_activity(activity);
-            }
-        }
-        Ok(activities)
+        crate::security_transactions::list(&db, account_id)
     }
 
     // ---------------------------------------------------------------- accounts
@@ -1365,9 +1359,8 @@ impl Vault {
         } else {
             crate::depot_values::ArchiveCutoff::ThroughArchiveDay
         };
-        let db = self.db()?;
         let Some(series) =
-            crate::depot_values::series(&db, &ids, start, today, false, cutoff)?
+            crate::depot_values::series(&*self.db()?, &ids, start, today, false, cutoff)?
         else {
             return Ok(vec![]);
         };
@@ -1383,7 +1376,7 @@ impl Vault {
             |i: usize| series.total_depots[i] > 0 && series.covered[i] == series.total_depots[i];
         // the day of the point before, to tell whether the same depots stand behind both sums
         let mut before: Option<usize> = None;
-        let points: Vec<_> = (first..=last)
+        Ok((first..=last)
             .filter(|&i| !aggregate || series.covered[i] > 0)
             .map(|i| {
                 let coverage_changed = before.is_some_and(|b| {
@@ -1396,54 +1389,9 @@ impl Vault {
                     covered_depots: series.covered[i],
                     total_depots: series.total_depots[i],
                     coverage_changed,
-                    reconstructed: false,
                 }
             })
-            .collect();
-        if !aggregate
-            && let [id] = ids.as_slice()
-            && let Some(report) = crate::connectors::bitvavo::valuation::report(&db, *id)?
-        {
-            let today_iso = crate::dates::iso(today);
-            let mut rebuilt = report
-                .daily_values
-                .range(crate::dates::iso(start)..today_iso.clone());
-            if let Some((date, _)) = rebuilt.next()
-                && let Some(mut day) = crate::dates::parse_iso(date)
-            {
-                let observed: std::collections::HashSet<String> = db
-                    .prepare_cached(
-                        "SELECT value_date FROM depot_values WHERE account_id = ?1
-                         AND value_date >= ?2 AND value_date < ?3",
-                    )?
-                    .query_map(params![id, date, today_iso], |row| row.get(0))?
-                    .collect::<Result<_, _>>()?;
-                let mut merged: std::collections::BTreeMap<_, _> = points
-                    .into_iter()
-                    .map(|point| (point.date.clone(), point))
-                    .collect();
-                while day < today {
-                    let date = crate::dates::iso(day);
-                    let cents = report.daily_values.get(&date).copied();
-                    if !observed.contains(&date) {
-                        merged.insert(
-                            date.clone(),
-                            DepotValuePoint {
-                                date,
-                                value_cents: cents.unwrap_or_default(),
-                                covered_depots: u32::from(cents.is_some()),
-                                total_depots: 1,
-                                coverage_changed: false,
-                                reconstructed: true,
-                            },
-                        );
-                    }
-                    day += crate::dates::days(1);
-                }
-                return Ok(merged.into_values().collect());
-            }
-        }
-        Ok(points)
+            .collect())
     }
 }
 
@@ -1810,7 +1758,6 @@ pub(crate) fn holding_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Holdin
         prev_day_value_cents: r.get(8)?,
         profit_loss_purchase_cents: r.get(9)?,
         profit_loss_purchase_rel: r.get(10)?,
-        calculated_cost_cents: None,
         profit_loss_prev_day_cents: r.get(11)?,
         profit_loss_prev_day_rel: r.get(12)?,
         custody_type: r.get(13)?,
@@ -1833,13 +1780,7 @@ pub(crate) fn holdings_from_db(
         "SELECT {HOLDING_COLUMNS} FROM holdings h WHERE {HOLDING_FILTER}"
     ))?;
     let rows = q.query_map([account_id], holding_from_row)?;
-    let mut holdings = rows.collect::<Result<Vec<_>, _>>()?;
-    if let Some(report) = crate::connectors::bitvavo::valuation::report(db, account_id)? {
-        for holding in &mut holdings {
-            report.apply(holding);
-        }
-    }
-    Ok(holdings)
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 #[cfg(test)]
