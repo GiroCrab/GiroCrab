@@ -12,6 +12,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 
 /**
  * The write calls of #1430 against the real core, plus the promise behind them: a value written
@@ -133,6 +134,63 @@ class NativeVaultWriteTest {
             val booking = vault.snapshot().bookings.single { it.id == bookingId.toString() }
             assertNull("no category", booking.categoryId)
             assertEquals("an empty note", "", booking.note)
+        }
+    }
+
+    /**
+     * #1430, letzter Schreibpfad außer den Einstellungen: die Teile gehen an den Kern. Vorher lagen
+     * sie nur im Speicherabzug, und der nächste Kern-Schreibzugriff hat sie überschrieben — genau das
+     * prüft dieser Test an einer Buchung aus dem Demo-Seed.
+     */
+    @Test
+    fun splitsSurviveTheNextCoreWrite() {
+        val bookingId = open { vault ->
+            vault.seedDemoData()
+            val split = vault.snapshot().bookings.first { it.splits.size >= 2 }
+            val id = split.id.toLong()
+            // Denselben Split neu speichern, mit den vorhandenen Identitäten — so speichert die App.
+            vault.setTransactionSplits(
+                id,
+                split.splits.map { part ->
+                    CoreSplitInput(
+                        uuid = part.uuid.takeIf(String::isNotEmpty),
+                        categoryId = part.categoryId?.toLong(),
+                        amountCents = part.amountCents,
+                        note = part.note + " (neu)",
+                    )
+                },
+            )
+            // Der Schreibzugriff, der die Teile vorher aus dem Speicherabzug verdrängt hätte.
+            vault.updateTransactionNote(id, "danach")
+            id
+        }
+
+        open { vault ->
+            val parts = vault.listTransactionSplits(bookingId)
+            assertEquals("die Teile überleben den nächsten Kern-Schreibzugriff", 2, parts.size)
+            assertTrue("mit der neuen Notiz", parts.all { it.note.endsWith(" (neu)") })
+            assertTrue("jeder Teil behält seine Identität", parts.all { it.uuid.isNotEmpty() })
+            val mapped = vault.snapshot().bookings.single { it.id == bookingId.toString() }
+            assertEquals("und die App liest sie wieder", parts.size, mapped.splits.size)
+        }
+    }
+
+    /** Der Snapshot trägt die Teile samt Identität — ohne sie ginge jede Verknüpfung beim Speichern verloren. */
+    @Test
+    fun theSnapshotCarriesTheCoresSplitParts() {
+        val withParts = open { vault ->
+            vault.seedDemoData()
+            vault.snapshot().bookings.filter { it.splits.isNotEmpty() }
+        }
+
+        assertTrue("der Demo-Seed enthält Splitbuchungen", withParts.isNotEmpty())
+        withParts.forEach { booking ->
+            assertEquals(
+                "die Teile ergeben den Buchungsbetrag",
+                booking.amountCents,
+                booking.splits.sumOf { it.amountCents },
+            )
+            assertTrue("jeder Teil hat eine Identität", booking.splits.all { it.uuid.isNotEmpty() })
         }
     }
 
