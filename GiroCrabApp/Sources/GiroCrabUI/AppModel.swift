@@ -138,6 +138,8 @@ public final class AppModel {
     var uncategorizedFilteredCount: Int? { didSet { uncategorizedCountTask?.cancel() } }
     /// The badge's background count (`reloadUncategorizedCount`).
     @ObservationIgnored var uncategorizedCountTask: Task<Void, Never>?
+    /// The „Ohne Kategorie“ pill's own count in the account views (#2681), with the query it answers; loaded with the badge.
+    var uncategorizedPillCounted: (filter: BookingFilter, count: Int)?
     var dashboard: InvestmentDashboard?
     var merchantStats: MerchantStats?
     /// The same history restricted to the booking's own account (#299).

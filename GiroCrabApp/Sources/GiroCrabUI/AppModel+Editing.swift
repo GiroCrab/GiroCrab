@@ -153,6 +153,7 @@ extension AppModel {
         let (from, to) = periodRange
         let sums = categorySumsRequest
         let uncategorizedQuery = uncategorizedCountFilter(sums)
+        let pillQuery = uncategorizedPillFilter
         let listHasFlow = filter.listHasFlow || kpiFollowsList
         categoryRefreshTask = Task { [weak self] in
             do {
@@ -174,6 +175,7 @@ extension AppModel {
                         flow: flow,
                         categories: try vault.categorySums(sums),
                         uncategorized: Int(try vault.countTransactions(filter: uncategorizedQuery)),
+                        pill: try Self.countUncategorizedPill(vault, pillQuery),
                         groups: try vault.listAccountGroups(),
                         userGroups: try vault.listUserGroups()
                     )
@@ -203,6 +205,7 @@ extension AppModel {
                        currentCountFilter.excludeArchivedAccounts == uncategorizedQuery.excludeArchivedAccounts {
                         self.uncategorizedFilteredCount = r.uncategorized
                     }
+                    if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = r.pill }
                     self.categoryTree = Self.buildTree(r.categories)
                     // the edit may have put a booking of the filter into another category
                     self.loadScopeCategories()
@@ -221,6 +224,7 @@ extension AppModel {
         let flow: SelectionFlow
         let categories: [GiroCrabCore.Category]
         let uncategorized: Int?
+        let pill: (filter: BookingFilter, count: Int)?
         let groups: [AccountGroup]
         let userGroups: [UserGroup]
     }
