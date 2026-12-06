@@ -35,6 +35,12 @@ data class SplitPart(
     val categoryId: String?,
     val amountCents: Long,
     val note: String = "",
+    /**
+     * Die Identität dieses Teils im Kern (#1662), leer für einen neuen Teil. Der Kern hält daran
+     * Verknüpfungen (z. B. Erstattungen) fest; ohne sie bekäme bei jedem Speichern jeder Teil eine
+     * neue Identität und die Verknüpfung wäre weg.
+     */
+    val uuid: String = "",
 )
 
 data class Booking(

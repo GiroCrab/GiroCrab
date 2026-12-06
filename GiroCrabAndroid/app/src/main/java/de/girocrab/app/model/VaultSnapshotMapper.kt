@@ -192,6 +192,16 @@ object VaultSnapshotMapper {
         documentCount = row.documentCount.toInt(),
         isTransfer = row.flow == CoreFlowKind.TRANSFER,
         transferCause = transferCause(row.transferReason),
+        // `parts` liefert der Kern in der Buchung mit (#1662), in ihrer Reihenfolge: kein
+        // Nachladen je Buchung, und die Reihenfolge ist die des Tresors, nicht eine der App.
+        splits = row.parts.map {
+            SplitPart(
+                categoryId = it.categoryId?.toString(),
+                amountCents = it.amountCents,
+                note = it.note,
+                uuid = it.uuid,
+            )
+        },
     )
 
     /** #2211: the core names the mechanism, the app only translates it. */
