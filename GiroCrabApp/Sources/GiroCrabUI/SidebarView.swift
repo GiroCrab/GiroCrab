@@ -745,12 +745,14 @@ private struct SidebarSelectionList<Content: View>: View {
         .onChange(of: focused) { _, focused in model.sidebarHasKeyboardFocus = focused }
         // locked: the state goes with the view, without a change
         .onDisappear { model.sidebarHasKeyboardFocus = false }
+        // One list style for both densities (#2616): `.sidebar` has its own top and side insets,
+        // so switching between it and `.inset` moved the whole list up and to the side.
+        // Compact only lowers the minimum row height, which `.sidebar` would not allow.
+        let styled = list.listStyle(.inset)
         if density.usesTighterAccountSpacing {
-            // The macOS sidebar style has its own minimum height.
-            list.listStyle(.inset)
-                .environment(\.defaultMinListRowHeight, 27 * textScale)
+            styled.environment(\.defaultMinListRowHeight, 27 * textScale)
         } else {
-            list.listStyle(.sidebar)
+            styled
         }
         #else
         @Bindable var model = model
