@@ -201,6 +201,10 @@ struct FinTsState {
     /// so `postfach_only` fetches assign general mailbox notices to it (#2633).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default_postfach_account: Option<String>,
+    /// Persisted account identities (external_ref, IBAN, account number) from the
+    /// last FinTS account list, reused by `postfach_only` fetches (#2633).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    postfach_accounts: Vec<super::sparkasse_postfach::LoginAccount>,
 }
 
 /// Account from the user parameter data (HIUPD).
@@ -771,11 +775,22 @@ impl BankConnector for FinTsConnector {
             && let super::Documents::StatementsOnly(wanted) = &ctx.documents
             && let Some(host) = self.sparkasse_postfach_host()
         {
-            let login_accounts = [super::sparkasse_postfach::LoginAccount::new(
-                wanted.clone(),
-                wanted,
-                wanted,
-            )];
+            let login_accounts = if !self.st.postfach_accounts.is_empty() {
+                self.st.postfach_accounts.clone()
+            } else if crate::iban::validate_iban(wanted) {
+                vec![super::sparkasse_postfach::LoginAccount::new(
+                    wanted.clone(),
+                    wanted,
+                    "",
+                )]
+            } else {
+                let num = wanted.split('-').next().unwrap_or("");
+                vec![super::sparkasse_postfach::LoginAccount::new(
+                    wanted.clone(),
+                    "",
+                    num,
+                )]
+            };
             let default_acc = self.st.default_postfach_account.clone();
             let spk = self
                 .run_sparkasse_postfach(
@@ -800,6 +815,7 @@ impl BankConnector for FinTsConnector {
         let (accounts, list_error) = self.account_list(ctx).await;
         if self.sparkasse_postfach_host().is_some() && !accounts.is_empty() {
             self.st.default_postfach_account = default_postfach_account(&accounts);
+            self.st.postfach_accounts = to_login_accounts(&accounts);
         }
         // A rejected HKSPA only matters when the UPD lists no account either: flatex
         // answers it with 9380 on every sync and serves all accounts anyway (#1083).
@@ -1192,11 +1208,16 @@ impl BankConnector for FinTsConnector {
 
             // Keep `fints_statements_denied` in sync with HIUPD so Sparkasse accounts
             // without FinTS statements skip FinTS on later "Kontoauszüge abrufen" calls,
-            // and accounts where the bank later enables HKEKA/HKEKP switch back cleanly.
-            if self.sparkasse_postfach_host().is_some() && upd.is_some() {
-                if self.statement_tx().is_some_and(allowed) {
+            // and clear a denial only when HIUPD explicitly lists `statement_tx()`
+            // (an empty HIUPD allowed list is no positive evidence of restored support).
+            if self.sparkasse_postfach_host().is_some()
+                && let Some(u) = upd.as_ref()
+            {
+                if !u.allowed.is_empty()
+                    && self.statement_tx().is_some_and(|tx| u.allowed.contains(tx))
+                {
                     self.st.fints_statements_denied.retain(|r| r != label);
-                } else {
+                } else if !self.statement_tx().is_some_and(allowed) {
                     self.note_fints_statements_denied(label);
                 }
             }
@@ -1221,6 +1242,7 @@ impl BankConnector for FinTsConnector {
                             if self.sparkasse_postfach_host().is_some()
                                 && is_sparkasse_statement_unsupported(&e)
                             {
+                                self.note_fints_statements_denied(label);
                                 postfach_due.push(label.clone());
                             }
                             crate::depot_debug::log(&format!(
@@ -1307,14 +1329,30 @@ impl BankConnector for FinTsConnector {
             {
                 Ok(spk) => {
                     result.documents.extend(spk.documents);
+                    result.documents_incomplete |= spk.incomplete;
+                    let had_warnings = !spk.warnings.is_empty();
+                    errors.extend(spk.warnings);
+                    if spk.incomplete && !had_warnings {
+                        errors.push(
+                            tr("Nicht alle Postfach-Dokumente konnten heruntergeladen werden – bitte erneut abrufen.")
+                                .into(),
+                        );
+                    }
                     if spk.fetched && !spk.incomplete {
                         result.statements_fetched.extend(postfach_due);
                     }
                 }
-                Err(e) => crate::depot_debug::log(&format!(
-                    "statements: sparkasse postfach auto fetch failed: {}",
-                    e.to_string().chars().take(160).collect::<String>()
-                )),
+                Err(e) => {
+                    result.documents_incomplete = true;
+                    errors.push(trf(
+                        "Postfach-Dokumente konnten nicht geladen werden: {0}",
+                        &[&e.to_string()],
+                    ));
+                    crate::depot_debug::log(&format!(
+                        "statements: sparkasse postfach auto fetch failed: {}",
+                        e.to_string().chars().take(160).collect::<String>()
+                    ));
+                }
             }
         }
         result.warnings = errors;

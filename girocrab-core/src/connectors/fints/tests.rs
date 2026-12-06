@@ -4653,3 +4653,34 @@ fn failed_fetch_keeps_postfach_trust_cookies_but_drops_unsaved_doc_ids() {
     assert_eq!(pf.cookies, vec![("DeviceID".into(), "fresh_dev".into())]);
     assert_eq!(pf.documents, vec!["old_doc|2026-01-01"]);
 }
+
+#[tokio::test]
+async fn empty_hiupd_allowed_list_does_not_clear_confirmed_statement_denial() {
+    let iban = "DE93290501010012345678";
+    let (url, _) = mock_bank(vec![
+        "HNHBK:1:3+000000000000+300+D1+1'HIRMG:2:2+0010::ok'HISAL:3:7:3+0012345678::280:29050101+Giro+EUR+C:100,00:EUR:20261201'",
+        ACCEPT,
+    ]);
+    let mut c = two_step_connector(&url, synced());
+    c.blz = "29050101".into();
+    c.st.versions.insert("HKEKA".into(), vec![3]);
+    c.st.versions.insert("HKSAL".into(), vec![7]);
+    c.st.fints_statements_denied.push(iban.into());
+    // HIUPD with empty `allowed` list (bank sent no per-account job list).
+    c.upd.push(UpdAccount {
+        account_number: "0012345678".into(),
+        blz: "29050101".into(),
+        iban: iban.into(),
+        currency: "EUR".into(),
+        kind_code: 1,
+        ..Default::default()
+    });
+    let r = c.fetch(&test_ctx()).await.unwrap();
+    let saved: FinTsState = r.state.unwrap().decode().unwrap();
+    assert!(
+        saved.fints_statements_denied.iter().any(|x| x == iban),
+        "empty HIUPD allowed list must not clear a confirmed denial"
+    );
+    assert_eq!(saved.postfach_accounts.len(), 1);
+    assert_eq!(saved.postfach_accounts[0].number, "12345678");
+}
