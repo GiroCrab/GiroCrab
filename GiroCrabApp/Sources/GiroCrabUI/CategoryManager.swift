@@ -167,7 +167,7 @@ struct CategoryManagerEditor: View {
                 Group {
                     if let id = selected?.id {
                         // the detail stays even when the search hides the category
-                        CategoryDetailEditor(id: id, ask: { deleting = $0 }).id(id)
+                        CategoryDetailEditor(id: id).id(id)
                     } else {
                         ContentUnavailableView {
                             Label(model.categories.isEmpty ? "Noch keine Kategorien" : "Keine Kategorie ausgewählt", systemImage: "tag")
@@ -201,7 +201,7 @@ struct CategoryManagerEditor: View {
                 Button("Neue Hauptkategorie", systemImage: "plus") { createMainCategory() }
             }
         }
-        .navigationDestination(for: Int64.self) { CategoryDetailEditor(id: $0, ask: { deleting = $0 }) }
+        .navigationDestination(for: Int64.self) { CategoryDetailEditor(id: $0) }
     }
     #endif
 }
@@ -279,7 +279,6 @@ struct CategoryDetailEditor: View {
     @Environment(AppModel.self) private var model
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
     let id: Int64
-    var ask: (GiroCrabCore.Category) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var budget = ""
@@ -288,6 +287,8 @@ struct CategoryDetailEditor: View {
     @State private var loadedName = ""
     @State private var loadedBudget = ""
     @State private var iconColorOpen = false
+    /// Own dialog: one on the list can't appear while this detail is pushed on top of it (iOS).
+    @State private var confirmDelete = false
     @FocusState private var focus: Field?
     private enum Field { case name, budget }
 
@@ -362,10 +363,18 @@ struct CategoryDetailEditor: View {
                         model.createCategory(name: String(localized: "Neue Unterkategorie"), parent: id,
                                              symbol: SymbolCatalog.defaultCategorySymbol, color: c.colorHex)
                     }
-                    Button("Kategorie löschen …", systemImage: "trash", role: .destructive) { ask(c) }
+                    Button("Kategorie löschen …", systemImage: "trash", role: .destructive) { confirmDelete = true }
                 }
             }
             .formStyle(.grouped)
+            .confirmationDialog(
+                Text("Kategorie „\(c.name)“ löschen?"), isPresented: $confirmDelete, titleVisibility: .visible
+            ) {
+                Button("Löschen", role: .destructive) { model.deleteCategory(id) }
+                Button("Abbrechen", role: .cancel) {}
+            } message: {
+                Text("Die Kategorie wird samt ihren Unterkategorien und Regeln unwiderruflich gelöscht. Zugeordnete Buchungen bleiben erhalten und stehen danach ohne Kategorie da.")
+            }
             .onAppear {
                 name = c.editName; loadedName = name
                 budget = Self.budgetText(c); loadedBudget = budget
