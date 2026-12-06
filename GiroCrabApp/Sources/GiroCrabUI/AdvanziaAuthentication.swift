@@ -7,7 +7,8 @@ enum AdvanziaAuthentication: String, Sendable {
 
 enum AdvanziaAuthenticationScripts {
     static let inspect = #"""
-    if (location.origin !== 'https://id.advanzia.com') return 'unknown';
+    const expectedOrigin = (typeof origin === 'string') ? origin : 'https://id.advanzia.com';
+    if (location.origin !== expectedOrigin) return 'unknown';
     const visible = e => !e.disabled && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0;
     const inputs = Array.from(document.querySelectorAll('input')).filter(visible);
     const codes = inputs.filter(e => ['text','tel','number','password'].includes(e.type) &&
@@ -28,7 +29,8 @@ enum AdvanziaAuthenticationScripts {
     /// The code comes only from an explicit user submission. It is written once,
     /// never read back and never passed to Rust, the keychain, logs or diagnostics.
     static let submit = #"""
-    if (location.origin !== 'https://id.advanzia.com' || !/^[0-9]{4,10}$/.test(code)) return false;
+    const expectedOrigin = (typeof origin === 'string') ? origin : 'https://id.advanzia.com';
+    if (location.origin !== expectedOrigin || !/^[0-9]{4,10}$/.test(code)) return false;
     const visible = e => !e.disabled && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0;
     const fields = Array.from(document.querySelectorAll('input')).filter(e => visible(e) &&
       ['text','tel','number','password'].includes(e.type) &&

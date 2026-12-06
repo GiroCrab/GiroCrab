@@ -42,7 +42,7 @@ final class AdvanziaWebKitTests: XCTestCase {
             // checks the real origin. No URL, nonce, device name or login is captured.
             let origin: [String: String] = ["origin": "https://id.advanzia.com"]
             let state = try await web.callAsyncJavaScript(AdvanziaAuthenticationScripts.inspect,
-                arguments: ["location": origin], in: nil, contentWorld: .page) as? String
+                arguments: ["location": origin, "origin": "https://id.advanzia.com"], in: nil, contentWorld: .page) as? String
             XCTAssertEqual(state, "method")
             let selected = try await web.callAsyncJavaScript(AdvanziaLoginScripts.method,
                 arguments: ["method": method, "location": origin], in: nil, contentWorld: .page) as? Bool
@@ -53,7 +53,7 @@ final class AdvanziaWebKitTests: XCTestCase {
             XCTAssertEqual(smsClicks, method == "sms" ? 1 : 0)
             if method == "app" {
                 let waiting = try await web.callAsyncJavaScript(AdvanziaAuthenticationScripts.inspect,
-                    arguments: ["location": origin], in: nil, contentWorld: .page) as? String
+                    arguments: ["location": origin, "origin": "https://id.advanzia.com"], in: nil, contentWorld: .page) as? String
                 XCTAssertEqual(waiting, "app")
             }
         }
@@ -88,6 +88,42 @@ final class AdvanziaWebKitTests: XCTestCase {
         """
         let value = try await web.callAsyncJavaScript(script, arguments: [
             "account": account, "statementID": statementID, "endpoint": endpoint
+        ], in: nil, contentWorld: .page)
+        let encoded = (value as? [String: String])?["pdf"]
+        XCTAssertEqual(encoded.flatMap { Data(base64Encoded: $0) }, Data([37, 80, 68, 70, 45, 255]))
+    }
+
+    func testSavingsStatementBridgeUsesTheDepositEndpoint() async throws {
+        _ = NSApplication.shared
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: .zero, configuration: config)
+        defer { web.stopLoading() }
+        web.loadHTMLString("<script>window.fixtureReady = true</script>", baseURL: nil)
+        for _ in 0..<200 {
+            if (try? await web.evaluateJavaScript("window.fixtureReady") as? Bool) == true { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let iban = "LU620012345678901234"
+        let statementID = "00000000-0000-4000-8000-000000000002"
+        let endpoint = "/api/deposit/statements/\(statementID)"
+        let script = """
+        const locationFixture = {origin:'https://mein.advanziakonto.com'};
+        window.fetch = (url, options) => {
+            if (url !== endpoint || options.method !== 'GET' || options.credentials !== 'same-origin' ||
+                options.redirect !== 'error' || options.headers) throw Error('Unexpected request');
+            return Promise.resolve(new Response(new Uint8Array([37,80,68,70,45,255]), {
+                headers: {'content-type':'application/pdf'}
+            }));
+        };
+        (function(location) {
+        \(AdvanziaScripts.tagesgeldHook)
+        })(locationFixture);
+        window.__gcAdvanzia.discover = () => [iban];
+        return await window.__gcAdvanzia.statement(iban, statementID);
+        """
+        let value = try await web.callAsyncJavaScript(script, arguments: [
+            "account": iban, "statementID": statementID, "endpoint": endpoint, "iban": iban
         ], in: nil, contentWorld: .page)
         let encoded = (value as? [String: String])?["pdf"]
         XCTAssertEqual(encoded.flatMap { Data(base64Encoded: $0) }, Data([37, 80, 68, 70, 45, 255]))
