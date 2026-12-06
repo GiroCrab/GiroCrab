@@ -27,8 +27,9 @@ lesend — und zeigt acht Compose-Oberflächen (sieben Screens plus Buchungsdeta
   **Desktop-Sicherung** ein (SAF-Auswahl), erzeugt dabei einen eigenen 32-Byte-Schlüssel, umhüllt
   ihn AES-GCM im `AndroidKeyStore` und entsperrt über `BiometricPrompt` mit `CryptoObject`.
 - **Datenabbildung.** `VaultSnapshotMapper` übersetzt Gruppen, Konten, Buchungen, Kategorien, Tags,
-  Holdings und Sachwerte in die App-Modelle. Buchungen kommen als eine Seite à 1.000; eine längere
-  Liste zeigt sichtbar „erste X von Y".
+  Holdings und Sachwerte in die App-Modelle. Buchungen liest `BookingsPaging.readAll` in Seiten à 1.000
+  ab Offset 0, bis die `totalCount` des Kerns gedeckt ist — mit Deckel bei 100 Seiten (100.000
+  Buchungen); darüber zeigt die Liste sichtbar „erste X von Y".
 - **Schreibpfade (#1430, Stufe 2).** Bearbeitungen im `Own`-Zustand gehen über den Kern: Kategorie,
   Notiz, Geprüft-Häkchen, Tags einer Buchung sowie Tag- und Kategorieverwaltung
   (`OwnVault.setTransactionCategory` usw.). Danach liest die App den Snapshot neu — sie zeigt nie
@@ -107,8 +108,9 @@ ergibt sich aus Wert minus Gewinn, gerundet wird auf Cent; Sachwerte tragen ihr 
 Vermögen sie nicht doppelt zählt. `includeInTotal`, Notizen, Tags, `documentCount` und `isTransfer`
 werden übernommen. Kategorisierung, Regelanwendung, Saldenhistorie und Suche bleiben im Kern — der
 Mapper entscheidet nichts über Geld. Die Empfängervorschläge des Überweisungsformulars rechnet die
-App seit #2536 (in Review) ebenfalls nicht mehr selbst: der Kern liefert sie je geöffnetem Tresor
-(`known_recipients`), sortiert und ohne die Einträge, die er ausblenden soll.
+App auf `main` noch selbst (`PaymentsScreen.kt`, Filterung nach Name). Mit #2536 (in Review) fallen
+sie weg: dann liefert der Kern sie je geöffnetem Tresor (`known_recipients`), sortiert und ohne die
+Einträge, die er ausblenden soll.
 
 **Schreibpfade.** Buchungsfelder (Kategorie, Notiz, Geprüft-Häkchen, Tags), Tags, Kategorien,
 Regeln und Splits gehen über den Kern und werden nach jedem Schreibzugriff neu gelesen; ein
@@ -140,8 +142,9 @@ fällt.
 Bankzugänge über die bestehenden Konnektoren in `girocrab-core/src/connectors/` (FinTS, comdirect,
 Trade Republic, Enable Banking, PayPal, Portal-Importer), alles über denselben FFI-Rand — kein eigener
 Android-Code. Der Kern kann es bereits (`begin_sync`, `begin_quiet_sync`, `begin_account_sync` in
-`girocrab-core/src/connectors/persist.rs`); die App ruft keine dieser Methoden auf. Bis das steht,
-gibt es auf Android keine echten Zahlen. Die Aufgaben 3.1 bis 3.4 gehören dagegen zu Stufe 1c
+`girocrab-core/src/connectors/persist.rs`); die App ruft keine dieser Methoden auf. Ein aus dem
+Desktop importierter Tresor zeigt auf Android also echte Konten und Buchungen — was fehlt, ist der
+**Abruf** neuer Zahlen bei der Bank. Die Aufgaben 3.1 bis 3.4 gehören dagegen zu Stufe 1c
 (Issue #1429) und stehen dort.
 
 **Stufe 4 — Rest.** Import/Export, Dokumente, Daueraufträge, Depot.
@@ -240,26 +243,32 @@ zwingend, aber die Reihenfolge ist die mit dem meisten Nutzen je Aufwand.
    `girocrab-core/src/planning.rs:228`), die Apple-App nutzt ihn (`PlanningUI.swift`), und
    `listTransactionSplits` liefert die Teile zurück. Dazu: Teile nach jedem Schreibzugriff neu lesen,
    Fehler sichtbar machen, ein instrumentierter Test für „Splits überleben den nächsten Kern-Schreibzugriff".
-   Der Zweig hat 174 instrumentierte Tests (drei mehr) und 24 über Reflexion erreichbare Kernmethoden
+   Der Zweig hat 174 instrumentierte Tests (drei mehr) und 34 über Reflexion erreichbare Kernmethoden
    (zwei mehr: `setTransactionSplits`, `listTransactionSplits`); CI grün.
 2. **Einstellungen über den Kern (#1430) — umgesetzt, PR #2657.** Kein `setSetting`/`getSetting` im Android-Client; der Kern
    bietet `set_setting`, `get_setting` und `list_settings` (`girocrab-core/src/vault/settings.rs:386`),
    die Apple-App nutzt sie. Danach fallen die letzten beiden Pfade vom Speicherabzug weg — und die
-   Alpha-Kennzeichnung kann fallen. Der Zweig hat 179 instrumentierte Tests (acht mehr) und 28
+   Alpha-Kennzeichnung kann fallen. Der Zweig hat 179 instrumentierte Tests (acht mehr) und 38
    über Reflexion erreichbare Kernmethoden (sechs mehr: `listSettings`, `getSetting`, `setSetting`,
    `fintsProductIdMode`, `setFintsProductIdMode`, `fintsProductIdSource`); CI grün.
    Wichtig beim Lesen: `list_settings` liefert die **wirksame** Einstellung, also den gespeicherten
    Wert oder den Standard des Kerns — ein leerer Wert löscht die Zeile und stellt den Standard
    wieder her.
-3. **Bankzugänge (Stufe 3).** `begin_sync`, `begin_quiet_sync` und `begin_account_sync` anbinden, die
+3. **Bankzugänge (Stufe 3).** Schritt 3.1 (Zugänge lesen, anlegen, löschen) liegt als PR #2659 vor;
+   der Abruf ist Schritt 3.2 und der größere Teil. Dafür `begin_sync`, `begin_quiet_sync` und
+   `begin_account_sync` anbinden, die
    vorhandenen Prompt-/TAN-Pfade der Überweisungs-Session wiederverwenden, Fehler sichtbar machen und
    nach dem Lauf neu lesen. Solange das fehlt, sind „Abrufen" und „Sync" Attrappen — bis dahin sind sie
    besser ausgeblendet als ins Leere zeigend.
 4. **3.3 Cursor-Paging (#1429).** Der Kern liefert `list_transactions(filter) -> BookingPage`
-   (`girocrab-core/src/vault/bookings.rs:1456`); die App baut den Snapshot weiterhin aus einer einzigen
-   Seite à 1.000. Paging über den Kern macht „erste X von Y" zu echten Zahlen und den Speicherbedarf
-   planbar.
-5. **Rest aus 1c und 4.** 3.2b (Daueraufträge, Mandate, Kredite über den Kern statt Demo), 3.4
+   (`girocrab-core/src/vault/bookings.rs:1456`); die App liest den Snapshot in Seiten à 1.000 ab
+   Offset 0, bis die `totalCount` des Kerns gedeckt ist (`BookingsPaging.readAll`, Deckel
+   `MAX_PAGES = 100` ⇒ 100.000 Buchungen; darüber meldet die Liste den Rest als fehlend). Offen ist
+   damit nicht „mehr lesen", sondern der Wechsel auf die Cursor-Seite des Kerns, der den Deckel
+   überflüssig macht und den Speicherbedarf planbar.
+5. **Rest aus 1c und 4.** 3.2b (Daueraufträge, Mandate und Kredite **schreiben**: gelesen werden
+   alle drei längst über den Kern — `listStandingOrders`, `listMandates`, `listManualLoans` —, aber
+   kein Android-Aufruf schreibt sie, und Kredite anlegen/ändern mutiert weiter nur den Speicher), 3.4
    (Analysesummen — die Apple-App rechnet sie ebenfalls selbst; ob der Punkt noch gewollt ist, ist eine
    Entscheidung, kein Defekt), Lesen des Snapshots außerhalb des Main-Threads, Ankündigungen aus der
    signierten Policy-Datei, manuelle Buchungen/Loans/Sachwerte.
@@ -282,9 +291,18 @@ grep -n 'test "\$count" -eq 3' .github/workflows/android.yml
 
 # Wie viele Kernmethoden die Oberflächen nutzen
 git grep -hoE '\bvault\.[a-zA-Z]+\(' -- GiroCrabApp/Sources | sort -u | wc -l   # 184 (Swift)
-grep -rhoE 'call(With)?\("[a-zA-Z]+"' \
-  GiroCrabAndroid/app/src/main/java/de/girocrab/app/security/NativeVault.kt \
-  | sed -E 's/.*"([a-zA-Z]+)"/\1/' | sort -u | wc -l                              # 22 (Android, Reflexion)
+# Achtung: der Methodenname steht nicht immer in derselben Zeile wie `callWith(`.
+# Deshalb über einen Parser zählen (32 auf `main`) statt über grep:
+python3 - <<'EOF'
+import re, pathlib
+s = pathlib.Path("GiroCrabAndroid/app/src/main/java/de/girocrab/app/security/NativeVault.kt").read_text()
+names = set()
+for m in re.finditer(r'call(?:With|NoArgs)?\(', s):
+    lit = re.search(r'"([A-Za-z0-9_]+)"', s[m.end():m.end() + 240])
+    if lit:
+        names.add(lit.group(1))
+print(len(names))   # 32 (Android, Reflexion)
+EOF
 
 # Wie viele instrumentierte Tests es gibt
 grep -rh '@Test' GiroCrabAndroid/app/src/androidTest | wc -l                       # 171
@@ -300,9 +318,9 @@ des Maintainers; der Ist-Stand wurde aus dem Code gelesen, nicht aus dem Changel
 nach dem Merge von #1688 derselbe Agent aus dem gemergten Code nachgezogen.
 
 Stand 5.12.2026: Zahlen gegen `9aef2917` neu erhoben (133 Export-Blöcke, 184 `vault.*`-Methoden in
-Swift, 22 Kernmethoden auf Android, 171 instrumentierte `@Test`-Methoden), „Nächste Schritte" ergänzt.
+Swift, 32 Kernmethoden auf Android, 171 instrumentierte `@Test`-Methoden), „Nächste Schritte" ergänzt.
 Die Zahlen stammen aus Werkzeugausgaben, nicht aus dem Changelog.
 
 Nachtrag 6.12.2026: die Schritte 1 und 2 aus „Nächste Schritte" sind als #2656 und #2657 gebaut
-(182 Tests und 30 Kernmethoden nach beiden Merges, gemessen auf den Zweigen); Stufe 2 ist damit
+(182 Tests und 40 Kernmethoden nach beiden Merges, gemessen auf den Zweigen); Stufe 2 ist damit
 vollständig umgesetzt, offen ist nur noch der Merge.
