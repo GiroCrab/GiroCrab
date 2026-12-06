@@ -410,6 +410,12 @@ class AppViewModel(
                     "Sicherung ließ sich nicht einspielen (${e.javaClass.simpleName}: ${e.message})."
                 }
             }
+            // Der Kern kopiert die Sicherung in die laufende Datenbank, bevor er migriert und die
+            // Wiederherstellungs-Metadaten schreibt. Bricht einer der letzten Schritte ab (etwa weil
+            // der Speicher voll ist), steht die Datenbank bereits verändert da — auch dann, wenn der
+            // Aufruf mit einem Fehler zurückkommt. Deshalb wird nach JEDEM Ergebnis gesperrt: der
+            // nächste Entsperren liest die Datei neu, statt auf halb getauschten Daten weiterzulaufen.
+            lock()
             onDone(problem)
         }
     }

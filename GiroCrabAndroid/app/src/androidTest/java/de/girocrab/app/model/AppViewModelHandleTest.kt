@@ -1,6 +1,7 @@
 package de.girocrab.app.model
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.runBlocking
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
@@ -29,7 +30,9 @@ class AppViewModelHandleTest {
         override val accountCount: Int get() = 0
         override val accountNames: List<String> get() = emptyList()
         override fun writeBackup(destPath: String, password: String) = Unit
-        override fun restoreBackup(backupPath: String, password: String) = Unit
+        override fun restoreBackup(backupPath: String, password: String) {
+            if ("restoreBackup" in failOn) throw IllegalStateException("restore_backup: kein Speicherplatz")
+        }
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long = 0L
         override fun snapshot(): VaultSnapshot = VaultSnapshot()
 
@@ -134,6 +137,45 @@ class AppViewModelHandleTest {
 
         assertNotNull("a failed checkpoint has to reach the caller", problem)
         assertTrue("unexpected message: $problem", problem!!.contains("Sicherung nicht erstellt"))
+    }
+
+    /**
+     * #2690-Review (CodeRabbit, major): der Kern kopiert die Sicherung in die laufende Datenbank,
+     * bevor er migriert und die Metadaten schreibt. Bricht einer der letzten Schritte ab, steht die
+     * Datenbank schon verändert da — der Tresor muss dann trotzdem gesperrt werden, sonst läuft die
+     * Sitzung auf halb getauschten Daten weiter.
+     */
+    @Test
+    fun failedRestoreStillLocksTheVault() {
+        val vm = AppViewModel()
+        val vault = FakeVault(failOn = setOf("restoreBackup"))
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        var problem: String? = null
+        runBlocking { vm.restoreBackup("/tmp/girocrab-backup", "geheim1234") { problem = it }?.join() }
+
+        assertNotNull("ein gescheitertes Einspielen muss gemeldet werden", problem)
+        assertTrue(
+            "der Grund des Kerns gehört in die Meldung: $problem",
+            problem!!.contains("ließ sich nicht einspielen"),
+        )
+        assertTrue("nach einem Fehlschlag darf kein Handle offen bleiben", vault.closed)
+        assertEquals(VaultState.Locked, vm.state.value.vaultState)
+    }
+
+    /** Der Erfolgsfall sperrt weiterhin — der nächste Entsperren liest die neue Datei. */
+    @Test
+    fun successfulRestoreLocksTheVault() {
+        val vm = AppViewModel()
+        val vault = FakeVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        var problem: String? = null
+        runBlocking { vm.restoreBackup("/tmp/girocrab-backup", "geheim1234") { problem = it }?.join() }
+
+        assertNull("ein sauberes Einspielen meldet nichts: $problem", problem)
+        assertTrue("der neue Inhalt wird erst beim nächsten Entsperren gelesen", vault.closed)
+        assertEquals(VaultState.Locked, vm.state.value.vaultState)
     }
 
     /** Without a handle there is nothing to flush, and no copy may be presented as a backup. */
