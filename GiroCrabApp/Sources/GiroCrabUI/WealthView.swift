@@ -288,6 +288,7 @@ struct WealthView: View {
     @State private var history: [DailyBalance] = []
     /// Value history of the depots shown in the securities tab (`Vault.depotValueHistory`).
     @State private var depotHistory: [DepotValuePoint] = []
+    @State private var coverageShown = false
 
     @State private var ownerFilter = WealthOwnerFilter.all
     /// Every counted account: what is loaded, and what the owner choices are built from.
@@ -437,11 +438,15 @@ struct WealthView: View {
         // sync (last sync time per login) or a new balance date reloads them as well
         // loaded for all owners: switching the owner filters what is already there
         .task(id: positionsKey(allSummary) + ":\(model.assetClassificationVersion)") { await loadPositions(allSummary.depots, tangibles: allSummary.tangibles) }
+        #if os(macOS)
+        .capturableSheet(isPresented: $coverageShown) { DepotHistoryCoverageSheet(accountIds: allSummary.depots.map(\.id)).environment(model) }
+        #endif
         .capturableSheet(item: $editingClassification) { request in AssetClassificationSheet(request: request).environment(model) }
         .task(id: historyKey(s)) { await loadHistory(s.cash.map(\.id)) }
         .task(id: depotHistoryKey(s)) { await loadDepotHistory(s.depots.map(\.id)) }
         .onAppear {
             // (developer) `--demo-filter wealth:<slice id>`: a selected donut slice for screenshots
+            if model.options.demoSheetName == "datenlage-vermoegen" { coverageShown = true } // (developer) coverage of all depots
             if let wanted = model.options.demoFilter, wanted.hasPrefix("wealth:") { classFilter = String(wanted.dropFirst(7)) }
         }
         .onChange(of: scope) { classFilter = "all" }
@@ -590,7 +595,19 @@ struct WealthView: View {
         // title (and the period of the securities tab) stay on the left on every width
         let heading = VStack(alignment: .leading, spacing: 6) {
             if scope != .all { Text(scope.title).appFont(.title3, weight: .semibold).foregroundStyle(Theme.text) }
-            if scope == .securities { PeriodMenuButton(forDepot: true).appFont(.caption).foregroundStyle(Theme.secondary) }
+            if scope == .securities {
+                HStack(spacing: 12) {
+                    PeriodMenuButton(forDepot: true)
+                    #if os(macOS)
+                    if !s.depots.isEmpty { Button { coverageShown = true } label: {
+                        Label("Datenlage …", systemImage: "calendar.badge.checkmark").lineLimit(1)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Zeigt, für welche Tage der Wertverlauf Werte hat und wo Lücken sind") }
+                    #endif
+                }
+                .appFont(.caption).foregroundStyle(Theme.secondary)
+            }
         }
         return VStack(alignment: .leading, spacing: 14) {
             ViewThatFits(in: .horizontal) {

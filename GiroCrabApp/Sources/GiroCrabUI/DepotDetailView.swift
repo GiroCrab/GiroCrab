@@ -108,6 +108,7 @@ struct DepotDetailView: View {
     @State private var historyRequest: PositionHistoryRequest?
     @State private var purchaseRequest: PurchasePriceRequest?
     @State private var demoSheetShown = false
+    @State private var coverageShown = false
     @State private var csvDocument = CSVFileDocument(data: Data())
     @State private var csvFilename = "GiroCrab-Depot"
     @State private var showCSVExporter = false
@@ -146,6 +147,9 @@ struct DepotDetailView: View {
             content: { wide in content(wide: wide) }
         )
         .capturableSheet(item: $editingClassification) { AssetClassificationSheet(request: $0).environment(model) }
+        #if os(macOS)
+        .capturableSheet(isPresented: $coverageShown) { DepotHistoryCoverageSheet(accountIds: [account.id]).environment(model) }
+        #endif
         .capturableSheet(item: $historyRequest) { PositionHistorySheet(request: $0).environment(model) }
         .capturableSheet(item: $purchaseRequest) { PurchasePriceSheet(request: $0) { reloadToken += 1 }.environment(model) }
         // the request names a position of this vault: another vault (demo / own) closes the sheet
@@ -268,6 +272,11 @@ extension DepotDetailView {
             load = .loaded(data)
             // paged or resized while this load ran: its plans are of the page it started with
             if page != planPage || months != planPageSize { Task { await reloadPlans() } }
+            // (developer) `--demo-sheet datenlage`: the coverage sheet of this depot, once
+            if model.options.demoSheetName == "datenlage", !demoSheetShown {
+                demoSheetShown = true
+                coverageShown = true
+            }
             // (developer) `--demo-sheet position-history`: once, the first position that has a history
             if model.options.demoSheetName == "position-history", !demoSheetShown,
                let p = DepotPosition.make(data.assets).lazy.compactMap({ data.valuePosition($0) }).first {
@@ -362,7 +371,15 @@ extension DepotDetailView {
                 AssetValueChart(content: valuationHistory, currency: currency,
                                 footnote: DepotValueHistory.footnote)
             },
-            actions: { EmptyView() }
+            actions: {
+                #if os(macOS)
+                Button { coverageShown = true } label: {
+                    Label("Datenlage …", systemImage: "calendar.badge.checkmark").lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                }
+                .buttonStyle(.borderless)
+                .help("Zeigt, für welche Tage der Wertverlauf Werte hat und wo Lücken sind")
+                #endif
+            }
         )
     }
 
