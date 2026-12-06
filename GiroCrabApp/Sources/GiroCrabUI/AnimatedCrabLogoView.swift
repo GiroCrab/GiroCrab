@@ -84,6 +84,10 @@ public struct AnimatedCrabLogoView: View {
     @State private var eyeScaleY: CGFloat = 1.0
     @State private var isReplaying: Bool = false
     @State private var idleTask: Task<Void, Never>?
+    /// Start of the current pause and the sum of all earlier pauses: the idle clock skips
+    /// them, so the crab resumes in the pose it stopped in instead of jumping.
+    @State private var pausedSince: Date?
+    @State private var pausedTotal: TimeInterval = 0
 
     public init(
         size: CGFloat = 160,
@@ -122,13 +126,23 @@ public struct AnimatedCrabLogoView: View {
         reduceMotion || !windowActive
     }
 
+    /// Animation time without the paused stretches (`pausedTotal` = their summed length).
+    static func clockDate(_ date: Date, pausedTotal: TimeInterval) -> Date {
+        date.addingTimeInterval(-pausedTotal)
+    }
+
+    private var isPaused: Bool {
+        Self.isAnimationPaused(reduceMotion: reduceMotion, windowActive: windowActive)
+    }
+
     public var body: some View {
         TimelineView(.animation(
             minimumInterval: Self.frameInterval,
-            paused: Self.isAnimationPaused(reduceMotion: reduceMotion, windowActive: windowActive)
+            paused: isPaused
         )) { context in
-            let wave = reduceMotion ? (claw: 0, card: 0) : Self.idleWave(at: context.date)
-            crab(hoverOffsetY: hoverOffset(at: context.date), idleClawDegrees: wave.claw, idleCardDegrees: wave.card)
+            let clock = Self.clockDate(context.date, pausedTotal: pausedTotal)
+            let wave = reduceMotion ? (claw: 0, card: 0) : Self.idleWave(at: clock)
+            crab(hoverOffsetY: hoverOffset(at: clock), idleClawDegrees: wave.claw, idleCardDegrees: wave.card)
         }
         .frame(width: size, height: size)
         .contentShape(Rectangle())
@@ -136,7 +150,16 @@ public struct AnimatedCrabLogoView: View {
             triggerCoinTossAndShimmer()
         }
         .onAppear {
+            if isPaused { pausedSince = Date() }
             startAnimations()
+        }
+        .onChange(of: isPaused) { _, paused in
+            if paused {
+                pausedSince = Date()
+            } else if let since = pausedSince {
+                pausedTotal += Date().timeIntervalSince(since)
+                pausedSince = nil
+            }
         }
         .onDisappear {
             idleTask?.cancel()
