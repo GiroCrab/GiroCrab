@@ -164,6 +164,7 @@ struct MoneyMoneyDatabaseImportView: View {
                     step = .banks
                     showCategoryTree = true
                 }
+                if model.options.demoSheetName == "moneymoney-db:done" { runImport() } // the summary
             }
         }
         .onDisappear {
@@ -768,6 +769,7 @@ struct MoneyMoneyDatabaseImportView: View {
                 // what still needs the user comes first
                 if !r.psd2Connections.isEmpty { consentSection(r.psd2Connections) }
                 if !problems.isEmpty { checkSection(r.accountChecks, problems: problems) }
+                issuesSection(r.bookingIssues)
                 importedSection(r)
                 skippedSection(r)
                 if problems.isEmpty, !r.accountChecks.isEmpty { checkSection(r.accountChecks, problems: []) }
@@ -896,6 +898,65 @@ struct MoneyMoneyDatabaseImportView: View {
                     footerText("Für diese Banken hat GiroCrab noch keinen Zugang. Ihre Konten und Buchungen sind übernommen, werden aber nicht automatisch aktualisiert.")
                 }
             }
+        }
+    }
+
+    /// Bookings that did not come over as in the imported data, each with its reason;
+    /// grouped by account when there are several.
+    @ViewBuilder
+    private func issuesSection(_ issues: [MoneyMoneyDbBookingIssue]) -> some View {
+        if !issues.isEmpty {
+            let accounts = issues.reduce(into: [String]()) { if !$0.contains($1.account) { $0.append($1.account) } }
+            Section {
+                ForEach(accounts, id: \.self) { account in
+                    if accounts.count > 1 {
+                        Text(account).appFont(.caption, weight: .semibold).foregroundStyle(Theme.secondary).sensitive()
+                    }
+                    ForEach(Array(issues.enumerated().filter { $0.element.account == account }), id: \.offset) { _, i in
+                        issueRow(i)
+                    }
+                }
+            } header: {
+                Text("Abweichend übernommen").appSectionHeader()
+            } footer: {
+                footerText("Diese Buchungen fehlen in GiroCrab oder stehen dort anders als in den importierten Daten. Prüfen Sie sie in der Buchungsliste.")
+            }
+        }
+    }
+
+    private func issueRow(_ i: MoneyMoneyDbBookingIssue) -> some View {
+        LabeledContent {
+            if let cents = i.amountCents {
+                Text(Money.format(cents, currency: i.currency)).monospacedDigit().sensitive(.amounts)
+            } else {
+                Text("Ohne Betrag")
+            }
+        } label: {
+            Label {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(i.name.isEmpty ? String(localized: "Ohne Namen") : i.name).lineLimit(1).sensitive()
+                    Text((i.bookingDate.isEmpty ? String(localized: "Ohne Datum") : DateText.medium(i.bookingDate))
+                         + " · " + Self.issueReason(i.kind))
+                        .appFont(.caption).foregroundStyle(Theme.secondary)
+                }
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
+            }
+        }
+    }
+
+    static func issueReason(_ kind: MoneyMoneyDbIssueKind) -> String {
+        switch kind {
+        case .missingDateOrAmount: String(localized: "Ohne Datum oder Betrag, nicht übernommen")
+        case .splitSumDiffers: String(localized: "Teile ergeben nicht den Betrag, einzeln übernommen")
+        case .splitCurrencyDiffers: String(localized: "Ein Teil in anderer Währung, einzeln übernommen")
+        case .splitWithoutBooking: String(localized: "Splitbuchung nicht gebucht, Teile einzeln übernommen")
+        case .oldPartsAmbiguous: String(localized: "Frühere Teilbuchungen nicht eindeutig, bleiben einzeln")
+        case .oldPartsChanged: String(localized: "Frühere Teilbuchung gelöscht oder aufgeteilt, Teile bleiben einzeln")
+        case .oldPartsLinked: String(localized: "Frühere Teilbuchung mit Beleg oder Darlehen, Teile bleiben einzeln")
+        case .bookingChanged: String(localized: "Buchung der Bank gelöscht oder aufgeteilt, Teile bleiben einzeln")
+        case .oldPartsTaken: String(localized: "Frühere Teilbuchung gehört zu einer anderen Buchung, Teile bleiben einzeln")
+        case .oldPartsIncomplete: String(localized: "Frühere Teilbuchungen nur zum Teil da, bitte prüfen")
         }
     }
 
@@ -1336,7 +1397,10 @@ struct MoneyMoneyDatabaseImportView: View {
                                          mmBalanceCents: a.computedBalanceCents, mmBalanceShown: true,
                                          girocrabBalanceCents: a.computedBalanceCents, balanceFromBank: false, ok: true)
             },
-            psd2Connections: psd2)
+            psd2Connections: psd2,
+            bookingIssues: [MoneyMoneyDbBookingIssue(account: p.accounts.first?.name ?? "", bookingDate: "2026-03-07",
+                                                     amountCents: -15_000, currency: "EUR", name: "Kaufhaus Muster",
+                                                     kind: .splitSumDiffers)])
     }
 }
 

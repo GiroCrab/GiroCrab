@@ -3900,6 +3900,17 @@
         }
       }
     },
+    "Abweichend übernommen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Imported with Differences"
+          }
+        }
+      }
+    },
     "Advanzia Bank (Kreditkarte oder Tagesgeld)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10418,6 +10429,17 @@
         }
       }
     },
+    "Buchung der Bank gelöscht oder aufgeteilt, Teile bleiben einzeln" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The bank's booking was deleted or split, parts kept separate"
+          }
+        }
+      }
+    },
     "Buchung gelöscht" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14192,6 +14214,17 @@
         }
       }
     },
+    "Diese Buchungen fehlen in GiroCrab oder stehen dort anders als in den importierten Daten. Prüfen Sie sie in der Buchungsliste." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "These bookings are missing in GiroCrab or differ there from the imported data. Check them in the booking list."
+          }
+        }
+      }
+    },
     "Diese Buchungen in der Liste zeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15590,6 +15623,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "One tag stays and takes over the bookings of the others. To keep a different one, click it."
+          }
+        }
+      }
+    },
+    "Ein Teil in anderer Währung, einzeln übernommen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A part in another currency, imported separately"
           }
         }
       }
@@ -18262,6 +18306,61 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Earlier months"
+          }
+        }
+      }
+    },
+    "Frühere Teilbuchung gehört zu einer anderen Buchung, Teile bleiben einzeln" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An earlier part booking belongs to another booking, parts kept separate"
+          }
+        }
+      }
+    },
+    "Frühere Teilbuchung gelöscht oder aufgeteilt, Teile bleiben einzeln" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An earlier part booking was deleted or split, parts kept separate"
+          }
+        }
+      }
+    },
+    "Frühere Teilbuchung mit Beleg oder Darlehen, Teile bleiben einzeln" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An earlier part booking has a receipt or loan, parts kept separate"
+          }
+        }
+      }
+    },
+    "Frühere Teilbuchungen nicht eindeutig, bleiben einzeln" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Earlier part bookings ambiguous, kept separate"
+          }
+        }
+      }
+    },
+    "Frühere Teilbuchungen nur zum Teil da, bitte prüfen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Earlier part bookings only partly there, please check"
           }
         }
       }
@@ -30546,6 +30645,39 @@
         }
       }
     },
+    "Ohne Betrag" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No amount"
+          }
+        }
+      }
+    },
+    "Ohne Datum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No date"
+          }
+        }
+      }
+    },
+    "Ohne Datum oder Betrag, nicht übernommen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No date or amount, not imported"
+          }
+        }
+      }
+    },
     "Ohne Depots in anderer Währung (%lld)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34860,6 +34992,17 @@
         }
       }
     },
+    "Splitbuchung nicht gebucht, Teile einzeln übernommen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Split booking not posted, parts imported separately"
+          }
+        }
+      }
+    },
     "Sport" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36723,6 +36866,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Parts are amounts like “43.71” or shares like “50%”."
+          }
+        }
+      }
+    },
+    "Teile ergeben nicht den Betrag, einzeln übernommen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parts don't add up to the amount, imported separately"
           }
         }
       }

@@ -4746,7 +4746,9 @@ QtObject {
                 found_bookings: a.booking_count, deleted_bookings: 0, other_bookings: 0,
                 mm_balance_cents: a.computed_balance_cents, mm_balance_shown: true,
                 girocrab_balance_cents: a.computed_balance_cents, balance_from_bank: false, ok: true })),
-            psd2_connections: psd2
+            psd2_connections: psd2,
+            booking_issues: [{ account: p.accounts.length > 0 ? p.accounts[0].name : "", booking_date: "2026-03-07", amount_cents: -15000,
+                              currency: "EUR", name: "Kaufhaus Muster", kind: "SplitSumDiffers" }]
         }
     }
 
@@ -5817,6 +5819,7 @@ QtObject {
             showMoneyMoneyImport = true
             break
         case "moneymoney-db":
+        case "moneymoney-db:done":
             demoDbPreview = demoMoneyMoneyDbPreview(allAccounts.find(a => a.kind === "Checking") || null)
             showMoneyMoneyImport = true
             break

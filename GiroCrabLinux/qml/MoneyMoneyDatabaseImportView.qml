@@ -67,6 +67,7 @@ ColumnLayout {
             password = "demo-passwort"
             apply(AppModel.demoDbPreview)
             step = "accounts"
+            if (AppModel.demoSheet === "moneymoney-db:done") runImport() // the summary
         }
     }
     /// The password is dropped from the view state when the sheet closes.
@@ -735,6 +736,8 @@ ColumnLayout {
                 readonly property var problems: r ? r.account_checks.filter(c => !c.ok) : []
                 readonly property var orderedChecks: r ? problems.concat(r.account_checks.filter(c => c.ok)) : []
                 readonly property int documentsSkipped: r ? r.documents_missing + r.documents_mismatched + r.documents_too_large : 0
+                readonly property var issues: r && r.booking_issues ? r.booking_issues : []
+                readonly property var issueAccounts: issues.map(i => i.account).filter((a, k, all) => all.indexOf(a) === k)
 
                 // Enable Banking connections the import set up: the bank consent is next.
                 FormSection {
@@ -762,6 +765,29 @@ ColumnLayout {
                 }
                 // what still needs the user comes first
                 CheckSection { view: v; visible: doneCol.problems.length > 0; checks: doneCol.orderedChecks; problems: doneCol.problems.length }
+
+                // Bookings that did not come over as in the imported data, each with its
+                // reason; grouped by account when there are several.
+                FormSection {
+                    visible: doneCol.issues.length > 0
+                    title: qsTr("Abweichend übernommen")
+                    footers: [qsTr("Diese Buchungen fehlen in GiroCrab oder stehen dort anders als in den importierten Daten. Prüfen Sie sie in der Buchungsliste.")]
+                    Repeater {
+                        model: doneCol.issueAccounts
+                        ColumnLayout {
+                            id: issueGroup
+                            required property string modelData
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text { visible: doneCol.issueAccounts.length > 1; text: issueGroup.modelData; color: Theme.secondary
+                                   font.pixelSize: Theme.caption; font.weight: Font.DemiBold; Sensitive {} }
+                            Repeater {
+                                model: doneCol.issues.filter(i => i.account === issueGroup.modelData)
+                                IssueRow {}
+                            }
+                        }
+                    }
+                }
 
                 FormSection {
                     visible: doneCol.r !== null
@@ -846,6 +872,42 @@ ColumnLayout {
         onBack: v.back()
         onNext: v.next()
         Button { visible: v.step === "enableBanking"; text: qsTr("Später einrichten"); onClicked: v.runImport() }
+    }
+
+    /// One booking of `booking_issues`: name, date and reason, amount.
+    component IssueRow: RowLayout {
+        required property var modelData
+        Layout.fillWidth: true
+        spacing: 10
+        SFIcon { symbol: "exclamationmark.triangle.fill"; size: 14; color: Theme.warning; Layout.alignment: Qt.AlignTop }
+        ColumnLayout {
+            spacing: 1
+            Layout.fillWidth: true
+            Text { text: modelData.name !== "" ? modelData.name : qsTr("Ohne Namen"); color: Theme.text; font.pixelSize: Theme.body
+                   elide: Text.ElideRight; Layout.fillWidth: true; Sensitive { when: modelData.name !== "" } }
+            Text { text: (modelData.booking_date !== "" ? Fmt.medium(modelData.booking_date) : qsTr("Ohne Datum")) + " · " + v.issueReason(modelData.kind)
+                   color: Theme.secondary; font.pixelSize: Theme.caption; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+        }
+        Text { text: modelData.amount_cents !== null && modelData.amount_cents !== undefined ? Fmt.money(modelData.amount_cents, modelData.currency)
+                     : qsTr("Ohne Betrag")
+               color: Theme.text; font.pixelSize: Theme.body; font.features: { "tnum": 1 }; Layout.alignment: Qt.AlignTop
+               Sensitive { amounts: true; when: modelData.amount_cents !== null && modelData.amount_cents !== undefined } }
+    }
+
+    function issueReason(kind) {
+        switch (kind) {
+        case "MissingDateOrAmount": return qsTr("Ohne Datum oder Betrag, nicht übernommen")
+        case "SplitSumDiffers": return qsTr("Teile ergeben nicht den Betrag, einzeln übernommen")
+        case "SplitCurrencyDiffers": return qsTr("Ein Teil in anderer Währung, einzeln übernommen")
+        case "SplitWithoutBooking": return qsTr("Splitbuchung nicht gebucht, Teile einzeln übernommen")
+        case "OldPartsAmbiguous": return qsTr("Frühere Teilbuchungen nicht eindeutig, bleiben einzeln")
+        case "OldPartsChanged": return qsTr("Frühere Teilbuchung gelöscht oder aufgeteilt, Teile bleiben einzeln")
+        case "OldPartsLinked": return qsTr("Frühere Teilbuchung mit Beleg oder Darlehen, Teile bleiben einzeln")
+        case "BookingChanged": return qsTr("Buchung der Bank gelöscht oder aufgeteilt, Teile bleiben einzeln")
+        case "OldPartsTaken": return qsTr("Frühere Teilbuchung gehört zu einer anderen Buchung, Teile bleiben einzeln")
+        case "OldPartsIncomplete": return qsTr("Frühere Teilbuchungen nur zum Teil da, bitte prüfen")
+        }
+        return ""
     }
 
     /// countRow: zero rows are left out.
