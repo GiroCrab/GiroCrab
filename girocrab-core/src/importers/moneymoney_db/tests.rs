@@ -6488,6 +6488,32 @@ fn depots_without_iban_are_adopted_by_their_number() {
     );
 }
 
+/// #2607 review: an IBAN typed in on another device (synced before the first
+/// fetch) is no IBAN of the bank: the fetched depot without IBAN still takes
+/// the imported one over by its number.
+#[test]
+fn a_typed_iban_does_not_keep_the_first_fetch_from_adopting_the_depot() {
+    let (v, login, ids) = login_with_imported_depots(&["0012345678"]);
+    let db = v.db().unwrap();
+    db.execute(
+        "UPDATE accounts SET iban = 'DE02120300000000202051', iban_ms = 5 WHERE id = ?1",
+        [ids[0]],
+    )
+    .unwrap();
+    let adopted = adopt_account(
+        &db,
+        login,
+        "depot:1",
+        "",
+        "12345678",
+        "EUR",
+        AccountKind::Brokerage,
+        &["12345678", "87654321"],
+    )
+    .unwrap();
+    assert_eq!(adopted, Some(ids[0]));
+}
+
 /// #2112 through the first fetch: two depots, the imported one fits neither
 /// number, so it keeps its history to itself.
 #[test]

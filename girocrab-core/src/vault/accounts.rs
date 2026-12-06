@@ -1077,14 +1077,20 @@ impl Vault {
                 "Die IBAN dieses Kontos kommt von der Bank und lässt sich nicht ändern.",
             ))),
             Some(true) => {
-                // two own accounts with one IBAN would make the Umbuchung target ambiguous
-                let taken: bool = db.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM accounts WHERE id <> ?1 AND deleted_ms IS NULL
-                        AND ?2 <> '' AND upper(replace(IFNULL(iban, ''), ' ', '')) = ?2)",
-                    params![account_id, iban],
-                    |r| r.get(0),
-                )?;
-                if taken {
+                // two own accounts with one IBAN would make the Umbuchung target ambiguous;
+                // compared normalised: a bank's IBAN may hold other spaces (U+00A0)
+                let others: Vec<String> = db
+                    .prepare(
+                        "SELECT iban FROM accounts WHERE id <> ?1 AND deleted_ms IS NULL
+                            AND IFNULL(iban, '') <> ''",
+                    )?
+                    .query_map([account_id], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
+                if !iban.is_empty()
+                    && others
+                        .iter()
+                        .any(|o| crate::iban::normalize_iban(o) == iban)
+                {
                     return Err(CoreError::invalid(tr(
                         "Diese IBAN gehört schon zu einem anderen Konto.",
                     )));

@@ -400,20 +400,43 @@ pub(crate) fn merge_kind_owner_amount(
 
 /// Two devices typed one IBAN into two different accounts (#2607 review); on one
 /// device `set_account_iban` refuses that. The IBAN from a bank or the newer typed
-/// one stays, the other is cleared under a newer stamp, which clears it on the
-/// other device too. An equal stamp keeps both. Returns the number cleared.
+/// one stays (under an equal stamp the one of the smaller reference, the same on
+/// both devices), the other is cleared under a newer stamp, which clears it on the
+/// other device too. IBANs compare normalised. Returns the number cleared.
 fn drop_doubled_typed_ibans(conn: &Connection) -> CoreResult<u32> {
-    let cleared = conn.execute(
-        "UPDATE accounts SET iban = '', iban_ms = iban_ms + 1
-          WHERE deleted_ms IS NULL AND iban_ms > 0 AND IFNULL(iban, '') <> ''
-            AND EXISTS (SELECT 1 FROM accounts o
-                         WHERE o.id <> accounts.id AND o.deleted_ms IS NULL
-                           AND upper(replace(IFNULL(o.iban, ''), ' ', ''))
-                               = upper(replace(accounts.iban, ' ', ''))
-                           AND (o.iban_ms = 0 OR o.iban_ms > accounts.iban_ms))",
-        [],
-    )?;
-    Ok(u32::try_from(cleared).unwrap_or(u32::MAX))
+    // (id, IBAN, stamp, reference) of the live accounts with an IBAN
+    let held: Vec<(i64, String, i64, String)> = conn
+        .prepare(
+            "SELECT id, iban, iban_ms, external_ref FROM accounts
+              WHERE deleted_ms IS NULL AND IFNULL(iban, '') <> ''",
+        )?
+        .query_map([], |r| {
+            let iban: String = r.get(1)?;
+            Ok((
+                r.get(0)?,
+                crate::iban::normalize_iban(&iban),
+                r.get(2)?,
+                r.get(3)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut cleared = 0u32;
+    for (id, iban, ms, reference) in &held {
+        let gives_way = *ms > 0
+            && held.iter().any(|(o, o_iban, o_ms, o_ref)| {
+                o != id
+                    && o_iban == iban
+                    && (*o_ms == 0 || o_ms > ms || (o_ms == ms && o_ref < reference))
+            });
+        if gives_way {
+            conn.execute(
+                "UPDATE accounts SET iban = '', iban_ms = iban_ms + 1 WHERE id = ?1",
+                [id],
+            )?;
+            cleared += 1;
+        }
+    }
+    Ok(cleared)
 }
 
 /// Kind, stamp, owner, stamp, original amount, stamp, IBAN, stamp of an account row.

@@ -2353,6 +2353,60 @@ fn one_iban_typed_into_two_accounts_stays_on_the_newer_one() {
     }
 }
 
+/// #2607 review: one IBAN typed into two accounts under the same stamp ends on the
+/// account with the smaller reference (Giro `A1`, not Visa `A3`), on both devices.
+#[test]
+fn one_iban_typed_into_two_accounts_under_one_stamp_stays_on_one() {
+    for a_first in [true, false] {
+        let dir = temp_dir("iban-tie");
+        let a = open(&dir, "a.db");
+        let b = open(&dir, "b.db");
+        seed(&a);
+        seed(&b);
+        for (v, name) in [(&a, "Giro"), (&b, "Visa")] {
+            v.db()
+                .unwrap()
+                .execute(
+                    "UPDATE accounts SET iban = 'DE02120300000000202051', iban_ms = 5000 WHERE name = ?1",
+                    [name],
+                )
+                .unwrap();
+        }
+        if a_first {
+            sync_both_ways(&a, &b);
+        } else {
+            sync_both_ways(&b, &a);
+        }
+        for v in [&a, &b] {
+            assert_eq!(account(v, "Giro").iban, "DE02120300000000202051");
+            assert_eq!(account(v, "Visa").iban, "", "a_first: {a_first}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// #2607 review: a bank's IBAN written with other spaces (U+00A0) is still the IBAN
+/// of that account: typing it into another one is refused.
+#[test]
+fn a_bank_iban_with_other_spaces_is_not_typed_into_a_second_account() {
+    let dir = temp_dir("iban-nbsp");
+    let a = open(&dir, "a.db");
+    let ia = seed(&a);
+    a.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET iban = 'DE89\u{a0}3704\u{a0}0044\u{a0}0532\u{a0}0130\u{a0}00' WHERE id = ?1",
+            [ia[2]],
+        )
+        .unwrap();
+    assert!(
+        a.set_account_iban(ia[0], "DE89370400440532013000".into())
+            .is_err()
+    );
+    assert_eq!(account(&a, "Giro").iban, "");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// #2607 review: the same account under another reference of the login (#537) is
 /// still found by its number after one device typed an IBAN into it.
 #[test]

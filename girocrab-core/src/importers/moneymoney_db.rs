@@ -2927,10 +2927,11 @@ pub(crate) fn adopt_account_checked(
         // archived (closed in MoneyMoney) accounts are never guessed, or an old
         // card next to the active one would block the takeover (#816); nor are
         // those the #998 repair reactivated while another one fits (they may
-        // be closed cards, too)
+        // be closed cards, too). An IBAN the user typed in (#2607) is no
+        // IBAN of the bank: the account counts as one without.
         let unknown = archive_unknown(conn)?;
         let mut st = conn.prepare(
-            "SELECT id, IFNULL(account_number, ''), replace(IFNULL(iban, ''), ' ', '') <> '',
+            "SELECT id, IFNULL(account_number, ''), replace(IFNULL(iban, ''), ' ', '') <> '' AND iban_ms = 0,
                     upper(IFNULL(currency, ''))
              FROM accounts WHERE connection_id = ?1 AND external_ref LIKE 'moneymoney-db:%'
                AND kind = ?2 AND archived_unix IS NULL",
@@ -2952,7 +2953,7 @@ pub(crate) fn adopt_account_checked(
         }
         if scalable {
             let mut unlinked = conn.prepare(
-                "SELECT id, IFNULL(account_number, ''), replace(IFNULL(iban, ''), ' ', '') <> '',
+                "SELECT id, IFNULL(account_number, ''), replace(IFNULL(iban, ''), ' ', '') <> '' AND iban_ms = 0,
                         upper(IFNULL(currency, ''))
                  FROM accounts WHERE connection_id IS NULL
                    AND external_ref LIKE 'moneymoney-db:%'
@@ -3009,7 +3010,7 @@ pub(crate) fn adopt_account_checked(
                 "SELECT id FROM accounts WHERE connection_id = ?1 AND kind = ?2
                    AND external_ref LIKE ?4 || '%' AND deleted_ms IS NULL
                    AND archived_unix IS NULL
-                   AND replace(IFNULL(iban, ''), ' ', '') = ''
+                   AND (replace(IFNULL(iban, ''), ' ', '') = '' OR iban_ms > 0)
                    AND (?3 = '' OR upper(IFNULL(currency, '')) IN ('', ?3)) LIMIT 2",
             )?;
             let ids: Vec<i64> = st
