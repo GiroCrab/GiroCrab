@@ -261,6 +261,26 @@ fn header_chart_agrees_with_the_list_on_a_computed_balance() {
 }
 
 #[test]
+fn whole_history_reaches_back_to_the_oldest_booking() {
+    // #2685: an account closed long ago keeps all its bookings before the old 15-year window
+    let v = vault("rb-whole-history");
+    let today = crate::dates::today();
+    let day = |back: i64| crate::dates::iso(today - crate::dates::days(back));
+    let a = account(&v, "Closed", Some((3_000, &day(0))));
+    add(&v, a, "old-in", &day(7300), 5_000);
+    add(&v, a, "old-out", &day(7000), -2_000);
+    let h = v.balance_history(vec![a], 0).unwrap();
+    assert_eq!(
+        h.first().map(|p| (p.date.clone(), p.balance_cents)),
+        Some((day(7301), 0))
+    );
+    let at = |d: String| h.iter().find(|p| p.date == d).map(|p| p.balance_cents);
+    assert_eq!(at(day(7300)), Some(5_000));
+    assert_eq!(at(day(6999)), Some(3_000));
+    assert_eq!(h.last().map(|p| p.balance_cents), Some(3_000));
+}
+
+#[test]
 fn legacy_advanzia_hold_never_changes_a_reported_balance_or_running_history() {
     let v = vault("rb-advanzia-legacy-hold");
     let a = account(&v, "Fictional card", Some((-10_000, "2026-03-02")));

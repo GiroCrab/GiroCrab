@@ -723,7 +723,8 @@ impl Vault {
 
     /// End-of-day balances for the last `days` days (oldest first), for the
     /// header chart. Empty `account_ids` = all EUR accounts. Computed backwards
-    /// from the current balance, so it is exact in cents.
+    /// from the current balance, so it is exact in cents. `days == 0` = the whole
+    /// history: from the day before the oldest booking of the chosen accounts (#2685).
     pub fn balance_history(
         &self,
         account_ids: Vec<i64>,
@@ -745,7 +746,32 @@ impl Vault {
         let mut balance: i64 = chosen.iter().map(|a| a.balance_cents).sum();
         let ids: Vec<i64> = chosen.iter().map(|a| a.id).collect();
         let today = crate::dates::today();
-        let start = today - crate::dates::days(days.max(1) as i64 - 1);
+        let days = if days == 0 {
+            let db = self.db()?;
+            let mut oldest: Option<String> = None;
+            for id in &ids {
+                let first: Option<String> = db.query_row(
+                    "SELECT MIN(booking_date) FROM transactions
+                      WHERE account_id = ?1 AND deleted_ms IS NULL",
+                    params![id],
+                    |r| r.get(0),
+                )?;
+                oldest = match (oldest, first) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+            }
+            // one extra point: the balance before the first booking
+            oldest
+                .as_deref()
+                .and_then(crate::dates::parse_iso)
+                .map_or(1, |d| {
+                    (crate::dates::days_between(d, today) + 2).clamp(1, i64::from(u32::MAX)) as u32
+                })
+        } else {
+            days
+        };
+        let start = today - crate::dates::days(days as i64 - 1);
         // Securities depots with a valuation history (`depot_values`) take their course from it;
         // the walk back over bookings is only for the other accounts, so nothing counts twice.
         let depot_series = crate::depot_values::series(&*self.db()?, &ids, start, today, true)?;

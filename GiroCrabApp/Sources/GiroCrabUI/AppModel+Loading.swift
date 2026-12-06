@@ -1250,10 +1250,10 @@ extension AppModel {
     /// Accounts and day count of the balance chart for the current selection and period.
     var historyRequest: (ids: [Int64], days: UInt32) {
         let ids = chartAccountIDs(sidebarSelection)
-        // The chart follows the selected period. "Gesamter Zeitraum": up to ~15 years back,
-        // then the flat lead-in before the first booking is cut off.
+        // The chart follows the selected period. "Gesamter Zeitraum": 0 = from the oldest
+        // booking on (#2685), then the flat lead-in before the first change is cut off.
+        guard let start = periodRange.0.flatMap(DateText.date) else { return (ids, 0) }
         let today = Calendar.current.startOfDay(for: Date())
-        let start = periodRange.0.flatMap(DateText.date) ?? Calendar.current.date(byAdding: .year, value: -15, to: today)!
         let days = max(2, (Calendar.current.dateComponents([.day], from: start, to: today).day ?? 120) + 1)
         return (ids, UInt32(days))
     }
