@@ -1272,14 +1272,22 @@ class AppViewModel(
      * Legt einen Bankzugang an (`add_bank_connection`). Die PIN des Dialogs wird bewusst nicht
      * gespeichert: der Kern nimmt sie erst beim Abruf entgegen (Stufe 3, Schritt 2).
      *
-     * FinTS und PSD2 legt der Kern unter **einem** Schlüssel je Zugangsart an und unterscheidet sie
-     * nur am Anmeldenamen (`vault/accounts.rs`, `add_bank_connection_inner`). Zwei Banken mit
-     * demselben Login würden deshalb zu einem Zugang verschmelzen, und die Konten der zweiten Bank
-     * hingen an der ersten. Solange der Kern keinen Schlüssel je Bank nach außen gibt
-     * (`add_bank_connection_keyed` ist `pub(crate)`), lehnt die App den zweiten Zugang sichtbar ab,
+     * **Ohne** [bankCode] legt der Kern FinTS und PSD2 unter einem Schlüssel je Zugangsart an und
+     * unterscheidet sie nur am Anmeldenamen (`vault/accounts.rs`, `add_bank_connection_inner`).
+     * Zwei Banken mit demselben Login würden dann zu einem Zugang verschmelzen, und die Konten der
+     * zweiten Bank hingen an der ersten. Die App lehnt den zweiten Zugang deshalb sichtbar ab,
      * statt den ersten still umzubenennen (#1431, Schritt 3.3).
+     *
+     * **Mit** [bankCode] ist der Schlüssel `fints:<blz>` (`add_bank_connection_with_bank_code`):
+     * zwei Institute mit demselben Anmeldenamen bleiben zwei Zugänge, und `begin_sync` findet über
+     * `ConnectorKind::fints_blz` die FinTS-URL des richtigen Instituts (#2660 review).
      */
-    fun addBankConnection(connector: ConnectorKind, displayName: String, loginName: String) {
+    fun addBankConnection(
+        connector: ConnectorKind,
+        displayName: String,
+        loginName: String,
+        bankCode: String = "",
+    ) {
         val vault = bankVault()
         if (vault == null) {
             _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
@@ -1293,7 +1301,9 @@ class AppViewModel(
         val name = displayName.trim()
         // Geprüft wird im Schreibzugriff, unter dem Halter und nach frischem Lesen (#2660 review):
         // hier im Aufrufer sahen zwei schnelle Anfragen beide eine leere Liste.
-        val guard: ((List<BankConnection>) -> String?)? = if (connector in SHARED_KEY_CONNECTORS) {
+        // Mit Bankleitzahl ist derselbe Anmeldename bei zwei Instituten in Ordnung: der Kern
+        // schlüsselt sie als `fints:<blz>` und hält sie auseinander (#2660 review).
+        val guard: ((List<BankConnection>) -> String?)? = if (connector in SHARED_KEY_CONNECTORS && bankCode.isBlank()) {
             { connections ->
                 val clash = connections.firstOrNull {
                     it.connector == connector && it.loginName.equals(login, ignoreCase = true)
@@ -1311,7 +1321,14 @@ class AppViewModel(
         }
         lastWrite = viewModelScope.launch {
             runBankWrite("Bankzugang anlegen", vault, guard) {
-                it.addBankConnection(connector.name, name, login)
+                // Mit Bankleitzahl, wenn die Oberfläche eine kennt: der Kern schlüsselt den Zugang
+                // dann als `fints:<blz>` und findet die FinTS-URL des richtigen Instituts
+                // (#2660 review).
+                if (bankCode.isBlank()) {
+                    it.addBankConnection(connector.name, name, login)
+                } else {
+                    it.addBankConnection(connector.name, name, login, bankCode.trim())
+                }
             }
         }
     }

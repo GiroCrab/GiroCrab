@@ -607,7 +607,11 @@ fun GiroCrabRoot(
             onDismiss = { dialog = null },
             // Der Zugang wird im Tresor angelegt; Konten und Buchungen kommen mit dem Abruf
             // (Stufe 3, Schritt 2). Die PIN aus dem Dialog wird bewusst nicht gespeichert.
-            onConnect = { req -> vm.addBankConnection(req.connector(), req.bank.name, req.userId) },
+            // Die Bankleitzahl geht mit: der Kern legt den FinTS-Zugang dann als `fints:<blz>` an
+            // und findet die FinTS-URL dieses Instituts (#2660 review).
+            onConnect = { req ->
+                vm.addBankConnection(req.connector(), req.bank.name, req.userId, req.bank.blz)
+            },
             onTryDemo = { vm.showDemo(); dialog = null },
         )
         ManagementDialog.Rules -> RulesListDialog(state, vm, onDismiss = { dialog = null })

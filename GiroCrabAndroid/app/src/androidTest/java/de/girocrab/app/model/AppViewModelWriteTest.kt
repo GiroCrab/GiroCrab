@@ -131,6 +131,22 @@ class AppViewModelWriteTest {
         var banks: MutableList<uniffi.girocrab_core.BankConnection> = mutableListOf()
         var nextBankId = 1L
 
+        /** Bankleitzahl, die der Schreibpfad mitgegeben hat — leer, wenn er keine kannte. */
+        var lastBankCode: String? = null
+
+        override fun addBankConnection(
+            connector: String,
+            displayName: String,
+            loginName: String,
+            bankCode: String,
+        ): Long {
+            lastBankCode = bankCode
+            write("addBankConnection($connector, $displayName, $loginName, $bankCode)")
+            val id = nextBankId++
+            banks.add(coreBank(id, loginName, displayName))
+            return id
+        }
+
         override fun addBankConnection(connector: String, displayName: String, loginName: String): Long {
             write("addBankConnection($connector, $displayName, $loginName)")
             val id = nextBankId++
@@ -340,6 +356,27 @@ class AppViewModelWriteTest {
         )
         assertNotNull("die zweite Anfrage wird abgelehnt", vm.state.value.error)
         assertEquals("ein Zugang", 1, vm.state.value.bankConnections.size)
+    }
+
+    /**
+     * Die Bankleitzahl gehört zum Zugang (#2660 review): der Kern schlüsselt FinTS-Zugänge als
+     * `fints:<blz>` und findet darüber die FinTS-URL des Instituts. Ohne sie fielen zwei Banken
+     * mit demselben Login zusammen.
+     */
+    @Test
+    fun theBankCodeReachesTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.addBankConnection(ConnectorKind.FinTS, "DKB", "demo", bankCode = "12030000")
+        await(vm)
+
+        assertEquals(
+            listOf("addBankConnection(FinTS, DKB, demo, 12030000)"),
+            vault.calls,
+        )
+        assertEquals("12030000", vault.lastBankCode)
     }
 
     /** Ein leerer Anmeldename ist ein Eingabefehler und erreicht den Kern nicht. */

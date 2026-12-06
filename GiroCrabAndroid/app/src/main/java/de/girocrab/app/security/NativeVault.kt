@@ -75,6 +75,15 @@ interface OwnVault : AutoCloseable {
     fun addBankConnection(connector: String, displayName: String, loginName: String): Long =
         throw UnsupportedOperationException("addBankConnection läuft hier nicht über den Kern")
 
+    /**
+     * Legt einen Zugang mit Bankleitzahl an. Der Kern schlüsselt FinTS-Zugänge dann als
+     * `fints:<blz>` — zwei Banken mit demselben Anmeldenamen bleiben zwei Zugänge, und
+     * `begin_sync` findet über `ConnectorKind::fints_blz` die FinTS-URL des Instituts
+     * (#2660 review). Wer die Bankleitzahl nicht kennt, bleibt bei der Methode ohne sie.
+     */
+    fun addBankConnection(connector: String, displayName: String, loginName: String, bankCode: String): Long =
+        addBankConnection(connector, displayName, loginName)
+
     /** Entfernt einen Bankzugang samt seiner Konten (`delete_bank_connection`). */
     fun deleteBankConnection(connectionId: Long): Unit =
         throw UnsupportedOperationException("deleteBankConnection läuft hier nicht über den Kern")
@@ -468,6 +477,19 @@ class NativeVaultOpener {
         override fun addBankConnection(connector: String, displayName: String, loginName: String): Long =
             callWith("addBankConnection", coreConnector(connector), displayName, loginName) as? Long
                 ?: throw IllegalStateException("addBankConnection did not return an id")
+
+        override fun addBankConnection(
+            connector: String,
+            displayName: String,
+            loginName: String,
+            bankCode: String,
+        ): Long = callWith(
+            "addBankConnectionWithBankCode",
+            coreConnector(connector),
+            bankCode,
+            displayName,
+            loginName,
+        ) as? Long ?: throw IllegalStateException("addBankConnectionWithBankCode did not return an id")
 
         override fun deleteBankConnection(connectionId: Long) {
             callWith("deleteBankConnection", connectionId)
