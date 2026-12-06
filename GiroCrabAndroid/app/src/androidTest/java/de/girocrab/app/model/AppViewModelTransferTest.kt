@@ -398,6 +398,9 @@ class AppViewModelTransferTest {
             return VaultSnapshot()
         }
 
+        // Bankzugänge führt der Kern; hier ist die Liste leer, damit das Öffnen keinen Fehler setzt.
+        override fun listBankConnections(): List<uniffi.girocrab_core.BankConnection> = emptyList()
+
         private inner class Run : TransferRun {
             private fun next(): TransferStep =
                 steps.getOrElse(index++) { throw IllegalStateException("der Test hat keinen Schritt mehr") }

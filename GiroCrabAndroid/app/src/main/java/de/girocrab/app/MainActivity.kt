@@ -27,6 +27,7 @@ import de.girocrab.app.ui.screens.AccountsAndWealthScreen
 import de.girocrab.app.ui.screens.AccountsBadges
 import de.girocrab.app.ui.screens.PortfolioAndAssetsScreen
 import de.girocrab.app.ui.screens.AddBankDialog
+import de.girocrab.app.ui.screens.connector
 import de.girocrab.app.ui.screens.AnalyticsScreen
 import de.girocrab.app.ui.screens.BookingDetailSheet
 import de.girocrab.app.ui.screens.ImportPasswordDialog
@@ -501,6 +502,7 @@ fun GiroCrabRoot(
                             onOpenTags = { dialog = ManagementDialog.Tags },
                             onOpenCategories = { dialog = ManagementDialog.Categories },
                             onAddBank = { dialog = ManagementDialog.AddBank },
+                            onDeleteBank = vm::deleteBankConnection,
                             onOpenPortfolio = { tab = MainTab.Portfolio },
                         )
                     }
@@ -515,8 +517,9 @@ fun GiroCrabRoot(
         ManagementDialog.AddBank -> AddBankDialog(
             state = state,
             onDismiss = { dialog = null },
-            // Real connection setup is performed by the core bridge once it exposes FinTS sessions.
-            onConnect = { },
+            // Der Zugang wird im Tresor angelegt; Konten und Buchungen kommen mit dem Abruf
+            // (Stufe 3, Schritt 2). Die PIN aus dem Dialog wird bewusst nicht gespeichert.
+            onConnect = { req -> vm.addBankConnection(req.connector(), req.bank.name, req.userId) },
             onTryDemo = { vm.showDemo(); dialog = null },
         )
         ManagementDialog.Rules -> RulesListDialog(state, vm, onDismiss = { dialog = null })

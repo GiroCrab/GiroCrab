@@ -5,6 +5,7 @@ import uniffi.girocrab_core.Account as CoreAccount
 import uniffi.girocrab_core.AssetItem as CoreAssetItem
 import uniffi.girocrab_core.AccountGroup as CoreGroup
 import uniffi.girocrab_core.AccountKind as CoreAccountKind
+import uniffi.girocrab_core.BankConnection as CoreBankConnection
 import uniffi.girocrab_core.Booking as CoreBooking
 import uniffi.girocrab_core.BookingDirection
 import uniffi.girocrab_core.BookingFilter as CoreFilter
@@ -434,6 +435,48 @@ object VaultSnapshotMapper {
         // Ein Bestellkonto (#337) ist ein Zahlungsdienst in Nachweisform; einen eigenen App-Kind
         // gibt es dafür nicht. Ob es in den Summen zählt, entscheidet weiterhin `includeInTotal`.
         CoreAccountKind.ORDER -> AccountKind.Wallet
+    }
+
+    /**
+     * Ein Bankzugang, wie der Kern ihn führt (`list_bank_connections`). Der Anzeigename fällt auf
+     * den Anmeldenamen zurück, wenn im Tresor keiner steht — sonst stünde in der Liste eine leere
+     * Zeile, die man nicht zuordnen kann.
+     */
+    fun bankConnection(row: CoreBankConnection) = BankConnection(
+        id = row.id,
+        connector = bankConnector(row.connector),
+        connectorLabel = bankConnectorLabel(row.connector),
+        displayName = row.displayName.ifBlank { row.loginName },
+        loginName = row.loginName,
+        bankCode = row.bankCode,
+        lastSyncUnix = row.lastSyncUnix,
+        allAccountsArchived = row.allAccountsArchived,
+    )
+
+    /**
+     * Dieselbe Zuordnung wie [connector], aber ohne Notlüge: was die App nicht führt, bleibt `null`
+     * und wird in der Liste unter seinem eigenen Namen gezeigt (Review #2659).
+     */
+    private fun bankConnector(kind: CoreConnector): ConnectorKind? = when {
+        kind == CoreConnector.PAY_PAL -> ConnectorKind.PayPal
+        kind == CoreConnector.TRADE_REPUBLIC -> ConnectorKind.TradeRepublic
+        kind == CoreConnector.COMDIRECT -> ConnectorKind.Comdirect
+        kind == CoreConnector.VOLKSBANK_KASSEL_GOETTINGEN -> ConnectorKind.FinTS
+        kind == CoreConnector.FIN_TS_GENERIC -> ConnectorKind.FinTS
+        kind == CoreConnector.DIREKT1822 -> ConnectorKind.FinTS
+        kind.name.startsWith("ENABLE") -> ConnectorKind.EnableBanking
+        kind.name == "AMERICAN_EXPRESS" || kind.name == "AMAZON_VISA" -> ConnectorKind.EnableBanking
+        else -> null
+    }
+
+    /** Was in der Bankliste steht; der Kern-Name in lesbarer Form. */
+    private fun bankConnectorLabel(kind: CoreConnector): String = when {
+        kind == CoreConnector.FIN_TS_GENERIC -> "FinTS"
+        kind == CoreConnector.COMDIRECT -> "comdirect"
+        kind == CoreConnector.TRADE_REPUBLIC -> "Trade Republic"
+        kind == CoreConnector.PAY_PAL -> "PayPal"
+        else -> kind.name.split('_')
+            .joinToString(" ") { word -> word.lowercase().replaceFirstChar { it.uppercase() } }
     }
 
     private fun connector(kind: CoreConnector): ConnectorKind = when (kind) {
