@@ -2463,7 +2463,6 @@ fn english(de: &str) -> Option<&'static str> {
         "Trading 212: Die Transaktionen konnten nicht vollständig geladen werden ({0})." => {
             "Trading 212: the transactions could not be loaded completely ({0})."
         }
-        "Verrechnungskonto" => "Cash account",
         "Depot" => "Portfolio",
         "Wertpapierkauf" => "Buy",
         "Wertpapierverkauf" => "Sell",
