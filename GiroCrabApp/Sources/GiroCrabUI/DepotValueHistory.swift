@@ -9,6 +9,7 @@ struct DepotValueSegment: Equatable {
     var isPartial: Bool { points.first.map { $0.coveredDepots < $0.totalDepots } ?? false }
     /// One day between two breaks: no line can be drawn through it, the chart shows a dot.
     var isSingleDay: Bool { points.count == 1 }
+    var isReconstructed: Bool { points.first?.reconstructed ?? false }
 }
 
 /// The value history of securities depots for the chart (`Vault.depotValueHistory`).
@@ -69,7 +70,7 @@ enum DepotValueHistory {
         for point in points {
             defer { prev = point }
             guard point.coveredDepots > 0 else { continue }
-            if var last = result.last, let prev, !isBreak(prev, point) {
+            if var last = result.last, let prev, !isBreak(prev, point), prev.reconstructed == point.reconstructed {
                 last.points.append(point)
                 result[result.count - 1] = last
             } else {
@@ -93,11 +94,12 @@ enum DepotValueHistory {
         var collapsed: [DepotValuePoint] = []
         for point in points {
             if let last = collapsed.last, last.valueCents == point.valueCents,
-               sameCoverage(last, point) { continue }
+               sameCoverage(last, point), last.reconstructed == point.reconstructed { continue }
             collapsed.append(point)
         }
         if let last = points.last, collapsed.last?.date != last.date { collapsed.append(last) }
-        guard collapsed.count > maxPoints, maxPoints > 2 else { return collapsed }
+        guard collapsed.count > maxPoints, maxPoints > 2,
+              !collapsed.contains(where: \.reconstructed) else { return collapsed }
         let step = Int((Double(collapsed.count) / Double(maxPoints)).rounded(.up))
         var thinned = [collapsed[0]]
         var i = step
@@ -117,7 +119,9 @@ enum DepotValueHistory {
 
     /// The value that holds on `day` (ISO): the last point up to it (the points are oldest first).
     static func value(on day: String, in points: [DepotValuePoint]) -> DepotValuePoint? {
-        points.last { $0.date <= day }
+        guard let point = points.last(where: { $0.date <= day }),
+              !point.reconstructed || point.coveredDepots > 0 else { return nil }
+        return point
     }
 
     /// The point shown on hover: nil past the last point, inside an omitted gap (#2781) or on a
@@ -140,7 +144,8 @@ enum DepotValueHistory {
     /// The change since the first point of the period. Only between days with the same coverage: when
     /// another depot has joined or left, the difference includes that depot's value, not a gain.
     static func change(of point: DepotValuePoint, since first: DepotValuePoint) -> Change? {
-        guard point.coveredDepots == first.coveredDepots, point.totalDepots == first.totalDepots else { return nil }
+        guard point.coveredDepots == first.coveredDepots, point.totalDepots == first.totalDepots,
+              point.reconstructed == first.reconstructed else { return nil }
         let cents = point.valueCents - first.valueCents
         return Change(cents: cents, percent: first.valueCents > 0 ? Double(cents) / Double(first.valueCents) * 100 : nil)
     }

@@ -109,6 +109,8 @@ pub enum ConnectorKind {
     BwBankCard,
     /// Bitpanda depot and fiat wallets via the official Bitpanda Public API (read-only API key).
     Bitpanda,
+    /// Bitvavo EUR cash account and crypto holdings via its read-only REST API.
+    Bitvavo,
 }
 
 impl ConnectorKind {
@@ -158,6 +160,7 @@ impl ConnectorKind {
             ConnectorKind::AyvensBank => "ayvens",
             ConnectorKind::BwBankCard => "bwbank",
             ConnectorKind::Bitpanda => "bitpanda",
+            ConnectorKind::Bitvavo => "bitvavo",
         }
     }
     pub fn from_str(s: &str) -> Option<Self> {
@@ -236,6 +239,7 @@ impl ConnectorKind {
             ConnectorKind::AyvensBank,
             ConnectorKind::BwBankCard,
             ConnectorKind::Bitpanda,
+            ConnectorKind::Bitvavo,
         ]
     }
 }
@@ -351,6 +355,9 @@ pub struct Holding {
     pub profit_loss_purchase_cents: Option<i64>,
     #[uniffi(default = None)]
     pub profit_loss_purchase_rel: Option<f64>,
+    /// Exact cost of the remaining units when locally reconstructed from purchases.
+    #[uniffi(default = None)]
+    pub calculated_cost_cents: Option<i64>,
     /// Profit/loss against the previous day.
     #[uniffi(default = None)]
     pub profit_loss_prev_day_cents: Option<i64>,
@@ -1207,6 +1214,10 @@ pub struct DepotValuePoint {
     #[uniffi(default = false)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub coverage_changed: bool,
+    /// An end-of-day estimate from trades and market closes.
+    #[uniffi(default = false)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub reconstructed: bool,
 }
 
 /// An amount in one currency: what a category holds in currencies other than EUR (#1049).

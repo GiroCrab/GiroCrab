@@ -98,6 +98,7 @@ fn carried(values: &[(u32, i64)], end: Date) -> Vec<DepotValuePoint> {
             next += 1;
         }
         out.push(DepotValuePoint {
+            reconstructed: false,
             date,
             value_cents: current,
             covered_depots: 1,

@@ -477,6 +477,7 @@ extension DepotDetailView {
         return DepotMetricGrid(
             tiles: DepotKPIs.securities(assets: data.assets, transactions: data.transactions, currency: currency,
                                         periodTitle: model.depotPeriodTitle, from: from, to: to,
+                                        bitvavo: account.connector == .bitvavo,
                                         showDistributions: { model.depotTab = .distributions }),
             wide: wide)
     }
