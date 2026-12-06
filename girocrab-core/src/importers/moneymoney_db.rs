@@ -1065,6 +1065,12 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
         Some(ConnectorKind::Quirion)
     } else if n.contains("fnz") || n.contains("ebase") {
         Some(ConnectorKind::Fnz)
+    } else if n.contains("ayvens")
+        || n.contains("leaseplan")
+        || n.contains("lease plan")
+        || is_ayvens_bic(bankcode)
+    {
+        Some(ConnectorKind::AyvensBank)
     } else {
         None // incl. any other German bank with an 8-digit code
     }
@@ -1124,6 +1130,19 @@ fn is_bunq_account(bic: &str, iban: &str, bankcode: &str) -> bool {
         Some("DE") => iban.get(4..12) == Some(BUNQ_DE_BLZ),
         _ => false,
     }
+}
+
+/// Ayvens Bank N.V. (formerly LeasePlan Bank): BIC `LPLNNL2F` (#2665).
+fn is_ayvens_bic(s: &str) -> bool {
+    let s = s.trim();
+    (s.len() == 8 || s.len() == 11) && s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("LPLN"))
+}
+
+/// Whether a MoneyMoney account is held at Ayvens Bank: by its BIC or its
+/// Dutch IBAN, which carries the BIC prefix (`NLkk LPLN …`).
+fn is_ayvens_account(bic: &str, iban: &str) -> bool {
+    let iban = normalize_iban(iban);
+    is_ayvens_bic(bic) || (iban.starts_with("NL") && iban.get(4..8) == Some("LPLN"))
 }
 
 fn wrong_password() -> CoreError {
@@ -2228,6 +2247,9 @@ impl Source {
                 .any(|a| is_bunq_account(&a.bic, &a.iban, &a.bankcode))
             {
                 return Some(keyed(ConnectorKind::Bunq));
+            }
+            if accounts.clone().any(|a| is_ayvens_account(&a.bic, &a.iban)) {
+                return Some(keyed(ConnectorKind::AyvensBank));
             }
             if is_easybank_de_account("", "", &b.bankcode)
                 || accounts
