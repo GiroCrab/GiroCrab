@@ -961,7 +961,8 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
 "#;
 
 /// #877: a booking that is a row of the import itself is never taken for a part: not
-/// when the split booking's own parts were never imported (added in MoneyMoney later),
+/// when the split booking's own parts were never imported (added in MoneyMoney later;
+/// the split booking comes back whole),
 /// and a look-alike of the whole booking does not stop old parts from being kept.
 #[test]
 fn reimport_never_takes_an_imported_booking_for_a_part() {
@@ -984,6 +985,12 @@ fn reimport_never_takes_an_imported_booking_for_a_part() {
         .execute("DELETE FROM transactions WHERE id = ?1", [whole.id])
         .unwrap();
     import_with(&v, &path, |_| {});
+    // the split booking comes back whole
+    let wholes: Vec<_> = bookings(&v, giro)
+        .into_iter()
+        .filter(|b| b.amount_cents == -10_000 && b.split_count == 2)
+        .collect();
+    assert_eq!(wholes.len(), 1);
     let live: Vec<i64> = bookings(&v, giro).iter().map(|b| b.id).collect();
     assert!(strangers.iter().all(|id| live.contains(id)));
 

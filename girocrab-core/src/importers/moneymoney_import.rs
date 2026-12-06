@@ -728,14 +728,39 @@ pub(crate) struct KnownKeys {
     imported: HashMap<(String, i64), u32>,
 }
 
+/// The keys of `rows`: a booking with one of them is that row's, never a part of
+/// another row ([`Existing::is_row_of`]).
+fn row_keys(rows: &[MmRow]) -> HashSet<String> {
+    let mut keys = HashSet::new();
+    for r in rows {
+        keys.insert(r.fp());
+        keys.insert(r.weak_fp());
+        keys.extend(r.named_fp());
+    }
+    keys
+}
+
+impl Existing {
+    fn is_row_of(&self, row_keys: &HashSet<String>) -> bool {
+        row_keys.contains(&self.fp)
+            || row_keys.contains(&self.weak)
+            || row_keys.contains(&self.named)
+    }
+}
+
 impl KnownKeys {
-    pub(crate) fn from_existing(existing: &[Existing]) -> Self {
+    /// The bookings an import brought over. Only those that are no row of `rows` count
+    /// as parts by date and amount.
+    pub(crate) fn from_existing(existing: &[Existing], rows: &[MmRow]) -> Self {
         let mut keys = Self::default();
+        let row_keys = row_keys(rows);
         for e in existing.iter().filter(|e| e.from_import) {
             keys.fp.insert(e.fp.clone());
             keys.weak.insert(e.weak.clone());
             keys.named.insert(e.named.clone());
-            if let Some((date, cents)) = &e.imported {
+            if let Some((date, cents)) = &e.imported
+                && !e.is_row_of(&row_keys)
+            {
                 keys.insert_imported(date.clone(), *cents);
             }
         }
@@ -789,14 +814,8 @@ fn fold_plan(
         return Ok(plan);
     }
     // a booking that matches a row of this import is that row's, never a part
-    let mut twins: HashSet<String> = HashSet::new();
-    for r in rows {
-        twins.insert(r.fp());
-        twins.insert(r.weak_fp());
-        twins.extend(r.named_fp());
-    }
-    let twin =
-        |e: &Existing| twins.contains(&e.fp) || twins.contains(&e.weak) || twins.contains(&e.named);
+    let row_keys = row_keys(rows);
+    let twin = |e: &Existing| e.is_row_of(&row_keys);
     // MoneyMoney rows by (date, amount), deleted ones included
     let mut by_key: HashMap<(&str, i64), Vec<usize>> = HashMap::new();
     for (j, e) in existing.iter().enumerate() {
@@ -899,8 +918,9 @@ fn with_folds<'a>(
     plan: &HashMap<usize, Vec<i64>>,
     existing: &[Existing],
 ) -> (Cow<'a, [MmRow]>, Vec<Option<(usize, Vec<i64>)>>) {
+    let keys = || KnownKeys::from_existing(existing, rows);
     if plan.is_empty() {
-        let all = with_known_parts(rows, || KnownKeys::from_existing(existing));
+        let all = with_known_parts(rows, keys);
         let none = vec![None; all.len()];
         return (all, none);
     }
@@ -908,7 +928,7 @@ fn with_folds<'a>(
         .filter(|i| !plan.contains_key(i))
         .map(|i| rows[i].clone())
         .collect();
-    let mut all = with_known_parts(&plain, || KnownKeys::from_existing(existing)).into_owned();
+    let mut all = with_known_parts(&plain, keys).into_owned();
     let mut folds = vec![None; all.len()];
     for (i, r) in rows.iter().enumerate() {
         if let Some(ids) = plan.get(&i) {
