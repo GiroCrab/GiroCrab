@@ -1,6 +1,6 @@
 # Logos (UI-Aufbau)
 
-Diese Seite beschreibt, wie GiroCrab Logos aus dem Internet lädt und zeigt: den Abschnitt **Einstellungen › Allgemein ›
+Diese Seite beschreibt, wie GiroCrab Logos aus dem Internet lädt und zeigt: den Abschnitt **Einstellungen › Darstellung ›
 Logos** (`LogoSettingsSection`) und die Stellen, an denen ein Logo erscheint. Sie gilt für macOS. Die Zuordnung eines
 Instituts zu seiner Domain liegt im Kern (`girocrab-core/src/institutions.rs`), das Laden und Zwischenspeichern in
 `insights.rs` (`fetch_logo`, `get_merchant_logo_png`).
@@ -20,7 +20,7 @@ sonst Monogramme und Symbole, und es geht kein Netzzugriff hinaus.
 Konto- und Depotzeilen (die Konten selbst) zeigen das Logo ihrer Bank, solange „Bank-Logos in der Seitenleiste“ an ist (Standard), sonst das Symbol ihrer Kontoart; siehe unten. Wo die Zuordnung unklar ist, das Logo fehlt oder ein Fehler
 auftritt, bleibt das Symbol beziehungsweise die Kachel.
 
-## Einstellungen › Allgemein › Logos
+## Einstellungen › Darstellung › Logos
 
 | Element | Inhalt |
 | --- | --- |
@@ -78,7 +78,7 @@ Logo das Logo, sonst das Symbol der Klasse (ETF und Fonds Kurve, Aktie Balken, A
 Zeilen im Raster bleiben, auch während ein Logo nachlädt. Wie der Name wird sie bei verdeckten Bezeichnungen ausgeblendet
 (`.sensitive(.labels)`).
 
-Schalter: Einstellungen › Allgemein › Logos › „Logos in der Depotansicht“ (Tresor-Einstellung `logos.positions`, Standard an).
+Schalter: Einstellungen › Darstellung › Logos › „Logos in der Depotansicht“ (Tresor-Einstellung `logos.positions`, Standard an).
 Aus, oder ohne Logo-Anbieter, hat die Tabelle gar keine Kachel (reine Tabelle) und fragt nach nichts (`AppModel.positionLogos`).
 Der Schalter gilt nur für Positionen; Händler folgen allein dem Anbieter, die Konten der Seitenleiste haben einen eigenen Schalter. Der Text unter „Logos“ nennt die Positionen, weil mit der Domain eines Emittenten oder Unternehmens erkennbar wird, welches Wertpapier jemand hält.
 

@@ -35,7 +35,7 @@ beschreibt den Ablauf.
 
 ## Weitere Audit-Kandidaten
 
-Dialoge und Hilfsmittel für spätere Durchgänge, nach den Hauptscreens (Rang 1 in [`ui-screens.tsv`](../ui-screens.tsv)). Die Einstellungs-Tabs gehören dort ebenfalls zu Rang 1 und werden mit den Hauptscreens geprüft.
+Dialoge und Hilfsmittel für spätere Durchgänge, nach den Hauptscreens (Rang 1 in [`ui-screens.tsv`](../ui-screens.tsv)). Die Einstellungs-Tabs gehören dort ebenfalls zu Rang 1 und werden mit den Hauptscreens geprüft. Die [Einstellungsübersicht](../EINSTELLUNGEN_UI.md) dokumentiert ihre Zuordnung und die Demo-Aufnahmen.
 
 | Ansicht | Einstieg in `GiroCrabUI/` | Umfang |
 |---|---|---|
@@ -59,4 +59,4 @@ Dialoge und Hilfsmittel für spätere Durchgänge, nach den Hauptscreens (Rang 1
 | Updates-Reiter | `SettingsView.swift` | Nur im Developer-ID-Build mit Sparkle. Die übrigen Reiter (Allgemein, Banken, Händler, Dokumente, Sicherheit, Analyse) sind Hauptscreens in `ui-screens.tsv`, je Reiter ein eigener Bericht. |
 | Problem melden | `BugReportUI.swift`, `ReportDialogs.swift` | Vorschau, Schwärzung und Freigabe mit Hauptfenster, Sheet und Einstellungen. |
 | Hilfe und Mitteilungen | `HelpView.swift`, `AnnouncementsUI.swift` | Hilfe finden, Mitteilungen erkennen und schließen. |
-| Menüleiste (macOS) | `MenuBarView.swift` | Kontostand, Sperrzustand und Wechsel ins Hauptfenster. |
+| Dock & Menüleiste (macOS) | `MenuBarView.swift` | Unter Einstellungen › Allgemein alle vier Kombinationen aus „Dock-Symbol nach Fensterschließen behalten“ und „Konten in der Menüleiste anzeigen“ prüfen. Ohne beide Optionen endet die App beim Schließen. Mit Menüleiste allein läuft sie ohne Dock-Symbol weiter. Mit Dock-Symbol lässt sich das Fenster per Dock-Klick wieder öffnen. |

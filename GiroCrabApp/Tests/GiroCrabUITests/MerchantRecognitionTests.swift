@@ -174,9 +174,10 @@ final class MerchantRecognitionTests: XCTestCase {
         XCTAssertEqual(AppModel.merchantNeedles(" , \n"), [])
     }
 
-    func testTheLogoSettingsOpenOnTheGeneralTab() {
-        // the logo provider is a section of Allgemein, shared with the logos of banks (docs/LOGOS_UI.md)
+    func testTheLogoSettingsOpenOnTheAppearanceTab() {
+        // The old demo route still reaches the shared logo provider (docs/LOGOS_UI.md).
         XCTAssertEqual(SettingsTab(demoName: "merchants"), .merchants)
-        XCTAssertEqual(SettingsTab(demoName: "logos"), .general)
+        XCTAssertEqual(SettingsTab(demoName: "appearance"), .appearance)
+        XCTAssertEqual(SettingsTab(demoName: "logos"), .appearance)
     }
 }

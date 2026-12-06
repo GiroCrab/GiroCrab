@@ -40,16 +40,20 @@ läuft danach in seinem eigenen Blatt, nicht in einem Blatt über einem Blatt.
 
 ## Logos
 
-Dieser Reiter hat keinen eigenen Logo-Schalter. Ist unter **Einstellungen › Allgemein › Logos** ein Anbieter gewählt, zeigt
+Dieser Reiter hat keinen eigenen Logo-Schalter. Ist unter **Einstellungen › Darstellung › Logos** ein Anbieter gewählt, zeigt
 die Kachel eines bekannten Bankzugangs (Broker, Direktbank, Zahlungsdienst) sein Logo statt des Kürzels. Die Zuordnung zählt
 hier nur den Konnektor: ein allgemeiner FinTS-Zugang wie die Volksbank nennt sein Institut nicht und behält die Kachel. Regeln,
 Erkennung und Abgrenzung zu den Händler-Logos stehen in `LOGOS_UI.md`.
+
+## Erster Abruf
+
+Unter **Zeitraum beim ersten Abruf** lässt sich die Historie für neue Bankzugänge einstellen. Bei **Maximum** bestimmt die Bank, wie weit der Abruf zurückreicht. Für mehr als 90 Tage kann eine TAN nötig sein.
 
 ## FinTS-Registrierung
 
 Welche FinTS-Produktregistrierung für alle FinTS-Banken gilt. Ist die von GiroCrab eingebaute aktiv, steht dort „Offizielle
 FinTS-Produktregistrierung von GiroCrab aktiv“. Fehlt sie (selbst gebaute oder Entwickler-Builds), erscheint
 `OwnProductIDField` für die eigene Registrierungsnummer: sie wirkt wie jede andere Einstellung mit Return oder beim Verlassen
-des Feldes, ohne eigenen Knopf, und bleibt verdeckt. In einem Beta-Build ohne Registrierung steht zusätzlich ein Hinweis, das
-den Entwicklern zu melden. Server-Adresse und Schlüssel der anderen Verfahren (eigene API-Anwendungen, etwa für comdirect oder
+des Feldes, ohne eigenen Knopf, und bleibt verdeckt. Ein Hinweis nennt, dass die App-Version keine FinTS-Registrierung enthält.
+Server-Adresse und Schlüssel der anderen Verfahren (eigene API-Anwendungen, etwa für comdirect oder
 PayPal) werden je Bank in der Bearbeiten-Seite gepflegt; sie liegen nur im verschlüsselten Tresor.

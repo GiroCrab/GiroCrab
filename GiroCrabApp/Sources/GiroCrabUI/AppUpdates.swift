@@ -4,7 +4,7 @@ import Observation
 /// What the UI needs from an in-app updater. The macOS release bundle
 /// (`GiroCrabMac`) registers a Sparkle-backed implementation at launch; the
 /// Xcode / App Store / iOS builds register nothing, so the menu item and the
-/// settings section stay hidden and no updater code is linked at all.
+/// software update controls stay hidden and no updater code is linked at all.
 @MainActor
 public protocol AppUpdateBackend: AnyObject {
     var canCheckForUpdates: Bool { get }
