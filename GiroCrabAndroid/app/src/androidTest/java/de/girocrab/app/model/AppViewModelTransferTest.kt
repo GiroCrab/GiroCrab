@@ -420,6 +420,8 @@ class AppViewModelTransferTest {
 
         override fun listTransactionSplits(bookingId: Long): List<uniffi.girocrab_core.TransactionSplit> =
             throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
+        // Bankzugänge führt der Kern; hier ist die Liste leer, damit das Öffnen keinen Fehler setzt.
+        override fun listBankConnections(): List<uniffi.girocrab_core.BankConnection> = emptyList()
 
         private inner class Run : TransferRun {
             private fun next(): TransferStep =

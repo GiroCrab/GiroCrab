@@ -97,6 +97,24 @@ class AppViewModelWriteTest {
             write("createCategory($name, ${parentId ?: "null"}, $sfSymbol, $colorHex)").let { 1L }
         override fun deleteCategory(categoryId: Long) = write("deleteCategory($categoryId)")
 
+        // Bankzugänge (Stufe 3): der Kern führt sie; hier hält der Fake eine kleine Liste.
+        var banks: MutableList<uniffi.girocrab_core.BankConnection> = mutableListOf()
+        var nextBankId = 1L
+
+        override fun listBankConnections(): List<uniffi.girocrab_core.BankConnection> = banks.toList()
+
+        override fun addBankConnection(connector: String, displayName: String, loginName: String): Long {
+            write("addBankConnection($connector, $displayName, $loginName)")
+            val id = nextBankId++
+            banks.add(bank(id, loginName, displayName))
+            return id
+        }
+
+        override fun deleteBankConnection(connectionId: Long) {
+            write("deleteBankConnection($connectionId)")
+            banks.removeAll { it.id == connectionId }
+        }
+
         // The rules belong to their own test; a fake that silently accepted them would hide wiring.
         override fun saveRule(rule: uniffi.girocrab_core.Rule): Long = notWired()
         override fun deleteRule(ruleId: Long) = notWired()
@@ -175,6 +193,70 @@ class AppViewModelWriteTest {
         assertEquals("the core's answer, not the local edit", 2, vm.state.value.data.bookings.single().splits.size)
         assertNull(vm.state.value.error)
     }
+
+    /** Stufe 3, Schritt 1: ein Bankzugang wird im Tresor angelegt, nicht im Zustand der App. */
+    @Test
+    fun aBankConnectionGoesToTheCoreAndComesBack() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.addBankConnection(ConnectorKind.FinTS, "Testbank", "demo")
+        await(vm)
+
+        assertEquals(listOf("addBankConnection(FinTS, Testbank, demo)"), vault.calls)
+        assertEquals("die Liste kommt aus dem Kern", 1, vm.state.value.bankConnections.size)
+        val row = vm.state.value.bankConnections.single()
+        assertEquals("Testbank", row.displayName)
+        assertEquals("demo", row.loginName)
+        assertEquals(ConnectorKind.FinTS, row.connector)
+        assertNull(vm.state.value.error)
+    }
+
+    /** Ein leerer Anmeldename ist ein Eingabefehler und erreicht den Kern nicht. */
+    @Test
+    fun aBlankLoginNeverReachesTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.addBankConnection(ConnectorKind.FinTS, "Testbank", "   ")
+        await(vm)
+
+        assertEquals("kein Schreibzugriff", emptyList<String>(), vault.calls)
+        assertNotNull("aber eine Meldung", vm.state.value.error)
+    }
+
+    /** Löschen geht über den Kern; die Liste danach ist die des Tresors. */
+    @Test
+    fun deletingABankConnectionReloadsTheListFromTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(bank(7, "demo", "Testbank"))
+            nextBankId = 8
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+        assertEquals("gelesen beim Öffnen", 1, vm.state.value.bankConnections.size)
+
+        vm.deleteBankConnection(7)
+        await(vm)
+
+        assertEquals(listOf("deleteBankConnection(7)"), vault.calls)
+        assertEquals("die Liste ist leer", 0, vm.state.value.bankConnections.size)
+    }
+
+    private fun bank(id: Long, loginName: String, displayName: String) =
+        uniffi.girocrab_core.BankConnection(
+            id = id,
+            connector = uniffi.girocrab_core.ConnectorKind.FIN_TS_GENERIC,
+            displayName = displayName,
+            loginName = loginName,
+            bankCode = "",
+            sfSymbol = "",
+            lastSyncUnix = null,
+            allAccountsArchived = false,
+        )
 
     /** A demo id must not be coerced into a number: it would write to a different row. */
     @Test

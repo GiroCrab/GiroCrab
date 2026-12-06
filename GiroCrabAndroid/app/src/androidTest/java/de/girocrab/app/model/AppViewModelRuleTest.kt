@@ -57,6 +57,9 @@ class AppViewModelRuleTest {
             throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
 
         override fun checkpoint() = Unit
+
+        // Bankzugänge führt der Kern; hier ist die Liste leer, damit das Öffnen keinen Fehler setzt.
+        override fun listBankConnections(): List<uniffi.girocrab_core.BankConnection> = emptyList()
         override fun close() = Unit
         override fun seedDemoData(): Int = 0
 
