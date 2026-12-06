@@ -1850,7 +1850,7 @@ public final class AppModel {
 
     /// Merges the other devices' snapshots and writes this device's one.
     /// The open vault does this with its own key: no biometric prompt.
-    /// Returns whether a sync started: never while iCloud Sync is off (a
+    /// Returns whether a sync started: never while the sync is off (a
     /// restore used to sync anyway, into the folder from an earlier setting).
     @discardableResult
     func syncNow() -> Bool {
@@ -1920,7 +1920,7 @@ public final class AppModel {
                 await cloud.sync(vault: v)
                 self.finishKeyAdoption(vault: v)
                 self.keyAdoption = .done
-                self.toast = String(localized: "Tresor-Schlüssel übernommen – iCloud Sync aktiv")
+                self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
             } catch {
                 self.keyAdoption = .failed(describe(error)); self.toast = describe(error)
             }
@@ -1969,7 +1969,7 @@ public final class AppModel {
                     guard self.ownVault === opened else { self.keyAdoption = .idle; return }
                     self.finishKeyAdoption(vault: opened)
                     self.keyAdoption = .done
-                    self.toast = String(localized: "Tresor-Schlüssel übernommen – iCloud Sync aktiv")
+                    self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
                 } else {
                     // The provisional vault at the final path goes away unless its key was stored.
                     var keepFile = false
@@ -1996,12 +1996,12 @@ public final class AppModel {
                     keepFile = true
                     self.vaultState = .unlocking
                     await self.adoptOpenedOwnVault(opened, isEmpty: !hasData)
-                    // Reading the snapshot was needed for recovery; publishing one only with iCloud Sync on.
+                    // Reading the snapshot was needed for recovery; publishing one only with the sync on.
                     if cloud.isEnabled { await cloud.sync(vault: opened) }
                     guard self.ownVault === opened else { self.keyAdoption = .idle; return }
                     self.finishKeyAdoption(vault: opened)
                     self.keyAdoption = .done
-                    self.toast = String(localized: "Tresor-Schlüssel übernommen – iCloud Sync aktiv")
+                    self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
                 }
             } catch {
                 self.keyAdoption = .failed(describe(error)); self.toast = describe(error)
@@ -2088,7 +2088,7 @@ public final class AppModel {
 
     /// After a restore (#1090): waits for a running sync, then syncs the restored
     /// vault (`CloudSyncManager.syncWhenIdle`). `onStart` runs once that sync has
-    /// started; false (and no `onStart`) when iCloud Sync is off, was switched
+    /// started; false (and no `onStart`) when the sync is off, was switched
     /// off or the vault was locked/released during the wait, or it did not run.
     @discardableResult
     func syncRestoredVault(onStart: @escaping @MainActor () -> Void) async -> Bool {

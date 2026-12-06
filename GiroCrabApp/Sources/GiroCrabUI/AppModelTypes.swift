@@ -984,9 +984,9 @@ enum KeyAdoptionState: Equatable {
     /// itself (`CloudSyncManager.folderName`, redacted like in Settings).
     static func notFoundMessage(location: CloudSyncManager.Location) -> String {
         if location == .container {
-            return String(localized: "Im iCloud-Speicher der App liegt noch kein Tresor. Synchronisiert Ihr anderes Gerät (etwa die Mac-App) über den Ordner „GiroCrab“ in iCloud Drive, wählen Sie diesen Ordner aus. Sonst aktivieren Sie iCloud Sync auf dem anderen Gerät, warten auf den ersten Upload und versuchen es erneut.")
+            return String(localized: "Im iCloud-Container der App liegt noch kein Tresor. Synchronisiert Ihr anderes Gerät (etwa die Mac-App) über einen eigenen Ordner, wählen Sie diesen Ordner hier aus; nutzt es den Ordner „GiroCrab“ in iCloud Drive, wählen Sie diesen. Sonst aktivieren Sie auf dem anderen Gerät den Abgleich, warten auf den ersten Upload und versuchen es erneut.")
         }
-        return String(localized: "Im gewählten Ordner liegt noch kein Tresor. Wählen Sie den Ordner, den Ihr anderes Gerät nutzt, oder aktivieren Sie dort iCloud Sync, warten auf den ersten Upload und versuchen es erneut.")
+        return String(localized: "Im gewählten Ordner liegt noch kein Tresor. Wählen Sie den Ordner, den Ihr anderes Gerät nutzt, oder aktivieren Sie dort den Abgleich, warten auf den ersten Upload und versuchen es erneut.")
     }
 
     /// The picked folder holds no vault (#1503); nothing is created there.

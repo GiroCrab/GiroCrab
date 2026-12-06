@@ -1,0 +1,51 @@
+# Tresor zwischen Geräten abgleichen (iCloud Drive oder eigener Ordner)
+
+Diese Seite beschreibt den Abschnitt **Einstellungen › Sicherheit › Abgleich zwischen Geräten**
+(`SettingsView.swift`, `SyncFolderSection`). Er gilt für macOS, iPhone und iPad; die Apps für Linux, Windows und
+Android haben diesen Abgleich nicht.
+
+## Was abgeglichen wird
+
+Je Gerät liegt **eine Datei** in einem gemeinsamen Ordner: ein Abbild (Snapshot) des verschlüsselten Tresors. Jedes
+Gerät liest die Abbilder der anderen und führt sie im Kern zusammen (`sync_merge`): die neuere Bearbeitung gewinnt,
+Löschungen bleiben Löschungen, ein Zeitstempel je Wert entscheidet. Es gibt keinen GiroCrab-Server – der Ordner ist
+der einzige Transportweg. Die Abbilder sind mit dem Tresorschlüssel verschlüsselt und enthalten den ganzen Tresor,
+also auch gespeicherte PINs.
+
+## Zwei Orte, ein Weg
+
+| Ort | Was ihn ausmacht |
+| --- | --- |
+| iCloud Drive | Der Container der App oder der Ordner „GiroCrab“ in iCloud Drive. Der Tresorschlüssel kann über den iCloud-Schlüsselbund mitgehen. |
+| Eigener Ordner | Ein Ordner der Wahl über „Ordner wählen …“, etwa in einem Syncthing-Ordner, im Nextcloud-Bereich oder hinter einem WebDAV-Mount. |
+
+Beide Wege sind gleichwertig: gesucht ist nur ein Ordner, in dem alle Geräte dasselbe sehen. Wer ihn über
+Syncthing, den Nextcloud-Desktop oder einen WebDAV-Mount verteilt, braucht dafür kein Apple-Konto. „Wieder über
+iCloud synchronisieren“ führt zurück in den Container der App.
+
+## Tresorschlüssel und der Ordner
+
+Der Ordner ändert nichts am Schlüsselbund: **Tresor-Schlüssel über iCloud-Schlüsselbund teilen** legt den Schlüssel als
+synchronisierbaren Eintrag ab, unabhängig davon, wo der Ordner liegt. Beim Einschalten des Abgleichs wird der Schalter
+mit aktiviert, wo er verfügbar ist (unsignierte Builds können ihn nicht nutzen). Ein zweites Gerät im selben Apple
+Account hat den Schlüssel damit ohne Zutun.
+
+Von Hand übertragen wird nur, wenn der Schalter aus ist, nicht verfügbar ist oder das andere Gerät einen **anderen
+Apple Account** nutzt: **Tresor-Schlüssel kopieren** legt den Schlüssel für 60 Sekunden in die Zwischenablage (nicht als
+Text), **Schlüssel einfügen …** nimmt ihn auf dem anderen Gerät auf. Dieser Weg führt über die geteilte Zwischenablage
+(Handoff) und setzt deshalb denselben Apple Account voraus. Ohne den Schlüssel lässt sich ein fremdes Abbild nicht
+öffnen; passt er nicht, meldet GiroCrab das und öffnet das Eingabefeld.
+
+## Was es bewusst nicht gibt
+
+- **Kein Netzwerk-Client im Kern:** GiroCrab spricht den Ordner über das Dateisystem an. WebDAV, S3 oder ein eigenes
+  Sync-Protokoll gibt es nicht; den Transport übernimmt das Programm, das den Ordner verteilt (Abgrenzung in
+  [#2024](https://github.com/GiroCrab/GiroCrab/issues/2024), entschieden in
+  [#1990](https://github.com/GiroCrab/GiroCrab/discussions/1990)).
+- **Keine andere Zusammenführung:** Merge und Abbild-Aufbau sind für beide Orte dieselben.
+- **Kein Abgleich in den anderen Apps:** Linux, Windows und Android tauschen den Tresor weiterhin als Datei.
+
+Wird auf zwei Geräten ein unterschiedlicher Ordner gewählt, sieht jedes Gerät nur seinen eigenen Tresor: GiroCrab
+führt sie nicht zusammen und meldet auch nichts, weil es das fremde Abbild gar nicht sieht. Ein fremder Schlüssel wird
+nur gemeldet (`keyMismatch`), wenn ein gefundenes Abbild sich mit den vorhandenen Schlüsseln nicht öffnen lässt.
+Deshalb auf allen Geräten denselben verteilten Ordner wählen.

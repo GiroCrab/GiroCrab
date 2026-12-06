@@ -215,21 +215,21 @@ enum HelpCatalog {
             keywords: ["regel", "rule", "kategorie", "category", "vorschlag", "suggestion", "historie", "history", "split", "aufteilen", "anteil", "share", "prozent", "percent", "umbuchung", "transfer", "rolle", "role", "auswertung", "analytics", "neutral", "investment", "darlehen", "loan", "suche", "search", "name:", "purpose:", "iban", "amount", "betrag", "regex"]),
         HelpTopic(
             id: "vault", icon: "lock.shield",
-            title: ["de": "Tresor, Datenschutz & iCloud-Sync", "en": "Vault, privacy & iCloud sync"],
+            title: ["de": "Tresor, Datenschutz & Abgleich", "en": "Vault, privacy & sync"],
             body: [
                 "de": """
                 **100 % lokal:** Alle Daten liegen in einer verschlüsselten SQLite/SQLCipher-Datenbank auf deinem Gerät. GiroCrab hat keinen eigenen Server und sendet nichts an Dritte; Abfragen gehen nur direkt an deine Bank bzw. den gewählten Dienst.
 
                 **Tresor sperren:** *Tresor sperren* im Menü (⌃⌘L) oder die Schaltfläche in der Symbolleiste. Beim Entsperren wird dein Schlüssel verlangt (Touch ID/Face ID oder Passwort). Auf iPhone/iPad sperrt die App automatisch beim Wechsel in den Hintergrund. Am Mac kann GiroCrab unter *Einstellungen › Sicherheit* zusätzlich sperren, wenn das Hauptfenster im Dock abgelegt oder die App ausgeblendet wird, und nach einigen Minuten ohne Eingabe (nur mit Touch ID).
 
-                **iCloud-Sync:** Unter *Einstellungen › Sicherheit › iCloud Sync* legt GiroCrab verschlüsselte Snapshots in iCloud Drive ab. Mac, iPhone und iPad führen die Snapshots zusammen (Merge), ohne dass Klartext in der Cloud liegt. Auf allen Geräten muss derselbe Tresorschlüssel hinterlegt sein.
+                **Abgleich:** Unter *Einstellungen › Sicherheit › Abgleich zwischen Geräten* legt GiroCrab verschlüsselte Snapshots in einem Ordner ab – in iCloud Drive oder in einem Ordner deiner Wahl, etwa in einem Syncthing-Ordner, im Nextcloud-Bereich oder hinter einem WebDAV-Mount. Mac, iPhone und iPad führen die Snapshots zusammen (Merge), ohne dass Klartext im Ordner liegt. Auf allen Geräten muss derselbe Tresorschlüssel hinterlegt sein: Ist der Schalter für den iCloud-Schlüsselbund an, kommt er von selbst mit; sonst überträgst du ihn einmalig von Hand (gleicher Apple Account, geteilte Zwischenablage).
                 """,
                 "en": """
                 **100% local:** All data lives in an encrypted SQLite/SQLCipher database on your device. GiroCrab has no server of its own and sends nothing to third parties; requests go only to your bank or the service you chose.
 
                 **Locking the vault:** *Lock vault* in the menu (⌃⌘L) or the toolbar button. Unlocking asks for your key (Touch ID/Face ID or password). On iPhone/iPad the app locks automatically when it goes to the background. On the Mac, *Settings › Security* can also lock it when the main window is minimized to the Dock or the app is hidden, and after a few minutes without input (Touch ID only).
 
-                **iCloud sync:** Under *Settings › Security › iCloud Sync* GiroCrab stores encrypted snapshots in iCloud Drive. Mac, iPhone and iPad merge the snapshots without any plain text in the cloud. All devices need the same vault key.
+                **Sync:** Under *Settings › Security › Sync between devices* GiroCrab stores encrypted snapshots in a folder – in iCloud Drive or in a folder of your choice, e.g. inside a Syncthing folder, in Nextcloud or behind a WebDAV mount. Mac, iPhone and iPad merge the snapshots without any plain text in the folder. All devices need the same vault key: with the iCloud keychain switch on it comes along by itself; otherwise you transfer it by hand once (same Apple Account, shared clipboard).
                 """],
             keywords: ["sqlcipher", "verschlüsselung", "encryption", "icloud", "sync", "sperren", "lock", "datenschutz", "privacy", "touch id", "face id"]),
     ]

@@ -34,7 +34,7 @@ struct BackupImportView: View {
                 } header: {
                     Text("Datei").appSectionHeader()
                 } footer: {
-                    Text("Ersetzt alle Daten dieses Tresors durch die Sicherung. Ist iCloud Sync aktiv, kommen Änderungen Ihrer anderen Geräte beim nächsten Abgleich wieder hinzu.")
+                    Text("Ersetzt alle Daten dieses Tresors durch die Sicherung. Ist der Abgleich aktiv, kommen Änderungen Ihrer anderen Geräte beim nächsten Abgleich wieder hinzu.")
                         .appFont(.caption).foregroundStyle(Theme.secondary)
                         .leadingFooter()
                 }

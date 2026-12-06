@@ -55,7 +55,7 @@ extension AppModel {
         toast = String(localized: "Tresor aus der Sicherung wiederhergestellt")
         Task {
             await syncRestoredVault { [weak self] in
-                self?.toast = String(localized: "Tresor aus der Sicherung wiederhergestellt. Der Stand wird mit Ihren anderen Geräten abgeglichen; das Ergebnis sehen Sie unter Einstellungen › iCloud Sync.")
+                self?.toast = String(localized: "Tresor aus der Sicherung wiederhergestellt. Der Stand wird mit Ihren anderen Geräten abgeglichen; das Ergebnis sehen Sie unter Einstellungen › Sicherheit › Abgleich zwischen Geräten.")
             }
         }
         return true

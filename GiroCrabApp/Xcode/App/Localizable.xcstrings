@@ -3292,6 +3292,17 @@
         }
       }
     },
+    "Abgleich zwischen Geräten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync between devices"
+          }
+        }
+      }
+    },
     "Ablage" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11599,6 +11610,17 @@
         }
       }
     },
+    "Den Dateitransport übernimmt das Programm, das diesen Ordner abgleicht – zum Beispiel Syncthing, der Nextcloud-Desktop oder ein WebDAV-Mount." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The file transfer is handled by whatever syncs that folder – for example Syncthing, the Nextcloud desktop app or a WebDAV mount."
+          }
+        }
+      }
+    },
     "Den Schlüssel sehen Sie nur direkt nach dem Erzeugen: Ersetzen Sie „gcapi_…“ durch Ihren Schlüssel, oder erzeugen Sie einen neuen, dann steht er bereits im Eintrag." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12094,24 +12116,24 @@
         }
       }
     },
-    "Der Tresor in iCloud nutzt einen anderen Schlüssel. Aktivieren Sie den iCloud-Schlüsselbund oder fügen Sie den Tresor-Schlüssel von Ihrem anderen Gerät ein (Einstellungen › Sicherheit)." : {
+    "Der Tresor im Ordner nutzt einen anderen Schlüssel. Aktivieren Sie den iCloud-Schlüsselbund oder fügen Sie den Tresor-Schlüssel von Ihrem anderen Gerät ein (Einstellungen › Sicherheit › Abgleich zwischen Geräten)." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The iCloud vault uses a different key. Enable iCloud Keychain or paste the vault key from your other device (Settings › Security)."
+            "value" : "The vault in the folder uses a different key. Enable iCloud Keychain or paste the vault key from your other device (Settings › Security › Sync between devices)."
           }
         }
       }
     },
-    "Der Tresor in iCloud nutzt einen anderen Schlüssel. Aktivieren Sie den iCloud-Schlüsselbund oder fügen Sie den Tresor-Schlüssel von Ihrem anderen Gerät ein (Einstellungen › iCloud Sync)." : {
+    "Der Tresor im Ordner nutzt einen anderen Schlüssel. Fügen Sie den Schlüssel von Ihrem anderen Gerät ein." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The iCloud vault uses a different key. Enable iCloud Keychain or paste the vault key from your other device (Settings › iCloud Sync)."
+            "value" : "The vault in the folder uses a different key. Insert the key from your other device."
           }
         }
       }
@@ -12325,13 +12347,13 @@
         }
       }
     },
-    "Der iCloud-Tresor nutzt einen anderen Schlüssel. Fügen Sie den Schlüssel von Ihrem anderen Gerät ein." : {
+    "Der iCloud-Schlüsselbund teilt den Schlüssel unabhängig vom Ordner, solange der Schalter oben an ist. Ist er aus – oder nutzt das andere Gerät einen anderen Apple Account –, übertragen Sie den Schlüssel einmalig mit „Tresor-Schlüssel kopieren“ und „Schlüssel einfügen …“; das läuft über die geteilte Zwischenablage und braucht denselben Apple Account." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The iCloud vault uses a different key. Paste the key from your other device."
+            "value" : "The iCloud keychain shares the key regardless of the folder as long as the switch above is on. If it is off – or the other device uses a different Apple Account – transfer the key once with “Copy vault key” and “Paste key…”; this runs through the shared clipboard and needs the same Apple Account."
           }
         }
       }
@@ -12365,6 +12387,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The original loan amount isn't a valid number."
+          }
+        }
+      }
+    },
+    "Der verschlüsselte Tresor liegt in einem Ordner: in Ihrer iCloud Drive oder in einem Ordner Ihrer Wahl." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The encrypted vault lives in a folder: in your iCloud Drive or in a folder of your choice."
           }
         }
       }
@@ -16169,13 +16202,13 @@
         }
       }
     },
-    "Ersetzt alle Daten dieses Tresors durch die Sicherung. Ist iCloud Sync aktiv, kommen Änderungen Ihrer anderen Geräte beim nächsten Abgleich wieder hinzu." : {
+    "Ersetzt alle Daten dieses Tresors durch die Sicherung. Ist der Abgleich aktiv, kommen Änderungen Ihrer anderen Geräte beim nächsten Abgleich wieder hinzu." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Replaces all data in this vault with the backup. If iCloud Sync is on, changes from your other devices come back with the next sync."
+            "value" : "Replaces all data in this vault with the backup. If syncing is on, changes from your other devices come back with the next sync."
           }
         }
       }
@@ -18814,13 +18847,13 @@
         }
       }
     },
-    "GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den iCloud-Sync oben einschalten, liegt der verschlüsselte Tresor in Ihrem iCloud Drive. PINs und TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht." : {
+    "GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den Abgleich oben einschalten, liegt der verschlüsselte Tresor in dem Ordner, den Sie dafür wählen (iCloud Drive oder ein eigener Ordner). PINs und TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "GiroCrab connects to your banks directly from this device. There is no GiroCrab server and no tracking. Only if you turn on iCloud sync above is the encrypted vault stored in your iCloud Drive. PINs and TANs are only kept in memory for a single fetch and deleted afterwards."
+            "value" : "GiroCrab connects directly from this device to your banks. There is no GiroCrab server and no tracking. Only when you switch on syncing above does the encrypted vault live in the folder you choose for it (iCloud Drive or a folder of your own). PINs and TANs stay in memory for one fetch and are deleted afterwards."
           }
         }
       }
@@ -20466,13 +20499,13 @@
         }
       }
     },
-    "Im gewählten Ordner liegt noch kein Tresor. Wählen Sie den Ordner, den Ihr anderes Gerät nutzt, oder aktivieren Sie dort iCloud Sync, warten auf den ersten Upload und versuchen es erneut." : {
+    "Im gewählten Ordner liegt noch kein Tresor. Wählen Sie den Ordner, den Ihr anderes Gerät nutzt, oder aktivieren Sie dort den Abgleich, warten auf den ersten Upload und versuchen es erneut." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "There is no vault in the chosen folder yet. Choose the folder your other device uses, or turn on iCloud Sync there, wait for the first upload and try again."
+            "value" : "The chosen folder holds no vault yet. Choose the folder your other device uses, or switch on syncing there, wait for the first upload and try again."
           }
         }
       }
@@ -20499,13 +20532,13 @@
         }
       }
     },
-    "Im iCloud-Speicher der App liegt noch kein Tresor. Synchronisiert Ihr anderes Gerät (etwa die Mac-App) über den Ordner „GiroCrab“ in iCloud Drive, wählen Sie diesen Ordner aus. Sonst aktivieren Sie iCloud Sync auf dem anderen Gerät, warten auf den ersten Upload und versuchen es erneut." : {
+    "Im iCloud-Container der App liegt noch kein Tresor. Synchronisiert Ihr anderes Gerät (etwa die Mac-App) über einen eigenen Ordner, wählen Sie diesen Ordner hier aus; nutzt es den Ordner „GiroCrab“ in iCloud Drive, wählen Sie diesen. Sonst aktivieren Sie auf dem anderen Gerät den Abgleich, warten auf den ersten Upload und versuchen es erneut." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "There is no vault in the app’s iCloud storage yet. If your other device (such as the Mac app) syncs via the folder “GiroCrab” in iCloud Drive, choose that folder. Otherwise turn on iCloud Sync on the other device, wait for the first upload and try again."
+            "value" : "The app’s iCloud container holds no vault yet. If your other device (e.g. the Mac app) syncs through a folder of its own, choose that folder here; if it uses the folder “GiroCrab” in iCloud Drive, choose that one. Otherwise switch on syncing on the other device, wait for the first upload and try again."
           }
         }
       }
@@ -24168,13 +24201,13 @@
         }
       }
     },
-    "Kopieren Sie den Schlüssel auf Ihrem anderen Gerät (Einstellungen › iCloud Sync › „Tresor-Schlüssel kopieren“) und fügen Sie ihn hier ein. Er wird im Schlüsselbund gespeichert, nie in iCloud Drive." : {
+    "Kopieren Sie den Schlüssel auf Ihrem anderen Gerät (Einstellungen › Sicherheit › Abgleich zwischen Geräten › „Tresor-Schlüssel kopieren“) und fügen Sie ihn hier ein. Er wird im Schlüsselbund gespeichert, nie im Ordner." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copy the key on your other device (Settings › iCloud Sync › “Copy vault key”) and paste it here. It is stored in the Keychain, never in iCloud Drive."
+            "value" : "Copy the key on your other device (Settings › Security › Sync between devices › “Copy vault key”) and paste it here. It is stored in the keychain, never in the folder."
           }
         }
       }
@@ -34609,24 +34642,13 @@
         }
       }
     },
-    "Synchronisiert Ihren verschlüsselten Tresor über iCloud Drive (Ordner „GiroCrab“). Der Schlüssel liegt nie im Ordner: Er wird über den iCloud-Schlüsselbund geteilt oder einmalig auf dem zweiten Gerät eingefügt." : {
+    "Synchronisiert Ihren verschlüsselten Tresor über einen Ordner: iCloud Drive oder einen Ordner Ihrer Wahl. Der Schlüssel liegt nie im Ordner: Er wird über den iCloud-Schlüsselbund geteilt oder einmalig auf dem zweiten Gerät eingefügt." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Syncs your encrypted vault via iCloud Drive (folder “GiroCrab”). The key is never stored in the folder: it is shared via iCloud Keychain or pasted once on the second device."
-          }
-        }
-      }
-    },
-    "Synchronisiert Ihren verschlüsselten Tresor über iCloud. Der Schlüssel liegt nie in iCloud Drive: Er wird über den iCloud-Schlüsselbund geteilt oder einmalig auf dem zweiten Gerät eingefügt." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Syncs your encrypted vault via iCloud. The key is never stored in iCloud Drive: it is shared via iCloud Keychain or pasted once on the second device."
+            "value" : "Syncs your encrypted vault through a folder: iCloud Drive or a folder of your choice. The key never lies in the folder: it is shared via the iCloud keychain or inserted once on the second device."
           }
         }
       }
@@ -35464,13 +35486,13 @@
         }
       }
     },
-    "Tresor aus der Sicherung wiederhergestellt. Der Stand wird mit Ihren anderen Geräten abgeglichen; das Ergebnis sehen Sie unter Einstellungen › iCloud Sync." : {
+    "Tresor aus der Sicherung wiederhergestellt. Der Stand wird mit Ihren anderen Geräten abgeglichen; das Ergebnis sehen Sie unter Einstellungen › Sicherheit › Abgleich zwischen Geräten." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vault restored from the backup. It will be synchronized with your other devices; see Settings › iCloud Sync for the result."
+            "value" : "Vault restored from the backup. Its state is merged with your other devices; the result appears under Settings › Security › Sync between devices."
           }
         }
       }
@@ -35618,6 +35640,17 @@
         }
       }
     },
+    "Tresor zwischen Geräten abgleichen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync vault between devices"
+          }
+        }
+      }
+    },
     "Tresor öffnen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35625,17 +35658,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Open Vault"
-          }
-        }
-      }
-    },
-    "Tresor über iCloud synchronisieren" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sync vault via iCloud"
           }
         }
       }
@@ -35684,13 +35706,13 @@
         }
       }
     },
-    "Tresor-Schlüssel übernommen – iCloud Sync aktiv" : {
+    "Tresor-Schlüssel übernommen – Abgleich aktiv" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vault key applied – iCloud sync active"
+            "value" : "Vault key adopted – sync on"
           }
         }
       }
@@ -40365,17 +40387,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "https://…"
-          }
-        }
-      }
-    },
-    "iCloud Sync" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iCloud Sync"
           }
         }
       }
