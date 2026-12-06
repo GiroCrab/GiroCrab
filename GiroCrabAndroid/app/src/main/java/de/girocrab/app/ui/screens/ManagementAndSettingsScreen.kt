@@ -60,6 +60,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.Announcement
 import de.girocrab.app.model.AppUiState
+import de.girocrab.app.model.BankConnection
 import de.girocrab.app.model.ConnectorKind
 import de.girocrab.app.model.MatchKind
 import de.girocrab.app.model.Rule
@@ -133,9 +134,7 @@ fun AddBankDialog(
         1 -> bank != null && access in bank.ways
         // Die PIN wird hier nur gesammelt, nicht gespeichert; der erste Abruf fragt sie erneut
         // (Stufe 3, Schritt 2). Verbindlich ist der Anmeldename.
-        else -> if (access == BankAccess.FinTS)
-            userId.isNotBlank() && (!needsProductId || productId.isNotBlank())
-        else true
+        else -> userId.isNotBlank() && (!needsProductId || productId.isNotBlank())
     }
 
     AlertDialog(
@@ -198,7 +197,14 @@ fun AddBankDialog(
                             Text("FinTS-Registrierung: GiroCrab (integriert) – keine Produkt-ID nötig.", style = MaterialTheme.typography.bodySmall)
                         }
                     } else {
-                        Text("Du wirst zur Freigabe bei deiner Bank weitergeleitet.")
+                        OutlinedTextField(
+                            userId, { userId = it }, label = { Text("Anmeldename bei der Bank") },
+                            singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "Die Freigabe läuft bei deiner Bank; der Anmeldename ordnet den Zugang zu.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
             }
@@ -592,6 +598,8 @@ fun SettingsScreen(
             ListItem(headlineContent = { Text("Tags (${state.data.tags.size})") }, modifier = Modifier.clickable(onClick = onOpenTags))
         }
 
+        var bankToDelete by remember { mutableStateOf<BankConnection?>(null) }
+
         SettingsSection("Bankzugänge") {
             Text(
                 "Zugänge und Konten führt der Kern; GiroCrab speichert keine Bank-PIN. Konten und Buchungen kommen mit dem Abruf.",
@@ -606,7 +614,7 @@ fun SettingsScreen(
                     supportingContent = {
                         Text(
                             buildString {
-                                append(conn.connector.name)
+                                append(conn.connectorLabel)
                                 append(" · ")
                                 append(if (conn.loginName.isBlank()) "ohne Anmeldenamen" else conn.loginName)
                                 append(" · ")
@@ -617,7 +625,7 @@ fun SettingsScreen(
                         )
                     },
                     trailingContent = {
-                        IconButton(onClick = { onDeleteBank(conn.id) }) {
+                        IconButton(onClick = { bankToDelete = conn }) {
                             Icon(
                                 Icons.Default.Delete,
                                 contentDescription = "Bankzugang ${conn.displayName} löschen",
@@ -627,6 +635,29 @@ fun SettingsScreen(
                 )
             }
             TextButton(onClick = onAddBank) { Text("Bankzugang hinzufügen") }
+        }
+
+        // Löschen nimmt mehr mit als eine Zeile: der Kern entfernt Konten und Buchungen und
+        // verwirft die gespeicherten Zugangsdaten. Das gehört vorher gesagt (Review #2659).
+        val pending = bankToDelete
+        if (pending != null) {
+            AlertDialog(
+                onDismissRequest = { bankToDelete = null },
+                title = { Text("Zugang löschen?") },
+                text = {
+                    Text(
+                        "„${pending.displayName}\u201C wird aus dem Tresor entfernt — mit seinen Konten und " +
+                            "Buchungen, und die gespeicherten Zugangsdaten werden verworfen. " +
+                            "Das lässt sich nicht rückgängig machen.",
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = { onDeleteBank(pending.id); bankToDelete = null }) { Text("Löschen") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { bankToDelete = null }) { Text("Abbrechen") }
+                },
+            )
         }
 
         var couple by rememberSaveable { mutableStateOf(false) }
