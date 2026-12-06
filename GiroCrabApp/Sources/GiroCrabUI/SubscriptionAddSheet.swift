@@ -5,6 +5,7 @@ import GiroCrabCore
 /// per subscription; the sheet stays open to add several), or create a subscription by hand.
 struct SubscriptionAddSheet: View {
     @Environment(\.negativeAmountStyle) private var amountStyle
+    @Environment(\.textScale) private var textScale
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var manualMode = false
@@ -84,7 +85,9 @@ struct SubscriptionAddSheet: View {
                             Text("Alle Konten").tag(Int64?.none)
                             ForEach(candidateAccounts, id: \.id) { Text($0.name).tag(Int64?.some($0.id)) }
                         }
-                        .pickerStyle(.menu).fixedSize().sensitive()
+                        // No `fixedSize()`: a long account name would widen the row past the sheet and clip the
+                        // search field and the sort picker (#2593). The menu truncates the name instead.
+                        .pickerStyle(.menu).frame(maxWidth: 220 * textScale).help(accountFilterHelp).sensitive()
                     }
                     Picker("Sortieren", selection: $sortBy) {
                         ForEach(Order.allCases) { Text($0.title).tag($0) }
@@ -114,6 +117,11 @@ struct SubscriptionAddSheet: View {
             }
             .padding(12)
         }
+    }
+
+    /// Full name of the selected account for the tooltip when the menu truncates it.
+    private var accountFilterHelp: String {
+        candidateAccounts.first { $0.id == shownAccount }?.name ?? String(localized: "Alle Konten")
     }
 
     private func candidateRow(_ s: RecurringSeries) -> some View {
