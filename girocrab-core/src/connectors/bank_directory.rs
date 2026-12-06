@@ -245,6 +245,11 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str)> {
         ),
         (ConnectorKind::PayPal, "PayPal", "paypal"),
         (
+            ConnectorKind::Trading212,
+            "Trading 212",
+            "trading 212 trading212 broker depot aktien etf invest isa",
+        ),
+        (
             ConnectorKind::Easybank,
             "easybank",
             "easybank barclays kreditkarte bawag",
