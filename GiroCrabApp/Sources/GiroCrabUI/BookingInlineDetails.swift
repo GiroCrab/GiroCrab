@@ -120,7 +120,7 @@ struct BookingInlineDetails: View {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text("\(field.title):")
                             .appFont(.callout, weight: .bold)
-                            .foregroundStyle(Theme.secondary)
+                            .foregroundStyle(RowText.secondary)
                         BookingRowText(field.value, wraps: true, onSingleClick: onTextSingleClick)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -138,7 +138,7 @@ struct BookingInlineDetails: View {
     private func detail(_ field: Field) -> some View {
         Text("\(Text(verbatim: field.title).bold()): \(Text(verbatim: field.value))")
             .appFont(.callout)
-            .foregroundStyle(Theme.secondary)
+            .foregroundStyle(RowText.secondary)
             .fixedSize(horizontal: false, vertical: true)
             .sensitive(field.redaction)
             .bookingNoteOccupied()

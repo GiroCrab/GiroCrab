@@ -12,6 +12,7 @@ struct BookingRowText: View {
     let onSingleClick: (() -> Void)?
     /// Overrides the text colour (white on a selected Mac row).
     let tint: Color?
+    @Environment(\.onSelectedBookingRow) private var onSelection
 
     #if os(macOS)
     @Environment(\.reportRedaction) private var redaction
@@ -29,7 +30,11 @@ struct BookingRowText: View {
 
     private var style: Font.TextStyle { prominent ? .body : .callout }
     private var weight: Font.Weight? { prominent ? .semibold : nil }
-    private var color: Color { tint ?? (prominent ? Theme.text : Theme.secondary) }
+    private var color: Color {
+        if let tint { return tint }
+        if onSelection { return prominent ? .white : RowText.selectedSecondary }
+        return prominent ? Theme.text : Theme.secondary
+    }
 
     var body: some View {
         let text = Text(value)
@@ -62,6 +67,25 @@ struct BookingRowText: View {
             #endif
         }
         .sensitive()
+    }
+}
+
+/// Text colours inside a booking row: the theme colour, and white on the solid selection of a Mac
+/// row (`onSelectedBookingRow`, #2594). Like `BandText`, the row sets the environment once instead of
+/// every element switching its own colour.
+struct RowText: ShapeStyle {
+    /// Secondary text, symbols and values on the selection colour (white at 0.88, 4.5:1 and more on it).
+    static let selectedSecondary = Color.white.opacity(0.88)
+
+    let spec: ThemeShade
+    var selected: Color = RowText.selectedSecondary
+
+    static let text = RowText(spec: Theme.textSpec, selected: .white)
+    static let secondary = RowText(spec: Theme.secondarySpec)
+    static let tertiary = RowText(spec: Theme.tertiarySpec)
+
+    func resolve(in environment: EnvironmentValues) -> Color {
+        environment.onSelectedBookingRow ? selected : spec.color
     }
 }
 
