@@ -566,6 +566,30 @@ fn import_giro(v: &Vault, path: &str, categories: bool) -> i64 {
     account_by_name(v, "Girokonto").id
 }
 
+/// The result's booking issues as (account, date, amount, name, kind).
+fn issues(
+    r: &MoneyMoneyDbImportResult,
+) -> Vec<(&str, &str, Option<i64>, &str, MoneyMoneyDbIssueKind)> {
+    r.booking_issues
+        .iter()
+        .map(|i| {
+            assert_eq!(i.currency, "EUR");
+            (
+                i.account.as_str(),
+                i.booking_date.as_str(),
+                i.amount_cents,
+                i.name.as_str(),
+                i.kind,
+            )
+        })
+        .collect()
+}
+
+/// The kinds of the result's booking issues.
+fn issue_kinds(r: &MoneyMoneyDbImportResult) -> Vec<MoneyMoneyDbIssueKind> {
+    r.booking_issues.iter().map(|i| i.kind).collect()
+}
+
 /// Preview + import of `path` with the UI's options, adjusted by `tweak`.
 fn import_with(
     v: &Vault,
@@ -712,6 +736,7 @@ fn reimport_folds_the_parts_of_an_earlier_import() {
     let reimport = || import_with(&v, &path, |_| {});
     let r = reimport();
     assert_eq!(r.bookings_new, 1);
+    assert!(r.booking_issues.is_empty());
     let whole = one_booking(&v, giro, -10_000);
     // checked only when every part was
     assert!(!whole.checked);
@@ -734,8 +759,14 @@ fn reimport_folds_the_parts_of_an_earlier_import() {
         .find(|c| c.name == "Girokonto")
         .unwrap();
     assert_eq!(check.found_bookings, check.mm_bookings, "{check:?}");
-    // a further import changes nothing
-    assert_eq!(reimport().bookings_new, 0);
+    // a further import changes nothing and has nothing to report
+    let again = reimport();
+    assert_eq!(again.bookings_new, 0);
+    assert!(
+        again.booking_issues.is_empty(),
+        "{:?}",
+        again.booking_issues
+    );
     assert_eq!(bookings(&v, giro).len(), left.len());
     assert_eq!(split_lines(&v, whole.id).len(), 2);
 }
@@ -933,6 +964,11 @@ fn reimport_keeps_old_parts_next_to_a_deleted_or_split_bank_booking() {
         change(&v, bank);
         let r = import_with(&v, &path, |_| {});
         assert_eq!(r.bookings_new, 0, "{case}");
+        assert_eq!(
+            issue_kinds(&r),
+            vec![MoneyMoneyDbIssueKind::BookingChanged],
+            "{case}"
+        );
         let live = bookings(&v, giro);
         assert!(
             ids.iter().all(|id| live.iter().any(|b| b.id == *id)),
@@ -974,7 +1010,8 @@ fn reimport_leaves_a_part_another_row_takes() {
         .execute("DELETE FROM transactions WHERE id = ?1", [namesake.id])
         .unwrap();
     let ids = pre_877_parts(&v, giro, OLD_PARTS);
-    import_with(&v, &path, |_| {});
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(issue_kinds(&r), vec![MoneyMoneyDbIssueKind::OldPartsTaken]);
     let live = bookings(&v, giro);
     assert!(live.iter().any(|b| b.id == ids[0]));
     assert!(!live.iter().any(|b| b.amount_cents == -10_000));
@@ -1037,7 +1074,7 @@ fn reimport_takes_no_stranger_for_a_part() {
         .map(|b| b.id)
         .collect();
     assert_eq!(strangers.len(), 2);
-    import_with(&v, &path, |_| {});
+    assert!(import_with(&v, &path, |_| {}).booking_issues.is_empty());
     let live: Vec<i64> = bookings(&v, giro).iter().map(|b| b.id).collect();
     assert!(strangers.iter().all(|id| live.contains(id)));
 }
@@ -1066,8 +1103,8 @@ fn reimport_never_takes_an_imported_booking_for_a_part() {
         .unwrap()
         .execute("DELETE FROM transactions WHERE id = ?1", [whole.id])
         .unwrap();
-    import_with(&v, &path, |_| {});
-    // the split booking comes back whole
+    // parts that were never imported: the split booking comes back whole
+    assert!(import_with(&v, &path, |_| {}).booking_issues.is_empty());
     let wholes: Vec<_> = bookings(&v, giro)
         .into_iter()
         .filter(|b| b.amount_cents == -10_000 && b.split_count == 2)
@@ -1086,7 +1123,9 @@ fn reimport_never_takes_an_imported_booking_for_a_part() {
         crate::documents::simple_pdf(&["Kassenbon".into()]),
     )
     .unwrap();
-    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 0);
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(r.bookings_new, 0);
+    assert_eq!(issue_kinds(&r), vec![MoneyMoneyDbIssueKind::OldPartsLinked]);
     let wholes: Vec<_> = bookings(&v, giro)
         .into_iter()
         .filter(|b| b.amount_cents == -10_000)
@@ -1096,11 +1135,20 @@ fn reimport_never_takes_an_imported_booking_for_a_part() {
 }
 
 /// #877: old parts stay as they are (and the whole booking is not imported next to them)
-/// when one has a stored document or a loan link, the user deleted or split one.
+/// when one has a stored document or a loan link, the user deleted or split one, or one
+/// is gone for good.
 #[test]
 fn reimport_keeps_old_parts_it_cannot_fold() {
-    let cases: [(&str, fn(&Vault, i64)); 4] = [
-        ("loan", |v, id| {
+    use MoneyMoneyDbIssueKind::{OldPartsChanged, OldPartsIncomplete, OldPartsLinked};
+    let cases: [(&str, MoneyMoneyDbIssueKind, fn(&Vault, i64)); 5] = [
+        // gone for good: the part is not imported again, the user learns of it
+        ("purged", OldPartsIncomplete, |v, id| {
+            v.db()
+                .unwrap()
+                .execute("DELETE FROM transactions WHERE id = ?1", [id])
+                .unwrap();
+        }),
+        ("loan", OldPartsLinked, |v, id| {
             v.db()
                 .unwrap()
                 .execute(
@@ -1110,7 +1158,7 @@ fn reimport_keeps_old_parts_it_cannot_fold() {
                 )
                 .unwrap();
         }),
-        ("document", |v, id| {
+        ("document", OldPartsLinked, |v, id| {
             v.attach_document_to_booking(
                 id,
                 "bon.pdf".into(),
@@ -1118,13 +1166,13 @@ fn reimport_keeps_old_parts_it_cannot_fold() {
             )
             .unwrap();
         }),
-        ("deleted", |v, id| {
+        ("deleted", OldPartsChanged, |v, id| {
             v.db()
                 .unwrap()
                 .execute("UPDATE transactions SET deleted_ms = 1 WHERE id = ?1", [id])
                 .unwrap();
         }),
-        ("split", |v, id| {
+        ("split", OldPartsChanged, |v, id| {
             let part = |amount_cents| crate::models::TransactionSplitInput {
                 uuid: None,
                 category_id: None,
@@ -1135,7 +1183,7 @@ fn reimport_keeps_old_parts_it_cannot_fold() {
                 .unwrap();
         }),
     ];
-    for (case, change) in cases {
+    for (case, kind, change) in cases {
         let v = vault();
         let path = fake_db();
         let giro = import_giro(&v, &path, true);
@@ -1148,7 +1196,19 @@ fn reimport_keeps_old_parts_it_cannot_fold() {
                 .count()
         };
         let before = live(&v);
-        assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 0, "{case}");
+        let r = import_with(&v, &path, |_| {});
+        assert_eq!(r.bookings_new, 0, "{case}");
+        assert_eq!(
+            issues(&r),
+            vec![(
+                "Girokonto",
+                "2026-03-07",
+                Some(-10_000),
+                "Kaufhaus Muster",
+                kind
+            )],
+            "{case}"
+        );
         assert!(
             !bookings(&v, giro).iter().any(|b| b.amount_cents == -10_000),
             "{case}"
@@ -1175,7 +1235,12 @@ fn reimport_folds_only_parts_it_can_tell_apart() {
             stranger,
         ],
     );
-    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 0);
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(r.bookings_new, 0);
+    assert_eq!(
+        issue_kinds(&r),
+        vec![MoneyMoneyDbIssueKind::OldPartsAmbiguous]
+    );
     assert!(!bookings(&v, giro).iter().any(|b| b.amount_cents == -10_000));
     assert_eq!(
         bookings(&v, giro)
@@ -1190,7 +1255,9 @@ fn reimport_folds_only_parts_it_can_tell_apart() {
     let mut parts = OLD_PARTS.to_vec();
     parts.push(stranger);
     let ids = pre_877_parts(&v, giro, &parts);
-    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 1);
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(r.bookings_new, 1);
+    assert!(r.booking_issues.is_empty());
     assert_eq!(split_lines(&v, one_booking(&v, giro, -10_000).id).len(), 2);
     let left: Vec<i64> = bookings(&v, giro)
         .iter()
@@ -1198,6 +1265,204 @@ fn reimport_folds_only_parts_it_can_tell_apart() {
         .filter(|id| ids.contains(id))
         .collect();
     assert_eq!(left, vec![ids[2]]);
+}
+
+/// A booked booking without a readable date or amount is not imported, and the result
+/// says so; a pending one is left out as pending anyway.
+#[test]
+fn bookings_without_date_or_amount_are_reported() {
+    let extra = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (50, 1, '', '', -12.5, 'EUR', NULL, 0, '', 1, 'KARTENZAHLUNG', 'Ohne Datum', 'Kiosk', 0, 0, 0, 1),
+  (51, 1, '', '', NULL, 'EUR', 1772884800, 0, '', 1, 'UEBERWEISUNG', 'Ohne Betrag', '', 0, 0, 0, 1),
+  (52, 1, '', '', NULL, 'EUR', 1772884800, 0, '', 0, 'VORMERKUNG', 'Vorgemerkt', 'Kiosk', 0, 0, 0, 1);
+"#;
+    let path = fake_db_with(false, extra);
+    let v = vault();
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(
+        issues(&r),
+        vec![
+            (
+                "Girokonto",
+                "",
+                Some(-1250),
+                "Kiosk",
+                MoneyMoneyDbIssueKind::MissingDateOrAmount
+            ),
+            (
+                "Girokonto",
+                "2026-03-07",
+                None,
+                "Ohne Betrag",
+                MoneyMoneyDbIssueKind::MissingDateOrAmount
+            ),
+        ]
+    );
+    // the rest of the database has nothing to report
+    assert!(
+        import_with(&vault(), &fake_db(), |_| {})
+            .booking_issues
+            .is_empty()
+    );
+}
+
+/// #877: what the user learns about old parts: one reason per split booking, the one that
+/// keeps the parts (the bank's booking deleted), even when parts are left out as well;
+/// a single old part next to the split booking imported now; nothing for bookings
+/// MoneyMoney no longer has once the split booking is here.
+#[test]
+fn reimport_reports_old_parts_once() {
+    let path = fake_db();
+    let renamed = [
+        ("mm-a-0", -6000, "KAUFHAUS MUSTER GMBH", "alt"),
+        ("mm-b-0", -4000, "KAUFHAUS MUSTER GMBH", "alt"),
+    ];
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    pre_877_parts(&v, giro, &renamed);
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose, deleted_ms)
+         VALUES (?1, 'bank-2', '2026-03-07', -10000, 'KAUFHAUS MUSTER', 'Kartenzahlung', 1)",
+        [giro],
+    )
+    .unwrap();
+    drop(db);
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(issue_kinds(&r), vec![MoneyMoneyDbIssueKind::BookingChanged]);
+
+    // only one old part, its text cleaned differently back then
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    pre_877_parts(&v, giro, &renamed[1..]);
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(
+        issue_kinds(&r),
+        vec![MoneyMoneyDbIssueKind::OldPartsIncomplete]
+    );
+
+    // one part missing, another with a stranger of its date and amount
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    pre_877_parts(
+        &v,
+        giro,
+        &[renamed[1], ("mm-c-0", -4000, "Bäckerei Schmidt", "Brot")],
+    );
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(
+        issue_kinds(&r),
+        vec![MoneyMoneyDbIssueKind::OldPartsIncomplete]
+    );
+
+    // one old part deleted, the other gone for good: taken apart, the gone one left out
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    let ids = pre_877_parts(&v, giro, OLD_PARTS);
+    let db = v.db().unwrap();
+    db.execute(
+        "UPDATE transactions SET deleted_ms = 1 WHERE id = ?1",
+        [ids[0]],
+    )
+    .unwrap();
+    db.execute("DELETE FROM transactions WHERE id = ?1", [ids[1]])
+        .unwrap();
+    drop(db);
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(r.bookings_new, 0);
+    assert_eq!(
+        issue_kinds(&r),
+        vec![MoneyMoneyDbIssueKind::OldPartsIncomplete]
+    );
+
+    // bookings the database no longer has, the split booking here (deleted even): nothing
+    let v = vault();
+    let giro = import_giro(&v, &fake_db_with(false, LOOKALIKES), true);
+    let whole = bookings(&v, giro)
+        .into_iter()
+        .find(|b| b.amount_cents == -10_000 && b.split_count > 0)
+        .unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET deleted_ms = 1 WHERE id = ?1",
+            [whole.id],
+        )
+        .unwrap();
+    let r = import_with(&v, &path, |_| {});
+    assert!(r.booking_issues.is_empty(), "{:?}", r.booking_issues);
+}
+
+/// #877: a split booking whose old parts fold and another whose old parts are left out
+/// in the same import: the report names the second one.
+#[test]
+fn reimport_reports_the_split_booking_whose_parts_are_left_out() {
+    let extra = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (70, 1, '', '', -80.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Einkauf', 'Markt Z', 0, 1, 70, 1),
+  (71, 1, '', '', -50.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Obst', 'Markt Z', 0, 0, 70, 2),
+  (72, 1, '', '', -30.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Brot', 'Markt Z', 0, 0, 70, 4);
+"#;
+    let path = fake_db_with(false, extra);
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    pre_877_parts(&v, giro, OLD_PARTS);
+    let second = one_booking(&v, giro, -8000);
+    let db = v.db().unwrap();
+    db.execute("DELETE FROM transactions WHERE id = ?1", [second.id])
+        .unwrap();
+    // one old part deleted, the other gone for good
+    db.execute(
+        "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose, deleted_ms)
+         VALUES (?1, 'mm-z-0', '2026-03-07', -5000, 'Markt Z', 'Obst', 1)",
+        [giro],
+    )
+    .unwrap();
+    drop(db);
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(split_lines(&v, one_booking(&v, giro, -10_000).id).len(), 2);
+    assert_eq!(
+        issues(&r),
+        vec![(
+            "Girokonto",
+            "2026-03-07",
+            Some(-8000),
+            "Markt Z",
+            MoneyMoneyDbIssueKind::OldPartsIncomplete
+        )]
+    );
+}
+
+/// A split booking of parts of 0.00, or one whose parts are all pending, is nothing to
+/// report; the parts of a pending split booking in two currencies are reported without
+/// a sum (#569).
+#[test]
+fn split_issues_never_sum_across_currencies() {
+    let extra = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (60, 1, '', '', 0.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Null', 'Markt N', 0, 1, 60, 1),
+  (61, 1, '', '', 0.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Null', 'Markt N', 0, 0, 60, 2),
+  (62, 1, '', '', 0.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Null', 'Markt N', 0, 0, 60, 4),
+  (63, 1, '', '', -30.0, 'EUR', 1772884800, 0, '', 0, 'VORMERKUNG', 'Reise', 'Markt R', 0, 1, 63, 1),
+  (64, 1, '', '', -20.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Reise', 'Markt R', 0, 0, 63, 1),
+  (65, 1, '', '', -11.0, 'USD', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Reise', 'Markt R', 0, 0, 63, 1),
+  (66, 1, '', '', -7.5, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Kiosk', 'Markt K', 0, 1, 66, 1),
+  (67, 1, '', '', -7.5, 'EUR', 1772884800, 0, '', 0, 'VORMERKUNG', 'Kiosk', 'Markt K', 0, 0, 66, 1);
+"#;
+    let v = vault();
+    let r = import_with(&v, &fake_db_with(false, extra), |_| {});
+    // a booked split booking whose only part is pending comes over as it is
+    one_booking(&v, account_by_name(&v, "Girokonto").id, -750);
+    let got: Vec<_> = r
+        .booking_issues
+        .iter()
+        .map(|i| (i.name.as_str(), i.amount_cents, i.kind))
+        .collect();
+    assert_eq!(
+        got,
+        vec![("Markt R", None, MoneyMoneyDbIssueKind::SplitWithoutBooking)]
+    );
 }
 
 #[test]
@@ -1217,7 +1482,19 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
         .preview_moneymoney_database(path.clone(), PW.into(), None)
         .unwrap();
     assert_eq!(p.split_parts, 2, "the parts that do not add up");
-    let giro = import_giro(&v, &path, true);
+    let r = import_with(&v, &path, |_| {});
+    let giro = account_by_name(&v, "Girokonto").id;
+    // the user learns which split booking came over as parts, and why
+    assert_eq!(
+        issues(&r),
+        vec![(
+            "Girokonto",
+            "2026-03-07",
+            Some(-5000),
+            "Markt A",
+            MoneyMoneyDbIssueKind::SplitSumDiffers
+        )]
+    );
     // parts not adding up to the booking stay bookings of their own
     assert!(!bookings(&v, giro).iter().any(|b| b.amount_cents == -5000));
     assert!(split_lines(&v, one_booking(&v, giro, -3000).id).is_empty());
@@ -1311,7 +1588,27 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
         .preview_moneymoney_database(path.clone(), PW.into(), None)
         .unwrap();
     assert_eq!(p.split_parts, 4, "another currency, pending parent");
-    let giro = import_giro(&v, &path, true);
+    let r = import_with(&v, &path, |_| {});
+    let giro = account_by_name(&v, "Girokonto").id;
+    assert_eq!(
+        issues(&r),
+        vec![
+            (
+                "Girokonto",
+                "2026-03-07",
+                Some(-2000),
+                "Markt D",
+                MoneyMoneyDbIssueKind::SplitCurrencyDiffers
+            ),
+            (
+                "Girokonto",
+                "2026-03-07",
+                Some(-1500),
+                "Markt E",
+                MoneyMoneyDbIssueKind::SplitWithoutBooking
+            ),
+        ]
+    );
     // the uncategorised part takes the booking's category, notes and texts kept
     let c = one_booking(&v, giro, -8000);
     assert_eq!(

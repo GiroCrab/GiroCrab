@@ -459,6 +459,53 @@ pub struct MoneyMoneyDbAccountCheck {
     pub ok: bool,
 }
 
+/// Why a booking of the database did not come over as MoneyMoney has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum MoneyMoneyDbIssueKind {
+    /// No readable date or amount: not imported.
+    MissingDateOrAmount,
+    /// The parts of a split booking do not add up to it: the parts are imported as
+    /// bookings of their own (#877).
+    SplitSumDiffers,
+    /// A part of a split booking is in another currency: parts as bookings of their own.
+    SplitCurrencyDiffers,
+    /// The split booking itself is not imported (pending, no date or amount): its parts
+    /// as bookings of their own.
+    SplitWithoutBooking,
+    /// The parts an import before #877 left as bookings stay so: one cannot be told
+    /// apart from another booking with its date and amount.
+    OldPartsAmbiguous,
+    /// … the user deleted or split one of them.
+    OldPartsChanged,
+    /// … one has a stored document or a loan link.
+    OldPartsLinked,
+    /// … the booking already here (e.g. from the bank) is deleted or split.
+    BookingChanged,
+    /// … another booking of the database takes one of them for its own.
+    OldPartsTaken,
+    /// … only some of the parts are here as bookings (one deleted for good, or changed
+    /// in MoneyMoney since): the missing ones are not imported, or the split booking
+    /// comes in next to the old parts that are here. The user has to check.
+    OldPartsIncomplete,
+}
+
+/// A booking of the database the import could not bring over as MoneyMoney has it.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MoneyMoneyDbBookingIssue {
+    /// MoneyMoney's name of the account.
+    pub account: String,
+    /// "" when the booking has no readable date.
+    pub booking_date: String,
+    /// `None` when the booking has no readable amount.
+    pub amount_cents: Option<i64>,
+    pub currency: String,
+    /// Counterparty, else purpose ("" when neither).
+    pub name: String,
+    pub kind: MoneyMoneyDbIssueKind,
+}
+
 #[derive(Debug, Clone, Default, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MoneyMoneyDbImportResult {
@@ -513,6 +560,10 @@ pub struct MoneyMoneyDbImportResult {
     pub account_checks: Vec<MoneyMoneyDbAccountCheck>,
     /// Enable Banking connections set up for banks without own connector.
     pub psd2_connections: Vec<MoneyMoneyDbPsd2Connection>,
+    /// Bookings not brought over as MoneyMoney has them, by account in import order:
+    /// first those of the database's rows, then those about old parts (#877).
+    #[uniffi(default = [])]
+    pub booking_issues: Vec<MoneyMoneyDbBookingIssue>,
 }
 
 /// Where a running import is, for a progress bar.
@@ -2141,6 +2192,8 @@ struct AccountRows {
     rows: Vec<MmRow>,
     pending: u32,
     split_parts: u32,
+    /// Bookings not brought over as MoneyMoney has them (`account` left empty).
+    issues: Vec<MoneyMoneyDbBookingIssue>,
     balance_cents: i64,
     /// `balance_cents` is MoneyMoney's displayed balance (not computed).
     balance_shown: bool,
@@ -2333,6 +2386,7 @@ impl Source {
             rows: Vec::new(),
             pending: 0,
             split_parts: 0,
+            issues: Vec::new(),
             balance_cents: 0,
             balance_shown: false,
             balance_source: String::new(),
@@ -2346,10 +2400,29 @@ impl Source {
         let mut staged: Vec<(MmRow, Option<i64>)> = Vec::new();
         let mut parts_of: BTreeMap<i64, Vec<MmRow>> = BTreeMap::new();
         for t in &txs {
-            let (Some(ts), Some(amount)) = (t.ts, t.amount) else {
-                continue;
-            };
-            let (Some(date), Some(cents)) = (unix_to_date(ts), real_to_cents(amount)) else {
+            let date = t.ts.and_then(unix_to_date);
+            let cents = t.amount.and_then(real_to_cents);
+            let (Some(date), Some(cents)) = (date.clone(), cents) else {
+                if t.booked {
+                    let name = [&t.name, &t.purpose]
+                        .into_iter()
+                        .map(|s| crate::text::clean_bank_text(s.trim()))
+                        .find(|s| !s.is_empty())
+                        .unwrap_or_default();
+                    out.issues.push(MoneyMoneyDbBookingIssue {
+                        account: String::new(),
+                        booking_date: date.unwrap_or_default(),
+                        amount_cents: cents,
+                        currency: if t.currency.is_empty() {
+                            &a.currency
+                        } else {
+                            &t.currency
+                        }
+                        .clone(),
+                        name,
+                        kind: MoneyMoneyDbIssueKind::MissingDateOrAmount,
+                    });
+                }
                 continue;
             };
             if !t.booked {
@@ -2373,7 +2446,21 @@ impl Source {
             };
             match into_split(&mut row, parts_of.remove(&id).unwrap_or_default()) {
                 Ok(()) => out.rows.push(row),
+                // no part to import (pending ones only): the booking as it is
+                Err(parts) if parts.is_empty() => out.rows.push(row),
                 Err(parts) => {
+                    let sum = parts
+                        .iter()
+                        .try_fold(0i64, |acc, p| acc.checked_add(p.amount_cents));
+                    let kind = if parts.iter().any(|p| p.currency != row.currency) {
+                        Some(MoneyMoneyDbIssueKind::SplitCurrencyDiffers)
+                    } else if sum != Some(row.amount_cents) {
+                        Some(MoneyMoneyDbIssueKind::SplitSumDiffers)
+                    } else {
+                        None // only parts of 0.00
+                    };
+                    out.issues
+                        .extend(kind.map(|k| row_issue(&row, Some(row.amount_cents), k)));
                     out.split_parts += parts.len() as u32;
                     out.rows.extend(parts);
                 }
@@ -2381,6 +2468,23 @@ impl Source {
         }
         // parts of a parent that is not imported (pending, no date or amount)
         for parts in parts_of.into_values() {
+            if let Some(first) = parts.first() {
+                // never a sum across currencies (#569)
+                let sum = parts
+                    .iter()
+                    .all(|p| p.currency == first.currency)
+                    .then(|| {
+                        parts
+                            .iter()
+                            .try_fold(0i64, |acc, p| acc.checked_add(p.amount_cents))
+                    })
+                    .flatten();
+                out.issues.push(row_issue(
+                    first,
+                    sum,
+                    MoneyMoneyDbIssueKind::SplitWithoutBooking,
+                ));
+            }
             out.split_parts += parts.len() as u32;
             out.rows.extend(parts);
         }
@@ -2496,6 +2600,27 @@ impl Source {
             end_to_end: t.eref.clone(),
             ..Default::default()
         }
+    }
+}
+
+/// An issue about the booking `row` (its date, currency and name) with `amount_cents`.
+pub(crate) fn row_issue(
+    row: &MmRow,
+    amount_cents: Option<i64>,
+    kind: MoneyMoneyDbIssueKind,
+) -> MoneyMoneyDbBookingIssue {
+    let name = if row.name.trim().is_empty() {
+        row.purpose.trim()
+    } else {
+        row.name.trim()
+    };
+    MoneyMoneyDbBookingIssue {
+        account: String::new(),
+        booking_date: row.booking_date.clone(),
+        amount_cents,
+        currency: row.currency.clone(),
+        name: name.to_string(),
+        kind,
     }
 }
 
@@ -3982,7 +4107,7 @@ fn check_account(
         load_existing, match_bank_without_counterparty, match_by_fingerprint, match_folded_name,
     };
     let existing = load_existing(conn, account_id)?;
-    let rows = with_known_parts(&r.rows, || KnownKeys::from_existing(&existing, &r.rows));
+    let (rows, _) = with_known_parts(&r.rows, || KnownKeys::from_existing(&existing, &r.rows));
     let (mut matched, mut used) = match_by_fingerprint(&rows, &existing);
     match_folded_name(&rows, &existing, &mut matched, &mut used);
     match_bank_without_counterparty(&rows, &existing, &mut matched, &mut used);
@@ -4228,6 +4353,19 @@ impl ImportCtx<'_> {
         self.res.notes_imported += st.notes;
         self.res.categories_created += st.categories_created;
         self.res.pending_skipped += r.pending;
+        let account = src.account_name(a);
+        self.res
+            .booking_issues
+            .extend(
+                r.issues
+                    .iter()
+                    .cloned()
+                    .chain(st.issues)
+                    .map(|i| MoneyMoneyDbBookingIssue {
+                        account: account.clone(),
+                        ..i
+                    }),
+            );
         if options.import_statements {
             for d in src.docs.iter().filter(|d| d.account_key == a.id) {
                 import_document(

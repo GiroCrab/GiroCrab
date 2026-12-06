@@ -18,6 +18,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::moneymoney_db::{MoneyMoneyDbBookingIssue, MoneyMoneyDbIssueKind, row_issue};
 use super::portal_import::{parse_date, split_csv};
 use crate::dates::now_ms;
 use crate::error::{CoreError, CoreResult};
@@ -635,6 +636,8 @@ pub(crate) struct Stats {
     pub(crate) account_id: i64,
     pub(crate) account_created: bool,
     pub(crate) balance_cents: i64,
+    /// Split bookings whose old parts stay bookings of their own (#877, `account` empty).
+    pub(crate) issues: Vec<MoneyMoneyDbBookingIssue>,
 }
 
 pub(crate) struct Existing {
@@ -817,15 +820,21 @@ impl KnownKeys {
 /// and not when the booking itself is here already (its fingerprint).
 /// A booking that matches a row of this import is that row's and never taken for a part. Such a booking is imported whole and the parts
 /// folded into it ([`fold_old_parts`]). Any part not found, deleted, split or with a
-/// document or loan link: the row stays with [`with_known_parts`].
+/// document or loan link: the row stays with [`with_known_parts`]. Beside the plan, why
+/// such a row's parts stay, when one of them is still there and every part has a
+/// candidate (otherwise the parts were never imported or are gone).
 fn fold_plan(
     conn: &Connection,
     rows: &[MmRow],
     existing: &[Existing],
-) -> CoreResult<HashMap<usize, Vec<i64>>> {
+) -> CoreResult<(
+    HashMap<usize, Vec<i64>>,
+    HashMap<usize, MoneyMoneyDbIssueKind>,
+)> {
     let mut plan = HashMap::new();
+    let mut kept = HashMap::new();
     if rows.iter().all(|r| r.splits.is_empty()) {
-        return Ok(plan);
+        return Ok((plan, kept));
     }
     // a booking that matches a row of this import is that row's, never a part
     let row_keys = row_keys(rows);
@@ -856,6 +865,8 @@ fn fold_plan(
             continue;
         }
         let mut found: Vec<usize> = Vec::new();
+        // a part without a single candidate / with several, one of them live
+        let (mut missing, mut ambiguous) = (false, false);
         for p in &parts {
             let candidates = by_key
                 .get(&(p.booking_date.as_str(), p.amount_cents))
@@ -869,18 +880,39 @@ fn fold_plan(
                 [j] if !whole_here && !used[*j] && !found.contains(j) => Some(*j),
                 _ => None,
             });
-            let Some(j) = hit else {
-                break;
+            let free = || {
+                candidates
+                    .iter()
+                    .filter(|j| !used[**j] && !found.contains(j))
             };
-            found.push(j);
+            match hit {
+                Some(j) => found.push(j),
+                // the whole here: a part without its exact booking is not here
+                None if whole_here || free().next().is_none() => missing = true,
+                None => ambiguous |= free().any(|&j| !existing[j].deleted),
+            }
         }
         let sum: i64 = found.iter().map(|&j| existing[j].amount_cents).sum();
-        if found.len() != parts.len()
-            || sum != r.amount_cents
-            || found
-                .iter()
-                .any(|&j| existing[j].deleted || existing[j].split_set)
+        let live = found.iter().any(|&j| !existing[j].deleted);
+        if missing || found.len() != parts.len() || sum != r.amount_cents {
+            let kind = if missing {
+                // some old parts are here, another is not
+                (live || ambiguous).then_some(MoneyMoneyDbIssueKind::OldPartsIncomplete)
+            } else {
+                (ambiguous || live).then_some(MoneyMoneyDbIssueKind::OldPartsAmbiguous)
+            };
+            if let Some(kind) = kind {
+                kept.insert(i, kind);
+            }
+            continue;
+        }
+        if found
+            .iter()
+            .any(|&j| existing[j].deleted || existing[j].split_set)
         {
+            if live {
+                kept.insert(i, MoneyMoneyDbIssueKind::OldPartsChanged);
+            }
             continue;
         }
         let ids: Vec<i64> = found.iter().map(|&j| existing[j].id).collect();
@@ -895,6 +927,7 @@ fn fold_plan(
             |r| r.get(0),
         )?;
         if keep {
+            kept.insert(i, MoneyMoneyDbIssueKind::OldPartsLinked);
             continue;
         }
         for &j in &found {
@@ -902,7 +935,7 @@ fn fold_plan(
         }
         plan.insert(i, ids);
     }
-    Ok(plan)
+    Ok((plan, kept))
 }
 
 /// Folds the bookings `ids` an earlier import made of `r`'s parts (in the order of its
@@ -935,23 +968,24 @@ fn fold_old_parts(conn: &Connection, id: i64, r: &MmRow, ids: &[i64]) -> CoreRes
 
 /// `rows` for [`merge_rows`]: the rows not in `plan` as [`with_known_parts`] leaves them,
 /// then the rows in `plan` whole. Beside each row its index in `rows` and the part
-/// bookings to fold into it, for a row in `plan`.
+/// bookings to fold into it, for a row in `plan`; and the rows (indexes in `rows`) taken
+/// apart with parts left out.
 fn with_folds<'a>(
     rows: &'a [MmRow],
     plan: &HashMap<usize, Vec<i64>>,
     existing: &[Existing],
-) -> (Cow<'a, [MmRow]>, Vec<Option<(usize, Vec<i64>)>>) {
+) -> (Cow<'a, [MmRow]>, Vec<Option<(usize, Vec<i64>)>>, Vec<usize>) {
     let keys = || KnownKeys::from_existing(existing, rows);
     if plan.is_empty() {
-        let all = with_known_parts(rows, keys);
+        let (all, cut) = with_known_parts(rows, keys);
         let none = vec![None; all.len()];
-        return (all, none);
+        return (all, none, cut);
     }
-    let plain: Vec<MmRow> = (0..rows.len())
-        .filter(|i| !plan.contains_key(i))
-        .map(|i| rows[i].clone())
-        .collect();
-    let mut all = with_known_parts(&plain, keys).into_owned();
+    let index: Vec<usize> = (0..rows.len()).filter(|i| !plan.contains_key(i)).collect();
+    let plain: Vec<MmRow> = index.iter().map(|&i| rows[i].clone()).collect();
+    let (all, cut) = with_known_parts(&plain, keys);
+    let cut = cut.into_iter().map(|i| index[i]).collect();
+    let mut all = all.into_owned();
     let mut folds = vec![None; all.len()];
     for (i, r) in rows.iter().enumerate() {
         if let Some(ids) = plan.get(&i) {
@@ -959,31 +993,39 @@ fn with_folds<'a>(
             folds.push(Some((i, ids.clone())));
         }
     }
-    (Cow::Owned(all), folds)
+    (Cow::Owned(all), folds, cut)
 }
 
+/// `rows`, a split booking whose parts are here as bookings of their own (an import
+/// before #877) replaced by those of its parts that are here. Beside it, the rows (by
+/// index) taken apart with a part not here: that part is not imported.
 pub(crate) fn with_known_parts(
     rows: &[MmRow],
     keys: impl FnOnce() -> KnownKeys,
-) -> Cow<'_, [MmRow]> {
+) -> (Cow<'_, [MmRow]>, Vec<usize>) {
     if rows.iter().all(|r| r.parts.is_empty()) {
-        return Cow::Borrowed(rows);
+        return (Cow::Borrowed(rows), Vec::new());
     }
     let keys = keys();
     // not once the whole booking is here (parts folded into it, #877)
     let taken_apart = |r: &MmRow| !keys.whole.contains(&r.fp()) && keys.has_parts(&r.parts);
     if !rows.iter().any(taken_apart) {
-        return Cow::Borrowed(rows);
+        return (Cow::Borrowed(rows), Vec::new());
     }
     let mut out = Vec::with_capacity(rows.len());
-    for r in rows {
+    let mut cut = Vec::new();
+    for (i, r) in rows.iter().enumerate() {
         if taken_apart(r) {
+            let before = out.len();
             out.extend(r.parts.iter().filter(|p| keys.contains(p)).cloned());
+            if out.len() - before < r.parts.len() {
+                cut.push(i);
+            }
         } else {
             out.push(r.clone());
         }
     }
-    Cow::Owned(out)
+    (Cow::Owned(out), cut)
 }
 
 fn write_splits(
@@ -1657,9 +1699,10 @@ pub(crate) fn merge_rows(
     let existing = load_existing(conn, st.account_id)?;
     // #877: split bookings whose parts an earlier import left as bookings of their own are
     // imported whole and the parts folded into them; the other rows as before
-    let mut plan = fold_plan(conn, rows, &existing)?;
-    let (rows, fold_ids, match_of) = loop {
-        let (all, fold_ids) = with_folds(rows, &plan, &existing);
+    let (mut plan, mut kept) = fold_plan(conn, rows, &existing)?;
+    let original = rows;
+    let (rows, fold_ids, match_of, cut) = loop {
+        let (all, fold_ids, cut) = with_folds(original, &plan, &existing);
         let match_of = match_existing(&all, &existing);
         // A fold row stays with the old path when its booking here is deleted, split or
         // one of its parts, or when another row matches one of its parts (that part is
@@ -1672,17 +1715,34 @@ pub(crate) fn merge_rows(
                 .iter()
                 .enumerate()
                 .any(|(k, m)| k != i && m.is_some_and(|j| ids.contains(&existing[j].id)));
-            if taken || own.is_some_and(|e| e.deleted || e.split_set || ids.contains(&e.id)) {
-                bad.push(*orig);
-            }
+            let kind = if taken || own.is_some_and(|e| ids.contains(&e.id)) {
+                MoneyMoneyDbIssueKind::OldPartsTaken
+            } else if own.is_some_and(|e| e.deleted || e.split_set) {
+                MoneyMoneyDbIssueKind::BookingChanged
+            } else {
+                continue;
+            };
+            bad.push((*orig, kind));
         }
         if bad.is_empty() {
-            break (all, fold_ids, match_of);
+            break (all, fold_ids, match_of, cut);
         }
-        for i in bad {
+        for (i, kind) in bad {
             plan.remove(&i);
+            kept.insert(i, kind);
         }
     };
+    // parts left out of a row taken apart, for no reason given above
+    for i in cut {
+        kept.entry(i)
+            .or_insert(MoneyMoneyDbIssueKind::OldPartsIncomplete);
+    }
+    let mut kept: Vec<_> = kept.into_iter().collect();
+    kept.sort_unstable_by_key(|(i, _)| *i);
+    st.issues.extend(
+        kept.into_iter()
+            .map(|(i, kind)| row_issue(&original[i], Some(original[i].amount_cents), kind)),
+    );
 
     let mut seen: HashMap<String, usize> = HashMap::new();
     for (i, r) in rows.iter().enumerate() {
