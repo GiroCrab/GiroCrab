@@ -6117,6 +6117,128 @@ fn folded_twin_hands_over_rules_documents_and_loan_links() {
     );
 }
 
+/// A vault with a twin and its bank account, both loans; the terms are stored with the given
+/// stamps (`None`: no row) and the twin is folded by reopening. Returns the vault and the bank id.
+fn fold_loan_twin(
+    name: &str,
+    twin_ms: Option<i64>,
+    bank_ms: Option<i64>,
+) -> (Arc<Vault>, i64, std::path::PathBuf) {
+    let dir = temp_dir(name);
+    let v = open(&dir, "a.db");
+    let c = comdirect(&v);
+    let bank = giro(&v, c, "API1", &["mm-1", "mm-2"]);
+    let twin = giro(&v, c, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(
+        &v,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id IN ({bank}, {twin})"),
+    );
+    for (id, ms, rate) in [(twin, twin_ms, 20_000), (bank, bank_ms, 40_000)] {
+        let Some(ms) = ms else { continue };
+        let conditions = crate::loans::LoanConditions {
+            interest_rate_ppm: Some(rate),
+            payment_cents: Some(90_000),
+            ..Default::default()
+        };
+        v.set_loan_conditions(id, conditions).unwrap();
+        exec(
+            &v,
+            &format!("UPDATE loan_conditions SET updated_ms = {ms} WHERE account_id = {id}"),
+        );
+    }
+    drop(v);
+    (open(&dir, "a.db"), bank, dir)
+}
+
+#[test]
+fn folded_twin_hands_over_its_loan_conditions() {
+    let (v, bank, dir) = fold_loan_twin("twin-conditions", Some(7), None);
+    let c = v.loan_conditions(bank).unwrap();
+    assert_eq!(c.interest_rate_ppm, Some(20_000));
+    assert_eq!(c.payment_cents, Some(90_000));
+    // the stamp is the edit's, not the fold's
+    let rows = "SELECT count(*) FROM loan_conditions";
+    assert_eq!(n(&v, rows), 1);
+    assert_eq!(
+        n(
+            &v,
+            &format!("SELECT updated_ms FROM loan_conditions WHERE account_id = {bank}")
+        ),
+        7
+    );
+    // a second run changes nothing
+    drop(v);
+    let v = open(&dir, "a.db");
+    assert_eq!(n(&v, rows), 1);
+    assert_eq!(
+        v.loan_conditions(bank).unwrap().interest_rate_ppm,
+        Some(20_000)
+    );
+}
+
+#[test]
+fn newer_loan_conditions_win_when_a_twin_is_folded() {
+    let stamp = |v: &Vault, bank: i64| {
+        n(
+            v,
+            &format!("SELECT updated_ms FROM loan_conditions WHERE account_id = {bank}"),
+        )
+    };
+    // twin newer: its values and stamp
+    let (v, bank, _) = fold_loan_twin("twin-cond-newer", Some(9), Some(5));
+    assert_eq!(
+        v.loan_conditions(bank).unwrap().interest_rate_ppm,
+        Some(20_000)
+    );
+    assert_eq!(stamp(&v, bank), 9);
+    assert_eq!(n(&v, "SELECT count(*) FROM loan_conditions"), 1);
+    // bank account newer: stays
+    let (v, bank, _) = fold_loan_twin("twin-cond-older", Some(5), Some(9));
+    assert_eq!(
+        v.loan_conditions(bank).unwrap().interest_rate_ppm,
+        Some(40_000)
+    );
+    assert_eq!(stamp(&v, bank), 9);
+    assert_eq!(n(&v, "SELECT count(*) FROM loan_conditions"), 1);
+    // same stamp: the bank account stays
+    let (v, bank, _) = fold_loan_twin("twin-cond-tie", Some(5), Some(5));
+    assert_eq!(
+        v.loan_conditions(bank).unwrap().interest_rate_ppm,
+        Some(40_000)
+    );
+    assert_eq!(n(&v, "SELECT count(*) FROM loan_conditions"), 1);
+}
+
+#[test]
+fn newer_cleared_loan_conditions_of_a_twin_clear_the_bank_account() {
+    let dir = temp_dir("twin-cond-cleared");
+    let v = open(&dir, "a.db");
+    let c = comdirect(&v);
+    let bank = giro(&v, c, "API1", &["mm-1", "mm-2"]);
+    let twin = giro(&v, c, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(
+        &v,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id IN ({bank}, {twin})"),
+    );
+    let set = crate::loans::LoanConditions {
+        interest_rate_ppm: Some(40_000),
+        ..Default::default()
+    };
+    v.set_loan_conditions(bank, set.clone()).unwrap();
+    v.set_loan_conditions(twin, set).unwrap();
+    v.set_loan_conditions(twin, Default::default()).unwrap();
+    exec(
+        &v,
+        &format!(
+            "UPDATE loan_conditions SET updated_ms = 5 WHERE account_id = {bank};
+             UPDATE loan_conditions SET updated_ms = 9 WHERE account_id = {twin};"
+        ),
+    );
+    drop(v);
+    let v = open(&dir, "a.db");
+    assert_eq!(v.loan_conditions(bank).unwrap(), Default::default());
+}
+
 /// A device that still has the twin links a receipt to one of its bookings
 /// (#590). On the device that folded the twin long ago the reference reaches
 /// the bank account's copy, and the two converge on it.
