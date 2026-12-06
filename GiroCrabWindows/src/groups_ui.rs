@@ -140,6 +140,7 @@ fn render(win: &MainWindow, groups: Vec<UserGroup>, accounts: Vec<Account>, sel:
     gs.set_groups(model(g_rows));
     gs.set_accounts(model(a_rows));
     gs.set_a_kind_names(names(groups::kind_labels().into_iter().map(String::from)));
+    gs.set_a_kind_takes_iban(model(groups::kinds_taking_iban()));
     gs.set_a_group_names(names(group_names));
     gs.set_group_armed(false);
     gs.set_connection_armed(false);
@@ -209,7 +210,8 @@ fn fill_account_form(win: &MainWindow, index: usize) {
     gs.set_sel_account(index as i32);
     gs.set_a_owner(a.owner.clone().into());
     gs.set_a_iban(crate::daily::format_iban(&a.iban).into());
-    gs.set_a_iban_editable(groups::offers_iban(&a));
+    gs.set_a_iban_editable(a.iban_editable);
+    gs.set_a_iban_typed(a.iban_editable && !a.iban.is_empty());
     gs.set_a_symbol(a.sf_symbol.clone().into());
     gs.set_a_kind(groups::kind_index(&a.kind));
     gs.set_a_group(group_choice);
@@ -546,11 +548,11 @@ fn wire_accounts(win: &MainWindow) {
         };
         let gs = win.global::<GroupsState>();
         let owner = gs.get_a_owner().trim().to_string();
-        // only for an account the bank delivers without IBAN (#2607)
-        let iban = groups::offers_iban(&account)
+        let kind = groups::kind_at(gs.get_a_kind());
+        // only for an account the bank delivers without IBAN, by the picked kind (#2607)
+        let iban = groups::offers_iban(&account, kind)
             .then(|| groups::changed_iban(&gs.get_a_iban(), &account.iban))
             .flatten();
-        let kind = groups::kind_at(gs.get_a_kind());
         let symbol = gs.get_a_symbol().trim().to_string();
         let group_uuid: Option<String> = usize::try_from(gs.get_a_group() - 1)
             .ok()
