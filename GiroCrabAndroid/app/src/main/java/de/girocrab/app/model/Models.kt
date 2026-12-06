@@ -131,6 +131,28 @@ data class Category(
     val colorHex: Long = 0xFF607D8B,
     val icon: String = "label",
     val monthlyBudgetCents: Long? = null,
+    /** Gewählte Rolle in Auswertungen; `null` = von der übergeordneten Kategorie erben (#931). */
+    val role: CategoryRole? = null,
+    /** Die Rolle, die diese Kategorie beim Erben bekommt — der Kern löst sie auf (#931). */
+    val inheritedRole: CategoryRole = CategoryRole.Consumption,
+)
+
+/**
+ * Die finanzielle Rolle einer Kategorie (ADR 0003, #931) — dieselben sechs Rollen wie im Kern
+ * (`CategoryRole` in `models.rs`). Sie entscheidet, wie die Buchungen der Kategorie in
+ * Auswertungen zählen; die Beschriftungen liefert der Kern, damit alle Oberflächen dieselben zeigen.
+ */
+enum class CategoryRole { Consumption, Income, Salary, Investment, Loan, Neutral }
+
+/**
+ * Ein Eintrag der Rollenauswahl, so wie der Kern ihn beschriftet (`category_role_choices`, #931).
+ * [label] wird unverändert angezeigt — auch „(noch ohne Wirkung)" und der Name der Rolle, von der
+ * geerbt wird, stehen dort schon drin. Ein zweiter Textbau in Kotlin würde davon abweichen.
+ */
+data class CategoryRoleChoice(
+    val role: CategoryRole?,
+    val label: String,
+    val selected: Boolean,
 )
 
 data class Tag(val id: String, val name: String, val colorHex: Long = 0xFF1976D2)

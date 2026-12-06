@@ -1,6 +1,8 @@
 package de.girocrab.app.security
 
 import de.girocrab.app.model.BookingsPaging
+import de.girocrab.app.model.CategoryRole
+import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.VaultSnapshot
 import de.girocrab.app.model.VaultSnapshotMapper
 import java.io.File
@@ -192,6 +194,27 @@ interface OwnVault : AutoCloseable {
 
     /** Löscht eine Kategorie samt Unterkategorien; ihre Buchungen werden unkategorisiert. */
     fun deleteCategory(categoryId: Long)
+
+    /**
+     * Die Einträge der Rollenauswahl einer Kategorie (#931), fertig beschriftet vom Kern
+     * (`category_role_choices`): „Wie übergeordnete Kategorie (aktuell: …)" bzw. „Standard (…)"
+     * zuerst, dann die sechs Rollen. Die Liste wird unverändert angezeigt.
+     */
+    fun categoryRoleChoices(
+        role: CategoryRole?,
+        inheritedRole: CategoryRole,
+        hasParent: Boolean,
+    ): List<CategoryRoleChoice> =
+        throw UnsupportedOperationException("categoryRoleChoices läuft hier nicht über den Kern")
+
+    /**
+     * Setzt die Rolle einer Kategorie (`Vault::set_category_role`); `null` heißt „von der
+     * übergeordneten Kategorie erben". Wer dieselbe Wahl erneut schickt, schreibt nichts — ein
+     * neuer Stempel machte eine nie gewählte Rolle zur Wahl (ADR 0003), deshalb prüft der Aufrufer
+     * gegen den gespeicherten Wert.
+     */
+    fun setCategoryRole(categoryId: Long, role: CategoryRole?): Unit =
+        throw UnsupportedOperationException("setCategoryRole läuft hier nicht über den Kern")
 }
 
 /**
@@ -499,6 +522,26 @@ class NativeVaultOpener {
 
         override fun deleteCategory(categoryId: Long) {
             callWith("deleteCategory", categoryId)
+        }
+
+        override fun categoryRoleChoices(
+            role: CategoryRole?,
+            inheritedRole: CategoryRole,
+            hasParent: Boolean,
+        ): List<CategoryRoleChoice> = uniffi.girocrab_core.categoryRoleChoices(
+            role?.let { VaultSnapshotMapper.coreRole(it) },
+            VaultSnapshotMapper.coreRole(inheritedRole),
+            hasParent,
+        ).map { choice ->
+            CategoryRoleChoice(
+                role = choice.role?.let { VaultSnapshotMapper.role(it) },
+                label = choice.label,
+                selected = choice.selected,
+            )
+        }
+
+        override fun setCategoryRole(categoryId: Long, role: CategoryRole?) {
+            callWith("setCategoryRole", categoryId, role?.let { VaultSnapshotMapper.coreRole(it) })
         }
 
         override fun beginTransfer(

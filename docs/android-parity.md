@@ -132,11 +132,12 @@ NDK/UniFFI in der CI, CI-Gate gegen APKs ohne `.so`, Keystore-umhüllter Tresors
 `openOwnVault()` über die Bindings, Mapper auf `VaultSnapshot`, Import der Desktop-Sicherung.
 
 **Stufe 2 — Schreibpfade.** *Sechs von sechs Pfaden umgesetzt — Splits (#2656) und Einstellungen
-(#2657) in Review (#1430).* Buchungsfelder,
+(#2657) in Review (#1430), dazu die Rollenauswahl der Kategorien (#931).* Buchungsfelder,
 Tag-/Kategorieverwaltung, Regeln (#2309) und Überweisungen (#2311) gehen über die Kern-API und werden
 nach jedem Schreibzugriff neu gelesen (Reload-Disziplin, sichtbare Fehler). Splits und Einstellungen
-gehen ebenfalls über den Kern, sobald #2656 und #2657 gemergt sind. Ergebnis: die Alpha-Kennzeichnung
-fällt.
+gehen ebenfalls über den Kern, sobald #2656 und #2657 gemergt sind. Eine Kategorie trägt seit ADR 0003
+eine Rolle für die Auswertungen; die App zeigt die vom Kern beschriftete Auswahl und schreibt nur, wenn
+sich die Wahl ändert. Ergebnis: die Alpha-Kennzeichnung fällt.
 
 **Stufe 3 — Konten.** *Offen — und der größte Block.*
 Bankzugänge über die bestehenden Konnektoren in `girocrab-core/src/connectors/` (FinTS, comdirect,
@@ -226,7 +227,9 @@ Die 23 Aufgaben standen mit Belegkriterium in vier übernehmbaren Blöcken; Stan
 - **Stufe 1c — Datenabbildung** (5 Aufgaben): erledigt bis auf 3.2b, 3.3 und 3.4. → Issue #1429
 - **Stufe 2 — Schreibpfade** (4 Aufgaben): umgesetzt — Buchungsfelder, Tag-/Kategorieverwaltung,
   Regeln und Überweisungen laufen über den Kern, Splits (#2656) und Einstellungen (#2657) liegen
-  als PR vor. → Issue #1430
+  als PR vor, ebenso die Rollenauswahl der Kategorien (#931): `category_role_choices` liefert die
+  beschrifteten Einträge, `set_category_role` schreibt die Wahl (dieselbe Wahl erneut schreibt
+  nichts, sonst gälte eine nie gewählte Rolle als gewählt). → Issue #1430
 - **Abschluss Stufe 1/2:**
   - [x] `SECURITY.md` nennt Android mit Schlüsselablage (Keystore) und Import.
   - [ ] Alpha-Hinweis im README entfernen — nach dem Merge von #2656 und #2657.

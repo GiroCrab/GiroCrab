@@ -604,7 +604,12 @@ fun GiroCrabRoot(
         ManagementDialog.Rules -> RulesListDialog(state, vm, onDismiss = { dialog = null })
         ManagementDialog.Tags -> TagManagerDialog(state, onAdd = { vm.addTag(it) }, onDelete = vm::deleteTag, onDismiss = { dialog = null })
         ManagementDialog.Categories -> CategoryManagerDialog(
-            state, onAdd = { n, p -> vm.addCategory(n, parentId = p) }, onDelete = vm::deleteCategory, onDismiss = { dialog = null },
+            state,
+            onAdd = { n, p -> vm.addCategory(n, parentId = p) },
+            onDelete = vm::deleteCategory,
+            onRoles = vm::categoryRoleChoices,
+            onSetRole = vm::setCategoryRole,
+            onDismiss = { dialog = null },
         )
         null -> Unit
     }
