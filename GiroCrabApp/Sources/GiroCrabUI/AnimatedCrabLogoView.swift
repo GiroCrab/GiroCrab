@@ -64,6 +64,13 @@ public struct AnimatedCrabLogoView: View {
     public var showBackgroundSquircle: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(macOS)
+    @Environment(\.controlActiveState) private var controlActiveState
+    private var windowActive: Bool { controlActiveState != .inactive }
+    #else
+    @Environment(\.scenePhase) private var scenePhase
+    private var windowActive: Bool { scenePhase == .active }
+    #endif
 
     // Animations-Zustände (normiert auf den 1024x1024 Canvas)
     @State private var hopOffsetY: CGFloat = 0
@@ -105,8 +112,21 @@ public struct AnimatedCrabLogoView: View {
         return (5 * sin(2 * .pi * t / 2.4), 3.5 * sin(2 * .pi * t / 3.1 + 1.3))
     }
 
+    /// Frame limit of the idle animation (slow sine movements need no display rate).
+    static let frameInterval: TimeInterval = 1.0 / 30.0
+
+    /// The time line stands still with "reduce motion" and while the window is not active
+    /// (app in the background): otherwise every display frame recomposes the crab with its
+    /// large shadows and keeps WindowServer busy (#2635).
+    static func isAnimationPaused(reduceMotion: Bool, windowActive: Bool) -> Bool {
+        reduceMotion || !windowActive
+    }
+
     public var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { context in
+        TimelineView(.animation(
+            minimumInterval: Self.frameInterval,
+            paused: Self.isAnimationPaused(reduceMotion: reduceMotion, windowActive: windowActive)
+        )) { context in
             let wave = reduceMotion ? (claw: 0, card: 0) : Self.idleWave(at: context.date)
             crab(hoverOffsetY: hoverOffset(at: context.date), idleClawDegrees: wave.claw, idleCardDegrees: wave.card)
         }
