@@ -31,6 +31,10 @@ export global GroupsState {
     // IBAN typed in for an account the bank delivers without one (#2607)
     in-out property <string> a-iban;
     in property <bool> a-iban-editable: false;
+    // a typed IBAN stays editable under any Kontotyp, so it can be removed again
+    in property <bool> a-iban-typed: false;
+    // per Kontotyp entry: money can be transferred to it, so it takes an IBAN
+    in property <[bool]> a-kind-takes-iban;
     in-out property <string> a-symbol;
     in property <[string]> a-kind-names;
     in-out property <int> a-kind: 0;
@@ -185,7 +189,7 @@ export component GroupsPanel inherits VerticalLayout {
                     Text { text: GroupsState.a-info; font-size: 11px; color: root.muted; wrap: word-wrap; }
                     Caption { text: "Inhaber"; ink: root.muted; }
                     LineEdit { text <=> GroupsState.a-owner; }
-                    if GroupsState.a-iban-editable: VerticalLayout {
+                    if GroupsState.a-iban-typed || (GroupsState.a-iban-editable && GroupsState.a-kind-takes-iban[GroupsState.a-kind]): VerticalLayout {
                         spacing: 4px;
                         Caption { text: "IBAN"; ink: root.muted; }
                         LineEdit { text <=> GroupsState.a-iban; placeholder-text: "DE00 0000 0000 0000 0000 00"; }
