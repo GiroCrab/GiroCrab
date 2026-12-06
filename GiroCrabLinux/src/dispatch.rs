@@ -2152,6 +2152,8 @@ vault_methods! {
     set_account_archived(account_id, archived) set_account_color(account_id, color_hex)
     set_account_symbol(account_id, sf_symbol) reset_account_symbol(account_id)
     set_account_kind(account_id, kind) set_account_owner(account_id, owner)
+    // Kontoeinstellungen › IBAN of an account the bank delivers without one (#2607)
+    set_account_iban(account_id, iban)
     set_account_note(account_id, note)
     // Kontoeinstellungen › Bank in der Seitenleiste (#1467)
     set_account_bank_label(account_id, label)
@@ -4541,6 +4543,33 @@ mod tests {
             .unwrap();
         assert_eq!(acc["kind"], "Savings");
         assert_eq!(acc["owner"], "Erika Muster");
+        // Kontoeinstellungen › IBAN of an account the bank delivers without one (#2607)
+        let card = |v: &Value| -> Value {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["kind"] == "CreditCard")
+                .cloned()
+                .unwrap()
+        };
+        let visa = card(&call("list_accounts", json!({})));
+        assert_eq!(
+            (visa["iban"].clone(), visa["iban_editable"].clone()),
+            (json!(""), json!(true))
+        );
+        let invalid = json!({ "account_id": visa["id"], "iban": "DE00 1234" });
+        assert!(
+            dispatch_vault(&v, "set_account_iban", &invalid)
+                .unwrap()
+                .is_err()
+        );
+        call(
+            "set_account_iban",
+            json!({ "account_id": visa["id"], "iban": "de77 1001 0010 0123 4567 89" }),
+        );
+        let visa = card(&call("list_accounts", json!({})));
+        assert_eq!(visa["iban"], "DE77100100100123456789");
+        assert_eq!(visa["iban_editable"], true);
         assert_eq!(
             call_ok("bic_for_iban", json!({ "iban": "DE89370400440532013000" })),
             json!("COBADEFF")

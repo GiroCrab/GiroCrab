@@ -718,6 +718,7 @@ pub(crate) mod testing {
             bank_name: bank.into(),
             owner: String::new(),
             iban: format!("DE00{id}"),
+            iban_editable: false,
             account_number: String::new(),
             currency: "EUR".into(),
             kind,

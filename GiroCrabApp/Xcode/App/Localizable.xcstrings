@@ -12782,6 +12782,17 @@
         }
       }
     },
+    "Die Bank liefert für dieses Konto keine IBAN. Mit IBAN steht es bei Umbuchungen als Ziel zur Wahl." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The bank provides no IBAN for this account. With an IBAN, it can be chosen as the target of an internal transfer."
+          }
+        }
+      }
+    },
     "Die Bank liefert sie gebucht erneut" : {
       "extractionState" : "manual",
       "localizations" : {
