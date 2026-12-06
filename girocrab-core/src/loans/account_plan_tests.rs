@@ -2,41 +2,34 @@ use super::*;
 use crate::loans::tests::{balance, seed, setup, temp_vault};
 
 fn bank_loan(v: &Vault, balance: i64, date: &str, initial: Option<i64>) -> i64 {
-    let db = v.db().unwrap();
-    db.execute(
-        "INSERT OR IGNORE INTO account_groups(name) VALUES ('G')",
-        [],
-    )
-    .unwrap();
-    let g: i64 = db
-        .query_row("SELECT id FROM account_groups WHERE name = 'G'", [], |r| {
-            r.get(0)
-        })
+    let id = v
+        .create_offline_loan("Bankdarlehen".into(), "EUR".into(), 1, 1)
         .unwrap();
-    let n: i64 = db
-        .query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get(0))
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET balance_cents = ?1, balance_date = ?2, initial_balance_cents = ?3 WHERE id = ?4",
+            params![balance, date, initial, id],
+        )
         .unwrap();
-    db.execute(
-        "INSERT INTO accounts(group_id, external_ref, name, kind, iban, balance_cents, balance_date, initial_balance_cents)
-         VALUES (?1, ?5, 'Bankdarlehen', 'loan', 'DE02120300000000202051', ?2, ?3, ?4)",
-        params![g, balance, date, initial, format!("bank-loan-{n}")],
-    )
-    .unwrap();
-    db.last_insert_rowid()
+    id
 }
 
-fn conditions(
+fn set(
+    v: &Vault,
+    id: i64,
     ppm: Option<i64>,
     payment: Option<i64>,
     rep: Option<i64>,
     fixed: Option<&str>,
-) -> LoanConditions {
-    LoanConditions {
+) {
+    let c = LoanConditions {
         interest_rate_ppm: ppm,
         payment_cents: payment,
         repayment_rate_ppm: rep,
         fixed_until: fixed.map(Into::into),
-    }
+    };
+    v.set_loan_conditions(id, c).unwrap();
 }
 
 fn expected(start: &str, balance: i64, ppm: Option<i64>, payment: i64) -> LoanSchedule {
@@ -58,8 +51,7 @@ fn is_empty(p: &LoanSchedule) -> bool {
 fn bank_loan_plan_starts_at_the_balance_date() {
     let (v, _d) = temp_vault();
     let id = bank_loan(&v, -50_000_00, "2026-09-01", None);
-    v.set_loan_conditions(id, conditions(Some(34_500), Some(1_250_00), None, None))
-        .unwrap();
+    set(&v, id, Some(34_500), Some(1_250_00), None, None);
     let p = v.loan_schedule(id).unwrap();
     assert_eq!(p, expected("2026-09-01", 50_000_00, Some(34_500), 1_250_00));
     assert_eq!(p.fixed_until, None);
@@ -71,8 +63,7 @@ fn repayment_rate_uses_the_loan_amount_else_the_debt() {
     let with = bank_loan(&v, -50_000_00, "2026-09-01", Some(80_000_00));
     let without = bank_loan(&v, -50_000_00, "2026-09-01", None);
     for id in [with, without] {
-        v.set_loan_conditions(id, conditions(Some(30_000), None, Some(20_000), None))
-            .unwrap();
+        set(&v, id, Some(30_000), None, Some(20_000), None);
     }
     // (3 % + 2 %) of the base / 12
     assert_eq!(v.loan_schedule(with).unwrap().payment_cents, 333_33);
@@ -85,8 +76,7 @@ fn offline_loan_gets_a_plan() {
     let id = v
         .create_offline_loan("Kredit".into(), "EUR".into(), 20_000_00, 12_000_00)
         .unwrap();
-    v.set_loan_conditions(id, conditions(Some(50_000), Some(1_000_00), None, None))
-        .unwrap();
+    set(&v, id, Some(50_000), Some(1_000_00), None, None);
     let p = v.loan_schedule(id).unwrap();
     assert_eq!(p.start_balance_cents, 12_000_00);
     assert_eq!(p.payment_cents, 1_000_00);
@@ -104,9 +94,10 @@ fn manual_loan_plan_starts_at_its_status() {
         v.set_booking_loan(*r, Some(id)).unwrap();
     }
     let status = v.list_manual_loans().unwrap().remove(0).status;
-    v.set_loan_conditions(id, conditions(None, Some(300_00), None, None))
-        .unwrap();
+    set(&v, id, None, Some(300_00), None, None);
+    let before = balance(&v, id);
     let p = v.loan_schedule(id).unwrap();
+    assert_eq!(balance(&v, id), before);
     assert_eq!(p.start_date, status.as_of_date);
     assert_eq!(p.start_balance_cents, status.remaining_cents);
     assert_eq!(
@@ -132,8 +123,7 @@ fn without_a_payment_the_plan_is_empty_even_for_a_manual_loan() {
     let paid_off = bank_loan(&v, 0, "2026-09-01", None);
     let credit = bank_loan(&v, 100_00, "2026-09-01", None);
     for id in [paid_off, credit] {
-        v.set_loan_conditions(id, conditions(None, Some(100_00), None, None))
-            .unwrap();
+        set(&v, id, None, Some(100_00), None, None);
     }
     for id in [manual, bank, paid_off, credit] {
         assert!(is_empty(&v.loan_schedule(id).unwrap()), "{id}");
@@ -142,43 +132,23 @@ fn without_a_payment_the_plan_is_empty_even_for_a_manual_loan() {
 }
 
 #[test]
-fn no_fixed_end_means_a_variable_loan_with_the_stored_rate() {
+fn fixed_end_none_valid_and_expired() {
     let (v, _d) = temp_vault();
     let id = bank_loan(&v, -10_000_00, "2026-09-01", None);
-    v.set_loan_conditions(id, conditions(Some(40_000), Some(500_00), None, None))
-        .unwrap();
-    let p = v.loan_schedule(id).unwrap();
-    assert_eq!(p.fixed_until, None);
-    assert_eq!(p.balance_at_fixed_end_cents, None);
-    assert!(p.months.iter().all(|m| !m.after_fixed));
-    assert!(p.total_interest_cents > 0);
-}
+    let plan = |fixed| {
+        set(&v, id, Some(40_000), Some(500_00), None, fixed);
+        v.loan_schedule(id).unwrap()
+    };
+    let p = plan(None);
+    assert_eq!((p.fixed_until, p.balance_at_fixed_end_cents), (None, None));
+    assert!(p.months.iter().all(|m| !m.after_fixed) && p.total_interest_cents > 0);
 
-#[test]
-fn valid_fixed_end_is_kept() {
-    let (v, _d) = temp_vault();
-    let id = bank_loan(&v, -10_000_00, "2026-09-01", None);
-    v.set_loan_conditions(
-        id,
-        conditions(Some(40_000), Some(500_00), None, Some("2027-09-01")),
-    )
-    .unwrap();
-    let p = v.loan_schedule(id).unwrap();
+    let p = plan(Some("2027-09-01"));
     assert_eq!(p.fixed_until.as_deref(), Some("2027-09-01"));
     assert!(p.balance_at_fixed_end_cents.is_some());
     assert!(!p.months[0].after_fixed && p.months.last().unwrap().after_fixed);
-}
 
-#[test]
-fn expired_fixed_end_is_flagged_not_an_error() {
-    let (v, _d) = temp_vault();
-    let id = bank_loan(&v, -10_000_00, "2026-09-01", None);
-    v.set_loan_conditions(
-        id,
-        conditions(Some(40_000), Some(500_00), None, Some("2026-01-31")),
-    )
-    .unwrap();
-    let p = v.loan_schedule(id).unwrap();
+    let p = plan(Some("2026-01-31"));
     let plain = expected("2026-09-01", 10_000_00, Some(40_000), 500_00);
     assert_eq!(p.fixed_until.as_deref(), Some("2026-01-31"));
     assert_eq!(p.balance_at_fixed_end_cents, None);
@@ -193,8 +163,7 @@ fn balance_date_is_normalized() {
     let empty = bank_loan(&v, -1_000_00, "", None);
     let timed = bank_loan(&v, -1_000_00, "2026-09-01T10:15:00", None);
     for id in [empty, timed] {
-        v.set_loan_conditions(id, conditions(None, Some(100_00), None, None))
-            .unwrap();
+        set(&v, id, None, Some(100_00), None, None);
     }
     assert_eq!(
         v.loan_schedule(empty).unwrap().start_date,
@@ -206,8 +175,7 @@ fn balance_date_is_normalized() {
 #[test]
 fn not_a_loan_account_is_not_found() {
     let (v, _d) = temp_vault();
-    let (giro, rates, _) = seed(&v);
-    let _ = rates;
+    let (giro, _, _) = seed(&v);
     let deleted = bank_loan(&v, -1_000_00, "2026-09-01", None);
     let manual = v
         .create_manual_loan(setup("2026-07-31", 8_400_00, None, ""))
@@ -234,8 +202,7 @@ fn not_a_loan_account_is_not_found() {
 fn the_plan_writes_nothing() {
     let (v, _d) = temp_vault();
     let id = bank_loan(&v, -5_000_00, "", None);
-    v.set_loan_conditions(id, conditions(None, Some(100_00), None, None))
-        .unwrap();
+    set(&v, id, None, Some(100_00), None, None);
     let before = balance(&v, id);
     v.loan_schedule(id).unwrap();
     assert_eq!(balance(&v, id), before);
