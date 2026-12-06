@@ -9,12 +9,20 @@ struct DirectDebitsView: View {
     @FocusState private var listFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var creditorText = ""
+    /// `creditorText` holds the saved creditor ID of the shown account (not yet the initial `""`).
+    @State private var creditorLoaded = false
     @State private var showImporter = false
     @State private var deleting: Mandate?
 
     private struct ReloadKey: Equatable {
         let account: Int64?
         let version: Int
+    }
+
+    /// „Speichern“ next to the creditor ID: active only once the saved ID is loaded into the field
+    /// and the text differs from it (#2630).
+    nonisolated static func canSaveCreditor(text: String, saved: String, loaded: Bool) -> Bool {
+        loaded && text.trimmingCharacters(in: .whitespaces) != saved
     }
 
     var body: some View {
@@ -44,8 +52,10 @@ struct DirectDebitsView: View {
         .padding(.top, 16)
         .background(Theme.canvas)
         .task(id: ReloadKey(account: model.effectiveMandateAccount?.id, version: model.mandatesVersion)) {
+            creditorLoaded = false
             await model.reloadMandates()
             creditorText = model.creditorID
+            creditorLoaded = true
         }
         .capturableSheet(item: $model.mandateDraft) { MandateEditorSheet(initial: $0) }
         .capturableSheet(isPresented: $model.showCollectionSheet) { CollectionSheet() }
@@ -159,7 +169,7 @@ struct DirectDebitsView: View {
                     .sensitive()
                     .onSubmit { model.saveCreditorID(creditorText) }
                 Button("Speichern") { model.saveCreditorID(creditorText) }
-                    .disabled(creditorText.trimmingCharacters(in: .whitespaces) == model.creditorID)
+                    .disabled(!Self.canSaveCreditor(text: creditorText, saved: model.creditorID, loaded: creditorLoaded))
                 if model.creditorID.isEmpty, !model.suggestedCreditorID.isEmpty, creditorText.isEmpty {
                     Button("„\(model.suggestedCreditorID)“ übernehmen") {
                         creditorText = model.suggestedCreditorID
