@@ -851,7 +851,7 @@ struct SidebarValueColumns: Equatable {
         let widestBadge = ceil(("999+" as NSString).size(withAttributes: [.font: badgeFont]).width) + 10
         // Leave room for list insets, disclosure, symbol and one level of
         // indentation, plus a readable name column at the current text size.
-        let leadingSpace = 72 * textScale
+        let leadingSpace = 72 * textScale + SidebarIconColumn.titleInset(textScale: textScale)
         let minimumNameWidth = 128 * textScale
         stacked = sidebarWidth < leadingSpace + minimumNameWidth + amountWidth + widestBadge + Self.spacing + Self.countSpacing
     }
@@ -1040,9 +1040,21 @@ struct SidebarNavigationIcon: View {
 /// Reserves at least the symbol’s intrinsic width when text scaling outgrows the column.
 struct SidebarIconColumn: ViewModifier {
     @Environment(\.textScale) private var textScale
+    var reservesTitleInset = true
+
+    static func titleInset(textScale: CGFloat) -> CGFloat {
+        #if os(macOS)
+        1.5 * textScale
+        #else
+        0
+        #endif
+    }
 
     func body(content: Content) -> some View {
-        content.fixedSize().frame(minWidth: 20 * textScale)
+        content
+            .fixedSize()
+            .frame(minWidth: 20 * textScale)
+            .padding(.trailing, reservesTitleInset ? Self.titleInset(textScale: textScale) : 0)
     }
 }
 
@@ -1075,7 +1087,10 @@ struct AccountRow: View {
     }
 
     private var signetSize: CGFloat { density == .compact ? 20 : 24 }
-    private var signetGap: CGFloat { density == .compact ? DisclosureChevron.gap : 9 }
+    private var signetGap: CGFloat {
+        let base = density == .compact ? DisclosureChevron.gap : 9
+        return base + SidebarIconColumn.titleInset(textScale: textScale)
+    }
     private var detailIndent: CGFloat { signetSize * textScale + signetGap }
 
     var body: some View {
@@ -1154,8 +1169,8 @@ struct AccountRow: View {
                 accountSymbol
             }
         }
-        .modifier(SidebarIconColumn())
-        // Keep the account name and subtitle on the same axis in either density.
+        .modifier(SidebarIconColumn(reservesTitleInset: false))
+        // signetGap carries the title inset so the subtitle follows the same axis.
         .frame(width: signetSize * textScale, alignment: .leading)
         #else
         if let domain = model.sidebarLogoDomain(account) {
