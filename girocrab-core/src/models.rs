@@ -444,6 +444,11 @@ pub struct Account {
     pub bank_name: String,
     pub owner: String,
     pub iban: String,
+    /// The user may enter or change the IBAN (`Vault::set_account_iban`, #2607): the bank
+    /// delivered none, or the stored one was typed in. A bank's IBAN stays as it is.
+    #[uniffi(default = false)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub iban_editable: bool,
     pub account_number: String,
     pub currency: String,
     pub kind: AccountKind,
