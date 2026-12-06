@@ -560,8 +560,9 @@ pub struct MoneyMoneyDbImportResult {
     pub account_checks: Vec<MoneyMoneyDbAccountCheck>,
     /// Enable Banking connections set up for banks without own connector.
     pub psd2_connections: Vec<MoneyMoneyDbPsd2Connection>,
-    /// Bookings not brought over as MoneyMoney has them, by account in import order:
-    /// first those of the database's rows, then those about old parts (#877).
+    /// Bookings not brought over as MoneyMoney has them, by account: first those of the
+    /// database's rows (without date or amount, split bookings whose parts do not fit,
+    /// split bookings not imported), then those about old parts (#877).
     #[uniffi(default = [])]
     pub booking_issues: Vec<MoneyMoneyDbBookingIssue>,
 }
@@ -2399,34 +2400,48 @@ impl Source {
         // rows in order, each with its id if it is a split booking; the parts by parent
         let mut staged: Vec<(MmRow, Option<i64>)> = Vec::new();
         let mut parts_of: BTreeMap<i64, Vec<MmRow>> = BTreeMap::new();
+        let issue_of = |t: &SrcTx, date: Option<String>, cents, kind| MoneyMoneyDbBookingIssue {
+            account: String::new(),
+            booking_date: date.unwrap_or_default(),
+            amount_cents: cents,
+            currency: if t.currency.is_empty() {
+                &a.currency
+            } else {
+                &t.currency
+            }
+            .clone(),
+            name: [&t.name, &t.purpose]
+                .into_iter()
+                .map(|s| crate::text::clean_bank_text(s.trim()))
+                .find(|s| !s.is_empty())
+                .unwrap_or_default(),
+            kind,
+        };
+        // split bookings that are not imported (pending, no date or amount), by id:
+        // reported once with their parts, which come one by one
+        let mut unsplit: HashMap<i64, MoneyMoneyDbBookingIssue> = HashMap::new();
         for t in &txs {
             let date = t.ts.and_then(unix_to_date);
             let cents = t.amount.and_then(real_to_cents);
             let (Some(date), Some(cents)) = (date.clone(), cents) else {
-                if t.booked {
-                    let name = [&t.name, &t.purpose]
-                        .into_iter()
-                        .map(|s| crate::text::clean_bank_text(s.trim()))
-                        .find(|s| !s.is_empty())
-                        .unwrap_or_default();
-                    out.issues.push(MoneyMoneyDbBookingIssue {
-                        account: String::new(),
-                        booking_date: date.unwrap_or_default(),
-                        amount_cents: cents,
-                        currency: if t.currency.is_empty() {
-                            &a.currency
-                        } else {
-                            &t.currency
-                        }
-                        .clone(),
-                        name,
-                        kind: MoneyMoneyDbIssueKind::MissingDateOrAmount,
-                    });
+                let kind = if t.booked {
+                    MoneyMoneyDbIssueKind::MissingDateOrAmount
+                } else {
+                    MoneyMoneyDbIssueKind::SplitWithoutBooking
+                };
+                if parents.contains(&t.id) {
+                    unsplit.insert(t.id, issue_of(t, date, cents, kind));
+                } else if t.booked {
+                    out.issues.push(issue_of(t, date, cents, kind));
                 }
                 continue;
             };
             if !t.booked {
                 out.pending += 1;
+                if parents.contains(&t.id) {
+                    let kind = MoneyMoneyDbIssueKind::SplitWithoutBooking;
+                    unsplit.insert(t.id, issue_of(t, Some(date), Some(cents), kind));
+                }
                 continue;
             }
             let parent = t.split_key.filter(|_| is_part(t));
@@ -2467,27 +2482,25 @@ impl Source {
             }
         }
         // parts of a parent that is not imported (pending, no date or amount)
-        for parts in parts_of.into_values() {
-            if let Some(first) = parts.first() {
-                // never a sum across currencies (#569)
-                let sum = parts
-                    .iter()
-                    .all(|p| p.currency == first.currency)
-                    .then(|| {
-                        parts
-                            .iter()
-                            .try_fold(0i64, |acc, p| acc.checked_add(p.amount_cents))
-                    })
-                    .flatten();
-                out.issues.push(row_issue(
-                    first,
-                    sum,
-                    MoneyMoneyDbIssueKind::SplitWithoutBooking,
-                ));
+        for (id, parts) in parts_of {
+            // `is_part` keeps only parts whose parent is in this account
+            if let Some(issue) = unsplit.remove(&id) {
+                // a pending booking whose parts are all 0.00 adds nothing
+                let lost = issue.kind == MoneyMoneyDbIssueKind::MissingDateOrAmount;
+                if lost || parts.iter().any(|p| p.amount_cents != 0) {
+                    out.issues.push(issue);
+                }
             }
             out.split_parts += parts.len() as u32;
             out.rows.extend(parts);
         }
+        // a booked one without date or amount and no part to import is lost too
+        let mut lost: Vec<_> = unsplit
+            .into_iter()
+            .filter(|(_, i)| i.kind == MoneyMoneyDbIssueKind::MissingDateOrAmount)
+            .collect();
+        lost.sort_by_key(|(id, _)| *id);
+        out.issues.extend(lost.into_iter().map(|(_, i)| i));
         let last = out
             .rows
             .iter()

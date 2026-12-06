@@ -1435,8 +1435,8 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
 }
 
 /// A split booking of parts of 0.00, or one whose parts are all pending, is nothing to
-/// report; the parts of a pending split booking in two currencies are reported without
-/// a sum (#569).
+/// report; a booked one whose parts are 0.00 but its amount is not is; a pending one with
+/// parts in two currencies is reported with its own amount, never a sum of them (#569).
 #[test]
 fn split_issues_never_sum_across_currencies() {
     let extra = r#"
@@ -1448,7 +1448,9 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
   (64, 1, '', '', -20.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Reise', 'Markt R', 0, 0, 63, 1),
   (65, 1, '', '', -11.0, 'USD', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Reise', 'Markt R', 0, 0, 63, 1),
   (66, 1, '', '', -7.5, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Kiosk', 'Markt K', 0, 1, 66, 1),
-  (67, 1, '', '', -7.5, 'EUR', 1772884800, 0, '', 0, 'VORMERKUNG', 'Kiosk', 'Markt K', 0, 0, 66, 1);
+  (67, 1, '', '', -7.5, 'EUR', 1772884800, 0, '', 0, 'VORMERKUNG', 'Kiosk', 'Markt K', 0, 0, 66, 1),
+  (68, 1, '', '', -5.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Rest', 'Markt S', 0, 1, 68, 1),
+  (69, 1, '', '', 0.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Rest', 'Markt S', 0, 0, 68, 2);
 "#;
     let v = vault();
     let r = import_with(&v, &fake_db_with(false, extra), |_| {});
@@ -1461,7 +1463,79 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
         .collect();
     assert_eq!(
         got,
-        vec![("Markt R", None, MoneyMoneyDbIssueKind::SplitWithoutBooking)]
+        vec![
+            // only parts of 0.00, but the booking's own amount is not: it is lost
+            (
+                "Markt S",
+                Some(-500),
+                MoneyMoneyDbIssueKind::SplitSumDiffers
+            ),
+            (
+                "Markt R",
+                Some(-3000),
+                MoneyMoneyDbIssueKind::SplitWithoutBooking
+            )
+        ]
+    );
+}
+
+/// A split booking that is not imported is reported once, as itself: a pending one by
+/// its own date, counterparty and amount (also when not every part comes), one without a
+/// date by that
+/// (not also its parts), also with no part to import; a pending one whose parts are all
+/// 0.00 not at all.
+#[test]
+fn split_issues_name_the_booking_not_imported() {
+    let extra = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (70, 1, '', '', -20.0, 'EUR', 1772884800, 0, '', 0, 'VORMERKUNG', 'Bestellung', 'Händler P', 0, 1, 70, 1),
+  (71, 1, '', '', -12.0, 'EUR', 1772971200, 0, '', 1, 'KARTENZAHLUNG', 'Teil', 'Teil P', 0, 0, 70, 2),
+  (72, 1, '', '', -8.0, 'EUR', 1772971200, 0, '', 0, 'VORMERKUNG', 'Teil', 'Teil P', 0, 0, 70, 4),
+  (73, 1, '', '', 0.0, 'EUR', 1772884800, 0, '', 0, 'VORMERKUNG', 'Null', 'Markt Z', 0, 1, 73, 1),
+  (74, 1, '', '', 0.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Null', 'Markt Z', 0, 0, 73, 2),
+  (75, 1, '', '', 0.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Null', 'Markt Z', 0, 0, 73, 4),
+  (76, 1, '', '', -9.0, 'EUR', NULL, 0, '', 1, 'KARTENZAHLUNG', 'Ohne Datum', 'Markt D', 0, 1, 76, 1),
+  (77, 1, '', '', -5.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Ohne Datum', 'Teil D', 0, 0, 76, 2),
+  (78, 1, '', '', -3.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Ohne Datum', 'Teil D', 0, 0, 76, 4),
+  (79, 1, '', '', -6.0, 'EUR', NULL, 0, '', 1, 'KARTENZAHLUNG', 'Ohne Datum', 'Markt V', 0, 1, 79, 1),
+  (80, 1, '', '', -6.0, 'EUR', 1772884800, 0, '', 0, 'VORMERKUNG', 'Ohne Datum', 'Teil V', 0, 0, 79, 2),
+  (81, 1, '', '', -2.0, 'EUR', NULL, 0, '', 1, 'KARTENZAHLUNG', 'Ohne Datum', 'Markt W', 0, 1, 81, 1),
+  (82, 1, '', '', -2.0, 'EUR', 1772884800, 0, '', 0, 'VORMERKUNG', 'Ohne Datum', 'Teil W', 0, 0, 81, 2);
+"#;
+    let r = import_with(&vault(), &fake_db_with(false, extra), |_| {});
+    assert_eq!(
+        issues(&r),
+        vec![
+            (
+                "Girokonto",
+                "2026-03-07",
+                Some(-2000),
+                "Händler P",
+                MoneyMoneyDbIssueKind::SplitWithoutBooking
+            ),
+            (
+                "Girokonto",
+                "",
+                Some(-900),
+                "Markt D",
+                MoneyMoneyDbIssueKind::MissingDateOrAmount
+            ),
+            // also with no part to import (only a pending one)
+            (
+                "Girokonto",
+                "",
+                Some(-600),
+                "Markt V",
+                MoneyMoneyDbIssueKind::MissingDateOrAmount
+            ),
+            (
+                "Girokonto",
+                "",
+                Some(-200),
+                "Markt W",
+                MoneyMoneyDbIssueKind::MissingDateOrAmount
+            ),
+        ]
     );
 }
 
@@ -9298,4 +9372,26 @@ fn created_earning_categories_start_as_income() {
             .unwrap();
         assert_eq!(role_ms, 0);
     }
+}
+
+/// A part of 0.00 that never came over as a booking is not a missing part: the user
+/// deleted the other old parts, nothing is reported (as without such a part).
+#[test]
+fn reimport_misses_no_part_of_zero() {
+    let extra = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (90, 1, '', '', 0.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Einkauf Tüte', 'Kaufhaus Muster', 0, 0, 5, 2);
+"#;
+    let path = fake_db_with(false, extra);
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    for id in pre_877_parts(&v, giro, OLD_PARTS) {
+        v.db()
+            .unwrap()
+            .execute("UPDATE transactions SET deleted_ms = 1 WHERE id = ?1", [id])
+            .unwrap();
+    }
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(r.bookings_new, 0);
+    assert_eq!(issue_kinds(&r), vec![]);
 }

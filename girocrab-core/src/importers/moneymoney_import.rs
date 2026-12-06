@@ -821,8 +821,8 @@ impl KnownKeys {
 /// A booking that matches a row of this import is that row's and never taken for a part. Such a booking is imported whole and the parts
 /// folded into it ([`fold_old_parts`]). Any part not found, deleted, split or with a
 /// document or loan link: the row stays with [`with_known_parts`]. Beside the plan, why
-/// such a row's parts stay, when one of them is still there and every part has a
-/// candidate (otherwise the parts were never imported or are gone).
+/// such a row's parts stay, when an old part or a booking taken for one is still there
+/// (otherwise the parts were never imported or are gone).
 fn fold_plan(
     conn: &Connection,
     rows: &[MmRow],
@@ -1016,11 +1016,14 @@ pub(crate) fn with_known_parts(
     let mut cut = Vec::new();
     for (i, r) in rows.iter().enumerate() {
         if taken_apart(r) {
-            let before = out.len();
-            out.extend(r.parts.iter().filter(|p| keys.contains(p)).cloned());
-            if out.len() - before < r.parts.len() {
+            // a part of 0.00 missing loses nothing (`fold_plan` leaves those out too)
+            if r.parts
+                .iter()
+                .any(|p| p.amount_cents != 0 && !keys.contains(p))
+            {
                 cut.push(i);
             }
+            out.extend(r.parts.iter().filter(|p| keys.contains(p)).cloned());
         } else {
             out.push(r.clone());
         }
