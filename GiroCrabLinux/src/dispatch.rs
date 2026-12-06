@@ -840,6 +840,12 @@ fn call(method: &str, a: &Value) -> R {
             ok(())
         }
         "batch" => batch(a),
+        // rows the GUI thread wrote, and the vault in front: `run()` (AppModel.qml) compares both
+        // around a call to notice that it wrote to the same vault, without the vault lock (#2710)
+        "thread_write_count" => ok(json!({
+            "count": girocrab_core::vault::thread_write_count(),
+            "vault": VAULT.lock().unwrap().as_ref().map(|v| Arc::as_ptr(v) as usize),
+        })),
         "reset_app" => reset_app(),
         // the search field's text as the core searches it (plural stems, #54f83952)
         "literal_search_term" => ok(crate::search_terms::literal_search_term(&arg::<String>(
@@ -3520,6 +3526,19 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(held, json!([row]));
+        // `run()` (AppModel.qml) reads the inspector's booking again only when this moved
+        let count = || call("thread_write_count", &json!({})).unwrap()["count"].clone();
+        let before = count();
+        let read = json!({ "date_from": null, "date_to": null });
+        dispatch_vault(&v, "list_categories", &read)
+            .unwrap()
+            .unwrap();
+        assert_eq!(count(), before, "a read is no write");
+        let note = json!({ "transaction_id": row.id, "note": "neu" });
+        dispatch_vault(&v, "update_transaction_note", &note)
+            .unwrap()
+            .unwrap();
+        assert_ne!(count(), before);
         let _ = std::fs::remove_file(path);
     }
 
