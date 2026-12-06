@@ -220,6 +220,9 @@ pub(crate) fn snapshot(json: &str) -> CoreResult<FetchResult> {
     let mut out = FetchResult::default();
     for card in cards {
         let acc = account(&card["account"])?;
+        // `account` requires `CurrentBalance`: the balance is always reported (also 0), so
+        // `store_fetch` never derives one from the stored rows (which include the holds).
+        out.balances_reported.push(acc.external_ref.clone());
         let mut hold_ids = ContentIds::default();
         for t in card["transactions"].as_array().ok_or_else(invalid)? {
             let mut tx = transaction(&acc.external_ref, t)?;
@@ -904,6 +907,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// `HOLD_PREFIX` as a literal, so the tests also build without it (Fix-Proof).
+    const HOLD: &str = "pending-hold-easybank-";
+
     fn eur(v: f64) -> Value {
         json!({"Value": v, "Currency": {"ID": 0, "Code": "EUR"}})
     }
@@ -947,11 +953,14 @@ mod tests {
             ("card:1234567890", AccountKind::CreditCard, -12345)
         );
         assert_eq!(r.transactions.len(), 4, "pending booking is a hold");
-        assert_eq!(r.hold_prefix.as_deref(), Some(HOLD_PREFIX));
+        assert_eq!(r.hold_prefix.as_deref(), Some(HOLD));
         assert!(r.holds_incomplete.is_empty());
         let t = &r.transactions;
-        assert!(t[3].external_id.starts_with(HOLD_PREFIX));
-        assert!(HOLD_PREFIX.starts_with("pending-"), "Booking.is_pending");
+        assert!(t[3].external_id.starts_with(HOLD));
+        assert!(
+            t[3].external_id.starts_with("pending-"),
+            "Booking.is_pending"
+        );
         assert_eq!(
             (t[3].booking_date.as_str(), t[3].amount_cents),
             ("2026-11-12", -500)
@@ -1132,8 +1141,43 @@ mod tests {
         hold["TransactionType"] = json!("Pending");
         let r = snapshot(&f.to_string()).unwrap();
         assert_eq!(r.transactions.len(), 4);
-        assert!(r.transactions[3].external_id.starts_with(HOLD_PREFIX));
+        assert!(r.transactions[3].external_id.starts_with(HOLD));
         assert!(r.transactions[..3].iter().all(|t| t.external_id.is_empty()));
+    }
+
+    /// A card reporting 0 with only a hold keeps the reported 0: the hold is
+    /// never summed into a derived balance.
+    #[test]
+    fn reported_zero_balance_is_not_replaced_by_a_hold() {
+        use crate::models::ConnectorKind;
+        let dir = crate::test_support::TempDir::new("easybank-zero");
+        let vault =
+            crate::vault::Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32])
+                .unwrap();
+        let card = vault
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        let mut f = fixture();
+        f["cards"][0]["account"]["CurrentBalance"] = eur(0.0);
+        let hold = f["cards"][0]["transactions"][3].clone();
+        f["cards"][0]["transactions"] = json!([hold]);
+        for _ in 0..2 {
+            super::super::store_fetch(
+                &vault,
+                ConnectorKind::Easybank,
+                card,
+                snapshot(&f.to_string()).unwrap(),
+            )
+            .unwrap();
+        }
+        let db = vault.db().unwrap();
+        let mut q = db.prepare("SELECT balance_cents FROM accounts").unwrap();
+        let balances: Vec<i64> = q
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(balances, vec![0]);
     }
 
     #[test]
@@ -1177,7 +1221,7 @@ mod tests {
         };
         store(vec![hold], false);
         let r = rows();
-        assert!(r.len() == 1 && r[0].starts_with(HOLD_PREFIX), "{r:?}");
+        assert!(r.len() == 1 && r[0].starts_with(HOLD), "{r:?}");
         // OTP blocked the list: the hold stays
         store(Vec::new(), true);
         assert_eq!(rows(), r);
