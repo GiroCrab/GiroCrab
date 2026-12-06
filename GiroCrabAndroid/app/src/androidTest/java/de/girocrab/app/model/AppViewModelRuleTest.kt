@@ -2,6 +2,7 @@ package de.girocrab.app.model
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
 import org.junit.Assert.assertEquals
@@ -55,6 +56,8 @@ class AppViewModelRuleTest {
 
         override fun listTransactionSplits(bookingId: Long): List<uniffi.girocrab_core.TransactionSplit> =
             throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
+        override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Abrufe laufen hier nicht über den Kern")
 
         override fun checkpoint() = Unit
 

@@ -12,6 +12,10 @@ import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
 import de.girocrab.app.security.TransferStep
 import de.girocrab.app.security.TransferUnknown
+import de.girocrab.app.security.SyncChallenge
+import de.girocrab.app.security.SyncRun
+import de.girocrab.app.security.SyncStep
+import de.girocrab.app.security.SyncSummary
 import de.girocrab.app.ui.screens.SepaTransferDraft
 import kotlinx.coroutines.CoroutineDispatcher
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
@@ -60,6 +64,21 @@ data class AppUiState(
      * solange nichts gelesen wurde. Sie stehen nicht im Speicherabzug.
      */
     val bankConnections: List<BankConnection> = emptyList(),
+    /**
+     * Der laufende Abruf (Stufe 3.2): Bank-Roundtrip, TAN-Warten oder eine Frage während des
+     * Abrufs. Getrennt von [saving], weil ein Abruf auch auf eine Freigabe in der Bank-App wartet.
+     */
+    val syncBusy: Boolean = false,
+    /** Der Zugang, für den die Oberfläche die PIN abfragt; null = kein Dialog. */
+    val syncPinFor: BankConnection? = null,
+    /** Die Bank will einen Code, eine Freigabe in ihrer App oder eine Weiterleitung. */
+    val syncChallenge: SyncChallenge? = null,
+    /** Die Anmeldung ist durch: eine Frage gilt jetzt einem Auftrag, den man auslassen darf. */
+    val syncFetching: Boolean = false,
+    /** Eine Zeile zum letzten Abruf, aus den Zahlen des Kerns ([SyncSummary.notice]). */
+    val syncNotice: String? = null,
+    /** Teile des Abrufs, die nicht gelaufen sind — sichtbar, nicht nur im Log. */
+    val syncWarnings: List<String> = emptyList(),
     val fintsProductId: String = "",
     /**
      * The rule draft's matches as the core reports them (`preview_rule`, at most
@@ -215,6 +234,10 @@ class AppViewModel(
             // Der Handwechsel wird gemerkt: die Bankliste des alten Tresors darf nicht stehen bleiben,
             // sonst träfe ein Löschen die Id des anderen Tresors.
             val sameHandle = ownVault === vault
+            // Ein anderer Tresor heißt: der alte Abruf gehört niemandem mehr (#2660 review). Ohne
+            // das blieben `activeSync` und sein Treiber am Leben und schrieben in den neuen Zustand,
+            // obwohl ihre Banksitzung zu einem anderen Tresor gehört.
+            if (!sameHandle) retireSync()
             if (!sameHandle) closeOwnVault()
             ownVault = vault
             ownSnapshot = snapshot
@@ -355,6 +378,7 @@ class AppViewModel(
         // it, and let no late answer of it land in the fresh state (#2311 review). Closing is not a
         // cancellation — the bank is told nothing here.
         retireTransfer()
+        retireSync()
         // Order matters: the handle has to go before the state, because closing fails when the
         // core no longer answers and the lock must not depend on it. The vault file is replaced by
         // "Wiederherstellen" right after this call — an open handle would still hold it.
@@ -470,6 +494,7 @@ class AppViewModel(
     override fun onCleared() {
         cleared = true
         retireTransfer()
+        retireSync()
         closeOwnVault()
         super.onCleared()
     }
@@ -1284,14 +1309,22 @@ class AppViewModel(
      * Legt einen Bankzugang an (`add_bank_connection`). Die PIN des Dialogs wird bewusst nicht
      * gespeichert: der Kern nimmt sie erst beim Abruf entgegen (Stufe 3, Schritt 2).
      *
-     * FinTS und PSD2 legt der Kern unter **einem** Schlüssel je Zugangsart an und unterscheidet sie
-     * nur am Anmeldenamen (`vault/accounts.rs`, `add_bank_connection_inner`). Zwei Banken mit
-     * demselben Login würden deshalb zu einem Zugang verschmelzen, und die Konten der zweiten Bank
-     * hingen an der ersten. Solange der Kern keinen Schlüssel je Bank nach außen gibt
-     * (`add_bank_connection_keyed` ist `pub(crate)`), lehnt die App den zweiten Zugang sichtbar ab,
+     * **Ohne** [bankCode] legt der Kern FinTS und PSD2 unter einem Schlüssel je Zugangsart an und
+     * unterscheidet sie nur am Anmeldenamen (`vault/accounts.rs`, `add_bank_connection_inner`).
+     * Zwei Banken mit demselben Login würden dann zu einem Zugang verschmelzen, und die Konten der
+     * zweiten Bank hingen an der ersten. Die App lehnt den zweiten Zugang deshalb sichtbar ab,
      * statt den ersten still umzubenennen (#1431, Schritt 3.3).
+     *
+     * **Mit** [bankCode] ist der Schlüssel `fints:<blz>` (`add_bank_connection_with_bank_code`):
+     * zwei Institute mit demselben Anmeldenamen bleiben zwei Zugänge, und `begin_sync` findet über
+     * `ConnectorKind::fints_blz` die FinTS-URL des richtigen Instituts (#2660 review).
      */
-    fun addBankConnection(connector: ConnectorKind, displayName: String, loginName: String) {
+    fun addBankConnection(
+        connector: ConnectorKind,
+        displayName: String,
+        loginName: String,
+        bankCode: String = "",
+    ) {
         val vault = bankVault()
         if (vault == null) {
             _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
@@ -1303,24 +1336,36 @@ class AppViewModel(
             return
         }
         val name = displayName.trim()
-        if (connector in SHARED_KEY_CONNECTORS) {
-            val clash = _state.value.bankConnections.firstOrNull {
-                it.connector == connector && it.loginName.equals(login, ignoreCase = true)
-            }
-            if (clash != null && !clash.displayName.equals(name, ignoreCase = true)) {
-                _state.update {
-                    it.copy(
-                        error = "Für diesen Anmeldenamen gibt es schon einen Zugang " +
-                            "(\"${clash.displayName}\"). ${connector.name} legt je Zugangsart nur einen " +
-                            "Zugang an — bitte einen eigenen Anmeldenamen verwenden.",
-                    )
+        // Geprüft wird im Schreibzugriff, unter dem Halter und nach frischem Lesen (#2660 review):
+        // hier im Aufrufer sahen zwei schnelle Anfragen beide eine leere Liste.
+        // Mit Bankleitzahl ist derselbe Anmeldename bei zwei Instituten in Ordnung: der Kern
+        // schlüsselt sie als `fints:<blz>` und hält sie auseinander (#2660 review).
+        val guard: ((List<BankConnection>) -> String?)? = if (connector in SHARED_KEY_CONNECTORS && bankCode.isBlank()) {
+            { connections ->
+                val clash = connections.firstOrNull {
+                    it.connector == connector && it.loginName.equals(login, ignoreCase = true)
                 }
-                return
+                if (clash != null && !clash.displayName.equals(name, ignoreCase = true)) {
+                    "Für diesen Anmeldenamen gibt es schon einen Zugang (\"${clash.displayName}\"): " +
+                        "dort hängen bereits Konten. ${connector.name} führt je Zugangsart nur einen " +
+                        "Zugang — bitte einen eigenen Anmeldenamen verwenden."
+                } else {
+                    null
+                }
             }
+        } else {
+            null
         }
         lastWrite = viewModelScope.launch {
-            runBankWrite("Bankzugang anlegen", vault) {
-                it.addBankConnection(connector.name, name, login)
+            runBankWrite("Bankzugang anlegen", vault, guard) {
+                // Mit Bankleitzahl, wenn die Oberfläche eine kennt: der Kern schlüsselt den Zugang
+                // dann als `fints:<blz>` und findet die FinTS-URL des richtigen Instituts
+                // (#2660 review).
+                if (bankCode.isBlank()) {
+                    it.addBankConnection(connector.name, name, login)
+                } else {
+                    it.addBankConnection(connector.name, name, login, bankCode.trim())
+                }
             }
         }
     }
@@ -1385,11 +1430,30 @@ class AppViewModel(
     private suspend fun runBankWrite(
         what: String,
         vault: OwnVault,
+        guard: ((List<BankConnection>) -> String?)? = null,
         write: (OwnVault) -> Unit,
     ): WriteOutcome = writeLock.withLock {
         _state.update { it.copy(saving = true, error = null) }
         try {
             var committed = false
+            // Die Prüfung läuft unter dem Halter und nach einem frischen Lesen (#2660 review): zwei
+            // Anfragen, die kurz hintereinander kommen, sähen in `_state` sonst beide eine leere
+            // Liste und legten den Zugang doppelt an.
+            val blocked: String? = guard?.let { check ->
+                withContext(Dispatchers.IO) {
+                    try {
+                        check(vault.listBankConnections().map(VaultSnapshotMapper::bankConnection))
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        errorText("Bankzugänge lesen", e)
+                    }
+                }
+            }
+            if (blocked != null) {
+                if (!cleared && ownVault === vault) _state.update { it.copy(error = blocked) }
+                return@withLock WriteOutcome.Failed
+            }
             val outcome: Result<BankLists> = withContext(Dispatchers.IO) {
                 try {
                     write(vault)
@@ -1446,6 +1510,292 @@ class AppViewModel(
 
     /** Speicherabzug und Bankliste aus einem Lesevorgang — sie gehören zusammen. */
     private class BankLists(val snapshot: VaultSnapshot, val connections: List<BankConnection>)
+
+    // ---------------------------------------------------------------------------------------
+    // Bankabruf über den Kern (Stufe 3.2). Der Kern führt die Zustandsmaschine
+    // (`begin_sync` → `start` → `submit_code`/`poll`/`skip`), holt Konten und Buchungen und
+    // speichert sie; die App zeigt nur die Schritte und liest danach Speicherabzug und Bankliste
+    // aus einem Lesevorgang neu. Nichts davon rechnet in Kotlin nach.
+    // ---------------------------------------------------------------------------------------
+
+    private var activeSync: SyncRun? = null
+
+    /**
+     * Wahr, solange `begin_sync` läuft. Ohne diese Marke kommen zwei schnelle Startversuche beide
+     * durch die [activeSync]-Prüfung — der Lauf ist ja noch nicht gesetzt (#2660 review).
+     */
+    private var syncStarting = false
+
+    /**
+     * Zählt bei jedem Start, bei einer Sperre und beim Abbau hoch. Eine späte Antwort eines älteren
+     * Laufs findet damit keinen offenen Abruf und schreibt nichts in den frischen Zustand.
+     */
+    private var syncGeneration = 0
+
+    /** Der laufende Abruf; die Tests warten darauf wie auf [lastWrite]. */
+    var lastSync: Job? = null
+
+    /** Öffnet die PIN-Abfrage für einen Zugang. Die PIN geht je Lauf an die Bank, nicht in den Tresor. */
+    fun requestSync(connection: BankConnection) {
+        if (activeSync != null || syncStarting) {
+            _state.update { it.copy(error = "Es läuft bereits ein Abruf.") }
+            return
+        }
+        _state.update {
+            it.copy(syncPinFor = connection, syncNotice = null, syncWarnings = emptyList(), error = null)
+        }
+    }
+
+    fun dismissSyncPrompt() = _state.update { it.copy(syncPinFor = null) }
+
+    /**
+     * Fährt den Abruf für einen Zugang. Eine leere [pin] heißt „die im Tresor gespeicherte PIN" —
+     * der Kern nimmt sie aus `pin_key`; die App speichert keine PIN und zeigt sie nicht an.
+     */
+    fun startSync(connectionId: Long, pin: String) {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update {
+                it.copy(syncPinFor = null, error = "Ein Abruf braucht einen offenen Tresor.")
+            }
+            return
+        }
+        // `syncBusy` allein reicht nicht: während einer Code-Eingabe oder einer Freigabe in der
+        // Bank-App ist der Lauf offen, ohne dass die App beschäftigt ist.
+        if (activeSync != null || syncStarting) {
+            _state.update { it.copy(syncPinFor = null, error = "Es läuft bereits ein Abruf.") }
+            return
+        }
+        // Marke noch auf dem Aufrufer-Thread setzen: zwei Aufrufe hintereinander dürfen nicht beide
+        // an der Prüfung oben vorbeikommen (#2660 review).
+        syncStarting = true
+        _state.update {
+            it.copy(
+                syncBusy = true,
+                syncPinFor = null,
+                error = null,
+                syncChallenge = null,
+                syncFetching = false,
+                syncNotice = null,
+                syncWarnings = emptyList(),
+            )
+        }
+        val generation = ++syncGeneration
+        lastSync = viewModelScope.launch {
+            var opened: SyncRun? = null
+            try {
+                opened = withContext(Dispatchers.IO) { vault.beginSync(connectionId, pin, demo = false) }
+                // Zwischen Rückkehr des Kerns und der Übernahme kann gesperrt oder abgebrochen
+                // worden sein: dann gehört der offene Lauf geschlossen, sonst bleibt die
+                // Banksitzung offen, ohne dass jemand sie noch sieht (#2660 review).
+                if (generation != syncGeneration) {
+                    runCatching { opened.close() }
+                    return@launch
+                }
+                activeSync = opened
+                driveSync(opened, opened.start(), vault, generation)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                runCatching { opened?.close() }
+                throw e
+            } catch (e: Exception) {
+                if (generation == syncGeneration) failSync(e)
+            } finally {
+                syncStarting = false
+            }
+        }
+    }
+
+    /** Der Code (SMS/TAN) oder die eingefügte Weiterleitung, den der Nutzer getippt hat. */
+    fun submitSyncCode(code: String) {
+        val run = activeSync ?: return
+        if (code.isBlank()) return
+        _state.update { it.copy(syncBusy = true, error = null) }
+        val generation = syncGeneration
+        lastSync = viewModelScope.launch {
+            try {
+                driveSync(run, run.submitCode(code), ownVault, generation)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == syncGeneration) failSync(e)
+            }
+        }
+    }
+
+    /**
+     * Lässt den Auftrag aus, für den die Bank eine TAN will (#1730): der Rest wird abgerufen und
+     * gespeichert, der Auftrag erscheint als Warnung. Eine Anmeldefrage lässt sich nicht auslassen —
+     * der Kern lehnt das ab, deshalb fragt die Oberfläche nur, solange [syncFetching] gilt.
+     */
+    fun skipSyncOrder() {
+        val run = activeSync ?: return
+        if (!_state.value.syncFetching) return
+        _state.update { it.copy(syncBusy = true, error = null) }
+        val generation = syncGeneration
+        lastSync = viewModelScope.launch {
+            try {
+                driveSync(run, run.skip(), ownVault, generation)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == syncGeneration) failSync(e)
+            }
+        }
+    }
+
+    /** Bricht den Abruf ab: der Kern setzt sein Abbruchzeichen und schließt den Bankdialog. */
+    fun cancelSync() {
+        val run = activeSync ?: return
+        val vault = ownVault
+        // Generation hoch und Treiber beenden, bevor der Abbruch läuft: sonst veröffentlicht der
+        // wartende Treiber noch ein „wartet auf Freigabe" und überschreibt die Abbruchmeldung
+        // (#2660 review). Der Lauf selbst wird unten geschlossen, nicht hier.
+        syncGeneration++
+        val generation = syncGeneration
+        lastSync?.cancel()
+        lastSync = viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { run.cancel() }
+                closeSync()
+                if (generation != syncGeneration) return@launch
+                _state.update {
+                    it.copy(
+                        syncBusy = false,
+                        syncChallenge = null,
+                        syncFetching = false,
+                        syncNotice = "Abruf abgebrochen — gespeichert ist nur, was die Bank bereits geliefert hat.",
+                    )
+                }
+                // Der Kern kann einen Abruf noch abgeschlossen haben, nachdem der Abbruch ankam:
+                // was in der Datenbank steht, muss die Oberfläche zeigen (#2660 review).
+                if (vault != null) runBankWrite("Abruf laden", vault) { }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == syncGeneration) failSync(e)
+            }
+        }
+    }
+
+    /** Schließt nur die Meldung, ohne einen laufenden Abruf anzufassen. */
+    fun dismissSyncNotice() = _state.update { it.copy(syncNotice = null, syncWarnings = emptyList()) }
+
+    /**
+     * Läuft die Zustandsmaschine des Kerns ab, bis etwas zu sehen ist. Freigaben in der Bank-App und
+     * längere Downloads warten von selbst weiter, statt den Nutzer etwas tun zu lassen.
+     */
+    private suspend fun driveSync(run: SyncRun, first: SyncStep, vault: OwnVault?, generation: Int) {
+        var step = first
+        while (true) {
+            if (generation != syncGeneration) return
+            when (val current = step) {
+                is SyncStep.NeedsChallenge -> {
+                    _state.update {
+                        it.copy(
+                            syncChallenge = current.challenge,
+                            syncFetching = run.isFetching(),
+                            // Ein Code wartet auf den Nutzer; eine Freigabe in der Bank-App nicht.
+                            syncBusy = current.challenge.kind == ChallengeKind.PUSH ||
+                                current.challenge.kind == ChallengeKind.PROGRESS,
+                        )
+                    }
+                    if (current.challenge.kind != ChallengeKind.PUSH &&
+                        current.challenge.kind != ChallengeKind.PROGRESS
+                    ) {
+                        return
+                    }
+                    step = pollUntilAnswered(run, current.challenge)
+                }
+                is SyncStep.StillWaiting -> {
+                    _state.update {
+                        it.copy(
+                            syncChallenge = current.challenge,
+                            syncFetching = run.isFetching(),
+                            syncBusy = true,
+                        )
+                    }
+                    step = pollUntilAnswered(run, current.challenge)
+                }
+                is SyncStep.Finished -> {
+                    finishSync(current.summary, vault)
+                    return
+                }
+            }
+        }
+    }
+
+    /** Wartet den Takt ab, den die Bank nennt, und fragt, bis die Antwort nicht mehr „wartet" ist. */
+    private suspend fun pollUntilAnswered(run: SyncRun, challenge: SyncChallenge): SyncStep {
+        var current = challenge
+        var interval = current.pollIntervalSeconds.coerceIn(1, 30) * 1_000L
+        var expiresAt = current.expiresInSeconds?.let { System.currentTimeMillis() + it * 1_000L }
+        while (true) {
+            delay(interval)
+            // Erst fragen, dann auf die Uhr sehen: die letzte Antwort des Kerns entscheidet, ob die
+            // Freigabe kam. Ein Ablaufen davor hieße „neu starten", obwohl der Abruf schon lief.
+            val step = run.poll()
+            if (step !is SyncStep.StillWaiting) return step
+            // Eine Antwort kann die Anmeldefreigabe abschließen und im selben Aufruf schon die
+            // nächste (Abruf-)Freigabe melden. Deren Frist gilt, nicht die der vorigen
+            // (#2660 review).
+            val next = step.challenge
+            if (next.kind != current.kind || next.title != current.title || next.methodName != current.methodName) {
+                current = next
+                interval = current.pollIntervalSeconds.coerceIn(1, 30) * 1_000L
+                expiresAt = current.expiresInSeconds?.let { System.currentTimeMillis() + it * 1_000L }
+            }
+            if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
+                throw IllegalStateException("Die Freigabe ist abgelaufen. Bitte den Abruf neu starten.")
+            }
+            _state.update { it.copy(syncChallenge = next, syncFetching = run.isFetching()) }
+        }
+    }
+
+    private suspend fun finishSync(summary: SyncSummary, vault: OwnVault?) {
+        closeSync()
+        _state.update {
+            it.copy(
+                syncBusy = false,
+                syncChallenge = null,
+                syncFetching = false,
+                // Die Meldung ist die Meldung des Kerns, nicht eine eigene Zählung.
+                syncNotice = summary.notice(),
+                syncWarnings = summary.warnings + summary.hints,
+            )
+        }
+        // Der Abruf hat Konten und Buchungen geschrieben: Speicherabzug und Bankliste (letzter
+        // Abruf) gehören zusammen und kommen aus einem Lesevorgang.
+        if (vault != null) runBankWrite("Abruf laden", vault) { }
+    }
+
+    private fun failSync(e: Throwable) {
+        closeSync()
+        _state.update {
+            it.copy(
+                syncBusy = false,
+                syncChallenge = null,
+                syncFetching = false,
+                error = errorText("Abruf", e),
+            )
+        }
+    }
+
+    private fun closeSync() {
+        runCatching { activeSync?.close() }
+        activeSync = null
+    }
+
+    /**
+     * Gibt den laufenden Abruf ohne Frage an die Bank auf: eine Sperre oder ein toter ViewModel darf
+     * keinen Abbruch melden, den er nie erhalten hat. Der Generationswechsel macht jede späte Antwort
+     * dieses Laufs wirkungslos, der abgebrochene Job beendet die Warteschleife.
+     */
+    private fun retireSync() {
+        syncGeneration++
+        lastSync?.cancel()
+        lastSync = null
+        closeSync()
+    }
 
     fun setOwnFintsId(own: Boolean) = _state.update { it.copy(useOwnFintsId = own) }
     fun setFintsProductId(id: String) = _state.update { it.copy(fintsProductId = id.trim()) }

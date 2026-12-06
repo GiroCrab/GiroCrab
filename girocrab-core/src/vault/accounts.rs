@@ -344,6 +344,45 @@ impl Vault {
 
     /// Adds a bank login. Credentials (PIN/password) are *not* stored here;
     /// they are passed to `begin_sync` each time.
+    /// Legt einen Bankzugang mit Bankleitzahl an. Der Schlüssel ist dann `fints:<blz>`
+    /// statt nur `fints`, so wie ihn der MoneyMoney-Import und RAH10 schon schreiben
+    /// (`add_bank_connection_keyed`): zwei Banken mit demselben Anmeldenamen bleiben damit
+    /// zwei Zugänge, und `begin_sync` findet über `ConnectorKind::fints_blz` die FinTS-URL
+    /// des richtigen Instituts. Eine leere [bank_code] verhält sich wie
+    /// [add_bank_connection].
+    pub fn add_bank_connection_with_bank_code(
+        &self,
+        connector: ConnectorKind,
+        bank_code: String,
+        display_name: String,
+        login_name: String,
+    ) -> Result<i64, CoreError> {
+        if !crate::demo::is_magic_demo_login(&login_name) {
+            crate::banking_gate::check_connector(connector.as_str())?;
+        }
+        let code = bank_code.trim().to_string();
+        let (key, code) = if code.is_empty() {
+            (connector.as_str().to_string(), None)
+        } else {
+            (format!("fints:{code}"), Some(code))
+        };
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let (id, created) = Self::add_bank_connection_keyed(
+            &tx,
+            connector,
+            &key,
+            code.as_deref(),
+            display_name,
+            login_name,
+        )?;
+        if created {
+            crate::connectors::history::request_default(&tx, id)?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
     pub fn add_bank_connection(
         &self,
         connector: ConnectorKind,
@@ -1379,6 +1418,85 @@ mod kind_owner_tests {
         assert_eq!(a.owner, "Erika Muster");
         v.set_account_owner(id, String::new()).unwrap();
         assert!(v.set_account_kind(id + 999, AccountKind::Cash).is_err());
+        drop(v);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod bank_code_tests {
+    use super::*;
+
+    fn open(name: &str) -> (std::sync::Arc<Vault>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("gc-{}-{}", name, std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        (v, dir)
+    }
+
+    /// Zwei Banken mit demselben Anmeldenamen sind zwei Zugänge, solange die Bankleitzahl
+    /// mitgeht — der Schlüssel ist dann `fints:<blz>`. Vorher fielen beide auf `fints`
+    /// zusammen, und `begin_sync` fand über `ConnectorKind::fints_blz` keine FinTS-URL.
+    #[test]
+    fn same_login_with_different_bank_codes_stays_two_connections() {
+        let (v, dir) = open("bankcode-split");
+        let dkb = v
+            .add_bank_connection_with_bank_code(
+                ConnectorKind::FinTsGeneric,
+                "12030000".to_string(),
+                "DKB".to_string(),
+                "demo".to_string(),
+            )
+            .unwrap();
+        let ing = v
+            .add_bank_connection_with_bank_code(
+                ConnectorKind::FinTsGeneric,
+                "50010517".to_string(),
+                "ING".to_string(),
+                "demo".to_string(),
+            )
+            .unwrap();
+
+        assert_ne!(dkb, ing, "gleicher Login, andere BLZ: zwei Zugänge");
+        assert_eq!(2, v.list_bank_connections().unwrap().len());
+
+        // Dieselbe Bank noch einmal: derselbe Zugang, nichts doppelt.
+        let again = v
+            .add_bank_connection_with_bank_code(
+                ConnectorKind::FinTsGeneric,
+                "12030000".to_string(),
+                "DKB".to_string(),
+                "demo".to_string(),
+            )
+            .unwrap();
+        assert_eq!(dkb, again);
+        drop(v);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Ohne Bankleitzahl bleibt es beim bisherigen Verhalten (Schlüssel = Zugangsart).
+    #[test]
+    fn without_a_bank_code_the_old_key_is_used() {
+        let (v, dir) = open("bankcode-empty");
+        let plain = v
+            .add_bank_connection_with_bank_code(
+                ConnectorKind::FinTsGeneric,
+                String::new(),
+                "Testbank".to_string(),
+                "demo".to_string(),
+            )
+            .unwrap();
+        let same = v
+            .add_bank_connection(
+                ConnectorKind::FinTsGeneric,
+                "Testbank".to_string(),
+                "demo".to_string(),
+            )
+            .unwrap();
+        assert_eq!(
+            plain, same,
+            "leere BLZ verhält sich wie add_bank_connection"
+        );
         drop(v);
         let _ = std::fs::remove_dir_all(dir);
     }

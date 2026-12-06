@@ -1,5 +1,9 @@
 package de.girocrab.app.ui.screens
 
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.horizontalScroll
@@ -21,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -51,10 +56,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -63,6 +71,8 @@ import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.Announcement
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.BankConnection
+import de.girocrab.app.security.ChallengeKind
+import de.girocrab.app.security.SyncChallenge
 import de.girocrab.app.model.ConnectorKind
 import de.girocrab.app.model.Category
 import de.girocrab.app.model.CategoryRole
@@ -130,7 +140,9 @@ fun AddBankDialog(
     var bankName by rememberSaveable { mutableStateOf<String?>(null) }
     var access by rememberSaveable { mutableStateOf(BankAccess.FinTS) }
     var userId by rememberSaveable { mutableStateOf("") }
-    var pin by rememberSaveable { mutableStateOf("") }
+    // PIN bewusst ohne `rememberSaveable` (#2660 review): der gespeicherte Instance-State landet
+    // im Bundle des Systems — eine Bank-PIN gehört dort nicht hin.
+    var pin by remember { mutableStateOf("") }
     var productId by rememberSaveable { mutableStateOf(state.fintsProductId) }
 
     val bank = popularBanks.firstOrNull { it.name == bankName }
@@ -628,6 +640,12 @@ fun SettingsScreen(
     onOpenCategories: () -> Unit,
     onAddBank: () -> Unit,
     onDeleteBank: (Long) -> Unit = {},
+    onSyncBank: (BankConnection) -> Unit = {},
+    onStartSync: (Long, String) -> Unit = { _, _ -> },
+    onSyncCode: (String) -> Unit = {},
+    onSkipSyncOrder: () -> Unit = {},
+    onCancelSync: () -> Unit = {},
+    onDismissSync: () -> Unit = {},
     onOpenPortfolio: () -> Unit = {},
     onSyncNow: (folder: String) -> Unit = {},
     onCopyVaultKey: () -> Unit = {},
@@ -678,16 +696,47 @@ fun SettingsScreen(
                         )
                     },
                     trailingContent = {
-                        IconButton(onClick = { bankToDelete = conn }) {
-                            Icon(
-                                Icons.Default.Delete,
-                                contentDescription = "Bankzugang ${conn.displayName} löschen",
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { onSyncBank(conn) },
+                                enabled = !state.syncBusy && !state.demoActive,
+                            ) {
+                                Icon(
+                                    Icons.Default.Sync,
+                                    contentDescription = "Bankzugang ${conn.displayName} abrufen",
+                                )
+                            }
+                            IconButton(onClick = { bankToDelete = conn }) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = "Bankzugang ${conn.displayName} löschen",
+                                )
+                            }
                         }
                     },
                 )
             }
             TextButton(onClick = onAddBank) { Text("Bankzugang hinzufügen") }
+        }
+
+        // Abruf: Fortschritt, Ergebnis und was nicht gelaufen ist. Alle Zahlen kommen aus dem Kern.
+        if (state.syncBusy || state.syncNotice != null || state.syncWarnings.isNotEmpty()) {
+            SettingsSection("Letzter Abruf") {
+                if (state.syncBusy) {
+                    Text("Abruf läuft …", style = MaterialTheme.typography.bodySmall)
+                }
+                state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                state.syncWarnings.forEach { warning ->
+                    Text(
+                        warning,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (!state.syncBusy) {
+                    TextButton(onClick = onDismissSync) { Text("Meldung schließen") }
+                }
+            }
         }
 
         // Löschen nimmt mehr mit als eine Zeile: der Kern entfernt Konten und Buchungen und
@@ -710,6 +759,52 @@ fun SettingsScreen(
                 dismissButton = {
                     TextButton(onClick = { bankToDelete = null }) { Text("Abbrechen") }
                 },
+            )
+        }
+
+        // PIN-Abfrage: sie geht je Lauf an die Bank, nicht in den Tresor.
+        val pinFor = state.syncPinFor
+        if (pinFor != null) {
+            // PIN nicht in den gespeicherten Zustand (#2660 review), siehe AddBankDialog.
+            var pin by remember(pinFor.id) { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = onDismissSync,
+                title = { Text("Abruf: ${pinFor.displayName}") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Für den Abruf braucht die Bank die PIN. Sie geht nur an die Bank und wird " +
+                                "nicht gespeichert. Leer lassen, wenn sie im Tresor liegt.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        OutlinedTextField(
+                            value = pin,
+                            onValueChange = { pin = it },
+                            label = { Text("PIN") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { onStartSync(pinFor.id, pin) }) { Text("Abrufen") }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismissSync) { Text("Abbrechen") }
+                },
+            )
+        }
+
+        // Die Frage der Bank: Code, Freigabe in ihrer App, Weiterleitung oder ein laufender Download.
+        state.syncChallenge?.let { challenge ->
+            SyncChallengeDialog(
+                challenge = challenge,
+                fetching = state.syncFetching,
+                busy = state.syncBusy,
+                onCode = onSyncCode,
+                onSkip = onSkipSyncOrder,
+                onCancel = onCancelSync,
             )
         }
 
@@ -919,4 +1014,124 @@ private fun SettingsSection(title: String, content: @Composable () -> Unit) {
             content()
         }
     }
+}
+
+/**
+ * Die Frage der Bank während des Abrufs. Gezeigt wird, was der Kern geschickt hat: Text und
+ * TAN-Verfahren der Bank, das photoTAN-Bild, die Weiterleitung. „Überspringen" gibt es nur, wenn
+ * der Abruf schon läuft — eine Anmeldefrage lässt sich nicht auslassen, nur abbrechen (#1730).
+ */
+@Composable
+private fun SyncChallengeDialog(
+    challenge: SyncChallenge,
+    fetching: Boolean,
+    busy: Boolean,
+    onCode: (String) -> Unit,
+    onSkip: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    var code by rememberSaveable(challenge.title, challenge.methodName) { mutableStateOf("") }
+    val context = LocalContext.current
+    var copied by remember(challenge.redirectUrl) { mutableStateOf(false) }
+    var redirectProblem by remember(challenge.redirectUrl) { mutableStateOf<String?>(null) }
+    val needsCode = challenge.kind == ChallengeKind.CODE || challenge.kind == ChallengeKind.IMAGE_CODE ||
+        challenge.kind == ChallengeKind.REDIRECT
+    val image = remember(challenge.image) {
+        challenge.image?.let { bytes ->
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(challenge.title.ifBlank { "Freigabe der Bank" }) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (challenge.message.isNotBlank()) {
+                    Text(challenge.message, style = MaterialTheme.typography.bodySmall)
+                }
+                if (challenge.methodName.isNotBlank()) {
+                    Text("Verfahren: ${challenge.methodName}", style = MaterialTheme.typography.bodySmall)
+                }
+                if (image != null) {
+                    Image(
+                        bitmap = image,
+                        contentDescription = "photoTAN-Code der Bank",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (challenge.kind == ChallengeKind.REDIRECT && challenge.redirectUrl != null) {
+                    // Die Weiterleitung war reiner Text: sie ließ sich weder öffnen noch kopieren,
+                    // also musste man sie vom Bildschirm abtippen (#2660 review).
+                    Text(challenge.redirectUrl, style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            onClick = {
+                                val opened = runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(challenge.redirectUrl)),
+                                    )
+                                }
+                                redirectProblem = opened.exceptionOrNull()
+                                    ?.let { "Kein Browser für die Weiterleitung (${it.javaClass.simpleName})." }
+                            },
+                        ) { Text("Im Browser öffnen") }
+                        TextButton(
+                            onClick = {
+                                // Über den Systemdienst statt `LocalClipboardManager`: der ist in
+                                // Compose 1.8 als veraltet markiert.
+                                context.getSystemService(android.content.ClipboardManager::class.java)
+                                    ?.setPrimaryClip(
+                                        android.content.ClipData.newPlainText("Weiterleitung", challenge.redirectUrl),
+                                    )
+                                copied = true
+                            },
+                        ) { Text(if (copied) "Kopiert" else "Kopieren") }
+                    }
+                    redirectProblem?.let { problem ->
+                        Text(problem, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                if (!fetching) {
+                    Text(
+                        "Anmeldung bei der Bank — dieser Schritt lässt sich nur abbrechen.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (needsCode) {
+                    OutlinedTextField(
+                        value = code,
+                        onValueChange = { code = it },
+                        label = {
+                            Text(
+                                if (challenge.kind == ChallengeKind.REDIRECT) {
+                                    "Ergebnis der Weiterleitung"
+                                } else {
+                                    "TAN / Code"
+                                },
+                            )
+                        },
+                        singleLine = true,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (needsCode) {
+                Button(onClick = { onCode(code) }, enabled = code.isNotBlank() && !busy) { Text("Weiter") }
+            } else if (fetching) {
+                // Während der Kern auf die Freigabe in der Bank-App wartet, ist `busy` gesetzt —
+                // der Knopf war damit genau dann gesperrt, wenn man den Auftrag auslassen will
+                // (#2660 review). Hier läuft kein Absenden, also gibt es nichts zu schützen.
+                TextButton(onClick = onSkip) { Text("Diesen Auftrag überspringen") }
+            }
+        },
+        dismissButton = {
+            Row {
+                if (fetching && needsCode) {
+                    TextButton(onClick = onSkip, enabled = !busy) { Text("Überspringen") }
+                }
+                TextButton(onClick = onCancel) { Text("Abbrechen") }
+            }
+        },
+    )
 }
