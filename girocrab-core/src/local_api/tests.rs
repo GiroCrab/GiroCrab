@@ -835,8 +835,14 @@ fn split_part_linked_to_unshared_loan_reads_as_transfer_in_summary() {
         .unwrap();
     v.set_split_part_loan(b.id, part_uuid, Some(loan)).unwrap();
 
-    let expense = |accounts: &[i64]| {
+    // every scope write empties the class cache: warm it after the write, if at all
+    let expense = |accounts: &[i64], warm: bool| {
         share(&v, accounts, |_| {});
+        if warm {
+            v.booking_classes(&v.db().unwrap()).unwrap();
+        }
+        let cached = v.cached_booking_classes(&v.db().unwrap()).is_some();
+        assert_eq!(cached, warm);
         ok(
             &v,
             "summary",
@@ -845,14 +851,12 @@ fn split_part_linked_to_unshared_loan_reads_as_transfer_in_summary() {
             .as_i64()
             .unwrap()
     };
-    // cold cache
-    let hidden_cold = expense(&[giro]);
-    let visible_cold = expense(&[giro, loan]);
+    let hidden_cold = expense(&[giro], false);
+    let visible_cold = expense(&[giro, loan], false);
     assert_eq!(visible_cold - hidden_cold, -half);
-    // warm class cache must still hide the unshared loan!
-    v.booking_classes(&v.db().unwrap()).unwrap();
-    assert_eq!(expense(&[giro]), hidden_cold);
-    assert_eq!(expense(&[giro, loan]), visible_cold);
+    // a warm class cache must still hide the unshared loan
+    assert_eq!(expense(&[giro], true), hidden_cold);
+    assert_eq!(expense(&[giro, loan], true), visible_cold);
 
     // Booking::parts masks the unshared loan when `visible` excludes it
     let page = v
