@@ -154,12 +154,9 @@ class MainActivity : FragmentActivity() {
                             vm.restoreBackup(file.path, password) { problem ->
                                 file.delete()
                                 backupBusy = false
-                                if (problem == null) {
-                                    // Contents replaced: lock so the next unlock reads them.
-                                    vm.lock()
-                                } else {
-                                    backupProblem = problem
-                                }
+                                // Gesperrt wird im ViewModel, für jedes Ergebnis (siehe dort) — auch
+                                // ein Fehlschlag kann die Datenbank schon verändert haben.
+                                if (problem != null) backupProblem = problem
                             }
                         },
                         onDismiss = {
