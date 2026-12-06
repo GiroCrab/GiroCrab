@@ -888,6 +888,13 @@ fn english(de: &str) -> Option<&'static str> {
             "Transfers are only possible for FinTS and bunq accounts."
         }
         "Das Konto hat keine IBAN." => "The account has no IBAN.",
+        "Die IBAN ist ungültig." => "The IBAN is invalid.",
+        "Diese IBAN gehört schon zu einem anderen Konto." => {
+            "This IBAN already belongs to another account."
+        }
+        "Die IBAN dieses Kontos kommt von der Bank und lässt sich nicht ändern." => {
+            "This account's IBAN comes from the bank and cannot be changed."
+        }
         "Bankverbindung {0}" => "bank connection {0}",
         "Konto {0}" => "account {0}",
         "Dokument {0}" => "document {0}",

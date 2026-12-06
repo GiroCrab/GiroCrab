@@ -565,7 +565,8 @@ impl Vault {
                     a.initial_balance_cents, g.uuid, {in_total},
                     a.color_hex, IFNULL(c.connector, ''), IFNULL(c.bank_code, ''), IFNULL(c.login_name, ''), a.external_ref,
                     a.archived_unix, a.access_revoked,
-                    o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix, a.credit_limit_cents, a.available_credit_cents
+                    o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix, a.credit_limit_cents, a.available_credit_cents,
+                    IFNULL(a.iban, '') = '' OR a.iban_ms > 0
              FROM accounts a LEFT JOIN bank_connections c ON c.id = a.connection_id
              LEFT JOIN user_groups g ON g.uuid = a.user_group_uuid AND g.deleted_ms IS NULL
              LEFT JOIN opening_balances o ON o.account_id = a.id
@@ -587,6 +588,7 @@ impl Vault {
                 bank_name: r.get(5)?,
                 owner: r.get(6)?,
                 iban: r.get(7)?,
+                iban_editable: r.get(37)?,
                 account_number: r.get(8)?,
                 currency: r.get(9)?,
                 kind: AccountKind::from_str(&r.get::<_, String>(10)?),
@@ -1046,6 +1048,55 @@ impl Vault {
             });
         }
         Ok(())
+    }
+
+    /// Sets the IBAN of an account the bank delivers without one (#2607), e.g. the Trade
+    /// Republic cash account, so it can be the target of an Umbuchung and transfers to it
+    /// count as own. Empty clears it. Only while the account's IBAN is empty or was typed
+    /// in (`Account::iban_editable`): a bank's IBAN stays. Syncs like the owner: the newer
+    /// edit wins, the same IBAN again is no edit.
+    pub fn set_account_iban(&self, account_id: i64, iban: String) -> Result<(), CoreError> {
+        let iban = crate::iban::normalize_iban(&iban);
+        if !iban.is_empty() && !crate::iban::validate_iban(&iban) {
+            return Err(CoreError::invalid(tr("Die IBAN ist ungültig.")));
+        }
+        let db = self.db()?;
+        let editable: Option<bool> = db
+            .query_row(
+                "SELECT IFNULL(iban, '') = '' OR iban_ms > 0 FROM accounts
+                  WHERE id = ?1 AND deleted_ms IS NULL",
+                [account_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match editable {
+            None => Err(CoreError::NotFound {
+                what: trf("Konto {0}", &[&account_id]),
+            }),
+            Some(false) => Err(CoreError::invalid(tr(
+                "Die IBAN dieses Kontos kommt von der Bank und lässt sich nicht ändern.",
+            ))),
+            Some(true) => {
+                // two own accounts with one IBAN would make the Umbuchung target ambiguous
+                let taken: bool = db.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM accounts WHERE id <> ?1 AND deleted_ms IS NULL
+                        AND ?2 <> '' AND upper(replace(IFNULL(iban, ''), ' ', '')) = ?2)",
+                    params![account_id, iban],
+                    |r| r.get(0),
+                )?;
+                if taken {
+                    return Err(CoreError::invalid(tr(
+                        "Diese IBAN gehört schon zu einem anderen Konto.",
+                    )));
+                }
+                db.execute(
+                    "UPDATE accounts SET iban = ?1, iban_ms = max(iban_ms + 1, ?3)
+                      WHERE id = ?2 AND IFNULL(iban, '') IS NOT ?1",
+                    params![iban, account_id, crate::dates::now_ms()],
+                )?;
+                Ok(())
+            }
+        }
     }
 
     /// Sets the account note (#512); empty clears it. Syncs like the name: the

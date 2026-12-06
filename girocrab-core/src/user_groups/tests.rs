@@ -2246,6 +2246,84 @@ fn the_same_kind_or_owner_again_is_no_edit() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// #2607: an account the bank delivers without IBAN takes one the user types in (checked
+/// and normalised); it then counts as own IBAN. A bank's IBAN cannot be changed.
+#[test]
+fn a_typed_iban_is_checked_and_a_bank_iban_stays() {
+    let dir = temp_dir("iban-typed");
+    let a = open(&dir, "a.db");
+    let ia = seed(&a);
+    a.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET iban = 'DE89370400440532013000' WHERE id = ?1",
+            [ia[2]],
+        )
+        .unwrap();
+    assert!(account(&a, "Giro").iban_editable);
+    assert!(!account(&a, "Visa").iban_editable);
+
+    assert!(a.set_account_iban(ia[0], "DE00 1234".into()).is_err());
+    assert!(
+        a.set_account_iban(ia[0], "DE89 3704 0044 0532 0130 00".into())
+            .is_err(),
+        "the IBAN of another own account"
+    );
+    assert_eq!(account(&a, "Giro").iban, "");
+    a.set_account_iban(ia[0], " de02 1203 0000 0000 2020 51 ".into())
+        .unwrap();
+    assert_eq!(account(&a, "Giro").iban, "DE02120300000000202051");
+    assert!(account(&a, "Giro").iban_editable);
+    let own = Vault::own_ibans(&a.db().unwrap()).unwrap();
+    assert!(own.contains("DE02120300000000202051"));
+
+    assert!(
+        a.set_account_iban(ia[2], "DE02120300000000202051".into())
+            .is_err()
+    );
+    assert!(a.set_account_iban(ia[2], String::new()).is_err());
+    assert_eq!(account(&a, "Visa").iban, "DE89370400440532013000");
+    assert!(a.set_account_iban(999, String::new()).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #2607: a typed-in IBAN and its removal reach the other device like the owner, but never
+/// replace an IBAN the other device has from its bank.
+#[test]
+fn a_typed_iban_syncs_but_never_replaces_a_bank_iban() {
+    let dir = temp_dir("iban-sync");
+    let key = vec![7u8; 32];
+    let a = open(&dir, "a.db");
+    let b = open(&dir, "b.db");
+    let ia = seed(&a);
+    let ib = seed(&b);
+    b.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET iban = 'DE89370400440532013000' WHERE id = ?1",
+            [ib[2]],
+        )
+        .unwrap();
+    a.set_account_iban(ia[0], "DE02120300000000202051".into())
+        .unwrap();
+    a.set_account_iban(ia[2], "DE75512108001245126199".into())
+        .unwrap();
+    tick();
+    let st = b.merge_other_vault(a.file_path(), key.clone()).unwrap();
+    assert!(st.groups_updated > 0, "a merge that only brings it reloads");
+    assert_eq!(account(&b, "Giro").iban, "DE02120300000000202051");
+    assert!(account(&b, "Giro").iban_editable);
+    assert_eq!(account(&b, "Visa").iban, "DE89370400440532013000");
+
+    b.set_account_iban(ib[0], String::new()).unwrap();
+    tick();
+    sync_both_ways(&a, &b);
+    assert_eq!(account(&a, "Giro").iban, "");
+    let st = a.merge_other_vault(b.file_path(), key).unwrap();
+    assert_eq!(st.groups_updated, 0, "merging again changes nothing");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// #2164: two devices with different values under the same stamp end up with
 /// the same one (the larger value), and further merges change nothing.
 #[test]
