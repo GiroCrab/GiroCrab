@@ -191,14 +191,19 @@ fn show_role(win: &MainWindow, cat: Option<&Category>) {
     let choices = cat.map_or_else(Vec::new, |c| {
         girocrab_core::category_role_choices(c.role, c.inherited_role, c.parent_id.is_some())
     });
-    let labels: Vec<SharedString> = choices.iter().map(|c| c.label.as_str().into()).collect();
+    let mut labels: Vec<SharedString> = choices.iter().map(|c| c.label.as_str().into()).collect();
+    let mut index = choices
+        .iter()
+        .position(|c| c.selected)
+        .map_or(-1, |i| i as i32);
+    if cat.is_none() {
+        // The field is disabled then; fluent greys this text, an empty field does not look
+        // disabled. `role_choices` stays empty, so no pick can write a role.
+        labels.push("Keine Kategorie markiert".into());
+        index = 0;
+    }
     win.set_cat_role_labels(ModelRc::new(VecModel::from(labels)));
-    win.set_cat_role_index(
-        choices
-            .iter()
-            .position(|c| c.selected)
-            .map_or(-1, |i| i as i32),
-    );
+    win.set_cat_role_index(index);
     with_ui(|u| u.role_choices = choices);
 }
 
@@ -437,7 +442,12 @@ fn wire_categories(win: &MainWindow, vault: &VaultSlot) {
         match v.set_category_role(current.id, role) {
             Ok(()) => {
                 win.set_cat_status(SharedString::new());
+                // The reload refills name and colour from the vault: keep what was typed
+                // but not saved yet, the role touches neither.
+                let (name, color) = (win.get_cat_name(), win.get_cat_color());
                 refresh_categories(&win, &v, Some(current.id));
+                win.set_cat_name(name);
+                win.set_cat_color(color);
                 reload_all(&win, &v);
             }
             Err(e) => {
@@ -688,6 +698,8 @@ mod tests {
         let sub = v
             .create_category("Bahn".into(), Some(orig), "tram".into(), palette[3].clone())
             .unwrap();
+        v.set_category_role(orig, Some(girocrab_core::CategoryRole::Neutral))
+            .unwrap();
         let later = v
             .create_category(
                 "Testreise Später".into(),
@@ -705,6 +717,7 @@ mod tests {
         assert!(c.color_hex.eq_ignore_ascii_case(&palette[2]));
         assert_eq!(c.parent_id, None);
         assert_eq!(c.budget_cents, None);
+        assert_eq!(c.role, Some(girocrab_core::CategoryRole::Neutral));
         let top: Vec<i64> = cats
             .iter()
             .filter(|c| c.parent_id.is_none())
@@ -718,6 +731,7 @@ mod tests {
         assert_eq!(child.name, "Bahn");
         assert_eq!(child.sf_symbol, "tram");
         assert_ne!(child.id, sub);
+        assert_eq!(child.role, None);
         let _ = std::fs::remove_file(&path);
     }
 }

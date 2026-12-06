@@ -464,6 +464,14 @@ mod tests {
             category_role_choices(Some(CategoryRole::Neutral), CategoryRole::Consumption, true);
         assert_eq!(role_change(&chosen, 0), Some(None));
         assert_eq!(role_change(&chosen, neutral), None);
+        // a main category; Income still writes although it has no effect yet
+        let main = category_role_choices(None, CategoryRole::Consumption, false);
+        let income = main
+            .iter()
+            .position(|c| c.role == Some(CategoryRole::Income))
+            .unwrap() as i32;
+        assert_eq!(role_change(&main, 0), None);
+        assert_eq!(role_change(&main, income), Some(Some(CategoryRole::Income)));
         // no category selected / an index outside the list
         assert_eq!(role_change(&[], 0), None);
         assert_eq!(role_change(&choices, -1), None);

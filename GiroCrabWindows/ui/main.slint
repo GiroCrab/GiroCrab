@@ -2751,8 +2751,10 @@ export component MainWindow inherits Window {
     if cat-open: Dialog {
         dialog-width: 640px;
         Text { text: "Kategorien"; font-size: 18px; font-weight: 700; color: Theme.text; }
+        // shrinks first when the window is low, so the buttons stay inside the dialog
         Rectangle {
-            height: 220px;
+            min-height: 120px;
+            preferred-height: 220px;
             border-width: 1px;
             border-color: Theme.border;
             border-radius: 8px;
