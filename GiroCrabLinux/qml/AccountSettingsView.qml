@@ -31,10 +31,13 @@ Sheet {
     function bankLabelValue() {
         return bankChoice === "standard" ? null : bankChoice === "hidden" ? "" : bankLabelField.text.trim()
     }
+    /// The Kontoart `save` writes: the one picked, else the stored one.
+    readonly property string pickedKind: (AppModel.accountKindChoices[kindBox.currentIndex] || { id: account ? account.kind : "" }).id
     /// AccountSettingsView.swift › offersIBAN (#2607): an IBAN the user may type in: the bank sent none
-    /// (or it was typed here), and money can be transferred to the account.
+    /// (or it was typed here), and money can be transferred to the picked kind. A typed one stays
+    /// editable under any kind, so it can be removed again.
     readonly property bool offersIban: account !== null && !!account.iban_editable
-                                       && ["Brokerage", "Cash", "Order", "PaymentService"].indexOf(account.kind) < 0
+                                       && (["Brokerage", "Cash", "Order", "PaymentService"].indexOf(pickedKind) < 0 || !!account.iban)
     readonly property string ibanTrimmed: ibanField.text.replace(/\s/g, "").toUpperCase()
     readonly property bool ibanValid: ibanTrimmed === "" || AppModel.validateIban(ibanTrimmed)
     readonly property bool canSave: nameField.text.trim() !== "" && (!showsOpeningBalance || openingValid)
@@ -70,7 +73,7 @@ Sheet {
         const a = Object.assign({}, original)
         const newName = nameField.text.trim()
         const owner = ownerField.text.trim()
-        const kind = (AppModel.accountKindChoices[kindBox.currentIndex] || { id: a.kind }).id
+        const kind = pickedKind
         const note = noteField.text.trim()
         const bankLabel = bankLabelValue()
         if (newName !== a.name) { if (!AppModel.renameAccount(a.id, newName)) return; a.name = newName; original = Object.assign({}, a) }
@@ -206,7 +209,16 @@ Sheet {
                         placeholderText: "DE00 0000 0000 0000 0000 00"
                         font.family: "monospace"
                         inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhPreferUppercase
-                        onTextEdited: { const g = AppModel.groupedIBAN(text); if (g !== text) text = g }
+                        onTextEdited: {
+                            const g = AppModel.groupedIBAN(text)
+                            if (g === text) return
+                            // setting `text` puts the cursor at the end: keep it after the same character
+                            const before = text.slice(0, cursorPosition).replace(/[^A-Za-z0-9]/g, "").length
+                            text = g
+                            let pos = 0
+                            for (let seen = 0; pos < g.length && seen < before; pos++) if (g[pos] !== " ") seen++
+                            cursorPosition = pos
+                        }
                         onAccepted: sheet.save()
                         Sensitive {}
                     }
