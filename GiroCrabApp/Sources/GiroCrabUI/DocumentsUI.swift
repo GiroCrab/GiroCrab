@@ -317,7 +317,8 @@ struct DocumentsView: View {
                     if let previewDoc, !ids.contains(previewDoc.id) { self.previewDoc = nil }
                 }
             }
-            .padding(isCompact ? 12 : 18)
+            .padding(.horizontal, ViewLayout.sectionInset)
+            .padding(.vertical, isCompact ? 12 : 18)
             .frame(minWidth: 0, maxWidth: isCompact ? .infinity : 520, alignment: .leading)
             if !isCompact {
             Divider()
