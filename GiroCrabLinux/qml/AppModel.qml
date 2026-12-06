@@ -3219,6 +3219,16 @@ QtObject {
     function loanLink(b) { return b ? (loanLinks[b.id] || null) : null }
     /// "Darlehen zuordnen" applies: no loan booking, and an outflow or already linked (#429).
     function loanAssignable(b) { return !!b && b.account_kind !== "Loan" && !(b.split_count > 0) && (b.amount_cents < 0 || loanLink(b) !== null) }
+    /// "Darlehen zuordnen" on one part of a split booking (#2345): no loan booking, and an
+    /// outflow or already linked.
+    function partLoanAssignable(part, b) {
+        return !!b && !!part && b.account_kind !== "Loan" && !!part.uuid
+            && (part.amount_cents < 0 || (part.loan_account_id !== null && part.loan_account_id !== undefined))
+    }
+    /// Whether any part of `b` is currently linked to a manual loan (#2345).
+    function hasPartLoanLinks(b) {
+        return !!b && Array.isArray(b.parts) && b.parts.some(p => p.loan_account_id !== null && p.loan_account_id !== undefined)
+    }
     /// Why `b` can't be split, or "" (#1662): the core refuses the same.
     function splitBlockReason(b) {
         if (!b) return ""
@@ -3236,6 +3246,29 @@ QtObject {
         UndoManager.register(qsTr("Darlehenszuordnung"), () => assignLoan(previous, b))
         const name = b.merchant.name === "" ? b.counterparty : b.merchant.name
         const loan = loanId !== null ? manualLoan(loanId) : null
+        toast = loan ? qsTr("„%1“ dem Darlehen „%2“ zugeordnet").arg(name).arg(loan.setup.name)
+                     : qsTr("Zuordnung von „%1“ aufgehoben").arg(name)
+        reloadAccounts(); reloadLoansNow(); reloadBookings()
+    }
+    /// Links (or with `null` unlinks) one part of a split booking (#2345); undoable via Bearbeiten › Rückgängig.
+    function assignPartLoan(loanId, part, b) {
+        if (!b || !part || !part.uuid) return
+        const previous = (part.loan_account_id !== null && part.loan_account_id !== undefined) ? part.loan_account_id : null
+        if (previous === loanId) return
+        if (run(() => { core("set_split_part_loan", { transaction_id: b.id, part_uuid: part.uuid, loan_account_id: loanId }); return true }) === undefined) return
+        const updated = Object.assign({}, part, { loan_account_id: loanId })
+        UndoManager.register(qsTr("Darlehenszuordnung"), () => assignPartLoan(previous, updated, b))
+        const loan = loanId !== null ? manualLoan(loanId) : null
+        // update the loaded row and the sticky inspector copy right away, as on macOS: a booking
+        // that left the list comes back from the sticky copy on the reload below
+        const patched = x => x && x.id === b.id ? Object.assign({}, x, {
+            parts: x.parts.map(p => p.uuid !== part.uuid ? p
+                : Object.assign({}, p, { loan_account_id: loanId, loan_account_name: loan ? loan.setup.name : "" }))
+        }) : x
+        if (stickyBooking !== null) stickyBooking = patched(stickyBooking)
+        if (bookings.some(x => x.id === b.id)) { bookings = bookings.map(patched); rebuildStream() }
+        const fallback = b.merchant.name === "" ? b.counterparty : b.merchant.name
+        const name = part.category_name ? part.category_name : (part.note ? part.note : fallback)
         toast = loan ? qsTr("„%1“ dem Darlehen „%2“ zugeordnet").arg(name).arg(loan.setup.name)
                      : qsTr("Zuordnung von „%1“ aufgehoben").arg(name)
         reloadAccounts(); reloadLoansNow(); reloadBookings()
@@ -4065,6 +4098,7 @@ QtObject {
                      { transaction_id: b.id, category_id: categoryID })
         })
         reloadAccounts(); reloadCategories(); reloadBookings(); reloadPlanning()
+        if (categoryID !== null && list.some(b => b.split_count > 0)) reloadLoans()
         // rule counts and the investment dashboard (Swift: rulesStale / dashboardStale)
         if (showRuleEditor) reloadRules()
         if (scope === "Investments") reloadDashboard()

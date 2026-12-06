@@ -78,6 +78,12 @@ extension AppModel {
         loanStore.linkByBooking[booking.id]
     }
 
+    /// "Darlehen zuordnen" on one part of a split booking (#2345): no loan booking, and an
+    /// outflow or already linked.
+    func partLoanAssignable(_ part: BookingPart, of booking: Booking) -> Bool {
+        booking.accountKind != .loan && !part.uuid.isEmpty && (part.amountCents < 0 || part.loanAccountId != nil)
+    }
+
     var windowUndoManager: UndoManager? {
         #if os(macOS)
         // The main window's manager, also when saving from one of its sheets
@@ -118,6 +124,42 @@ extension AppModel {
             um.setActionName(String(localized: "Darlehenszuordnung"))
         }
         let name = booking.merchant.name.isEmpty ? booking.counterparty : booking.merchant.name
+        if let loanId, let loan = manualLoan(loanId) {
+            toast = String(localized: "„\(name)“ dem Darlehen „\(loan.setup.name)“ zugeordnet")
+        } else {
+            toast = String(localized: "Zuordnung von „\(name)“ aufgehoben")
+        }
+        reloadAccounts(); reloadLoansNow(); reloadBookings()
+    }
+
+    /// Links (or with `nil` unlinks) one part of a split booking (#2345); undoable via Bearbeiten › Widerrufen.
+    func assignLoan(_ loanId: Int64?, to part: BookingPart, of booking: Booking) {
+        guard let vault, !part.uuid.isEmpty else { return }
+        let previous = part.loanAccountId
+        guard previous != loanId else { return }
+        do {
+            try vault.setSplitPartLoan(transactionId: booking.id, partUuid: part.uuid, loanAccountId: loanId)
+        } catch {
+            errorMessage = describe(error)
+            return
+        }
+        var updated = part
+        updated.loanAccountId = loanId
+        let newLoanName = loanId.flatMap { manualLoan($0)?.setup.name } ?? ""
+        updated.loanAccountName = newLoanName
+        if let um = windowUndoManager {
+            um.registerUndo(withTarget: self) { m in m.assignLoan(previous, to: updated, of: booking) }
+            um.setActionName(String(localized: "Darlehenszuordnung"))
+        }
+        // update loaded rows and any sticky inspector booking right away (#2345)
+        patchLoadedRows([booking.id]) { b in
+            if let i = b.parts.firstIndex(where: { $0.uuid == part.uuid }) {
+                b.parts[i].loanAccountId = loanId
+                b.parts[i].loanAccountName = newLoanName
+            }
+        }
+        let fallback = booking.merchant.name.isEmpty ? booking.counterparty : booking.merchant.name
+        let name = !part.categoryName.isEmpty ? part.categoryName : (!part.note.isEmpty ? part.note : fallback)
         if let loanId, let loan = manualLoan(loanId) {
             toast = String(localized: "„\(name)“ dem Darlehen „\(loan.setup.name)“ zugeordnet")
         } else {
@@ -443,7 +485,15 @@ struct LoanEditorSheet: View {
                         Text(DateText.medium(b.bookingDate)).monospacedDigit().foregroundStyle(Theme.secondary)
                         Text(b.merchant.name.isEmpty ? b.counterparty : b.merchant.name).lineLimit(1).sensitive()
                         Spacer()
-                        Text(Money.format(b.amountCents)).monospacedDigit().sensitive(.amounts)
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(Money.format(b.shownCents ?? b.amountCents, currency: b.currency)).monospacedDigit().sensitive(.amounts)
+                            if b.shownCents != nil {
+                                Text("von \(Money.format(b.amountCents, currency: b.currency))")
+                                    .appFont(.caption2, monospacedDigit: true)
+                                    .foregroundStyle(Theme.tertiary)
+                                    .sensitive(.amounts)
+                            }
+                        }
                     }
                     .appFont(.callout)
                     .accessibilityElement(children: .combine)
@@ -596,7 +646,7 @@ struct LoanAssignMenu: View {
             )) {
                 Text("Keinem Darlehen").tag(Int64?.none)
                 ForEach(model.assignableLoans, id: \.accountId) { l in
-                    Text(l.setup.name).tag(Int64?.some(l.accountId))
+                    Text(l.setup.name).sensitive().tag(Int64?.some(l.accountId))
                 }
             }
             .pickerStyle(.inline)
@@ -612,15 +662,16 @@ struct LoanAssignMenu: View {
     @ViewBuilder private var contextMenuBody: some View {
         let loans = model.assignableLoans
         if isAvailable, let b = booking {
+            let current = model.loanLink(for: b)?.loanAccountId
             Menu("Darlehen zuordnen") {
-                if !loans.isEmpty {
+                if !loans.isEmpty || current != nil {
                     Picker("Darlehen", selection: Binding(
-                        get: { model.loanLink(for: b)?.loanAccountId },
+                        get: { current },
                         set: { model.assignLoan($0, to: b) }
                     )) {
                         Text("Keinem Darlehen").tag(Int64?.none)
                         ForEach(loans, id: \.accountId) { l in
-                            Text(l.setup.name).tag(Int64?.some(l.accountId))
+                            Text(l.setup.name).sensitive().tag(Int64?.some(l.accountId))
                         }
                     }
                     .pickerStyle(.inline)
@@ -632,6 +683,39 @@ struct LoanAssignMenu: View {
                     Divider()
                 }
                 Button("Neues Darlehen aus dieser Buchung …") { model.openLoanEditor(from: b) }
+            }
+        }
+    }
+}
+
+/// "Darlehen zuordnen" submenu for one part of a split booking (#2345).
+struct SplitPartLoanMenu: View {
+    let model: AppModel
+    let booking: Booking
+    let part: BookingPart
+
+    var body: some View {
+        let loans = model.assignableLoans
+        if model.partLoanAssignable(part, of: booking) {
+            Menu("Darlehen zuordnen") {
+                if !loans.isEmpty || part.loanAccountId != nil {
+                    Picker("Darlehen", selection: Binding(
+                        get: { part.loanAccountId },
+                        set: { model.assignLoan($0, to: part, of: booking) }
+                    )) {
+                        Text("Keinem Darlehen").tag(Int64?.none)
+                        ForEach(loans, id: \.accountId) { l in
+                            Text(l.setup.name).sensitive().tag(Int64?.some(l.accountId))
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                    Divider()
+                } else {
+                    Text("Keine manuellen Darlehen angelegt")
+                    Divider()
+                }
+                Button("Neues Darlehen …") { model.openLoanEditor(.create) }
             }
         }
     }

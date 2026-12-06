@@ -85,13 +85,15 @@ extension AppModel {
             // Partly written: show the database state as before (synchronous).
             errorMessage = describe(error)
             reloadAfterCategoryChange()
+            if !split.isEmpty { reloadLoans() }
             return
         }
         if split.isEmpty {
             showCategory(categoryID, on: Set(bookingIDs))
         } else {
-            // the parts are gone: the rows need the real data, not only the new category
+            // the parts are gone: the rows need the real data, and any part loan links went too (#2345)
             reloadAfterCategoryChange()
+            reloadLoans()
         }
         // Merchant histories count categories: keep the shown one until the new one is in.
         refreshSelectedBookingHistory()
@@ -119,7 +121,7 @@ extension AppModel {
 
     /// Shows an edit on the loaded rows (and a sticky inspector booking) before the background
     /// refresh brings the real data; derived fields (merchant, flow) follow from the refresh.
-    private func patchLoadedRows(_ ids: Set<Booking.ID>, _ change: (inout Booking) -> Void) {
+    func patchLoadedRows(_ ids: Set<Booking.ID>, _ change: (inout Booking) -> Void) {
         var rows = bookings
         var touched = false
         for i in rows.indices where ids.contains(rows[i].id) { change(&rows[i]); touched = true }

@@ -470,7 +470,8 @@ ApplicationWindow {
         z: 100
         RowLayout { id: toastRow; anchors.centerIn: parent; spacing: 6
             SFIcon { symbol: "checkmark.circle.fill"; size: 16; color: Theme.inflow }
-            Text { text: AppModel.toast; color: Theme.text; font.pixelSize: Theme.body } }
+            // names of accounts, merchants, loans and notes: covered like on macOS (ToastText.shown)
+            Text { text: AppModel.toast; color: Theme.text; font.pixelSize: Theme.body; Sensitive {} } }
         // a changed notice gets its full time again
         Timer { id: toastTimer; interval: 3500; onTriggered: AppModel.toast = "" }
         Connections { target: AppModel; function onToastChanged() { if (AppModel.toast !== "") toastTimer.restart() } }
