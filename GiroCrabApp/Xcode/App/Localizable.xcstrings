@@ -36741,6 +36741,17 @@
         }
       }
     },
+    "Verfügbar %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Available %@"
+          }
+        }
+      }
+    },
     "Verfügbar %@ von %@" : {
       "extractionState" : "manual",
       "localizations" : {
