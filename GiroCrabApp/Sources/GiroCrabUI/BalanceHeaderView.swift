@@ -142,9 +142,16 @@ struct StreamHeaderCard: View {
                 .fixedSize(horizontal: false, vertical: stacked)
             if !compactHeader {
                 Text(hb.label).appFont(.caption).foregroundStyle(BandText.secondary)
-                // credit line the issuer reports (#1143): available of the whole line
-                if let a = account, let limit = a.creditLimitCents {
-                    Text("Verfügbar \(Money.format(max(0, limit + a.balanceCents), currency: a.currency)) von \(Money.format(limit, currency: a.currency))")
+                // credit line the issuer reports (#1143): available of the whole line; the bank's own
+                // figure when it gave one, as it also deducts pending payments (#2626)
+                if let a = account, let available = a.availableCreditCents ?? a.creditLimitCents.map({ max(0, $0 + a.balanceCents) }) {
+                    Group {
+                        if let limit = a.creditLimitCents {
+                            Text("Verfügbar \(Money.format(available, currency: a.currency)) von \(Money.format(limit, currency: a.currency))")
+                        } else {
+                            Text("Verfügbar \(Money.format(available, currency: a.currency))")
+                        }
+                    }
                         .sensitive(.amounts)
                         .appFont(.caption, monospacedDigit: true)
                         .foregroundStyle(BandText.secondary)

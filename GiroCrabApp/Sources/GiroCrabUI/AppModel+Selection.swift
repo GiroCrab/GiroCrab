@@ -777,13 +777,11 @@ extension AppModel {
         reloadBookings()
     }
 
-    /// Re-reads one booking from the vault (independent of the list filter).
+    /// Re-reads one booking from the vault by its id (independent of the list filter and of
+    /// the date and account the held copy shows); nil when it is gone.
     func freshBooking(_ b: Booking) -> Booking? {
         guard let vault else { return nil }
-        let f = BookingFilter(accountIds: [b.accountId], categoryId: nil, includeSubcategories: true, uncategorizedOnly: false,
-                              search: nil, dateFrom: b.bookingDate, dateTo: b.bookingDate, limit: 0, offset: 0,
-                              scope: .all, merchantKey: nil, direction: .all, checked: nil, wholeDays: false)
-        return (try? vault.listTransactions(filter: f))?.transactions.first { $0.id == b.id }
+        return (try? vault.listBookingsByIds(ids: [b.id]))?.first
     }
 
     // MARK: - Keyboard navigation

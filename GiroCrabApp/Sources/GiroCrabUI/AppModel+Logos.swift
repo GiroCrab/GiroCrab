@@ -7,7 +7,7 @@ extension AppModel {
     // MARK: - Logos (Tier 2)
 
     /// Positions in the depot view show their logo: a provider is set and
-    /// Einstellungen › Allgemein › Logos › „Logos in der Depotansicht“ is on (default).
+    /// Einstellungen › Darstellung › Logos › „Logos in der Depotansicht“ is on (default).
     var positionLogos: Bool {
         onlineLogos && settings.first { $0.key == "logos.positions" }?.value != "0"
     }

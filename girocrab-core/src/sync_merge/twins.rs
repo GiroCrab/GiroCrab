@@ -37,7 +37,10 @@ struct Ident {
     name: String,
 }
 
-const IDENT_COLUMNS: &str = "id, upper(replace(IFNULL(iban, ''), ' ', '')),
+/// The IBAN is the bank's: one the user typed in (#2607) does not count, so the
+/// accounts match as they did before it was typed.
+const IDENT_COLUMNS: &str = "id,
+    CASE WHEN iban_ms > 0 THEN '' ELSE upper(replace(IFNULL(iban, ''), ' ', '')) END,
     upper(IFNULL(currency, '')), kind, IFNULL(account_number, ''), name";
 
 fn ident(r: &rusqlite::Row) -> rusqlite::Result<Ident> {

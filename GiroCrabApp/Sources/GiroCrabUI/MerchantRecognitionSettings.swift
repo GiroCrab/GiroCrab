@@ -32,9 +32,10 @@ struct MerchantRecognitionSettings: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Händler erkennen", isOn: Binding(get: { enabled }, set: { setMaster($0) }))
-                Text("Erkennt den Händler einer Buchung aus Gegenseite und Verwendungszweck und zeigt seinen Namen und sein Zeichen. Ausgeschaltet zeigen Buchungen die Gegenseite (ohne Gegenseite den Anfang des Verwendungszwecks), ohne Händlernamen und Logo. Was als Konsum, Investition oder wiederkehrende Zahlung zählt, ändert sich dadurch nicht.")
-                    .appFont(.caption).foregroundStyle(.secondary)
+                SettingsInfoRow("Händler erkennen",
+                                help: Text("Zeigt Händlernamen und Logos anhand von Zahlungspartner und Verwendungszweck. Auswertungen bleiben gleich.")) {
+                    Toggle("Händler erkennen", isOn: Binding(get: { enabled }, set: { setMaster($0) }))
+                }
             } header: { Text("Händlererkennung").appSectionHeader() }
             if let writeError {
                 Section {
@@ -116,12 +117,10 @@ struct MerchantRecognitionSettings: View {
                 Label("Eigenen Händler hinzufügen …", systemImage: "plus")
             }
         } header: {
-            Text("Eigene Händler").appSectionHeader()
-        } footer: {
-            Text("Eigene Händler gehen den eingebauten vor. Gesucht wird zuerst in der Gegenseite; passen dort mehrere, gewinnt das längste Suchwort. Ein Suchwort passt nur als ganzes Wort (auch mehrere Wörter wie „muster shop“), Groß- und Kleinschreibung zählen nicht. Die Einstellungen gelten auf allen Geräten mit iCloud-Abgleich.")
-                .appFont(.footnote)
-                .foregroundStyle(.secondary)
-                .leadingFooter()
+            SettingsInfoLabel("Eigene Händler",
+                            help: Text("Eigene Händler haben Vorrang. GiroCrab sucht zuerst im Zahlungspartner. Bei mehreren Treffern gewinnt das längste passende Suchwort. Mit iCloud-Abgleich gelten die Regeln auch auf anderen Geräten.")) {
+                Text("Eigene Händler").appSectionHeader()
+            }
         }
     }
 
@@ -201,16 +200,14 @@ struct MerchantRecognitionSettings: View {
             }
             ForEach(rows, id: \.key) { builtinRow($0) }
         } header: {
-            if off > 0 {
-                Text("Eingebaute Händler (\(all.count), \(off) ausgeschaltet)").appSectionHeader()
-            } else {
-                Text("Eingebaute Händler (\(all.count))").appSectionHeader()
+            SettingsInfoLabel("Eingebaute Händler",
+                            help: Text("Ausgeschaltete Einträge werden bei der Erkennung übersprungen. Bearbeiten legt eine eigene Kopie an, die den eingebauten Eintrag ersetzt.")) {
+                if off > 0 {
+                    Text("Eingebaute Händler (\(all.count), \(off) ausgeschaltet)").appSectionHeader()
+                } else {
+                    Text("Eingebaute Händler (\(all.count))").appSectionHeader()
+                }
             }
-        } footer: {
-            Text("Ein ausgeschalteter Händler wird nicht mehr erkannt; die Buchung zeigt dann den nächsten passenden Händler oder ihre Gegenseite. „Bearbeiten“ legt eine Kopie als eigenen Händler an, die den eingebauten ersetzt, solange es sie gibt; die Liste selbst bleibt unverändert.")
-                .appFont(.footnote)
-                .foregroundStyle(.secondary)
-                .leadingFooter()
         }
     }
 
@@ -403,7 +400,7 @@ struct CustomMerchantEditor: View {
                         .sensitive()
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Mehrere Suchwörter mit Komma trennen; jedes passt nur als ganzes Wort. Gesucht wird zuerst in der Gegenseite, ohne Gegenseite im Verwendungszweck, bei Zahlungsdiensten auch dahinter (etwa „Ihr Einkauf bei …“).")
+                        Text("Suchwörter mit Komma trennen. GiroCrab sucht nach ganzen Wörtern oder Wortgruppen. Groß- und Kleinschreibung spielt keine Rolle.")
                         if let base = draft.basedOnName {
                             Text("Die Kopie behält Logo, Farbe und Art von „\(base)“ und ersetzt den eingebauten Händler, solange es sie gibt.")
                         }

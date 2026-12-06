@@ -169,6 +169,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: External GitHub Actions are pinned to full commit SHAs
+        run: scripts/lint-workflow-pins.sh
       - run: rustup toolchain install  # version: rust-toolchain.toml
       # Only main writes the cache; PRs restore it. Otherwise every PR branch saves its own
       # gigabyte-sized copy and evicts the cache of main.
@@ -197,6 +199,8 @@ jobs:
         run: scripts/lint-brand-names.sh
       - name: Sheets and popovers captured by the bug report (redacted)
         run: scripts/lint-report-dialogs.sh
+      - name: Legacy crypto stays within its connector scope
+        run: scripts/lint-crypto-scope.sh
       - name: Portal web views keep https-only guards and origin-bound scripts
         run: scripts/lint-webview-security.sh
       - name: Swift tests with UserDefaults.standard marked serial, unique suite names
@@ -208,7 +212,7 @@ jobs:
       - name: Linux UI texts have English (Localizable.xcstrings or i18n/en-linux.json)
         run: python3 -I GiroCrabLinux/scripts/i18n-report.py
       - name: Test String-Catalog-Merge-Driver
-        run: python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_site_shots.py scripts/test_ui_screens.py scripts/test_ui_shots.py scripts/test_coderabbit_flow.py scripts/test_lint_transfer_integrity.py scripts/test_third_party_notices.py
+        run: python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_site_shots.py scripts/test_ui_screens.py scripts/test_ui_shots.py scripts/test_coderabbit_flow.py scripts/test_lint_crypto_scope.py scripts/test_lint_transfer_integrity.py scripts/test_third_party_notices.py
       - name: Test AI provenance classifier and Fix-Proof (incl. a real red -> green run)
         run: python3 -m unittest tools/test_export_ai_provenance.py tools/test_check_security_checklist.py tools/test_fix_proof.py
       - name: Test FNZ portal browser scripts

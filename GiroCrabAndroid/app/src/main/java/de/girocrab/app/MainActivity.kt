@@ -28,6 +28,7 @@ import de.girocrab.app.ui.screens.AccountsAndWealthScreen
 import de.girocrab.app.ui.screens.AccountsBadges
 import de.girocrab.app.ui.screens.PortfolioAndAssetsScreen
 import de.girocrab.app.ui.screens.AddBankDialog
+import de.girocrab.app.ui.screens.connector
 import de.girocrab.app.ui.screens.AnalyticsScreen
 import de.girocrab.app.ui.screens.BookingDetailSheet
 import de.girocrab.app.ui.screens.ImportPasswordDialog
@@ -486,6 +487,16 @@ fun GiroCrabRoot(
                             onOpenTags = { dialog = ManagementDialog.Tags },
                             onOpenCategories = { dialog = ManagementDialog.Categories },
                             onAddBank = { dialog = ManagementDialog.AddBank },
+                            onDeleteBank = vm::deleteBankConnection,
+                            onSyncBank = vm::requestSync,
+                            onStartSync = vm::startSync,
+                            onSyncCode = vm::submitSyncCode,
+                            onSkipSyncOrder = vm::skipSyncOrder,
+                            onCancelSync = vm::cancelSync,
+                            onDismissSync = {
+                                vm.dismissSyncPrompt()
+                                vm.dismissSyncNotice()
+                            },
                             onOpenPortfolio = { tab = MainTab.Portfolio },
                         )
                     }
@@ -500,14 +511,24 @@ fun GiroCrabRoot(
         ManagementDialog.AddBank -> AddBankDialog(
             state = state,
             onDismiss = { dialog = null },
-            // Real connection setup is performed by the core bridge once it exposes FinTS sessions.
-            onConnect = { },
+            // Der Zugang wird im Tresor angelegt; Konten und Buchungen kommen mit dem Abruf
+            // (Stufe 3, Schritt 2). Die PIN aus dem Dialog wird bewusst nicht gespeichert.
+            // Die Bankleitzahl geht mit: der Kern legt den FinTS-Zugang dann als `fints:<blz>` an
+            // und findet die FinTS-URL dieses Instituts (#2660 review).
+            onConnect = { req ->
+                vm.addBankConnection(req.connector(), req.bank.name, req.userId, req.bank.blz)
+            },
             onTryDemo = { vm.showDemo(); dialog = null },
         )
         ManagementDialog.Rules -> RulesListDialog(state, vm, onDismiss = { dialog = null })
         ManagementDialog.Tags -> TagManagerDialog(state, onAdd = { vm.addTag(it) }, onDelete = vm::deleteTag, onDismiss = { dialog = null })
         ManagementDialog.Categories -> CategoryManagerDialog(
-            state, onAdd = { n, p -> vm.addCategory(n, parentId = p) }, onDelete = vm::deleteCategory, onDismiss = { dialog = null },
+            state,
+            onAdd = { n, p -> vm.addCategory(n, parentId = p) },
+            onDelete = vm::deleteCategory,
+            onRoles = vm::categoryRoleChoices,
+            onSetRole = vm::setCategoryRole,
+            onDismiss = { dialog = null },
         )
         null -> Unit
     }

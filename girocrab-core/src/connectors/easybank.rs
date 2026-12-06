@@ -124,6 +124,23 @@ fn credit_limit(a: &Value, currency: &str) -> Option<i64> {
     crate::money::json_number_to_cents_rounded(amount).ok()
 }
 
+/// What the bank still lets the card spend (`AvailableCreditLimit`, cents) in the card's currency
+/// (#2626). The bank deducts pending payments here, the balance does not. It may be 0 or negative
+/// (over the line). Display metadata only: an absent, unreadable or foreign-currency value is
+/// `None` and never fails the fetch. It is never stored as the credit line.
+fn available_credit(a: &Value, currency: &str) -> Option<i64> {
+    let available = &a["AvailableCreditLimit"];
+    let (amount, code) = if available.is_object() {
+        (&available["Value"], text(&available["Currency"], "Code"))
+    } else {
+        (available, "")
+    };
+    if !code.is_empty() && !code.eq_ignore_ascii_case(currency) {
+        return None;
+    }
+    crate::money::json_number_to_cents_rounded(amount).ok()
+}
+
 /// A pre-authorised card payment: the booking list marks it with
 /// `TransactionType: "Pending"` (with `IsPending: false`), the dashboard with
 /// `IsPending: true` (#2640).
@@ -238,6 +255,10 @@ pub(crate) fn snapshot(json: &str) -> CoreResult<FetchResult> {
         }
         if let Some(cents) = credit_limit(&card["account"], &acc.currency) {
             out.credit_limits.push((acc.external_ref.clone(), cents));
+        }
+        if let Some(cents) = available_credit(&card["account"], &acc.currency) {
+            out.available_credits
+                .push((acc.external_ref.clone(), cents));
         }
         out.accounts.push(acc);
     }
@@ -1030,6 +1051,79 @@ mod tests {
         let mut f = fixture();
         f["cards"][0]["account"]["AvailableCreditLimit"] = eur(2376.55);
         assert!(snapshot(&f.to_string()).unwrap().credit_limits.is_empty());
+    }
+
+    #[test]
+    fn available_amount_of_the_bank_is_read_and_leaves_balance_and_line_alone() {
+        // Invented numbers: line 2500, balance -123.45, a pending 5.00 payment the balance lacks.
+        let mut f = fixture();
+        f["cards"][0]["account"]["CurrentCreditLimit"] = eur(2500.0);
+        f["cards"][0]["account"]["AvailableCreditLimit"] = eur(2371.55);
+        let r = snapshot(&f.to_string()).unwrap();
+        assert_eq!(
+            r.available_credits,
+            vec![("card:1234567890".to_string(), 237_155)]
+        );
+        assert_eq!(r.accounts[0].balance_cents, -12345);
+        assert_eq!(r.credit_limits[0].1, 250_000, "the line is its own field");
+        // zero and over the line (negative) are real values
+        f["cards"][0]["account"]["AvailableCreditLimit"] = eur(0.0);
+        assert_eq!(snapshot(&f.to_string()).unwrap().available_credits[0].1, 0);
+        f["cards"][0]["account"]["AvailableCreditLimit"] = eur(-10.5);
+        assert_eq!(
+            snapshot(&f.to_string()).unwrap().available_credits[0].1,
+            -1050
+        );
+    }
+
+    #[test]
+    fn missing_or_unreadable_available_amount_is_ignored_and_does_not_fail() {
+        let mut usd = eur(100.0);
+        usd["Currency"]["Code"] = json!("USD");
+        for bad in [json!(null), json!("viel"), json!(1e30), usd] {
+            let mut f = fixture();
+            f["cards"][0]["account"]["AvailableCreditLimit"] = bad.clone();
+            let r = snapshot(&f.to_string()).unwrap_or_else(|_| panic!("{bad}"));
+            assert!(r.available_credits.is_empty(), "{bad}");
+            // 3 bookings and the pending payment as a hold
+            assert_eq!(r.transactions.len(), 4, "{bad}");
+        }
+        assert!(
+            snapshot(&fixture().to_string())
+                .unwrap()
+                .available_credits
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn available_amount_is_stored_and_cleared_when_a_later_fetch_lacks_it() {
+        use crate::models::ConnectorKind;
+        let dir = crate::test_support::TempDir::new("easybank-available");
+        let vault =
+            crate::vault::Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32])
+                .unwrap();
+        let card = vault
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        let store = |v: &Value| {
+            super::super::store_fetch(
+                &vault,
+                ConnectorKind::Easybank,
+                card,
+                snapshot(&v.to_string()).unwrap(),
+            )
+            .unwrap();
+            vault.list_accounts().unwrap()[0].available_credit_cents
+        };
+        let mut f = fixture();
+        f["cards"][0]["account"]["AvailableCreditLimit"] = eur(2371.55);
+        assert_eq!(store(&f), Some(237_155));
+        // a zero is a value and replaces the old one
+        f["cards"][0]["account"]["AvailableCreditLimit"] = eur(0.0);
+        assert_eq!(store(&f), Some(0));
+        // not delivered: the old figure would not match the new balance, so it goes
+        assert_eq!(store(&fixture()), None);
     }
 
     #[test]

@@ -194,7 +194,7 @@ Other windows (Hilfe, Abruf-Protokoll), alerts and print output are never captur
   a recipient's bank looked up from the IBAN is personal (it narrows down the IBAN).
 - The modifier does not draw the content (opacity 0) and puts a soft, fixed smudge in its place (gradients, no `.blur`),
   so it also covers AppKit/UIKit-backed views (TextEditor, PDFView). Never use `.redacted(reason:)`, `.blur` or a plain
-  overlay for this. In a parameter string use `redaction.masking(text, .amounts)` for an amount.
+  overlay for this. In privacy mode it also disables the content (a hidden field gives up the focus, #2717), not during a capture. In a parameter string use `redaction.masking(text, .amounts)` for an amount.
 - Text that is a parameter (`navigationTitle`, `ContentUnavailableView(description:)`, `.help`, title bars) cannot
   carry the modifier: read `@Environment(\.reportRedaction)` and substitute (see `WindowTitle`, the empty state in
   `BookingStreamView`). AppKit/UIKit-drawn search fields are handled in `BugReport` – new platform text controls

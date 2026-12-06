@@ -70,6 +70,8 @@ enum HelpCatalog {
                 **Datenimport:** *Ablage › Vorhandene Daten importieren …* liest eine Datenbankdatei (Konten, Buchungen, Kategorien) oder eine Exportdatei (CSV, XML, camt.053, MT940). Der Import kann gefahrlos wiederholt werden, bereits vorhandene Buchungen werden nicht doppelt angelegt.
 
                 **Startsaldo & Kalibrieren:** Konten ohne Banksaldo (z. B. CSV-Import oder Kreditkarten-Portale) kennen nur die importierten Umsätze. Damit der Kontostand stimmt, trägst du bei „Startsaldo & Kalibrieren“ den echten Saldo zu einem Stichtag ein. GiroCrab rechnet den Anfangssaldo daraus zurück und hält den Verlauf danach konsistent.
+
+                **Dock & Menüleiste (Mac):** Unter *Einstellungen › Allgemein › Dock & Menüleiste* hält *Dock-Symbol nach Fensterschließen behalten* GiroCrab im Dock. Mit *Konten in der Menüleiste anzeigen* bleibt das Menüleistensymbol auch nach dem Schließen sichtbar. Per Rechtsklick auf das Symbol kannst du die App beenden. Ohne beide Optionen beendet das Schließen des Fensters die App.
                 """,
                 "en": """
                 On first launch GiroCrab creates a **local, encrypted vault**. You then have two ways to load bookings: connect a bank directly (see "Connecting banks") or import existing data.
@@ -77,8 +79,10 @@ enum HelpCatalog {
                 **Data import:** *File › Import existing data …* reads a database file (accounts, bookings, categories) or an export file (CSV, XML, camt.053, MT940). Importing is safe to repeat; bookings that already exist are not duplicated.
 
                 **Opening balance & calibrate:** Accounts without a bank balance (e.g. CSV imports or card portals) only know the imported transactions. To get the right balance, enter the real balance for a date under "Opening balance & calibrate". GiroCrab derives the starting balance from it and keeps the history consistent afterwards.
+
+                **Dock & menu bar (Mac):** Under *Settings › General › Dock & Menu Bar*, *Keep Dock icon after closing the window* keeps GiroCrab in the Dock. *Show accounts in the menu bar* keeps the menu bar icon visible after the window closes. Right-click that icon to quit. With both options off, closing the window quits the app.
                 """],
-            keywords: ["import", "csv", "import", "startsaldo", "opening balance", "kalibrieren", "calibrate"]),
+            keywords: ["dock", "menüleiste", "menu bar", "fenster schließen", "close window", "import", "csv", "import", "startsaldo", "opening balance", "kalibrieren", "calibrate"]),
         HelpTopic(
             id: "fints", icon: "building.columns",
             title: ["de": "Banken verbinden: FinTS / HBCI", "en": "Connecting banks: FinTS / HBCI"],

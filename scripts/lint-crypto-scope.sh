@@ -39,6 +39,39 @@ use_token_re = re.compile(r"(?:r#)?\w+|::|[{},*]")
 extern_re = re.compile(r"\bextern\s+crate\s+(?:r#)?(" + "|".join(allow) + r")\b")
 
 
+# Find literals and comments as whole tokens so their contents cannot signal
+# a crate import or start a comment. A lifetime has no closing apostrophe.
+non_code = re.compile(
+    r'//[^\n]*|/\*'
+    r'|\b(?:br|cr|r)(?P<hashes>#{0,255})".*?"(?P=hashes)'
+    r'|"(?:\\.|[^"\\])*"'
+    r"|'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'",
+    re.DOTALL,
+)
+block_marker = re.compile(r"/\*|\*/")
+
+
+def rust_code(source):
+    parts = []
+    pos = 0
+    while match := non_code.search(source, pos):
+        parts.append(source[pos:match.start()])
+        pos = match.end()
+        if match[0] == "/*":
+            depth = 1
+            for marker in block_marker.finditer(source, pos):
+                depth += 1 if marker[0] == "/*" else -1
+                if depth == 0:
+                    pos = marker.end()
+                    break
+            else:
+                pos = len(source)
+        # Separate adjacent tokens and keep diagnostics on their source lines.
+        parts.append(" " + "\n" * source.count("\n", match.start(), pos))
+    parts.append(source[pos:])
+    return "".join(parts)
+
+
 def crate_imports(code):
     # Check the original name at the declaration, before it becomes an alias.
     for match in extern_re.finditer(code):
@@ -71,11 +104,11 @@ for path in sorted(pathlib.Path("girocrab-core/src").rglob("*.rs")):
     rel = path.as_posix()
     if test_re.search(rel):
         continue
-    lines = path.read_text(encoding="utf-8").splitlines()
-    code_lines = [line.split("//", 1)[0] for line in lines]
-    code = "\n".join(code_lines)
+    source = path.read_text(encoding="utf-8")
+    lines = source.split("\n")
+    code = rust_code(source)
     matches = {(code.count("\n", 0, pos) + 1, crate) for pos, crate in crate_imports(code)}
-    for lineno, line in enumerate(code_lines, 1):
+    for lineno, line in enumerate(code.split("\n"), 1):
         for crate, pat in patterns.items():
             if rel not in allow[crate] and ((lineno, crate) in matches or pat.search(line)):
                 violations.append(f"{rel}:{lineno}: `{crate}` used outside allowed connector scope: {lines[lineno - 1].strip()}")

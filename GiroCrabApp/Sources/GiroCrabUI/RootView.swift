@@ -808,7 +808,7 @@ struct MainSplitView: View {
         .tangibleAssetSheets(model)
         .modifier(AdvanziaBackgroundModifier())
         #if os(macOS)
-        // AppModel.openSettings(_:), e.g. the merchant-logo tip → Settings › Allgemein › Logos
+        // AppModel.openSettings(_:), e.g. the merchant-logo tip → Settings › Darstellung › Logos
         .onChange(of: model.settingsRequested) { _, requested in
             guard requested else { return }
             model.settingsRequested = false
@@ -817,6 +817,10 @@ struct MainSplitView: View {
         #endif
         .capturableSheet(isPresented: $model.showGroupManager) {
             GroupManagerSheet()
+                .environment(model)
+        }
+        .capturableSheet(isPresented: $model.showCategoryManager) {
+            CategoryManagerSheet()
                 .environment(model)
         }
         #if os(macOS)

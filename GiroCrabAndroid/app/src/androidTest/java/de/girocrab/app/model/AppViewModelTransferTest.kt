@@ -2,6 +2,7 @@ package de.girocrab.app.model
 
 import de.girocrab.app.security.ChallengeKind
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.PayeeCheck
 import de.girocrab.app.security.PayeeMatch
 import de.girocrab.app.security.TransferCancel
@@ -407,10 +408,24 @@ class AppViewModelTransferTest {
             return Run()
         }
 
+        override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Abrufe laufen hier nicht über den Kern")
+
         override fun snapshot(): VaultSnapshot {
             reloads++
             return VaultSnapshot()
         }
+
+        // Splits haben ihren eigenen Test (`AppViewModelWriteTest`).
+        override fun setTransactionSplits(
+            bookingId: Long,
+            splits: List<uniffi.girocrab_core.TransactionSplitInput>,
+        ): Unit = throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
+
+        override fun listTransactionSplits(bookingId: Long): List<uniffi.girocrab_core.TransactionSplit> =
+            throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
+        // Bankzugänge führt der Kern; hier ist die Liste leer, damit das Öffnen keinen Fehler setzt.
+        override fun listBankConnections(): List<uniffi.girocrab_core.BankConnection> = emptyList()
 
         private inner class Run : TransferRun {
             private fun next(): TransferStep =

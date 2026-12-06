@@ -67,10 +67,13 @@ Server-Kontext für `GetTransactions`) und liefert die Karten unter
 `CurrentBalance{Value,Currency.Code}`, `AvailableCreditLimit`, `CurrentCreditLimit`,
 `NextPaymentDate`, `NextPaymentAmount`, `TotalAmountDue`.
 Mapping: `AccountKind::CreditCard`, `external_ref` = `Number`, Saldo = `CurrentBalance.Value` (negativ = Schuld).
+`AvailableCreditLimit{Value,Currency.Code}` ist der Betrag, den die Bank als „noch verfügbar“ führt (Vormerkungen schon abgezogen,
+im Saldo nicht): wird je Karte gespeichert (`available_credit_cents`, #2626) und im Kartenkopf als „Verfügbar“ gezeigt.
+`OpenToBuyAmount`, `AvailableCash` und `AvailableBalanceInLocalCurrency` lieferten im Live-Test denselben Wert.
 Kreditrahmen (#2592) = `CurrentCreditLimit` (Betrag oder `{Value, Currency.Code}`; ein Code muss zur Karte passen) → `FetchResult.credit_limits`,
 Anzeige „Verfügbar X von Y“. Fehlt der Wert, ist er kein Betrag, negativ oder in anderer Währung, bleibt der gespeicherte Rahmen unverändert
 und der Abruf läuft weiter; `0` ersetzt den Rahmen („kein Rahmen“). `AvailableCreditLimit` ist der noch verfügbare Betrag und wird nie als Rahmen gespeichert.
-An einer echten Karte bestätigt: `CurrentCreditLimit` ist der Rahmen („von Y“) und `CurrentBalance` stimmt mit dem Saldo der easybank-App überein. „Verfügbar“ ist `Rahmen + Saldo` (gebuchte Sicht) und liegt um die Vormerkungen höher als „noch verfügbar“ in der App (`AvailableCreditLimit`, Vormerkungen schon abgezogen). Der Rahmen wird nie aus `AvailableCreditLimit + |CurrentBalance|` abgeleitet, er wäre um die Vormerkungen zu klein.
+An einer echten Karte bestätigt: `CurrentCreditLimit` ist der Rahmen („von Y“) und `CurrentBalance` stimmt mit dem Saldo der easybank-App überein. „Verfügbar“ zeigt `AvailableCreditLimit` (wie „noch verfügbar“ in der App, Vormerkungen schon abgezogen), auch ohne Rahmen und auch negativ. Nur wenn die Bank keinen brauchbaren Betrag liefert, bleibt die Rückfallrechnung `Rahmen + Saldo` (gebuchte Sicht, um die Vormerkungen höher). Der Rahmen wird nie aus `AvailableCreditLimit + |CurrentBalance|` abgeleitet, er wäre um die Vormerkungen zu klein.
 
 ## Umsätze
 
@@ -116,7 +119,7 @@ An einer echten Karte bestätigt: `CurrentCreditLimit` ist der Rahmen („von Y�
 
 ## Offene Punkte
 
-- [ ] „Verfügbar“ ohne Vormerkungen (#2592): `AvailableCreditLimit` wird nicht gespeichert, die Anzeige rechnet aus Rahmen und Saldo. Wer die Vormerkungen abziehen will, braucht ein eigenes Feld (Schema) oder die Vormerkungen als Buchungen; eigenes Issue.
+- [x] „Verfügbar“ ohne Vormerkungen (#2592): umgesetzt in #2626, `AvailableCreditLimit` wird je Karte gespeichert (`available_credit_cents`) und im Kartenkopf gezeigt. Offen: die Ports (Linux, Windows, Android) zeigen den Betrag noch nicht.
 
 - [x] `InternalID` ist nicht stabil (neu pro Login) → Inhalts-ID.
 - [ ] Bleiben Datum/Händler/Zweck beim Wechsel `Unbilled` → `Billed` gleich? (Sonst Dublette nach

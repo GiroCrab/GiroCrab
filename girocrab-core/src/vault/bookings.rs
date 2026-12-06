@@ -697,6 +697,9 @@ impl Vault {
             let mut clause = format!("t.account_id IN ({})", ph.join(","));
             // Loan view: also surface bookings of other accounts (e.g. the Girokonto's
             // monthly "Zins / Tilgung" debits) that reference the loan's IBAN / account number.
+            // Only for loans without bookings of their own (#1783): a loan whose bank delivers
+            // its own bookings already shows the payment as a credit, and the debit from the
+            // other account would list (and sum) the same payment twice.
             let loans: Vec<(i64, String, String)> = {
                 let mut q = db
                     .prepare("SELECT id, iban, account_number FROM accounts WHERE kind = 'loan' AND deleted_ms IS NULL")?;
@@ -706,6 +709,14 @@ impl Vault {
             let loan_ids: Vec<i64> = loans.iter().map(|l| l.0).collect();
             for (id, iban, number) in loans.iter().filter(|l| filter.account_ids.contains(&l.0)) {
                 loan_filter_ids.push(*id);
+                let has_own: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL)",
+                    [id],
+                    |r| r.get(0),
+                )?;
+                if has_own {
+                    continue;
+                }
                 let digits: String = number.chars().filter(|c| c.is_ascii_digit()).collect();
                 let trimmed = digits.trim_start_matches('0').to_string();
                 let mut ors: Vec<String> = Vec::new();
@@ -730,7 +741,6 @@ impl Vault {
                         ors.join(" OR ")
                     ));
                 }
-                let _ = id;
             }
             // manual loans (#36, #2345): bookings or split parts linked by hand or by expression
             clause.push_str(&format!(
@@ -1467,6 +1477,15 @@ impl Vault {
 
     pub fn list_transactions(&self, filter: BookingFilter) -> Result<BookingPage, CoreError> {
         self.list_page(filter, true)
+    }
+
+    /// The bookings with these ids, read like rows of `list_transactions` (same
+    /// fields, tags and split parts), newest first. An id whose booking is
+    /// gone (deleted, merged on sync) is left out. Only the asked rows are read,
+    /// so it stays cheap right after a write: apps use it to show the bookings
+    /// they hold (inspector, sheets) at the new state (#2710).
+    pub fn list_bookings_by_ids(&self, ids: Vec<i64>) -> Result<Vec<Booking>, CoreError> {
+        self.bookings_by_ids(&*self.db()?, &ids)
     }
 
     /// Ids of the categories that hold bookings of the booking `scope`, matched like
@@ -2478,6 +2497,106 @@ mod paging_tests {
         let _ = std::fs::remove_file(p);
     }
 
+    /// #2710: the inspector and sheets re-read the bookings they hold right after a
+    /// write. Each comes back like its list row at the new state (category, note, tags,
+    /// split parts); an unknown id is left out.
+    #[test]
+    fn list_bookings_by_ids_reads_held_bookings_at_the_new_state() {
+        let (v, p) = demo();
+        let all = v
+            .list_transactions(BookingFilter::default())
+            .unwrap()
+            .transactions;
+        let (a, b) = (all[0].id, all[4].id);
+        let tag = v.create_tag("Urlaub".into(), String::new()).unwrap();
+        v.update_transaction_note(a, "neu".into()).unwrap();
+        v.set_booking_tags(a, vec![tag.id]).unwrap();
+        let half = all[4].amount_cents / 2;
+        let part = |amount_cents| TransactionSplitInput {
+            uuid: None,
+            category_id: None,
+            amount_cents,
+            note: String::new(),
+        };
+        v.set_transaction_splits(b, vec![part(half), part(all[4].amount_cents - half)])
+            .unwrap();
+
+        let category = v.list_categories(None, None).unwrap()[3].id;
+        v.set_transaction_category(a, Some(category)).unwrap();
+
+        let held = v.list_bookings_by_ids(vec![b, 9_999_999, a]).unwrap();
+        // the whole list and a page as the apps load it (the light path)
+        for limit in [0, 50] {
+            let listed: Vec<Booking> = v
+                .list_transactions(BookingFilter {
+                    limit,
+                    ..Default::default()
+                })
+                .unwrap()
+                .transactions
+                .into_iter()
+                .filter(|t| t.id == a || t.id == b)
+                .collect();
+            assert_eq!(debug(&held), debug(&listed), "limit {limit}");
+        }
+        assert_eq!(held[0].category_id, Some(category));
+        assert_eq!(held[0].note, "neu");
+        assert_eq!(
+            held[0].tags.iter().map(|t| t.id).collect::<Vec<_>>(),
+            [tag.id]
+        );
+        assert_eq!(held[1].parts.len(), 2);
+        assert!(v.list_bookings_by_ids(vec![]).unwrap().is_empty());
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// #2710: a held booking is found by its id after its date changed (a manual booking,
+    /// edited here or on another device), and is left out once it or its account is deleted,
+    /// so the app sees it is gone.
+    #[test]
+    fn list_bookings_by_ids_follows_date_changes_and_deletions() {
+        let (v, p) = demo();
+        let account = v
+            .create_offline_account("Bar".into(), AccountKind::Cash, "EUR".into(), 0)
+            .unwrap();
+        let setup = |date: &str| crate::offline::ManualBookingSetup {
+            booking_date: date.into(),
+            amount_cents: -500,
+            counterparty: "Bäckerei".into(),
+            purpose: String::new(),
+            category_id: None,
+            note: String::new(),
+        };
+        let kept = v
+            .save_manual_booking(account, None, setup("2026-01-01"))
+            .unwrap();
+        let deleted = v
+            .save_manual_booking(account, None, setup("2026-01-02"))
+            .unwrap();
+        let ids = |ids: Vec<i64>| -> Vec<i64> {
+            v.list_bookings_by_ids(ids)
+                .unwrap()
+                .iter()
+                .map(|b| b.id)
+                .collect()
+        };
+
+        v.save_manual_booking(account, Some(kept), setup("2026-02-01"))
+            .unwrap();
+        let moved = v.list_bookings_by_ids(vec![kept]).unwrap();
+        assert_eq!(moved[0].booking_date, "2026-02-01");
+
+        v.delete_manual_booking(deleted).unwrap();
+        assert_eq!(ids(vec![kept, deleted]), [kept]);
+
+        // archived accounts stay readable; only deleting the account drops its bookings
+        v.set_account_archived(account, true).unwrap();
+        assert_eq!(ids(vec![kept]), [kept]);
+        v.delete_account(account).unwrap();
+        assert!(ids(vec![kept]).is_empty());
+        let _ = std::fs::remove_file(p);
+    }
+
     #[test]
     fn selection_flow_sums_like_the_list() {
         let (v, p) = demo();
@@ -2639,6 +2758,37 @@ mod paging_tests {
             let listed = v.list_transactions(f.clone()).unwrap().total_count;
             assert_eq!(v.count_transactions(f.clone()).unwrap(), listed, "{f:?}");
         }
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn loan_view_skips_referencing_bookings_when_the_loan_has_its_own() {
+        // #1783: a loan whose bank delivers its own bookings must not also list the
+        // other account's debit of the same payment
+        let (v, p) = demo();
+        let accounts = v.list_accounts().unwrap();
+        let id = |name: &str| accounts.iter().find(|a| a.name == name).unwrap().id;
+        let (checking, loan) = (id("Musterbank Girokonto"), id("Immobilien-Darlehen"));
+        let filter = BookingFilter {
+            account_ids: vec![loan],
+            ..Default::default()
+        };
+        // without own bookings the loan shows the Girokonto's instalments
+        let before = v.list_transactions(filter.clone()).unwrap();
+        assert!(before.transactions.iter().any(|b| b.account_id == checking));
+
+        v.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                 VALUES (?1, 'own-1', '2024-03-01', 1200_00, 'Musterbank', 'Rate')",
+                [loan],
+            )
+            .unwrap();
+        let after = v.list_transactions(filter.clone()).unwrap();
+        assert_eq!(after.total_count, 1);
+        assert!(after.transactions.iter().all(|b| b.account_id == loan));
+        assert_eq!(v.count_transactions(filter).unwrap(), after.total_count);
         let _ = std::fs::remove_file(p);
     }
 

@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use girocrab_core::{Category, Vault};
+use girocrab_core::{Category, CategoryRoleChoice, Vault};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::manage::{self, Command, Context, DeleteGate, Modal, Modals};
@@ -19,6 +19,8 @@ type VaultSlot = Arc<Mutex<Option<Arc<Vault>>>>;
 struct Ui {
     palette: Vec<String>,
     categories: Vec<Category>,
+    /// The role list shown for the selected category (#931), as the core built it.
+    role_choices: Vec<CategoryRoleChoice>,
     account_gate: DeleteGate,
     category_gate: DeleteGate,
     /// A reorder is being written; further ▲/▼ clicks are ignored until it is back.
@@ -55,16 +57,17 @@ pub fn refocus_later(win: &MainWindow) {
     let weak = win.as_weak();
     slint::Timer::single_shot(Duration::from_millis(50), move || {
         if let Some(win) = weak.upgrade()
-            && may_refocus(win.get_offline_open())
+            && may_refocus(win.get_offline_open() || win.get_cat_open())
         {
             win.invoke_refocus();
         }
     });
 }
 
-/// Whether a deferred refocus may take the focus: not while the offline dialog holds a draft.
-pub(crate) fn may_refocus(offline_open: bool) -> bool {
-    !offline_open
+/// Whether a deferred refocus may take the focus: not while a dialog that stays open after a
+/// save holds the focus (offline booking draft, category editor).
+pub(crate) fn may_refocus(dialog_open: bool) -> bool {
+    !dialog_open
 }
 
 fn vault_of(slot: &VaultSlot) -> Option<Arc<Vault>> {
@@ -176,9 +179,63 @@ fn render_categories(win: &MainWindow, cats: Vec<Category>, select: Option<i64>)
         }
     }
     win.set_cat_armed(false);
+    show_role(win, index.map(|i| &cats[i]));
     set_move_buttons(win, &sibling_order(&cats), index.map(|i| cats[i].id));
     with_ui(|u| {
         u.categories = cats;
+        u.category_gate.reset();
+    });
+}
+
+/// "Rolle in Auswertungen" (#931) of `cat`: the core's list as it is, "inherit" first.
+fn show_role(win: &MainWindow, cat: Option<&Category>) {
+    let choices = cat.map_or_else(Vec::new, |c| {
+        girocrab_core::category_role_choices(c.role, c.inherited_role, c.parent_id.is_some())
+    });
+    let mut labels: Vec<SharedString> = choices.iter().map(|c| c.label.as_str().into()).collect();
+    let mut index = choices
+        .iter()
+        .position(|c| c.selected)
+        .map_or(-1, |i| i as i32);
+    if cat.is_none() {
+        // The field is disabled then; fluent greys this text, an empty field does not look
+        // disabled. `role_choices` stays empty, so no pick can write a role.
+        labels.push("Keine Kategorie markiert".into());
+        index = 0;
+    }
+    win.set_cat_role_labels(ModelRc::new(VecModel::from(labels)));
+    win.set_cat_role_index(index);
+    with_ui(|u| u.role_choices = choices);
+}
+
+/// Writes a saved role into the cached tree (`Ui::categories`), which a re-selection reads its
+/// role list from: a failed reload after the save must not bring back the old role. The
+/// "(aktuell: …)" labels of inheriting sub-categories follow with the next successful reload.
+fn remember_role(
+    cats: &mut [Category],
+    id: i64,
+    role: Option<girocrab_core::CategoryRole>,
+) -> Option<Category> {
+    let c = cats.iter_mut().find(|c| c.id == id)?;
+    c.role = role;
+    c.effective_role = role.unwrap_or(c.inherited_role);
+    Some(c.clone())
+}
+
+/// Lock (`views_ui::on_lock`): the category dialog closes and forgets the tree, the form and
+/// the role list.
+pub fn on_lock(win: &MainWindow) {
+    win.set_cat_open(false);
+    win.set_cat_rows(ModelRc::default());
+    win.set_cat_selected(-1);
+    win.set_cat_name(SharedString::new());
+    win.set_cat_color(-1);
+    win.set_cat_sub(false);
+    win.set_cat_armed(false);
+    win.set_cat_status(SharedString::new());
+    show_role(win, None);
+    with_ui(|u| {
+        u.categories.clear();
         u.category_gate.reset();
     });
 }
@@ -392,8 +449,49 @@ fn wire_categories(win: &MainWindow, vault: &VaultSlot) {
         win.set_cat_color(manage::palette_index(&palette, &cat.color_hex).map_or(-1, |i| i as i32));
         win.set_cat_armed(false);
         win.set_cat_status(SharedString::new());
+        show_role(&win, Some(&cat));
         let order = with_ui(|u| sibling_order(&u.categories));
         set_move_buttons(&win, &order, Some(cat.id));
+    });
+
+    // The role decides how the bookings of the category and of the sub-categories that inherit
+    // it count, so every figure reloads (as after a rename).
+    let (weak, slot) = (win.as_weak(), vault.clone());
+    win.on_category_role(move |index| {
+        let (Some(win), Some(v)) = (weak.upgrade(), vault_of(&slot)) else {
+            return;
+        };
+        let (change, current) = with_ui(|u| {
+            (
+                manage::role_change(&u.role_choices, index),
+                usize::try_from(win.get_cat_selected())
+                    .ok()
+                    .and_then(|i| u.categories.get(i).cloned()),
+            )
+        });
+        let (Some(role), Some(current)) = (change, current) else {
+            return;
+        };
+        match v.set_category_role(current.id, role) {
+            Ok(()) => {
+                win.set_cat_status(SharedString::new());
+                // The reload refills name and colour from the vault: keep what was typed
+                // but not saved yet, the role touches neither.
+                let (name, color) = (win.get_cat_name(), win.get_cat_color());
+                // The cached tree learns the saved role first: if the reload fails, the list
+                // and a later re-selection still show what the vault holds.
+                let saved = with_ui(|u| remember_role(&mut u.categories, current.id, role));
+                show_role(&win, saved.as_ref());
+                refresh_categories(&win, &v, Some(current.id));
+                win.set_cat_name(name);
+                win.set_cat_color(color);
+                reload_all(&win, &v);
+            }
+            Err(e) => {
+                win.set_cat_status(e.to_string().into());
+                show_role(&win, Some(&current));
+            }
+        }
     });
 
     let (weak, slot) = (win.as_weak(), vault.clone());
@@ -637,6 +735,8 @@ mod tests {
         let sub = v
             .create_category("Bahn".into(), Some(orig), "tram".into(), palette[3].clone())
             .unwrap();
+        v.set_category_role(orig, Some(girocrab_core::CategoryRole::Neutral))
+            .unwrap();
         let later = v
             .create_category(
                 "Testreise Später".into(),
@@ -654,6 +754,7 @@ mod tests {
         assert!(c.color_hex.eq_ignore_ascii_case(&palette[2]));
         assert_eq!(c.parent_id, None);
         assert_eq!(c.budget_cents, None);
+        assert_eq!(c.role, Some(girocrab_core::CategoryRole::Neutral));
         let top: Vec<i64> = cats
             .iter()
             .filter(|c| c.parent_id.is_none())
@@ -667,6 +768,59 @@ mod tests {
         assert_eq!(child.name, "Bahn");
         assert_eq!(child.sf_symbol, "tram");
         assert_ne!(child.id, sub);
+        assert_eq!(child.role, None);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn saved_role_survives_a_failed_reload() {
+        use girocrab_core::{CategoryRole, category_role_choices};
+        let (v, path) = demo_vault("role");
+        let parent = v
+            .create_category("Reisen".into(), None, String::new(), "#112233".into())
+            .unwrap();
+        let child = v
+            .create_category("Bahn".into(), Some(parent), String::new(), "#112233".into())
+            .unwrap();
+        let mut cats = v.list_categories(None, None).unwrap();
+        let sub = cats.iter().find(|c| c.id == child).unwrap().clone();
+        assert_eq!(sub.role, None);
+        v.set_category_role(sub.id, Some(CategoryRole::Neutral))
+            .unwrap();
+        // The reload after the save failed: only the cache can know the new role.
+        let saved = super::remember_role(&mut cats, sub.id, Some(CategoryRole::Neutral)).unwrap();
+        assert_eq!(saved.effective_role, CategoryRole::Neutral);
+        let again = cats.iter().find(|c| c.id == sub.id).unwrap();
+        let choices = category_role_choices(again.role, again.inherited_role, true);
+        let neutral = choices
+            .iter()
+            .position(|c| c.role == Some(CategoryRole::Neutral))
+            .unwrap() as i32;
+        // Re-selected, Neutral is checked (nothing to write) and "inherit" writes again.
+        assert_eq!(manage::role_change(&choices, neutral), None);
+        assert_eq!(manage::role_change(&choices, 0), Some(None));
+        // The cached row is what the vault holds, for a role and for "inherit" again.
+        let stored = |id| {
+            let c = v
+                .list_categories(None, None)
+                .unwrap()
+                .into_iter()
+                .find(|c| c.id == id)
+                .unwrap();
+            (c.role, c.effective_role, c.inherited_role)
+        };
+        assert_eq!(
+            stored(child),
+            (saved.role, saved.effective_role, saved.inherited_role)
+        );
+        v.set_category_role(child, None).unwrap();
+        let back = super::remember_role(&mut cats, child, None).unwrap();
+        assert_eq!(back.effective_role, CategoryRole::Consumption);
+        assert_eq!(
+            stored(child),
+            (back.role, back.effective_role, back.inherited_role)
+        );
+        assert!(super::remember_role(&mut cats, -1, None).is_none());
         let _ = std::fs::remove_file(&path);
     }
 }

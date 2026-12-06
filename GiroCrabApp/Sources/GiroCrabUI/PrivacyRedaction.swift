@@ -87,11 +87,17 @@ private struct PrivacyModeEnvironment: ViewModifier {
 
     func body(content: Content) -> some View {
         let added = PrivacyMode.redaction(enabled: enabled, scope: scope).union(LaunchOptions.current.redaction)
-        content.transformEnvironment(\.reportRedaction) { $0.formUnion(added) }
+        content
+            .transformEnvironment(\.reportRedaction) { $0.formUnion(added) }
+            .environment(\.privacyModeRedaction, added)
     }
 }
 
 private struct ReportRedactionKey: EnvironmentKey {
+    static let defaultValue: ReportRedaction = []
+}
+
+private struct PrivacyModeRedactionKey: EnvironmentKey {
     static let defaultValue: ReportRedaction = []
 }
 
@@ -101,12 +107,20 @@ extension EnvironmentValues {
         get { self[ReportRedactionKey.self] }
         set { self[ReportRedactionKey.self] = newValue }
     }
+
+    /// The part of `reportRedaction` that lasts: privacy mode (and
+    /// `--privacy` / `--redact`), not a bug report capture.
+    var privacyModeRedaction: ReportRedaction {
+        get { self[PrivacyModeRedactionKey.self] }
+        set { self[PrivacyModeRedactionKey.self] = newValue }
+    }
 }
 
 extension View {
     /// Marks personal or financial content: replaced by a soft smudge in
     /// privacy mode and while the bug report screenshot is taken, and `privacySensitive` for the
-    /// system (widgets, locked screen). `kind` `.amounts` is for money,
+    /// system (widgets, locked screen). In privacy mode it is disabled too (no focus, copy or
+    /// input). `kind` `.amounts` is for money,
     /// `.labels` for category and security names, which are only hidden on
     /// request.
     func sensitive(_ kind: ReportRedaction = .personal) -> some View {
@@ -121,6 +135,7 @@ extension View {
 
 private struct SensitiveContent: ViewModifier {
     @Environment(\.reportRedaction) private var redaction
+    @Environment(\.privacyModeRedaction) private var privacyMode
     let kind: ReportRedaction
 
     private static let smudge: [Gradient.Stop] = zip(RedactionSmudge.ink, RedactionSmudge.inkLocations)
@@ -134,13 +149,17 @@ private struct SensitiveContent: ViewModifier {
         // real blur nothing can be recovered from a screenshot, and it also
         // covers AppKit/UIKit-backed views (text editors, PDFView) and chart
         // marks, which `.blur` and `.redacted(reason:)` leave readable.
-        // Opacity keeps the view's identity and state (scroll position,
-        // editing); a hidden view takes no clicks and is not read aloud.
+        // Opacity keeps the view's identity and state (scroll position, a
+        // draft); a hidden view takes no clicks and is not read aloud.
+        // In privacy mode it is disabled too: a hidden field gives up the
+        // focus, so ⌘C copies nothing it covers and typing changes nothing
+        // unseen (#2717). A capture for a bug report leaves the focus alone.
         content
             .privacySensitive(!kind.isDisjoint(with: [.personal, .amounts]))
             .opacity(hidden ? 0 : 1)
             .accessibilityHidden(hidden)
             .allowsHitTesting(!hidden)
+            .disabled(!privacyMode.effective.isDisjoint(with: kind))
             .overlay {
                 if hidden {
                     // Uneven like the glyphs of blurred text and faded out

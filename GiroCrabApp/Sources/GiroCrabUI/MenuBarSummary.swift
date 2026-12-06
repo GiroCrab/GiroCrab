@@ -143,5 +143,13 @@ public enum MenuBarKeepAlive {
 public enum DockKeepAlive {
     static let enabledKey = "keepAppOpenInDock"
 
-    public static var isEnabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
+    public static var isEnabled: Bool { AppDefaults.store.bool(forKey: enabledKey) }
+
+    public static var shouldTerminateAfterLastWindowClosed: Bool {
+        !isEnabled && !MenuBarKeepAlive.isEnabled
+    }
+
+    public static func usesMenuBarOnlyPresentation(hasWindow: Bool) -> Bool {
+        MenuBarKeepAlive.isEnabled && !isEnabled && !hasWindow
+    }
 }
