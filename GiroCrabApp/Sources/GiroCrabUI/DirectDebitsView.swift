@@ -25,6 +25,12 @@ struct DirectDebitsView: View {
         loaded && text.trimmingCharacters(in: .whitespaces) != saved
     }
 
+    /// Field text after a reload: what the user typed while it ran stays (and can be saved),
+    /// otherwise the saved ID of the account (#2630).
+    nonisolated static func creditorTextAfterReload(current: String, atStart: String, saved: String) -> String {
+        current == atStart ? saved : current
+    }
+
     var body: some View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: 12) {
@@ -53,8 +59,12 @@ struct DirectDebitsView: View {
         .background(Theme.canvas)
         .task(id: ReloadKey(account: model.effectiveMandateAccount?.id, version: model.mandatesVersion)) {
             creditorLoaded = false
-            await model.reloadMandates()
-            creditorText = model.creditorID
+            let textAtStart = creditorText
+            // a failed or superseded reload keeps „Speichern“ closed; the next account or
+            // version change loads again
+            guard await model.reloadMandates(), !Task.isCancelled else { return }
+            creditorText = Self.creditorTextAfterReload(current: creditorText, atStart: textAtStart,
+                                                        saved: model.creditorID)
             creditorLoaded = true
         }
         .capturableSheet(item: $model.mandateDraft) { MandateEditorSheet(initial: $0) }
