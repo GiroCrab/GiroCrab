@@ -9,6 +9,10 @@ Die Seite ist der dauerhafte Ort für diesen Plan; die einzelnen Arbeitsblöcke 
 Was als Nächstes ansteht, steht unten unter „Nächste Schritte" — in der Reihenfolge, in der es
 voneinander abhängt.
 
+Die beiden letzten Schreibpfade aus Stufe 2 liegen als PR vor: Splits **#2656**, Einstellungen
+**#2657**. Bis zum Merge ist `main` unverändert; die Zahlen unten beschreiben weiterhin `9aef2917`,
+die Zahlen der beiden Zweige stehen bei den Schritten.
+
 ## Kurzfassung
 
 Seit dem Sammel-MR #1688 hängt die App am Kern. Sie öffnet einen echten Tresor — ausschließlich
@@ -42,7 +46,7 @@ lesend — und zeigt acht Compose-Oberflächen (sieben Screens plus Buchungsdeta
   abgelehnte Echtzeitüberweisung (nichts gesendet, Entwurf bleibt) und „Status unklar" (nicht erneut
   senden, Ende-zu-Ende-Kennung zeigen). Der Demo-Tresor hat keinen Kern und bucht weiter lokal — die
   Zeile danach sagt das auch.
-- **Offen.** Zwei Schreibpfade am Kern (Splits, Einstellungen), **Bankzugänge als ganze Stufe 3**
+- **Offen.** **Bankzugänge als ganze Stufe 3**
   (die Knöpfe „Abrufen"/„Sync" laufen derzeit in leere Lambdas), manuelle Buchungen/Loans/Sachwerte
   (nur Demo), Daueraufträge/Mandate/Kredite über den Kern (3.2b), die Ankündigungen aus der
   signierten Policy-Datei, 3.3 Cursor-Paging, 3.4 Analysesummen und das Lesen des Snapshots
@@ -106,14 +110,15 @@ Mapper entscheidet nichts über Geld. Die Empfängervorschläge des Überweisung
 App seit #2536 (in Review) ebenfalls nicht mehr selbst: der Kern liefert sie je geöffnetem Tresor
 (`known_recipients`), sortiert und ohne die Einträge, die er ausblenden soll.
 
-**Schreibpfade.** Buchungsfelder (Kategorie, Notiz, Geprüft-Häkchen, Tags), Tags, Kategorien und
-Regeln gehen über den Kern und werden nach jedem Schreibzugriff neu gelesen; ein Fehlschlag
-erscheint als Meldung (Snackbar, im Detailblatt als Banner über dem Inhalt). Überweisungen laufen
-über die Kern-Zustandsmaschine (siehe oben) und buchen im Kern. Splits, manuelle Buchungen und
-Einstellungen mutieren weiterhin nur den Snapshot im Speicher — und **der nächste Schreibzugriff auf
-den Kern ersetzt den Snapshot**, solche Änderungen verschwinden also sichtbar beim nächsten über den
-Kern gespeicherten Edit. Sie sind bis zur Umstellung (unten, Stufe 2) nur zum Ausprobieren im eigenen
-Tresor geeignet.
+**Schreibpfade.** Buchungsfelder (Kategorie, Notiz, Geprüft-Häkchen, Tags), Tags, Kategorien,
+Regeln und Splits gehen über den Kern und werden nach jedem Schreibzugriff neu gelesen; ein
+Fehlschlag erscheint als Meldung (Snackbar, im Detailblatt als Banner über dem Inhalt).
+Überweisungen laufen über die Kern-Zustandsmaschine (siehe oben) und buchen im Kern. Einstellungen
+liegen im Tresor (`set_setting`/`list_settings`) und werden beim Öffnen gelesen; Geheimnisse trägt
+die Liste nicht, `get_setting` gibt sie einzeln her. Beides steckt in den PRs #2656 (Splits) und
+#2657 (Einstellungen) und gilt nach dem Merge. Manuelle Buchungen, Loans und Sachwerte mutieren
+weiterhin nur den Snapshot im Speicher — und **der nächste Schreibzugriff auf den Kern ersetzt den
+Snapshot**, solche Änderungen verschwinden also beim nächsten über den Kern gespeicherten Edit.
 
 ## Stufenplan
 
@@ -124,10 +129,11 @@ Vier Stufen statt „Android wie macOS" als ein Ziel. Jede Stufe ist für sich b
 NDK/UniFFI in der CI, CI-Gate gegen APKs ohne `.so`, Keystore-umhüllter Tresorschlüssel,
 `openOwnVault()` über die Bindings, Mapper auf `VaultSnapshot`, Import der Desktop-Sicherung.
 
-**Stufe 2 — Schreibpfade.** *In Arbeit (#1430), vier von sechs Pfaden zu.* Buchungsfelder,
+**Stufe 2 — Schreibpfade.** *Sechs von sechs Pfaden umgesetzt — Splits (#2656) und Einstellungen
+(#2657) in Review (#1430).* Buchungsfelder,
 Tag-/Kategorieverwaltung, Regeln (#2309) und Überweisungen (#2311) gehen über die Kern-API und werden
-nach jedem Schreibzugriff neu gelesen (Reload-Disziplin, sichtbare Fehler). Offen: **Splits** und
-**Einstellungen** — beide mutieren weiter nur den Speicherabzug. Ergebnis: die Alpha-Kennzeichnung
+nach jedem Schreibzugriff neu gelesen (Reload-Disziplin, sichtbare Fehler). Splits und Einstellungen
+gehen ebenfalls über den Kern, sobald #2656 und #2657 gemergt sind. Ergebnis: die Alpha-Kennzeichnung
 fällt.
 
 **Stufe 3 — Konten.** *Offen — und der größte Block.*
@@ -215,28 +221,36 @@ Die 23 Aufgaben standen mit Belegkriterium in vier übernehmbaren Blöcken; Stan
 - **Stufe 1a — native Schicht** (5 Aufgaben): erledigt. → Issue #1427
 - **Stufe 1b — Tresor und Schlüssel** (6 Aufgaben): erledigt. → Issue #1428
 - **Stufe 1c — Datenabbildung** (5 Aufgaben): erledigt bis auf 3.2b, 3.3 und 3.4. → Issue #1429
-- **Stufe 2 — Schreibpfade** (4 Aufgaben): in Arbeit — Buchungsfelder, Tag-/Kategorieverwaltung,
-  Regeln und Überweisungen laufen über den Kern. Offen: Splits, Einstellungen. → Issue #1430
+- **Stufe 2 — Schreibpfade** (4 Aufgaben): umgesetzt — Buchungsfelder, Tag-/Kategorieverwaltung,
+  Regeln und Überweisungen laufen über den Kern, Splits (#2656) und Einstellungen (#2657) liegen
+  als PR vor. → Issue #1430
 - **Abschluss Stufe 1/2:**
   - [x] `SECURITY.md` nennt Android mit Schlüsselablage (Keystore) und Import.
-  - [ ] Alpha-Hinweis im README entfernen — erst wenn Splits und Einstellungen über den Kern gehen.
-  - [ ] Diese Seite bei Abschluss von Stufe 2 erneut auf den dann aktuellen Stand ziehen.
+  - [ ] Alpha-Hinweis im README entfernen — nach dem Merge von #2656 und #2657.
+  - [ ] Diese Seite nach dem Merge von #2656/#2657 auf den dann aktuellen Stand ziehen.
 
 ## Nächste Schritte
 
 In dieser Reihenfolge; jeder Schritt ist ein eigener PR mit CI-Beleg, keiner braucht den vorherigen
 zwingend, aber die Reihenfolge ist die mit dem meisten Nutzen je Aufwand.
 
-1. **Splits über den Kern (#1430).** `AppViewModel.setSplits` schreibt heute
+1. **Splits über den Kern (#1430) — umgesetzt, PR #2656.** `AppViewModel.setSplits` schrieb
    `editBooking { it.copy(splits = …) }`, also nur in den Speicherabzug; der nächste Kern-Schreibzugriff
    löscht das wieder. Der Kern hat den Pfad (`set_transaction_splits`,
    `girocrab-core/src/planning.rs:228`), die Apple-App nutzt ihn (`PlanningUI.swift`), und
    `listTransactionSplits` liefert die Teile zurück. Dazu: Teile nach jedem Schreibzugriff neu lesen,
    Fehler sichtbar machen, ein instrumentierter Test für „Splits überleben den nächsten Kern-Schreibzugriff".
-2. **Einstellungen über den Kern (#1430).** Kein `setSetting`/`getSetting` im Android-Client; der Kern
+   Der Zweig hat 174 instrumentierte Tests (drei mehr) und 24 über Reflexion erreichbare Kernmethoden
+   (zwei mehr: `setTransactionSplits`, `listTransactionSplits`); CI grün.
+2. **Einstellungen über den Kern (#1430) — umgesetzt, PR #2657.** Kein `setSetting`/`getSetting` im Android-Client; der Kern
    bietet `set_setting`, `get_setting` und `list_settings` (`girocrab-core/src/vault/settings.rs:386`),
    die Apple-App nutzt sie. Danach fallen die letzten beiden Pfade vom Speicherabzug weg — und die
-   Alpha-Kennzeichnung kann fallen.
+   Alpha-Kennzeichnung kann fallen. Der Zweig hat 179 instrumentierte Tests (acht mehr) und 28
+   über Reflexion erreichbare Kernmethoden (sechs mehr: `listSettings`, `getSetting`, `setSetting`,
+   `fintsProductIdMode`, `setFintsProductIdMode`, `fintsProductIdSource`); CI grün.
+   Wichtig beim Lesen: `list_settings` liefert die **wirksame** Einstellung, also den gespeicherten
+   Wert oder den Standard des Kerns — ein leerer Wert löscht die Zeile und stellt den Standard
+   wieder her.
 3. **Bankzugänge (Stufe 3).** `begin_sync`, `begin_quiet_sync` und `begin_account_sync` anbinden, die
    vorhandenen Prompt-/TAN-Pfade der Überweisungs-Session wiederverwenden, Fehler sichtbar machen und
    nach dem Lauf neu lesen. Solange das fehlt, sind „Abrufen" und „Sync" Attrappen — bis dahin sind sie
@@ -274,6 +288,7 @@ grep -rhoE 'call(With)?\("[a-zA-Z]+"' \
 
 # Wie viele instrumentierte Tests es gibt
 grep -rh '@Test' GiroCrabAndroid/app/src/androidTest | wc -l                       # 171
+# nach dem Merge von #2656 und #2657: 182; die Zweige einzeln: 174 (#2656), 179 (#2657)
 ```
 
 ## Herkunft
@@ -287,3 +302,7 @@ nach dem Merge von #1688 derselbe Agent aus dem gemergten Code nachgezogen.
 Stand 5.12.2026: Zahlen gegen `9aef2917` neu erhoben (133 Export-Blöcke, 184 `vault.*`-Methoden in
 Swift, 22 Kernmethoden auf Android, 171 instrumentierte `@Test`-Methoden), „Nächste Schritte" ergänzt.
 Die Zahlen stammen aus Werkzeugausgaben, nicht aus dem Changelog.
+
+Nachtrag 6.12.2026: die Schritte 1 und 2 aus „Nächste Schritte" sind als #2656 und #2657 gebaut
+(182 Tests und 30 Kernmethoden nach beiden Merges, gemessen auf den Zweigen); Stufe 2 ist damit
+vollständig umgesetzt, offen ist nur noch der Merge.
