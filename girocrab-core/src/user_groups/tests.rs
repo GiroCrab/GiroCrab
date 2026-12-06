@@ -2408,35 +2408,50 @@ fn a_bank_iban_with_other_spaces_is_not_typed_into_a_second_account() {
 }
 
 /// #2607 review: the same account under another reference of the login (#537) is
-/// still found by its number after one device typed an IBAN into it.
+/// still found by its number after one device typed an IBAN into it, also when the
+/// other device has that IBAN from its bank, in both merge directions.
 #[test]
 fn a_typed_iban_does_not_split_an_account_fetched_another_way() {
-    let dir = temp_dir("iban-other-ref");
-    let a = open(&dir, "a.db");
-    let b = open(&dir, "b.db");
-    let ia = seed(&a);
-    seed(&b);
-    for (v, ext) in [(&a, "A1"), (&b, "FINTS-A1")] {
-        v.db()
-            .unwrap()
-            .execute(
-                "UPDATE accounts SET account_number = '1234567', external_ref = ?1 WHERE name = 'Giro'",
-                [ext],
-            )
+    for (bank_iban_on_b, into_b) in [(false, true), (false, false), (true, true), (true, false)] {
+        let dir = temp_dir("iban-other-ref");
+        let a = open(&dir, "a.db");
+        let b = open(&dir, "b.db");
+        let ia = seed(&a);
+        seed(&b);
+        for (v, ext) in [(&a, "A1"), (&b, "FINTS-A1")] {
+            v.db()
+                .unwrap()
+                .execute(
+                    "UPDATE accounts SET account_number = '1234567', external_ref = ?1 WHERE name = 'Giro'",
+                    [ext],
+                )
+                .unwrap();
+        }
+        if bank_iban_on_b {
+            b.db()
+                .unwrap()
+                .execute(
+                    "UPDATE accounts SET iban = 'DE02120300000000202051' WHERE name = 'Giro'",
+                    [],
+                )
+                .unwrap();
+        }
+        a.set_account_iban(ia[0], "DE02120300000000202051".into())
             .unwrap();
+        let (into, from) = if into_b { (&b, &a) } else { (&a, &b) };
+        into.merge_other_vault(from.file_path(), vec![7u8; 32])
+            .unwrap();
+        let giros: Vec<_> = into
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.name == "Giro")
+            .collect();
+        let case = format!("bank IBAN on b: {bank_iban_on_b}, into b: {into_b}");
+        assert_eq!(giros.len(), 1, "no second account ({case})");
+        assert_eq!(giros[0].iban, "DE02120300000000202051", "{case}");
+        let _ = std::fs::remove_dir_all(dir);
     }
-    a.set_account_iban(ia[0], "DE02120300000000202051".into())
-        .unwrap();
-    b.merge_other_vault(a.file_path(), vec![7u8; 32]).unwrap();
-    let giros: Vec<_> = b
-        .list_accounts()
-        .unwrap()
-        .into_iter()
-        .filter(|x| x.name == "Giro")
-        .collect();
-    assert_eq!(giros.len(), 1, "no second account");
-    assert_eq!(giros[0].iban, "DE02120300000000202051");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// #2164: two devices with different values under the same stamp end up with

@@ -177,8 +177,8 @@ pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i6
 /// same login: that device fetches it another way (comdirect via FinTS
 /// there, via its API here, #537). Same IBAN and currency – else same
 /// account number – and kind. Each side keeps its own reference, which
-/// its next fetch looks for. An IBAN the user typed in (#2607) does not count:
-/// the number decides, as before it was typed.
+/// its next fetch looks for. An IBAN the user typed in (#2607) does not count, on
+/// either side: the number decides, also against the bank's IBAN of the other device.
 fn same_account_on_login(
     conn: &Connection,
     connection_id: i64,
@@ -222,8 +222,8 @@ fn same_account_on_login(
               WHERE connection_id = ?1 AND deleted_ms IS NULL AND kind = ?4
                 AND external_ref NOT LIKE 'moneymoney-db:%'
                 AND upper(IFNULL(currency, '')) = ?5
-                AND CASE WHEN ?2 <> '' THEN iban_ms = 0 AND upper(replace(IFNULL(iban, ''), ' ', '')) = ?2
-                         ELSE trim(IFNULL(account_number, '')) = trim(?3) END
+                AND CASE WHEN ?2 <> '' AND iban_ms = 0 THEN upper(replace(IFNULL(iban, ''), ' ', '')) = ?2
+                         ELSE trim(?3) <> '' AND trim(IFNULL(account_number, '')) = trim(?3) END
               ORDER BY id LIMIT 1",
             params![connection_id, iban, number, kind, currency],
             |r| r.get(0),
