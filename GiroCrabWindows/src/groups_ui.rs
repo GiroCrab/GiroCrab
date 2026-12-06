@@ -55,9 +55,13 @@ fn names(items: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
     model(items.into_iter().map(SharedString::from).collect())
 }
 
-/// Closes the dialog and forgets its state when the vault locks.
+/// Closes the dialog and forgets its state when the vault locks, the IBAN field too (#2607).
 pub fn on_lock(win: &MainWindow) {
-    win.global::<GroupsState>().set_open(false);
+    let gs = win.global::<GroupsState>();
+    gs.set_open(false);
+    gs.set_a_iban(SharedString::new());
+    gs.set_a_iban_editable(false);
+    gs.set_a_iban_typed(false);
     with_ui(|u| *u = Ui::default());
 }
 
