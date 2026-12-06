@@ -1,0 +1,6 @@
+GiroCrabAndroid/app/src/androidTest/java/de/girocrab/app/model/AppViewModelWriteTest.kt:116:<<<<<<< HEAD
+GiroCrabAndroid/app/src/androidTest/java/de/girocrab/app/model/AppViewModelWriteTest.kt:134:=======
+GiroCrabAndroid/app/src/androidTest/java/de/girocrab/app/model/AppViewModelWriteTest.kt:152:>>>>>>> 1db1639d (feat(android): Rollen der Kategorien anzeigen und setzen (#931, #1430))
+GiroCrabAndroid/app/src/main/java/de/girocrab/app/ui/screens/ManagementAndSettingsScreen.kt:65:<<<<<<< HEAD
+GiroCrabAndroid/app/src/main/java/de/girocrab/app/ui/screens/ManagementAndSettingsScreen.kt:68:=======
+GiroCrabAndroid/app/src/main/java/de/girocrab/app/ui/screens/ManagementAndSettingsScreen.kt:72:>>>>>>> 1db1639d (feat(android): Rollen der Kategorien anzeigen und setzen (#931, #1430))

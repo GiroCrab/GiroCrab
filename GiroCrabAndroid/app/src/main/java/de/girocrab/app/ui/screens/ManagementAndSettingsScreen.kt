@@ -1,6 +1,7 @@
 package de.girocrab.app.ui.screens
 
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +37,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -62,9 +64,13 @@ import de.girocrab.app.model.Announcement
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.BankConnection
 import de.girocrab.app.model.ConnectorKind
+import de.girocrab.app.model.Category
+import de.girocrab.app.model.CategoryRole
+import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.MatchKind
 import de.girocrab.app.model.Rule
 import de.girocrab.app.model.RuleField
+import de.girocrab.app.model.VaultState
 import java.time.format.DateTimeFormatter
 
 // ---------------------------------------------------------------------------------------------
@@ -497,10 +503,13 @@ fun CategoryManagerDialog(
     state: AppUiState,
     onAdd: (name: String, parentId: String?) -> Unit,
     onDelete: (String) -> Unit,
+    onRoles: (Category) -> List<CategoryRoleChoice>?,
+    onSetRole: (String, CategoryRole?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
     var parent by remember { mutableStateOf<String?>(null) }
+    var roleFor by remember { mutableStateOf<Category?>(null) }
     val roots = state.data.categories.filter { it.parentId == null }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -520,7 +529,17 @@ fun CategoryManagerDialog(
                             modifier = Modifier.padding(start = (depth * 20).dp),
                             leadingContent = { Box(Modifier.size(14.dp).background(Color(c.colorHex), CircleShape)) },
                             headlineContent = { Text(c.name) },
-                            trailingContent = { IconButton(onClick = { onDelete(c.id) }) { Icon(Icons.Default.Delete, "Löschen") } },
+                            trailingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    // Rollen gibt es nur mit Kern-Handle: im Demo-Modus kämen die
+                                    // Beschriftungen aus Kotlin statt aus dem Kern, und schreiben
+                                    // ließe sich dort nichts (#931).
+                                    if (state.vaultState == VaultState.Own) {
+                                        TextButton(onClick = { roleFor = c }) { Text("Rolle") }
+                                    }
+                                    IconButton(onClick = { onDelete(c.id) }) { Icon(Icons.Default.Delete, "Löschen") }
+                                }
+                            },
                         )
                     }
                 }
@@ -528,6 +547,40 @@ fun CategoryManagerDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Fertig") } },
     )
+    roleFor?.let { category ->
+        // Die Liste kommt beschriftet aus dem Kern; die Auswahl schreibt nur, wenn sie sich
+        // unterscheidet (#931).
+        val choices = remember(category.id, category.role) { onRoles(category) }
+        AlertDialog(
+            onDismissRequest = { roleFor = null },
+            title = { Text("Rolle in Auswertungen") },
+            text = {
+                if (choices == null) {
+                    Text("Die Rollen kommen aus dem Tresor; er ist gerade nicht geöffnet.")
+                } else {
+                    Column {
+                        choices.forEach { choice ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSetRole(category.id, choice.role); roleFor = null }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(
+                                    selected = choice.selected,
+                                    onClick = { onSetRole(category.id, choice.role); roleFor = null },
+                                )
+                                Text(choice.label, modifier = Modifier.padding(start = 8.dp))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { roleFor = null }) { Text("Abbrechen") } },
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

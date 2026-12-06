@@ -1,6 +1,9 @@
 package de.girocrab.app.model
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import de.girocrab.app.model.Category
+import de.girocrab.app.model.CategoryRole
+import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
@@ -127,6 +130,23 @@ class AppViewModelWriteTest {
             write("deleteBankConnection($connectionId)")
             banks.removeAll { it.id == connectionId }
         }
+        /** Was der Kern zu einer Rollenauswahl gefragt wurde, in Reihenfolge. */
+        val roleQuestions = mutableListOf<String>()
+
+        /** Die Einträge, die dieser Fake als "vom Kern beschriftet" zurückgibt. */
+        var roleChoices: List<CategoryRoleChoice> = emptyList()
+
+        override fun categoryRoleChoices(
+            role: CategoryRole?,
+            inheritedRole: CategoryRole,
+            hasParent: Boolean,
+        ): List<CategoryRoleChoice> {
+            roleQuestions += "${role ?: "null"}, $inheritedRole, $hasParent"
+            return roleChoices
+        }
+
+        override fun setCategoryRole(categoryId: Long, role: CategoryRole?) =
+            write("setCategoryRole($categoryId, ${role ?: "null"})")
 
         // The rules belong to their own test; a fake that silently accepted them would hide wiring.
         override fun saveRule(rule: uniffi.girocrab_core.Rule): Long = notWired()
@@ -141,6 +161,68 @@ class AppViewModelWriteTest {
         override fun knownRecipients(): List<uniffi.girocrab_core.KnownRecipient> = emptyList()
 
         private fun notWired(): Nothing = throw UnsupportedOperationException("not part of this test")
+    }
+
+    /**
+     * Dieselbe Wahl erneut schreibt nichts (#931, ADR 0003): `set_category_role` stempelt `role_ms`,
+     * und eine nie gewählte Rolle gilt danach als gewählt — Importe und Updates fassen die
+     * Kategorie dann nicht mehr an.
+     */
+    @Test
+    fun choosingTheStoredRoleAgainWritesNothing() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        val stored = Category(id = "7", name = "Wohnen", role = CategoryRole.Investment)
+        vm.adoptOwnVault(VaultSnapshot(categories = listOf(stored)), vault)
+
+        vm.setCategoryRole("7", CategoryRole.Investment)
+        await(vm)
+
+        assertEquals("gleiche Wahl: kein Schreibzugriff auf den Kern", emptyList<String>(), vault.calls)
+        assertEquals("gelesen wird trotzdem", 1, vault.reloads)
+    }
+
+    /** Eine andere Wahl geht an den Kern — auch das Zurücksetzen auf „erben" (`null`). */
+    @Test
+    fun aDifferentRoleReachesTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        val stored = Category(id = "7", name = "Wohnen", role = CategoryRole.Investment)
+        vm.adoptOwnVault(VaultSnapshot(categories = listOf(stored)), vault)
+
+        vm.setCategoryRole("7", null)
+        await(vm)
+
+        assertEquals(listOf("setCategoryRole(7, null)"), vault.calls)
+    }
+
+    @Test
+    fun theRoleChoicesComeFromTheCoreUnchanged() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        val choices = listOf(
+            CategoryRoleChoice(role = null, label = "Standard (Konsum)", selected = true),
+            CategoryRoleChoice(role = CategoryRole.Income, label = "Einkommen (noch ohne Wirkung)", selected = false),
+        )
+        vault.roleChoices = choices
+        val category = Category(id = "7", name = "Wohnen", inheritedRole = CategoryRole.Consumption)
+        vm.adoptOwnVault(VaultSnapshot(categories = listOf(category)), vault)
+
+        assertEquals(choices, vm.categoryRoleChoices(category))
+        assertEquals(
+            "die Frage geht genau so an den Kern, wie die Auswahl sie braucht",
+            listOf("null, Consumption, false"),
+            vault.roleQuestions,
+        )
+    }
+
+    /** Ohne Kern-Handle (Demo) gibt es keine Beschriftung: der Kern liefert sie, nicht Kotlin. */
+    @Test
+    fun withoutAHandleThereAreNoRoleChoices() {
+        val vm = AppViewModel()
+        val category = Category(id = "c_1", name = "Wohnen")
+
+        assertNull(vm.categoryRoleChoices(category))
     }
 
     @Test

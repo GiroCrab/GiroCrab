@@ -1025,6 +1025,43 @@ class AppViewModel(
         }
     }
 
+    /**
+     * Die Einträge der Rollenauswahl dieser Kategorie, so wie der Kern sie beschriftet (#931).
+     * `null` heißt: kein Kern-Handle (Demo) — die Beschriftungen in Kotlin nachzubauen wäre eine
+     * zweite Wahrheit, und schreiben ließe sich dort ohnehin nichts.
+     */
+    fun categoryRoleChoices(category: Category): List<CategoryRoleChoice>? {
+        val vault = ownVault ?: return null
+        if (_state.value.vaultState != VaultState.Own) return null
+        return try {
+            vault.categoryRoleChoices(category.role, category.inheritedRole, category.parentId != null)
+        } catch (e: Exception) {
+            _state.update { it.copy(error = errorText("Rollen lesen", e)) }
+            null
+        }
+    }
+
+    /**
+     * Setzt die Rolle einer Kategorie; danach kommen Kategorien und Zahlen aus dem Kern neu (#931).
+     *
+     * Dieselbe Wahl erneut zu schicken schreibt nichts: `set_category_role` stempelt `role_ms`, und
+     * eine nie gewählte Rolle gilt danach als gewählt — Importe und Updates fassen die Kategorie
+     * dann nicht mehr an (ADR 0003). Verglichen wird gegen den gespeicherten Wert, nicht gegen den
+     * gezeichneten.
+     */
+    fun setCategoryRole(categoryId: String, role: CategoryRole?) = writeThrough(
+        "Rolle speichern",
+        local = { d ->
+            d.copy(categories = d.categories.map { if (it.id == categoryId) it.copy(role = role) else it })
+        },
+    ) { v ->
+        if (storedRole(categoryId) != role) v.setCategoryRole(coreId(categoryId), role)
+    }
+
+    /** Die Rolle, die der Tresor führt — nicht die, die gerade gezeichnet ist. */
+    private fun storedRole(categoryId: String): CategoryRole? =
+        _state.value.data.categories.firstOrNull { it.id == categoryId }?.role
+
     fun deleteCategory(categoryId: String) = writeThrough(
         "Kategorie löschen",
         local = { d ->

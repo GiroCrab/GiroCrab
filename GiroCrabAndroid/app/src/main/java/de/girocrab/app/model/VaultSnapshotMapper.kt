@@ -12,6 +12,7 @@ import uniffi.girocrab_core.BookingFilter as CoreFilter
 import uniffi.girocrab_core.BookingPage as CorePage
 import uniffi.girocrab_core.BookingScope
 import uniffi.girocrab_core.Category as CoreCategory
+import uniffi.girocrab_core.CategoryRole as CoreCategoryRole
 import uniffi.girocrab_core.CategorySource as CoreCategorySource
 import uniffi.girocrab_core.ConnectorKind as CoreConnector
 import uniffi.girocrab_core.FlowKind as CoreFlowKind
@@ -223,7 +224,29 @@ object VaultSnapshotMapper {
         colorHex = color(row.colorHex, 0xFF607D8B),
         icon = row.sfSymbol.ifBlank { "label" },
         monthlyBudgetCents = row.budgetCents,
+        role = row.role?.let { role(it) },
+        inheritedRole = role(row.inheritedRole),
     )
+
+    /** Core-Rolle → App-Rolle; die Namen sind dieselben, die Zuordnung steht an einer Stelle. */
+    fun role(value: CoreCategoryRole): CategoryRole = when (value) {
+        CoreCategoryRole.CONSUMPTION -> CategoryRole.Consumption
+        CoreCategoryRole.INCOME -> CategoryRole.Income
+        CoreCategoryRole.SALARY -> CategoryRole.Salary
+        CoreCategoryRole.INVESTMENT -> CategoryRole.Investment
+        CoreCategoryRole.LOAN -> CategoryRole.Loan
+        CoreCategoryRole.NEUTRAL -> CategoryRole.Neutral
+    }
+
+    /** App-Rolle → Core-Rolle, für den Schreibpfad. */
+    fun coreRole(value: CategoryRole): CoreCategoryRole = when (value) {
+        CategoryRole.Consumption -> CoreCategoryRole.CONSUMPTION
+        CategoryRole.Income -> CoreCategoryRole.INCOME
+        CategoryRole.Salary -> CoreCategoryRole.SALARY
+        CategoryRole.Investment -> CoreCategoryRole.INVESTMENT
+        CategoryRole.Loan -> CoreCategoryRole.LOAN
+        CategoryRole.Neutral -> CoreCategoryRole.NEUTRAL
+    }
 
     /**
      * A rule comes from the core and goes back to it (#1880): the mapping keeps every field, so
