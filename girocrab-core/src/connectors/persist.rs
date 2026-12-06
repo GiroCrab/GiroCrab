@@ -382,6 +382,7 @@ mod switch_planning_tests {
                external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
                deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
+               text_ms INTEGER NOT NULL DEFAULT 0,
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -625,6 +626,7 @@ mod joint_planning_tests {
                external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
                deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
+               text_ms INTEGER NOT NULL DEFAULT 0,
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -834,6 +836,7 @@ mod source_switch_tests {
                 external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                 amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
                 deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
+                text_ms INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -1103,11 +1106,19 @@ fn refresh_existing(
     } else {
         heal(&s.purpose, &t.purpose)
     };
-    let set = [
+    // A name the user edited or cleared (`text_ms`, #2622) stays as it is:
+    // neither the bank's name nor an ultimate party refills it, also not after
+    // a source switch adopted the row or a reference match reused it.
+    let counterparty_update = if s.text_ms != 0 {
+        None
+    } else {
         // an ultimate party replaces the `Cdtr`/`Dbtr` name an older version stored (#1721)
         heal(&s.counterparty, &t.counterparty)
             .or(named)
-            .or_else(|| ultimate_rename(&s.counterparty, t)),
+            .or_else(|| ultimate_rename(&s.counterparty, t))
+    };
+    let set = [
+        counterparty_update,
         purpose,
         code,
         gvc,
