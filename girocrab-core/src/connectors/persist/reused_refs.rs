@@ -420,7 +420,12 @@ pub(super) fn separate_reused_camt_refs(
         .map(|((account_ref, _, _, _), id)| (account_ref, id))
         .collect();
     let mut reclaimed: Vec<(String, String, String)> = Vec::new();
-    for (account_ref, camt_id, stored_row) in &displaced {
+    // Every displaced row looks for its own payee's booking before any row falls back (#2539):
+    // an earlier row's fallback must not take the booking a later row was paid to.
+    let passes = [true, false]
+        .into_iter()
+        .flat_map(|strict| displaced.iter().map(move |row| (strict, row)));
+    for (strict, (account_ref, camt_id, stored_row)) in passes {
         let row = &stored_row.content;
         // the stored booking came under its reference after all
         if transactions
@@ -437,6 +442,16 @@ pub(super) fn separate_reused_camt_refs(
         // identical booking next to it is another one (#2493), as is one naming another
         // counterparty IBAN or SEPA reference.
         let payee = squash(&stored_row.counterparty);
+        // The fallback never takes a booking naming another payee (#2539). A missing payee, or one
+        // with mojibake on either side, does not count as another one.
+        let other_payee = |t: &RemoteTransaction| {
+            let theirs = squash(&t.counterparty);
+            !payee.is_empty()
+                && !theirs.is_empty()
+                && theirs != payee
+                && crate::text::is_clean(&stored_row.counterparty)
+                && crate::text::is_clean(&t.counterparty)
+        };
         let found = |same_payee: bool| {
             transactions.iter().zip(&was_camt).find_map(|(t, camt)| {
                 (!camt
@@ -446,7 +461,7 @@ pub(super) fn separate_reused_camt_refs(
                         .iter()
                         .any(|(a, id, _)| a == account_ref && id == &t.external_id)
                     && !Content::of(&t.booking_date, t.amount_cents, &t.purpose).differs(row)
-                    && (!same_payee || squash(&t.counterparty) == payee)
+                    && (squash(&t.counterparty) == payee || (!same_payee && !other_payee(t)))
                     && !stored_row.ids.conflict(&Ids::of(t)))
                 .then(|| t.external_id.clone())
             })
@@ -474,13 +489,13 @@ pub(super) fn separate_reused_camt_refs(
         };
         // An edited row's purpose no longer narrows the loose fit to its booking: any payee's
         // booking of the day would do, so an adopted row takes its best fit first.
-        let id = found(true).or_else(|| {
-            if stored_row.edited {
-                adopted_by().or_else(|| found(false))
-            } else {
-                found(false).or_else(adopted_by)
-            }
-        });
+        let id = if strict {
+            found(true)
+        } else if stored_row.edited {
+            adopted_by().or_else(|| found(false))
+        } else {
+            found(false).or_else(adopted_by)
+        };
         if let Some(id) = id {
             reclaimed.push((account_ref.clone(), id, camt_id.clone()));
         }

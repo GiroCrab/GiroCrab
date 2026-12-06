@@ -668,6 +668,67 @@ fn reference_goes_back_to_the_stored_payee_not_the_first_fit() {
     assert_eq!(ext_ids(&v).len(), 3);
 }
 
+fn rows_of(v: &Vault, date: &str, payee: &str) -> i64 {
+    v.db()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM transactions WHERE booking_date = ?1 AND counterparty = ?2",
+            [date, payee],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// #2539: without a booking of the stored payee, the fallback must not hand the reference to a
+/// booking naming another payee; that booking is stored on its own.
+#[test]
+fn fallback_does_not_give_the_reference_to_another_payee() {
+    let (v, conn) = setup();
+    let rent = |date: &str, payee: &str, id: &str| RemoteTransaction {
+        purpose: "Miete".into(),
+        external_id: id.into(),
+        ..tx(date, -90_000, payee)
+    };
+    let dec = rent("2026-12-01", "Vermieter", "camt:REF1");
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![dec])).unwrap();
+    let mut other = rent("2026-12-01", "Falscher", "");
+    other.external_id = other.content_id(0);
+    let back = vec![rent("2026-11-01", "Vermieter", "camt:REF1"), other];
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(back)).unwrap();
+    assert_eq!(rows_of(&v, "2026-12-01", "Falscher"), 1);
+    assert_eq!(rows_of(&v, "2026-12-01", "Vermieter"), 1);
+    assert_eq!(ext_ids(&v).len(), 3);
+}
+
+/// #2539: an earlier displaced row without a payee must not take, by its fallback, the booking
+/// a later displaced row was paid to.
+#[test]
+fn payee_pass_runs_for_every_displaced_row_before_a_fallback() {
+    let (v, conn) = setup();
+    let rent = |date: &str, payee: &str, id: &str| RemoteTransaction {
+        purpose: "Miete".into(),
+        external_id: id.into(),
+        ..tx(date, -90_000, payee)
+    };
+    let first = vec![
+        rent("2026-12-01", "", "camt:REF1"),
+        rent("2026-12-01", "Vermieter", "camt:REF2"),
+    ];
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(first)).unwrap();
+    // reaching back: November takes both references, December's rent comes once without one
+    let mut dec = rent("2026-12-01", "Vermieter", "");
+    dec.external_id = dec.content_id(0);
+    let back = vec![
+        rent("2026-11-01", "", "camt:REF1"),
+        rent("2026-11-02", "Vermieter", "camt:REF2"),
+        dec,
+    ];
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(back)).unwrap();
+    // the rent goes back to its own row; the row without a payee is not filled with it
+    assert_eq!(rows_of(&v, "2026-12-01", "Vermieter"), 1);
+    assert_eq!(ext_ids(&v).len(), 4);
+}
+
 #[test]
 fn reference_comes_back_although_another_account_separated_the_same_content() {
     let (v, conn) = setup();
