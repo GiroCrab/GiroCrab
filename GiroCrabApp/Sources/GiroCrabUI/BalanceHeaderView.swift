@@ -287,6 +287,10 @@ struct StreamHeaderCard: View {
                 LoanProgressCard(account: a, compact: true)
             }
 
+            if !compactHeader, let a = account, a.kind == .savings, model.savingsInfo(a.id) != nil {
+                SavingsInterestCard(account: a, compact: true)
+            }
+
             if model.isOrderSelection {
                 // pure order selection (single account, group of order accounts):
                 // evidence tiles instead of chart and money KPIs (#337); like the

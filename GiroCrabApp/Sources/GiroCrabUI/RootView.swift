@@ -802,6 +802,7 @@ struct MainSplitView: View {
         .accountGroupDialogs($model.groupDialog)
         .newCategoryDialog()
         .manualLoanSheets(model)
+        .savingsInterestSheets(model)
         .openingBalanceSheet(model)
         .offlineAccountSheets(model)
         .cryptoHoldingSheets(model)

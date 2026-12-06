@@ -118,12 +118,15 @@ extension AppModel {
     /// "Neues Offline-Konto …": the account belongs in the own vault, not the demo (#487).
     func createOfflineAccount(name: String, note: String, openingCents: Int64,
                               kind: AccountKind = .cash, currency: String = OfflineAccountOptions.defaultCurrency,
-                              originalLoanCents: Int64? = nil) {
+                              originalLoanCents: Int64? = nil, savingsSetup: SavingsSetup? = nil) {
         runInOwnVault { [self] in
             guard let vault else { return }
             do {
                 let id: Int64
-                if let originalLoanCents {
+                if let savingsSetup {
+                    id = try vault.createSavingsAccount(name: name, currency: currency,
+                                                        openingCents: openingCents, setup: savingsSetup)
+                } else if let originalLoanCents {
                     id = try vault.createOfflineLoan(name: name, currency: currency,
                                                     originalCents: originalLoanCents, remainingCents: openingCents)
                 } else {
@@ -135,6 +138,7 @@ extension AppModel {
                     runCore { try vault.setAccountNote(accountId: id, note: note) }
                 }
                 reloadAccounts()
+                reloadSavings()
                 sidebarSelection = .account(id)
             } catch {
                 errorMessage = describe(error)
@@ -225,6 +229,7 @@ struct OfflineAccountMenuItems: View {
         if model.isOffline(account.id), !account.isArchived {
             Button("Neue Buchung …", systemImage: "plus") { model.openManualBooking(accountId: account.id) }
             Button("Saldo korrigieren …", systemImage: "equal.circle") { model.openBalanceCorrection(account.id) }
+            SavingsAccountMenuItems(account: account)
         }
     }
 }
@@ -435,6 +440,10 @@ struct OfflineAccountSheet: View {
     @State private var kind: AccountKind = .cash
     @State private var currency = OfflineAccountOptions.defaultCurrency
     @State private var customCurrency = ""
+    @State private var interestEnabled = false
+    @State private var interestRateText = ""
+    @State private var interestInterval: SavingsInterval = .monthly
+    @State private var interestStart = Date()
 
     /// An empty field is a starting balance of 0; a typo is not.
     private var openingCents: Int64? {
@@ -453,6 +462,17 @@ struct OfflineAccountSheet: View {
 
     private var canCreateAccount: Bool {
         openingCents != nil && chosenCurrency != nil && (kind != .loan || originalLoanCents != nil)
+            && (kind != .savings || !interestEnabled || savingsSetup != nil)
+    }
+
+    /// Automatic interest as the user entered it; `nil` while it is off or not usable.
+    private var savingsSetup: SavingsSetup? {
+        guard kind == .savings, interestEnabled else { return nil }
+        let trimmed = interestRateText.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, let ppm = PercentText.ppm(trimmed), (0...1_000_000).contains(ppm) else {
+            return nil
+        }
+        return SavingsSetup(ratePpm: ppm, interval: interestInterval, startDate: DateText.iso(interestStart))
     }
 
     private var chosenCurrency: String? {
@@ -492,6 +512,19 @@ struct OfflineAccountSheet: View {
                         .multilineTextAlignment(.trailing)
                         .sensitive(.amounts)
                 }
+                if kind == .savings {
+                    Toggle("Zinsen automatisch gutschreiben", isOn: $interestEnabled)
+                    if interestEnabled {
+                        TextField("Zinssatz p. a. in %", text: $interestRateText, prompt: Text("z. B. 3,5"))
+                            .multilineTextAlignment(.trailing)
+                        Picker("Gutschrift", selection: $interestInterval) {
+                            Text("Monatlich").tag(SavingsInterval.monthly)
+                            Text("Vierteljährlich").tag(SavingsInterval.quarterly)
+                            Text("Jährlich").tag(SavingsInterval.yearly)
+                        }
+                        DatePicker("Zinsen ab", selection: $interestStart, displayedComponents: .date)
+                    }
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Konto-Notiz")
                     TextEditor(text: $note)
@@ -509,7 +542,8 @@ struct OfflineAccountSheet: View {
                         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
                         model.createOfflineAccount(name: trimmed.isEmpty ? OfflineAccountOptions.title(kind) : name,
                                                    note: note, openingCents: cents, kind: kind, currency: code,
-                                                   originalLoanCents: originalLoanCents)
+                                                   originalLoanCents: originalLoanCents,
+                                                   savingsSetup: savingsSetup)
                         dismiss()
                     }
                 }

@@ -114,6 +114,8 @@
 //!   payment, end of the fixed-rate period), stamped by `updated_ms`.
 //! - 60: amount still available on a card as the bank reports it (#2626):
 //!   `accounts.available_credit_cents`, device-local.
+//! - 61: automatic interest for offline savings accounts (#1785): `savings_terms`
+//!   (rate, interval, start date; newest edit wins on merge).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -190,6 +192,7 @@ const STEPS: &[Step] = &[
     Step::Hook(crate::connectors::merge_coded_duplicates), // 58: repair (#2610)
     Step::Sql(crate::loans::conditions::SCHEMA), // 59 (#2247)
     Step::Hook(account_available_credit), // 60 (#2626)
+    Step::Sql(crate::savings::SCHEMA), // 61: automatic interest for offline savings accounts (#1785)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1465,7 +1468,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 60);
+        assert_eq!(SCHEMA_VERSION, 61);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose

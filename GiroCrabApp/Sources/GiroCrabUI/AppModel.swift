@@ -41,6 +41,8 @@ public final class AppModel {
     var depotTab: DepotTab = .positions
     /// Manual loans (GitHub #36), see ManualLoansUI.swift.
     @ObservationIgnored let loanStore = ManualLoanStore()
+    /// Automatic interest for offline savings accounts (#1785), see SavingsInterestUI.swift.
+    @ObservationIgnored let savingsStore = SavingsStore()
     /// Sachwerte (GitHub #87), see TangibleAssetsUI.swift.
     @ObservationIgnored let assetStore = AssetStore()
     /// Crypto holdings (#1836), see CryptoHoldingsUI.swift.
@@ -1601,6 +1603,7 @@ public final class AppModel {
         selectedBookingID = nil
         selectAllAccountsForReloadAll()
         reloadAll()
+        bookDueSavingsInterest()
         // Sachwerte: the demo's gold items load real prices from the API
         refreshAssetPrices()
         #if os(macOS)
@@ -2125,6 +2128,7 @@ public final class AppModel {
             self.adoptPopulatedOwnVaultIfDeferred()
         } else if self.vault === v {
             self.reloadAllInBackground()
+            self.bookDueSavingsInterest()
         }
         return ran
     }
@@ -2166,6 +2170,7 @@ public final class AppModel {
         vaultState = .open
         selectedBookingID = bookings.first?.id
         startAutoSync()
+        bookDueSavingsInterest()
         reconcileEnableBankingKey()
         writeSuggestionEvalIfAsked()
     }

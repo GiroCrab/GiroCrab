@@ -2103,6 +2103,17 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Zinsbindung darf nicht vor dem Start enden." => {
             "The fixed rate can't end before the start."
         }
+        // ---------------------------------------------- savings.rs (#1785)
+        "Der Zinssatz muss zwischen 0 und 100 % liegen." => {
+            "The interest rate must be between 0 and 100 %."
+        }
+        "Ungültiges Startdatum." => "Invalid start date.",
+        "Zinskonto {0}" => "savings account {0}",
+        "Zinsen lassen sich nur für eigene Tagesgeldkonten ohne Bankanbindung einrichten." => {
+            "Interest can only be set up for your own savings accounts without a bank connection."
+        }
+        "Zinsgutschrift" => "Interest credit",
+        "Zinsen auf das Guthaben" => "Interest on the balance",
         "Darlehen {0}" => "loan {0}",
         "Teilbuchung {0}" => "split part {0}",
         "Bitte eine Teilbuchung angeben." => "Please specify a split part.",

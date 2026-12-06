@@ -74,7 +74,7 @@ final class AccountGroupsTests: XCTestCase {
         XCTAssertEqual(groups.count, 4)
         XCTAssertEqual(groups.map(\.sfSymbol), ["person", "chart.pie", "house", "shippingbox"])
         XCTAssertNil(ungrouped, "every demo account is in a group")
-        XCTAssertEqual(model.allAccounts.count, 15)
+        XCTAssertEqual(model.allAccounts.count, 16)
         assertConsistent()
     }
 
@@ -431,7 +431,7 @@ final class AccountGroupsTests: XCTestCase {
         model.deleteUserGroup(g)
         XCTAssertNil(model.userGroups.first { $0.uuid == g.uuid })
         XCTAssertEqual(Set(ungrouped?.accounts.map(\.id) ?? []), Set(ids), "accounts go to 'Ohne Gruppe'")
-        XCTAssertEqual(model.allAccounts.count, 15, "no account deleted")
+        XCTAssertEqual(model.allAccounts.count, 16, "no account deleted")
         XCTAssertEqual(model.sidebarSelection, .allAccounts, "selection leaves the deleted group")
         XCTAssertNotNil(model.toast)
         assertConsistent()
@@ -440,7 +440,7 @@ final class AccountGroupsTests: XCTestCase {
     func testDeleteAllGroupsThenGroupAgain() throws {
         for g in groups { model.deleteUserGroup(g) }
         XCTAssertTrue(groups.isEmpty)
-        XCTAssertEqual(ungrouped?.accounts.count, 15)
+        XCTAssertEqual(ungrouped?.accounts.count, 16)
         XCTAssertFalse(model.hasUserGroups)
         XCTAssertEqual(model.accountView, .byKind, "no groups left → 'Nach Kontoart' by default")
         let uuid = try XCTUnwrap(model.createUserGroup(name: "Alles", moving: try account(.checking).id))
@@ -569,7 +569,7 @@ final class AccountGroupsTests: XCTestCase {
             assertConsistent()
             if model.errorMessage != nil { XCTFail("step \(step): \(model.errorMessage!)"); return }
         }
-        XCTAssertEqual(model.allAccounts.count, 15)
+        XCTAssertEqual(model.allAccounts.count, 16)
         let excluded = model.allAccounts.filter { !$0.inTotal }.map(\.id)
         XCTAssertTrue(model.liquidAccounts.allSatisfy { !excluded.contains($0.id) })
     }

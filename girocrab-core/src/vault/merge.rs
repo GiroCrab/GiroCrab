@@ -66,6 +66,7 @@ impl Vault {
         // linked receipts (by uuid, newest edit wins), after the bookings they hang on
         st.documents_updated = crate::document_links::merge_attached(&tx, &acc_map, &booking_map)?;
         crate::loans::merge_attached(&tx, &acc_map)?;
+        crate::savings::merge_attached(&tx, &acc_map)?;
         crate::opening_balance::merge_attached(&tx, &acc_map)?;
         crate::assets::merge_attached(&tx, &acc_map)?;
         crate::crypto::merge_attached(&tx, &acc_map)?;

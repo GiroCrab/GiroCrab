@@ -40,7 +40,7 @@ final class OfflineAccountsTests: XCTestCase {
     }
 
     func testOnlyAccountsWithoutBankConnectionTakeBookings() {
-        XCTAssertEqual(model.offlineAccounts.map(\.name), ["Bargeld"])
+        XCTAssertEqual(model.offlineAccounts.map(\.name).sorted(), ["Bargeld", "Notgroschen"])
         XCTAssertTrue(model.isOffline(cash.id))
         let giro = model.allAccounts.first { $0.name == "Musterbank Girokonto" }!
         XCTAssertFalse(model.isOffline(giro.id))
