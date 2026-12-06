@@ -568,7 +568,7 @@ private fun DocumentSection(bookingId: String) {
     }
 }
 
-private class SplitDraft(categoryId: String?, amount: String, note: String) {
+private class SplitDraft(categoryId: String?, amount: String, note: String, val uuid: String = "") {
     var amount by mutableStateOf(amount)
     var note by mutableStateOf(note)
     var categoryId2 by mutableStateOf(categoryId)
@@ -584,7 +584,9 @@ private fun SplitEditor(
 ) {
     val rows = remember(booking.id) {
         mutableStateListOf<SplitDraft>().apply {
-            booking.splits.forEach { add(SplitDraft(it.categoryId, centsToInput(it.amountCents), it.note)) }
+            booking.splits.forEach {
+                add(SplitDraft(it.categoryId, centsToInput(it.amountCents), it.note, it.uuid))
+            }
         }
     }
     val parsed = rows.map { parseCents(it.amount) }
@@ -660,7 +662,13 @@ private fun SplitEditor(
             Button(
                 enabled = canSave,
                 onClick = {
-                    onSave(rows.mapIndexed { i, r -> SplitPart(r.categoryId2, parsed[i] ?: 0L, r.note.trim()) })
+                    // `uuid` der bestehenden Teile geht mit: der Kern hält daran Verknüpfungen fest
+                    // (z. B. Erstattungen), ein neuer Teil hat eine leere.
+                    onSave(
+                        rows.mapIndexed { i, r ->
+                            SplitPart(r.categoryId2, parsed[i] ?: 0L, r.note.trim(), r.uuid)
+                        },
+                    )
                 },
             ) { Text("Aufteilung speichern") }
             if (booking.splits.isNotEmpty() || rows.isNotEmpty()) {
