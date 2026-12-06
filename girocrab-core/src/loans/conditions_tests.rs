@@ -278,7 +278,7 @@ fn merge_takes_over_terms_for_new_and_existing_accounts() {
 
 #[test]
 fn newer_terms_win_in_both_directions() {
-    let (a, _pa) = temp_vault();
+    let (a, pa) = temp_vault();
     let (b, pb) = temp_vault();
     let (ida, idb) = (bank_loan(&a), bank_loan(&b));
     a.set_loan_conditions(ida, terms()).unwrap();
@@ -290,7 +290,15 @@ fn newer_terms_win_in_both_directions() {
     assert_eq!(a.loan_conditions(ida).unwrap(), other_terms());
     assert_eq!(stamp(&a, ida), 200);
 
-    // B keeps its newer row when it merges A's older one
+    // B <- A: B keeps its newer row, so both sides are equal afterwards
+    merge(&b, &pa);
+    assert_eq!(
+        b.loan_conditions(idb).unwrap(),
+        a.loan_conditions(ida).unwrap()
+    );
+    assert_eq!(stamp(&b, idb), stamp(&a, ida));
+
+    // B keeps its newer row when it merges a third vault's older one
     let (c, pc) = temp_vault();
     let idc = bank_loan(&c);
     c.set_loan_conditions(idc, terms()).unwrap();
@@ -298,6 +306,23 @@ fn newer_terms_win_in_both_directions() {
     merge(&b, &pc);
     assert_eq!(b.loan_conditions(idb).unwrap(), other_terms());
     assert_eq!(stamp(&b, idb), 200);
+}
+
+#[test]
+fn same_stamp_with_different_values_keeps_each_sides_own_row() {
+    let (a, pa) = temp_vault();
+    let (b, pb) = temp_vault();
+    let (ida, idb) = (bank_loan(&a), bank_loan(&b));
+    a.set_loan_conditions(ida, terms()).unwrap();
+    b.set_loan_conditions(idb, other_terms()).unwrap();
+    set_stamp(&a, ida, 100);
+    set_stamp(&b, idb, 100);
+
+    merge(&a, &pb);
+    merge(&b, &pa);
+    assert_eq!(a.loan_conditions(ida).unwrap(), terms());
+    assert_eq!(b.loan_conditions(idb).unwrap(), other_terms());
+    assert_eq!((stamp(&a, ida), stamp(&b, idb)), (100, 100));
 }
 
 #[test]
