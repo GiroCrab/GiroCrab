@@ -44,6 +44,46 @@ final class DepotCoverageTests: XCTestCase {
         XCTAssertTrue(DepotCoverageText.gap(gap).hasSuffix(String(localized: "1 Tag fehlt")))
     }
 
+    func testAxisStartsAtAPositionThatBeginsBeforeTheFirstTotal() throws {
+        var d = depot(first: "2026-07-01", last: "2026-12-06", today: "2026-12-06")
+        d.positions = [PositionCoverage(position: "X", name: "X", currency: "EUR", foreignCurrency: false, held: true,
+                                        sold: false, firstDate: "2026-03-01", lastDate: "2026-12-06", days: 10, stale: false,
+                                        spans: [], gaps: [])]
+        XCTAssertEqual(try XCTUnwrap(CoverageAxis([d])).startText, "2026-03-01")
+        // a depot with positions only (no total yet) still has an axis
+        var p = depot(first: "", last: "", today: "2026-12-06")
+        p.positions = d.positions
+        XCTAssertEqual(try XCTUnwrap(CoverageAxis([p])).startText, "2026-03-01")
+    }
+
+    func testAMarkOnTheLastAxisDayStaysInsideTheLine() {
+        let end = CoverageTimeline.mark(1, 1, width: 200, minWidth: 3)
+        XCTAssertEqual(end.width, 3)
+        XCTAssertEqual(end.x, 197)
+        // interior spans keep their place
+        let inner = CoverageTimeline.mark(0.25, 0.5, width: 200, minWidth: 3)
+        XCTAssertEqual(inner.x, 50)
+        XCTAssertEqual(inner.width, 50)
+        // a line narrower than the minimum
+        XCTAssertEqual(CoverageTimeline.mark(1, 1, width: 2, minWidth: 3).x, 0)
+    }
+
+    func testCoverageDepotsIncludeForeignCurrencyDepots() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let base = try XCTUnwrap(model.allAccounts.first { $0.kind == .brokerage && $0.archivedUnix == nil })
+        var usd = base
+        usd.id = 9_001
+        usd.currency = "USD"
+        var archived = base
+        archived.id = 9_002
+        archived.archivedUnix = 1
+        let ids = WealthSummary.coverageDepotIds([base, usd, archived], tangibleIds: [])
+        XCTAssertEqual(ids, [base.id, 9_001])
+        // the money totals still leave the foreign currency out
+        XCTAssertEqual(WealthSummary(accounts: [usd]).depots, [])
+        XCTAssertEqual(WealthSummary.coverageDepotIds([base], tangibleIds: [base.id]), [])
+    }
+
     func testDemoCoverageComesFromTheCore() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let all = try await model.vaultOffMain { try $0.depotHistoryCoverage(accountIds: []) } ?? []

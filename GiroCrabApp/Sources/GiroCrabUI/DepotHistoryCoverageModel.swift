@@ -4,13 +4,14 @@ import GiroCrabCore
 #if os(macOS)
 
 /// The shared time axis of the "Datenlage" sheet: every timeline of every depot uses the same
-/// start (the earliest first day of any depot) and end (today), so the rows can be compared.
+/// start (the earliest first day of any depot or position) and end (today), so the rows can be compared.
 struct CoverageAxis: Equatable {
     let start: Date
     let end: Date
 
     init?(_ depots: [DepotCoverage]) {
-        let firsts = depots.compactMap { DateText.date($0.firstDate) }
+        // a position can start before the first depot total (its rows come without a total)
+        let firsts = depots.flatMap { [$0.firstDate] + $0.positions.map(\.firstDate) }.compactMap { DateText.date($0) }
         guard let start = firsts.min(), let today = depots.lazy.compactMap({ DateText.date($0.today) }).first
         else { return nil }
         // a depot whose last day is after "today" (clock skew) still fits
@@ -115,16 +116,20 @@ final class DepotHistoryCoverageModel {
     }
 
     private(set) var load = Load.loading
+    /// The newest request: an older one (a retry, a reload that was overtaken) publishes nothing.
+    private var generation = 0
 
     func reload(model: AppModel, accountIds: [Int64]) async {
+        generation += 1
+        let mine = generation
         load = .loading
         do {
             let result = try await model.vaultOffMain { try $0.depotHistoryCoverage(accountIds: accountIds) }
             // nil: locked or swapped meanwhile
-            guard !Task.isCancelled, let result else { return }
+            guard !Task.isCancelled, mine == generation, let result else { return }
             load = .loaded(result)
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, mine == generation else { return }
             load = .failed(describe(error))
         }
     }

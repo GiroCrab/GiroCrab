@@ -47,6 +47,12 @@ struct WealthSummary: Equatable {
         }
     }
 
+    /// The depots the history coverage can show: every active securities depot, in any currency
+    /// (the foreign-currency note above only keeps their amounts out of the totals).
+    static func coverageDepotIds(_ accounts: [Account], tangibleIds: Set<Int64> = []) -> [Int64] {
+        accounts.filter { $0.kind == .brokerage && $0.archivedUnix == nil && !tangibleIds.contains($0.id) }.map(\.id)
+    }
+
     func accounts(_ b: WealthBucket) -> [Account] { buckets[b] ?? [] }
     func cents(_ b: WealthBucket) -> Int64 { accounts(b).reduce(0) { $0 + $1.balanceCents } }
 
@@ -295,6 +301,9 @@ struct WealthView: View {
     private var allSummary: WealthSummary {
         WealthSummary(accounts: model.allAccounts, tangibleIds: Set(model.allAccounts.map(\.id).filter { model.isTangible($0) }))
     }
+    private var coverageDepotIds: [Int64] {
+        WealthSummary.coverageDepotIds(model.allAccounts, tangibleIds: Set(model.allAccounts.map(\.id).filter { model.isTangible($0) }))
+    }
     private var ownerOptions: [WealthOwnerFilter] {
         WealthOwnerFilter.options(for: WealthBucket.allCases.flatMap { allSummary.accounts($0) })
     }
@@ -439,7 +448,7 @@ struct WealthView: View {
         // loaded for all owners: switching the owner filters what is already there
         .task(id: positionsKey(allSummary) + ":\(model.assetClassificationVersion)") { await loadPositions(allSummary.depots, tangibles: allSummary.tangibles) }
         #if os(macOS)
-        .capturableSheet(isPresented: $coverageShown) { DepotHistoryCoverageSheet(accountIds: allSummary.depots.map(\.id)).environment(model) }
+        .capturableSheet(isPresented: $coverageShown) { DepotHistoryCoverageSheet(accountIds: coverageDepotIds).environment(model) }
         #endif
         .capturableSheet(item: $editingClassification) { request in AssetClassificationSheet(request: request).environment(model) }
         .task(id: historyKey(s)) { await loadHistory(s.cash.map(\.id)) }
@@ -599,7 +608,7 @@ struct WealthView: View {
                 HStack(spacing: 12) {
                     PeriodMenuButton(forDepot: true)
                     #if os(macOS)
-                    if !s.depots.isEmpty { Button { coverageShown = true } label: {
+                    if !coverageDepotIds.isEmpty { Button { coverageShown = true } label: {
                         Label("Datenlage …", systemImage: "calendar.badge.checkmark").lineLimit(1)
                     }
                     .buttonStyle(.borderless)

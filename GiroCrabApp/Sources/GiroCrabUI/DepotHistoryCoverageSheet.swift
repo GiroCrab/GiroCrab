@@ -248,6 +248,14 @@ struct CoverageTimeline: View {
     let gaps: [CoverageGap]
     let tint: Color
 
+    /// Offset and width of a span from `a` to `b` (0 … 1) on a line `width` wide. A span is at least
+    /// `minWidth` wide and stays inside the line: one on the last axis day would otherwise start at
+    /// the right edge and be clipped away.
+    static func mark(_ a: Double, _ b: Double, width: Double, minWidth: Double) -> (x: Double, width: Double) {
+        let w = min(width, max(minWidth, width * (b - a)))
+        return (min(width * a, width - w), w)
+    }
+
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width
@@ -255,16 +263,16 @@ struct CoverageTimeline: View {
                 Capsule().fill(Theme.secondary.opacity(0.14))
                 if let axis {
                     ForEach(Array(spans.enumerated()), id: \.offset) { _, s in
-                        let a = axis.fraction(s.from), b = axis.fraction(s.to)
+                        let m = Self.mark(axis.fraction(s.from), axis.fraction(s.to), width: w, minWidth: 3)
                         RoundedRectangle(cornerRadius: 2).fill(tint)
-                            .frame(width: max(3, w * (b - a)))
-                            .offset(x: w * a)
+                            .frame(width: m.width)
+                            .offset(x: m.x)
                     }
                     ForEach(Array(gaps.enumerated()), id: \.offset) { _, g in
-                        let a = axis.fraction(g.from), b = axis.fraction(g.to)
+                        let m = Self.mark(axis.fraction(g.from), axis.fraction(g.to), width: w, minWidth: 2)
                         Rectangle().fill(Theme.warning)
-                            .frame(width: max(2, w * (b - a)))
-                            .offset(x: w * a)
+                            .frame(width: m.width)
+                            .offset(x: m.x)
                     }
                 }
             }
