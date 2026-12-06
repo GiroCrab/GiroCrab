@@ -976,14 +976,18 @@ fn split_booking_lists_its_parts_with_their_flows() {
         })
         .unwrap();
     v.set_split_part_loan(b.id, first, Some(loan)).unwrap();
-    let first_flow = |accounts: &[i64]| {
+    // every scope write empties the class cache: warm it after the write, if at all
+    let first_flow = |accounts: &[i64], warm: bool| {
         share(&v, accounts, |_| {});
+        if warm {
+            v.booking_classes(&v.db().unwrap()).unwrap();
+        }
+        let cached = v.cached_booking_classes(&v.db().unwrap()).is_some();
+        assert_eq!(cached, warm);
         row(json!({ "account_ids": [giro] }))["parts"][0]["flow"].clone()
     };
-    assert!(v.cached_booking_classes(&v.db().unwrap()).is_none());
-    assert_eq!(first_flow(&[giro]), "transfer");
-    assert_eq!(first_flow(&[giro, loan]), "loan");
-    v.booking_classes(&v.db().unwrap()).unwrap();
-    assert_eq!(first_flow(&[giro]), "transfer");
-    assert_eq!(first_flow(&[giro, loan]), "loan");
+    for warm in [false, true] {
+        assert_eq!(first_flow(&[giro], warm), "transfer", "warm: {warm}");
+        assert_eq!(first_flow(&[giro, loan], warm), "loan", "warm: {warm}");
+    }
 }
