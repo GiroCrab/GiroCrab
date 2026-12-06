@@ -269,7 +269,7 @@ extern "C" fn remove_held_lock_files() {
 }
 
 #[cfg(unix)]
-fn remove_held_lock_files_where(select: impl Fn(&std::path::Path) -> bool) {
+pub(crate) fn remove_held_lock_files_where(select: impl Fn(&std::path::Path) -> bool) {
     // `try_lock`: another thread may hold the mutex at exit; never block the quit.
     if let Ok(held) = HELD_LOCKS.try_lock() {
         for path in held.iter().flatten().filter(|p| select(p)) {
@@ -1138,26 +1138,6 @@ mod lock_tests {
         );
         drop(second);
         assert!(!lock_file.exists());
-    }
-
-    /// #2670: quitting the app does not drop its vault; the exit handler removes the file.
-    #[cfg(unix)]
-    #[test]
-    fn exit_handler_removes_lock_file_of_open_vault() {
-        let dir = crate::test_support::TempDir::new("gc-vault-lock-exit");
-        let path: String = dir.join("own.girocrab").to_string_lossy().into();
-        let lock_file = dir.join("own.girocrab.lock");
-
-        let vault = Vault::open(path, vec![7u8; 32]).unwrap();
-        assert!(lock_file.exists());
-        // only this test's file: the other lock tests run in parallel
-        let canonical = std::fs::canonicalize(&lock_file).unwrap();
-        super::remove_held_lock_files_where(|p| p == canonical);
-        assert!(
-            !lock_file.exists(),
-            "exit handler must remove the lock file"
-        );
-        drop(vault);
     }
 
     #[test]
