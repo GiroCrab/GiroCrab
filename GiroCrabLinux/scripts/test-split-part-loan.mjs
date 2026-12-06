@@ -1,5 +1,6 @@
 // Loan links of split parts in the Linux app (#2345): assigning updates the shown copies at
-// once, and removing a split checks the stored links, not the copy the sheet opened with.
+// once and can be undone, and removing a split checks the stored links, not the copy the sheet
+// opened with.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -29,8 +30,10 @@ function assignContext(listed) {
     const s = {
         bookings: listed ? [b] : [], stickyBooking: b, toast: "", calls: [],
         qsTr: t => ({ arg(x) { return qsTrArg(t, x) } }),
-        run: fn => fn(), core(name, args) { s.calls.push([name, args]) },
-        UndoManager: { register() {} },
+        // like AppModel.run: a core error is shown and yields undefined
+        run(fn) { try { return fn() } catch (e) { s.shownError = e.message; return undefined } },
+        core(name, args) { if (s.failCore) throw new Error("refused"); s.calls.push([name, args]) },
+        UndoManager: { register(name, fn) { s.undo = fn } },
         manualLoan: id => id === 3 ? { setup: { name: "Haus" } } : null,
         rebuildStream() { s.rebuilt = true },
         reloadAccounts() {}, reloadLoansNow() {}, reloadBookings() { s.reloadSaw = s.stickyBooking },
@@ -64,6 +67,38 @@ test("unlinking a part clears the shown loan name too", () => {
     vm.runInContext("assignPartLoan(null, stickyBooking.parts[0], stickyBooking)", s);
     assert.equal(s.stickyBooking.parts[0].loan_account_id, null);
     assert.equal(s.stickyBooking.parts[0].loan_account_name, "");
+});
+
+test("undo puts the part's previous loan back, in the core and in the shown copies", () => {
+    const { s, b } = assignContext(true);
+    vm.runInContext("assignPartLoan(3, b.parts[1], b)", Object.assign(s, { b }));
+    s.undo();
+    assert.equal(JSON.stringify(s.calls[1]), JSON.stringify(["set_split_part_loan", { transaction_id: 7, part_uuid: "b", loan_account_id: null }]));
+    for (const copy of [s.stickyBooking, s.bookings[0]]) {
+        assert.equal(copy.parts[1].loan_account_id, null);
+        assert.equal(copy.parts[1].loan_account_name, "");
+    }
+    s.undo();   // redo
+    assert.equal(s.calls[2][1].loan_account_id, 3);
+    assert.equal(s.stickyBooking.parts[1].loan_account_id, 3);
+});
+
+test("a refused assignment changes nothing shown and registers no undo", () => {
+    const { s, b } = assignContext(true);
+    s.failCore = true;
+    s.reloadSaw = "none";
+    vm.runInContext("assignPartLoan(3, b.parts[1], b)", Object.assign(s, { b }));
+    assert.equal(s.shownError, "refused");
+    assert.equal(s.undo, undefined);
+    assert.equal(s.reloadSaw, "none");
+    assert.equal(s.toast, "");
+    assert.equal(s.stickyBooking.parts[1].loan_account_id, null);
+    assert.equal(s.bookings[0].parts[1].loan_account_id, null);
+});
+
+test("the toast, which names the part and the loan, is covered in reports and privacy mode", () => {
+    const main = readFileSync(new URL("../qml/Main.qml", import.meta.url), "utf8");
+    assert.match(main, /Text \{ text: AppModel\.toast;[^\n]*Sensitive \{\} \}/);
 });
 
 const removeClick = bodyAfter('text: qsTr("Aufteilung aufheben")\n                palette.buttonText: Theme.negative\n                onClicked:', sheet);
