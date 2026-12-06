@@ -1,5 +1,9 @@
 package de.girocrab.app.model
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.annotation.MainThread
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import de.girocrab.app.security.OwnVault
@@ -13,6 +17,8 @@ import de.girocrab.app.security.TransferRun
 import de.girocrab.app.security.TransferStep
 import de.girocrab.app.security.TransferUnknown
 import de.girocrab.app.ui.screens.SepaTransferDraft
+import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -115,6 +121,12 @@ data class AppUiState(
     val totalBalanceCents get() = data.accounts.filter { it.id in scopedAccountIds }.sumOf { it.balanceCents }
 }
 
+data class BackupUiState(
+    val busy: Boolean = false,
+    val problem: String? = null,
+    val restoreFileName: String? = null,
+)
+
 class AppViewModel(
     private val core: CoreBridge = DefaultCoreBridge(),
     /** Wo Tresorarbeit läuft (nativ, nicht auf dem Main-Thread). Tests geben hier einen eigenen Thread. */
@@ -122,6 +134,14 @@ class AppViewModel(
 ) : ViewModel() {
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
+
+    private val _backup = MutableStateFlow(BackupUiState())
+    val backup: StateFlow<BackupUiState> = _backup.asStateFlow()
+
+    // Activity results can arrive after a rotation. Keep the password in memory until consumed.
+    private var pendingExportPassword: String? = null
+    private var awaitingRestoreDocument = false
+    private var pendingRestoreFile: File? = null
 
     /** The demo load in flight; tests wait for it instead of guessing at timing. */
     var demoLoad: Job? = null
@@ -344,13 +364,9 @@ class AppViewModel(
         }
     }
 
-    /**
-     * Flushes the core's WAL into the vault file. Required before the file is copied as a backup:
-     * with the handle open ([ownVault]) committed frames can still sit in `-wal`, and a plain file
-     * copy would silently miss them. Returns null on success, else the message to show.
-     */
-    fun checkpointVault(): String? {
-        val vault = ownVault ?: return "Kein Tresor geöffnet — Sicherung nicht erstellt."
+    /** Flushes committed WAL frames before exporting, so the copy includes recent changes. */
+    internal fun checkpointVault(vault: OwnVault? = ownVault): String? {
+        if (vault == null) return "Kein Tresor geöffnet — Sicherung nicht erstellt."
         return try {
             vault.checkpoint()
             null
@@ -360,58 +376,175 @@ class AppViewModel(
         }
     }
 
-    /**
-     * Writes a password-protected copy of the own vault (#2687).
-     *
-     * The encryption is the core's (`Vault::write_backup`), the same format the desktop clients
-     * write: only that way does the file open on another device with this password. A plain copy of
-     * the vault file is keyed by this device's Keystore key and is worthless once the device is gone.
-     *
-     * Runs off the caller's thread (PBKDF2 plus a full database copy are not instant). [onDone]
-     * arrives on Main with null on success, else the message for the dialog. The [Job] lets a test
-     * wait for the work instead of sleeping.
-     */
-    fun writeBackup(destPath: String, password: String, onDone: (String?) -> Unit): Job? {
-        val vault = ownVault ?: run {
-            onDone("Kein Tresor geöffnet — Sicherung nicht erstellt.")
+    // The Activity calls these on Main. Reserve the entire flow before showing either picker.
+    @MainThread
+    fun prepareBackupExport(password: String): Boolean {
+        if (!beginBackup()) return false
+        if (password.length < 8) {
+            finishBackup("Das Passwort muss mindestens 8 Zeichen lang sein.")
+            return false
+        }
+        pendingExportPassword = password
+        return true
+    }
+
+    @MainThread
+    fun prepareBackupRestore(): Boolean {
+        if (!beginBackup()) return false
+        awaitingRestoreDocument = true
+        return true
+    }
+
+    @MainThread
+    fun backupPickerUnavailable() {
+        pendingExportPassword = null
+        awaitingRestoreDocument = false
+        finishBackup("Die Dateiauswahl ist nicht verfügbar.")
+    }
+
+    @MainThread
+    fun finishBackupExport(uri: Uri?, app: Context): Job? {
+        val password = pendingExportPassword
+        pendingExportPassword = null
+        if (password == null) {
+            reportInterruptedPicker(uri)
             return null
         }
-        return viewModelScope.launch {
-            val problem = withContext(Dispatchers.IO) {
+        if (uri == null) {
+            finishBackup()
+            return null
+        }
+        val vault = ownVault ?: run {
+            finishBackup("Kein Tresor geöffnet — Sicherung nicht erstellt.")
+            return null
+        }
+        return runBackup("Sicherung nicht erstellt") {
+            withContext(ioDispatcher) {
+                checkpointVault(vault)?.let { return@withContext it }
+                // Copy only after the core finished writing the portable encrypted backup (#2687).
+                val staged = File.createTempFile("girocrab-backup-", ".girocrab-backup", app.cacheDir)
                 try {
-                    vault.writeBackup(destPath, password)
-                    null
-                } catch (e: Exception) {
-                    "Sicherung nicht erstellt (${e.javaClass.simpleName}: ${e.message})."
+                    vault.writeBackup(staged.path, password)
+                    app.contentResolver.openOutputStream(uri)?.use { output ->
+                        staged.inputStream().use { it.copyTo(output) }
+                    } ?: error("Zieldatei lässt sich nicht öffnen")
+                } finally {
+                    staged.delete()
                 }
+                null
             }
-            onDone(problem)
         }
     }
 
-    /**
-     * Replaces the open vault's contents with a backup (#2687) — `Vault::restore_backup`, the call
-     * the desktop clients make. A wrong password changes nothing; a raw copy over the vault file
-     * would instead leave it unreadable with no way back.
-     *
-     * The caller locks afterwards so the next unlock reads the restored data.
-     */
-    fun restoreBackup(backupPath: String, password: String, onDone: (String?) -> Unit): Job? {
-        val vault = ownVault ?: run {
-            onDone("Kein Tresor geöffnet — Wiederherstellen nicht möglich.")
+    @MainThread
+    fun stageBackupRestore(uri: Uri?, app: Context): Job? {
+        if (!awaitingRestoreDocument) {
+            reportInterruptedPicker(uri)
             return null
         }
+        awaitingRestoreDocument = false
+        if (uri == null) {
+            finishBackup()
+            return null
+        }
+
         return viewModelScope.launch {
-            val problem = withContext(Dispatchers.IO) {
-                try {
-                    vault.restoreBackup(backupPath, password)
-                    null
-                } catch (e: Exception) {
-                    "Sicherung ließ sich nicht einspielen (${e.javaClass.simpleName}: ${e.message})."
+            var staged: File? = null
+            var problem: String? = null
+            try {
+                val name = withContext(ioDispatcher) {
+                    val file = File.createTempFile("girocrab-restore-", ".incoming", app.cacheDir)
+                    staged = file
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        file.outputStream().use { input.copyTo(it) }
+                    } ?: error("Quelldatei lässt sich nicht öffnen")
+                    require(file.length() > 0) { "Sicherung ist leer" }
+                    restoreDisplayName(app, uri)
+                }
+                pendingRestoreFile = staged
+                _backup.update { it.copy(restoreFileName = name) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                problem = "Sicherung nicht gelesen (${e.javaClass.simpleName}: ${e.message})."
+            } finally {
+                if (pendingRestoreFile == null) {
+                    staged?.delete()
+                    finishBackup(problem)
                 }
             }
-            onDone(problem)
         }
+    }
+
+    @MainThread
+    fun cancelBackupRestore() {
+        val staged = pendingRestoreFile ?: return
+        pendingRestoreFile = null
+        staged.delete()
+        finishBackup()
+    }
+
+    @MainThread
+    fun restoreBackup(password: String): Job? {
+        val staged = pendingRestoreFile ?: return null
+        pendingRestoreFile = null
+        _backup.update { it.copy(restoreFileName = null) }
+
+        return runBackup("Sicherung ließ sich nicht einspielen") {
+            val vault = ownVault
+            try {
+                if (vault == null) return@runBackup "Kein Tresor geöffnet — Wiederherstellen nicht möglich."
+                withContext(ioDispatcher) { vault.restoreBackup(staged.path, password) }
+                // The next unlock reads the restored contents.
+                if (ownVault === vault) lock()
+                null
+            } finally {
+                staged.delete()
+            }
+        }
+    }
+
+    fun clearBackupProblem() = _backup.update { it.copy(problem = null) }
+
+    private fun beginBackup(): Boolean {
+        if (_backup.value.busy) {
+            _backup.update { it.copy(problem = "Es läuft bereits ein Sicherungsvorgang.") }
+            return false
+        }
+        _backup.value = BackupUiState(busy = true)
+        return true
+    }
+
+    private fun finishBackup(problem: String? = null) {
+        _backup.update { it.copy(busy = false, problem = problem ?: it.problem, restoreFileName = null) }
+    }
+
+    private fun reportInterruptedPicker(uri: Uri?) {
+        if (uri != null && !_backup.value.busy) {
+            finishBackup("Der Sicherungsvorgang wurde unterbrochen. Bitte starte ihn erneut.")
+        }
+    }
+
+    private fun runBackup(failure: String, work: suspend () -> String?): Job = viewModelScope.launch {
+        var problem: String? = null
+        try {
+            problem = work()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            problem = "$failure (${e.javaClass.simpleName}: ${e.message})."
+        } finally {
+            finishBackup(problem)
+        }
+    }
+
+    private fun restoreDisplayName(app: Context, uri: Uri): String {
+        val queried = runCatching {
+            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+        return queried ?: uri.lastPathSegment ?: "Sicherung"
     }
 
     /**
@@ -439,6 +572,9 @@ class AppViewModel(
     /** The activity is gone for good; the session handle must not outlive it. */
     override fun onCleared() {
         cleared = true
+        pendingExportPassword = null
+        pendingRestoreFile?.delete()
+        pendingRestoreFile = null
         retireTransfer()
         closeOwnVault()
         super.onCleared()

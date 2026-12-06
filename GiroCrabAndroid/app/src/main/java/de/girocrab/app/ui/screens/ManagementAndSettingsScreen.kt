@@ -745,7 +745,7 @@ fun SettingsScreen(
         }
 
         SettingsSection("Verschlüsseltes Backup") {
-            var backupPw by rememberSaveable { mutableStateOf("") }
+            var backupPw by remember { mutableStateOf("") }
             val pwOk = backupPw.length >= 8
             Text(
                 "Die Sicherung wird mit diesem Passwort verschlüsselt (Format der Desktop-App) und lässt sich auf einem anderen Gerät damit öffnen.",
