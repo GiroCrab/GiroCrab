@@ -41,8 +41,7 @@ cargo test -q -p girocrab-core  # Rust tests
 
 ## What the flake provides
 
-- The `stable` Rust toolchain (like CI's `dtolnay/rust-toolchain@stable`; the repo has no
-  `rust-toolchain.toml`) with `rustfmt`, `clippy` and, on macOS, the Apple targets
+- The Rust version from `rust-toolchain.toml` (the same one CI and rustup use) with `rustfmt`, `clippy` and, on macOS, the Apple targets
   `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-apple-ios` and `aarch64-apple-ios-sim`.
   `build-xcframework.sh` runs `rustup target add` only when `rustup` is on `PATH`; with the Nix
   toolchain it skips that step because the targets are already installed.

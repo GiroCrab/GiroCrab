@@ -10,6 +10,7 @@ on:
       - 'GiroCrabAndroid/scripts/build-rust-android.sh'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'rust-toolchain.toml'
       - '.github/workflows/android.yml'
   pull_request:
     paths:
@@ -19,6 +20,7 @@ on:
       - 'GiroCrabAndroid/scripts/build-rust-android.sh'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'rust-toolchain.toml'
       - '.github/workflows/android.yml'
   workflow_dispatch:
 
@@ -50,9 +52,7 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+        run: rustup toolchain install && rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android  # version: rust-toolchain.toml
 
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
@@ -133,9 +133,7 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+        run: rustup toolchain install && rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android  # version: rust-toolchain.toml
 
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked

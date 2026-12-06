@@ -74,7 +74,10 @@ jobs:
           # workflow_dispatch with a tag: build exactly that tag's source, not the dispatching branch.
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Rust toolchain
+        shell: bash
+        # version: rust-toolchain.toml; a rebuilt tag from before it has none: stable, as those releases were built
+        run: if [ -f rust-toolchain.toml ]; then rustup toolchain install; else rustup default stable; fi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: GiroCrabWindows
@@ -124,9 +127,11 @@ jobs:
           java-version: '17'
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: Rust toolchain
+        # version: rust-toolchain.toml; a rebuilt tag from before it has none: stable, as those releases were built
+        run: |
+          if [ -f rust-toolchain.toml ]; then rustup toolchain install; else rustup default stable; fi
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -207,7 +212,10 @@ jobs:
           persist-credentials: false
       - name: Rust toolchain
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          # a rebuilt tag from before rust-toolchain.toml has none: stable, as those releases were built
+          if [ -f rust-toolchain.toml ]; then "$HOME/.cargo/bin/rustup" toolchain install
+          else "$HOME/.cargo/bin/rustup" default stable; fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
