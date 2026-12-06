@@ -18,4 +18,11 @@ final class IBANInputTests: XCTestCase {
         // a pick, a template or a paste into another field: grouped at once
         XCTAssertTrue(IBANInput.regroupsAtOnce(old: "DE89 3704 0044", new: "de12500105170648489890", focused: false))
     }
+
+    func testIBANPastedOverASelectionInTheFocusedFieldIsGroupedAtOnce() {
+        // the whole IBAN selected and another one pasted (#2432): neither text is a prefix of the other
+        XCTAssertTrue(IBANInput.regroupsAtOnce(old: "DE89 3704 0044", new: "de89370400440532013000", focused: true))
+        // a part in the middle selected and replaced by several characters
+        XCTAssertTrue(IBANInput.regroupsAtOnce(old: "DE89 3704 0044 0532", new: "DE89 1234 0044 0532", focused: true))
+    }
 }

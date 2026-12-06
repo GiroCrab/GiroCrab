@@ -271,15 +271,24 @@ struct IBANInput: View {
     @FocusState private var focused: Bool
 
     /// Whether a change of the text is regrouped at once: any change from outside the field (a picked
-    /// recipient, a template, a paste), or typing and deleting at the end. A correction in the middle
-    /// is left as typed, so the cursor stays where the person put it.
+    /// recipient, a template, a paste, also over a selection), or typing and deleting at the end. A
+    /// correction of a single character in the middle is left as typed, so the cursor stays where the
+    /// person put it.
     static func regroupsAtOnce(old: String, new: String, focused: Bool) -> Bool {
         guard focused else { return true }
-        func clean(_ s: String) -> String { s.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) } }
+        func clean(_ s: String) -> [Character] {
+            Array(s.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) })
+        }
         let (o, n) = (clean(old), clean(new))
+        guard o != n else { return false }
         // the end is judged on the text as shown: without its spaces a zero deleted before other zeros
         // looks like one deleted at the end
-        return o != n && (new.hasPrefix(old) || old.hasPrefix(new))
+        if new.hasPrefix(old) || old.hasPrefix(new) { return true }
+        // a selection replaced by a paste changes more than one character in the middle
+        let prefix = zip(o, n).prefix(while: { $0 == $1 }).count
+        let suffix = min(zip(o.reversed(), n.reversed()).prefix(while: { $0 == $1 }).count,
+                         min(o.count, n.count) - prefix)
+        return max(o.count, n.count) - prefix - suffix > 1
     }
 
     private func regroup() {
