@@ -15,6 +15,8 @@ struct AccountSettingsView: View {
 
     @State private var name = ""
     @State private var owner = ""
+    /// Only for an account the bank delivers without IBAN (#2607); see `offersIBAN`.
+    @State private var iban = ""
     @State private var kind: AccountKind = .checking
     @State private var note = ""
     @State private var bankChoice: BankLabelChoice = .standard
@@ -41,9 +43,18 @@ struct AccountSettingsView: View {
     private var openingValid: Bool {
         openingText.trimmingCharacters(in: .whitespaces).isEmpty || openingCents != nil
     }
+    /// An IBAN the user may type in: the bank sent none (or it was typed here), and the account
+    /// is one money can be transferred to (no depot, cash, order or payment service account).
+    private var offersIBAN: Bool {
+        guard let a = account, a.ibanEditable else { return false }
+        return ![.brokerage, .cash, .order, .paymentService].contains(a.kind)
+    }
+    private var ibanTrimmed: String { iban.filter { !$0.isWhitespace } }
+    private var ibanValid: Bool { ibanTrimmed.isEmpty || validateIban(iban: ibanTrimmed) }
     private var canSave: Bool {
         !name.trimmingCharacters(in: .whitespaces).isEmpty
             && openingValid
+            && (!offersIBAN || ibanValid)
             && !(advanziaConnection != nil && (advanziaSettings.busy || !advanziaSettings.loaded))
     }
 
@@ -95,7 +106,21 @@ struct AccountSettingsView: View {
                             .help("Startsaldo ab einem Stichtag oder passend zu einem Kontostand eintragen")
                     }
                     readOnlyRow("Kontonummer", account.accountNumber)
-                    readOnlyRow("IBAN", account.iban)
+                    if offersIBAN {
+                        LabeledContent("IBAN") {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 8) {
+                                    IBANInput(iban: $iban)
+                                    FieldValidity(ok: ibanTrimmed.isEmpty ? nil : ibanValid,
+                                                  valid: "Prüfsumme korrekt", invalid: "IBAN ungültig (Prüfsumme/Länge)")
+                                }
+                                Text("Die Bank liefert für dieses Konto keine IBAN. Mit IBAN steht es bei Umbuchungen als Ziel zur Wahl.")
+                                    .appFont(.caption).foregroundStyle(Theme.tertiary)
+                            }
+                        }
+                    } else {
+                        readOnlyRow("IBAN", account.iban)
+                    }
                     // a login's name follows its display name in Einstellungen › Banken (#1467)
                     readOnlyRow("Bank", account.connectionId == nil || account.bankName.isEmpty
                         ? account.bankName
@@ -175,6 +200,7 @@ struct AccountSettingsView: View {
         original = a
         name = a.name
         owner = a.owner
+        iban = formatIBAN(a.iban)
         kind = a.kind
         note = a.note
         bankChoice = BankLabelChoice(a.bankLabel)
@@ -224,7 +250,8 @@ struct AccountSettingsView: View {
             owner: owner.trimmingCharacters(in: .whitespaces),
             kind: kind,
             note: note.trimmingCharacters(in: .whitespacesAndNewlines),
-            bankLabel: bankChoice.label(custom: bankLabel))
+            bankLabel: bankChoice.label(custom: bankLabel),
+            iban: offersIBAN ? ibanTrimmed : nil)
         if showsOpeningBalance {
             let text = openingText.trimmingCharacters(in: .whitespaces)
             do {

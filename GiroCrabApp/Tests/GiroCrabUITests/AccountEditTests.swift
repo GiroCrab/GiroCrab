@@ -15,6 +15,29 @@ final class AccountEditTests: XCTestCase {
         XCTAssertFalse(model.groups.filter { $0.name == "Girokonten" }.contains { $0.accounts.contains { $0.id == account.id } })
     }
 
+    /// #2607: an account the bank delivers without IBAN (Trade Republic's cash account) takes one
+    /// typed in Kontoeinstellungen and is then offered as target of an Umbuchung; an invalid one is refused.
+    func testTypedIBANMakesTheAccountAnUmbuchungTarget() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let source = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking && !$0.iban.isEmpty && !$0.isArchived })
+        let target = try XCTUnwrap(model.allAccounts.first {
+            $0.ibanEditable && $0.iban.isEmpty && !$0.isArchived && $0.id != source.id
+        })
+        XCTAssertFalse(model.ownTransferTargets(from: source).contains { $0.id == target.id })
+
+        model.saveAccountEdits(target, name: target.name, owner: target.owner, kind: target.kind,
+                               note: target.note, bankLabel: target.bankLabel, iban: "DE00123")
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(model.account(for: target.id)?.iban, "")
+
+        model.errorMessage = nil
+        model.saveAccountEdits(target, name: target.name, owner: target.owner, kind: target.kind,
+                               note: target.note, bankLabel: target.bankLabel, iban: "DE77100100100123456789")
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.account(for: target.id)?.iban, "DE77100100100123456789")
+        XCTAssertTrue(model.ownTransferTargets(from: source).contains { $0.id == target.id })
+    }
+
     func testAccountNoteRoundTrip() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let id = try XCTUnwrap(model.allAccounts.first).id

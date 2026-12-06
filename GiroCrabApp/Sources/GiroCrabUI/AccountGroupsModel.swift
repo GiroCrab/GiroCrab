@@ -621,7 +621,8 @@ extension AppModel {
 
     /// „Sichern“ in Kontoeinstellungen: writes the fields that differ from `original`, the account
     /// when the sheet opened, so a value a sync brought in meanwhile is no edit (#980). One reload.
-    func saveAccountEdits(_ original: Account, name: String, owner: String, kind: AccountKind, note: String, bankLabel: String?) {
+    /// `iban`: the IBAN typed in for an account the bank delivers without one (#2607), nil = not offered.
+    func saveAccountEdits(_ original: Account, name: String, owner: String, kind: AccountKind, note: String, bankLabel: String?, iban: String? = nil) {
         guard let vault else { return }
         let id = original.id
         let kindChanged = kind != original.kind && !isOffline(id)
@@ -631,6 +632,9 @@ extension AppModel {
             if kindChanged { try vault.setAccountKind(accountId: id, kind: kind) }
             if note != original.note.trimmingCharacters(in: .whitespacesAndNewlines) { try vault.setAccountNote(accountId: id, note: note) }
             if bankLabel != original.bankLabel { try vault.setAccountBankLabel(accountId: id, label: bankLabel) }
+            if let iban, iban.uppercased() != original.iban.filter({ !$0.isWhitespace }).uppercased() {
+                try vault.setAccountIban(accountId: id, iban: iban)
+            }
         } catch {
             errorMessage = describe(error)
         }
