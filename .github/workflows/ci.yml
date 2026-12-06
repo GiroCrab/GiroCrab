@@ -81,7 +81,9 @@ jobs:
             if [ "$all" = true ] || eval "$2"; then echo "$1=true"; else echo "$1=false"; fi
           }
           ci='^\.github/workflows/ci\.yml$'
-          workspace='^(Cargo\.(toml|lock)|build-xcframework\.sh)$'
+          # a new compiler can break any build, lint or test that compiles Rust
+          toolchain='^rust-toolchain\.toml$'
+          workspace='^(Cargo\.(toml|lock)|build-xcframework\.sh|rust-toolchain\.toml)$'
           {
             # Rust core, MCP adapter, helper crates, workspace manifests, CI itself
             flag rust "core_touched || touched '^(girocrab-mcp/|uniffi-bindgen/|tools/)|$workspace|$ci'"
@@ -90,13 +92,13 @@ jobs:
             # macOS-only branches of the core (peer credentials of the local socket in sys.rs, MCP socket path)
             flag macos_local_api "touched '^(girocrab-core/src/(local_api|sys\.rs)|girocrab-mcp/)|$ci'"
             # Core tests on Windows: only the core itself can break them
-            flag windows_core "core_touched || touched '^Cargo\.(toml|lock)$|$ci'"
+            flag windows_core "core_touched || touched '^Cargo\.(toml|lock)$|$toolchain|$ci'"
             # Windows front end (also builds the core)
-            flag windows_app "core_touched || touched '^(GiroCrabWindows/|Cargo\.(toml|lock))|$ci'"
+            flag windows_app "core_touched || touched '^(GiroCrabWindows/|Cargo\.(toml|lock))|$toolchain|$ci'"
             # Windows release build + installer (2-10 min): on main/manual runs or when packaging scripts change
             flag windows_pkg "([ \"$EVENT\" != \"pull_request\" ] && touched '^GiroCrabWindows/') || touched '^scripts/package-windows\.ps1$|$ci'"
             # Linux port (Qt, Debian): its sources, the core and the shared string catalog
-            flag linux "core_touched || touched '^GiroCrabLinux/|Localizable\.xcstrings$|$ci'"
+            flag linux "core_touched || touched '^GiroCrabLinux/|Localizable\.xcstrings$|$toolchain|$ci'"
             # Flatpak: packaging and dependencies; core sources are built by the Debian job
             flag flatpak "touched '^(GiroCrabLinux/|girocrab-core/Cargo\.toml$)|$ci'"
           } >> "$GITHUB_OUTPUT"

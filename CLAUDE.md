@@ -59,8 +59,9 @@ Design context for reviews: `PRODUCT.md` (product, users, platforms), `DESIGN.md
 ## Builds
 - **Swift-only change** (only `GiroCrabApp/**/*.swift`): NEVER rebuild `girocrab-core` or run `./build-xcframework.sh`. Run only `swift build -q` (in `GiroCrabApp/`) or `xcodebuild -quiet`.
 - Rust change: `cargo check -q -p girocrab-core`; rebuild the xcframework only if the UniFFI API changed.
-- Rust version: `rust-toolchain.toml` pins it for rustup, CI, release builds and `flake.nix`. Raise it only on purpose, in its own PR
-  (then clippy + tests; `nix flake update rust-overlay` if `flake.lock` does not know the version). CI installs it with `rustup toolchain install`.
+- Rust version: `rust-toolchain.toml` pins it for rustup, CI, release builds and `flake.nix` (not Flatpak: its manifest uses the SDK's `rust-stable`).
+  Raise it only on purpose, in its own PR (then clippy + tests; `nix flake update rust-overlay` if `flake.lock` does not know the version).
+  CI installs it with `rustup toolchain install`; a change to the file runs every Rust job.
 - Before every push run `cargo fmt --all`: CI fails on `cargo fmt --check` and then skips the Swift job. Enable the hook once: `git config core.hooksPath .githooks`
   (pre-push runs every cheap CI lint via `scripts/verify-fast.sh --lint-only`, ~10 s; without the flag it adds clippy and the serde check for the changed files, `--tests` the unit tests).
 - Always pass `-q`/`--quiet` to `cargo check`, `cargo test`, `xcodebuild`. If output is still long, pipe through `tail -n 40`.

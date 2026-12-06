@@ -10,6 +10,7 @@ on:
       - 'GiroCrabAndroid/scripts/build-rust-android.sh'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'rust-toolchain.toml'
       - '.github/workflows/android.yml'
   pull_request:
     paths:
@@ -19,6 +20,7 @@ on:
       - 'GiroCrabAndroid/scripts/build-rust-android.sh'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'rust-toolchain.toml'
       - '.github/workflows/android.yml'
   workflow_dispatch:
 

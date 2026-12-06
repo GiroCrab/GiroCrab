@@ -74,7 +74,10 @@ jobs:
           # workflow_dispatch with a tag: build exactly that tag's source, not the dispatching branch.
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
-      - run: rustup toolchain install  # version: rust-toolchain.toml
+      - name: Rust toolchain
+        shell: bash
+        # version: rust-toolchain.toml; a rebuilt tag from before it has none: stable, as those releases were built
+        run: if [ -f rust-toolchain.toml ]; then rustup toolchain install; else rustup default stable; fi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: GiroCrabWindows
@@ -124,7 +127,11 @@ jobs:
           java-version: '17'
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-      - run: rustup toolchain install && rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android  # version: rust-toolchain.toml
+      - name: Rust toolchain
+        # version: rust-toolchain.toml; a rebuilt tag from before it has none: stable, as those releases were built
+        run: |
+          if [ -f rust-toolchain.toml ]; then rustup toolchain install; else rustup default stable; fi
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
