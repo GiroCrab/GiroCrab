@@ -886,6 +886,7 @@ pub fn on_lock(win: &MainWindow) {
     win.set_doc_fetch_shown(false);
     win.set_doc_fetch_on(false);
     crate::tags_ui::on_lock(win);
+    crate::manage_ui::on_lock(win);
     crate::groups_ui::on_lock(win);
     crate::assets_loans_ui::on_lock(win);
     crate::recurring_ui::on_lock(win);

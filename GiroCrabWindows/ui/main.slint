@@ -1260,6 +1260,8 @@ export component MainWindow inherits Window {
     in property <bool> cat-can-up: false;
     in property <bool> cat-can-down: false;
     in property <bool> cat-busy: false;
+    in property <[string]> cat-role-labels;
+    in-out property <int> cat-role-index: -1;
     callback account-new();
     in-out property <bool> offline-open: false;
     in-out property <bool> offline-busy: false;
@@ -1281,6 +1283,7 @@ export component MainWindow inherits Window {
     callback category-delete();
     callback category-move(int);
     callback category-duplicate();
+    callback category-role(int);
     callback shortcut(string, bool) -> bool;
     in property <int> search-focus-tick: 0;
     public function refocus() { fs.focus(); }
@@ -2770,14 +2773,39 @@ export component MainWindow inherits Window {
                 }
             }
         }
-        LineEdit { placeholder-text: "Name der Kategorie"; text <=> root.cat-name; }
-        Text { text: "Farbe"; font-size: 11px; color: Theme.muted; }
-        Swatches { colors: root.palette; choice <=> root.cat-color; }
-        CheckBox { text: "Neue Kategorie als Unterkategorie der Auswahl anlegen"; checked <=> root.cat-sub; enabled: root.cat-selected >= 0; }
-        if root.cat-status != "": Text { text: root.cat-status; color: Theme.negative; font-size: 12px; wrap: word-wrap; }
-        Text {
-            text: "Löschen entfernt auch Unterkategorien und deren Regeln; die Umsätze bleiben, werden aber unkategorisiert.";
-            color: Theme.muted; font-size: 11px; wrap: word-wrap;
+        // Growing form body scrolls; the buttons below stay reachable.
+        // stretch 1: the column never has room to spare, so it only shrinks (low window)
+        cat-form-scroll := ScrollView {
+            vertical-stretch: 1;
+            min-height: 96px;
+            preferred-height: cat-form.preferred-height;
+            cat-form := VerticalLayout {
+                width: cat-form-scroll.visible-width;
+                spacing: 10px;
+                LineEdit { placeholder-text: "Name der Kategorie"; text <=> root.cat-name; }
+                Text { text: "Farbe"; font-size: 11px; color: Theme.muted; }
+                Swatches { colors: root.palette; choice <=> root.cat-color; }
+                // #931, ADR 0003: the role from the core's list, applied at once; the label names
+                // the row it writes to, also while a name for a new category is typed
+                Text {
+                    text: root.cat-selected >= 0 && root.cat-selected < root.cat-rows.length
+                        ? "Rolle in Auswertungen von „" + root.cat-rows[root.cat-selected].name + "“"
+                        : "Rolle in Auswertungen";
+                    font-size: 11px; color: Theme.muted; overflow: elide;
+                }
+                ComboBox {
+                    model: root.cat-role-labels;
+                    current-index <=> root.cat-role-index;
+                    enabled: root.cat-selected >= 0 && !root.cat-busy;
+                    selected(_) => { root.category-role(self.current-index); }
+                }
+                CheckBox { text: "Neue Kategorie als Unterkategorie der Auswahl anlegen"; checked <=> root.cat-sub; enabled: root.cat-selected >= 0; }
+                if root.cat-status != "": Text { text: root.cat-status; color: Theme.negative; font-size: 12px; wrap: word-wrap; }
+                Text {
+                    text: "Löschen entfernt auch Unterkategorien und deren Regeln; die Umsätze bleiben, werden aber unkategorisiert.";
+                    color: Theme.muted; font-size: 11px; wrap: word-wrap;
+                }
+            }
         }
         HorizontalLayout {
             spacing: 8px;
