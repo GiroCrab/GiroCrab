@@ -41,7 +41,7 @@ Ein eigener Reiter der Einstellungen (macOS: Fenster, iPhone/iPad: Blatt), von o
 | Eingebaute Händler | Je Zeile Zeichen, Name, Suchwörter, Logo-Domain, Art, Bearbeiten und der Schalter. Ein von einer Kopie ersetzter Händler zeigt „Ersetzt durch eigenen Händler“, sein Schalter ist gesperrt. Ausgeschaltete und ersetzte stehen oben, sonst nach Name |
 
 Die Logos aus dem Internet (Anbieter und „Logo-Cache leeren“) stehen nicht in diesem Reiter, sondern unter **Einstellungen ›
-Allgemein › Logos** (`LOGOS_UI.md`): dieselbe Einstellung steuert auch die Logos der Banken und hängt nicht an der
+Darstellung › Logos** (`LOGOS_UI.md`): dieselbe Einstellung steuert auch die Logos der Banken und hängt nicht an der
 Händlererkennung.
 
 Die beiden Listen sind ausgegraut, solange die Erkennung aus ist. Ein Schalter steht sofort in der neuen Stellung; die

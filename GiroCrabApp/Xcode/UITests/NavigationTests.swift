@@ -32,6 +32,20 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 5), "⋯-Menü ohne „Einstellungen“")
         entry.tap()
         XCTAssertTrue(app.navigationBars["Einstellungen"].waitForExistence(timeout: 10), "Einstellungen öffnen sich nicht")
+
+        let appearance = app.buttons["Darstellung"].firstMatch
+        XCTAssertTrue(appearance.waitForExistence(timeout: 5))
+        appearance.tap()
+
+        XCTAssertFalse(app.buttons["Informationen zu Erscheinungsbild"].exists)
+        let info = app.buttons["Informationen zu Farbstil"]
+        XCTAssertTrue(info.waitForExistence(timeout: 5))
+        info.tap()
+        let help = app.staticTexts["Ändert die Farbe von Buchungsliste, Seitenleiste und Infobereich. Eigene Farben im Kopfbereich bleiben erhalten."]
+        XCTAssertTrue(help.waitForExistence(timeout: 5))
+        appearance.tap()
+        XCTAssertTrue(info.waitForExistence(timeout: 5))
+        XCTAssertFalse(help.exists)
     }
 
     /// Die Demo-Daten haben 74 Buchungen: mehr als ein Bildschirm, also muss die Liste scrollen.
