@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Verifies that every direct dependency (all workspace Cargo.toml files and
 # GiroCrabApp/Package.swift) is mentioned in THIRD_PARTY_NOTICES.md.
+# Swift packages are pinned with `exact:` (Package.resolved is not committed), and their
+# notices row names that version: an upgrade changes both in the same PR, on purpose.
 # Usage: scripts/check-third-party-notices.sh
 set -euo pipefail
 
@@ -20,11 +22,16 @@ for manifest in "$ROOT/Cargo.toml" "$ROOT/girocrab-core/Cargo.toml" "$ROOT/giroc
   ' "$manifest")
 done
 
-# --- Swift: `.package(url: ".../Name", ...)` entries ---
-while IFS= read -r pkg; do
-  grep -qiF "$pkg" "$NOTICES" || missing+=("Swift package $pkg (GiroCrabApp/Package.swift)")
-done < <(grep -o '\.package(url: *"[^"]*"' "$ROOT/GiroCrabApp/Package.swift" \
-  | sed -E 's|.*/([^/"]+)"$|\1|; s|\.git$||')
+# --- Swift: `.package(url: ".../Name", exact: "X.Y.Z")` entries ---
+while IFS= read -r line; do
+  pkg=$(sed -E 's|.*\.package\(url: *"[^"]*/([^/"]+)".*|\1|; s|\.git$||' <<<"$line")
+  version=$(sed -nE 's|.*[(,] *exact: *"([^"]+)".*|\1|p' <<<"$line")
+  if [ -z "$version" ]; then
+    missing+=("Swift package $pkg: pin it with exact: \"X.Y.Z\" in GiroCrabApp/Package.swift")
+  elif ! grep -iF "$pkg" "$NOTICES" | grep -qF "\`$version\`"; then
+    missing+=("Swift package $pkg $version (GiroCrabApp/Package.swift; row with \`$version\`)")
+  fi
+done < <(grep '\.package(url:' "$ROOT/GiroCrabApp/Package.swift")
 
 if [ "${#missing[@]}" -gt 0 ]; then
   echo "THIRD_PARTY_NOTICES.md is out of date. Missing entries:" >&2

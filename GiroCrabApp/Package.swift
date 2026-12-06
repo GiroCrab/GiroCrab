@@ -23,8 +23,9 @@ let package = Package(
     dependencies: [
         .package(name: "GiroCrabCorePackage", path: "../generated/GiroCrabCorePackage"),
         // Auto-update of the macOS release bundle (EdDSA-signed appcast,
-        // stable GitHub releases only). Linked into GiroCrabMac only.
-        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1"),
+        // stable GitHub releases only). Linked into GiroCrabMac only. Pinned
+        // exactly: an upgrade changes this version and THIRD_PARTY_NOTICES.md together.
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
     ],
     targets: [
         .target(
