@@ -50,8 +50,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -747,7 +750,9 @@ fun SettingsScreen(
                 backupPw, { backupPw = it }, label = { Text("Backup-Passwort (mind. 8 Zeichen)") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), isError = backupPw.isNotEmpty() && !pwOk,
                 supportingText = { if (backupPw.isNotEmpty() && !pwOk) Text("Das Passwort muss mindestens 8 Zeichen lang sein.") },
-                modifier = Modifier.fillMaxWidth(),
+                // ContentType.Password (#2682): autofill can save this password and put it back in
+                // here — the vault key itself lives in the AndroidKeyStore and has no export path.
+                modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Password },
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = onExportBackup, enabled = !state.demoActive && pwOk) { Text("Exportieren") }
