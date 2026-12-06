@@ -545,15 +545,18 @@ fn unshared_loan_payments_read_as_transfers() {
     let (_d, v) = demo();
     let giro = account_id(&v, "Musterbank Girokonto");
     let loan = account_id(&v, "Immobilien-Darlehen");
+    // the newest expense that is not split: a split booking reads `split` (#1662)
     let linked = v
         .list_transactions(BookingFilter {
             account_ids: vec![giro],
             direction: BookingDirection::Expense,
-            limit: 1,
             ..Default::default()
         })
         .unwrap()
-        .transactions[0]
+        .transactions
+        .into_iter()
+        .find(|t| t.split_count == 0)
+        .unwrap()
         .id;
     v.db()
         .unwrap()
