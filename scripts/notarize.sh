@@ -258,6 +258,16 @@ if [ -n "$UPLOAD_TAG" ]; then
   # The Linux and Windows release builds run `cargo … --locked` on the tag: their lockfiles must
   # already carry the bumped girocrab-core version (v0.9.1 shipped without Linux/Windows packages).
   # ALLOW_VERSION_MISMATCH=1 (re-upload of an old tag) skips it like the version check above.
+  # The tag points at HEAD, so the files checked here must be committed, not only in the working tree.
+  if [ "${ALLOW_VERSION_MISMATCH:-0}" != "1" ]; then
+    UNCOMMITTED="$(git status --porcelain -- Cargo.toml GiroCrabLinux/Cargo.lock GiroCrabWindows/Cargo.lock)"
+    if [ -n "$UNCOMMITTED" ]; then
+      echo "error: uncommitted changes in files the release build reads from the tag $UPLOAD_TAG:" >&2
+      echo "$UNCOMMITTED" >&2
+      echo "Commit them first (\`git commit\`), the tag points at HEAD (or ALLOW_VERSION_MISMATCH=1)." >&2
+      exit 2
+    fi
+  fi
   [ "${ALLOW_VERSION_MISMATCH:-0}" = "1" ] || for m in GiroCrabLinux GiroCrabWindows; do
     if ! cargo metadata -q --locked --format-version 1 --manifest-path "$m/Cargo.toml" >/dev/null; then
       echo "error: $m/Cargo.lock does not match the workspace; run" \
