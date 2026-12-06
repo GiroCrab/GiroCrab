@@ -50,10 +50,10 @@
             "aarch64-apple-ios-sim"
           ];
 
-          # Floating "stable", like CI's `dtolnay/rust-toolchain@stable` –
-          # girocrab-core pins no specific Rust version either (flake.lock
-          # fixes the exact release until the next `nix flake update`).
-          rustOverlayToolchain = pkgs.rust-bin.stable.latest.default.override {
+          # The Rust version CI and rustup use (rust-toolchain.toml). If
+          # flake.lock predates it: `nix flake update rust-overlay`.
+          rustVersion = (builtins.fromTOML (builtins.readFile ./rust-toolchain.toml)).toolchain.channel;
+          rustOverlayToolchain = pkgs.rust-bin.stable.${rustVersion}.default.override {
             extensions = [
               "rust-src"
               "rustfmt"
