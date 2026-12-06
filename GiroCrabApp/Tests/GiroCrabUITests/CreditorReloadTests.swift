@@ -26,6 +26,7 @@ final class CreditorReloadTests: XCTestCase {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         guard model.effectiveMandateAccount != nil else { return XCTFail("demo vault has no creditor account") }
         let reload = Task { await model.reloadMandates() }
+        await Task.yield() // let the reload start and capture the version
         // a version jump while the read runs makes its result stale
         model.mandatesVersion += 1
         let ok = await reload.value
