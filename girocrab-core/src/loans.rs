@@ -24,6 +24,7 @@ use crate::schema::has_table;
 use crate::search_expr::SearchExpr;
 use crate::vault::{LIVE_BOOKINGS_SQL, Vault, sql_int_list};
 
+mod account_plan;
 mod plan;
 #[cfg(test)]
 mod plan_tests;

@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 /// Giro account with three car-loan rates, a supermarket booking and a
 /// salary; returns (giro id, [rate ids], rewe id).
-fn seed(v: &Vault) -> (i64, Vec<i64>, i64) {
+pub(super) fn seed(v: &Vault) -> (i64, Vec<i64>, i64) {
     let db = v.db().unwrap();
     db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
         .unwrap();

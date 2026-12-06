@@ -1601,7 +1601,8 @@ fn files_under(dir: &std::path::Path) -> Vec<String> {
 ///   `list_transfer_templates`
 /// - recurring / salary: `list_recurring`, `recurring_month`,
 ///   `list_ignored_recurring`, `salary_cycle`
-/// - loans: `list_manual_loans`, `preview_manual_loan`, `list_loan_links`
+/// - loans: `list_manual_loans`, `preview_manual_loan`, `list_loan_links`,
+///   `loan_schedule` (per account)
 /// - insights: `merchant_stats` (every merchant key), `investment_dashboard`
 /// - user groups: `list_user_groups`
 /// - documents: `list_documents_for_booking`, `list_all_documents` (all, per
@@ -1748,6 +1749,7 @@ fn soft_deleted_rows_appear_in_no_public_api() {
         both!(format!("list_recurring({id})"), |v| v
             .list_recurring(vec![id]));
         both!(format!("salary_cycle({id})"), |v| v.salary_cycle(vec![id]));
+        both!(format!("loan_schedule({id})"), |v| v.loan_schedule(id));
         both!(format!("auto_statements_enabled({id})"), |v| v
             .auto_statements_enabled(id));
         both!(format!("list_transactions(account {id})"), |v| v

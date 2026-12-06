@@ -35,7 +35,10 @@ pub struct LoanConditions {
     pub fixed_until: Option<String>,
 }
 
-fn stored(conn: &Connection, account_id: i64) -> CoreResult<Option<(LoanConditions, i64)>> {
+pub(super) fn stored(
+    conn: &Connection,
+    account_id: i64,
+) -> CoreResult<Option<(LoanConditions, i64)>> {
     Ok(conn
         .query_row(
             "SELECT interest_rate_ppm, repayment_rate_ppm, payment_cents, fixed_until, updated_ms
@@ -56,7 +59,7 @@ fn stored(conn: &Connection, account_id: i64) -> CoreResult<Option<(LoanConditio
         .optional()?)
 }
 
-fn require_loan(conn: &Connection, account_id: i64) -> CoreResult<()> {
+pub(super) fn require_loan(conn: &Connection, account_id: i64) -> CoreResult<()> {
     let is_loan = conn
         .query_row(
             "SELECT 1 FROM accounts WHERE id = ?1 AND kind = 'loan' AND deleted_ms IS NULL",
