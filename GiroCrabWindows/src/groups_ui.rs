@@ -567,11 +567,12 @@ fn wire_accounts(win: &MainWindow) {
         job(&win, &v, "Konto gespeichert.", true, move |v| {
             let id = account.id;
             let e = |e: girocrab_core::CoreError| e.to_string();
-            if owner != account.owner {
-                v.set_account_owner(id, owner).map_err(e)?;
-            }
+            // the typed IBAN first (#2607): refused (another account holds it), nothing else is written
             if let Some(iban) = iban {
                 v.set_account_iban(id, iban).map_err(e)?;
+            }
+            if owner != account.owner {
+                v.set_account_owner(id, owner).map_err(e)?;
             }
             if let Some(k) = kind.filter(|k| *k != account.kind) {
                 v.set_account_kind(id, k).map_err(e)?;
