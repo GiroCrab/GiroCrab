@@ -2324,6 +2324,67 @@ fn a_typed_iban_syncs_but_never_replaces_a_bank_iban() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// #2607 review: two devices that typed one IBAN into two different accounts end with
+/// it on the newer one only, in either merge order.
+#[test]
+fn one_iban_typed_into_two_accounts_stays_on_the_newer_one() {
+    for a_first in [true, false] {
+        let dir = temp_dir("iban-twice");
+        let a = open(&dir, "a.db");
+        let b = open(&dir, "b.db");
+        let ia = seed(&a);
+        let ib = seed(&b);
+        a.set_account_iban(ia[0], "DE02120300000000202051".into())
+            .unwrap();
+        tick();
+        b.set_account_iban(ib[2], "DE02120300000000202051".into())
+            .unwrap();
+        tick();
+        if a_first {
+            sync_both_ways(&a, &b);
+        } else {
+            sync_both_ways(&b, &a);
+        }
+        for v in [&a, &b] {
+            assert_eq!(account(v, "Giro").iban, "", "a_first: {a_first}");
+            assert_eq!(account(v, "Visa").iban, "DE02120300000000202051");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// #2607 review: the same account under another reference of the login (#537) is
+/// still found by its number after one device typed an IBAN into it.
+#[test]
+fn a_typed_iban_does_not_split_an_account_fetched_another_way() {
+    let dir = temp_dir("iban-other-ref");
+    let a = open(&dir, "a.db");
+    let b = open(&dir, "b.db");
+    let ia = seed(&a);
+    seed(&b);
+    for (v, ext) in [(&a, "A1"), (&b, "FINTS-A1")] {
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET account_number = '1234567', external_ref = ?1 WHERE name = 'Giro'",
+                [ext],
+            )
+            .unwrap();
+    }
+    a.set_account_iban(ia[0], "DE02120300000000202051".into())
+        .unwrap();
+    b.merge_other_vault(a.file_path(), vec![7u8; 32]).unwrap();
+    let giros: Vec<_> = b
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .filter(|x| x.name == "Giro")
+        .collect();
+    assert_eq!(giros.len(), 1, "no second account");
+    assert_eq!(giros[0].iban, "DE02120300000000202051");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// #2164: two devices with different values under the same stamp end up with
 /// the same one (the larger value), and further merges change nothing.
 #[test]

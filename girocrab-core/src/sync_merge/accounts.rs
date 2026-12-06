@@ -177,7 +177,8 @@ pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i6
 /// same login: that device fetches it another way (comdirect via FinTS
 /// there, via its API here, #537). Same IBAN and currency – else same
 /// account number – and kind. Each side keeps its own reference, which
-/// its next fetch looks for.
+/// its next fetch looks for. An IBAN the user typed in (#2607) does not count:
+/// the number decides, as before it was typed.
 fn same_account_on_login(
     conn: &Connection,
     connection_id: i64,
@@ -192,8 +193,8 @@ fn same_account_on_login(
         String,
         Option<i64>,
     ) = conn.query_row(
-        "SELECT upper(replace(IFNULL(iban, ''), ' ', '')), IFNULL(account_number, ''),
-                    upper(IFNULL(currency, '')), kind, external_ref, deleted_ms
+        "SELECT CASE WHEN iban_ms > 0 THEN '' ELSE upper(replace(IFNULL(iban, ''), ' ', '')) END,
+                    IFNULL(account_number, ''), upper(IFNULL(currency, '')), kind, external_ref, deleted_ms
                FROM other.accounts WHERE id = ?1",
         [other_id],
         |r| {
@@ -221,7 +222,7 @@ fn same_account_on_login(
               WHERE connection_id = ?1 AND deleted_ms IS NULL AND kind = ?4
                 AND external_ref NOT LIKE 'moneymoney-db:%'
                 AND upper(IFNULL(currency, '')) = ?5
-                AND CASE WHEN ?2 <> '' THEN upper(replace(IFNULL(iban, ''), ' ', '')) = ?2
+                AND CASE WHEN ?2 <> '' THEN iban_ms = 0 AND upper(replace(IFNULL(iban, ''), ' ', '')) = ?2
                          ELSE trim(IFNULL(account_number, '')) = trim(?3) END
               ORDER BY id LIMIT 1",
             params![connection_id, iban, number, kind, currency],
@@ -394,7 +395,25 @@ pub(crate) fn merge_kind_owner_amount(
         };
         changed += u32::from(apply_kind_owner_amount(conn, target, theirs)?);
     }
-    Ok(changed)
+    Ok(changed + drop_doubled_typed_ibans(conn)?)
+}
+
+/// Two devices typed one IBAN into two different accounts (#2607 review); on one
+/// device `set_account_iban` refuses that. The IBAN from a bank or the newer typed
+/// one stays, the other is cleared under a newer stamp, which clears it on the
+/// other device too. An equal stamp keeps both. Returns the number cleared.
+fn drop_doubled_typed_ibans(conn: &Connection) -> CoreResult<u32> {
+    let cleared = conn.execute(
+        "UPDATE accounts SET iban = '', iban_ms = iban_ms + 1
+          WHERE deleted_ms IS NULL AND iban_ms > 0 AND IFNULL(iban, '') <> ''
+            AND EXISTS (SELECT 1 FROM accounts o
+                         WHERE o.id <> accounts.id AND o.deleted_ms IS NULL
+                           AND upper(replace(IFNULL(o.iban, ''), ' ', ''))
+                               = upper(replace(accounts.iban, ' ', ''))
+                           AND (o.iban_ms = 0 OR o.iban_ms > accounts.iban_ms))",
+        [],
+    )?;
+    Ok(u32::try_from(cleared).unwrap_or(u32::MAX))
 }
 
 /// Kind, stamp, owner, stamp, original amount, stamp, IBAN, stamp of an account row.

@@ -4848,6 +4848,34 @@ fn moneymoney_twin_of_a_bank_account_is_folded_on_open() {
     );
 }
 
+/// #2607 review: an IBAN typed into the bank account (the bank sends none) keeps
+/// the MoneyMoney account without IBAN its twin: number, kind and bookings decide.
+#[test]
+fn a_typed_iban_keeps_the_moneymoney_twin_a_twin() {
+    let dir = temp_dir("twin-typed-iban");
+    let v = open(&dir, "a.db");
+    let c = comdirect(&v);
+    let bank = giro(&v, c, "API1", &["mm-1", "mm-2", "b1"]);
+    giro(&v, c, MM_GIRO, &["mm-1", "mm-2", "mm-3"]);
+    exec(
+        &v,
+        &format!(
+            "UPDATE accounts SET iban = '';
+             UPDATE accounts SET iban = '{GIRO_IBAN}', iban_ms = 5 WHERE id = {bank};"
+        ),
+    );
+    drop(v);
+    let v = open(&dir, "a.db");
+    assert_eq!(
+        n(&v, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
+        1
+    );
+    assert_eq!(
+        text(&v, &format!("SELECT iban FROM accounts WHERE id = {bank}")),
+        GIRO_IBAN
+    );
+}
+
 /// Issue #94: MoneyMoney keeps a closed account with the same IBAN. Without
 /// shared bookings it is a different account and stays.
 #[test]
