@@ -90,6 +90,7 @@ struct MockPortal {
     sca: Mutex<VecDeque<CoreResult<ScaStatus>>>,
     cookies: Mutex<Vec<(String, String)>>,
     posted: Mutex<Vec<(String, Vec<(String, String)>)>>,
+    events: Mutex<Vec<String>>,
 }
 
 #[async_trait]
@@ -108,6 +109,7 @@ impl Portal for MockPortal {
             .unwrap_or_else(|| Err(CoreError::protocol(format!("unexpected GET {path}"))))
     }
     async fn post(&self, path: &str, fields: &[(String, String)]) -> CoreResult<Page> {
+        self.events.lock().unwrap().push(format!("post:{path}"));
         self.posted
             .lock()
             .unwrap()
@@ -151,11 +153,16 @@ impl Portal for MockPortal {
             .unwrap_or_else(|| Err(CoreError::protocol(format!("unexpected GET_BIN {path}"))))
     }
     async fn sca_status(&self, _action: &str) -> CoreResult<ScaStatus> {
-        self.sca
+        let res = self
+            .sca
             .lock()
             .unwrap()
             .pop_front()
-            .unwrap_or(Ok(ScaStatus::Approved))
+            .unwrap_or(Ok(ScaStatus::Approved));
+        if let Ok(ref s) = res {
+            self.events.lock().unwrap().push(format!("sca:{s:?}"));
+        }
+        res
     }
 }
 
@@ -791,16 +798,24 @@ async fn multi_page_trusted_fetch_posts_each_pages_checkboxes_to_its_own_form_an
                 .any(|(_, v)| v.contains("Löschen") || v == "Abbrechen"),
             "destructive/cancel button posted to {url}: {fields:?}"
         );
-        if url.contains("sp:ac=p1") && fields.iter().any(|(_, v)| v == "Herunterladen") {
-            assert!(fields.iter().any(|(_, v)| v == "tok_p1"));
-            assert!(!fields.iter().any(|(_, v)| v == "tok_p2"));
-            assert!(!fields.iter().any(|(_, v)| v == "tok_other"));
-        }
-        if url.contains("sp:ac=p2") && fields.iter().any(|(_, v)| v == "Herunterladen") {
-            assert!(fields.iter().any(|(_, v)| v == "tok_p2"));
-            assert!(!fields.iter().any(|(_, v)| v == "tok_p1"));
-        }
     }
+    let dl_posts: Vec<(&str, Vec<&str>)> = posted
+        .iter()
+        .filter(|(_, fields)| fields.iter().any(|(_, v)| v == "Herunterladen"))
+        .map(|(url, fields)| {
+            let cbs = fields
+                .iter()
+                .filter(|(k, _)| k == "cb")
+                .map(|(_, v)| v.as_str())
+                .collect();
+            (url.as_str(), cbs)
+        })
+        .collect();
+    assert_eq!(dl_posts.len(), 2, "expected exactly 2 download POSTs");
+    assert!(dl_posts[0].0.contains("sp:ac=p1"));
+    assert_eq!(dl_posts[0].1, vec!["tok_p1"]);
+    assert!(dl_posts[1].0.contains("sp:ac=p2"));
+    assert_eq!(dl_posts[1].1, vec!["tok_p2"]);
 
     // Session cookie must not be persisted; only trust cookies + the 2 downloaded docs.
     let st = state.as_ref().unwrap();
@@ -987,15 +1002,19 @@ async fn device_registration_with_active_pushtan_polls_before_posting_senden() {
     .unwrap();
     assert!(res.fetched);
     assert_eq!(responder.await.unwrap(), 2);
-    // "Senden" must be posted to geraet-speichern.html exactly ONCE.
-    let reg_posts = portal
-        .posted
-        .lock()
-        .unwrap()
+    // Ordered trace must prove SCA polls (Pending -> Approved) strictly precede
+    // the single "Senden" POST to geraet-speichern.html.
+    let events = portal.events.lock().unwrap();
+    let reg_indices: Vec<usize> = events
         .iter()
-        .filter(|(u, _)| u.contains("geraet-speichern"))
-        .count();
-    assert_eq!(reg_posts, 1);
+        .enumerate()
+        .filter(|(_, e)| e.starts_with("post:") && e.contains("geraet-speichern"))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(reg_indices.len(), 1);
+    let pending_idx = events.iter().position(|e| e == "sca:Pending").unwrap();
+    let approved_idx = events.iter().position(|e| e == "sca:Approved").unwrap();
+    assert!(pending_idx < approved_idx && approved_idx < reg_indices[0]);
     assert!(state.unwrap().has_trust_cookie());
 }
 
@@ -1126,4 +1145,179 @@ async fn quiet_sync_clears_expired_trust_cookie_and_does_not_create_empty_state(
     let st = expired.unwrap();
     assert!(!st.has_trust_cookie(), "stale trust cookie must be cleared");
     assert_eq!(st.documents, vec!["existing|2026-01-01"]);
+}
+
+#[test]
+fn unresolved_named_account_never_falls_back_to_default_and_conflicts_score_zero() {
+    let sole_iban = test_iban();
+    let accounts = [LoginAccount::new(sole_iban.clone(), &sole_iban, TEST_ACCT)];
+
+    // Named account NOT in login -> must stay unassigned, NEVER fall back to default_account.
+    assert_eq!(
+        resolve_doc_account(&accounts, TEST_BLZ, Some(OTHER_ACCT), Some(&sole_iban)),
+        ""
+    );
+    // General document without account number -> uses default_account.
+    assert_eq!(
+        resolve_doc_account(&accounts, TEST_BLZ, None, Some(&sole_iban)),
+        sole_iban
+    );
+
+    // Conflicting file_account vs row.account_number must score 0.
+    let row_other = InboxRow {
+        id: "r1".into(),
+        title: format!("Kontoauszug 11/2026 vom 01.12.2026 zu Konto {OTHER_ACCT}"),
+        date: "2026-12-01".into(),
+        account_number: Some(OTHER_ACCT.into()),
+        checkbox_name: "cb".into(),
+        checkbox_value: "t1".into(),
+    };
+    let stem_test = format!("Konto_00{TEST_ACCT}-Auszug_2026_0011");
+    assert_eq!(match_score(&stem_test, &row_other), 0);
+
+    // Bare PDF response for multiple requested rows must error instead of misassigning rows[0].
+    let row_test = InboxRow {
+        id: "r0".into(),
+        title: format!("Kontoauszug 11/2026 vom 01.12.2026 zu Konto {TEST_ACCT}"),
+        date: "2026-12-01".into(),
+        account_number: Some(TEST_ACCT.into()),
+        checkbox_name: "cb".into(),
+        checkbox_value: "t0".into(),
+    };
+    assert!(
+        extract_documents(
+            TEST_BLZ,
+            &accounts,
+            Some(&sole_iban),
+            b"%PDF-1.4 ambiguous",
+            "application/pdf",
+            &[&row_test, &row_other],
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn quiet_mode_unchecks_prechecked_save_device_checkbox() {
+    let html = r#"<form action="/login.html?sp:ac=x">
+        <input type="password" name="pin_f" value="">
+        <input type="checkbox" id="sv" name="trust_cb" value="yes" checked="checked">
+        <label for="sv">Dieses Gerät speichern</label>
+        <input type="submit" name="go" value="Anmelden">
+    </form>"#;
+    let mut f = login_form(html).unwrap();
+    assert!(f.fields.iter().any(|(k, _)| k == "trust_cb"));
+    f.uncheck_save_device();
+    assert!(!f.fields.iter().any(|(k, _)| k == "trust_cb"));
+}
+
+#[test]
+fn oversized_zip_entry_is_skipped_without_discarding_valid_entries() {
+    let mut zip = build_zip(&[
+        (b"small.pdf", b"%PDF-1.4 ok", false, true),
+        (b"huge.pdf", b"%PDF-1.4 placeholder", false, true),
+    ]);
+    // Patch the central-directory uncompressed size of `huge.pdf` above MAX_DOC_BYTES.
+    let huge_cd = zip
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| *w == b"PK\x01\x02")
+        .nth(1)
+        .map(|(i, _)| i)
+        .unwrap();
+    let over = (MAX_DOC_BYTES as u32) + 1;
+    zip[huge_cd + 24..huge_cd + 28].copy_from_slice(&over.to_le_bytes());
+
+    let files = unzip(&zip).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].0, "small.pdf");
+}
+
+#[tokio::test]
+async fn interrupted_reopen_preserves_downloaded_docs_and_marks_incomplete() {
+    let iban = test_iban();
+    let accounts = vec![LoginAccount::new(iban.clone(), &iban, TEST_ACCT)];
+    let page1 = inbox_page(
+        "p1",
+        &format!(
+            r##"<tr class="postbox-message-row"><td>
+                <input type="checkbox" name="cb" value="tok_p1">
+                <a class="postbox-message" href="/doc1">Kontoauszug 11/2026 vom 01.12.2026 zu Konto {TEST_ACCT}</a>
+            </td></tr>"##
+        ),
+        r#"<div class="pagerbuttons">
+            <div class="active"><input type="submit" name="pg" disabled value="1"></div>
+            <div><input type="submit" name="pg" value="2"></div>
+        </div>"#,
+    );
+    let zip1 = build_zip(&[(
+        format!("Konto_00{TEST_ACCT}-Auszug_2026_0011.pdf").as_bytes(),
+        b"%PDF-1.4 p1",
+        false,
+        true,
+    )]);
+
+    let portal = MockPortal::default();
+    portal
+        .cookies
+        .lock()
+        .unwrap()
+        .push(("DeviceID".into(), "dev1".into()));
+    portal.gets.lock().unwrap().extend([
+        Ok(Page {
+            body: NAME_STEP.into(),
+            location: None,
+        }),
+        // Session expired when reopening inbox for page 2 -> returns login screen!
+        Ok(Page {
+            body: NAME_STEP.into(),
+            location: None,
+        }),
+    ]);
+    portal.posts.lock().unwrap().extend([
+        Ok(Page {
+            body: PIN_STEP.into(),
+            location: None,
+        }),
+        Ok(Page {
+            body: page1,
+            location: None,
+        }),
+        Ok(Page {
+            body: SAMMEL_SEND.into(),
+            location: None,
+        }),
+    ]);
+    portal.post_bins.lock().unwrap().push_back(Ok(Binary {
+        bytes: SAMMEL_SAVE.as_bytes().to_vec(),
+        content_type: "text/html".into(),
+        location: None,
+    }));
+    portal.multiparts.lock().unwrap().push_back(Ok(Binary {
+        bytes: zip1,
+        content_type: "application/zip".into(),
+        location: None,
+    }));
+
+    let mut state = Some(PostfachState {
+        cookies: vec![("DeviceID".into(), "dev1".into())],
+        documents: Vec::new(),
+    });
+    let res = fetch_with_portal(
+        &test_ctx(None),
+        TEST_BLZ,
+        &portal,
+        &accounts,
+        &[iban.as_str()],
+        Some(iban.as_str()),
+        &mut state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.documents.len(), 1);
+    assert!(
+        res.incomplete,
+        "login screen during reopen must mark scan incomplete"
+    );
+    assert!(!res.warnings.is_empty());
 }
