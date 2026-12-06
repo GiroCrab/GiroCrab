@@ -6,7 +6,6 @@ import java.io.File
 import java.security.SecureRandom
 import kotlinx.coroutines.runBlocking
 import org.junit.After
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -73,23 +72,29 @@ class NativeVaultSyncTest {
         assertNotNull("der Kern merkt sich den letzten Abruf", row.lastSyncUnix)
     }
 
-    /** Eine Code-Frage wird mit dem Code beantwortet, den der Nutzer tippt; danach ist der Abruf zu. */
+    /**
+     * Ein Zugang, dessen Anmeldung im Browser läuft, endet als Fehler — nicht als hängender Abruf.
+     *
+     * Trade Republic verlangt eine Browser-Anmeldung (AWS WAF), bevor überhaupt ein Schritt läuft; die
+     * Demo-Sitzung greift dort nicht. Der Fehler muss beim Aufruf ankommen, damit die Oberfläche ihn
+     * zeigen kann. Eine Code-Frage im echten Kern gibt es mit den heute anlegbaren Zugängen nicht —
+     * deshalb deckt der ViewModel-Test die Code-Antwort ab.
+     */
     @Test
-    fun aCodeChallengeIsAnsweredAtTheCore() = open { vault ->
+    fun aConnectorThatNeedsItsBrowserLoginIsReportedInsteadOfHanging() = open { vault ->
         val id = vault.addBankConnection("TradeRepublic", "Depot", "demo")
-        val run = vault.beginSync(id, "", demo = false)
-        val finished = try {
-            val first = run.start()
-            val challenge = (first as? SyncStep.NeedsChallenge)?.challenge
-                ?: throw AssertionError("erwartet wurde eine Code-Frage, kam: $first")
-            assertEquals("der Demo-Depot-Login fragt nach einem Code", ChallengeKind.CODE, challenge.kind)
-            run.submitCode("1234") as? SyncStep.Finished
-                ?: throw AssertionError("der Code hat den Abruf nicht beendet")
-        } finally {
-            run.close()
-        }
+        val error = runCatching {
+            val run = vault.beginSync(id, "", demo = false)
+            try {
+                run.start()
+            } finally {
+                run.close()
+            }
+        }.exceptionOrNull()
 
-        assertTrue("die Meldung nennt Zahlen des Kerns", finished.summary.notice().isNotBlank())
+        assertNotNull("ohne Browser-Anmeldung kein Abruf", error)
+        val text = error.toString()
+        assertTrue("die Meldung sagt, was fehlt: $text", text.contains("Browser"))
     }
 
     /** Ein Zugang, den es nicht gibt, liefert einen Fehler — keine still leere Sitzung. */
