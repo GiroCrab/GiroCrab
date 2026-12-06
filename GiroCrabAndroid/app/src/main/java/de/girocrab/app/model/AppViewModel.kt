@@ -13,6 +13,7 @@ import de.girocrab.app.security.TransferRun
 import de.girocrab.app.security.TransferStep
 import de.girocrab.app.security.TransferUnknown
 import de.girocrab.app.ui.screens.SepaTransferDraft
+import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -800,7 +801,28 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         local = { d -> d.copy(bookings = d.bookings.map { if (it.id == bookingId) it.copy(note = note) else it }) },
     ) { v -> v.updateTransactionNote(coreId(bookingId), note) }
 
-    fun setSplits(bookingId: String, splits: List<SplitPart>) = editBooking(bookingId) { it.copy(splits = splits) }
+    /**
+     * Die Teile einer Buchung gehen an den Kern (`set_transaction_splits`, #1430), nicht mehr nur in
+     * den Speicherabzug — der nächste Kern-Schreibzugriff hat sie vorher überschrieben. Die Beträge
+     * prüft der Kern; die vorhandene Identität eines Teils (`uuid`) geht mit, damit Verknüpfungen
+     * (z. B. Erstattungen) erhalten bleiben.
+     */
+    fun setSplits(bookingId: String, splits: List<SplitPart>) = writeThrough(
+        "Splits speichern",
+        local = { d -> d.copy(bookings = d.bookings.map { if (it.id == bookingId) it.copy(splits = splits) else it }) },
+    ) { v ->
+        v.setTransactionSplits(
+            bookingId = coreId(bookingId),
+            splits = splits.map {
+                CoreSplitInput(
+                    uuid = it.uuid.takeIf(String::isNotEmpty),
+                    categoryId = it.categoryId?.let(::coreId),
+                    amountCents = it.amountCents,
+                    note = it.note,
+                )
+            },
+        )
+    }
 
     fun addTag(name: String, colorHex: Long = 0xFF1976D2) {
         if (name.isBlank()) return

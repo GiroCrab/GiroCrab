@@ -20,6 +20,8 @@ import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.Holding as CoreHolding
 import uniffi.girocrab_core.Rule as CoreRule
 import uniffi.girocrab_core.Tag as CoreTag
+import uniffi.girocrab_core.TransactionSplit as CoreSplit
+import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import uniffi.girocrab_core.CancelOutcome as CoreCancelOutcome
 import uniffi.girocrab_core.Challenge as CoreChallenge
 import uniffi.girocrab_core.ChallengeKind as CoreChallengeKind
@@ -126,6 +128,16 @@ interface OwnVault : AutoCloseable {
 
     /** Ersetzt die Tags einer Buchung vollständig (`Vault::set_booking_tags`). */
     fun setBookingTags(bookingId: Long, tagIds: List<Long>)
+
+    /**
+     * Ersetzt die Teile einer Buchung (`Vault::set_transaction_splits`). Die Beträge müssen den
+     * Buchungsbetrag ergeben; eine leere Liste hebt den Split auf. Die Prüfung ist die des Kerns —
+     * die App rechnet nicht nach.
+     */
+    fun setTransactionSplits(bookingId: Long, splits: List<CoreSplitInput>)
+
+    /** Die Teile einer Buchung in des Kerns Reihenfolge (`Vault::list_transaction_splits`). */
+    fun listTransactionSplits(bookingId: Long): List<CoreSplit>
 
     /**
      * Legt einen Tag an (`Vault::create_tag`). Ein bereits vorhandener Name — in beliebiger
@@ -392,6 +404,15 @@ class NativeVaultOpener {
         override fun setBookingTags(bookingId: Long, tagIds: List<Long>) {
             callWith("setBookingTags", bookingId, tagIds)
         }
+
+        override fun setTransactionSplits(bookingId: Long, splits: List<CoreSplitInput>) {
+            callWith("setTransactionSplits", bookingId, splits)
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        override fun listTransactionSplits(bookingId: Long): List<CoreSplit> =
+            callWith("listTransactionSplits", bookingId) as? List<CoreSplit>
+                ?: throw IllegalStateException("listTransactionSplits did not return a list")
 
         override fun createTag(name: String, colorHex: String) {
             callWith("createTag", name, colorHex)

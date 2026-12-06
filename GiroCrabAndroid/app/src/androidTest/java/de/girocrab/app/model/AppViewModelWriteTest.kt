@@ -5,6 +5,8 @@ import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
 import java.time.LocalDate
+import uniffi.girocrab_core.TransactionSplit as CoreSplit
+import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -65,6 +67,15 @@ class AppViewModelWriteTest {
             write("setTransactionChecked($bookingId, $checked)")
         override fun setBookingTags(bookingId: Long, tagIds: List<Long>) =
             write("setBookingTags($bookingId, ${tagIds.joinToString()})")
+
+        override fun setTransactionSplits(bookingId: Long, splits: List<CoreSplitInput>) =
+            write(
+                "setTransactionSplits($bookingId, " + splits.joinToString {
+                    "${it.amountCents}${it.uuid?.let { uuid -> ":$uuid" } ?: ""}"
+                } + ")",
+            )
+
+        override fun listTransactionSplits(bookingId: Long): List<CoreSplit> = notWired()
         override fun createTag(name: String, colorHex: String) = write("createTag($name, $colorHex)")
         override fun deleteTag(tagId: Long) = write("deleteTag($tagId)")
         override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String) =
@@ -122,6 +133,28 @@ class AppViewModelWriteTest {
         assertTrue("the core's reason is part of the message: $error", error.contains("Schreibfehler im Test"))
         assertEquals("no reload after a failed write", 0, vault.reloads)
         assertFalse(vm.state.value.saving)
+    }
+
+    /**
+     * #1430: die Teile gehen an den Kern (`set_transaction_splits`, vorher nur in den Speicherabzug).
+     * Die vorhandene Identität eines Teils muss mit — ohne sie bekäme bei jedem Speichern jeder Teil
+     * eine neue, und eine Verknüpfung daran (Erstattung) wäre weg.
+     */
+    @Test
+    fun aSplitWriteReachesTheCoreWithThePartIdentities() {
+        val kept = SplitPart(categoryId = "3", amountCents = -4_00, note = "A", uuid = "teil-a")
+        val fresh = SplitPart(categoryId = null, amountCents = -8_34, note = "B")
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = { VaultSnapshot(bookings = listOf(booking(splits = listOf(kept, fresh)))) })
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.setSplits("7", listOf(kept, fresh))
+        await(vm)
+
+        assertEquals(listOf("setTransactionSplits(7, -400:teil-a, -834)"), vault.calls)
+        assertEquals("one reload after the write", 1, vault.reloads)
+        assertEquals("the core's answer, not the local edit", 2, vm.state.value.data.bookings.single().splits.size)
+        assertNull(vm.state.value.error)
     }
 
     /** A demo id must not be coerced into a number: it would write to a different row. */
@@ -232,7 +265,12 @@ class AppViewModelWriteTest {
         )
     }
 
-    private fun booking(id: String = "7", categoryId: String? = null, checked: Boolean = true) = Booking(
+    private fun booking(
+        id: String = "7",
+        categoryId: String? = null,
+        checked: Boolean = true,
+        splits: List<SplitPart> = emptyList(),
+    ) = Booking(
         id = id,
         accountId = "1",
         bookingDate = LocalDate.parse("2026-11-02"),
@@ -241,6 +279,7 @@ class AppViewModelWriteTest {
         purpose = "",
         categoryId = categoryId,
         checked = checked,
+        splits = splits,
     )
 
     /**
