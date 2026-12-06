@@ -91,6 +91,17 @@ extension AppModel {
         #endif
     }
 
+    /// Undo steps on vault data hold its ids: after a vault swap (lock, demo ↔ own, a restored
+    /// backup) they would change or delete whatever has the same id in the other vault. Drops the
+    /// model's steps from every window; other steps (text fields, refund steps, which check their
+    /// vault themselves) stay.
+    func dropVaultUndoSteps() {
+        #if os(macOS)
+        guard let app = NSApp as NSApplication? else { return }
+        for window in app.windows { window.undoManager?.removeAllActions(withTarget: self) }
+        #endif
+    }
+
     /// Links (or with `nil` unlinks) a booking; undoable via Bearbeiten › Widerrufen.
     func assignLoan(_ loanId: Int64?, to booking: Booking) {
         guard let vault else { return }
