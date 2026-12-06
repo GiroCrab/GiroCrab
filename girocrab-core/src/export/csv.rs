@@ -50,7 +50,12 @@ impl ExportCsvRow {
         while let Some(part) = parts.next() {
             let mut row = self.clone();
             row.amount_cents = part.amount_cents;
-            row.category = part.category_name;
+            // the full path like an ordinary booking's line (#2528)
+            row.category = if part.category_path.is_empty() {
+                part.category_name
+            } else {
+                part.category_path
+            };
             if !part.note.is_empty() {
                 row.note = part.note;
             }
@@ -650,6 +655,89 @@ mod tests {
             line("Bäckerei").ends_with(";Lebensmittel;-20,00;EUR;480,00;480,00"),
             "{file:?}"
         );
+    }
+
+    #[test]
+    fn split_part_lines_carry_the_full_category_path() {
+        use crate::models::TransactionSplitInput;
+        use crate::offline::ManualBookingSetup;
+        use crate::{AccountKind, Vault};
+        let dir = crate::test_support::TempDir::new("split-csv-category-path");
+        let vault = Vault::open(dir.join("v.db").display().to_string(), vec![7; 32]).unwrap();
+        let account = vault
+            .create_offline_account("Kasse".into(), AccountKind::Cash, "EUR".into(), 50_000)
+            .unwrap();
+        let food = vault
+            .create_category("Essen".into(), None, String::new(), String::new())
+            .unwrap();
+        let groceries = vault
+            .create_category(
+                "Lebensmittel".into(),
+                Some(food),
+                String::new(),
+                String::new(),
+            )
+            .unwrap();
+        let booking = |counterparty: &str, amount_cents: i64, category_id: Option<i64>| {
+            vault
+                .save_manual_booking(
+                    account,
+                    None,
+                    ManualBookingSetup {
+                        booking_date: crate::dates::iso(crate::dates::today()),
+                        amount_cents,
+                        counterparty: counterparty.into(),
+                        purpose: String::new(),
+                        category_id,
+                        note: String::new(),
+                    },
+                )
+                .unwrap()
+        };
+        let split = booking("Wochenmarkt", -10_000, None);
+        booking("Bäckerei", -2_000, Some(groceries));
+        vault
+            .set_transaction_splits(
+                split,
+                vec![
+                    TransactionSplitInput {
+                        uuid: None,
+                        category_id: Some(groceries),
+                        amount_cents: -6_000,
+                        note: String::new(),
+                    },
+                    TransactionSplitInput {
+                        uuid: None,
+                        category_id: Some(food),
+                        amount_cents: -4_000,
+                        note: String::new(),
+                    },
+                ],
+            )
+            .unwrap();
+        let file = vault
+            .export_booking_csv(BookingCsvRequest {
+                filter: BookingFilter {
+                    account_ids: vec![account],
+                    ..Default::default()
+                },
+                columns: ExportCsvColumns {
+                    category: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        let lines: Vec<_> = file.text.lines().collect();
+        assert_eq!(lines.len(), 4, "{file:?}");
+        let has =
+            |name: &str, cell: &str| lines.iter().any(|l| l.contains(name) && l.contains(cell));
+        assert!(
+            has("Wochenmarkt", ";Essen › Lebensmittel;-60,00;"),
+            "{file:?}"
+        );
+        assert!(has("Wochenmarkt", ";Essen;-40,00;"), "{file:?}");
+        assert!(has("Bäckerei", ";Essen › Lebensmittel;-20,00;"), "{file:?}");
     }
 
     #[test]

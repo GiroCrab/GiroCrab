@@ -845,6 +845,10 @@ pub struct BookingPart {
     #[uniffi(default = "")]
     #[cfg_attr(feature = "serde", serde(default))]
     pub loan_account_name: String,
+    /// "Oberkategorie › Unterkategorie" of the part's category (#2528); "" = no category.
+    #[uniffi(default = "")]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub category_path: String,
 }
 
 /// Serde default of `Booking::refund_marker` (JSON front ends): no refund link.

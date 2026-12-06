@@ -291,6 +291,12 @@ fn attach_matching_split_parts(
     visible: Option<&[i64]>,
     matching: Option<&HashSet<String>>,
 ) -> Result<(), CoreError> {
+    // full category paths for the parts (#2528), read once and only when there are splits
+    let category_paths = if bookings.iter().any(|b| b.split_count > 0) {
+        Vault::category_paths(db)?
+    } else {
+        HashMap::new()
+    };
     for chunk in bookings.chunks_mut(500) {
         let ids: Vec<String> = chunk
             .iter()
@@ -325,11 +331,16 @@ fn attach_matching_split_parts(
                 (Some(id), Some(v)) if !v.contains(&id) => (None, String::new()),
                 (id, _) => (id, loan_name),
             };
+            let category_id: Option<i64> = r.get(2)?;
+            let category_path = category_id
+                .and_then(|id| category_paths.get(&id))
+                .map(|p| p.1.clone())
+                .unwrap_or_default();
             Ok(Some((
                 r.get::<_, i64>(0)?,
                 BookingPart {
                     uuid: r.get(1)?,
-                    category_id: r.get(2)?,
+                    category_id,
                     category_name: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     category_color_hex: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
                     category_symbol: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
@@ -337,6 +348,7 @@ fn attach_matching_split_parts(
                     note: r.get(7)?,
                     loan_account_id,
                     loan_account_name,
+                    category_path,
                 },
             )))
         })?;
