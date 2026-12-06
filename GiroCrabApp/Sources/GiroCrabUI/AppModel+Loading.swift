@@ -109,6 +109,7 @@ extension AppModel {
             // also clears a set left from another scope or vault
             loadScopeCategories()
             uncategorizedFilteredCount = Int(try vault.countTransactions(filter: uncategorizedCountFilter(request)))
+            uncategorizedPillCounted = try Self.countUncategorizedPill(vault, uncategorizedPillFilter)
         }
     }
 
@@ -1442,6 +1443,44 @@ extension AppModel {
     var uncategorizedCount: Int {
         uncategorizedFilteredCount ?? allAccounts.filter { $0.kind != .loan && (showArchivedAccounts || !$0.isArchived) }
             .reduce(0) { $0 + Int($1.uncategorizedCount) }
+    }
+
+    /// The accounts the „Ohne Kategorie“ pill narrows to in the account views (#2681): the selected account, the
+    /// accounts of the selected group, bank or user group, or those chosen in „Alle Konten“. nil = the badge's scope
+    /// (no accounts chosen, other views, or „Ohne Kategorie“ pinned with filters of its own, which stay untouched).
+    var uncategorizedPillAccounts: [Int64]? {
+        guard governingKey(for: "u") == nil else { return nil }
+        switch sidebarSelection {
+        case .account?, .group?, .bank?, .userGroup?, .allAccounts?:
+            let accounts = liveSumFilter.accounts
+            return accounts.isEmpty ? nil : accounts
+        default: return nil
+        }
+    }
+
+    /// The pill's query: what „Ohne Kategorie“ lists when the pill opens it (its filters with these accounts).
+    var uncategorizedPillFilter: BookingFilter? {
+        guard let accounts = uncategorizedPillAccounts else { return nil }
+        var sums = sumFilter(of: filterSet(forKey: "u"))
+        sums.accounts = accounts
+        return uncategorizedCountFilter(sums)
+    }
+
+    /// Number on the pill; nil while the count for the shown accounts is loading.
+    var uncategorizedPillCount: Int? {
+        guard let filter = uncategorizedPillFilter else { return uncategorizedCount }
+        return uncategorizedPillCounted.flatMap { $0.filter == filter ? $0.count : nil }
+    }
+
+    /// Counts the pill after a selection change that keeps the sums (and so the badge) as they are.
+    func refreshUncategorizedPill() {
+        guard let vault, let query = uncategorizedPillFilter, uncategorizedPillCounted?.filter != query else { return }
+        uncategorizedPillCounted = try? Self.countUncategorizedPill(vault, query)
+    }
+
+    /// Counts the pill's query; nil without one. Runs wherever the badge is counted (selection loads, edits, syncs).
+    nonisolated static func countUncategorizedPill(_ vault: Vault, _ query: BookingFilter?) throws -> (filter: BookingFilter, count: Int)? {
+        try query.map { ($0, Int(try vault.countTransactions(filter: $0))) }
     }
 
     /// The query behind the badge: what the „Ohne Kategorie“ list loads (`currentFilter`, which leaves out detected own
