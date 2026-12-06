@@ -59,7 +59,7 @@ struct AllAccountsRow: View {
     var body: some View {
         let hasAccounts = !model.allAccounts.isEmpty
         let open = model.showsAccountTree
-        HStack(alignment: SidebarTreeRowAlignment.top, spacing: DisclosureChevron.gap) {
+        HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
             if hasAccounts {
                 Button {
                     withAnimation(Motion.animation(.easeInOut(duration: 0.15))) { model.allAccountsCollapsed.toggle() }

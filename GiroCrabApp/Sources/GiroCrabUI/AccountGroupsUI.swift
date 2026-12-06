@@ -181,7 +181,7 @@ struct UserGroupHeader: View {
     }
 
     var body: some View {
-        HStack(alignment: SidebarTreeRowAlignment.top, spacing: DisclosureChevron.gap) {
+        HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
             Button(action: toggle) {
                 DisclosureChevron(open: open)
             }

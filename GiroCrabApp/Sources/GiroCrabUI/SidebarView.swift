@@ -578,7 +578,7 @@ struct SidebarView: View {
         return AnyView(ForEach(nodes) { node in
             if let kids = node.children {
                 let open = model.expandedCategories.contains(node.id)
-                HStack(alignment: SidebarTreeRowAlignment.top, spacing: DisclosureChevron.gap) {
+                HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
                     Button {
                         withAnimation(Motion.animation(.easeInOut(duration: 0.15))) {
                             if open { model.expandedCategories.remove(node.id) } else { model.expandedCategories.insert(node.id) }
@@ -608,7 +608,7 @@ struct SidebarView: View {
                     categoryRows(kids, depth: depth + 1)
                 }
             } else {
-                HStack(alignment: SidebarTreeRowAlignment.top, spacing: DisclosureChevron.gap) {
+                HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
                     SidebarLeadingSlot()
                     CategoryRow(category: node.category)
                 }
@@ -820,10 +820,18 @@ struct DisclosureChevron: View {
     }
 }
 
-enum SidebarTreeRowAlignment {
-    static var top: VerticalAlignment {
+extension VerticalAlignment {
+    private enum SidebarTitleCenter: AlignmentID {
+        static func defaultValue(in dimensions: ViewDimensions) -> CGFloat {
+            dimensions[VerticalAlignment.center]
+        }
+    }
+
+    static let sidebarTitleCenter = VerticalAlignment(SidebarTitleCenter.self)
+
+    static var sidebarTreeTitle: VerticalAlignment {
         #if os(macOS)
-        .top
+        .sidebarTitleCenter
         #else
         .center
         #endif
@@ -831,22 +839,21 @@ enum SidebarTreeRowAlignment {
 }
 
 #if os(macOS)
-/// The sidebar chooses one arrangement for all financial rows. Reserve the badge
-/// column even when a row has no new bookings, so all amounts share a right edge.
+/// The sidebar chooses one arrangement for all financial rows.
 struct SidebarValueColumns: Equatable {
     static let spacing: CGFloat = 6
-    let badgeWidth: CGFloat
+    static let countSpacing: CGFloat = 4
     let stacked: Bool
 
     init(sidebarWidth: CGFloat, amountWidth: CGFloat, textScale: CGFloat) {
         let badgeFont = NSFont.monospacedDigitSystemFont(
             ofSize: Font.TextStyle.caption2.macSize(scale: textScale), weight: .semibold)
-        badgeWidth = ceil(("999+" as NSString).size(withAttributes: [.font: badgeFont]).width) + 10
+        let widestBadge = ceil(("999+" as NSString).size(withAttributes: [.font: badgeFont]).width) + 10
         // Leave room for list insets, disclosure, symbol and one level of
         // indentation, plus a readable name column at the current text size.
         let leadingSpace = 72 * textScale
         let minimumNameWidth = 128 * textScale
-        stacked = sidebarWidth < leadingSpace + minimumNameWidth + amountWidth + badgeWidth + 2 * Self.spacing
+        stacked = sidebarWidth < leadingSpace + minimumNameWidth + amountWidth + widestBadge + Self.spacing + Self.countSpacing
     }
 }
 
@@ -857,6 +864,7 @@ extension EnvironmentValues {
 struct SidebarValueRow<Title: View, Amount: View, Count: View>: View {
     @Environment(\.sidebarValueColumns) private var columns
     let hasAmount: Bool
+    let hasCount: Bool
     @ViewBuilder let title: Title
     @ViewBuilder let amount: Amount
     @ViewBuilder let count: Count
@@ -867,11 +875,13 @@ struct SidebarValueRow<Title: View, Amount: View, Count: View>: View {
             ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: SidebarValueColumns.spacing))
         layout {
-            title.frame(maxWidth: .infinity, alignment: .leading)
-            HStack(alignment: .firstTextBaseline, spacing: SidebarValueColumns.spacing) {
+            title
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // Icons and disclosure buttons follow the name even when the value is stacked.
+                .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
+            HStack(alignment: .firstTextBaseline, spacing: SidebarValueColumns.countSpacing) {
                 amount
-                ZStack(alignment: .trailing) {
-                    Color.clear.frame(width: columns.badgeWidth, height: 0).accessibilityHidden(true)
+                if hasCount {
                     count
                 }
             }
@@ -882,7 +892,7 @@ struct SidebarValueRow<Title: View, Amount: View, Count: View>: View {
 
 extension SidebarValueRow where Count == EmptyView {
     init(hasAmount: Bool = true, @ViewBuilder title: () -> Title, @ViewBuilder amount: () -> Amount) {
-        self.init(hasAmount: hasAmount, title: title, amount: amount, count: { EmptyView() })
+        self.init(hasAmount: hasAmount, hasCount: false, title: title, amount: amount, count: { EmptyView() })
     }
 }
 #endif
@@ -922,7 +932,7 @@ struct SectionHeader: View {
     private var displayCents: Int64 { isOrderSection ? abs(balanceCents) : balanceCents }
 
     var body: some View {
-        HStack(alignment: SidebarTreeRowAlignment.top, spacing: DisclosureChevron.gap) {
+        HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
             Button(action: toggle) {
                 DisclosureChevron(open: open)
             }
@@ -1074,7 +1084,7 @@ struct AccountRow: View {
             HStack(alignment: accountRowAlignment, spacing: signetGap) {
                 accountIcon
                 #if os(macOS)
-                SidebarValueRow(hasAmount: !account.isArchived) {
+                SidebarValueRow(hasAmount: !account.isArchived, hasCount: account.newCount > 0) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         accountName
                         indicators(line2)
@@ -1126,7 +1136,7 @@ struct AccountRow: View {
 
     private var accountRowAlignment: VerticalAlignment {
         #if os(macOS)
-        .top
+        .sidebarTreeTitle
         #else
         usesLargeText ? .top : .center
         #endif
@@ -1146,7 +1156,7 @@ struct AccountRow: View {
         }
         .modifier(SidebarIconColumn())
         // Keep the account name and subtitle on the same axis in either density.
-        .frame(width: signetSize * textScale, height: signetSize * textScale, alignment: .leading)
+        .frame(width: signetSize * textScale, alignment: .leading)
         #else
         if let domain = model.sidebarLogoDomain(account) {
             InstitutionLogoIcon(domain: domain, size: signetSize) { accountSymbol }
@@ -1372,15 +1382,12 @@ struct CategoryRow: View {
         #endif
     }()
     @Environment(AppModel.self) private var model
-    #if os(macOS)
-    @Environment(\.sidebarValueColumns) private var valueColumns
-    #endif
     let category: GiroCrabCore.Category
 
     var body: some View {
         let other = (model.categoryOtherTotals[category.id] ?? [])
             .map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
-        HStack(alignment: categoryAlignment, spacing: Self.symbolGap) {
+        HStack(alignment: .sidebarTreeTitle, spacing: Self.symbolGap) {
             Image(systemName: category.sfSymbol)
                 .foregroundStyle(Color.readable(hex: category.colorHex).opacity(0.85))
                 .modifier(SidebarIconColumn())
@@ -1393,13 +1400,14 @@ struct CategoryRow: View {
                         categoryAmount
                     }
                 } else {
-                    categoryTitle.frame(maxWidth: .infinity, alignment: .leading)
+                    categoryTitle
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
                 }
                 if !other.isEmpty {
                     otherAmounts(other)
                         .multilineTextAlignment(.trailing)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.trailing, valueColumns.badgeWidth + SidebarValueColumns.spacing)
                 }
             }
             #else
@@ -1413,14 +1421,6 @@ struct CategoryRow: View {
             }
             #endif
         }
-    }
-
-    private var categoryAlignment: VerticalAlignment {
-        #if os(macOS)
-        .top
-        #else
-        .center
-        #endif
     }
 
     private var categoryTitle: some View {
