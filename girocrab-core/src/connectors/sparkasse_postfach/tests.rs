@@ -1321,3 +1321,157 @@ async fn interrupted_reopen_preserves_downloaded_docs_and_marks_incomplete() {
     );
     assert!(!res.warnings.is_empty());
 }
+
+#[tokio::test]
+async fn cross_page_duplicate_same_day_rows_get_distinct_scan_wide_ids() {
+    let iban = test_iban();
+    let accounts = vec![LoginAccount::new(iban.clone(), &iban, TEST_ACCT)];
+    let notice = "Kundeninformation vom 01.12.2026";
+    // Page 1 has [Auszug, Notice]; Page 2 has [Notice, Auszug 2] -> different page
+    // signatures, and the second Notice on Page 2 must get `#2` instead of being skipped.
+    let page1 = inbox_page(
+        "p1",
+        &format!(
+            r##"<tr class="postbox-message-row"><td>
+                <input type="checkbox" name="cb" value="tok_a1">
+                <a class="postbox-message" href="/a1">Kontoauszug 11/2026 vom 01.12.2026 zu Konto {TEST_ACCT}</a>
+            </td></tr>
+            <tr class="postbox-message-row"><td>
+                <input type="checkbox" name="cb" value="tok_n1">
+                <a class="postbox-message" href="/n1">{notice}</a>
+            </td></tr>"##
+        ),
+        r#"<div class="pagerbuttons">
+            <div class="active"><input type="submit" name="pg" disabled value="1"></div>
+            <div><input type="submit" name="pg" value="2"></div>
+        </div>"#,
+    );
+    let page2 = inbox_page(
+        "p2",
+        &format!(
+            r##"<tr class="postbox-message-row"><td>
+                <input type="checkbox" name="cb" value="tok_n2">
+                <a class="postbox-message" href="/n2">{notice}</a>
+            </td></tr>
+            <tr class="postbox-message-row"><td>
+                <input type="checkbox" name="cb" value="tok_a2">
+                <a class="postbox-message" href="/a2">Kontoauszug 10/2026 vom 01.11.2026 zu Konto {TEST_ACCT}</a>
+            </td></tr>"##
+        ),
+        r#"<div class="pagerbuttons">
+            <div><input type="submit" name="pg" value="1"></div>
+            <div class="active"><input type="submit" name="pg" disabled value="2"></div>
+        </div>"#,
+    );
+    let zip1 = build_zip(&[
+        (
+            format!("Konto_00{TEST_ACCT}-Auszug_2026_0011.pdf").as_bytes(),
+            b"%PDF-1.4 a1",
+            false,
+            true,
+        ),
+        (
+            b"Kundeninformation_vom_01_12_2026_A.pdf",
+            b"%PDF-1.4 n1",
+            false,
+            true,
+        ),
+    ]);
+    let zip2 = build_zip(&[
+        (
+            b"Kundeninformation_vom_01_12_2026_B.pdf",
+            b"%PDF-1.4 n2",
+            false,
+            true,
+        ),
+        (
+            format!("Konto_00{TEST_ACCT}-Auszug_2026_0010.pdf").as_bytes(),
+            b"%PDF-1.4 a2",
+            false,
+            true,
+        ),
+    ]);
+
+    let portal = MockPortal::default();
+    portal
+        .cookies
+        .lock()
+        .unwrap()
+        .push(("DeviceID".into(), "dev1".into()));
+    portal.gets.lock().unwrap().extend([
+        Ok(Page {
+            body: NAME_STEP.into(),
+            location: None,
+        }),
+        Ok(Page {
+            body: page1.clone(),
+            location: None,
+        }),
+    ]);
+    portal.posts.lock().unwrap().extend([
+        Ok(Page {
+            body: PIN_STEP.into(),
+            location: None,
+        }),
+        Ok(Page {
+            body: page1,
+            location: None,
+        }),
+        Ok(Page {
+            body: SAMMEL_SEND.into(),
+            location: None,
+        }),
+        Ok(Page {
+            body: page2,
+            location: None,
+        }),
+        Ok(Page {
+            body: SAMMEL_SEND.into(),
+            location: None,
+        }),
+    ]);
+    portal.post_bins.lock().unwrap().extend([
+        Ok(Binary {
+            bytes: SAMMEL_SAVE.as_bytes().to_vec(),
+            content_type: "text/html".into(),
+            location: None,
+        }),
+        Ok(Binary {
+            bytes: SAMMEL_SAVE.as_bytes().to_vec(),
+            content_type: "text/html".into(),
+            location: None,
+        }),
+    ]);
+    portal.multiparts.lock().unwrap().extend([
+        Ok(Binary {
+            bytes: zip1,
+            content_type: "application/zip".into(),
+            location: None,
+        }),
+        Ok(Binary {
+            bytes: zip2,
+            content_type: "application/zip".into(),
+            location: None,
+        }),
+    ]);
+
+    let mut state = Some(PostfachState {
+        cookies: vec![("DeviceID".into(), "dev1".into())],
+        documents: Vec::new(),
+    });
+    let res = fetch_with_portal(
+        &test_ctx(None),
+        TEST_BLZ,
+        &portal,
+        &accounts,
+        &[iban.as_str()],
+        Some(iban.as_str()),
+        &mut state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.documents.len(), 4);
+    let st = state.unwrap();
+    assert!(st.contains_doc(&format!("{notice}|2026-12-01")));
+    assert!(st.contains_doc(&format!("{notice}|2026-12-01#2")));
+}

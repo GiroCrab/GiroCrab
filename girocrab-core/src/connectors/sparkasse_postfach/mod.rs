@@ -664,22 +664,21 @@ impl<'a> Runner<'a> {
             fetched: true,
             ..Default::default()
         };
-        let mut visited_ids: HashSet<String> = HashSet::new();
+        // Track seen page signatures (ordered base ids) to detect a stuck pager,
+        // and count (title|date) occurrences scan-wide so two identical notices
+        // split across different pages both receive distinct, shift-invariant ids.
+        let mut seen_pages: HashSet<Vec<String>> = HashSet::new();
+        let mut seen_base: HashMap<String, usize> = HashMap::new();
 
         for page_index in 0..MAX_PAGES {
             check_cancelled(ctx)?;
             self.logout_page = Some(page.body.clone());
-            let (rows, next) = inbox_rows(&page.body);
+            let (mut rows, next) = inbox_rows_raw(&page.body);
             if rows.is_empty() {
                 break;
             }
-            // Stop if the server repeated a previously seen page: normal end
-            // when no next-page control remains, otherwise a stuck pager.
-            let new_rows: Vec<InboxRow> = rows
-                .into_iter()
-                .filter(|r| visited_ids.insert(r.id.clone()))
-                .collect();
-            if new_rows.is_empty() {
+            let page_sig: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+            if !seen_pages.insert(page_sig) {
                 if next.is_some() {
                     out.incomplete = true;
                     out.warnings.push(
@@ -689,8 +688,9 @@ impl<'a> Runner<'a> {
                 }
                 break;
             }
+            assign_occurrence_ids(&mut rows, &mut seen_base);
 
-            let wanted: Vec<&InboxRow> = new_rows
+            let wanted: Vec<&InboxRow> = rows
                 .iter()
                 .filter(|r| !self.state.contains_doc(&r.id))
                 .filter(|r| self.row_wanted(ctx, r))
@@ -698,7 +698,7 @@ impl<'a> Runner<'a> {
             crate::depot_debug::log(&format!(
                 "sparkasse postfach: page={} rows={} wanted={} has_next={}",
                 page_index + 1,
-                new_rows.len(),
+                rows.len(),
                 wanted.len(),
                 next.is_some()
             ));
@@ -1768,11 +1768,24 @@ pub(crate) struct InboxRow {
     checkbox_value: String,
 }
 
-/// Parses mailbox rows and (if another page follows) the next-page POST
-/// `(action, fields)`.
-fn inbox_rows(body: &str) -> (Vec<InboxRow>, Option<(String, Vec<(String, String)>)>) {
+/// Assigns scan-wide `#2`, `#3`, … suffixes when multiple mailbox rows share
+/// the same `title|date` base id (including across page boundaries).
+fn assign_occurrence_ids(rows: &mut [InboxRow], seen_base: &mut HashMap<String, usize>) {
+    for r in rows {
+        let occ = seen_base
+            .entry(r.id.clone())
+            .and_modify(|n| *n += 1)
+            .or_insert(1);
+        if *occ > 1 {
+            r.id = format!("{}#{occ}", r.id);
+        }
+    }
+}
+
+/// Parses mailbox rows with base `title|date` ids and (if another page
+/// follows) the next-page POST `(action, fields)`.
+fn inbox_rows_raw(body: &str) -> (Vec<InboxRow>, Option<(String, Vec<(String, String)>)>) {
     let mut rows = Vec::new();
-    let mut seen_base: HashMap<String, usize> = HashMap::new();
     for row in ROW_RE.captures_iter(body) {
         let frag = &row[1];
         let Some((cb_name, cb_val)) = row_checkbox(frag) else {
@@ -1808,16 +1821,7 @@ fn inbox_rows(body: &str) -> (Vec<InboxRow>, Option<(String, Vec<(String, String
             .captures(&title)
             .map(|c| strip_leading_zeros(&c[1]))
             .filter(|n| !n.is_empty() && n.len() <= 10);
-        let base_id = format!("{title}|{date}");
-        let occ = seen_base
-            .entry(base_id.clone())
-            .and_modify(|n| *n += 1)
-            .or_insert(1);
-        let id = if *occ == 1 {
-            base_id
-        } else {
-            format!("{base_id}#{occ}")
-        };
+        let id = format!("{title}|{date}");
         rows.push(InboxRow {
             id,
             title,
@@ -1834,6 +1838,14 @@ fn inbox_rows(body: &str) -> (Vec<InboxRow>, Option<(String, Vec<(String, String
         fields.push((btn_name, btn_val));
         Some((form.action.clone(), fields))
     });
+    (rows, next)
+}
+
+/// Parses a single inbox page with page-local duplicate disambiguation (used by
+/// unit tests and `reopen_inbox_at`).
+fn inbox_rows(body: &str) -> (Vec<InboxRow>, Option<(String, Vec<(String, String)>)>) {
+    let (mut rows, next) = inbox_rows_raw(body);
+    assign_occurrence_ids(&mut rows, &mut HashMap::new());
     (rows, next)
 }
 
