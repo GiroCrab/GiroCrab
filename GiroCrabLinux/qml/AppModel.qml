@@ -3778,6 +3778,11 @@ QtObject {
     function setAccountOwner(id, owner) {
         if (run(() => { core("set_account_owner", { account_id: id, owner: owner }); return true })) { reloadAccounts(); return true } else return false
     }
+    /// AccountGroupsModel.swift › saveAccountEdits › setAccountIban (#2607): the IBAN typed in for an
+    /// account the bank delivers without one (`iban_editable`); empty clears it.
+    function setAccountIban(id, iban) {
+        if (run(() => { core("set_account_iban", { account_id: id, iban: iban }); return true })) { reloadAccounts(); return true } else return false
+    }
     /// AppModel.swift › setAccountNote: empty clears it; synced like the name (#980).
     function setAccountNote(id, note) {
         if (run(() => { core("set_account_note", { account_id: id, note: note }); return true })) { reloadAccounts(); return true } else return false

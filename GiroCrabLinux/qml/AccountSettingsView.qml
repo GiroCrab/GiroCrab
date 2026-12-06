@@ -31,7 +31,14 @@ Sheet {
     function bankLabelValue() {
         return bankChoice === "standard" ? null : bankChoice === "hidden" ? "" : bankLabelField.text.trim()
     }
+    /// AccountSettingsView.swift › offersIBAN (#2607): an IBAN the user may type in: the bank sent none
+    /// (or it was typed here), and money can be transferred to the account.
+    readonly property bool offersIban: account !== null && !!account.iban_editable
+                                       && ["Brokerage", "Cash", "Order", "PaymentService"].indexOf(account.kind) < 0
+    readonly property string ibanTrimmed: ibanField.text.replace(/\s/g, "").toUpperCase()
+    readonly property bool ibanValid: ibanTrimmed === "" || AppModel.validateIban(ibanTrimmed)
     readonly property bool canSave: nameField.text.trim() !== "" && (!showsOpeningBalance || openingValid)
+                                    && (!offersIban || ibanValid)
     sheetWidth: 440
     onClosed: { accountID = null; if (AppModel.iconColorTarget && AppModel.iconColorTarget.host === "settings") AppModel.iconColorTarget = null }
 
@@ -42,6 +49,7 @@ Sheet {
         original = a
         nameField.text = a.name
         ownerField.text = a.owner || ""
+        ibanField.text = AppModel.groupedIBAN(a.iban || "")
         // -1 = a kind the picker does not list: nothing selected, and `save` keeps the stored kind
         kindBox.currentIndex = AppModel.accountKindChoices.findIndex(k => k.id === a.kind)
         showsOpeningBalance = AppModel.canSetOpeningBalance(a)
@@ -67,6 +75,8 @@ Sheet {
         const bankLabel = bankLabelValue()
         if (newName !== a.name) { if (!AppModel.renameAccount(a.id, newName)) return; a.name = newName; original = Object.assign({}, a) }
         if (owner !== (a.owner || "")) { if (!AppModel.setAccountOwner(a.id, owner)) return; a.owner = owner; original = Object.assign({}, a) }
+        const storedIban = (a.iban || "").replace(/\s/g, "").toUpperCase()
+        if (offersIban && ibanTrimmed !== storedIban) { if (!AppModel.setAccountIban(a.id, ibanTrimmed)) return; a.iban = ibanTrimmed; original = Object.assign({}, a) }
         if (kind !== a.kind && !offline) { if (!AppModel.setAccountKind(a.id, kind)) return; a.kind = kind; original = Object.assign({}, a) }
         if (note !== (a.note || "")) { if (!AppModel.setAccountNote(a.id, note)) return; a.note = note; original = Object.assign({}, a) }
         const storedLabel = a.bank_label === undefined ? null : a.bank_label
@@ -179,8 +189,33 @@ Sheet {
             // Kontonummer, IBAN, Bank: only shown with a value; they come from the bank or the import
             FieldLabel { visible: numberValue.text !== ""; text: qsTr("Kontonummer") }
             ReadOnlyValue { id: numberValue; text: sheet.account ? sheet.account.account_number || "" : "" }
-            FieldLabel { visible: ibanValue.text !== ""; text: qsTr("IBAN") }
-            ReadOnlyValue { id: ibanValue; text: sheet.account ? sheet.account.iban || "" : "" }
+            FieldLabel { visible: ibanValue.visible; text: qsTr("IBAN") }
+            ReadOnlyValue { id: ibanValue; visible: !sheet.offersIban && text !== ""; text: sheet.account ? sheet.account.iban || "" : "" }
+            // the bank delivers no IBAN (#2607): typed in here, the account becomes a target of an Umbuchung
+            FieldLabel { visible: sheet.offersIban; text: qsTr("IBAN") }
+            ColumnLayout {
+                visible: sheet.offersIban
+                Layout.fillWidth: true
+                spacing: 4
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    TextField {
+                        id: ibanField
+                        Layout.fillWidth: true
+                        placeholderText: "DE00 0000 0000 0000 0000 00"
+                        font.family: "monospace"
+                        inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhPreferUppercase
+                        onTextEdited: { const g = AppModel.groupedIBAN(text); if (g !== text) text = g }
+                        onAccepted: sheet.save()
+                        Sensitive {}
+                    }
+                    ValidMark { visible: sheet.ibanTrimmed !== ""; ok: sheet.ibanValid
+                                ToolTip.text: sheet.ibanValid ? qsTr("Prüfsumme korrekt") : qsTr("IBAN ungültig (Prüfsumme/Länge)") }
+                }
+                Text { text: qsTr("Die Bank liefert für dieses Konto keine IBAN. Mit IBAN steht es bei Umbuchungen als Ziel zur Wahl.")
+                       font.pixelSize: Theme.caption; color: Theme.tertiary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+            }
             FieldLabel { visible: bankValue.text !== ""; text: qsTr("Bank") }
             // a login's name follows its display name in Einstellungen › Banken (#1467)
             ReadOnlyValue { id: bankValue
@@ -235,6 +270,17 @@ Sheet {
     // its unsaved input
     IconColorPopover { id: iconPopover; host: "settings"; parent: Overlay.overlay; z: 20; modal: true; dim: false; focus: true }
 
+    /// TransferSheet.qml › ValidMark: the check mark or cross beside the IBAN field.
+    component ValidMark: SFIcon {
+        property bool ok
+        symbol: ok ? "checkmark.circle.fill" : "xmark.circle.fill"
+        size: 16
+        color: ok ? Theme.inflow : Theme.negative
+        HoverHandler { id: hover }
+        ToolTip.visible: hover.hovered && ToolTip.text !== ""
+        Accessible.role: Accessible.Graphic
+        Accessible.name: ToolTip.text
+    }
     component FieldLabel: Text {
         font.pixelSize: Theme.body; color: Theme.text
         Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
