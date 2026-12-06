@@ -208,6 +208,8 @@ fn fill_account_form(win: &MainWindow, index: usize) {
     });
     gs.set_sel_account(index as i32);
     gs.set_a_owner(a.owner.clone().into());
+    gs.set_a_iban(crate::daily::format_iban(&a.iban).into());
+    gs.set_a_iban_editable(groups::offers_iban(&a));
     gs.set_a_symbol(a.sf_symbol.clone().into());
     gs.set_a_kind(groups::kind_index(&a.kind));
     gs.set_a_group(group_choice);
@@ -544,6 +546,10 @@ fn wire_accounts(win: &MainWindow) {
         };
         let gs = win.global::<GroupsState>();
         let owner = gs.get_a_owner().trim().to_string();
+        // only for an account the bank delivers without IBAN (#2607)
+        let iban = groups::offers_iban(&account)
+            .then(|| groups::changed_iban(&gs.get_a_iban(), &account.iban))
+            .flatten();
         let kind = groups::kind_at(gs.get_a_kind());
         let symbol = gs.get_a_symbol().trim().to_string();
         let group_uuid: Option<String> = usize::try_from(gs.get_a_group() - 1)
@@ -561,6 +567,9 @@ fn wire_accounts(win: &MainWindow) {
             let e = |e: girocrab_core::CoreError| e.to_string();
             if owner != account.owner {
                 v.set_account_owner(id, owner).map_err(e)?;
+            }
+            if let Some(iban) = iban {
+                v.set_account_iban(id, iban).map_err(e)?;
             }
             if let Some(k) = kind.filter(|k| *k != account.kind) {
                 v.set_account_kind(id, k).map_err(e)?;
