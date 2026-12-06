@@ -143,19 +143,20 @@ QtObject {
         else delete v.entries[s.series_key]
         if (store(v) && marked) reloadBookings([s.account_id])
     }
+    /// false when the change could not be stored (the inspector keeps its draft); an entry that is gone counts as done
     function setDetails(item, d) {
         if (!loaded) load()
-        if (!loaded) return
+        if (!loaded) return false
         const v = copy()
         if (item.series) {
-            if (v.entries[item.series.series_key] === undefined) return
+            if (v.entries[item.series.series_key] === undefined) return true
             v.entries[item.series.series_key] = d
         } else if (item.manual) {
             const i = v.manual.findIndex(m => m.id === item.manual.id)
-            if (i < 0) return
+            if (i < 0) return true
             v.manual[i] = Object.assign({}, v.manual[i], { details: d })
-        } else return
-        store(v)
+        } else return true
+        return store(v)
     }
     /// changeSubscriptionRhythm: like the recurring list; a new rhythm can give the series another key.
     function changeRhythm(s, interval) {
@@ -197,12 +198,12 @@ QtObject {
     }
     function updateManual(m) {
         if (!loaded) load()
-        if (!loaded) return
+        if (!loaded) return false
         const v = copy()
         const i = v.manual.findIndex(x => x.id === m.id)
-        if (i < 0) return
+        if (i < 0) return true
         v.manual[i] = m
-        store(v)
+        return store(v)
     }
     function removeManual(id) {
         if (!loaded) load()
