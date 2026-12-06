@@ -60,6 +60,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.Announcement
 import de.girocrab.app.model.AppUiState
+import de.girocrab.app.model.BankConnection
+import de.girocrab.app.model.ConnectorKind
 import de.girocrab.app.model.MatchKind
 import de.girocrab.app.model.Rule
 import de.girocrab.app.model.RuleField
@@ -98,6 +100,14 @@ data class BankConnectRequest(
     val fintsProductId: String?,
 )
 
+/** Der Kern-Connector zu einer Auswahl im Dialog; Sonderfälle vor der Zugangsart. */
+fun BankConnectRequest.connector(): ConnectorKind = when {
+    bank.name.equals("Trade Republic", true) -> ConnectorKind.TradeRepublic
+    bank.name.equals("comdirect", true) -> ConnectorKind.Comdirect
+    access == BankAccess.Psd2 -> ConnectorKind.EnableBanking
+    else -> ConnectorKind.FinTS
+}
+
 /**
  * Three steps: bank -> access -> setup. The FinTS product ID field only exists when the user
  * chose "Own ID" in settings; with the built-in ID it is never asked for (#789).
@@ -116,16 +126,15 @@ fun AddBankDialog(
     var userId by rememberSaveable { mutableStateOf("") }
     var pin by rememberSaveable { mutableStateOf("") }
     var productId by rememberSaveable { mutableStateOf(state.fintsProductId) }
-    var waitingTan by rememberSaveable { mutableStateOf(false) }
 
     val bank = popularBanks.firstOrNull { it.name == bankName }
     val needsProductId = access == BankAccess.FinTS && state.useOwnFintsId
     val canNext = when (step) {
         0 -> bank != null
         1 -> bank != null && access in bank.ways
-        else -> if (access == BankAccess.FinTS)
-            userId.isNotBlank() && pin.isNotBlank() && (!needsProductId || productId.isNotBlank())
-        else true
+        // Die PIN wird hier nur gesammelt, nicht gespeichert; der erste Abruf fragt sie erneut
+        // (Stufe 3, Schritt 2). Verbindlich ist der Anmeldename.
+        else -> userId.isNotBlank() && (!needsProductId || productId.isNotBlank())
     }
 
     AlertDialog(
@@ -135,14 +144,6 @@ fun AddBankDialog(
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (state.demoActive) DemoHintBanner()
                 when {
-                    waitingTan -> {
-                        Text("Bitte bestätige die Anmeldung in deiner Banking-App (Decoupled TAN).")
-                        Text(
-                            "Nach der Freigabe wird automatisch fortgefahren.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
                     step == 0 -> {
                         OutlinedTextField(
                             value = query, onValueChange = { query = it }, singleLine = true,
@@ -180,9 +181,10 @@ fun AddBankDialog(
                     else -> if (access == BankAccess.FinTS) {
                         OutlinedTextField(userId, { userId = it }, label = { Text("Anmeldename") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(
-                            pin, { pin = it }, label = { Text("PIN") }, singleLine = true,
+                            pin, { pin = it }, label = { Text("PIN (wird nicht gespeichert)") }, singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            supportingText = { Text("GiroCrab speichert keine Bank-PIN; der erste Abruf fragt sie erneut.") },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         if (needsProductId) {
@@ -195,23 +197,34 @@ fun AddBankDialog(
                             Text("FinTS-Registrierung: GiroCrab (integriert) – keine Produkt-ID nötig.", style = MaterialTheme.typography.bodySmall)
                         }
                     } else {
-                        Text("Du wirst zur Freigabe bei deiner Bank weitergeleitet.")
+                        OutlinedTextField(
+                            userId, { userId = it }, label = { Text("Anmeldename bei der Bank") },
+                            singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "Die Freigabe läuft bei deiner Bank; der Anmeldename ordnet den Zugang zu.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
             }
         },
         confirmButton = {
-            if (!waitingTan) Button(enabled = canNext, onClick = {
-                if (step < 2) step++ else {
+            Button(enabled = canNext, onClick = {
+                if (step < 2) {
+                    step++
+                } else {
+                    // Der Zugang wird jetzt wirklich im Tresor angelegt. Konten und Buchungen
+                    // kommen mit dem Abruf (Stufe 3, Schritt 2) — bis dahin bleibt die Liste leer.
                     onConnect(BankConnectRequest(bank!!, access, userId.trim(), pin, if (needsProductId) productId.trim() else null))
-                    waitingTan = true
+                    onDismiss()
                 }
-            }) { Text(if (step < 2) "Weiter" else "Verbinden") }
+            }) { Text(if (step < 2) "Weiter" else "Zugang anlegen") }
         },
         dismissButton = {
             Row {
-                if (step > 0 && !waitingTan) TextButton(onClick = { step-- }) { Text("Zurück") }
-                TextButton(onClick = onDismiss) { Text(if (waitingTan) "Schließen" else "Abbrechen") }
+                if (step > 0) TextButton(onClick = { step-- }) { Text("Zurück") }
+                TextButton(onClick = onDismiss) { Text("Abbrechen") }
             }
         },
     )
@@ -561,6 +574,7 @@ fun SettingsScreen(
     onOpenTags: () -> Unit,
     onOpenCategories: () -> Unit,
     onAddBank: () -> Unit,
+    onDeleteBank: (Long) -> Unit = {},
     onOpenPortfolio: () -> Unit = {},
     onSyncNow: (folder: String) -> Unit = {},
     onCopyVaultKey: () -> Unit = {},
@@ -579,10 +593,71 @@ fun SettingsScreen(
 
         SettingsSection("Verwalten") {
             ListItem(headlineContent = { Text("Depot / Vermögen") }, modifier = Modifier.clickable(onClick = onOpenPortfolio))
-            ListItem(headlineContent = { Text("Bank hinzufügen") }, modifier = Modifier.clickable(onClick = onAddBank))
             ListItem(headlineContent = { Text("Regeln (${state.data.rules.size})") }, modifier = Modifier.clickable(onClick = onOpenRules))
             ListItem(headlineContent = { Text("Kategorien (${state.data.categories.size})") }, modifier = Modifier.clickable(onClick = onOpenCategories))
             ListItem(headlineContent = { Text("Tags (${state.data.tags.size})") }, modifier = Modifier.clickable(onClick = onOpenTags))
+        }
+
+        var bankToDelete by remember { mutableStateOf<BankConnection?>(null) }
+
+        SettingsSection("Bankzugänge") {
+            Text(
+                "Zugänge und Konten führt der Kern; GiroCrab speichert keine Bank-PIN. Konten und Buchungen kommen mit dem Abruf.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (state.bankConnections.isEmpty()) {
+                Text("Kein Bankzugang im Tresor.", style = MaterialTheme.typography.bodySmall)
+            }
+            state.bankConnections.forEach { conn ->
+                ListItem(
+                    headlineContent = { Text(conn.displayName) },
+                    supportingContent = {
+                        Text(
+                            buildString {
+                                append(conn.connectorLabel)
+                                append(" · ")
+                                append(if (conn.loginName.isBlank()) "ohne Anmeldenamen" else conn.loginName)
+                                append(" · ")
+                                append(lastSyncText(conn.lastSyncUnix))
+                                if (conn.allAccountsArchived) append(" · alle Konten archiviert")
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    },
+                    trailingContent = {
+                        IconButton(onClick = { bankToDelete = conn }) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = "Bankzugang ${conn.displayName} löschen",
+                            )
+                        }
+                    },
+                )
+            }
+            TextButton(onClick = onAddBank) { Text("Bankzugang hinzufügen") }
+        }
+
+        // Löschen nimmt mehr mit als eine Zeile: der Kern entfernt Konten und Buchungen und
+        // verwirft die gespeicherten Zugangsdaten. Das gehört vorher gesagt (Review #2659).
+        val pending = bankToDelete
+        if (pending != null) {
+            AlertDialog(
+                onDismissRequest = { bankToDelete = null },
+                title = { Text("Zugang löschen?") },
+                text = {
+                    Text(
+                        "„${pending.displayName}\u201C wird aus dem Tresor entfernt — mit seinen Konten und " +
+                            "Buchungen, und die gespeicherten Zugangsdaten werden verworfen. " +
+                            "Das lässt sich nicht rückgängig machen.",
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = { onDeleteBank(pending.id); bankToDelete = null }) { Text("Löschen") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { bankToDelete = null }) { Text("Abbrechen") }
+                },
+            )
         }
 
         var couple by rememberSaveable { mutableStateOf(false) }
@@ -772,6 +847,15 @@ fun SettingsScreen(
             if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
         }
     }
+}
+
+/** „zuletzt abgerufen …" oder der ehrliche Hinweis, dass es noch nie passiert ist. */
+private fun lastSyncText(unix: Long?): String {
+    if (unix == null) return "noch nie abgerufen"
+    val day = DateTimeFormatter.ofPattern("dd.MM.yyyy")
+        .withZone(java.time.ZoneId.systemDefault())
+        .format(java.time.Instant.ofEpochSecond(unix))
+    return "zuletzt abgerufen $day"
 }
 
 @Composable

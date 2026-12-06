@@ -55,6 +55,11 @@ data class AppUiState(
     val language: String = "de",
     /** #789: false = GiroCrab's built-in FinTS registration (no product ID asked). */
     val useOwnFintsId: Boolean = false,
+    /**
+     * Die Bankzugänge des Tresors (Stufe 3), gelesen über `list_bank_connections`; leer im Demo und
+     * solange nichts gelesen wurde. Sie stehen nicht im Speicherabzug.
+     */
+    val bankConnections: List<BankConnection> = emptyList(),
     val fintsProductId: String = "",
     /**
      * The rule draft's matches as the core reports them (`preview_rule`, at most
@@ -116,6 +121,9 @@ data class AppUiState(
     val totalBalanceCents get() = data.accounts.filter { it.id in scopedAccountIds }.sumOf { it.balanceCents }
 }
 
+  /** Zugangsarten, die der Kern unter einem gemeinsamen Schlüssel führt (siehe [AppViewModel.addBankConnection]). */
+private val SHARED_KEY_CONNECTORS = setOf(ConnectorKind.FinTS, ConnectorKind.EnableBanking)
+
 class AppViewModel(
     private val core: CoreBridge = DefaultCoreBridge(),
     /** Wo Tresorarbeit läuft (nativ, nicht auf dem Main-Thread). Tests geben hier einen eigenen Thread. */
@@ -126,6 +134,10 @@ class AppViewModel(
 
     /** The demo load in flight; tests wait for it instead of guessing at timing. */
     var demoLoad: Job? = null
+        private set
+
+    /** Das Lesen der Bankzugänge; die Tests warten darauf wie auf [demoLoad]. */
+    var banksLoad: Job? = null
         private set
 
     /** Bookings after scope, search and filter, newest first. */
@@ -200,9 +212,14 @@ class AppViewModel(
         // Handle und Zustand wechseln unter `recipientLock` (#2536 review): sonst kann der
         // Lesevorgang der Empfänger Tresor A prüfen und erst nach dem Wechsel zu B schreiben.
         synchronized(recipientLock) {
-            if (ownVault !== vault) closeOwnVault()
+            // Der Handwechsel wird gemerkt: die Bankliste des alten Tresors darf nicht stehen bleiben,
+            // sonst träfe ein Löschen die Id des anderen Tresors.
+            val sameHandle = ownVault === vault
+            if (!sameHandle) closeOwnVault()
             ownVault = vault
             ownSnapshot = snapshot
+            // Bankzugänge führt der Kern in einer eigenen Tabelle; sie kommen nicht mit dem Snapshot.
+            if (vault != null) reloadBankConnections(vault)
             // Two ways a lock arrives here: it was waiting for the vault (import in the background)
             // or it is already set (`showOwnVault` hands back the cached snapshot). Both have to
             // survive — only a successful prompt clears it.
@@ -213,6 +230,7 @@ class AppViewModel(
                     vaultState = VaultState.Own, vaultMayHoldRealData = true, loading = false,
                     data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                     backgroundLocked = locked || it.backgroundLocked,
+                    bankConnections = if (sameHandle) it.bankConnections else emptyList(),
                 )
             }
         }
@@ -261,6 +279,9 @@ class AppViewModel(
                 )
             }
         }
+        // Erst nach dem Veröffentlichen lesen: sonst könnte das Lesen die Liste schreiben, bevor
+        // dieser Zustandswechsel sie leert. Bankzugänge stehen nicht im Speicherabzug.
+        if (vault != null) reloadBankConnections(vault)
     }
 
     fun showDemo() {
@@ -282,6 +303,8 @@ class AppViewModel(
                 if (onlyWhileNoRealData && it.vaultMayHoldRealData) it.copy(loading = false)
                 else it.copy(
                     vaultState = VaultState.Demo, loading = false, data = demo,
+                    // Bankzugänge gehören zum eigenen Tresor (#1431), nicht in die Demo.
+                    bankConnections = emptyList(),
                     // Die Empfänger gehören zum eigenen Tresor und nicht in die Demo (#2401).
                     knownRecipients = emptyList(),
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
@@ -1219,6 +1242,174 @@ class AppViewModel(
     // ---- Settings ----
 
     fun setLanguage(lang: String) = _state.update { it.copy(language = lang) }
+
+    /**
+     * Legt einen Bankzugang an (`add_bank_connection`). Die PIN des Dialogs wird bewusst nicht
+     * gespeichert: der Kern nimmt sie erst beim Abruf entgegen (Stufe 3, Schritt 2).
+     *
+     * FinTS und PSD2 legt der Kern unter **einem** Schlüssel je Zugangsart an und unterscheidet sie
+     * nur am Anmeldenamen (`vault/accounts.rs`, `add_bank_connection_inner`). Zwei Banken mit
+     * demselben Login würden deshalb zu einem Zugang verschmelzen, und die Konten der zweiten Bank
+     * hingen an der ersten. Solange der Kern keinen Schlüssel je Bank nach außen gibt
+     * (`add_bank_connection_keyed` ist `pub(crate)`), lehnt die App den zweiten Zugang sichtbar ab,
+     * statt den ersten still umzubenennen (#1431, Schritt 3.3).
+     */
+    fun addBankConnection(connector: ConnectorKind, displayName: String, loginName: String) {
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        val login = loginName.trim()
+        if (login.isBlank()) {
+            _state.update { it.copy(error = "Der Anmeldename darf nicht leer sein.") }
+            return
+        }
+        val name = displayName.trim()
+        if (connector in SHARED_KEY_CONNECTORS) {
+            val clash = _state.value.bankConnections.firstOrNull {
+                it.connector == connector && it.loginName.equals(login, ignoreCase = true)
+            }
+            if (clash != null && !clash.displayName.equals(name, ignoreCase = true)) {
+                _state.update {
+                    it.copy(
+                        error = "Für diesen Anmeldenamen gibt es schon einen Zugang " +
+                            "(\"${clash.displayName}\"). ${connector.name} legt je Zugangsart nur einen " +
+                            "Zugang an — bitte einen eigenen Anmeldenamen verwenden.",
+                    )
+                }
+                return
+            }
+        }
+        lastWrite = viewModelScope.launch {
+            runBankWrite("Bankzugang anlegen", vault) {
+                it.addBankConnection(connector.name, name, login)
+            }
+        }
+    }
+
+    /** Entfernt einen Bankzugang samt seiner Konten und Buchungen (`delete_bank_connection`). */
+    fun deleteBankConnection(connectionId: Long) {
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            runBankWrite("Bankzugang löschen", vault) { it.deleteBankConnection(connectionId) }
+        }
+    }
+
+    /** Der Tresor, in dem Bankzugänge liegen können; `null` im Demo und auf dem Sperrbildschirm. */
+    private fun bankVault(): OwnVault? =
+        ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
+
+    /**
+     * Liest die Bankzugänge nach dem Öffnen. Der Lesevorgang hält denselben Halter wie die
+     * Schreibzugriffe — sonst könnte ein älteres Ergebnis eine frisch geschriebene Liste
+     * überschreiben. Veröffentlicht wird nur in den eigenen Modus: der Demo-Modus darf keine
+     * echten Zugänge zeigen, auch wenn das Lesen vor dem Umschalten begann.
+     */
+    private fun reloadBankConnections(vault: OwnVault) {
+        banksLoad = viewModelScope.launch {
+            writeLock.withLock {
+                val rows = withContext(Dispatchers.IO) {
+                    try {
+                        Result.success(
+                            vault.listBankConnections().map(VaultSnapshotMapper::bankConnection),
+                        )
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
+                if (cleared || ownVault !== vault) return@withLock
+                rows.fold(
+                    onSuccess = { list ->
+                        _state.update {
+                            if (it.vaultState == VaultState.Own) it.copy(bankConnections = list) else it
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update { it.copy(error = errorText("Bankzugänge lesen", e)) }
+                    },
+                )
+            }
+        }
+    }
+
+    /**
+     * Ein Schreibzugriff auf die Bankzugänge — nach dem Muster von [runWrite]: erst schreiben, dann
+     * neu lesen, und ein Fehler beim Lesen ist nicht der Fehler des Schreibens. Zusätzlich wird der
+     * Speicherabzug mitgelesen: ein gelöschter Zugang nimmt seine Konten und Buchungen mit
+     * (`vault/accounts.rs`), sonst zeigte die Kontenliste weiter Zeilen, die es nicht mehr gibt.
+     */
+    private suspend fun runBankWrite(
+        what: String,
+        vault: OwnVault,
+        write: (OwnVault) -> Unit,
+    ): WriteOutcome = writeLock.withLock {
+        _state.update { it.copy(saving = true, error = null) }
+        try {
+            var committed = false
+            val outcome: Result<BankLists> = withContext(Dispatchers.IO) {
+                try {
+                    write(vault)
+                    committed = true
+                    Result.success(
+                        BankLists(
+                            snapshot = vault.snapshot(),
+                            connections = vault.listBankConnections()
+                                .map(VaultSnapshotMapper::bankConnection),
+                        ),
+                    )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            // Sperren oder ein zweiter Tresor: das Ergebnis gehört niemandem mehr.
+            if (cleared || ownVault !== vault) return@withLock WriteOutcome.Dropped
+            outcome.fold(
+                onSuccess = { lists ->
+                    ownSnapshot = lists.snapshot
+                    _state.update {
+                        if (it.vaultState == VaultState.Own) {
+                            it.copy(data = lists.snapshot, bankConnections = lists.connections)
+                        } else {
+                            it
+                        }
+                    }
+                    WriteOutcome.Written
+                },
+                onFailure = { e ->
+                    when {
+                        // Ein später Fehler des abgelösten Handles gehört nicht in den neuen Zustand.
+                        ownVault !== vault -> WriteOutcome.Dropped
+                        // Geschrieben, nur die Anzeige hängt hinterher — nicht "fehlgeschlagen".
+                        committed -> {
+                            _state.update { it.copy(error = staleText(what, e)) }
+                            WriteOutcome.WrittenStaleSnapshot
+                        }
+                        else -> {
+                            _state.update { it.copy(error = errorText(what, e)) }
+                            WriteOutcome.Failed
+                        }
+                    }
+                },
+            )
+        } finally {
+            // Der Halter bleibt bis hierher gesperrt, damit der nächste Schreibzugriff sein `true`
+            // nicht überschreiben kann; ein abgebrochener Zugriff lässt `saving` nicht hängen.
+            if (!cleared) _state.update { it.copy(saving = false) }
+        }
+    }
+
+    /** Speicherabzug und Bankliste aus einem Lesevorgang — sie gehören zusammen. */
+    private class BankLists(val snapshot: VaultSnapshot, val connections: List<BankConnection>)
+
     fun setOwnFintsId(own: Boolean) = _state.update { it.copy(useOwnFintsId = own) }
     fun setFintsProductId(id: String) = _state.update { it.copy(fintsProductId = id.trim()) }
 
