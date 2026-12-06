@@ -98,7 +98,9 @@ const TOOLS: &[Tool] = &[
         method: "transactions",
         description: "Bookings of the shared accounts, newest first. Amounts in cents \
             (amount_cents, negative = outgoing), dates as YYYY-MM-DD, stable ids. Pass \
-            next_cursor back as cursor for the next page; no next_cursor = last page. Text \
+            next_cursor back as cursor for the next page; no next_cursor = last page. A split \
+            booking has flow split and lists its parts (amount_cents, category_id, \
+            category_path, flow), which count instead of it. Text \
             fields the user does not share are missing; IBANs and long numbers in texts are \
             masked unless account numbers are shared. search needs payees, purposes and \
             account numbers to be shared.",
