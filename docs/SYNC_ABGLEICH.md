@@ -23,11 +23,17 @@ Beide Wege sind gleichwertig: gesucht ist nur ein Ordner, in dem alle Geräte da
 Syncthing, den Nextcloud-Desktop oder einen WebDAV-Mount verteilt, braucht dafür kein Apple-Konto. „Wieder über
 iCloud synchronisieren“ führt zurück in den Container der App.
 
-## Tresorschlüssel bei eigenem Ordner
+## Tresorschlüssel und der Ordner
 
-Liegt der Ordner außerhalb von iCloud, greift der iCloud-Schlüsselbund nicht. Dann wird der Schlüssel einmalig von
-Hand übertragen: **Tresor-Schlüssel kopieren** legt ihn für 60 Sekunden in die Zwischenablage (nicht als Text),
-**Schlüssel einfügen …** nimmt ihn auf dem anderen Gerät auf. Ohne den Schlüssel lässt sich ein fremdes Abbild nicht
+Der Ordner ändert nichts am Schlüsselbund: **Tresor-Schlüssel über iCloud-Schlüsselbund teilen** legt den Schlüssel als
+synchronisierbaren Eintrag ab, unabhängig davon, wo der Ordner liegt. Beim Einschalten des Abgleichs wird der Schalter
+mit aktiviert, wo er verfügbar ist (unsignierte Builds können ihn nicht nutzen). Ein zweites Gerät im selben Apple
+Account hat den Schlüssel damit ohne Zutun.
+
+Von Hand übertragen wird nur, wenn der Schalter aus ist, nicht verfügbar ist oder das andere Gerät einen **anderen
+Apple Account** nutzt: **Tresor-Schlüssel kopieren** legt den Schlüssel für 60 Sekunden in die Zwischenablage (nicht als
+Text), **Schlüssel einfügen …** nimmt ihn auf dem anderen Gerät auf. Dieser Weg führt über die geteilte Zwischenablage
+(Handoff) und setzt deshalb denselben Apple Account voraus. Ohne den Schlüssel lässt sich ein fremdes Abbild nicht
 öffnen; passt er nicht, meldet GiroCrab das und öffnet das Eingabefeld.
 
 ## Was es bewusst nicht gibt
@@ -39,5 +45,7 @@ Hand übertragen: **Tresor-Schlüssel kopieren** legt ihn für 60 Sekunden in di
 - **Keine andere Zusammenführung:** Merge und Abbild-Aufbau sind für beide Orte dieselben.
 - **Kein Abgleich in den anderen Apps:** Linux, Windows und Android tauschen den Tresor weiterhin als Datei.
 
-Wird auf zwei Geräten ein unterschiedlicher Ordner gewählt, sieht jedes Gerät seinen eigenen Tresor; GiroCrab führt
-sie nicht von selbst zusammen, sondern meldet den fremden Schlüssel (`keyMismatch`) und bietet das Einfügen an.
+Wird auf zwei Geräten ein unterschiedlicher Ordner gewählt, sieht jedes Gerät nur seinen eigenen Tresor: GiroCrab
+führt sie nicht zusammen und meldet auch nichts, weil es das fremde Abbild gar nicht sieht. Ein fremder Schlüssel wird
+nur gemeldet (`keyMismatch`), wenn ein gefundenes Abbild sich mit den vorhandenen Schlüsseln nicht öffnen lässt.
+Deshalb auf allen Geräten denselben verteilten Ordner wählen.

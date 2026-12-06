@@ -851,7 +851,7 @@ struct SyncFolderSection: View {
                     Text(note).appFont(.caption).foregroundStyle(.secondary)
                 }
                 if sync.folderChosen {
-                    Text("Liegt der Ordner außerhalb von iCloud, greift der iCloud-Schlüsselbund nicht: Übertragen Sie den Schlüssel einmalig mit „Tresor-Schlüssel kopieren“ und „Schlüssel einfügen …“.")
+                    Text("Der iCloud-Schlüsselbund teilt den Schlüssel unabhängig vom Ordner, solange der Schalter oben an ist. Ist er aus – oder nutzt das andere Gerät einen anderen Apple Account –, übertragen Sie den Schlüssel einmalig mit „Tresor-Schlüssel kopieren“ und „Schlüssel einfügen …“; das läuft über die geteilte Zwischenablage und braucht denselben Apple Account.")
                         .appFont(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

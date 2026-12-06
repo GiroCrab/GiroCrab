@@ -12347,6 +12347,17 @@
         }
       }
     },
+    "Der iCloud-Schlüsselbund teilt den Schlüssel unabhängig vom Ordner, solange der Schalter oben an ist. Ist er aus – oder nutzt das andere Gerät einen anderen Apple Account –, übertragen Sie den Schlüssel einmalig mit „Tresor-Schlüssel kopieren“ und „Schlüssel einfügen …“; das läuft über die geteilte Zwischenablage und braucht denselben Apple Account." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The iCloud keychain shares the key regardless of the folder as long as the switch above is on. If it is off – or the other device uses a different Apple Account – transfer the key once with “Copy vault key” and “Paste key…”; this runs through the shared clipboard and needs the same Apple Account."
+          }
+        }
+      }
+    },
     "Der letzte automatische Abruf ist fehlgeschlagen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20510,13 +20521,13 @@
         }
       }
     },
-    "Im iCloud-Container der App liegt noch kein Tresor. Synchronisiert Ihr anderes Gerät (etwa die Mac-App) über den Ordner „GiroCrab“ in iCloud Drive, wählen Sie diesen Ordner aus. Sonst aktivieren Sie den Abgleich auf dem anderen Gerät, warten auf den ersten Upload und versuchen es erneut." : {
+    "Im iCloud-Container der App liegt noch kein Tresor. Synchronisiert Ihr anderes Gerät (etwa die Mac-App) über einen eigenen Ordner, wählen Sie diesen Ordner hier aus; nutzt es den Ordner „GiroCrab“ in iCloud Drive, wählen Sie diesen. Sonst aktivieren Sie auf dem anderen Gerät den Abgleich, warten auf den ersten Upload und versuchen es erneut." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The app’s iCloud container holds no vault yet. If your other device (e.g. the Mac app) syncs via the folder “GiroCrab” in iCloud Drive, choose that folder. Otherwise switch on syncing on the other device, wait for the first upload and try again."
+            "value" : "The app’s iCloud container holds no vault yet. If your other device (e.g. the Mac app) syncs through a folder of its own, choose that folder here; if it uses the folder “GiroCrab” in iCloud Drive, choose that one. Otherwise switch on syncing on the other device, wait for the first upload and try again."
           }
         }
       }
@@ -24923,17 +24934,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Delivery"
-          }
-        }
-      }
-    },
-    "Liegt der Ordner außerhalb von iCloud, greift der iCloud-Schlüsselbund nicht: Übertragen Sie den Schlüssel einmalig mit „Tresor-Schlüssel kopieren“ und „Schlüssel einfügen …“." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "If the folder is outside iCloud, the iCloud keychain is not involved: transfer the key once using “Copy vault key” and “Insert key …”."
           }
         }
       }
