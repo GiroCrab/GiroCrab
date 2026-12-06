@@ -97,11 +97,21 @@ class NativeVaultSyncTest {
         assertTrue("die Meldung sagt, was fehlt: $text", text.contains("Browser"))
     }
 
-    /** Ein Zugang, den es nicht gibt, liefert einen Fehler — keine still leere Sitzung. */
+    /**
+     * Ein Zugang, den es nicht gibt, liefert den Fehler des Kerns — keine still leere Sitzung.
+     * Geprüft wird die Meldung, nicht nur „es hat geworfen": ein Adapterfehler an anderer Stelle
+     * hätte den Test sonst auch bestanden (#2660 review).
+     *
+     * Der Kern antwortet mit `CoreError::NotFound { what: "Bankverbindung 4242" }`
+     * (`connectors/persist.rs`, `begin_sync_inner`).
+     */
     @Test
     fun anUnknownConnectionIsRefused() = open { vault ->
         val error = runCatching { vault.beginSync(4242, "12345", demo = false) }.exceptionOrNull()
         assertNotNull("ohne Zugang kein Abruf", error)
+        val text = error.toString()
+        assertTrue("die Meldung nennt den fehlenden Zugang: $text", text.contains("Bankverbindung"))
+        assertTrue("und zwar den angefragten: $text", text.contains("4242"))
     }
 
     private fun <T> open(block: suspend (OwnVault) -> T): T = runBlocking {

@@ -1,6 +1,8 @@
 package de.girocrab.app.ui.screens
 
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -58,6 +60,7 @@ import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -131,7 +134,9 @@ fun AddBankDialog(
     var bankName by rememberSaveable { mutableStateOf<String?>(null) }
     var access by rememberSaveable { mutableStateOf(BankAccess.FinTS) }
     var userId by rememberSaveable { mutableStateOf("") }
-    var pin by rememberSaveable { mutableStateOf("") }
+    // PIN bewusst ohne `rememberSaveable` (#2660 review): der gespeicherte Instance-State landet
+    // im Bundle des Systems — eine Bank-PIN gehört dort nicht hin.
+    var pin by remember { mutableStateOf("") }
     var productId by rememberSaveable { mutableStateOf(state.fintsProductId) }
 
     val bank = popularBanks.firstOrNull { it.name == bankName }
@@ -707,7 +712,8 @@ fun SettingsScreen(
         // PIN-Abfrage: sie geht je Lauf an die Bank, nicht in den Tresor.
         val pinFor = state.syncPinFor
         if (pinFor != null) {
-            var pin by rememberSaveable(pinFor.id) { mutableStateOf("") }
+            // PIN nicht in den gespeicherten Zustand (#2660 review), siehe AddBankDialog.
+            var pin by remember(pinFor.id) { mutableStateOf("") }
             AlertDialog(
                 onDismissRequest = onDismissSync,
                 title = { Text("Abruf: ${pinFor.displayName}") },
@@ -972,6 +978,9 @@ private fun SyncChallengeDialog(
     onCancel: () -> Unit,
 ) {
     var code by rememberSaveable(challenge.title, challenge.methodName) { mutableStateOf("") }
+    val context = LocalContext.current
+    var copied by remember(challenge.redirectUrl) { mutableStateOf(false) }
+    var redirectProblem by remember(challenge.redirectUrl) { mutableStateOf<String?>(null) }
     val needsCode = challenge.kind == ChallengeKind.CODE || challenge.kind == ChallengeKind.IMAGE_CODE ||
         challenge.kind == ChallengeKind.REDIRECT
     val image = remember(challenge.image) {
@@ -998,10 +1007,36 @@ private fun SyncChallengeDialog(
                     )
                 }
                 if (challenge.kind == ChallengeKind.REDIRECT && challenge.redirectUrl != null) {
-                    Text(
-                        challenge.redirectUrl,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    // Die Weiterleitung war reiner Text: sie ließ sich weder öffnen noch kopieren,
+                    // also musste man sie vom Bildschirm abtippen (#2660 review).
+                    Text(challenge.redirectUrl, style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            onClick = {
+                                val opened = runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(challenge.redirectUrl)),
+                                    )
+                                }
+                                redirectProblem = opened.exceptionOrNull()
+                                    ?.let { "Kein Browser für die Weiterleitung (${it.javaClass.simpleName})." }
+                            },
+                        ) { Text("Im Browser öffnen") }
+                        TextButton(
+                            onClick = {
+                                // Über den Systemdienst statt `LocalClipboardManager`: der ist in
+                                // Compose 1.8 als veraltet markiert.
+                                context.getSystemService(android.content.ClipboardManager::class.java)
+                                    ?.setPrimaryClip(
+                                        android.content.ClipData.newPlainText("Weiterleitung", challenge.redirectUrl),
+                                    )
+                                copied = true
+                            },
+                        ) { Text(if (copied) "Kopiert" else "Kopieren") }
+                    }
+                    redirectProblem?.let { problem ->
+                        Text(problem, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
                 }
                 if (!fetching) {
                     Text(
@@ -1031,7 +1066,10 @@ private fun SyncChallengeDialog(
             if (needsCode) {
                 Button(onClick = { onCode(code) }, enabled = code.isNotBlank() && !busy) { Text("Weiter") }
             } else if (fetching) {
-                TextButton(onClick = onSkip, enabled = !busy) { Text("Diesen Auftrag überspringen") }
+                // Während der Kern auf die Freigabe in der Bank-App wartet, ist `busy` gesetzt —
+                // der Knopf war damit genau dann gesperrt, wenn man den Auftrag auslassen will
+                // (#2660 review). Hier läuft kein Absenden, also gibt es nichts zu schützen.
+                TextButton(onClick = onSkip) { Text("Diesen Auftrag überspringen") }
             }
         },
         dismissButton = {

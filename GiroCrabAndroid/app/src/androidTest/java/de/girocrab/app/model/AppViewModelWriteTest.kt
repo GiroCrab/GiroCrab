@@ -318,6 +318,30 @@ class AppViewModelWriteTest {
         assertEquals("die Liste bleibt, wie sie war", 1, vm.state.value.bankConnections.size)
     }
 
+    /**
+     * #2660-Review: die Prüfung auf gleiche Anmeldenamen lief im Aufrufer gegen `_state`. Zwei
+     * Anfragen kurz hintereinander sahen dort beide eine leere Liste und legten den Zugang doppelt
+     * an. Jetzt wird im Schreibzugriff gegen den Tresor geprüft.
+     */
+    @Test
+    fun twoAddsInARowCannotBothCreateTheSameLogin() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.addBankConnection(ConnectorKind.FinTS, "Erste Bank", "demo")
+        vm.addBankConnection(ConnectorKind.FinTS, "Zweite Bank", "demo")
+        await(vm)
+
+        assertEquals(
+            "nur der erste Zugang erreicht den Kern",
+            listOf("addBankConnection(FinTS, Erste Bank, demo)"),
+            vault.calls,
+        )
+        assertNotNull("die zweite Anfrage wird abgelehnt", vm.state.value.error)
+        assertEquals("ein Zugang", 1, vm.state.value.bankConnections.size)
+    }
+
     /** Ein leerer Anmeldename ist ein Eingabefehler und erreicht den Kern nicht. */
     @Test
     fun aBlankLoginNeverReachesTheCore() {
