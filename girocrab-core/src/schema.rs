@@ -89,7 +89,8 @@
 //! - 50: repair (#1715, #2114): a booking a FinTS account stored twice, under its MT940 and
 //!   its camt id, becomes one row (`connectors::merge_switched_duplicates`). Both stay when
 //!   the MT940 row carries data the repair cannot move (split parts or a newer removal of
-//!   them, documents, refund links, offline-loan payments); loan and securities links move
+//!   them, documents, refund links, offline-loan payments), or when a camt document
+//!   delivered the `c…` row as a booking of its own (#2404); loan and securities links move
 //!   to the camt row.
 //! - 51: linked receipts (#590): table `document_links`, references to documents kept outside
 //!   the vault (URL, title, date); synced by `uuid`, unlike the files in `booking_documents`.
@@ -116,6 +117,9 @@
 //!   `accounts.available_credit_cents`, device-local.
 //! - 61: sync stamp for an IBAN the user entered (#2607): `accounts.iban_ms`; 0 = the IBAN
 //!   came from the bank or import (or there is none), so only a typed one travels.
+//! - 62: repair of step 50 (#2404): replays step 50 as it is now on the rows the shipped step
+//!   compared (`connectors::restore_separate_bookings`): bookings a camt document delivered
+//!   more than once come back, and the MT940 copy left in their place goes.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -193,6 +197,7 @@ const STEPS: &[Step] = &[
     Step::Sql(crate::loans::conditions::SCHEMA), // 59 (#2247)
     Step::Hook(account_available_credit), // 60 (#2626)
     Step::Hook(account_iban_stamp), // 61 (#2607)
+    Step::Hook(crate::connectors::restore_separate_bookings), // 62: repair of step 50 (#2404)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1477,7 +1482,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 61);
+        assert_eq!(SCHEMA_VERSION, 62);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
