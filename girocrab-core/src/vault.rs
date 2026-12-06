@@ -242,6 +242,11 @@ struct VaultLock {
 
 impl Drop for VaultLock {
     fn drop(&mut self) {
+        // Remove the lock file while still holding the lock (#2670): a process
+        // waiting on the old file sees afterwards that the path no longer names it
+        // (`acquire_lock`) and starts over. Windows keeps the file, see `lock_path`.
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&self.path);
         // Close the OS lock descriptor before clearing the in-process marker.
         self.file.take();
         if let Some(set) = HELD_LOCKS
@@ -250,6 +255,25 @@ impl Drop for VaultLock {
             .as_mut()
         {
             set.remove(&self.path);
+        }
+    }
+}
+
+/// Removes the lock files of vaults still open when the process exits (#2670): the
+/// apps quit without dropping their `Vault` (macOS keeps the model in a static). The
+/// process holds the locks until it is gone, so this is the same order as
+/// `VaultLock::drop`, only without closing SQLite first.
+#[cfg(unix)]
+extern "C" fn remove_held_lock_files() {
+    remove_held_lock_files_where(|_| true);
+}
+
+#[cfg(unix)]
+pub(crate) fn remove_held_lock_files_where(select: impl Fn(&std::path::Path) -> bool) {
+    // `try_lock`: another thread may hold the mutex at exit; never block the quit.
+    if let Ok(held) = HELD_LOCKS.try_lock() {
+        for path in held.iter().flatten().filter(|p| select(p)) {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -573,9 +597,15 @@ impl Vault {
     }
 
     /// `<canonical-path>.lock` next to the resolved vault file (resolving symlinks
-    /// on the file, or its parent directory for a new vault). Left on disk on close:
-    /// removing a lock file another process may be opening would race, and the kernel
-    /// releases the lock on exit/crash.
+    /// on the file, or its parent directory for a new vault). On Unix it is removed on
+    /// close while still locked, and `acquire_lock` checks after locking that the path
+    /// still names the locked file (#2670). Windows leaves it on disk: a file there can
+    /// be removed while open without that check being possible with std alone. After a
+    /// crash it stays too; the kernel releases the lock and the next open reuses it.
+    /// A build from before #2670 does not check the file after locking: if it opens the
+    /// file just before this build removes it on close, both can end up holding a lock.
+    /// That needs two versions starting and quitting on one vault within microseconds;
+    /// accepted for the removal the issue asks for.
     fn lock_path(db_path: &std::path::Path) -> std::path::PathBuf {
         let resolved = std::fs::canonicalize(db_path).unwrap_or_else(|_| {
             let parent = db_path
@@ -602,6 +632,21 @@ impl Vault {
             return Ok(None);
         };
         let lp = Self::lock_path(&db_path);
+        // A closing instance removes the file it locked (Unix): if that happened
+        // between our open and our lock, we hold a lock on a removed file. Retry.
+        for _ in 0..8 {
+            if let Some(lock) = Self::try_lock_file(&lp)? {
+                return Ok(Some(lock));
+            }
+        }
+        Err(CoreError::Database {
+            message: format!("{}: lock file keeps changing", lp.display()),
+        })
+    }
+
+    /// One attempt of `acquire_lock`: `Ok(None)` when the locked file was removed
+    /// (or replaced) by the instance that held it before.
+    fn try_lock_file(lp: &std::path::Path) -> CoreResult<Option<VaultLock>> {
         let mut opts = std::fs::OpenOptions::new();
         opts.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
@@ -609,18 +654,35 @@ impl Vault {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let file = opts.open(&lp).map_err(|e| CoreError::Database {
+        let file = opts.open(lp).map_err(|e| CoreError::Database {
             message: format!("{}: {e}", lp.display()),
         })?;
         match file.try_lock() {
             Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    let held = file.metadata().map_err(|e| CoreError::Database {
+                        message: format!("{}: {e}", lp.display()),
+                    })?;
+                    let same = std::fs::metadata(lp)
+                        .is_ok_and(|now| now.dev() == held.dev() && now.ino() == held.ino());
+                    if !same {
+                        return Ok(None);
+                    }
+                }
+                #[cfg(unix)]
+                {
+                    static AT_EXIT: std::sync::Once = std::sync::Once::new();
+                    AT_EXIT.call_once(|| crate::sys::at_exit(remove_held_lock_files));
+                }
                 HELD_LOCKS
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .get_or_insert_with(std::collections::HashSet::new)
-                    .insert(lp.clone());
+                    .insert(lp.to_path_buf());
                 Ok(Some(VaultLock {
-                    path: lp,
+                    path: lp.to_path_buf(),
                     file: Some(file),
                 }))
             }
@@ -629,7 +691,7 @@ impl Vault {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .as_ref()
-                    .is_some_and(|set| set.contains(&lp));
+                    .is_some_and(|set| set.contains(lp));
                 let message = if same_process {
                     crate::i18n::tr(
                         "Der Tresor wird gerade noch von einem laufenden Hintergrundvorgang verwendet. Bitte kurz warten und erneut versuchen.",
@@ -1052,6 +1114,30 @@ mod lock_tests {
 
         drop(first);
         assert!(Vault::open(path, key).is_ok());
+    }
+
+    /// #2670: the lock file exists only while the vault is open (Unix; Windows keeps it).
+    #[cfg(unix)]
+    #[test]
+    fn lock_file_is_removed_on_close_and_recreated_on_open() {
+        let dir = crate::test_support::TempDir::new("gc-vault-lock-rm");
+        let path: String = dir.join("own.girocrab").to_string_lossy().into();
+        let lock_file = dir.join("own.girocrab.lock");
+        let key = vec![7u8; 32];
+
+        let first = Vault::open(path.clone(), key.clone()).unwrap();
+        assert!(lock_file.exists(), "lock file must exist while open");
+        drop(first);
+        assert!(!lock_file.exists(), "lock file must be gone after close");
+
+        let second = Vault::open(path.clone(), key.clone()).unwrap();
+        assert!(lock_file.exists());
+        assert!(
+            Vault::open(path, key).is_err(),
+            "the recreated lock file must still refuse a second open"
+        );
+        drop(second);
+        assert!(!lock_file.exists());
     }
 
     #[test]
