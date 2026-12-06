@@ -782,6 +782,9 @@ impl Vault {
     }
 }
 
+mod income_seed;
+#[cfg(test)]
+mod income_seed_tests;
 #[cfg(test)]
 mod name_tests;
 #[cfg(test)]
