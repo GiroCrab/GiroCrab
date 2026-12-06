@@ -288,7 +288,7 @@ struct SubscriptionsView: View {
                 }
             }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, ViewLayout.sectionInset)
         .padding(.bottom, 18)
     }
 
