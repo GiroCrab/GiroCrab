@@ -5,26 +5,23 @@ use std::collections::{HashMap, HashSet};
 use async_trait::async_trait;
 use hmac::{Hmac, KeyInit, Mac};
 use reqwest::header::HeaderValue;
-use rust_decimal::{Decimal, prelude::ToPrimitive};
+use rust_decimal::{Decimal, RoundingStrategy, prelude::ToPrimitive};
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::Sha256;
 
 use super::{
     BankConnector, ChallengeResponse, ConnectContext, FetchResult, Phase, RemoteAccount,
-    RemoteHolding, RemoteSecurityTransaction, RemoteTransaction,
+    RemoteHolding, RemoteTransaction,
 };
 use crate::dates::{self, iso, local_date};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{self, Lang, tr, trf};
-use crate::models::{AccountKind, Holding, SecurityDirection, SecurityTransaction};
+use crate::models::{AccountKind, Holding};
 use crate::money::{cents_rounded, decimal};
-use crate::secret::SecretJson;
-
-pub(crate) mod valuation;
 
 const HOST: &str = "https://api.bitvavo.com";
 const CASH: &str = "bitvavo-eur";
-pub(crate) const DEPOT: &str = "bitvavo-crypto";
+const DEPOT: &str = "bitvavo-crypto";
 
 pub struct BitvavoConnector;
 
@@ -43,12 +40,6 @@ impl BankConnector for BitvavoConnector {
         let http = super::http_client_no_redirect()?;
         let balances: Vec<Balance> = get(&http, "/v2/balance", Some(ctx)).await?;
         let mut result = FetchResult::default();
-        let cash_since = (ctx.only_account.as_deref() != Some(DEPOT)
-            && !ctx.skipped_accounts.contains(CASH))
-        .then(|| ctx.since_for(CASH));
-        let depot_since = (ctx.only_account.as_deref() != Some(CASH)
-            && !ctx.skipped_accounts.contains(DEPOT))
-        .then(|| ctx.since_for(DEPOT));
         if ctx.only_account.as_deref() != Some(DEPOT) {
             let eur = balances.iter().find(|row| row.symbol == "EUR");
             let amount = eur.map(Balance::quantity).transpose()?.unwrap_or_default();
@@ -60,7 +51,7 @@ impl BankConnector for BitvavoConnector {
             ));
             result.balances_reported.push(CASH.into());
         }
-        if depot_since.is_some() {
+        if ctx.only_account.as_deref() != Some(CASH) && !ctx.skipped_accounts.contains(DEPOT) {
             let assets = balances
                 .iter()
                 .filter(|row| row.symbol != "EUR")
@@ -81,35 +72,8 @@ impl BankConnector for BitvavoConnector {
                 result.warnings.push(tr("Bitvavo: Depotbewertung konnte nicht abgerufen werden. Der bisherige Depotstand bleibt erhalten.").into());
             }
         }
-        if let Some(since) = cash_since.into_iter().chain(depot_since).min() {
-            let mut ledger = depot_since
-                .map(|_| {
-                    if ctx.state.is_empty() {
-                        Ok(valuation::Ledger::default())
-                    } else {
-                        ctx.state.decode()
-                    }
-                })
-                .transpose()?;
-            let to = history(
-                &http,
-                ctx,
-                since,
-                cash_since,
-                depot_since,
-                &mut result,
-                ledger.as_mut(),
-            )
-            .await?;
-            if let Some(mut ledger) = ledger
-                && result
-                    .holdings_fetched
-                    .iter()
-                    .any(|reference| reference == DEPOT)
-            {
-                ledger.value(&http, &balances, to).await;
-                result.state = Some(SecretJson::encode(&ledger)?);
-            }
+        if ctx.only_account.as_deref() != Some(DEPOT) && !ctx.skipped_accounts.contains(CASH) {
+            fetch_bookings(&http, ctx, &mut result).await?;
         }
         Ok(result)
     }
@@ -286,16 +250,13 @@ struct Event {
     fees_amount: Option<String>,
 }
 
-async fn history(
+async fn fetch_bookings(
     http: &reqwest::Client,
     ctx: &ConnectContext,
-    since: &str,
-    cash_since: Option<&str>,
-    depot_since: Option<&str>,
     out: &mut FetchResult,
-    mut ledger: Option<&mut valuation::Ledger>,
-) -> CoreResult<i64> {
-    let mut from = dates::parse_iso(since)
+) -> CoreResult<()> {
+    let since = ctx.since_for(CASH);
+    let from = dates::parse_iso(since)
         .and_then(|date| {
             jiff::tz::TimeZone::system()
                 .to_timestamp(date.at(0, 0, 0, 0))
@@ -303,13 +264,6 @@ async fn history(
         })
         .map_or(0, |timestamp| timestamp.as_millisecond().max(0));
     let to = dates::now_ms();
-    if let Some(ledger) = ledger.as_deref_mut() {
-        if ledger.through_ms > 0 {
-            from = from.min(ledger.through_ms.saturating_sub(86_400_000));
-        }
-        ledger.events.retain(|_, entry| entry.stamp < from);
-        ledger.through_ms = to;
-    }
     let mut seen = HashSet::new();
     let mut last_page = None;
     for page in 1.. {
@@ -323,47 +277,21 @@ async fn history(
             ));
         }
         for item in result.items {
-            if item.transaction_id.is_empty() || seen.insert(item.transaction_id.clone()) {
-                item.append_to(cash_since, depot_since, out)?;
-                if let Some(ledger) = ledger.as_deref_mut()
-                    && let Some(entry) = valuation::Entry::from_event(&item)?
-                {
-                    if item.transaction_id.is_empty() {
-                        return Err(CoreError::protocol("Bitvavo: fehlende Transaktions-ID"));
-                    }
-                    ledger.events.insert(item.transaction_id, entry);
-                }
+            if (item.transaction_id.is_empty() || seen.insert(item.transaction_id.clone()))
+                && let Some(booking) = item.booking()?
+                && booking.booking_date.as_str() >= since
+            {
+                out.transactions.push(booking);
             }
         }
         if page == total_pages {
             break;
         }
     }
-    Ok(to)
+    Ok(())
 }
 
 impl Event {
-    fn append_to(
-        &self,
-        cash_since: Option<&str>,
-        depot_since: Option<&str>,
-        out: &mut FetchResult,
-    ) -> CoreResult<()> {
-        if let Some(since) = cash_since
-            && let Some(booking) = self.booking()?
-            && booking.booking_date.as_str() >= since
-        {
-            out.transactions.push(booking);
-        }
-        if let Some(since) = depot_since
-            && let Some(trade) = self.depot_trade()?
-            && trade.transaction.booking_date.as_str() >= since
-        {
-            out.security_transactions.push(trade);
-        }
-        Ok(())
-    }
-
     fn booking(&self) -> CoreResult<Option<RemoteTransaction>> {
         let eur = |currency: Option<&str>, value: Option<&str>| {
             if currency == Some("EUR") {
@@ -398,77 +326,6 @@ impl Event {
             counterparty: title,
             purpose: details,
             ..Default::default()
-        }))
-    }
-
-    fn depot_trade(&self) -> CoreResult<Option<RemoteSecurityTransaction>> {
-        let (direction, symbol, units, gross) = match (
-            self.kind.as_str(),
-            self.sent_currency.as_deref(),
-            self.received_currency.as_deref(),
-        ) {
-            ("buy" | "convert_buy", Some("EUR"), Some(symbol))
-                if !symbol.is_empty() && symbol != "EUR" =>
-            {
-                (
-                    SecurityDirection::Buy,
-                    symbol,
-                    self.received_amount.as_deref(),
-                    self.sent_amount.as_deref(),
-                )
-            }
-            ("sell" | "convert_sell", Some(symbol), Some("EUR"))
-                if !symbol.is_empty() && symbol != "EUR" =>
-            {
-                (
-                    SecurityDirection::Sell,
-                    symbol,
-                    self.sent_amount.as_deref(),
-                    self.received_amount.as_deref(),
-                )
-            }
-            _ => return Ok(None),
-        };
-        let quantity = units
-            .and_then(|units| decimal(units, '.'))
-            .filter(|units| *units > Decimal::ZERO)
-            .ok_or_else(invalid_amount)?;
-        let gross = gross
-            .and_then(|gross| decimal(gross, '.'))
-            .filter(|gross| *gross >= Decimal::ZERO)
-            .ok_or_else(invalid_amount)?;
-        let price = self
-            .eur_price(Some("EUR"), Some(gross), Some(quantity))
-            .ok_or_else(invalid_amount)?;
-        let date = self.booking_date()?;
-        let fees_cents = if self.fees_currency.as_deref() == Some("EUR") {
-            to_cents(
-                self.fees_amount
-                    .as_deref()
-                    .map_or_else(|| Err(invalid_amount()), amount)?,
-            )?
-        } else {
-            0
-        };
-        // The depot has one currency for monetary columns. Preserve other fee
-        // currencies and the precise unit price in the existing note field.
-        let (_, note) = self.booking_text(Decimal::ZERO);
-        Ok(Some(RemoteSecurityTransaction {
-            account_ref: DEPOT.into(),
-            external_id: self.transaction_id.clone(),
-            cash_external_id: self.transaction_id.clone(),
-            transaction: SecurityTransaction {
-                booking_date: date,
-                name: symbol.into(),
-                direction,
-                quantity: quantity.to_f64().ok_or_else(invalid_amount)?,
-                price_cents: to_cents(price)?,
-                currency: "EUR".into(),
-                value_cents: to_cents(gross)?,
-                fees_cents,
-                booking_text: note,
-                ..Default::default()
-            },
         }))
     }
 
@@ -559,6 +416,11 @@ impl Event {
                 .and_then(|fee| decimal(fee, '.')),
             self.fees_currency.as_deref(),
         ) {
+            let fee = if currency == "EUR" {
+                fee.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
+            } else {
+                fee
+            };
             let fee = format_decimal(fee, currency);
             details.push(trf("Gebühr: {0}", &[&fee]));
         }
