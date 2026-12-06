@@ -771,6 +771,95 @@ impl KnownKeys {
     }
 }
 
+/// #877: the split bookings among `rows` (by index) whose parts an import before #877
+/// brought over as bookings of their own, with the ids of those bookings: one live,
+/// unsplit MoneyMoney row without a stored document per part ≠ 0, same date and amount,
+/// the best text match first. Such a booking is imported whole and the parts folded into
+/// it ([`fold_old_parts`]). Any part missing, deleted, split or with a document: the row
+/// stays with [`with_known_parts`].
+fn fold_plan(
+    conn: &Connection,
+    rows: &[MmRow],
+    existing: &[Existing],
+) -> CoreResult<HashMap<usize, Vec<i64>>> {
+    let mut plan = HashMap::new();
+    let mut used = vec![false; existing.len()];
+    for (i, r) in rows.iter().enumerate() {
+        let parts: Vec<&MmRow> = r.parts.iter().filter(|p| p.amount_cents != 0).collect();
+        if r.splits.is_empty() || parts.len() < 2 {
+            continue;
+        }
+        let mut found: Vec<usize> = Vec::new();
+        for p in &parts {
+            let (fp, weak, named) = (p.fp(), p.weak_fp(), p.named_fp());
+            let free = |j: usize| {
+                let e = &existing[j];
+                !used[j]
+                    && !found.contains(&j)
+                    && e.imported.is_some()
+                    && e.booking_date == p.booking_date
+                    && e.amount_cents == p.amount_cents
+            };
+            let keys: [&dyn Fn(&Existing) -> bool; 4] = [
+                &|e| e.fp == fp,
+                &|e| e.weak == weak,
+                &|e| named.as_ref().is_some_and(|k| &e.named == k),
+                &|_| true,
+            ];
+            let hit = keys
+                .iter()
+                .find_map(|key| (0..existing.len()).find(|&j| free(j) && key(&existing[j])));
+            let Some(j) = hit else {
+                break;
+            };
+            found.push(j);
+        }
+        if found.len() != parts.len()
+            || found
+                .iter()
+                .any(|&j| existing[j].deleted || existing[j].split_set)
+        {
+            continue;
+        }
+        let ids: Vec<i64> = found.iter().map(|&j| existing[j].id).collect();
+        let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let documents: bool = conn.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM booking_documents WHERE booking_id IN ({list}))"),
+            [],
+            |r| r.get(0),
+        )?;
+        if documents {
+            continue;
+        }
+        for &j in &found {
+            used[j] = true;
+        }
+        plan.insert(i, ids);
+    }
+    Ok(plan)
+}
+
+/// Folds the bookings `ids` an earlier import made of a split booking's parts into the
+/// booking `id` as its splits, with what the user set on them since
+/// ([`fold_imported_parts`](super::portal_import::fold_imported_parts)).
+fn fold_old_parts(conn: &Connection, id: i64, cents: i64, ids: &[i64]) -> CoreResult<()> {
+    let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    let mut parts: Vec<super::portal_import::ImportedPart> = conn
+        .prepare(&format!(
+            "SELECT id, amount_cents, category_id, note, checked FROM transactions WHERE id IN ({list})"
+        ))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        .collect::<Result<_, _>>()?;
+    // in the database's order of the parts
+    parts.sort_by_key(|p| ids.iter().position(|id| *id == p.0));
+    let checked: bool = conn.query_row(
+        "SELECT checked FROM transactions WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    super::portal_import::fold_imported_parts(conn, id, cents, checked, &parts)
+}
+
 pub(crate) fn with_known_parts(
     rows: &[MmRow],
     keys: impl FnOnce() -> KnownKeys,
@@ -779,7 +868,8 @@ pub(crate) fn with_known_parts(
         return Cow::Borrowed(rows);
     }
     let keys = keys();
-    let taken_apart = |r: &MmRow| keys.has_parts(&r.parts);
+    // not once the whole booking is here (parts folded into it, #877)
+    let taken_apart = |r: &MmRow| !keys.contains(r) && keys.has_parts(&r.parts);
     if !rows.iter().any(taken_apart) {
         return Cow::Borrowed(rows);
     }
@@ -1460,11 +1550,32 @@ pub(crate) fn merge_rows(
     st: &mut Stats,
 ) -> CoreResult<()> {
     let existing = load_existing(conn, st.account_id)?;
-    let rows = with_known_parts(rows, || KnownKeys::from_existing(&existing));
+    // #877: split bookings whose parts an earlier import left as bookings of their own are
+    // imported whole and the parts folded into them; the other rows as before
+    let mut plan = fold_plan(conn, rows, &existing)?;
+    let mut fold_ids: Vec<Option<Vec<i64>>> = Vec::new();
+    let rows: Cow<[MmRow]> = if plan.is_empty() {
+        with_known_parts(rows, || KnownKeys::from_existing(&existing))
+    } else {
+        let plain: Vec<MmRow> = (0..rows.len())
+            .filter(|i| !plan.contains_key(i))
+            .map(|i| rows[i].clone())
+            .collect();
+        let mut all = with_known_parts(&plain, || KnownKeys::from_existing(&existing)).into_owned();
+        fold_ids.resize(all.len(), None);
+        for (i, r) in rows.iter().enumerate() {
+            if let Some(ids) = plan.remove(&i) {
+                all.push(r.clone());
+                fold_ids.push(Some(ids));
+            }
+        }
+        Cow::Owned(all)
+    };
     let match_of = match_existing(&rows, &existing);
 
     let mut seen: HashMap<String, usize> = HashMap::new();
     for (i, r) in rows.iter().enumerate() {
+        let fold = fold_ids.get(i).and_then(Option::as_deref);
         let fp = r.fp();
         let k = {
             let n = seen.entry(fp.clone()).or_insert(0);
@@ -1491,7 +1602,8 @@ pub(crate) fn merge_rows(
         // parts' notes. `notes`: how many MoneyMoney notes `note` carries.
         let (note_text, notes): (Cow<str>, u32) = if !preserve_notes {
             (Cow::Borrowed(""), 0)
-        } else if preserve_categories || r.splits.is_empty() {
+        } else if preserve_categories || r.splits.is_empty() || fold.is_some() {
+            // folded parts keep their own notes
             (Cow::Borrowed(&r.note), u32::from(!r.note.is_empty()))
         } else {
             let own = std::iter::once(&r.note).chain(r.splits.iter().map(|s| &s.note));
@@ -1519,6 +1631,7 @@ pub(crate) fn merge_rows(
             // #877: a booking already here (e.g. from the bank) becomes the split
             // booking, unless the user categorised or split it.
             if preserve_categories
+                && fold.is_none()
                 && !r.splits.is_empty()
                 && !e.split_set
                 && e.category_source != "manual"
@@ -1533,6 +1646,15 @@ pub(crate) fn merge_rows(
                     params![note, e.id, now_ms()],
                 )?;
                 st.notes += notes;
+                changed = true;
+            }
+            if let Some(ids) = fold.filter(|_| !e.split_set) {
+                fold_old_parts(conn, e.id, r.amount_cents, ids)?;
+                // the next import finds the split booking itself
+                conn.execute(
+                    "UPDATE transactions SET import_fp = ?2 WHERE id = ?1 AND import_fp = ''",
+                    params![e.id, fp],
+                )?;
                 changed = true;
             }
             if changed {
@@ -1580,8 +1702,15 @@ pub(crate) fn merge_rows(
             // The column is NOT NULL, "" = unknown (`e2e_ref` reads it as none).
             r.e2e().unwrap_or("")
         ])?;
+        let id = conn.last_insert_rowid();
+        if let Some(ids) = fold {
+            // the parts were counted already and go now
+            fold_old_parts(conn, id, r.amount_cents, ids)?;
+            st.new += 1;
+            st.notes += notes;
+            continue;
+        }
         if preserve_categories && !r.splits.is_empty() {
-            let id = conn.last_insert_rowid();
             write_splits(conn, id, &r.splits, preserve_notes, cat_cache, st)?;
         }
         st.new += 1;

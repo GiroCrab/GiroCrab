@@ -666,43 +666,126 @@ fn split_booking_goes_onto_a_bank_booking_already_there() {
     assert!(split_lines(&v, whole.id).is_empty());
 }
 
+/// An account imported before #877: the split booking's parts as bookings of their own
+/// (`counterparty`, `purpose` per part) instead of the whole booking. Returns their ids.
+fn pre_877_parts(v: &Vault, giro: i64, parts: &[(&str, i64, &str, &str)]) -> Vec<i64> {
+    let whole = one_booking(v, giro, -10_000);
+    let db = v.db().unwrap();
+    db.execute("DELETE FROM transactions WHERE id = ?1", [whole.id])
+        .unwrap();
+    parts
+        .iter()
+        .map(|(ext, cents, name, purpose)| {
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                 VALUES (?1, ?2, '2026-03-07', ?3, ?4, ?5)",
+                params![giro, ext, cents, name, purpose],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        })
+        .collect()
+}
+
+const OLD_PARTS: &[(&str, i64, &str, &str)] = &[
+    ("mm-a-0", -6000, "Kaufhaus Muster", "Einkauf Lebensmittel"),
+    ("mm-b-0", -4000, "Kaufhaus Muster", "Einkauf Lampe"),
+];
+
+/// #877: a new import of the database folds the parts an earlier import brought over as
+/// bookings into the split booking, with what the user set on them since.
 #[test]
-fn reimport_keeps_the_parts_of_an_earlier_import() {
+fn reimport_folds_the_parts_of_an_earlier_import() {
     let v = vault();
     let path = fake_db();
     let giro = import_giro(&v, &path, true);
-    // an account imported before #877: the split booking's parts as bookings
-    let whole = one_booking(&v, giro, -10_000);
-    {
-        let db = v.db().unwrap();
-        db.execute("DELETE FROM transactions WHERE id = ?1", [whole.id])
-            .unwrap();
-        for (ext, cents, purpose) in [
-            ("mm-a-0", -6000, "Einkauf Lebensmittel"),
-            ("mm-b-0", -4000, "Einkauf Lampe"),
-        ] {
-            db.execute(
-                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
-                 VALUES (?1, ?2, '2026-03-07', ?3, 'Kaufhaus Muster', ?4)",
-                params![giro, ext, cents, purpose],
-            )
-            .unwrap();
-        }
-    }
+    let ids = pre_877_parts(&v, giro, OLD_PARTS);
+    let own = v
+        .create_category("Geschenke".into(), None, String::new(), String::new())
+        .unwrap();
+    v.set_transaction_category(ids[1], Some(own)).unwrap();
+    v.update_transaction_note(ids[0], "Wocheneinkauf".into())
+        .unwrap();
     let reimport = || import_with(&v, &path, |_| {});
     let r = reimport();
-    assert_eq!(r.bookings_new, 0);
-    assert!(!bookings(&v, giro).iter().any(|b| b.amount_cents == -10_000));
+    assert_eq!(r.bookings_new, 1);
+    let whole = one_booking(&v, giro, -10_000);
+    assert_eq!(
+        split_lines(&v, whole.id),
+        vec![
+            (-6000, String::new(), "Wocheneinkauf".into()),
+            (-4000, "Geschenke".into(), String::new()),
+        ]
+    );
+    let left = bookings(&v, giro);
+    assert!(!left.iter().any(|b| ids.contains(&b.id)));
     let check = r
         .account_checks
         .iter()
         .find(|c| c.name == "Girokonto")
         .unwrap();
     assert_eq!(check.found_bookings, check.mm_bookings, "{check:?}");
+    // a further import changes nothing
+    assert_eq!(reimport().bookings_new, 0);
+    assert_eq!(bookings(&v, giro).len(), left.len());
+    assert_eq!(split_lines(&v, whole.id).len(), 2);
+}
+
+/// #877: the bank already delivered the whole booking next to the old parts (the
+/// duplicate): it becomes the split booking and the parts go.
+#[test]
+fn reimport_folds_old_parts_into_the_bank_booking() {
+    let v = vault();
+    let path = fake_db();
+    let giro = import_giro(&v, &path, true);
+    let ids = pre_877_parts(&v, giro, OLD_PARTS);
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+             VALUES (?1, 'bank-2', '2026-03-07', -10000, 'Kaufhaus Muster', 'Einkauf')",
+            [giro],
+        )
+        .unwrap();
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(r.bookings_new, 0);
+    let whole = one_booking(&v, giro, -10_000);
+    assert_eq!(whole.external_id, "bank-2");
+    assert_eq!(split_lines(&v, whole.id).len(), 2);
+    assert!(!bookings(&v, giro).iter().any(|b| ids.contains(&b.id)));
+}
+
+/// #877: old parts stay as they are when the user deleted one or one has a stored
+/// document; the whole booking is then not imported next to them.
+#[test]
+fn reimport_keeps_old_parts_it_cannot_fold() {
+    let v = vault();
+    let path = fake_db();
+    let giro = import_giro(&v, &path, true);
+    let ids = pre_877_parts(&v, giro, OLD_PARTS);
+    v.attach_document_to_booking(
+        ids[0],
+        "bon.pdf".into(),
+        crate::documents::simple_pdf(&["Kassenbon".into()]),
+    )
+    .unwrap();
+    let reimport = || import_with(&v, &path, |_| {});
+    assert_eq!(reimport().bookings_new, 0);
+    assert!(!bookings(&v, giro).iter().any(|b| b.amount_cents == -10_000));
+    assert_eq!(
+        bookings(&v, giro)
+            .iter()
+            .filter(|b| ids.contains(&b.id))
+            .count(),
+        2
+    );
     // also when the user deleted the parts
     v.db()
         .unwrap()
-        .execute("UPDATE transactions SET deleted_ms = 1 WHERE external_id LIKE 'mm-%-0' AND account_id = ?1 AND amount_cents IN (-6000, -4000)", [giro])
+        .execute(
+            "UPDATE transactions SET deleted_ms = 1 WHERE id IN (?1, ?2)",
+            [ids[0], ids[1]],
+        )
         .unwrap();
     assert_eq!(reimport().bookings_new, 0);
     assert!(!bookings(&v, giro).iter().any(|b| b.amount_cents == -10_000));
@@ -741,28 +824,24 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
     assert_eq!(bookings(&v, giro).len(), n);
 }
 
+/// #877: parts of an earlier import whose texts were cleaned differently back then are
+/// found by date and amount and folded too.
 #[test]
-fn reimport_keeps_parts_whose_texts_changed() {
+fn reimport_folds_parts_whose_texts_changed() {
     let v = vault();
     let path = fake_db();
     let giro = import_giro(&v, &path, true);
-    // parts of an earlier import whose texts were cleaned differently back then
-    let whole = one_booking(&v, giro, -10_000);
-    {
-        let db = v.db().unwrap();
-        db.execute("DELETE FROM transactions WHERE id = ?1", [whole.id])
-            .unwrap();
-        for (ext, cents) in [("mm-a-0", -6000), ("mm-b-0", -4000)] {
-            db.execute(
-                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
-                 VALUES (?1, ?2, '2026-03-07', ?3, 'KAUFHAUS MUSTER GMBH', 'alt')",
-                params![giro, ext, cents],
-            )
-            .unwrap();
-        }
-    }
-    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 0);
-    assert!(!bookings(&v, giro).iter().any(|b| b.amount_cents == -10_000));
+    let ids = pre_877_parts(
+        &v,
+        giro,
+        &[
+            ("mm-a-0", -6000, "KAUFHAUS MUSTER GMBH", "alt"),
+            ("mm-b-0", -4000, "KAUFHAUS MUSTER GMBH", "alt"),
+        ],
+    );
+    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 1);
+    assert_eq!(split_lines(&v, one_booking(&v, giro, -10_000).id).len(), 2);
+    assert!(!bookings(&v, giro).iter().any(|b| ids.contains(&b.id)));
 }
 
 #[test]
