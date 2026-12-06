@@ -6,6 +6,7 @@ import uniffi.girocrab_core.AssetItem as CoreAssetItem
 import uniffi.girocrab_core.AccountGroup as CoreGroup
 import uniffi.girocrab_core.AccountKind as CoreAccountKind
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.SettingEntry as CoreSettingEntry
 import uniffi.girocrab_core.BookingDirection
 import uniffi.girocrab_core.BookingFilter as CoreFilter
 import uniffi.girocrab_core.BookingPage as CorePage
@@ -211,6 +212,22 @@ object VaultSnapshotMapper {
         colorHex = color(row.colorHex, 0xFF607D8B),
         icon = row.sfSymbol.ifBlank { "label" },
         monthlyBudgetCents = row.budgetCents,
+    )
+
+    /**
+     * Eine Einstellung aus dem Kern (#1430). Ein Geheimnis kommt ohne Wert an (`isSecret`), damit
+     * eine Liste sie nicht auf den Bildschirm oder in einen Fehlerbericht trägt — den Wert holt nur
+     * `getSetting`, und nur auf Anforderung.
+     */
+    fun setting(row: CoreSettingEntry): VaultSetting = VaultSetting(
+        key = row.key,
+        label = row.label,
+        help = row.help,
+        group = row.group,
+        groupTitle = row.groupTitle,
+        value = row.value,
+        isSecret = row.isSecret,
+        hasValue = row.hasValue,
     )
 
     /**

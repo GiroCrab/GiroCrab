@@ -47,6 +47,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -54,13 +55,18 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.Announcement
+import de.girocrab.app.model.AppViewModel
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.MatchKind
 import de.girocrab.app.model.Rule
 import de.girocrab.app.model.RuleField
+import de.girocrab.app.model.VaultSetting
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.launch
 
 // ---------------------------------------------------------------------------------------------
 // Add Bank assistant (#789)
@@ -562,6 +568,8 @@ fun SettingsScreen(
     onSyncNow: (folder: String) -> Unit = {},
     onCopyVaultKey: () -> Unit = {},
     onVaultSwitch: (String) -> Unit = {},
+    onSaveSetting: (key: String, value: String) -> Unit = { _, _ -> },
+    onRevealSetting: suspend (key: String) -> String = { "" },
     onVaultCreate: (String) -> Unit = {},
     onVaultDelete: (String) -> Unit = {},
     vaultNames: List<String> = listOf("Haupttresor"),
@@ -654,6 +662,48 @@ fun SettingsScreen(
             exportMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
 
+        if (state.settings.isNotEmpty()) {
+            var editing by remember { mutableStateOf<VaultSetting?>(null) }
+            SettingsSection("Zugangsdaten & Verbindungen (aus dem Tresor)") {
+                Text(
+                    "Diese Einstellungen liegen im verschlüsselten Tresor, nicht in der App: sie gelten auf jedem Gerät mit diesem Tresor. Geheimnisse zeigt die Liste nie an — den Wert holen Sie bewusst im Eintrag.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                state.settings.groupBy { it.groupTitle }.forEach { (group, entries) ->
+                    Text(group, style = MaterialTheme.typography.labelMedium)
+                    entries.forEach { entry ->
+                        ListItem(
+                            headlineContent = { Text(entry.label) },
+                            supportingContent = {
+                                // Die Liste trägt die wirksame Einstellung: den gespeicherten Wert
+                                // oder den Standard des Kerns. Bei Geheimnissen steht dort nichts.
+                                Text(
+                                    when {
+                                        entry.isSecret && entry.hasValue -> "Wert hinterlegt (nicht sichtbar)"
+                                        entry.isSecret -> "nicht gesetzt"
+                                        entry.value.isEmpty() -> "leer"
+                                        else -> entry.value
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            modifier = Modifier.clickable { editing = entry },
+                        )
+                    }
+                }
+            }
+            editing?.let { setting ->
+                SettingEditDialog(
+                    setting = setting,
+                    onSave = { onSaveSetting(setting.key, it) },
+                    onReveal = onRevealSetting,
+                    onDismiss = { editing = null },
+                )
+            }
+        }
+
         SettingsSection("Allgemein") {
             Text("Sprache", style = MaterialTheme.typography.labelMedium)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -683,10 +733,24 @@ fun SettingsScreen(
                 }
             }
             if (state.useOwnFintsId) {
+                // Die ID liegt im Tresor und ist dort ein Geheimnis (#1430): sie wird nicht aus dem
+                // Zustand vorgefüllt, sondern bei Bedarf neu eingegeben.
+                var draft by rememberSaveable { mutableStateOf("") }
+                val stored = state.settings
+                    .firstOrNull { it.key == AppViewModel.FINTS_PRODUCT_ID_KEY }?.hasValue == true
                 OutlinedTextField(
-                    state.fintsProductId, onFintsProductId, label = { Text("Produkt-ID") },
+                    draft, { draft = it }, label = { Text("Produkt-ID") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    supportingText = {
+                        Text(
+                            if (stored) "Im Tresor gespeichert. Zum Ändern neu eingeben."
+                            else "Noch keine eigene Produkt-ID im Tresor.",
+                        )
+                    },
                 )
+                Button(onClick = { onFintsProductId(draft.trim()); draft = "" }, enabled = draft.isNotBlank()) {
+                    Text("Produkt-ID speichern")
+                }
             } else {
                 Text("Die integrierte Registrierung wird verwendet; es wird keine Produkt-ID abgefragt.", style = MaterialTheme.typography.bodySmall)
             }
@@ -757,6 +821,78 @@ fun SettingsScreen(
             if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
         }
     }
+}
+
+/**
+ * Bearbeitet eine Einstellung des Kerns. Ein Geheimnis kommt ohne Wert an; „Gespeicherten Wert
+ * anzeigen" ist der einzige Weg daran, und er ist eine bewusste Handlung des Nutzers (`get_setting`).
+ */
+@Composable
+private fun SettingEditDialog(
+    setting: VaultSetting,
+    onSave: (String) -> Unit,
+    onReveal: suspend (String) -> String,
+    onDismiss: () -> Unit,
+) {
+    var text by rememberSaveable(setting.key) { mutableStateOf(if (setting.isSecret) "" else setting.value) }
+    var revealed by rememberSaveable(setting.key) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(setting.label) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (setting.help.isNotBlank()) {
+                    Text(setting.help, style = MaterialTheme.typography.bodySmall)
+                }
+                OutlinedTextField(
+                    text, { text = it },
+                    label = { Text("Wert") },
+                    singleLine = true,
+                    visualTransformation = if (setting.isSecret && !revealed) {
+                        PasswordVisualTransformation()
+                    } else {
+                        VisualTransformation.None
+                    },
+                    supportingText = {
+                        Text(
+                            when {
+                                setting.isSecret && setting.hasValue ->
+                                    "Ein Wert ist hinterlegt, angezeigt wird er nicht — zum Ändern neu eingeben."
+                                setting.isSecret -> "Noch kein Wert hinterlegt."
+                                else -> "Gespeicherter Wert oder Standard des Kerns."
+                            },
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (setting.isSecret && setting.hasValue) {
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                text = onReveal(setting.key)
+                                revealed = true
+                            }
+                        },
+                    ) { Text("Gespeicherten Wert anzeigen") }
+                }
+                if (setting.hasValue) {
+                    // Ein leerer Wert löscht die gespeicherte Zeile; danach gilt wieder der
+                    // Standard des Kerns (`setting_inner`), nicht „nichts".
+                    TextButton(onClick = { onSave(""); onDismiss() }) {
+                        Text("Auf Standard zurücksetzen")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = text.isNotBlank(),
+                onClick = { onSave(text.trim()); onDismiss() },
+            ) { Text("Speichern") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
+    )
 }
 
 @Composable
