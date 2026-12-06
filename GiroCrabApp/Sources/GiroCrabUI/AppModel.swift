@@ -23,6 +23,7 @@ public final class AppModel {
     private(set) var vault: Vault? {
         didSet {
             vaultRevision &+= 1
+            if vault !== oldValue { dropVaultUndoSteps() }
             refundPickerBooking = nil
             refundUndo = nil
             offlineStore.loanPaymentRequest = nil
