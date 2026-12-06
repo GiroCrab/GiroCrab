@@ -772,17 +772,32 @@ impl KnownKeys {
 }
 
 /// #877: the split bookings among `rows` (by index) whose parts an import before #877
-/// brought over as bookings of their own, with the ids of those bookings: one live,
-/// unsplit MoneyMoney row without a stored document per part ≠ 0, same date and amount,
-/// the best text match first. Such a booking is imported whole and the parts folded into
-/// it ([`fold_old_parts`]). Any part missing, deleted, split or with a document: the row
-/// stays with [`with_known_parts`].
+/// brought over as bookings of their own, with the ids of those bookings in the order of
+/// the row's splits: one live, unsplit MoneyMoney row without a stored document per
+/// part ≠ 0, same date and amount. The exact fingerprint finds a part; a looser text match
+/// only when it is the only MoneyMoney row of that date and amount (deleted ones count),
+/// so no other booking is taken for a part. Such a booking is imported whole and the parts
+/// folded into it ([`fold_old_parts`]). Any part not found, deleted, split or with a
+/// document: the row stays with [`with_known_parts`].
 fn fold_plan(
     conn: &Connection,
     rows: &[MmRow],
     existing: &[Existing],
 ) -> CoreResult<HashMap<usize, Vec<i64>>> {
     let mut plan = HashMap::new();
+    if rows.iter().all(|r| r.splits.is_empty()) {
+        return Ok(plan);
+    }
+    // MoneyMoney rows by (date, amount), deleted ones included
+    let mut by_key: HashMap<(&str, i64), Vec<usize>> = HashMap::new();
+    for (j, e) in existing.iter().enumerate() {
+        if e.imported.is_some() {
+            by_key
+                .entry((e.booking_date.as_str(), e.amount_cents))
+                .or_default()
+                .push(j);
+        }
+    }
     let mut used = vec![false; existing.len()];
     for (i, r) in rows.iter().enumerate() {
         let parts: Vec<&MmRow> = r.parts.iter().filter(|p| p.amount_cents != 0).collect();
@@ -791,24 +806,18 @@ fn fold_plan(
         }
         let mut found: Vec<usize> = Vec::new();
         for p in &parts {
-            let (fp, weak, named) = (p.fp(), p.weak_fp(), p.named_fp());
-            let free = |j: usize| {
-                let e = &existing[j];
-                !used[j]
-                    && !found.contains(&j)
-                    && e.imported.is_some()
-                    && e.booking_date == p.booking_date
-                    && e.amount_cents == p.amount_cents
-            };
-            let keys: [&dyn Fn(&Existing) -> bool; 4] = [
-                &|e| e.fp == fp,
-                &|e| e.weak == weak,
-                &|e| named.as_ref().is_some_and(|k| &e.named == k),
-                &|_| true,
-            ];
-            let hit = keys
+            let candidates = by_key
+                .get(&(p.booking_date.as_str(), p.amount_cents))
+                .map_or(&[][..], Vec::as_slice);
+            let fp = p.fp();
+            let exact = candidates
                 .iter()
-                .find_map(|key| (0..existing.len()).find(|&j| free(j) && key(&existing[j])));
+                .copied()
+                .find(|&j| !used[j] && !found.contains(&j) && existing[j].fp == fp);
+            let hit = exact.or(match candidates {
+                [j] if !used[*j] && !found.contains(j) => Some(*j),
+                _ => None,
+            });
             let Some(j) = hit else {
                 break;
             };
@@ -839,25 +848,32 @@ fn fold_plan(
     Ok(plan)
 }
 
-/// Folds the bookings `ids` an earlier import made of a split booking's parts into the
-/// booking `id` as its splits, with what the user set on them since
-/// ([`fold_imported_parts`](super::portal_import::fold_imported_parts)).
-fn fold_old_parts(conn: &Connection, id: i64, cents: i64, ids: &[i64]) -> CoreResult<()> {
-    let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-    let mut parts: Vec<super::portal_import::ImportedPart> = conn
-        .prepare(&format!(
-            "SELECT id, amount_cents, category_id, note, checked FROM transactions WHERE id IN ({list})"
-        ))?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
-        .collect::<Result<_, _>>()?;
-    // in the database's order of the parts
-    parts.sort_by_key(|p| ids.iter().position(|id| *id == p.0));
+/// Folds the bookings `ids` an earlier import made of `r`'s parts (in the order of its
+/// splits) into the booking `id` as its splits, with what the user set on them since
+/// ([`fold_imported_parts`](super::portal_import::fold_imported_parts)). Each split's
+/// note: the booking's note and, as on a new import, the part's own text.
+fn fold_old_parts(conn: &Connection, id: i64, r: &MmRow, ids: &[i64]) -> CoreResult<()> {
+    let mut parts = Vec::with_capacity(ids.len());
+    for (part, split) in ids.iter().zip(&r.splits) {
+        let (cents, category, note, checked): (i64, Option<i64>, String, bool) = conn.query_row(
+            "SELECT amount_cents, category_id, note, checked FROM transactions WHERE id = ?1",
+            [part],
+            |q| Ok((q.get(0)?, q.get(1)?, q.get(2)?, q.get(3)?)),
+        )?;
+        let text = split.text.trim();
+        let note = if note.contains(text) {
+            note
+        } else {
+            join_notes([note.trim().to_string(), text.to_string()])
+        };
+        parts.push((*part, cents, category, note, checked));
+    }
     let checked: bool = conn.query_row(
         "SELECT checked FROM transactions WHERE id = ?1",
         [id],
-        |r| r.get(0),
+        |q| q.get(0),
     )?;
-    super::portal_import::fold_imported_parts(conn, id, cents, checked, &parts)
+    super::portal_import::fold_imported_parts(conn, id, r.amount_cents, checked, &parts)
 }
 
 pub(crate) fn with_known_parts(
@@ -1572,6 +1588,7 @@ pub(crate) fn merge_rows(
         Cow::Owned(all)
     };
     let match_of = match_existing(&rows, &existing);
+    let planned: HashSet<i64> = fold_ids.iter().flatten().flatten().copied().collect();
 
     let mut seen: HashMap<String, usize> = HashMap::new();
     for (i, r) in rows.iter().enumerate() {
@@ -1648,8 +1665,9 @@ pub(crate) fn merge_rows(
                 st.notes += notes;
                 changed = true;
             }
-            if let Some(ids) = fold.filter(|_| !e.split_set) {
-                fold_old_parts(conn, e.id, r.amount_cents, ids)?;
+            // never into a booking that is itself one of the parts
+            if let Some(ids) = fold.filter(|_| !e.split_set && !planned.contains(&e.id)) {
+                fold_old_parts(conn, e.id, r, ids)?;
                 // the next import finds the split booking itself
                 conn.execute(
                     "UPDATE transactions SET import_fp = ?2 WHERE id = ?1 AND import_fp = ''",
@@ -1705,7 +1723,7 @@ pub(crate) fn merge_rows(
         let id = conn.last_insert_rowid();
         if let Some(ids) = fold {
             // the parts were counted already and go now
-            fold_old_parts(conn, id, r.amount_cents, ids)?;
+            fold_old_parts(conn, id, r, ids)?;
             st.new += 1;
             st.notes += notes;
             continue;
