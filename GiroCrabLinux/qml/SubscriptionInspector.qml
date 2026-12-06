@@ -355,6 +355,9 @@ ColumnLayout {
             id: datePopup
             y: db.height + 4
             padding: 8
+            onOpened: ReportDialogs.track(datePopup)
+            onClosed: ReportDialogs.untrack(datePopup)
+            Component.onDestruction: ReportDialogs.untrack(datePopup)
             DateField { date: db.date; onPicked: d => { db.picked(d); datePopup.close() } }
         }
     }
