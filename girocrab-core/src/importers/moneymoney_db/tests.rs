@@ -5920,6 +5920,56 @@ fn a_marked_card_taken_over_by_its_number_takes_its_sources_state() {
     }
 }
 
+/// #2607 review: an IBAN the user typed into the taken-over card is no IBAN of the bank:
+/// the closed source still archives it.
+#[test]
+fn a_card_with_a_typed_iban_taken_over_by_its_number_takes_its_sources_state() {
+    let v = vault();
+    let card = taken_over_card(&v, "5232000000004711");
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET iban = 'DE02120300000000202051', iban_ms = 5 WHERE id = ?1",
+            [card],
+        )
+        .unwrap();
+    import_with(&v, &fake_db_with(false, CARD_CLOSED), |_| {});
+    assert_eq!(
+        archive_state(&v, card),
+        (Some(1_790_001_000), 1_790_001_000_125, false)
+    );
+}
+
+/// #2607 review: a fetched account with the bank's IBAN takes over an imported account
+/// whose IBAN the user typed in only when the kind fits too: the typed one may belong to
+/// another account. The same account (same kind) is still taken over.
+#[test]
+fn a_typed_iban_binds_only_an_imported_account_of_the_fetched_kind() {
+    let (v, login, ids) = login_with_imported_depots(&["4711"]);
+    let db = v.db().unwrap();
+    db.execute(
+        "UPDATE accounts SET kind = 'credit_card', iban = 'DE02120300000000202051', iban_ms = 5
+          WHERE id = ?1",
+        [ids[0]],
+    )
+    .unwrap();
+    let fetch = |kind| {
+        adopt_account(
+            &db,
+            login,
+            "giro-1",
+            "DE02 1203 0000 0000 2020 51",
+            "",
+            "EUR",
+            kind,
+            &[],
+        )
+        .unwrap()
+    };
+    assert_eq!(fetch(AccountKind::Checking), None, "another kind");
+    assert_eq!(fetch(AccountKind::CreditCard), Some(ids[0]));
+}
+
 #[test]
 fn a_card_number_two_sources_share_leaves_the_mark() {
     // MoneyMoney keeps a second card ending in 4711, masked: the number names no source

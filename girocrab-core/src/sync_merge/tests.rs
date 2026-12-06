@@ -4871,8 +4871,12 @@ fn a_typed_iban_keeps_the_moneymoney_twin_a_twin() {
         1
     );
     assert_eq!(
-        text(&v, &format!("SELECT iban FROM accounts WHERE id = {bank}")),
-        GIRO_IBAN
+        text(
+            &v,
+            &format!("SELECT iban FROM accounts WHERE id = {bank} AND deleted_ms IS NULL")
+        ),
+        GIRO_IBAN,
+        "the bank account stays, with the IBAN"
     );
 }
 
