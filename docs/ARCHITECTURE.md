@@ -64,7 +64,8 @@ and `migrate` runs the missing ones in a single transaction.
 | 57 | loan links on split parts (#2345): `loan_links.part_uuid` (`''` = whole booking), `updated_ms` sync stamp, primary key `(transaction_id, part_uuid)` |
 | 58 | repair (#2610): like 50 for the pairs it missed because the MT940 row carries the SEPA purpose code in front of its purpose (`OTHR text`, camt: `text` with `purpose_code` `OTHR`, #2278). Only pairs whose purposes match once that code is removed; two real, identical bookings with the same purpose stay (#2404). No tables change. |
 | 59 | `loan_conditions`: terms per loan account (rate, repayment rate or monthly payment, end of the fixed-rate period), stamped by `updated_ms` (#2247) |
-| 60+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 60 | `accounts.available_credit_cents`: amount the bank reports as still available on a card, device-local (#2626) |
+| 61+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 

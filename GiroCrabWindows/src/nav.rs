@@ -730,6 +730,7 @@ pub(crate) mod testing {
             new_count: 0,
             initial_balance_cents: None,
             credit_limit_cents: None,
+            available_credit_cents: None,
             user_group_uuid: None,
             include_in_total: true,
             in_total: true,

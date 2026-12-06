@@ -1522,6 +1522,18 @@ pub(crate) fn store_fetch(
                     params![cents, id],
                 )?;
             }
+            // The bank's own figure goes with this fetch's balance: a fetch without it clears
+            // the old one, which would no longer match the new balance (#2626).
+            tx.execute(
+                "UPDATE accounts SET available_credit_cents = ?1 WHERE id = ?2",
+                params![
+                    data.available_credits
+                        .iter()
+                        .find(|(r, _)| *r == acc.external_ref)
+                        .map(|(_, cents)| cents),
+                    id
+                ],
+            )?;
             accounts_updated += 1;
             account_ids.insert(acc.external_ref.clone(), id);
             if is_new && had_accounts > 0 {
