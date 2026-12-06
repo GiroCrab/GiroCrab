@@ -56,7 +56,7 @@ Dialoge und Hilfsmittel für spätere Durchgänge, nach den Hauptscreens (Rang 1
 | Datenimport | `RootView.swift`, `BackupImportView.swift` | Datei wählen, Vorschau verstehen und auf Fehlermeldungen reagieren. |
 | Export und Drucken | `ExportSheet.swift`, `PrintSheet.swift` | Auswahl und Filter nachvollziehen, Dateiformat oder Druckumfang wählen. |
 | Tresor und Sicherung | `RootView.swift`, `VaultBackupUI.swift` | Einstieg, Sperrbildschirm, Sicherung und Wiederherstellung. |
-| Updates-Reiter | `SettingsView.swift` | Nur im Developer-ID-Build mit Sparkle. Die übrigen Reiter (Allgemein, Banken, Händler, Dokumente, Sicherheit, Analyse) sind Hauptscreens in `ui-screens.tsv`, je Reiter ein eigener Bericht. |
+| Updates-Reiter | `SettingsView.swift` | Auf macOS in allen Builds sichtbar. Projektmitteilungen sowie je nach Build die Update-Suche oder den Hinweis auf die fehlende Update-Suche prüfen. |
 | Problem melden | `BugReportUI.swift`, `ReportDialogs.swift` | Vorschau, Schwärzung und Freigabe mit Hauptfenster, Sheet und Einstellungen. |
 | Hilfe und Mitteilungen | `HelpView.swift`, `AnnouncementsUI.swift` | Hilfe finden, Mitteilungen erkennen und schließen. |
 | Dock & Menüleiste (macOS) | `MenuBarView.swift` | Unter Einstellungen › Allgemein alle vier Kombinationen aus „Dock-Symbol nach Fensterschließen behalten“ und „Konten in der Menüleiste anzeigen“ prüfen. Ohne beide Optionen endet die App beim Schließen. Mit Menüleiste allein läuft sie ohne Dock-Symbol weiter. Mit Dock-Symbol lässt sich das Fenster per Dock-Klick wieder öffnen. |

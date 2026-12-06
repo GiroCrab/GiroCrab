@@ -41,12 +41,16 @@ enum AutoReviewDelay: String, CaseIterable, Identifiable {
     }
 
     var helpText: String {
+        switch self {
+        case .manual:
+            String(localized: "Du markierst Buchungen selbst als geprüft.")
+        case .immediately, .oneSecond, .fiveSeconds:
+            String(localized: "GiroCrab markiert eine einzelne ausgewählte Buchung nach der gewählten Wartezeit als geprüft. Wenn du mehrere Buchungen auswählst, greift diese Automatik nicht.")
         #if os(macOS)
-        if self == .onAccountSwitch {
-            return String(localized: "Ein Klick markiert die Buchung sofort als geprüft. Beim Kontowechsel markiert GiroCrab auch die übrigen ungelesenen Buchungen des vorherigen Kontos als geprüft.")
-        }
+        case .onAccountSwitch:
+            String(localized: "Ein Klick markiert die Buchung sofort als geprüft. Beim Wechsel zu einem anderen Konto markiert GiroCrab auch alle übrigen ungelesenen Buchungen des vorherigen Kontos als geprüft, unabhängig von Zeitraum und Filtern.")
         #endif
-        return String(localized: "GiroCrab markiert eine einzelne ausgewählte Buchung nach der gewählten Wartezeit als geprüft. Wenn du mehrere Buchungen auswählst, greift diese Automatik nicht.")
+        }
     }
 
     /// The choice stored on this device; "Nur manuell" until one is made.

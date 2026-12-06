@@ -241,6 +241,7 @@ struct BalanceChartSettingsSection: View {
 
 /// A native settings control with its own independently focusable help button.
 struct SettingsInfoRow<Control: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     private let title: LocalizedStringKey
     private let help: Text
     private let control: Control
@@ -252,16 +253,42 @@ struct SettingsInfoRow<Control: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
-            SettingsInfoLabel(title, help: help) {
-                Text(title).accessibilityHidden(true)
+        if typeSize.isAccessibilitySize {
+            stackedRow
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    infoLabel
+                    Spacer(minLength: 0)
+                    settingControl
+                }
+                stackedRow
             }
-            Spacer(minLength: 0)
-            control
-                .labelsHidden()
-                .accessibilityLabel(Text(title))
-                .fixedSize(horizontal: true, vertical: false)
         }
+    }
+
+    private var stackedRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            infoLabel
+            settingControl
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+
+    private var infoLabel: some View {
+        SettingsInfoLabel(title, help: help) {
+            Text(title)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var settingControl: some View {
+        control
+            .labelsHidden()
+            .accessibilityLabel(Text(title))
+            .lineLimit(1)
+            .truncationMode(.tail)
     }
 }
 

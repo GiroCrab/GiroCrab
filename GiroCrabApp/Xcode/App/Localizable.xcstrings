@@ -14459,6 +14459,17 @@
         }
       }
     },
+    "Du markierst Buchungen selbst als geprüft." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You mark transactions as reviewed yourself."
+          }
+        }
+      }
+    },
     "Du wählst gleich einen Ordner für die Dateien." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14784,7 +14795,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Custom merchants take priority. GiroCrab checks the payee first. When several keywords match, the longest wins. With iCloud sync, the rules also apply on other devices."
+            "value" : "Custom merchants take priority. GiroCrab checks the counterparty first. When several keywords match, the longest wins. With iCloud sync, the rules also apply on other devices."
           }
         }
       }
@@ -14998,13 +15009,13 @@
         }
       }
     },
-    "Ein Klick markiert die Buchung sofort als geprüft. Beim Kontowechsel markiert GiroCrab auch die übrigen ungelesenen Buchungen des vorherigen Kontos als geprüft." : {
+    "Ein Klick markiert die Buchung sofort als geprüft. Beim Wechsel zu einem anderen Konto markiert GiroCrab auch alle übrigen ungelesenen Buchungen des vorherigen Kontos als geprüft, unabhängig von Zeitraum und Filtern." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Clicking marks the transaction as reviewed immediately. When you switch accounts, GiroCrab also marks the previous account’s remaining unread transactions as reviewed."
+            "value" : "Clicking a transaction marks it as reviewed immediately. When you switch to another account, GiroCrab also marks all remaining unread transactions in the previous account as reviewed, regardless of the period and filters."
           }
         }
       }
@@ -39554,7 +39565,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Shows merchant names and logos based on the payee and transaction description. Reports stay the same."
+            "value" : "Shows merchant names and logos based on the counterparty and transaction description. Reports stay the same."
           }
         }
       }
