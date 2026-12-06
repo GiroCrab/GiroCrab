@@ -84,6 +84,7 @@ struct CommandPaletteView: View {
         out.append(Item(title: String(localized: "Abos & Verträge"), subtitle: String(localized: "Konten"), symbol: "repeat.circle") { model.interactiveSidebarSelection = .subscriptions })
         out.append(Item(title: String(localized: "Neue Kontogruppe"), subtitle: "\(action) · ⇧⌘N", symbol: "folder.badge.plus") { model.groupDialog = .create() })
         out.append(Item(title: String(localized: "Kontogruppen bearbeiten"), subtitle: action, symbol: "slider.horizontal.3") { model.openGroupManager() })
+        out.append(Item(title: String(localized: "Kategorien bearbeiten"), subtitle: action, symbol: "slider.horizontal.3") { model.openCategoryManager() })
         out.append(Item(title: String(localized: "Neue Hauptkategorie"), subtitle: action, symbol: "plus.square") {
             model.afterPaletteDismiss = { model.newCategoryRequest = NewCategoryRequest(parent: nil) }
         })

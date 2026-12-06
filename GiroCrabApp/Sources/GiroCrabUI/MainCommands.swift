@@ -265,6 +265,8 @@ struct ViewCommands: Commands {
             .disabled(!model.isUnlocked)
             Button("Kontogruppen bearbeiten …") { model.openGroupManager() }
                 .disabled(!model.isUnlocked)
+            Button("Kategorien bearbeiten …") { model.openCategoryManager() }
+                .disabled(!model.isUnlocked)
             Divider()
             Button(model.demoActive ? "Eigenen Tresor anzeigen" : "Demo-Daten anzeigen") {
                 if model.demoActive { model.showOwnVault() } else { model.showDemo() }
