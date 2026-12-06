@@ -80,6 +80,9 @@ enum HoldingFigures {
     /// Unrealized profit/loss of the current position: the bank's figure first, else value − cost
     /// when the cost price is plausible for the position's price basis.
     static func gain(_ h: Holding, basis: PriceBasis) -> Gain? {
+        if let cost = h.calculatedCostCents, cost > 0 {
+            return Gain(cents: h.valueCents - cost, costCents: cost, reported: false)
+        }
         if let reported = h.profitLossPurchaseCents {
             let (cost, overflow) = h.valueCents.subtractingReportingOverflow(reported)
             guard !overflow else { return nil }

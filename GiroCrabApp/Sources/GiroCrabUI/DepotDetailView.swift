@@ -405,7 +405,8 @@ extension DepotDetailView {
         let (from, to) = model.depotPeriodRange
         return DepotMetricGrid(
             tiles: DepotKPIs.securities(assets: data.assets, transactions: data.transactions, currency: currency,
-                                        periodTitle: model.depotPeriodTitle, from: from, to: to),
+                                        periodTitle: model.depotPeriodTitle, from: from, to: to,
+                                        bitvavo: account.connector == .bitvavo),
             wide: wide)
     }
 

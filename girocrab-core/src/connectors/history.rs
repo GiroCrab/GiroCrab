@@ -102,6 +102,7 @@ fn max_days(kind: ConnectorKind) -> i64 {
         ConnectorKind::Comdirect
         | ConnectorKind::Kontist
         | ConnectorKind::VolkswagenBank
+        | ConnectorKind::Bitvavo
         | ConnectorKind::BwBankCard => LONGEST_DAYS,
         // the transaction search reaches three years back
         ConnectorKind::PayPal => 1090,

@@ -191,6 +191,7 @@ public struct BankingGate: Equatable, Sendable {
         case "finpension": base = "Finpension"
         case "kontist": base = "Kontist"
         case "monefit": base = "Monefit SmartSaver"
+        case "bitvavo": base = "Bitvavo"
         case "bitcoin": base = "Bitcoin-Wallet"
         case "goandgrow": base = "Go & Grow"
         case "ayvens": base = "Ayvens Bank"

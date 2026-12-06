@@ -314,6 +314,11 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
         ),
         // a wallet, not a login
         (
+            ConnectorKind::Bitvavo,
+            "Bitvavo",
+            "bitvavo krypto crypto kryptowährung kryptobörse depot",
+        ),
+        (
             ConnectorKind::Bitcoin,
             "Bitcoin-Wallet (xpub)",
             "",

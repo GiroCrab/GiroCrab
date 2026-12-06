@@ -96,6 +96,7 @@ fn tangible_assets(vault: &Vault, account_id: i64) -> CoreResult<Vec<ClassifiedA
 fn security_assets(db: &Connection, account_id: i64) -> CoreResult<Vec<ClassifiedAsset>> {
     use crate::vault::accounts::{HOLDING_COLUMNS, HOLDING_FILTER, holding_from_row};
     let overrides = user_overrides(db)?;
+    let bitvavo = crate::connectors::bitvavo::valuation::report(db, account_id)?;
     let mut q = db.prepare(&format!(
         "SELECT {HOLDING_COLUMNS}, c.asset_class, c.instrument, COALESCE(c.direct_crypto, 0)
          FROM holdings h LEFT JOIN holding_classifications c ON c.holding_id = h.id
@@ -113,7 +114,10 @@ fn security_assets(db: &Connection, account_id: i64) -> CoreResult<Vec<Classifie
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (holding, imported, direct) = row?;
+        let (mut holding, imported, direct) = row?;
+        if let Some(report) = &bitvavo {
+            report.apply(&mut holding);
+        }
         let user = security_key(&holding, direct)
             .and_then(|key| overrides.get(&key).cloned())
             .unwrap_or_default();

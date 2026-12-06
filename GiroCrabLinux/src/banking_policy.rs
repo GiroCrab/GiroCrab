@@ -432,6 +432,7 @@ pub fn display_name(id: &str) -> String {
         "kontist" => "Kontist",
         "finpension" => "Finpension",
         "monefit" => "Monefit SmartSaver",
+        "bitvavo" => "Bitvavo",
         "bitcoin" => "Bitcoin-Wallet",
         "goandgrow" => "Go & Grow",
         "ayvens" => "Ayvens Bank",

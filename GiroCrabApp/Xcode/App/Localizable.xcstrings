@@ -15873,6 +15873,17 @@
         }
       }
     },
+    "Einstand aus der Historie nicht belegbar" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cost basis cannot be verified from history"
+          }
+        }
+      }
+    },
     "Einstandskurs" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18767,6 +18778,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Yesterday, %@"
+          }
+        }
+      }
+    },
+    "Gestrichelt: Rekonstruierte Tageswerte" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dashed line: reconstructed daily values"
           }
         }
       }

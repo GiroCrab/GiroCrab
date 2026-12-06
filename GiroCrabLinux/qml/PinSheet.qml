@@ -8,6 +8,7 @@ Sheet {
     property var connection: AppModel.pendingLogin
     readonly property var d: connection ? AppModel.descriptor(connection.connector) : null
     readonly property bool isTR: connection && connection.connector === "TradeRepublic"
+    readonly property bool isBitvavo: !!connection && connection.connector === "Bitvavo"
     /// AppModel+Rah.swift › usesRah10 (#460): the secret is the key file's password, the login is fixed.
     readonly property bool isRah10: !!connection && connection.connector === "FinTsGeneric"
         && (AppModel.run(() => AppModel.core("connection_key", { connection_id: connection.id })) || "").endsWith(":rah10")
@@ -59,13 +60,15 @@ Sheet {
         ColumnLayout { spacing: 4; Layout.fillWidth: true
             Text { text: sheet.secretLabel; font.pixelSize: Theme.caption; color: Theme.secondary }
             TextField { id: secret; Layout.fillWidth: true; echoMode: TextInput.Password; onAccepted: sheet.start() }
-            CheckBox { id: savePin; text: sheet.isRah10 ? qsTr("Passwort im Tresor speichern") : qsTr("PIN im Tresor speichern"); font.pixelSize: Theme.caption
+            CheckBox { id: savePin; text: sheet.isRah10 ? qsTr("Passwort im Tresor speichern") : sheet.isBitvavo ? qsTr("Anmeldedaten im Tresor speichern") : qsTr("PIN im Tresor speichern"); font.pixelSize: Theme.caption
                        ToolTip.text: qsTr("Verschlüsselt in der SQLCipher-Datenbank; beim nächsten Abruf wird nicht mehr gefragt."); ToolTip.visible: hovered }
         }
         Text {
             Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
             text: sheet.isRah10
                   ? (savePin.checked ? qsTr("Das Passwort wird verschlüsselt im Tresor gespeichert.") : qsTr("Das Passwort wird nur für diesen Abruf verwendet."))
+                  : sheet.isBitvavo
+                  ? (savePin.checked ? qsTr("Die Anmeldedaten werden verschlüsselt im Tresor gespeichert.") : qsTr("Die Anmeldedaten werden nur für diesen Abruf verwendet und nie gespeichert."))
                   : (savePin.checked ? qsTr("Die PIN wird verschlüsselt im Tresor gespeichert.") : qsTr("Die PIN wird nur für diesen Abruf verwendet und nie gespeichert."))
         }
         // Trade Republic: the AWS WAF may block the plain login – browser login instead.
