@@ -3075,6 +3075,13 @@ impl Vault {
         Vault::apply_rules_inner(&tx, true)?;
         demo_documents(&tx, today)?;
         demo_tags(&tx)?;
+        // Demo credit card with a line; the bank's "available" amount is lower than line + balance
+        // because of unbooked items (#2626).
+        tx.execute(
+            "UPDATE accounts SET credit_limit_cents = 500000, available_credit_cents = 240000 \
+             WHERE external_ref = 'demo-visa'",
+            [],
+        )?;
         tx.commit()?;
         Ok(n)
     }
