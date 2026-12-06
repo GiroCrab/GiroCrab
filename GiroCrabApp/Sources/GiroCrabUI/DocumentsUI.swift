@@ -107,6 +107,8 @@ struct DocumentsCard: View {
     @State private var selected: Int64?
     @State private var targeted = false
     @State private var exporting = false
+    /// iOS: the file picker behind "Beleg hinzufügen …" (an iPhone has no drag & drop from Files, #2668).
+    @State private var importing = false
     @State private var docToDelete: DocumentInfo?
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
 
@@ -161,6 +163,17 @@ struct DocumentsCard: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border))
             }
+            #if os(iOS)
+            // iPhone: pick files instead of dragging them (#2668); iPad drag & drop still lands here.
+            Button { importing = true } label: {
+                Label("Beleg hinzufügen …", systemImage: "plus.circle")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(!model.isUnlocked)
+            .dropDestination(for: URL.self) { urls, _ in
+                model.attach(urls, to: booking)
+            }
+            #else
             // Drop zone
             VStack(spacing: 4) {
                 Image(systemName: "arrow.down.doc").appFont(.title3)
@@ -174,6 +187,7 @@ struct DocumentsCard: View {
             .dropDestination(for: URL.self) { urls, _ in
                 model.attach(urls, to: booking)
             } isTargeted: { targeted = $0 }
+            #endif
             Button {
                 chooseExportFolder(model: model, fallback: $exporting)
             } label: {
@@ -185,6 +199,20 @@ struct DocumentsCard: View {
         .flatSection()
         .fileImporter(isPresented: $exporting, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result { model.exportAllDocuments(to: url) }
+        }
+        // Beside the export's importer, not on the same view (as in `DocumentsView`): two
+        // importers on one view do not both present.
+        .background {
+            Color.clear
+                .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf, .png, .jpeg, .heic], allowsMultipleSelection: true) { result in
+                    switch result {
+                    case .success(let urls):
+                        model.attach(urls, to: booking)
+                    case .failure(let error):
+                        guard (error as NSError).code != NSUserCancelledError else { return }
+                        model.showError(String(localized: "Beleg konnte nicht importiert werden"), error.localizedDescription)
+                    }
+                }
         }
         .confirmationDialog("Beleg löschen?", isPresented: Binding(get: { docToDelete != nil }, set: { if !$0 { docToDelete = nil } }), presenting: docToDelete) { d in
             Button("Löschen", role: .destructive) { model.deleteDocument(d) }
