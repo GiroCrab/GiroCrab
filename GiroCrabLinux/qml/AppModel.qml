@@ -871,15 +871,12 @@ QtObject {
         for (const k of keys) if (visible[k] || Number(k) === selectedBookingID || (listSource && listSource.keeps(Number(k)))) { kept[k] = true; n++ }
         if (n !== keys.length) selectedBookingIDs = kept
     }
-    /// Re-reads one booking from the vault (independent of the list filter).
+    /// Re-reads one booking from the vault by its id (independent of the list filter and of
+    /// the date and account the held copy shows); null when it is gone.
     function freshBooking(b) {
         if (!b || !isUnlocked) return null
-        try {
-            const f = { account_ids: [b.account_id], category_id: null, include_subcategories: true, uncategorized_only: false,
-                        search: null, date_from: b.booking_date, date_to: b.booking_date, limit: 0, offset: 0,
-                        scope: "All", merchant_key: null, direction: "All", checked: null, whole_days: false }
-            return core("list_transactions", { filter: f }).transactions.find(x => x.id === b.id) || null
-        } catch (e) { return null }
+        const found = coreOrNull("list_bookings_by_ids", { ids: [b.id] })
+        return (found && found[0]) || null
     }
     /// dayGroups / streamItems from `bookings` (`StreamItem.flatten`).
     function rebuildStream() {

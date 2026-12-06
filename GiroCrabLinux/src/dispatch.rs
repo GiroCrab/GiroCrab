@@ -2160,6 +2160,8 @@ vault_methods! {
     create_category(name, parent_id, sf_symbol, color_hex)
     // bookings
     count_transactions(filter) list_transactions(filter)
+    // the bookings the inspector and sheets hold, at the current state (#2710)
+    list_bookings_by_ids(ids)
     set_transaction_category(transaction_id, category_id)
     replace_split_with_category(transaction_id, category_id)
     set_transaction_checked(transaction_id, checked)
@@ -3497,6 +3499,26 @@ mod tests {
             ),
             r#"{"ok":"-4611686018427387904"}"#
         );
+    }
+
+    /// #2710: the inspector and sheets read the bookings they hold by id, as list rows;
+    /// an unknown id is left out.
+    #[test]
+    fn list_bookings_by_ids_call() {
+        let path =
+            std::env::temp_dir().join(format!("girocrab-by-ids-{}.girocrab", std::process::id()));
+        let v = Vault::open(path.display().to_string(), vec![8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let row = v
+            .list_transactions(Default::default())
+            .unwrap()
+            .transactions[2]
+            .clone();
+        let held = dispatch_vault(&v, "list_bookings_by_ids", &json!({ "ids": [row.id, -1] }))
+            .unwrap()
+            .unwrap();
+        assert_eq!(held, json!([row]));
+        let _ = std::fs::remove_file(path);
     }
 
     /// Kategorie-Vorschläge (#664, CategorySuggestions.qml) and Regeln vergeben Tags (#580,
