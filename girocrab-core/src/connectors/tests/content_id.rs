@@ -232,7 +232,9 @@ fn camt_then_mt940(mt940_purposes: &[&str]) -> (Arc<Vault>, i64, u32) {
             t
         })
         .collect();
-    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(mt940)).unwrap();
+    let mut f = fetch(mt940);
+    f.mt940_accounts = vec!["ACC".into()];
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, f).unwrap();
     (v, conn, s.transactions_imported)
 }
 
@@ -266,6 +268,20 @@ fn mt940_after_camt_keeps_a_second_identical_booking() {
     let purpose = "OTHR Baufinanzierung, Leistungen zum 30.11.2026";
     let (v, _, imported) = camt_then_mt940(&[purpose, purpose]);
     assert_eq!(imported, 1);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
+#[test]
+fn camt_booking_without_reference_is_not_taken_for_a_stored_camt_row() {
+    let (v, conn) = setup();
+    let purpose = "EREF+Beleg 7 MREF+M1 SVWZ+Baufinanzierung, Leistungen zum 30.11.2026";
+    let camt = loan_payment(purpose, "OTHR", "camt:REF1");
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![camt])).unwrap();
+    // a later camt fetch: another booking with the same content, without a bank reference
+    let mut second = loan_payment(purpose, "OTHR", "");
+    second.external_id = ContentIds::default().next(&second);
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![second])).unwrap();
+    assert_eq!(s.transactions_imported, 1);
     assert_eq!(ext_ids(&v).len(), 2);
 }
 

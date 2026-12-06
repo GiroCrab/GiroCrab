@@ -867,6 +867,7 @@ impl BankConnector for FinTsConnector {
                         Ok((t, closing)) => {
                             if !t.is_empty() || txs.is_empty() {
                                 txs = t;
+                                result.mt940_accounts.push(label.clone());
                             }
                             if balance.is_none()
                                 && let Some(c) = closing

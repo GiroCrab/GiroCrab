@@ -142,10 +142,10 @@ const CAMT_ID_PREFIX: &str = "camt:";
 /// only copy of the bank reference (the camt export writes it from there), so a
 /// fetched MT940 booking must not rename that row. A camt row matching a fetched
 /// MT940 booking (camt first, MT940 as fallback later, #2549) is listed all the
-/// same when `mt940_fetch` says the bank delivered no camt id for the account
-/// (FinTS takes MT940 for the whole account; a camt entry without a bank
-/// reference, or with one reused (`reused_refs`), also gets a content id):
-/// `store_fetch` then leaves the booking out and the row as it is.
+/// same when `mt940_fetch` says the account's bookings came via MT940
+/// (`FetchResult::mt940_accounts`; a camt entry without a bank reference, or
+/// with one reused (`reused_refs`), also gets a content id and is never paired
+/// so): `store_fetch` then leaves the booking out and the row as it is.
 /// `store_fetch` pairs the lists one-to-one ([`assign_one_to_one`]) and checks
 /// that no row holds the new id yet.
 fn switched_source_candidates(
@@ -367,8 +367,8 @@ fn take_switched_row(
 /// an `h…` row gets it even when another booking could also take that row.
 /// A repeated `(account, id)` is planned once: only its first entry could take
 /// a row. Returns, per fetch index, the row and its id at planning time.
-/// `mt940_accounts`: accounts the bank delivered without any camt id, whose
-/// bookings may also pair with a stored camt row (#2549).
+/// `mt940_accounts`: accounts whose bookings came via MT940, which may also
+/// pair with a stored camt row (#2549).
 fn plan_switched_rows<'a>(
     tx: &rusqlite::Connection,
     fetch: impl IntoIterator<Item = (usize, i64, &'a RemoteTransaction)>,
@@ -1310,14 +1310,6 @@ pub(crate) fn store_fetch(
                 params![connection_id, old, new],
             )?;
         }
-        // accounts the bank delivered camt for, before reused references turn
-        // some camt ids into content ids: the others came via MT940 (#2549)
-        let camt_refs: HashSet<String> = data
-            .transactions
-            .iter()
-            .filter(|t| t.external_id.starts_with(CAMT_ID_PREFIX))
-            .map(|t| t.account_ref.clone())
-            .collect();
         // after the account renames: the lookup goes by the new ref (#2343)
         reused_refs::separate_reused_camt_refs(&tx, connection_id, &mut data.transactions)?;
         for (r, old_name, new_name) in &data.name_updates {
@@ -1811,10 +1803,9 @@ pub(crate) fn store_fetch(
                 .filter_map(|t| Some((*account_ids.get(&t.account_ref)?, t.external_id.as_str())))
                 .collect();
             let mt940_accounts: HashSet<i64> = data
-                .transactions
+                .mt940_accounts
                 .iter()
-                .filter(|t| !camt_refs.contains(&t.account_ref))
-                .filter_map(|t| account_ids.get(&t.account_ref).copied())
+                .filter_map(|r| account_ids.get(r).copied())
                 .collect();
             // Rows under legacy content ids and of the other source (MT940 <->
             // camt, #1715), paired one-to-one before any booking is applied.
