@@ -1696,6 +1696,12 @@ private struct CategoriesHeader: View {
                 .paneCaption()
                 .accessibilityAddTraits(.isHeader)
             Spacer()
+            Button { model.openCategoryManager() } label: {
+                Image(systemName: "slider.horizontal.3").frame(width: 24, height: 18).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help("Kategorien bearbeiten …")
+            .accessibilityLabel("Kategorien bearbeiten")
         }
         .foregroundStyle(Theme.secondary)
         .padding(.top, 10)

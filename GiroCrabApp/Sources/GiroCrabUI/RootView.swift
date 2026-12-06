@@ -819,6 +819,10 @@ struct MainSplitView: View {
             GroupManagerSheet()
                 .environment(model)
         }
+        .capturableSheet(isPresented: $model.showCategoryManager) {
+            CategoryManagerSheet()
+                .environment(model)
+        }
         #if os(macOS)
         .capturableSheet(isPresented: Bindable(ToolbarLayoutStore.shared).isCustomizing) {
             ToolbarCustomizeSheet()

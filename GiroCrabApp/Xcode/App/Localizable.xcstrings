@@ -21671,6 +21671,17 @@
         }
       }
     },
+    "Kategorie löschen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete Category"
+          }
+        }
+      }
+    },
     "Kategorie löschen …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21770,6 +21781,28 @@
         }
       }
     },
+    "Kategorien bearbeiten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit Categories"
+          }
+        }
+      }
+    },
+    "Kategorien bearbeiten …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit Categories…"
+          }
+        }
+      }
+    },
     "Kategorien einklappen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21821,6 +21854,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sort categories"
+          }
+        }
+      }
+    },
+    "Kategorien suchen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search Categories"
           }
         }
       }
@@ -22569,6 +22613,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No Group Selected"
+          }
+        }
+      }
+    },
+    "Keine Kategorie ausgewählt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No category selected"
           }
         }
       }
@@ -26005,6 +26060,17 @@
         }
       }
     },
+    "Mit + legen Sie die erste Kategorie an." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use + to add the first category."
+          }
+        }
+      }
+    },
     "Mit AND, OR, NOT, Klammern, „Wortgruppen“, * und ?, /Regex/, Feldern wie name: oder purpose: und Beträgen wie amount<0." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -26077,6 +26143,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Use groups to separate, for example, personal and business accounts or the accounts of family members."
+          }
+        }
+      }
+    },
+    "Mit Kategorien ordnen Sie Ihre Buchungen, z. B. nach Wohnen, Mobilität oder Freizeit." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Categories organise your bookings, e.g. by housing, mobility or leisure."
           }
         }
       }
@@ -28269,6 +28346,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No Groups Yet"
+          }
+        }
+      }
+    },
+    "Noch keine Kategorien" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No categories yet"
           }
         }
       }
@@ -31592,6 +31680,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Drag to reorder; create subgroups with “Parent Group”. Accounts without a group appear under “Ungrouped”."
+          }
+        }
+      }
+    },
+    "Reihenfolge und Ebene per Ziehen ändern: auf den Rand einer Zeile legen (davor/danach) oder in die Mitte (darunter)." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drag to change order and level: drop on the edge of a row (before/after) or in its middle (below it)."
           }
         }
       }
@@ -39104,6 +39203,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Select a group on the left."
+          }
+        }
+      }
+    },
+    "Wählen Sie links eine Kategorie aus." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose a category on the left."
           }
         }
       }

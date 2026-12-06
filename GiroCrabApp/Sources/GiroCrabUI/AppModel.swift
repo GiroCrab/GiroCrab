@@ -684,6 +684,8 @@ public final class AppModel {
     var settingsRequested = false
     /// "Gruppen bearbeiten …": the account-group editor sheet (list, details, accounts).
     var showGroupManager = false
+    /// "Kategorien bearbeiten …": the category editor sheet (#2596).
+    var showCategoryManager = false
     /// Konten › Tags verwalten … (⇧⌘T) and the tag card's „Verwalten …“: the tag sheet (#228).
     var showTagManager = false
     /// The tag sheet's unsaved names, colours and order.
@@ -1287,10 +1289,13 @@ public final class AppModel {
                 settingsTab = SettingsTab(demoName: parts[0]) ?? .general
                 demoSettingsSheet = parts.count > 1 ? parts[1] : nil
                 let groups = parts[0] == "groups"   // the group editor is a sheet of the main window now
+                let categories = parts[0] == "categories"   // so is the category editor (#2596)
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 600_000_000)
                     if groups {
                         self?.showGroupManager = true
+                    } else if categories {
+                        self?.showCategoryManager = true
                     } else {
                         #if os(iOS)
                         self?.showSettings = true   // the settings sheet of RootView (no settings window on iOS)
