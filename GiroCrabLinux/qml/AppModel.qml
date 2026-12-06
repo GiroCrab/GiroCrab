@@ -881,6 +881,21 @@ QtObject {
             return core("list_transactions", { filter: f }).transactions.find(x => x.id === b.id) || null
         } catch (e) { return null }
     }
+    /// AppModel+Editing.swift patchLoadedRows (#2643): shows an edit on the loaded rows and the
+    /// sticky inspector copy at once; the reload that follows brings the derived fields (merchant,
+    /// flow, sums). `change(c)` edits a copy of each booking with an id in `ids`: set fields on
+    /// it, replace nested arrays instead of changing them. The objects it is given stay as they
+    /// were, so a sheet or an undo step holding one keeps its own state.
+    function patchLoadedRows(ids, change) {
+        const set = {}
+        for (const id of ids) set[id] = true
+        const patched = b => { const c = Object.assign({}, b); change(c); return c }
+        if (bookings.some(b => set[b.id])) {
+            bookings = bookings.map(b => set[b.id] ? patched(b) : b)
+            rebuildStream()
+        }
+        if (stickyBooking !== null && set[stickyBooking.id]) stickyBooking = patched(stickyBooking)
+    }
     /// dayGroups / streamItems from `bookings` (`StreamItem.flatten`).
     function rebuildStream() {
         const days = []
@@ -1983,7 +1998,8 @@ QtObject {
         return true
     }
     function setChecked(on, b) {
-        run(() => core("set_transaction_checked", { transaction_id: b.id, checked: on }))
+        if (run(() => { core("set_transaction_checked", { transaction_id: b.id, checked: on }); return true }))
+            patchLoadedRows([b.id], c => { c.checked = on })
         // With "Neu" / "Geprüft" or in „Neue Umsätze“ the booking leaves the list: keep it in the
         // inspector, and a just checked row in place until the selection moves (#470).
         if ((statusFilter !== "all" || sidebarSelection === "newBookings") && selectedBookingID === b.id) {
@@ -2017,6 +2033,7 @@ QtObject {
             }
             UndoManager.register(qsTr("Alle Buchungen als gelesen markieren"), () => setCheckedIds(ids, false))
             toast = qsTr("%1 Umsätze als gelesen markiert").arg(ids.length)
+            patchLoadedRows(ids, c => { c.checked = true })
             // the selected booking leaves a "Neu" list: keep it in the inspector (like setChecked)
             const b = selectedBooking
             if (statusFilter !== "all" && b && ids.indexOf(b.id) >= 0) stickyBooking = freshBooking(b)
@@ -2027,15 +2044,18 @@ QtObject {
     function setCheckedIds(ids, checked) {
         if (!run(() => { core("set_checked_for_ids", { ids: ids, checked: checked }); return true })) return
         UndoManager.register(qsTr("Alle Buchungen als gelesen markieren"), () => setCheckedIds(ids, !checked))
+        patchLoadedRows(ids, c => { c.checked = checked })
         reloadBookings(); reloadAccounts(); reloadCategories()
     }
     function setCategory(b, categoryID) { setCategoryFor([b], categoryID) }
     function updateNote(b, note) {
-        run(() => core("update_transaction_note", { transaction_id: b.id, note: note }))
+        if (run(() => { core("update_transaction_note", { transaction_id: b.id, note: note }); return true }))
+            patchLoadedRows([b.id], c => { c.note = note })
         reloadBookings()
     }
     function updateText(b, counterparty, purpose) {
-        run(() => core("update_transaction_text", { transaction_id: b.id, counterparty: counterparty, purpose: purpose }))
+        if (run(() => { core("update_transaction_text", { transaction_id: b.id, counterparty: counterparty, purpose: purpose }); return true }))
+            patchLoadedRows([b.id], c => { c.counterparty = counterparty; c.purpose = purpose })
         reloadBookings()
     }
     function setSalaryFlag(b, flag) {
@@ -3259,14 +3279,11 @@ QtObject {
         const updated = Object.assign({}, part, { loan_account_id: loanId })
         UndoManager.register(qsTr("Darlehenszuordnung"), () => assignPartLoan(previous, updated, b))
         const loan = loanId !== null ? manualLoan(loanId) : null
-        // update the loaded row and the sticky inspector copy right away, as on macOS: a booking
-        // that left the list comes back from the sticky copy on the reload below
-        const patched = x => x && x.id === b.id ? Object.assign({}, x, {
-            parts: x.parts.map(p => p.uuid !== part.uuid ? p
+        // a booking that left the list comes back from the sticky copy on the reload below
+        patchLoadedRows([b.id], x => {
+            x.parts = x.parts.map(p => p.uuid !== part.uuid ? p
                 : Object.assign({}, p, { loan_account_id: loanId, loan_account_name: loan ? loan.setup.name : "" }))
-        }) : x
-        if (stickyBooking !== null) stickyBooking = patched(stickyBooking)
-        if (bookings.some(x => x.id === b.id)) { bookings = bookings.map(patched); rebuildStream() }
+        })
         const fallback = b.merchant.name === "" ? b.counterparty : b.merchant.name
         const name = part.category_name ? part.category_name : (part.note ? part.note : fallback)
         toast = loan ? qsTr("„%1“ dem Darlehen „%2“ zugeordnet").arg(name).arg(loan.setup.name)
@@ -4092,11 +4109,24 @@ QtObject {
         }
         if (skipped > 0) errorMessage = qsTr("Eine Buchung über 0 € besteht nur aus ihren Teilen und bekommt keine eigene Kategorie.")
         if (!list.length) return
-        run(() => {
+        const done = run(() => {
             for (const b of list)
                 core(categoryID !== null && b.split_count > 0 ? "replace_split_with_category" : "set_transaction_category",
                      { transaction_id: b.id, category_id: categoryID })
+            return true
         })
+        // a split booking loses its parts as well: that one waits for the reload
+        if (done) {
+            const c = categoryByID(categoryID)
+            patchLoadedRows(list.filter(b => !(b.split_count > 0)).map(b => b.id), x => {
+                x.category_id = c ? c.id : null
+                x.category_name = c ? c.name : ""
+                x.category_path = c ? c.path : ""
+                x.category_color_hex = c ? c.color_hex : ""
+                x.category_symbol = c ? c.sf_symbol : ""
+                x.category_source = c ? "Manual" : "None"
+            })
+        }
         reloadAccounts(); reloadCategories(); reloadBookings(); reloadPlanning()
         if (categoryID !== null && list.some(b => b.split_count > 0)) reloadLoans()
         // rule counts and the investment dashboard (Swift: rulesStale / dashboardStale)

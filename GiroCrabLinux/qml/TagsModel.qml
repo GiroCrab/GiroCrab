@@ -144,17 +144,10 @@ QtObject {
         const t = tags.find(x => x.id === tagID)
         if (!t) { AppModel.reloadBookings(); return }
         const tag = { id: t.id, name: t.name, color_hex: t.color_hex }
-        const set = {}
-        for (const id of ids) set[id] = true
-        function patched(b) {
-            const c = Object.assign({}, b)
-            c.tags = (b.tags || []).filter(x => x.id !== tagID)
+        AppModel.patchLoadedRows(ids, c => {
+            c.tags = (c.tags || []).filter(x => x.id !== tagID)
             if (adding) { c.tags.push(tag); c.tags.sort((a, b2) => rank(a) - rank(b2)) }
-            return c
-        }
-        AppModel.bookings = AppModel.bookings.map(b => set[b.id] ? patched(b) : b)
-        AppModel.rebuildStream()
-        if (AppModel.stickyBooking !== null && set[AppModel.stickyBooking.id]) AppModel.stickyBooking = patched(AppModel.stickyBooking)
+        })
     }
     /// Position in the tag list (the core's order), unknown tags last.
     function rank(t) {

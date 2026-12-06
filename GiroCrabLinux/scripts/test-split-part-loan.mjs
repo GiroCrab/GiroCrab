@@ -40,7 +40,8 @@ function assignContext(listed) {
     };
     function qsTrArg(t, x) { const r = t.replace("%1", x); return { arg: y => r.replace("%2", y) } }
     vm.createContext(s);
-    vm.runInContext(`function assignPartLoan(loanId, part, b) {${bodyAfter("function assignPartLoan(loanId, part, b)", model)}}`, s);
+    for (const sig of ["assignPartLoan(loanId, part, b)", "patchLoadedRows(ids, change)"])
+        vm.runInContext(`function ${sig} {${bodyAfter(`function ${sig}`, model)}}`, s);
     return { s, b };
 }
 
