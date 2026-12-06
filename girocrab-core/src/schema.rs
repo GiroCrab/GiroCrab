@@ -120,6 +120,8 @@
 //! - 62: repair of step 50 (#2404): replays step 50 as it is now on the rows the shipped step
 //!   compared (`connectors::restore_separate_bookings`): bookings a camt document delivered
 //!   more than once come back, and the MT940 copy left in their place goes.
+//!   `transactions.restored_ms` keeps the deletion a booking came back from; the iCloud
+//!   merge lets it outrank that deletion and older ones, never a newer one.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -197,7 +199,7 @@ const STEPS: &[Step] = &[
     Step::Sql(crate::loans::conditions::SCHEMA), // 59 (#2247)
     Step::Hook(account_available_credit), // 60 (#2626)
     Step::Hook(account_iban_stamp), // 61 (#2607)
-    Step::Hook(crate::connectors::restore_separate_bookings), // 62: repair of step 50 (#2404)
+    Step::Hook(restored_stamp), // 62: repair of step 50 (#2404)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1147,6 +1149,16 @@ fn booking_amount_stamp(conn: &Connection) -> CoreResult<()> {
         )?;
     }
     Ok(())
+}
+
+/// Step 62 (#2404): the stamp a repaired booking carries, then the repair.
+fn restored_stamp(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "transactions", "restored_ms")? {
+        conn.execute_batch(
+            "ALTER TABLE transactions ADD COLUMN restored_ms INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    crate::connectors::restore_separate_bookings(conn)
 }
 
 /// Step 54: distinguish reversible snapshot withdrawals from durable deletions.

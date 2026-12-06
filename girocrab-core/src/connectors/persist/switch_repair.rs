@@ -70,11 +70,12 @@ const STEP_50_SINCE_MS: i64 = 1_795_824_000_000;
 /// A row comes back only on evidence: its unit keeps it, or its end-to-end id
 /// rules out the camt row it was paired with. Losing its pair alone does not
 /// bring it back.
-/// A snapshot of another device is migrated before a merge, so this runs there
-/// too; a merge runs it again afterwards, so a peer that kept the deletion
-/// (where a deletion otherwise wins) cannot delete the row again. A camt row
-/// whose purpose the user edited no longer matches its twin by text, so such a
-/// twin stays deleted.
+/// A row that comes back keeps the deletion it came back from in
+/// `restored_ms`: in the iCloud merge that outranks this deletion and older
+/// ones, so a device that still holds the deletion of step 50 cannot delete the
+/// row again, even where that device's copy no longer matches it (an edited
+/// camt purpose). A deletion made later wins as before. A snapshot of another
+/// device is migrated before a merge, so this runs on it too.
 pub(crate) fn restore_separate_bookings(conn: &Connection) -> CoreResult<()> {
     let since = Some(STEP_50_SINCE_MS);
     let camt = camt_rows(conn, false, since)?;
@@ -121,7 +122,7 @@ pub(crate) fn restore_separate_bookings(conn: &Connection) -> CoreResult<()> {
         }
         for id in back {
             conn.execute(
-                "UPDATE transactions SET deleted_ms = NULL WHERE id = ?1",
+                "UPDATE transactions SET restored_ms = deleted_ms, deleted_ms = NULL WHERE id = ?1",
                 [id],
             )?;
         }
@@ -1320,6 +1321,15 @@ mod tests {
         .unwrap();
         crate::schema::migrate(&mut conn).unwrap();
         assert_eq!(live(&conn).len(), 2);
+        // the deletion it came back from, for the iCloud merge
+        let restored: i64 = conn
+            .query_row(
+                "SELECT restored_ms FROM transactions WHERE id = ?1",
+                [twin],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(restored, STEP_50_SINCE_MS + 86_400_000);
 
         let mut conn = crate::schema::tests::schema_at(49);
         giro(&conn);

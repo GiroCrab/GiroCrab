@@ -187,8 +187,6 @@ impl Vault {
             let _ = crate::sync_merge::twins::fold_twins(&conn);
             // … and card holds an older build turned into bookings on a switch (#1134)
             let _ = super::connections::drop_switched_holds(&conn);
-            // … and bookings a peer still holds as deleted by step 50 (#2404)
-            let _ = crate::connectors::restore_separate_bookings(&conn);
             // linked receipts the merge took over and those a fold moved
             // after it, each once (best effort, like the folds)
             if let Ok(n) = crate::document_links::changed_since(&conn, &links_before) {
@@ -284,14 +282,25 @@ mod merge_tests {
         v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
-    /// #2404: a peer that kept the step-50 deletion of a camt booking cannot
-    /// delete it again, whichever side merges: the merge runs step 62 again.
-    #[test]
-    fn merge_keeps_a_booking_step_62_brought_back() {
-        let dir = temp_dir("restore");
-        let key = vec![7u8; 32];
-        let a = Vault::open(path_in(&dir, "a.db"), key.clone()).unwrap();
-        let b = Vault::open(path_in(&dir, "b.db"), key.clone()).unwrap();
+    const LIVE_750: &str =
+        "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL AND amount_cents = -750";
+
+    fn id_of(v: &Vault, external_id: &str) -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM transactions WHERE external_id = ?1",
+                [external_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// What step 50 as shipped left on a device (#2404): the camt booking and,
+    /// deleted, its identical twin from the same camt document. Returns the
+    /// twin's id.
+    fn step_50_left(v: &Vault) -> String {
+        seed(v, false, "", false);
         let twin = crate::connectors::RemoteTransaction {
             booking_date: "2026-11-18".into(),
             value_date: "2026-11-18".into(),
@@ -301,33 +310,120 @@ mod merge_tests {
             ..Default::default()
         }
         .content_id(1);
-        // b deleted it after step 50 shipped, a brought it back
-        for (v, deleted) in [(&a, None), (&b, Some(1_900_000_000_000_i64))] {
-            seed(v, false, "", false);
-            let c = v.db().unwrap();
-            for id in ["camt:P", twin.as_str()] {
-                c.execute(
-                    "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
-                         amount_cents, counterparty, purpose)
-                     VALUES ((SELECT id FROM accounts LIMIT 1), ?1, '2026-11-18', '2026-11-18',
-                             -750, 'Muster Verein', 'Beitrag')",
-                    [id],
-                )
-                .unwrap();
-            }
+        let c = v.db().unwrap();
+        for id in ["camt:P", twin.as_str()] {
             c.execute(
-                "UPDATE transactions SET deleted_ms = ?1 WHERE external_id = ?2",
-                params![deleted, twin],
+                "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                     amount_cents, counterparty, purpose)
+                 VALUES ((SELECT id FROM accounts LIMIT 1), ?1, '2026-11-18', '2026-11-18',
+                         -750, 'Muster Verein', 'Beitrag')",
+                [id],
             )
             .unwrap();
         }
-        let live =
-            "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL AND amount_cents = -750";
-        a.merge_other_vault(b.file_path(), key.clone()).unwrap();
-        assert_eq!(count(&a, live), 2);
-        b.merge_other_vault(a.file_path(), key).unwrap();
-        assert_eq!(count(&b, live), 2);
-        let _ = std::fs::remove_dir_all(dir);
+        // after step 50 shipped (2026-11-28)
+        c.execute(
+            "UPDATE transactions SET deleted_ms = 1796000000000 WHERE external_id = ?1",
+            [&twin],
+        )
+        .unwrap();
+        twin
+    }
+
+    /// #2404: device a brought the twin back (step 62) and attached receipts to
+    /// it; device b still holds the deletion of step 50 and edits the camt
+    /// booking's purpose, so the twin no longer matches it there. Whichever
+    /// side merges first, both keep the twin after the second merge, and a
+    /// still reaches its receipts.
+    #[test]
+    fn merge_keeps_a_booking_step_62_brought_back() {
+        let key = vec![7u8; 32];
+        for a_first in [true, false] {
+            let dir = temp_dir("restore");
+            let a = Vault::open(path_in(&dir, "a.db"), key.clone()).unwrap();
+            let b = Vault::open(path_in(&dir, "b.db"), key.clone()).unwrap();
+            let twin = step_50_left(&a);
+            step_50_left(&b);
+            crate::connectors::restore_separate_bookings(&a.db().unwrap()).unwrap();
+            let on_a = id_of(&a, &twin);
+            let link = a
+                .attach_document_link(on_a, "https://beleg.example/b".into(), "Beleg B".into())
+                .unwrap();
+            let file = a
+                .attach_document_to_booking(on_a, "b.pdf".into(), b"%PDF-1.4 B".to_vec())
+                .unwrap();
+            b.update_transaction_text(
+                id_of(&b, "camt:P"),
+                "Muster Verein".into(),
+                "Beitrag Dezember".into(),
+            )
+            .unwrap();
+            let (first, second) = if a_first { (&a, &b) } else { (&b, &a) };
+            first
+                .merge_other_vault(second.file_path(), key.clone())
+                .unwrap();
+            second
+                .merge_other_vault(first.file_path(), key.clone())
+                .unwrap();
+            for v in [&a, &b] {
+                assert_eq!(count(v, LIVE_750), 2, "a first: {a_first}");
+            }
+            let docs = |v: &Vault| -> Vec<String> {
+                let mut titles: Vec<String> = v
+                    .list_documents_for_booking(id_of(v, &twin))
+                    .unwrap()
+                    .into_iter()
+                    .map(|d| d.title)
+                    .collect();
+                titles.sort();
+                titles
+            };
+            let on_a: Vec<i64> = a
+                .list_documents_for_booking(id_of(&a, &twin))
+                .unwrap()
+                .into_iter()
+                .map(|d| d.id)
+                .collect();
+            assert!(
+                on_a.contains(&link) && on_a.contains(&file),
+                "a first: {a_first}"
+            );
+            // the link travels, the stored file stays on its device
+            assert_eq!(docs(&b), ["Beleg B"], "a first: {a_first}");
+            crate::sync_merge::assert_converged(&a, &b);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// #2404: a deletion after step 62 brought the twin back wins, also
+    /// against a device whose step 62 ran after it, and no merge repairs again.
+    #[test]
+    fn merge_keeps_a_deletion_made_after_step_62() {
+        let key = vec![7u8; 32];
+        for a_first in [true, false] {
+            let dir = temp_dir("restore-del");
+            let a = Vault::open(path_in(&dir, "a.db"), key.clone()).unwrap();
+            let b = Vault::open(path_in(&dir, "b.db"), key.clone()).unwrap();
+            let twin = step_50_left(&a);
+            step_50_left(&b);
+            crate::connectors::restore_separate_bookings(&a.db().unwrap()).unwrap();
+            // the user merges it away as a duplicate, or a fetch removes it
+            let on_a = id_of(&a, &twin);
+            crate::sync_merge::soft_delete_booking(&a.db().unwrap(), on_a).unwrap();
+            crate::connectors::restore_separate_bookings(&b.db().unwrap()).unwrap();
+            let (first, second) = if a_first { (&a, &b) } else { (&b, &a) };
+            first
+                .merge_other_vault(second.file_path(), key.clone())
+                .unwrap();
+            second
+                .merge_other_vault(first.file_path(), key.clone())
+                .unwrap();
+            for v in [&a, &b] {
+                assert_eq!(count(v, LIVE_750), 1, "a first: {a_first}");
+            }
+            crate::sync_merge::assert_converged(&a, &b);
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

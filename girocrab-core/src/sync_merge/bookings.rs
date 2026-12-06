@@ -34,6 +34,8 @@ struct BookingFields {
     tags_ms: i64,
     deleted_ms: Option<i64>,
     advanzia_hold_ms: i64,
+    /// the deletion a repair brought the booking back from (#2404)
+    restored_ms: i64,
 }
 
 /// Newest stamp wins; equal stamps with different values: the larger `rank`.
@@ -137,7 +139,13 @@ impl BookingFields {
             Clone::clone,
         );
         // A bank snapshot can supersede a previous snapshot, never a permanent deletion.
-        let permanent = self.permanent_deletion().max(o.permanent_deletion());
+        // A repair that brought the booking back outranks the deletion it came back
+        // from and older ones, never a newer one (#2404).
+        self.restored_ms = self.restored_ms.max(o.restored_ms);
+        let permanent = self
+            .permanent_deletion()
+            .max(o.permanent_deletion())
+            .filter(|&stamp| stamp > self.restored_ms);
         let rank = |stamp: i64| (stamp.unsigned_abs(), stamp > 0);
         if permanent.is_some() {
             self.advanzia_hold_ms = 0;
@@ -199,7 +207,7 @@ fn other_bookings_sql() -> String {
         counterparty, purpose, text_ms, splits_ms, deleted_ms,
         end_to_end_id, mandate_id, creditor_id, item_refs, tags_ms,
         external_id LIKE 'manual-%' AND EXISTS(SELECT 1 FROM other.accounts a WHERE a.id=transactions.account_id AND a.connection_id IS NULL AND {offline_kind}),
-        date_ms, amount_ms, advanzia_hold_ms
+        date_ms, amount_ms, advanzia_hold_ms, restored_ms
      FROM other.transactions ORDER BY account_id, external_id",
     offline_kind = crate::offline::OFFLINE_KIND_SQL,
 )
@@ -304,7 +312,7 @@ pub(crate) fn merge_bookings(
             "SELECT id, account_id, external_id, import_fp, category_id, category_source,
                     category_ms, note, note_ms, checked, checked_ms, counterparty, purpose,
                     text_ms, splits_ms, deleted_ms, booking_date, amount_cents, counterparty_iban,
-                    tags_ms, external_id LIKE 'manual-%' AND EXISTS(SELECT 1 FROM main.accounts a WHERE a.id=transactions.account_id AND a.connection_id IS NULL AND {offline_kind}), value_date, date_ms, amount_ms, advanzia_hold_ms
+                    tags_ms, external_id LIKE 'manual-%' AND EXISTS(SELECT 1 FROM main.accounts a WHERE a.id=transactions.account_id AND a.connection_id IS NULL AND {offline_kind}), value_date, date_ms, amount_ms, advanzia_hold_ms, restored_ms
              FROM main.transactions ORDER BY id",
             offline_kind = crate::offline::OFFLINE_KIND_SQL,
         ))?;
@@ -357,6 +365,7 @@ pub(crate) fn merge_bookings(
                     tags_ms: r.get(19)?,
                     deleted_ms: r.get(15)?,
                     advanzia_hold_ms: r.get(24)?,
+                    restored_ms: r.get(25)?,
                 },
             );
         }
@@ -411,6 +420,7 @@ pub(crate) fn merge_bookings(
                     tags_ms: r.get(31)?,
                     deleted_ms: r.get(26)?,
                     advanzia_hold_ms: r.get(35)?,
+                    restored_ms: r.get(36)?,
                 },
                 category_source: source,
                 amount: (r.get(6)?, r.get(34)?),
@@ -677,14 +687,16 @@ pub(crate) fn merge_bookings(
                 p.push(f.dates_ms.into());
                 p.push(o.amount.1.into());
                 p.push(f.advanzia_hold_ms.into());
+                p.push(f.restored_ms.into());
                 conn.execute(
                     "INSERT INTO transactions(account_id, external_id, import_fp,
                         booking_date, value_date, amount_cents, currency, counterparty_iban, booking_text,
                         imported_unix, purpose_code, gvc, salary_flag,
                         category_id, category_source, rule_id, category_ms, note, note_ms, checked, checked_ms,
                         counterparty, purpose, text_ms, splits_ms, deleted_ms,
-                        end_to_end_id, mandate_id, creditor_id, item_refs, tags_ms, date_ms, amount_ms, advanzia_hold_ms)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34)",
+                        end_to_end_id, mandate_id, creditor_id, item_refs, tags_ms, date_ms, amount_ms, advanzia_hold_ms,
+                        restored_ms)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35)",
                     rusqlite::params_from_iter(p),
                 )?;
                 let id = conn.last_insert_rowid();
@@ -902,7 +914,8 @@ fn write_booking(
     conn.execute(
         "UPDATE transactions SET category_ms = ?2, note = ?3, note_ms = ?4, checked = ?5,
             checked_ms = ?6, counterparty = ?7, purpose = ?8, text_ms = ?9, splits_ms = ?10,
-            deleted_ms = ?11, tags_ms = ?12, date_ms = ?13, advanzia_hold_ms = ?14
+            deleted_ms = ?11, tags_ms = ?12, date_ms = ?13, advanzia_hold_ms = ?14,
+            restored_ms = ?15
          WHERE id = ?1",
         params![
             id,
@@ -918,7 +931,8 @@ fn write_booking(
             m.deleted_ms,
             m.tags_ms,
             m.dates_ms,
-            m.advanzia_hold_ms
+            m.advanzia_hold_ms,
+            m.restored_ms
         ],
     )?;
     Ok(())
