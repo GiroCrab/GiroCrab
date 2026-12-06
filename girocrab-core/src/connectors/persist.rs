@@ -138,9 +138,14 @@ const CAMT_ID_PREFIX: &str = "camt:";
 /// (pending, pre-booked or no-movement entries an older version stored) have
 /// no matching camt booking, so excluding them suppresses nothing that a fetch
 /// would bring back.
-/// The other way round is never a switch: a stored `camt:<AcctSvcrRef>` is the
+/// The other way round is no switch: a stored `camt:<AcctSvcrRef>` is the
 /// only copy of the bank reference (the camt export writes it from there), so a
-/// fetched MT940 booking must not rename that row.
+/// fetched MT940 booking must not rename that row. A camt row matching a fetched
+/// MT940 booking (camt first, MT940 as fallback later, #2549) is listed all the
+/// same when `mt940_fetch` says the bank delivered no camt id for the account
+/// (FinTS takes MT940 for the whole account; a camt entry without a bank
+/// reference, or with one reused (`reused_refs`), also gets a content id):
+/// `store_fetch` then leaves the booking out and the row as it is.
 /// `store_fetch` pairs the lists one-to-one ([`assign_one_to_one`]) and checks
 /// that no row holds the new id yet.
 fn switched_source_candidates(
@@ -148,26 +153,35 @@ fn switched_source_candidates(
     account_id: i64,
     t: &RemoteTransaction,
     fetched: &HashSet<(i64, &str)>,
+    mt940_fetch: bool,
 ) -> CoreResult<Vec<(i64, String)>> {
-    let other = if t.external_id.starts_with(CAMT_ID_PREFIX) {
+    // The stored row comes from the other source: MT940 when the fetched booking is camt.
+    let stored_is_mt940 = t.external_id.starts_with(CAMT_ID_PREFIX);
+    let other = if stored_is_mt940 {
         format!("{CONTENT_ID_PREFIX}{}", "[0-9a-f]".repeat(16))
+    } else if mt940_fetch && is_content_id(&t.external_id, CONTENT_ID_PREFIX) {
+        format!("{CAMT_ID_PREFIX}*")
     } else {
-        // MT940 (`is_content_id`) or any other id: no stored camt row is ever
-        // renamed, its id carries the bank reference.
         return Ok(Vec::new());
     };
     // Purpose and name differ in form between the two formats, so they are
     // compared normalised here instead of in SQL (`switch_purpose`, `same_party`).
     // `+external_id`: the GLOB's prefix (`c`) would otherwise range-scan the
     // `(account_id, external_id)` key, which also holds every `camt:` row.
-    let mut candidates = tx.prepare_cached(
+    // only a stored camt row names the purpose code (#2278)
+    let code = if stored_is_mt940 {
+        "''"
+    } else {
+        "purpose_code"
+    };
+    let mut candidates = tx.prepare_cached(&format!(
         "SELECT id, external_id, counterparty, purpose, counterparty_iban,
-                COALESCE(text_ms, 0) FROM transactions
+                COALESCE(text_ms, 0), {code} FROM transactions
           WHERE account_id = ?1 AND +external_id GLOB ?2 AND deleted_ms IS NULL
             AND booking_date = ?3 AND value_date = ?4 AND amount_cents = ?5
             AND (?6 = '' OR upper(currency) = upper(?6))
-          ORDER BY external_id",
-    )?;
+          ORDER BY external_id"
+    ))?;
     let rows = candidates.query_map(
         params![
             account_id,
@@ -185,15 +199,15 @@ fn switched_source_candidates(
                 r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 r.get::<_, Option<String>>(4)?.unwrap_or_default(),
                 r.get::<_, i64>(5)?,
+                r.get::<_, Option<String>>(6)?.unwrap_or_default(),
             ))
         },
     )?;
     let purpose = switch_purpose(&t.purpose);
-    // The stored row comes from the other source: MT940 when the fetched booking is camt.
-    let stored_is_mt940 = t.external_id.starts_with(CAMT_ID_PREFIX);
     let mut found = Vec::new();
     for row in rows {
-        let (id, external_id, counterparty, stored_purpose, stored_iban, text_ms) = row?;
+        let (id, external_id, counterparty, stored_purpose, stored_iban, text_ms, stored_code) =
+            row?;
         if fetched.contains(&(account_id, external_id.as_str()))
             || iban_conflict(&stored_iban, &t.counterparty_iban)
         {
@@ -206,8 +220,22 @@ fn switched_source_candidates(
             found.push(((true, true), id, external_id));
             continue;
         }
-        if switch_purpose(&stored_purpose) != purpose
-            && switch_purpose(without_purpose_code(&stored_purpose, &t.purpose_code)) != purpose
+        // MT940 may put the code camt names as `Purp/Cd` in front of its purpose (#2278).
+        let (mt940, camt, code) = if stored_is_mt940 {
+            (
+                stored_purpose.as_str(),
+                purpose.clone(),
+                t.purpose_code.as_str(),
+            )
+        } else {
+            (
+                t.purpose.as_str(),
+                switch_purpose(&stored_purpose),
+                stored_code.as_str(),
+            )
+        };
+        if switch_purpose(mt940) != camt
+            && switch_purpose(without_purpose_code(mt940, code)) != camt
         {
             continue;
         }
@@ -293,8 +321,16 @@ fn party_rank(
     purpose: &str,
     stored_is_mt940: bool,
 ) -> Option<(bool, bool)> {
-    let by_original = same_party(stored, original);
-    let by_name = same_party(stored, name);
+    // `same_party` takes the MT940 name first
+    let same = |fetched: &str| {
+        if stored_is_mt940 {
+            same_party(stored, fetched)
+        } else {
+            same_party(fetched, stored)
+        }
+    };
+    let by_original = same(original);
+    let by_name = same(name);
     let nameless = if stored_is_mt940 {
         squash(stored).is_empty()
     } else {
@@ -331,10 +367,13 @@ fn take_switched_row(
 /// an `h…` row gets it even when another booking could also take that row.
 /// A repeated `(account, id)` is planned once: only its first entry could take
 /// a row. Returns, per fetch index, the row and its id at planning time.
+/// `mt940_accounts`: accounts the bank delivered without any camt id, whose
+/// bookings may also pair with a stored camt row (#2549).
 fn plan_switched_rows<'a>(
     tx: &rusqlite::Connection,
     fetch: impl IntoIterator<Item = (usize, i64, &'a RemoteTransaction)>,
     fetched: &HashSet<(i64, &str)>,
+    mt940_accounts: &HashSet<i64>,
 ) -> CoreResult<std::collections::HashMap<usize, (i64, String)>> {
     let mut known =
         tx.prepare_cached("SELECT 1 FROM transactions WHERE account_id = ?1 AND external_id = ?2")?;
@@ -346,7 +385,14 @@ fn plan_switched_rows<'a>(
             continue;
         }
         let mut rows = legacy_candidates(tx, acc_id, t)?;
-        rows.extend(switched_source_candidates(tx, acc_id, t, fetched)?);
+        let mt940_fetch = mt940_accounts.contains(&acc_id);
+        rows.extend(switched_source_candidates(
+            tx,
+            acc_id,
+            t,
+            fetched,
+            mt940_fetch,
+        )?);
         if rows.is_empty() || !planned.insert((acc_id, t.external_id.as_str())) {
             continue;
         }
@@ -422,6 +468,7 @@ mod switch_planning_tests {
             db,
             fetch.iter().enumerate().map(|(i, t)| (i, 1, t)),
             &fetched,
+            &HashSet::new(),
         )
         .unwrap()
     }
@@ -504,7 +551,7 @@ fn adopt_switched_source_id(
     fetched: &HashSet<&str>,
 ) -> CoreResult<bool> {
     let fetched: HashSet<(i64, &str)> = fetched.iter().map(|id| (account_id, *id)).collect();
-    let rows = switched_source_candidates(tx, account_id, t, &fetched)?;
+    let rows = switched_source_candidates(tx, account_id, t, &fetched, false)?;
     take_switched_row(tx, rows.first(), &t.external_id)
 }
 
@@ -657,6 +704,7 @@ mod joint_planning_tests {
             db,
             fetch.iter().enumerate().map(|(i, t)| (i, 1, *t)),
             &fetched,
+            &HashSet::new(),
         )
         .unwrap();
         for (i, t) in fetch.iter().enumerate() {
@@ -689,6 +737,7 @@ mod joint_planning_tests {
                 &db,
                 fetch.iter().enumerate().map(|(i, t)| (i, 1, *t)),
                 &fetched,
+                &HashSet::new(),
             )
             .unwrap();
             assert_eq!(plan.len(), 1);
@@ -726,7 +775,7 @@ mod joint_planning_tests {
         let db = with_rows(&camt, &[(mt940.as_str(), "Max Muster")]);
         let fetched = HashSet::from([(1, "camt:ref-1")]);
         assert!(
-            plan_switched_rows(&db, [(0, 1, &camt)], &fetched)
+            plan_switched_rows(&db, [(0, 1, &camt)], &fetched, &HashSet::new())
                 .unwrap()
                 .is_empty()
         );
@@ -747,6 +796,7 @@ mod joint_planning_tests {
                 &db,
                 order.iter().enumerate().map(|(i, t)| (i, 1, *t)),
                 &fetched,
+                &HashSet::new(),
             )
             .unwrap();
             assert!(plan.iter().all(|(_, (_, old))| old.as_str() != "camt:old"));
@@ -761,7 +811,7 @@ mod joint_planning_tests {
         let db = with_rows(&mt940, &[("camt:ref-1", "Max Muster")]);
         let fetched = HashSet::from([(1, mt940.external_id.as_str())]);
         assert!(
-            plan_switched_rows(&db, [(0, 1, &mt940)], &fetched)
+            plan_switched_rows(&db, [(0, 1, &mt940)], &fetched, &HashSet::new())
                 .unwrap()
                 .is_empty()
         );
@@ -1260,6 +1310,14 @@ pub(crate) fn store_fetch(
                 params![connection_id, old, new],
             )?;
         }
+        // accounts the bank delivered camt for, before reused references turn
+        // some camt ids into content ids: the others came via MT940 (#2549)
+        let camt_refs: HashSet<String> = data
+            .transactions
+            .iter()
+            .filter(|t| t.external_id.starts_with(CAMT_ID_PREFIX))
+            .map(|t| t.account_ref.clone())
+            .collect();
         // after the account renames: the lookup goes by the new ref (#2343)
         reused_refs::separate_reused_camt_refs(&tx, connection_id, &mut data.transactions)?;
         for (r, old_name, new_name) in &data.name_updates {
@@ -1752,6 +1810,12 @@ pub(crate) fn store_fetch(
                 .iter()
                 .filter_map(|t| Some((*account_ids.get(&t.account_ref)?, t.external_id.as_str())))
                 .collect();
+            let mt940_accounts: HashSet<i64> = data
+                .transactions
+                .iter()
+                .filter(|t| !camt_refs.contains(&t.account_ref))
+                .filter_map(|t| account_ids.get(&t.account_ref).copied())
+                .collect();
             // Rows under legacy content ids and of the other source (MT940 <->
             // camt, #1715), paired one-to-one before any booking is applied.
             let switched = plan_switched_rows(
@@ -1761,6 +1825,7 @@ pub(crate) fn store_fetch(
                     .enumerate()
                     .filter_map(|(i, t)| Some((i, *account_ids.get(&t.account_ref)?, t))),
                 &fetched,
+                &mt940_accounts,
             )?;
             let observed_ms = crate::dates::now_ms();
             for (i, t) in data.transactions.iter().enumerate() {
@@ -1773,6 +1838,14 @@ pub(crate) fn store_fetch(
                     }
                     continue;
                 };
+                // An MT940 booking whose camt row is stored (#2549): that row stays
+                // as it is, the booking is not stored a second time.
+                if switched
+                    .get(&i)
+                    .is_some_and(|(_, old)| old.starts_with(CAMT_ID_PREFIX))
+                {
+                    continue;
+                }
                 // Legacy and switched rows take the new id as planned (`plan_switched_rows`).
                 let stored = match Stored::read(&tx, *acc_id, &t.external_id)? {
                     None if take_switched_row(&tx, switched.get(&i), &t.external_id)? => {
