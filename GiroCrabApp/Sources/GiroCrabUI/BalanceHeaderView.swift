@@ -698,7 +698,8 @@ struct StreamHeaderCard: View {
                     Text(model.uncategorizedLabel).sensitive(.labels)
                     Text(verbatim: "(\(model.uncategorizedCount))")
                 }
-                .appFont(.caption, weight: active ? .semibold : .medium)
+                // system size like the filter pills beside it (same height as the pills with an icon)
+                .font(.app(.body).weight(active ? .semibold : .medium))
                 .lineLimit(1).fixedSize()
             }
             .buttonStyle(.plain)
@@ -708,7 +709,7 @@ struct StreamHeaderCard: View {
         let unchecked = model.statusFilter == .new
         Button { model.toggleUncheckedPill() } label: {
             Text("Nur ungeprüfte")
-                .appFont(.caption, weight: unchecked ? .semibold : .medium)
+                .font(.app(.body).weight(unchecked ? .semibold : .medium))
                 .lineLimit(1).fixedSize()
         }
         .buttonStyle(.plain)
