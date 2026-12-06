@@ -274,6 +274,8 @@ class AppViewModel(
             ownSnapshot = snapshot
             // Bankzugänge führt der Kern in einer eigenen Tabelle; sie kommen nicht mit dem Snapshot.
             if (vault != null) reloadBankConnections(vault)
+            // Die Einstellungen liegen ebenfalls im Tresor (#1430) und werden frisch gelesen.
+            if (vault != null) reloadSettings(vault)
             // Two ways a lock arrives here: it was waiting for the vault (import in the background)
             // or it is already set (`showOwnVault` hands back the cached snapshot). Both have to
             // survive — only a successful prompt clears it.
@@ -287,24 +289,6 @@ class AppViewModel(
                     bankConnections = if (sameHandle) it.bankConnections else emptyList(),
                 )
             }
-        if (ownVault !== vault) closeOwnVault()
-        ownVault = vault
-        ownSnapshot = snapshot
-        // Die Einstellungen liegen im Tresor (#1430); sie werden nach dem Öffnen gelesen, nicht aus
-        // der App gemerkt — sonst wäre die eigene FinTS-ID beim nächsten Start weg und der Kern
-        // hätte sie nie gesehen.
-        if (vault != null) reloadSettings(vault)
-        // Two ways a lock arrives here: it was waiting for the vault (import in the background) or
-        // it is already set (`showOwnVault` hands back the cached snapshot). Both have to survive —
-        // only a successful prompt clears it.
-        val locked = pendingBackgroundLock
-        pendingBackgroundLock = false
-        _state.update {
-            it.copy(
-                vaultState = VaultState.Own, vaultMayHoldRealData = true, loading = false,
-                data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
-                backgroundLocked = locked || it.backgroundLocked,
-            )
         }
         loadKnownRecipients(vault)
     }
@@ -379,16 +363,11 @@ class AppViewModel(
                     bankConnections = emptyList(),
                     // Die Empfänger gehören zum eigenen Tresor und nicht in die Demo (#2401).
                     knownRecipients = emptyList(),
+                    // Die Einstellungen liegen im Tresor (#1430), nicht in der Demo.
+                    settings = emptyList(), useOwnFintsId = false,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                 )
             }
-        _state.update {
-            if (onlyWhileNoRealData && it.vaultMayHoldRealData) it.copy(loading = false)
-            else it.copy(
-                vaultState = VaultState.Demo, loading = false, data = demo,
-                settings = emptyList(), useOwnFintsId = false,
-                scope = Scope.All, filter = BookingFilter(), search = "", error = null,
-            )
         }
     }
 
@@ -1551,18 +1530,6 @@ class AppViewModel(
                         _state.value.bankConnections.firstOrNull { it.id == id } ?: return@launch,
                     )
                 }
-     * Die FinTS-Registrierung gehört in den Tresor (#1430): die App merkt sie sich nicht selbst.
-     * Ohne Tresor (Demo) bleibt der lokale Stand, damit die Oberfläche bedienbar bleibt.
-     */
-    fun setOwnFintsId(own: Boolean) {
-        val vault = settingsVault()
-        if (vault == null) {
-            _state.update { it.copy(useOwnFintsId = own) }
-            return
-        }
-        lastWrite = viewModelScope.launch {
-            runSettingsWrite("FinTS-Registrierung speichern", vault) {
-                it.setFintsProductIdMode(if (own) "own" else "builtin")
             }
         }
     }
@@ -1592,16 +1559,6 @@ class AppViewModel(
                         _state.value.bankConnections.firstOrNull { it.id == id } ?: return@launch,
                     )
                 }
-    /** Die eigene FinTS-Produkt-ID (`set_setting`); leer löscht sie. */
-    fun setFintsProductId(id: String) {
-        val vault = settingsVault()
-        if (vault == null) {
-            _state.update { it.copy(fintsProductId = id.trim()) }
-            return
-        }
-        lastWrite = viewModelScope.launch {
-            runSettingsWrite("FinTS-Produkt-ID speichern", vault) {
-                it.setSetting(FINTS_PRODUCT_ID_KEY, id.trim())
             }
         }
     }
@@ -1653,48 +1610,6 @@ class AppViewModel(
                         _state.update { it.copy(error = errorText("Bankzugänge lesen", e)) }
                     },
                 )
-    /** Eine Einstellung aus dem Katalog des Kerns (`set_setting`); ein leerer Wert löscht sie. */
-    fun setVaultSetting(key: String, value: String) {
-        val vault = settingsVault()
-        if (vault == null) {
-            _state.update { it.copy(error = "Einstellungen brauchen einen geöffneten Tresor.") }
-            return
-        }
-        lastWrite = viewModelScope.launch {
-            runSettingsWrite("Einstellung speichern", vault) { it.setSetting(key, value) }
-        }
-    }
-
-    /** Liest eine Einstellung im Klartext — der einzige Weg an ein Geheimnis (`get_setting`). */
-    suspend fun revealSetting(key: String): String = withContext(Dispatchers.IO) {
-        val vault = settingsVault() ?: throw IllegalStateException("Kein Tresor geöffnet")
-        vault.getSetting(key).orEmpty()
-    }
-
-    /** Der Tresor, in dem Einstellungen liegen können; `null` im Demo und auf dem Sperrbildschirm. */
-    private fun settingsVault(): OwnVault? =
-        ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
-
-    /**
-     * Liest die Einstellungen des Tresors (#1430) — nach dem Öffnen und nach jedem Schreibzugriff.
-     * Das Ergebnis gilt nur, solange derselbe Tresor offen ist (dieselbe Bindung wie [runWrite]).
-     */
-    private fun reloadSettings(vault: OwnVault) {
-        settingsLoad = viewModelScope.launch(Dispatchers.IO) {
-            val rows = try {
-                vault.listSettings().map(VaultSnapshotMapper::setting) to vault.fintsProductIdMode()
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (ownVault === vault) {
-                    _state.update { it.copy(error = errorText("Einstellungen lesen", e)) }
-                }
-                return@launch
-            }
-            if (ownVault === vault) {
-                _state.update {
-                    it.copy(settings = rows.first, useOwnFintsId = rows.second == FINTS_MODE_OWN)
-                }
             }
         }
     }
@@ -2089,8 +2004,78 @@ class AppViewModel(
         closeSync()
     }
 
-    fun setOwnFintsId(own: Boolean) = _state.update { it.copy(useOwnFintsId = own) }
-    fun setFintsProductId(id: String) = _state.update { it.copy(fintsProductId = id.trim()) }
+
+     * Die FinTS-Registrierung gehört in den Tresor (#1430): die App merkt sie sich nicht selbst.
+     * Ohne Tresor (Demo) bleibt der lokale Stand, damit die Oberfläche bedienbar bleibt.
+     */
+    fun setOwnFintsId(own: Boolean) {
+        val vault = settingsVault()
+        if (vault == null) {
+            _state.update { it.copy(useOwnFintsId = own) }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            runSettingsWrite("FinTS-Registrierung speichern", vault) {
+                it.setFintsProductIdMode(if (own) "own" else "builtin")
+            }
+        }
+    }
+    /** Die eigene FinTS-Produkt-ID (`set_setting`); leer löscht sie. */
+    fun setFintsProductId(id: String) {
+        val vault = settingsVault()
+        if (vault == null) {
+            _state.update { it.copy(fintsProductId = id.trim()) }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            runSettingsWrite("FinTS-Produkt-ID speichern", vault) {
+                it.setSetting(FINTS_PRODUCT_ID_KEY, id.trim())
+            }
+        }
+    }
+    /** Eine Einstellung aus dem Katalog des Kerns (`set_setting`); ein leerer Wert löscht sie. */
+    fun setVaultSetting(key: String, value: String) {
+        val vault = settingsVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Einstellungen brauchen einen geöffneten Tresor.") }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            runSettingsWrite("Einstellung speichern", vault) { it.setSetting(key, value) }
+        }
+    }
+    /** Liest eine Einstellung im Klartext — der einzige Weg an ein Geheimnis (`get_setting`). */
+    suspend fun revealSetting(key: String): String = withContext(Dispatchers.IO) {
+        val vault = settingsVault() ?: throw IllegalStateException("Kein Tresor geöffnet")
+        vault.getSetting(key).orEmpty()
+    }
+    /** Der Tresor, in dem Einstellungen liegen können; `null` im Demo und auf dem Sperrbildschirm. */
+    private fun settingsVault(): OwnVault? =
+        ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
+    /**
+     * Liest die Einstellungen des Tresors (#1430) — nach dem Öffnen und nach jedem Schreibzugriff.
+     * Das Ergebnis gilt nur, solange derselbe Tresor offen ist (dieselbe Bindung wie [runWrite]).
+     */
+    private fun reloadSettings(vault: OwnVault) {
+        settingsLoad = viewModelScope.launch(Dispatchers.IO) {
+            val rows = try {
+                vault.listSettings().map(VaultSnapshotMapper::setting) to vault.fintsProductIdMode()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (ownVault === vault) {
+                    _state.update { it.copy(error = errorText("Einstellungen lesen", e)) }
+                }
+                return@launch
+            }
+            if (ownVault === vault) {
+                _state.update {
+                    it.copy(settings = rows.first, useOwnFintsId = rows.second == FINTS_MODE_OWN)
+                }
+            }
+        }
+    }
+    /**
      * Ein Einstellungs-Schreibzugriff: derselbe Halter wie die übrigen Schreibzugriffe, aber ohne
      * Snapshot-Reload — Einstellungen stehen nicht im Speicherabzug, nur die Liste wird neu gelesen.
      */

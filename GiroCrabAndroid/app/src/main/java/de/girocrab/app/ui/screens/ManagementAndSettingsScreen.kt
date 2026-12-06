@@ -85,14 +85,6 @@ import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.MatchKind
 import de.girocrab.app.model.Rule
 import de.girocrab.app.model.RuleField
-import de.girocrab.app.model.VaultState
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import uniffi.girocrab_core.BankAccessMode
-import uniffi.girocrab_core.ConnectorKind as CoreConnectorKind
-import uniffi.girocrab_core.BankSearchResult
-import uniffi.girocrab_core.searchBanks
 import de.girocrab.app.model.VaultSetting
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.launch
@@ -1129,16 +1121,6 @@ fun SettingsScreen(
                 )
             } else if (!state.fintsBuiltinAvailable) {
                 Text("Ohne integrierte Registrierung brauchst du eine eigene — unten „Eigene ID“ wählen und eintragen.", style = MaterialTheme.typography.bodySmall)
-                    supportingText = {
-                        Text(
-                            if (stored) "Im Tresor gespeichert. Zum Ändern neu eingeben."
-                            else "Noch keine eigene Produkt-ID im Tresor.",
-                        )
-                    },
-                )
-                Button(onClick = { onFintsProductId(draft.trim()); draft = "" }, enabled = draft.isNotBlank()) {
-                    Text("Produkt-ID speichern")
-                }
             } else {
                 Text("Die integrierte Registrierung wird verwendet; es wird keine Produkt-ID abgefragt.", style = MaterialTheme.typography.bodySmall)
             }
@@ -1228,6 +1210,8 @@ private fun lastSyncText(unix: Long?): String {
         .withZone(java.time.ZoneId.systemDefault())
         .format(java.time.Instant.ofEpochSecond(unix))
     return "zuletzt abgerufen $day"
+}
+
 /**
  * Bearbeitet eine Einstellung des Kerns. Ein Geheimnis kommt ohne Wert an; „Gespeicherten Wert
  * anzeigen" ist der einzige Weg daran, und er ist eine bewusste Handlung des Nutzers (`get_setting`).

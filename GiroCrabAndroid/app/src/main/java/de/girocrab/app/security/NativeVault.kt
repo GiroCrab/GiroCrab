@@ -282,14 +282,10 @@ interface OwnVault : AutoCloseable {
     fun getSetting(key: String): String?
 
     /** Schreibt eine Einstellung (`set_setting`); ein leerer Wert löscht sie. */
-    fun setSetting(key: String, value: String)
-
     /** Gewählte FinTS-Registrierung: `builtin`, `own` oder leer (`fints_product_id_mode`). */
     fun fintsProductIdMode(): String
 
     /** Setzt die FinTS-Registrierung (`set_fints_product_id_mode`); die eigene ID bleibt unberührt. */
-    fun setFintsProductIdMode(mode: String)
-
     /** Welche Registrierung gerade gesendet würde — nie die ID selbst (`fints_product_id_source`). */
     fun fintsProductIdSource(): String
 }
@@ -626,7 +622,6 @@ class NativeVaultOpener {
                     "EnableBanking, PayPal)",
             )
         }
-
         @Suppress("UNCHECKED_CAST")
         override fun listSettings(): List<CoreSettingEntry> =
             callWith("listSettings") as? List<CoreSettingEntry>
@@ -634,17 +629,9 @@ class NativeVaultOpener {
 
         override fun getSetting(key: String): String? = callWith("getSetting", key) as? String
 
-        override fun setSetting(key: String, value: String) {
-            callWith("setSetting", key, value)
-        }
-
         override fun fintsProductIdMode(): String =
             callWith("fintsProductIdMode") as? String
                 ?: throw IllegalStateException("fintsProductIdMode did not return a string")
-
-        override fun setFintsProductIdMode(mode: String) {
-            callWith("setFintsProductIdMode", mode)
-        }
 
         override fun fintsProductIdSource(): String =
             callWith("fintsProductIdSource") as? String

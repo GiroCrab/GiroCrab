@@ -28,6 +28,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import uniffi.girocrab_core.TransactionSplit as CoreSplit
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -266,6 +267,19 @@ class AppViewModelWriteTest {
                 }
             }
         }
+        // Einstellungen (#1430): der Katalog ist im Test klein und wird vorgegeben.
+        var settings: List<uniffi.girocrab_core.SettingEntry> = emptyList()
+        var fintsMode = ""
+
+        override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> = settings
+        override fun getSetting(key: String): String? = "geheim:$key"
+        override fun setSetting(key: String, value: String) = write("setSetting($key, $value)")
+        override fun fintsProductIdMode(): String = fintsMode
+        override fun setFintsProductIdMode(mode: String) {
+            fintsMode = mode
+            write("setFintsProductIdMode($mode)")
+        }
+        override fun fintsProductIdSource(): String = if (fintsMode == "own") "own" else ""
 
         // The rules belong to their own test; a fake that silently accepted them would hide wiring.
         override fun saveRule(rule: uniffi.girocrab_core.Rule): Long = notWired()
@@ -469,6 +483,9 @@ class AppViewModelWriteTest {
     /** Stufe 3, Schritt 1: ein Bankzugang wird im Tresor angelegt, nicht im Zustand der App. */
     @Test
     fun aBankConnectionGoesToTheCoreAndComesBack() {
+    /** #1430: eine Einstellung liegt im Tresor, nicht im Zustand der App. */
+    @Test
+    fun aVaultSettingGoesToTheCore() {
         val vm = AppViewModel()
         val vault = RecordingVault()
         vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
@@ -492,6 +509,17 @@ class AppViewModelWriteTest {
      */
     @Test
     fun afterAddingABankTheFirstSyncIsAskedFor() {
+        vm.setVaultSetting("comdirect.client_id", "kunden-id")
+        await(vm)
+
+        assertEquals(listOf("setSetting(comdirect.client_id, kunden-id)"), vault.calls)
+        assertNull(vm.state.value.error)
+        assertFalse("nichts bleibt in Arbeit", vm.state.value.saving)
+    }
+
+    /** Die FinTS-Wahl ist ein Kern-Schluessel (`fints_product_id_mode`), kein App-Feld. */
+    @Test
+    fun theFintsChoiceGoesToTheCoreAsMode() {
         val vm = AppViewModel()
         val vault = RecordingVault()
         vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
@@ -667,6 +695,48 @@ class AppViewModelWriteTest {
         assertEquals("die Liste ist leer", 0, vm.state.value.bankConnections.size)
     }
 
+        vm.setOwnFintsId(true)
+        await(vm)
+
+        assertEquals(listOf("setFintsProductIdMode(own)"), vault.calls)
+        assertEquals("own", vault.fintsMode)
+        assertTrue(vm.state.value.useOwnFintsId)
+    }
+
+    /** Beim Oeffnen kommen die Einstellungen aus dem Tresor - Geheimnisse ohne Wert. */
+    @Test
+    fun openingTheVaultReadsTheSettingsFromIt() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            fintsMode = "own"
+            settings = listOf(
+                setting(key = "fints.product_id", secret = true, hasValue = true),
+                setting(key = "comdirect.client_id", secret = false, hasValue = false),
+            )
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        runBlocking { vm.settingsLoad?.join() }
+
+        assertEquals("beide Eintraege", 2, vm.state.value.settings.size)
+        val secret = vm.state.value.settings.single { it.key == "fints.product_id" }
+        assertTrue("als Geheimnis gekennzeichnet", secret.isSecret)
+        assertEquals("ohne Wert in der Liste", "", secret.value)
+        assertTrue("gesetzt", secret.hasValue)
+        assertTrue("die Registrierung kommt aus dem Tresor", vm.state.value.useOwnFintsId)
+    }
+
+    private fun setting(key: String, secret: Boolean, hasValue: Boolean) =
+        uniffi.girocrab_core.SettingEntry(
+            key = key,
+            label = key,
+            help = "",
+            group = "Test",
+            groupTitle = "Test",
+            value = if (secret) "" else "wert",
+            isSecret = secret,
+            hasValue = hasValue,
+        )
 
     /** A demo id must not be coerced into a number: it would write to a different row. */
     @Test
