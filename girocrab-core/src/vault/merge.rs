@@ -187,6 +187,8 @@ impl Vault {
             let _ = crate::sync_merge::twins::fold_twins(&conn);
             // … and card holds an older build turned into bookings on a switch (#1134)
             let _ = super::connections::drop_switched_holds(&conn);
+            // … and bookings a peer still holds as deleted by step 50 (#2404)
+            let _ = crate::connectors::restore_separate_bookings(&conn);
             // linked receipts the merge took over and those a fold moved
             // after it, each once (best effort, like the folds)
             if let Ok(n) = crate::document_links::changed_since(&conn, &links_before) {
@@ -280,6 +282,52 @@ mod merge_tests {
 
     fn count(v: &Vault, sql: &str) -> i64 {
         v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// #2404: a peer that kept the step-50 deletion of a camt booking cannot
+    /// delete it again, whichever side merges: the merge runs step 62 again.
+    #[test]
+    fn merge_keeps_a_booking_step_62_brought_back() {
+        let dir = temp_dir("restore");
+        let key = vec![7u8; 32];
+        let a = Vault::open(path_in(&dir, "a.db"), key.clone()).unwrap();
+        let b = Vault::open(path_in(&dir, "b.db"), key.clone()).unwrap();
+        let twin = crate::connectors::RemoteTransaction {
+            booking_date: "2026-11-18".into(),
+            value_date: "2026-11-18".into(),
+            amount_cents: -750,
+            counterparty: "Muster Verein".into(),
+            purpose: "Beitrag".into(),
+            ..Default::default()
+        }
+        .content_id(1);
+        // b deleted it after step 50 shipped, a brought it back
+        for (v, deleted) in [(&a, None), (&b, Some(1_900_000_000_000_i64))] {
+            seed(v, false, "", false);
+            let c = v.db().unwrap();
+            for id in ["camt:P", twin.as_str()] {
+                c.execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                         amount_cents, counterparty, purpose)
+                     VALUES ((SELECT id FROM accounts LIMIT 1), ?1, '2026-11-18', '2026-11-18',
+                             -750, 'Muster Verein', 'Beitrag')",
+                    [id],
+                )
+                .unwrap();
+            }
+            c.execute(
+                "UPDATE transactions SET deleted_ms = ?1 WHERE external_id = ?2",
+                params![deleted, twin],
+            )
+            .unwrap();
+        }
+        let live =
+            "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL AND amount_cents = -750";
+        a.merge_other_vault(b.file_path(), key.clone()).unwrap();
+        assert_eq!(count(&a, live), 2);
+        b.merge_other_vault(a.file_path(), key).unwrap();
+        assert_eq!(count(&b, live), 2);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

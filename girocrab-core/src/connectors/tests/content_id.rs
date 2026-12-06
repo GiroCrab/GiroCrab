@@ -2033,11 +2033,13 @@ fn live_bookings(v: &Vault) -> Vec<(String, String, String)> {
 #[test]
 fn identical_camt_bookings_survive_the_switch_repair() {
     let np = "NOTPROVIDED";
-    let cases: [&[(u8, &str)]; 6] = [
+    let cases: [&[(u8, &str)]; 8] = [
         &[(18, np), (18, np), (18, np)],
         &[(18, "E-1"), (18, "E-1")],
         &[(18, "E-A"), (18, "E-B")],
         &[(18, "LOS-A"), (18, "LOS-A"), (18, "LOS-B")],
+        &[(18, "LOS-A"), (18, np), (18, np)],
+        &[(18, "E-A"), (17, np), (18, np)],
         &[(18, np), (17, np), (18, np)],
         &[(18, np); 65],
     ];

@@ -67,14 +67,26 @@ const STEP_50_SINCE_MS: i64 = 1_795_824_000_000;
 /// keeps comes back with its own category, note and tags (what step 50 moved
 /// to the camt row stays there), and where one comes back, the MT940 copy the
 /// old step left in its place goes.
+/// A row comes back only on evidence: its unit keeps it, or its end-to-end id
+/// rules out the camt row it was paired with. Losing its pair alone does not
+/// bring it back.
 /// A snapshot of another device is migrated before a merge, so this runs there
-/// too and the merge, where a deletion otherwise wins, keeps the row.
+/// too; a merge runs it again afterwards, so a peer that kept the deletion
+/// (where a deletion otherwise wins) cannot delete the row again. A camt row
+/// whose purpose the user edited no longer matches its twin by text, so such a
+/// twin stays deleted.
 pub(crate) fn restore_separate_bookings(conn: &Connection) -> CoreResult<()> {
     let since = Some(STEP_50_SINCE_MS);
     let camt = camt_rows(conn, false, since)?;
     let shipped = candidate_lists(conn, &camt, false, false, since)?;
-    let mut is_deleted =
-        conn.prepare("SELECT deleted_ms IS NOT NULL FROM transactions WHERE id = ?1")?;
+    // card holds an older version stored as bookings (#2113) are deleted by a
+    // fetch, not by step 50
+    let mut is_deleted = conn.prepare(
+        "SELECT deleted_ms IS NOT NULL
+                AND NOT (booking_text = 'Kartenumsatz'
+                         AND (purpose LIKE 'Vorgemerkt%' OR counterparty LIKE 'Vorgemerkt%'))
+           FROM transactions WHERE id = ?1",
+    )?;
     let mut deleted = HashSet::new();
     for &id in shipped.iter().flatten() {
         if is_deleted.query_row([id], |r| r.get(0))? {
@@ -86,11 +98,13 @@ pub(crate) fn restore_separate_bookings(conn: &Connection) -> CoreResult<()> {
     }
     let lists = candidate_lists(conn, &camt, false, true, since)?;
     let units = units(conn, &camt, &lists, &shipped, &deleted)?;
+    let kept: HashSet<i64> = units.iter().flat_map(|u| u.keep.iter().copied()).collect();
+    let matched: HashSet<i64> = lists.iter().flatten().copied().collect();
     let mut goes = HashMap::new();
     let pairs = assign_one_to_one(&without_kept(&lists, &units));
     for ((camt_id, ..), id) in camt.iter().zip(pairs) {
         if let Some(id) = id
-            && !fixed_data(conn, id, *camt_id, false)?
+            && !fixed_data(conn, id, *camt_id, true)?
         {
             goes.insert(id, *camt_id);
         }
@@ -100,7 +114,7 @@ pub(crate) fn restore_separate_bookings(conn: &Connection) -> CoreResult<()> {
             .rows
             .iter()
             .copied()
-            .filter(|id| deleted.contains(id) && !goes.contains_key(id))
+            .filter(|id| deleted.contains(id) && (kept.contains(id) || !matched.contains(id)))
             .collect();
         if back.is_empty() {
             continue;
@@ -223,8 +237,10 @@ fn candidate_lists(
 
 /// Rows the repair compares with each other: each camt row with its
 /// candidates (in `pairing` or `shipped`), and with the `camt:` and `c…` rows
-/// of the same day, amount, counterparty and purpose on other value dates,
-/// which the camt parser counts together. A row is present when live or in `deleted`. `keep`: the
+/// of the same day, amount, currency, counterparty and purpose on other value
+/// dates, which the camt parser counts together. Another currency stays out
+/// (as for candidates): the parser counts it too, so occurrences may run higher
+/// than the unit holds, which keeps a row rather than losing one. A row is present when live or in `deleted`. `keep`: the
 /// candidates of `pairing` that must stay so that the unit holds as many rows
 /// as it proves bookings ([`proven_bookings`]), most clearly separate first.
 struct Unit {
@@ -233,7 +249,8 @@ struct Unit {
 }
 
 const UNIT_ROW: &str = "SELECT id, account_id, external_id, deleted_ms IS NULL, booking_date,
-        value_date, amount_cents, counterparty, purpose, end_to_end_id FROM transactions";
+        value_date, amount_cents, counterparty, purpose, end_to_end_id, upper(currency)
+   FROM transactions";
 
 struct UnitRow {
     id: i64,
@@ -257,6 +274,7 @@ fn unit_row(r: &rusqlite::Row) -> rusqlite::Result<UnitRow> {
             counterparty: r.get(7)?,
             purpose: r.get(8)?,
             end_to_end_id: r.get::<_, String>(9)?.trim().to_string(),
+            currency: r.get(10)?,
             ..Default::default()
         },
     })
@@ -280,11 +298,14 @@ fn units(
     let mut rows: HashMap<i64, UnitRow> = HashMap::new();
     let mut by_id = conn.prepare_cached(&format!("{UNIT_ROW} WHERE id = ?1"))?;
     for &id in parent.keys() {
-        rows.insert(id, by_id.query_row([id], unit_row)?);
+        let row = by_id.query_row([id], unit_row)?;
+        if row.live || deleted.contains(&id) {
+            rows.insert(id, row);
+        }
     }
     let mut same_text = conn.prepare_cached(&format!(
         "{UNIT_ROW} WHERE account_id = ?1 AND booking_date = ?2 AND amount_cents = ?3
-                      AND counterparty = ?4 AND purpose = ?5"
+                      AND counterparty = ?4 AND purpose = ?5 AND upper(currency) = ?6"
     ))?;
     let mut seen = HashSet::new();
     let known: Vec<i64> = rows.keys().copied().collect();
@@ -296,6 +317,7 @@ fn units(
             t.amount_cents,
             t.counterparty.clone(),
             t.purpose.clone(),
+            t.currency.clone(),
         );
         if !seen.insert(class) {
             continue;
@@ -305,7 +327,8 @@ fn units(
             t.booking_date,
             t.amount_cents,
             t.counterparty,
-            t.purpose
+            t.purpose,
+            t.currency
         ];
         for mate in same_text.query_map(params, unit_row)? {
             let mate = mate?;
@@ -418,9 +441,11 @@ impl Member {
 /// - a content id counts identical bookings within one document (all value
 ///   dates), so occurrence `n` proves `n + 1`;
 /// - rows with different end-to-end ids are different bookings, so those
-///   counts add up per end-to-end id. MT940 rows carry none: a row without one
-///   may be an MT940 copy of a booking that has one, so those rows prove only
-///   their own count.
+///   counts add up per end-to-end id. MT940 rows carry none: the rows without
+///   one may all be MT940 copies of the bookings that have one, and then add
+///   nothing, when they hold no camt row and prove no more bookings than
+///   those. Otherwise whether they overlap cannot be told, and they count on
+///   top, so no proven camt booking goes for a copy.
 fn proven_bookings(members: &[Member]) -> usize {
     let count = |m: &Member| match m.occurrence {
         Some(n) => n as usize + 1,
@@ -441,7 +466,12 @@ fn proven_bookings(members: &[Member]) -> usize {
         }
     }
     let with_refs: usize = by_ref.values().map(|(camt, most)| (*camt).max(*most)).sum();
-    (with_refs + plain_camt).max(plain_camt.max(plain))
+    let plain = plain_camt.max(plain);
+    if with_refs > 0 && plain_camt == 0 && plain <= with_refs {
+        with_refs
+    } else {
+        with_refs + plain
+    }
 }
 
 /// Most clearly a booking of its own first: an end-to-end id no camt row of
@@ -466,11 +496,11 @@ fn sort_by_proof(subset: &mut [&Member], unit: &[Member]) {
 /// Whether the MT940 row `id` carries data that [`merge_into`] does not move:
 /// links, split parts, or a newer split edit that removed the parts the camt
 /// row `camt` still has (a sync merge would take that empty list).
-/// Step 58 (`coded`) also keeps an MT940 row with a linked receipt, which
-/// [`merge_into`] does not move; step 50 checks it as it shipped.
-fn fixed_data(conn: &Connection, id: i64, camt: i64, coded: bool) -> CoreResult<bool> {
-    // step 50 runs before step 51 creates `document_links`: name it only in step 58
-    let linked = if coded {
+/// Steps 58 and 62 (`receipts`) also keep an MT940 row with a linked receipt,
+/// which [`merge_into`] does not move; step 50 checks it as it shipped.
+fn fixed_data(conn: &Connection, id: i64, camt: i64, receipts: bool) -> CoreResult<bool> {
+    // step 50 runs before step 51 creates `document_links`: name it only later
+    let linked = if receipts {
         " OR EXISTS (SELECT 1 FROM document_links WHERE booking_id = ?1 AND deleted_ms IS NULL)"
     } else {
         ""
@@ -1148,12 +1178,35 @@ mod tests {
             parsed(c, 17, Err(1), "");
             (vec![parsed(c, 18, Err(2), "")], vec![])
         });
+        // one with an end-to-end id, two without: the two count on top
+        after_step_62(|c| {
+            parsed(c, 18, Ok("P"), "LOS-A");
+            parsed(c, 18, Err(1), "");
+            (vec![parsed(c, 18, Err(0), "")], vec![])
+        });
         // 65 identical
         after_step_62(|c| {
             parsed(c, 18, Ok("P"), "");
             let last = (1..=64).map(|n| parsed(c, 18, Err(n), "")).last();
             (last.into_iter().collect(), vec![])
         });
+    }
+
+    /// A booking in another currency with the same text is no booking the
+    /// occurrence of the twin can stand for.
+    #[test]
+    fn booking_in_another_currency_does_not_count() {
+        let conn = vault();
+        parsed(&conn, 18, Ok("P"), "");
+        parsed(&conn, 18, Err(1), "");
+        let usd = parsed(&conn, 18, Ok("R2"), "");
+        conn.execute(
+            "UPDATE transactions SET currency = 'USD' WHERE id = ?1",
+            [usd],
+        )
+        .unwrap();
+        merge_switched_duplicates(&conn).unwrap();
+        assert_eq!(live(&conn).len(), 3);
     }
 
     /// Step 50 took booking B (another end-to-end id) for the copy and left
@@ -1196,6 +1249,41 @@ mod tests {
             parsed(c, 18, Ok("R2"), "E2");
             let copies = vec![parsed(c, 18, Err(0), ""), parsed(c, 18, Err(1), "")];
             (copies.clone(), copies)
+        });
+        // no evidence: the copy keeps its pair, which only its linked receipt
+        // stops from going now
+        after_step_62(|c| {
+            parsed(c, 18, Ok("P"), "");
+            let copy = parsed(c, 18, Err(0), "");
+            c.execute(
+                "INSERT INTO document_links(uuid, booking_id, url) VALUES ('l', ?1, 'https://example.org/r')",
+                [copy],
+            )
+            .unwrap();
+            (vec![copy], vec![copy])
+        });
+        // a card hold an older version stored as a booking (#2113), with an
+        // edited text (#2622, matched by day and amount) and occurrence 1
+        after_step_62(|c| {
+            parsed(c, 18, Ok("P"), "");
+            let hold = RemoteTransaction {
+                booking_date: "2026-11-18".into(),
+                value_date: "2026-11-18".into(),
+                amount_cents: -750,
+                counterparty: "Vorgemerkt".into(),
+                purpose: "Beitrag".into(),
+                ..Default::default()
+            };
+            c.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                     amount_cents, counterparty, purpose, booking_text, text_ms)
+                 VALUES (1, ?1, '2026-11-18', '2026-11-18', -750, 'Vorgemerkt', 'Beitrag',
+                         'Kartenumsatz', 1)",
+                [hold.content_id(1)],
+            )
+            .unwrap();
+            let hold = c.last_insert_rowid();
+            (vec![hold], vec![hold])
         });
         after_step_62(|c| {
             parsed(c, 18, Ok("P"), "");
