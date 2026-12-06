@@ -774,9 +774,9 @@ impl KnownKeys {
 /// #877: the split bookings among `rows` (by index) whose parts an import before #877
 /// brought over as bookings of their own, with the ids of those bookings in the order of
 /// the row's splits: one live, unsplit MoneyMoney row without a stored document per
-/// part ≠ 0, same date and amount. The exact fingerprint finds a part; a looser text match
-/// only when it is the only MoneyMoney row of that date and amount (deleted ones count),
-/// so no other booking is taken for a part. Such a booking is imported whole and the parts
+/// part ≠ 0, same date and amount, adding up to the booking. The exact fingerprint finds a
+/// part; otherwise only the one MoneyMoney row of that date and amount (deleted ones count).
+/// A booking that matches a row of this import is that row's and never taken for a part. Such a booking is imported whole and the parts
 /// folded into it ([`fold_old_parts`]). Any part not found, deleted, split or with a
 /// document: the row stays with [`with_known_parts`].
 fn fold_plan(
@@ -788,10 +788,19 @@ fn fold_plan(
     if rows.iter().all(|r| r.splits.is_empty()) {
         return Ok(plan);
     }
+    // a booking that matches a row of this import is that row's, never a part
+    let mut twins: HashSet<String> = HashSet::new();
+    for r in rows {
+        twins.insert(r.fp());
+        twins.insert(r.weak_fp());
+        twins.extend(r.named_fp());
+    }
+    let twin =
+        |e: &Existing| twins.contains(&e.fp) || twins.contains(&e.weak) || twins.contains(&e.named);
     // MoneyMoney rows by (date, amount), deleted ones included
     let mut by_key: HashMap<(&str, i64), Vec<usize>> = HashMap::new();
     for (j, e) in existing.iter().enumerate() {
-        if e.imported.is_some() {
+        if e.imported.is_some() && !twin(e) {
             by_key
                 .entry((e.booking_date.as_str(), e.amount_cents))
                 .or_default()
@@ -823,7 +832,9 @@ fn fold_plan(
             };
             found.push(j);
         }
+        let sum: i64 = found.iter().map(|&j| existing[j].amount_cents).sum();
         if found.len() != parts.len()
+            || sum != r.amount_cents
             || found
                 .iter()
                 .any(|&j| existing[j].deleted || existing[j].split_set)
@@ -885,7 +896,7 @@ pub(crate) fn with_known_parts(
     }
     let keys = keys();
     // not once the whole booking is here (parts folded into it, #877)
-    let taken_apart = |r: &MmRow| !keys.contains(r) && keys.has_parts(&r.parts);
+    let taken_apart = |r: &MmRow| !keys.fp.contains(&r.fp()) && keys.has_parts(&r.parts);
     if !rows.iter().any(taken_apart) {
         return Cow::Borrowed(rows);
     }

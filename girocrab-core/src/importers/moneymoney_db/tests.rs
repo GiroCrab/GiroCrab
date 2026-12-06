@@ -669,7 +669,10 @@ fn split_booking_goes_onto_a_bank_booking_already_there() {
 /// An account imported before #877: the split booking's parts as bookings of their own
 /// (`counterparty`, `purpose` per part) instead of the whole booking. Returns their ids.
 fn pre_877_parts(v: &Vault, giro: i64, parts: &[(&str, i64, &str, &str)]) -> Vec<i64> {
-    let whole = one_booking(v, giro, -10_000);
+    let whole = bookings(v, giro)
+        .into_iter()
+        .find(|b| b.amount_cents == -10_000 && b.split_count > 0)
+        .unwrap();
     let db = v.db().unwrap();
     db.execute("DELETE FROM transactions WHERE id = ?1", [whole.id])
         .unwrap();
@@ -751,12 +754,76 @@ fn reimport_folds_old_parts_into_the_bank_booking() {
             [giro],
         )
         .unwrap();
-    let r = import_with(&v, &path, |_| {});
-    assert_eq!(r.bookings_new, 0);
+    let reimport = || import_with(&v, &path, |_| {});
+    assert_eq!(reimport().bookings_new, 0);
     let whole = one_booking(&v, giro, -10_000);
     assert_eq!(whole.external_id, "bank-2");
     assert_eq!(split_lines(&v, whole.id).len(), 2);
     assert!(!bookings(&v, giro).iter().any(|b| ids.contains(&b.id)));
+    // the next import finds the split booking itself
+    let r = reimport();
+    assert_eq!(r.bookings_new, 0);
+    assert_eq!(one_booking(&v, giro, -10_000).id, whole.id);
+    let check = r
+        .account_checks
+        .iter()
+        .find(|c| c.name == "Girokonto")
+        .unwrap();
+    assert_eq!(check.found_bookings, check.mm_bookings, "{check:?}");
+}
+
+/// Bookings of their own in MoneyMoney with a part's date and amount (#877).
+const LOOKALIKES: &str = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (40, 1, '', '', -60.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Brot', 'Markt X', 0, 0, 0, 1),
+  (41, 1, '', '', -40.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Milch', 'Markt Y', 0, 0, 0, 1),
+  (42, 1, '', '', -100.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Gutschein', 'Kaufhaus Muster', 0, 0, 0, 1);
+"#;
+
+/// #877: a booking that is a row of the import itself is never taken for a part: not
+/// when the split booking's own parts were never imported (added in MoneyMoney later),
+/// and a look-alike of the whole booking does not stop old parts from being kept.
+#[test]
+fn reimport_never_takes_an_imported_booking_for_a_part() {
+    let path = fake_db_with(false, LOOKALIKES);
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    let strangers: Vec<i64> = bookings(&v, giro)
+        .iter()
+        .filter(|b| b.counterparty.starts_with("Markt "))
+        .map(|b| b.id)
+        .collect();
+    assert_eq!(strangers.len(), 2);
+    // the split booking is missing and has no parts: the look-alikes stay
+    let whole = bookings(&v, giro)
+        .into_iter()
+        .find(|b| b.amount_cents == -10_000 && b.split_count > 0)
+        .unwrap();
+    v.db()
+        .unwrap()
+        .execute("DELETE FROM transactions WHERE id = ?1", [whole.id])
+        .unwrap();
+    import_with(&v, &path, |_| {});
+    let live: Vec<i64> = bookings(&v, giro).iter().map(|b| b.id).collect();
+    assert!(strangers.iter().all(|id| live.contains(id)));
+
+    // old parts that cannot be folded, and a look-alike of the whole booking
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    let ids = pre_877_parts(&v, giro, OLD_PARTS);
+    v.attach_document_to_booking(
+        ids[0],
+        "bon.pdf".into(),
+        crate::documents::simple_pdf(&["Kassenbon".into()]),
+    )
+    .unwrap();
+    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 0);
+    let wholes: Vec<_> = bookings(&v, giro)
+        .into_iter()
+        .filter(|b| b.amount_cents == -10_000)
+        .collect();
+    assert_eq!(wholes.len(), 1, "only the look-alike");
+    assert!(split_lines(&v, wholes[0].id).is_empty());
 }
 
 /// #877: old parts stay as they are (and the whole booking is not imported next to them)
@@ -852,6 +919,39 @@ fn reimport_folds_only_parts_it_can_tell_apart() {
         .filter(|id| ids.contains(id))
         .collect();
     assert_eq!(left, vec![ids[2]]);
+}
+
+#[test]
+fn split_bookings_that_cannot_be_splits() {
+    let extra = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (20, 1, '', '', -50.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Rest offen', 'Markt A', 0, 1, 20, 1),
+  (21, 1, '', '', -30.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Rest offen', 'Markt A', 0, 0, 20, 2),
+  (22, 1, '', '', -10.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Rest offen', 'Markt A', 0, 0, 20, 4),
+  (23, 1, '', '', -25.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Ein Teil', 'Markt B', 0, 1, 23, 1),
+  (24, 1, '', '', -25.0, 'EUR', 1772884800, 0, 'Teilnotiz', 1, 'KARTENZAHLUNG', 'Ein Teil', 'Markt B', 0, 0, 23, 2),
+  (25, 1, '', '', 0.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Ein Teil', 'Markt B', 0, 0, 23, 4);
+"#;
+    let path = fake_db_with(false, extra);
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    assert_eq!(p.split_parts, 2, "the parts that do not add up");
+    let giro = import_giro(&v, &path, true);
+    // parts not adding up to the booking stay bookings of their own
+    assert!(!bookings(&v, giro).iter().any(|b| b.amount_cents == -5000));
+    assert!(split_lines(&v, one_booking(&v, giro, -3000).id).is_empty());
+    one_booking(&v, giro, -1000);
+    // a single part ≠ 0: the booking takes its category and note, no split
+    let b = one_booking(&v, giro, -2500);
+    assert!(split_lines(&v, b.id).is_empty());
+    assert_eq!(b.category_path, "Haushalt › Supermarkt");
+    assert_eq!(b.note, "Teilnotiz");
+    // a second import adds nothing (not the part of 0 either)
+    let n = bookings(&v, giro).len();
+    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 0);
+    assert_eq!(bookings(&v, giro).len(), n);
 }
 
 /// #877: parts of an earlier import whose texts were cleaned differently back then are
