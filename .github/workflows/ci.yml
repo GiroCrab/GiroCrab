@@ -169,6 +169,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: External GitHub Actions are pinned to full commit SHAs
+        run: scripts/lint-workflow-pins.sh
       - run: rustup toolchain install  # version: rust-toolchain.toml
       # Only main writes the cache; PRs restore it. Otherwise every PR branch saves its own
       # gigabyte-sized copy and evicts the cache of main.
