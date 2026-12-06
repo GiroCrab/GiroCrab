@@ -280,7 +280,7 @@ fun ImportPasswordDialog(
         text = {
             Column {
                 Text(
-                    "Passwort der Sicherung. Es wurde beim „Tresor sichern“ auf dem Desktop gesetzt.",
+                    "Passwort der Sicherung. Liegt es im Passwortmanager, kann er es hier einsetzen; ohne das richtige Passwort bleibt die Sicherung zu.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
