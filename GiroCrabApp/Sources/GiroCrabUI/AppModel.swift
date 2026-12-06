@@ -2055,7 +2055,7 @@ public final class AppModel {
             || showBatchSheet || showStandingSheet || refundPickerBooking != nil
             || webLoginConnection != nil || activeChallenge != nil || pendingLogin != nil
             || setupRequest != nil || payeeCheck != nil || advanziaWorkflow != nil
-            || newCategoryRequest != nil || splitCategoryRequest != nil || transferBusy
+            || newCategoryRequest != nil || splitCategoryRequest != nil || transferBusy || showCategoryManager
     }
 
     private func hasRealVaultData(_ v: Vault) -> Bool {

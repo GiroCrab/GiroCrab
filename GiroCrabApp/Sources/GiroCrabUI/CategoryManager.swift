@@ -280,8 +280,13 @@ struct CategoryDetailEditor: View {
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
     let id: Int64
     var ask: (GiroCrabCore.Category) -> Void
+    @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var budget = ""
+    /// What the fields were filled with (the model's value at that time): only a field that differs from it
+    /// was edited here, so an untouched one never writes an old value over a newer one (e.g. from a sync).
+    @State private var loadedName = ""
+    @State private var loadedBudget = ""
     @State private var iconColorOpen = false
     @FocusState private var focus: Field?
     private enum Field { case name, budget }
@@ -295,6 +300,7 @@ struct CategoryDetailEditor: View {
                     TextField("Name", text: $name)
                         .focused($focus, equals: .name)
                         .onSubmit(commitName)
+                        .sensitive(.labels) // the category's name
                     LabeledContent("Symbol & Farbe") {
                         Button { iconColorOpen = true } label: {
                             Image(systemName: c.sfSymbol)
@@ -360,27 +366,58 @@ struct CategoryDetailEditor: View {
                 }
             }
             .formStyle(.grouped)
-            .onAppear { name = c.editName; budget = c.budgetCents.map { Money.plain($0) } ?? "" }
+            .onAppear {
+                name = c.editName; loadedName = name
+                budget = Self.budgetText(c); loadedBudget = budget
+            }
+            // a change from elsewhere (sync, sidebar menu) reaches the fields that were not edited here
+            .onChange(of: c.editName) { _, new in
+                if name == loadedName { name = new }
+                loadedName = new
+            }
+            .onChange(of: c.budgetCents) { _, _ in
+                let new = Self.budgetText(c)
+                if budget == loadedBudget { budget = new }
+                loadedBudget = new
+            }
             .onChange(of: focus) { old, _ in
                 // leaving a field applies it, like „Fertig“ would
                 if old == .name { commitName() } else if old == .budget { commitBudget() }
             }
             .onDisappear { commitName(); commitBudget() }
+        } else {
+            #if os(iOS)
+            // the category is gone (deleted here): leave the pushed detail instead of showing it blank
+            Color.clear.onAppear { dismiss() }
+            #endif
         }
     }
 
-    private func commitName() {
-        guard let c = category, name.trimmingCharacters(in: .whitespacesAndNewlines) != c.editName else { return }
-        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { name = c.editName; return }
-        model.renameCategory(id, to: name)
+    private static func budgetText(_ c: GiroCrabCore.Category) -> String { c.budgetCents.map { Money.plain($0) } ?? "" }
+
+    /// The cents a budget field means: empty = no budget (valid), an amount above zero, anything else is invalid.
+    static func parsedBudget(_ text: String) -> (cents: Int64?, valid: Bool) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { return (nil, true) }
+        guard let cents = Money.parseCents(t), cents > 0 else { return (nil, false) }
+        return (cents, true)
     }
 
-    /// Empty = no budget; anything that is not an amount above zero is put back.
+    /// Writes the name only if it was edited here; an empty one is put back.
+    private func commitName() {
+        guard let c = category, name != loadedName else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { name = c.editName; loadedName = name; return }
+        if trimmed != c.editName { model.renameCategory(id, to: trimmed) }
+        name = trimmed; loadedName = trimmed
+    }
+
+    /// Writes the budget only if it was edited here; anything that is not an amount above zero is put back.
     private func commitBudget() {
-        guard let c = category else { return }
-        let text = budget.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cents = text.isEmpty ? nil : Money.parseCents(text).flatMap { $0 > 0 ? $0 : nil }
-        if !text.isEmpty, cents == nil { budget = c.budgetCents.map { Money.plain($0) } ?? ""; return }
-        if cents != c.budgetCents { model.setBudget(cents, for: id) }
+        guard let c = category, budget != loadedBudget else { return }
+        let parsed = Self.parsedBudget(budget)
+        guard parsed.valid else { budget = Self.budgetText(c); loadedBudget = budget; return }
+        if parsed.cents != c.budgetCents { model.setBudget(parsed.cents, for: id) }
+        loadedBudget = budget
     }
 }

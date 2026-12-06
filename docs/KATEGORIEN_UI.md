@@ -33,5 +33,6 @@ bearbeiten …“ (`GroupManagerSheet`). Änderungen gelten sofort, „Fertig“
 - Text nutzt `.appFont`, Zeilenhöhe und Ablagezonen skalieren mit `textScale`.
 
 ## Andere Plattformen
-Linux, Windows und Android haben noch keinen gebündelten Kategorien-Editor; Parität per Folge-Issue
+Linux hat noch keinen gebündelten Kategorien-Editor. Android (`CategoryManagerDialog`) und Windows (Kategorien-Dialog
+in `ui/main.slint`) haben bereits einen Kategorien-Dialog; Parität mit dem neuen Editor per Folge-Issue
 (`girocrab-ui-parity`).

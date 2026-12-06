@@ -68,6 +68,14 @@ final class CategoryManagerTests: XCTestCase {
         XCTAssertTrue(left.isDisjoint(with: [b.top, b.mid, b.leaf]))
     }
 
+    func testBudgetFieldMeaning() {
+        XCTAssertNil(CategoryDetailEditor.parsedBudget("  ").cents)
+        XCTAssertTrue(CategoryDetailEditor.parsedBudget("").valid)
+        XCTAssertEqual(CategoryDetailEditor.parsedBudget("12,50").cents, 1250)
+        XCTAssertFalse(CategoryDetailEditor.parsedBudget("0").valid)
+        XCTAssertFalse(CategoryDetailEditor.parsedBudget("abc").valid)
+    }
+
     func testOpeningTheEditorSetsTheSheetFlag() {
         XCTAssertFalse(model.showCategoryManager)
         model.openCategoryManager()
