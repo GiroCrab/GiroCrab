@@ -2331,6 +2331,59 @@ fn an_owner_the_user_cleared_is_not_refilled_by_a_fetch() {
     std::fs::remove_file(path).ok();
 }
 
+/// #2607: the Trade Republic cash account comes without an IBAN. The one the user types
+/// in stays through the next fetch (which still reports none), so the account remains a
+/// target of an Umbuchung.
+#[test]
+fn a_typed_iban_of_the_trade_republic_cash_account_survives_the_next_fetch() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(
+            ConnectorKind::TradeRepublic,
+            String::new(),
+            "+4917012345678".into(),
+        )
+        .unwrap();
+    let fetch = || {
+        store_fetch(
+            &v,
+            ConnectorKind::TradeRepublic,
+            conn,
+            FetchResult {
+                accounts: vec![RemoteAccount {
+                    external_ref: "tr:cash".into(),
+                    name: "Verrechnungskonto".into(),
+                    owner: String::new(),
+                    iban: String::new(),
+                    account_number: String::new(),
+                    currency: "EUR".into(),
+                    kind: AccountKind::Checking,
+                    balance_cents: 0,
+                    balance_date: "2026-12-06".into(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    let cash = || {
+        v.list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.connection_id == Some(conn))
+            .unwrap()
+    };
+    fetch();
+    assert_eq!(cash().iban, "");
+    assert!(cash().iban_editable);
+    v.set_account_iban(cash().id, "DE02 1203 0000 0000 2020 51".into())
+        .unwrap();
+    fetch();
+    assert_eq!(cash().iban, "DE02120300000000202051");
+    assert!(cash().iban_editable, "a typed IBAN can be corrected");
+    std::fs::remove_file(path).ok();
+}
+
 /// #1002: a stored Festgeld stays one when a later retrieval reports the account as Savings.
 #[test]
 fn stored_time_deposit_is_not_turned_back_into_savings() {

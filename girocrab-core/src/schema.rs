@@ -114,6 +114,8 @@
 //!   payment, end of the fixed-rate period), stamped by `updated_ms`.
 //! - 60: amount still available on a card as the bank reports it (#2626):
 //!   `accounts.available_credit_cents`, device-local.
+//! - 61: sync stamp for an IBAN the user entered (#2607): `accounts.iban_ms`; 0 = the IBAN
+//!   came from the bank or import (or there is none), so only a typed one travels.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -190,6 +192,7 @@ const STEPS: &[Step] = &[
     Step::Hook(crate::connectors::merge_coded_duplicates), // 58: repair (#2610)
     Step::Sql(crate::loans::conditions::SCHEMA), // 59 (#2247)
     Step::Hook(account_available_credit), // 60 (#2626)
+    Step::Hook(account_iban_stamp), // 61 (#2607)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1204,6 +1207,15 @@ fn account_available_credit(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
+/// Step 61 (#2607): edit stamp for an IBAN the user typed in (the bank delivers none, e.g.
+/// the Trade Republic cash account), so it reaches the other devices like the owner.
+fn account_iban_stamp(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "accounts", "iban_ms")? {
+        conn.execute_batch("ALTER TABLE accounts ADD COLUMN iban_ms INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    Ok(())
+}
+
 fn account_bank_label(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "accounts", "bank_label")? {
         conn.execute_batch("ALTER TABLE accounts ADD COLUMN bank_label TEXT;")?;
@@ -1465,7 +1477,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 60);
+        assert_eq!(SCHEMA_VERSION, 61);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
