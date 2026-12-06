@@ -76,10 +76,11 @@ Sheet {
         const kind = pickedKind
         const note = noteField.text.trim()
         const bankLabel = bankLabelValue()
-        if (newName !== a.name) { if (!AppModel.renameAccount(a.id, newName)) return; a.name = newName; original = Object.assign({}, a) }
-        if (owner !== (a.owner || "")) { if (!AppModel.setAccountOwner(a.id, owner)) return; a.owner = owner; original = Object.assign({}, a) }
+        // the typed IBAN first (#2607): refused (another account holds it), nothing else is written
         const storedIban = (a.iban || "").replace(/\s/g, "").toUpperCase()
         if (offersIban && ibanTrimmed !== storedIban) { if (!AppModel.setAccountIban(a.id, ibanTrimmed)) return; a.iban = ibanTrimmed; original = Object.assign({}, a) }
+        if (newName !== a.name) { if (!AppModel.renameAccount(a.id, newName)) return; a.name = newName; original = Object.assign({}, a) }
+        if (owner !== (a.owner || "")) { if (!AppModel.setAccountOwner(a.id, owner)) return; a.owner = owner; original = Object.assign({}, a) }
         if (kind !== a.kind && !offline) { if (!AppModel.setAccountKind(a.id, kind)) return; a.kind = kind; original = Object.assign({}, a) }
         if (note !== (a.note || "")) { if (!AppModel.setAccountNote(a.id, note)) return; a.note = note; original = Object.assign({}, a) }
         const storedLabel = a.bank_label === undefined ? null : a.bank_label
