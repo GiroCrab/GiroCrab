@@ -31,11 +31,24 @@ final class AccountEditTests: XCTestCase {
         XCTAssertEqual(model.account(for: target.id)?.iban, "")
 
         model.errorMessage = nil
-        model.saveAccountEdits(target, name: target.name, owner: target.owner, kind: target.kind,
-                               note: target.note, bankLabel: target.bankLabel, iban: "DE77100100100123456789")
+        XCTAssertTrue(model.saveAccountEdits(target, name: target.name, owner: target.owner, kind: target.kind,
+                                             note: target.note, bankLabel: target.bankLabel, iban: "DE77100100100123456789"))
         XCTAssertNil(model.errorMessage)
         XCTAssertEqual(model.account(for: target.id)?.iban, "DE77100100100123456789")
         XCTAssertTrue(model.ownTransferTargets(from: source).contains { $0.id == target.id })
+    }
+
+    /// #2607 review: an IBAN another account holds is refused before anything else is written,
+    /// and the save reports it, so the sheet keeps its draft.
+    func testRefusedIBANSavesNothingElse() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let taken = try XCTUnwrap(model.allAccounts.first { !$0.iban.isEmpty }).iban.filter { !$0.isWhitespace }
+        let target = try XCTUnwrap(model.allAccounts.first { $0.ibanEditable && $0.iban.isEmpty })
+        XCTAssertFalse(model.saveAccountEdits(target, name: "Neuer Name", owner: target.owner, kind: target.kind,
+                                              note: target.note, bankLabel: target.bankLabel, iban: taken))
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(model.account(for: target.id)?.name, target.name)
+        XCTAssertEqual(model.account(for: target.id)?.iban, "")
     }
 
     func testAccountNoteRoundTrip() throws {

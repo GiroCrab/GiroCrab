@@ -245,7 +245,8 @@ struct AccountSettingsView: View {
     private func save() {
         guard let a = account else { dismiss(); return }
         let o = original ?? a
-        model.saveAccountEdits(
+        // a refused edit (e.g. an IBAN another account holds) keeps the sheet and its draft open
+        guard model.saveAccountEdits(
             o,
             name: name.trimmingCharacters(in: .whitespaces),
             owner: owner.trimmingCharacters(in: .whitespaces),
@@ -253,6 +254,7 @@ struct AccountSettingsView: View {
             note: note.trimmingCharacters(in: .whitespacesAndNewlines),
             bankLabel: bankChoice.label(custom: bankLabel),
             iban: offersIBAN ? ibanTrimmed : nil)
+        else { return }
         if showsOpeningBalance {
             let text = openingText.trimmingCharacters(in: .whitespaces)
             do {
