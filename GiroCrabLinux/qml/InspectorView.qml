@@ -570,7 +570,7 @@ Rectangle {
                         }
                         AppMenuItem { text: qsTr("Individuell …"); checkable: true
                                    checked: rec.series !== null && rec.series.interval === "Custom"
-                                   onTriggered: { checked = Qt.binding(() => rec.series !== null && rec.series.interval === "Custom"); AppModel.customRecurringBooking = rec.booking } }
+                                   onTriggered: { checked = Qt.binding(() => rec.series !== null && rec.series.interval === "Custom"); AppModel.openCustomRecurring(rec.booking) } }
                         AppMenuSeparator {}
                         AppMenuItem { text: qsTr("Automatisch erkennen"); enabled: rec.series !== null && rec.series.source === "Manual"; onTriggered: AppModel.resetRecurring(rec.series.series_key) }
                         AppMenuItem { text: qsTr("Nicht wiederkehrend"); enabled: rec.series !== null; onTriggered: AppModel.ignoreRecurring(rec.series) }
