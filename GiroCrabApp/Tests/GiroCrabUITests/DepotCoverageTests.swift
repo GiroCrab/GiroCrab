@@ -39,7 +39,8 @@ final class DepotCoverageTests: XCTestCase {
         XCTAssertEqual(DepotCoverageText.gapCount(1), String(localized: "1 Lücke"))
     }
 
-    func testSingularGap() {
+    func testCalculatedSourceHasItsOwnTitleAndSingularGap() {
+        XCTAssertEqual(DepotCoverageText.sourceTitle("prices"), String(localized: "Berechnet"))
         let gap = DepotGapInfo(CoverageGap(from: "2026-09-01", to: "2026-09-01", missingDays: 1), crypto: true)
         XCTAssertTrue(DepotCoverageText.gap(gap).hasSuffix(String(localized: "1 Tag fehlt")))
     }

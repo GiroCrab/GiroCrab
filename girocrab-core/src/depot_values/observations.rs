@@ -27,6 +27,8 @@ pub(crate) const KIND_TOTAL: &str = "total";
 pub(crate) const KIND_POSITION: &str = "position";
 pub(crate) const SOURCE_FETCH: &str = "fetch";
 pub(crate) const SOURCE_IMPORT: &str = "import";
+/// Values estimated from daily prices (crypto backfill), quality `estimated`.
+pub(crate) const SOURCE_PRICES: &str = "prices";
 const CASH: &str = "cash";
 
 /// The key of a position (the apps get it through `ffi.rs`), `None` without ISIN and name.
@@ -406,6 +408,7 @@ pub(crate) fn source_of(s: &str) -> &'static str {
     match s {
         SOURCE_FETCH => SOURCE_FETCH,
         SOURCE_IMPORT => SOURCE_IMPORT,
+        SOURCE_PRICES => SOURCE_PRICES,
         _ => "other",
     }
 }

@@ -61,12 +61,16 @@ enum DepotCoverageText {
         switch source {
         case "fetch": String(localized: "Abruf")
         case "import": String(localized: "Import")
+        case "prices": String(localized: "Berechnet")
         default: source
         }
     }
 
     /// "120 Tage · 3 mit Abrufdatum angenommen · 11 auch im Import"
     static func sourceDetail(_ s: SourceCoverage) -> String {
+        if s.source == "prices" {
+            return String(localized: "\(Int(s.days)) Tage · Tageskurs × heutige Menge")
+        }
         var parts = [String(localized: "\(Int(s.days)) Tage")]
         if s.assumedDays > 0 { parts.append(String(localized: "\(Int(s.assumedDays)) mit dem Abruftag als Datum angenommen")) }
         if s.overlapDays > 0 {
@@ -119,10 +123,11 @@ final class DepotHistoryCoverageModel {
     /// The newest request: an older one (a retry, a reload that was overtaken) publishes nothing.
     private var generation = 0
 
-    func reload(model: AppModel, accountIds: [Int64]) async {
+    /// `showsProgress: false` keeps the shown depots while the new data loads (after a backfill).
+    func reload(model: AppModel, accountIds: [Int64], showsProgress: Bool = true) async {
         generation += 1
         let mine = generation
-        load = .loading
+        if showsProgress { load = .loading }
         do {
             let result = try await model.vaultOffMain { try $0.depotHistoryCoverage(accountIds: accountIds) }
             // nil: locked or swapped meanwhile

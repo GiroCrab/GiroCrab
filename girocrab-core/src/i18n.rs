@@ -2187,6 +2187,13 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Der Kurs muss größer als 0 sein." => "The price must be greater than 0.",
         "Kurs-API antwortet mit HTTP {0}" => "The price API answered with HTTP {0}",
+        "Fehlende Kurse lassen sich nur für Depots in Euro nachladen." => {
+            "Missing prices can only be reloaded for depots in euros."
+        }
+        "Crypto-Verlauf: Kurse für {0} Tage nachgeladen" => {
+            "Crypto history: prices for {0} days reloaded"
+        }
+        "Depot" => "Depot",
         "Unerwartete Antwort der Kurs-API: {0}" => "Unexpected answer from the price API: {0}",
         "Vor dem neuen Kaufdatum liegen noch Bestands- oder Wertänderungen. Bitte diese zuerst entfernen." => {
             "There are still quantity or value changes before the new purchase date. Please remove them first."
