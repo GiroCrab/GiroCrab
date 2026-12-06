@@ -43,11 +43,12 @@ struct AccountSettingsView: View {
     private var openingValid: Bool {
         openingText.trimmingCharacters(in: .whitespaces).isEmpty || openingCents != nil
     }
-    /// An IBAN the user may type in: the bank sent none (or it was typed here), and the account
-    /// is one money can be transferred to (no depot, cash, order or payment service account).
+    /// An IBAN the user may type in: the bank sent none (or it was typed here), and the picked kind
+    /// is one money can be transferred to (no depot, cash, order or payment service account). A typed
+    /// one stays editable under any kind, so it can be removed again.
     private var offersIBAN: Bool {
         guard let a = account, a.ibanEditable else { return false }
-        return ![.brokerage, .cash, .order, .paymentService].contains(a.kind)
+        return !a.iban.isEmpty || ![.brokerage, .cash, .order, .paymentService].contains(kind)
     }
     private var ibanTrimmed: String { iban.filter { !$0.isWhitespace } }
     private var ibanValid: Bool { ibanTrimmed.isEmpty || validateIban(iban: ibanTrimmed) }
