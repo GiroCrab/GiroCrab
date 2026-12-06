@@ -1193,5 +1193,8 @@ pub(crate) fn part_link_map(conn: &Connection) -> CoreResult<HashMap<i64, Vec<(S
     Ok(out)
 }
 
+pub(crate) mod conditions;
+pub use conditions::LoanConditions;
+
 #[cfg(test)]
 mod tests;

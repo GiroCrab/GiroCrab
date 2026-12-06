@@ -110,6 +110,8 @@
 //!   in front of its purpose (`OTHR text`, camt: `text` with `purpose_code` `OTHR`,
 //!   #2278) become one row (`connectors::merge_coded_duplicates`), merged like
 //!   step 50. Only pairs whose purposes match once that code is removed.
+//! - 59: loan terms (#2247): table `loan_conditions` (rate, repayment rate or monthly
+//!   payment, end of the fixed-rate period), stamped by `updated_ms`.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -184,6 +186,7 @@ const STEPS: &[Step] = &[
     Step::Hook(account_credit_limit), // 56 (#1143)
     Step::Hook(loan_link_parts), // 57 (#2345)
     Step::Hook(crate::connectors::merge_coded_duplicates), // 58: repair (#2610)
+    Step::Sql(crate::loans::conditions::SCHEMA), // 59 (#2247)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1450,7 +1453,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 58);
+        assert_eq!(SCHEMA_VERSION, 59);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose

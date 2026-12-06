@@ -2109,6 +2109,19 @@ fn english(de: &str) -> Option<&'static str> {
         "Buchungen eines Darlehenskontos lassen sich keinem anderen Darlehen zuordnen." => {
             "Transactions of a loan account can't be assigned to another loan."
         }
+        "Der Zinssatz eines manuellen Darlehens steht in dessen Einstellungen." => {
+            "The interest rate of a manual loan is kept in its settings."
+        }
+        "Der Tilgungssatz darf höchstens 30 % betragen und nicht negativ sein." => {
+            "The repayment rate can be at most 30 % and can't be negative."
+        }
+        "Die Monatsrate muss größer als 0 sein." => "The monthly payment must be greater than 0.",
+        "Bitte Monatsrate oder Tilgungssatz angeben, nicht beides." => {
+            "Please enter either a monthly payment or a repayment rate, not both."
+        }
+        "Das Ende der Zinsbindung muss ein Datum der Form JJJJ-MM-TT sein." => {
+            "The end of the fixed-rate period must be a date as YYYY-MM-DD."
+        }
         // ------------------------------------------------------------ assets.rs (#87)
         "Sachwerte" => "Tangible assets",
         "Sachwerte-Konto {0}" => "tangible assets account {0}",
