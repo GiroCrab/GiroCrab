@@ -23,6 +23,11 @@ class LintCryptoScopeTest(unittest.TestCase):
 
     def test_prohibited_imports(self):
         for source, line, crate in (
+            ('let url = "https://example.test"; rsa::key();', 1, "rsa"),
+            ('let quote = \'"\'; des::key();', 1, "des"),
+            ('let s = br##"a "# // text"##; sha1::digest();', 1, "sha1"),
+            ("/* outer\n /* inner */ rsa::ignored();\n */ rsa::key();", 3, "rsa"),
+            ("use /* note */ {sha1 as digest};", 1, "sha1"),
             ("use rsa::RsaPublicKey;", 1, "rsa"),
             ("fn f() { let _ = des::Des::default(); }", 1, "des"),
             ("use {std::fmt, rsa as r};\nuse r::RsaPublicKey;", 1, "rsa"),
@@ -37,6 +42,9 @@ class LintCryptoScopeTest(unittest.TestCase):
     def test_unrelated_imports_and_existing_exceptions(self):
         for source, file in (
             ("use {crate::crypto::{rsa as r}, rsa_helper as rh};", "vault.rs"),
+            ('let s = "quoted \\"rsa::key()\\" // des::key()";', "vault.rs"),
+            ('let s = r#"rsa::key()\n/* des::key() */"#;', "vault.rs"),
+            ("/* outer /* nested */ use sha1; */", "vault.rs"),
             ("// extern crate des as cipher;", "vault.rs"),
             ("use {sha1 as digest};", "connectors/fin4u.rs"),
             ("extern crate des as cipher;", "vault/tests.rs"),
