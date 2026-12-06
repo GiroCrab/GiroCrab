@@ -1998,14 +1998,15 @@ QtObject {
         return true
     }
     function setChecked(on, b) {
-        if (run(() => { core("set_transaction_checked", { transaction_id: b.id, checked: on }); return true }))
-            patchLoadedRows([b.id], c => { c.checked = on })
+        const done = run(() => { core("set_transaction_checked", { transaction_id: b.id, checked: on }); return true })
         // With "Neu" / "Geprüft" or in „Neue Umsätze“ the booking leaves the list: keep it in the
         // inspector, and a just checked row in place until the selection moves (#470).
         if ((statusFilter !== "all" || sidebarSelection === "newBookings") && selectedBookingID === b.id) {
             stickyBooking = freshBooking(b)
             lingeringBookingID = on ? b.id : null
         }
+        // after the lingering row is set: „Neue Umsätze“ drops every other checked row on the rebuild
+        if (done) patchLoadedRows([b.id], c => { c.checked = on })
         // refreshAfterEdit: the sidebar sums and „Ohne Kategorie“ follow the status filter
         reloadBookings(); reloadAccounts(); reloadCategories()
     }
@@ -4115,9 +4116,10 @@ QtObject {
                      { transaction_id: b.id, category_id: categoryID })
             return true
         })
-        // a split booking loses its parts as well: that one waits for the reload
-        if (done) {
-            const c = categoryByID(categoryID)
+        // a split booking loses its parts as well, and a category created this moment is not in
+        // `categories` yet (they load off the GUI thread): those wait for the reload
+        const c = categoryByID(categoryID)
+        if (done && (categoryID === null || c)) {
             patchLoadedRows(list.filter(b => !(b.split_count > 0)).map(b => b.id), x => {
                 x.category_id = c ? c.id : null
                 x.category_name = c ? c.name : ""

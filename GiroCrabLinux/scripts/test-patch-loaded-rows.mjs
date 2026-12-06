@@ -129,6 +129,26 @@ test("removing the category shows the booking as uncategorized", () => {
     for (const c of [s.bookings[0], s.stickyBooking]) same(c, booking(7));
 });
 
+test("a category not loaded yet (created this moment) leaves the rows to the reload", () => {
+    const shown = () => booking(7, { category_id: 5, category_name: "Lebensmittel", category_source: "Manual" });
+    const s = context([shown()], shown());
+    s.setCategoryFor([shown()], 99, false, "Neu angelegt");
+    same(s.calls, [["set_transaction_category", { transaction_id: 7, category_id: 99 }]]);
+    same(s.bookings, [shown()]);
+    same(s.stickyBooking, shown());
+});
+
+test("checking the selected booking in „Neue Umsätze“ keeps its row through the rebuild", () => {
+    const s = context([booking(6), booking(7)], null);
+    Object.assign(s, { sidebarSelection: "newBookings", selectedBookingID: 7, lingeringBookingID: null, b: booking(7) });
+    const lingering = [];
+    s.rebuildStream = () => lingering.push(s.lingeringBookingID);
+    vm.runInContext("setChecked(true, b)", s);
+    same(lingering, [7]);
+    assert.equal(s.stickyBooking.checked, true);
+    assert.equal(s.bookings[1].checked, true);
+});
+
 test("a split booking replaced by a category waits for the reload", () => {
     const split = booking(7, { split_count: 2, amount_cents: -800 }), plain = booking(8);
     const s = context([split, plain], null);
