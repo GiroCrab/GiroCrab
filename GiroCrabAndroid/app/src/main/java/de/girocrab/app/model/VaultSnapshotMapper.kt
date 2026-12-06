@@ -5,6 +5,7 @@ import uniffi.girocrab_core.Account as CoreAccount
 import uniffi.girocrab_core.AssetItem as CoreAssetItem
 import uniffi.girocrab_core.AccountGroup as CoreGroup
 import uniffi.girocrab_core.AccountKind as CoreAccountKind
+import uniffi.girocrab_core.BankConnection as CoreBankConnection
 import uniffi.girocrab_core.Booking as CoreBooking
 import uniffi.girocrab_core.BookingDirection
 import uniffi.girocrab_core.BookingFilter as CoreFilter
@@ -435,6 +436,21 @@ object VaultSnapshotMapper {
         // gibt es dafür nicht. Ob es in den Summen zählt, entscheidet weiterhin `includeInTotal`.
         CoreAccountKind.ORDER -> AccountKind.Wallet
     }
+
+    /**
+     * Ein Bankzugang, wie der Kern ihn führt (`list_bank_connections`). Der Anzeigename fällt auf
+     * den Anmeldenamen zurück, wenn im Tresor keiner steht — sonst stünde in der Liste eine leere
+     * Zeile, die man nicht zuordnen kann.
+     */
+    fun bankConnection(row: CoreBankConnection) = BankConnection(
+        id = row.id,
+        connector = connector(row.connector),
+        displayName = row.displayName.ifBlank { row.loginName },
+        loginName = row.loginName,
+        bankCode = row.bankCode,
+        lastSyncUnix = row.lastSyncUnix,
+        allAccountsArchived = row.allAccountsArchived,
+    )
 
     private fun connector(kind: CoreConnector): ConnectorKind = when (kind) {
         CoreConnector.PAY_PAL -> ConnectorKind.PayPal

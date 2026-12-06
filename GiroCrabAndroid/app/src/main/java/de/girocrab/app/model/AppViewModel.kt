@@ -53,6 +53,11 @@ data class AppUiState(
     val language: String = "de",
     /** #789: false = GiroCrab's built-in FinTS registration (no product ID asked). */
     val useOwnFintsId: Boolean = false,
+    /**
+     * Die Bankzugänge des Tresors (Stufe 3), gelesen über `list_bank_connections`; leer im Demo und
+     * solange nichts gelesen wurde. Sie stehen nicht im Speicherabzug.
+     */
+    val bankConnections: List<BankConnection> = emptyList(),
     val fintsProductId: String = "",
     /**
      * The rule draft's matches as the core reports them (`preview_rule`, at most
@@ -114,6 +119,10 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
 
     /** The demo load in flight; tests wait for it instead of guessing at timing. */
     var demoLoad: Job? = null
+
+    /** Das Lesen der Bankzugänge; die Tests warten darauf wie auf [demoLoad]. */
+    var banksLoad: Job? = null
+        private set
         private set
 
     /** Bookings after scope, search and filter, newest first. */
@@ -177,6 +186,8 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         if (ownVault !== vault) closeOwnVault()
         ownVault = vault
         ownSnapshot = snapshot
+        // Bankzugänge führt der Kern in einer eigenen Tabelle; sie kommen nicht mit dem Snapshot.
+        if (vault != null) reloadBankConnections(vault)
         // Two ways a lock arrives here: it was waiting for the vault (import in the background) or
         // it is already set (`showOwnVault` hands back the cached snapshot). Both have to survive —
         // only a successful prompt clears it.
@@ -206,6 +217,7 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
             if (onlyWhileNoRealData && it.vaultMayHoldRealData) it.copy(loading = false)
             else it.copy(
                 vaultState = VaultState.Demo, loading = false, data = demo,
+                bankConnections = emptyList(),
                 scope = Scope.All, filter = BookingFilter(), search = "", error = null,
             )
         }
@@ -1051,6 +1063,84 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     // ---- Settings ----
 
     fun setLanguage(lang: String) = _state.update { it.copy(language = lang) }
+
+    /**
+     * Legt einen Bankzugang an (`add_bank_connection`). Die PIN des Dialogs wird bewusst nicht
+     * gespeichert: der Kern nimmt sie erst beim Abruf entgegen (Stufe 3, Schritt 2).
+     */
+    fun addBankConnection(connector: ConnectorKind, displayName: String, loginName: String) {
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        if (loginName.isBlank()) {
+            _state.update { it.copy(error = "Der Anmeldename darf nicht leer sein.") }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            runBankWrite("Bankzugang anlegen", vault) {
+                it.addBankConnection(connector.name, displayName.trim(), loginName.trim())
+            }
+        }
+    }
+
+    /** Entfernt einen Bankzugang samt seiner Konten (`delete_bank_connection`). */
+    fun deleteBankConnection(connectionId: Long) {
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            runBankWrite("Bankzugang löschen", vault) { it.deleteBankConnection(connectionId) }
+        }
+    }
+
+    /** Der Tresor, in dem Bankzugänge liegen können; `null` im Demo und auf dem Sperrbildschirm. */
+    private fun bankVault(): OwnVault? =
+        ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
+
+    /** Liest die Bankzugänge nach dem Öffnen — asynchron, ohne den Aufrufer zu blockieren. */
+    private fun reloadBankConnections(vault: OwnVault) {
+        banksLoad = viewModelScope.launch(Dispatchers.IO) {
+            val rows = try {
+                vault.listBankConnections().map(VaultSnapshotMapper::bankConnection)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (ownVault === vault) {
+                    _state.update { it.copy(error = errorText("Bankzugänge lesen", e)) }
+                }
+                return@launch
+            }
+            if (ownVault === vault) {
+                _state.update { it.copy(bankConnections = rows) }
+            }
+        }
+    }
+
+    /**
+     * Ein Schreibzugriff auf die Bankzugänge: derselbe Halter wie die übrigen Schreibzugriffe,
+     * danach wird die Liste neu gelesen (sie steht nicht im Speicherabzug).
+     */
+    private suspend fun runBankWrite(what: String, vault: OwnVault, write: (OwnVault) -> Unit) =
+        writeLock.withLock {
+            _state.update { it.copy(saving = true, error = null) }
+            withContext(Dispatchers.IO) {
+                try {
+                    write(vault)
+                    val rows = vault.listBankConnections().map(VaultSnapshotMapper::bankConnection)
+                    if (ownVault === vault) {
+                        _state.update { it.copy(saving = false, bankConnections = rows) }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _state.update { it.copy(saving = false, error = errorText(what, e)) }
+                }
+            }
+        }
     fun setOwnFintsId(own: Boolean) = _state.update { it.copy(useOwnFintsId = own) }
     fun setFintsProductId(id: String) = _state.update { it.copy(fintsProductId = id.trim()) }
 
