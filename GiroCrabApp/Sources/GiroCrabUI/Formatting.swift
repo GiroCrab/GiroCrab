@@ -671,6 +671,7 @@ extension ConnectorKind {
         case .bwBankCard: return "BW-Bank Kreditkarte"
         case .bitpanda: return "Bitpanda"
         case .ethereum: return "Ethereum-Adressen"
+        case .bitvavo: return "Bitvavo"
         }
     }
 
@@ -722,6 +723,7 @@ extension ConnectorKind {
         case .bwBankCard: return "#E30613"
         case .bitpanda: return "#26B074"
         case .ethereum: return "#627EEA"
+        case .bitvavo: return "#2C52D3"
         }
     }
 
@@ -780,6 +782,7 @@ extension ConnectorKind {
         case .bwBankCard: return "BW"
         case .bitpanda: return "BP"
         case .ethereum: return "ETH"
+        case .bitvavo: return "BV"
         }
     }
 }

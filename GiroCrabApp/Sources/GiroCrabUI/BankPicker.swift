@@ -43,7 +43,7 @@ struct KindAddForm: View {
     static func loginRequired(_ kind: ConnectorKind) -> Bool {
         [.comdirect, .tradeRepublic, .advanzia, .volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .alteLeipziger,
          // their connectors refuse to sign in without it (customer number, user name, token)
-         .hanseaticBank, .easybank, .ibkr, .trading212, .kontist, .volkswagenBank, .uberspace, .fordMoney, .opelDirektbank, .bhw, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .ethereum].contains(kind)
+         .hanseaticBank, .easybank, .ibkr, .trading212, .kontist, .volkswagenBank, .uberspace, .fordMoney, .opelDirektbank, .bhw, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .ethereum, .bitvavo].contains(kind)
     }
 
     /// Page where the bank hands out the API credentials GiroCrab asks for.
