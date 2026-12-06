@@ -743,6 +743,10 @@ fun SettingsScreen(
             var backupPw by rememberSaveable { mutableStateOf("") }
             val pwOk = backupPw.length >= 8
             Text("Der Tresor wird unverändert (weiterhin verschlüsselt) exportiert.", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "Bewahren Sie das Passwort im Passwortmanager auf (z. B. Bitwarden): ohne es lässt sich die Sicherung nicht wieder einspielen.",
+                style = MaterialTheme.typography.bodySmall,
+            )
             OutlinedTextField(
                 backupPw, { backupPw = it }, label = { Text("Backup-Passwort (mind. 8 Zeichen)") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), isError = backupPw.isNotEmpty() && !pwOk,
