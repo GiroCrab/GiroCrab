@@ -65,6 +65,8 @@ import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.Booking
 import de.girocrab.app.model.CorePaymentDetails
+import de.girocrab.app.model.KnownRecipient
+import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.CorePaymentParser
 import de.girocrab.app.model.DirectDebitMandate
 import de.girocrab.app.model.StandingOrder
@@ -287,10 +289,19 @@ fun recipientCheckText(check: RecipientCheck): String = when (check.source) {
     }
 }
 
-data class KnownRecipient(val name: String, val iban: String)
+/**
+ * Known recipients of the transfer form: the core's own list (#2401) — bookings and standing orders,
+ * one row per IBAN, ordered and filtered by the core. Only the demo has no own vault, and there the
+ * demo data answers instead; the app never builds a second list next to the core.
+ */
+fun knownRecipients(state: AppUiState): List<KnownRecipient> =
+    if (state.vaultState == VaultState.Own) {
+        state.knownRecipients.filter { !it.hidden }
+    } else {
+        demoRecipients(state)
+    }
 
-/** Known recipients from our own payments: past outgoing bookings and standing orders (core-side in the vault). */
-fun knownRecipients(state: AppUiState): List<KnownRecipient> {
+private fun demoRecipients(state: AppUiState): List<KnownRecipient> {
     val fromOrders = state.data.standingOrders.map { KnownRecipient(it.recipient, it.iban) }
     val fromBookings = state.data.bookings.filter { it.amountCents < 0 }.mapNotNull { b ->
         b.counterpartyIban.takeIf { isValidIban(it) }?.let { KnownRecipient(b.counterparty, it) }
@@ -835,7 +846,9 @@ private fun TransferSheet(
     onPaste: () -> Unit,
 ) {
     val payable = state.data.accounts.filter { it.iban != null && it.kind in setOf(AccountKind.Giro, AccountKind.CreditCard, AccountKind.Savings) }
-    val known = remember(state.data) { knownRecipients(state) }
+    // Die Empfänger des Kerns kommen asynchron nach `data` (#2401, #2536 review): hinge die Liste
+    // nur an `state.data`, bliebe sie beim Öffnen des Formulars leer, wenn der Tresor noch liest.
+    val known = remember(state.data, state.knownRecipients, state.vaultState) { knownRecipients(state) }
     var accountId by remember(initial) { mutableStateOf(initial?.accountId ?: payable.firstOrNull()?.id) }
     var recipient by remember(prefill, initial) { mutableStateOf(prefill?.name ?: initial?.recipient.orEmpty()) }
     var iban by remember(prefill, initial) {

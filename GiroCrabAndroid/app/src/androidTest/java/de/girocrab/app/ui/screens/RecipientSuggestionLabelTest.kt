@@ -1,5 +1,6 @@
 package de.girocrab.app.ui.screens
 
+import de.girocrab.app.model.KnownRecipient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test

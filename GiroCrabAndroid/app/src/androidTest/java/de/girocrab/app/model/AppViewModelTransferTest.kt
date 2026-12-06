@@ -17,7 +17,16 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
 import uniffi.girocrab_core.Rule as CoreRule
 
 /**
@@ -374,12 +383,17 @@ class AppViewModelTransferTest {
         private val steps: List<TransferStep>,
         private val cancels: List<TransferCancel> = emptyList(),
         private val beginError: Exception? = null,
+        private val recipients: List<CoreKnownRecipient> = emptyList(),
+        private val recipientGate: CountDownLatch? = null,
+        private val recipientError: Exception? = null,
     ) : OwnVault {
 
         val begins = mutableListOf<TransferRequest>()
         val secrets = mutableListOf<String>()
         val codes = mutableListOf<String>()
         var reloads = 0
+        /** #2536 review: der Test hält den Lesevorgang an, um Modiwechsel und Lock dazwischen zu legen. */
+        var recipientReads = 0
         var polls = 0
         var confirms = 0
         var cancelCalls = 0
@@ -442,6 +456,12 @@ class AppViewModelTransferTest {
         override fun applyRules(onlyUncategorized: Boolean): Int = unused("applyRules")
         override fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int = unused("applyRule")
         override fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking> = unused("previewRule")
+        override fun knownRecipients(): List<CoreKnownRecipient> {
+            recipientReads++
+            recipientGate?.await(10, TimeUnit.SECONDS)
+            recipientError?.let { throw it }
+            return recipients
+        }
         override fun seedDemoData(): Int = unused("seedDemoData")
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = unused("setTransactionCategory")
         override fun updateTransactionNote(bookingId: Long, note: String) = unused("updateTransactionNote")
@@ -471,5 +491,206 @@ class AppViewModelTransferTest {
             Thread.sleep(10)
         }
         throw AssertionError("the write did not finish within $timeoutMs ms")
+    }
+    /**
+     * #2401: die Empfängerliste kommt aus dem Kern (Buchungen **und** Daueraufträge), nicht mehr aus
+     * den Buchungen der App. Der Tresor hier liefert einen Empfänger, der in der Momentaufnahme nicht
+     * vorkommt — stünde er trotzdem im Zustand, wäre er aus der App gerechnet worden.
+     */
+    @Test
+    fun theRecipientsComeFromTheCore() {
+        val vm = AppViewModel()
+        val vault = TransferVault(
+            steps = emptyList(),
+            recipients = listOf(
+                CoreKnownRecipient(
+                    name = "Stadtwerke Spandau",
+                    iban = "DE44500105175407324931",
+                    timesUsed = 0u,
+                    lastUsed = "2026-12-01",
+                    hidden = false,
+                ),
+            ),
+        )
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+        awaitRecipients(vm)
+
+        assertEquals(listOf("Stadtwerke Spandau"), vm.state.value.knownRecipients.map { it.name })
+    }
+
+    /**
+     * Review #2536: der Demo-Modus hält das eigene Handle offen, damit das Umschalten nichts neu
+     * liest — die Handle-Identität sagt also nichts über den gezeigten Modus. Ein Lesefehler des
+     * eigenen Tresors darf deshalb nicht in den Demo-Modus lecken: dort kommen die Empfänger aus
+     * den Demodaten, eine Fehlermeldung über den Tresor hätte keinen Bezug mehr. Der Lesevorgang
+     * wird angehalten, auf Demo geschaltet und erst dann scheitern gelassen.
+     */
+    @Test
+    fun aFailingRecipientReadStaysOutOfDemoMode() = VaultThread().use { io ->
+        val gate = CountDownLatch(1)
+        val vm = AppViewModel(ioDispatcher = io.dispatcher)
+        val vault = TransferVault(
+            steps = emptyList(),
+            recipientGate = gate,
+            recipientError = IllegalStateException("der Tresor antwortet nicht"),
+        )
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+        awaitRecipientRead(vault)
+
+        vm.showDemo()
+        awaitDemo(vm)
+
+        gate.countDown()
+        io.settle()
+
+        assertNull("kein Tresor-Fehler im Demo-Modus", vm.state.value.error)
+        assertTrue("die Demodaten bleiben die Quelle", vm.state.value.knownRecipients.isEmpty())
+        assertEquals(VaultState.Demo, vm.state.value.vaultState)
+    }
+
+    /**
+     * Review #2536: eine Liste, die erst nach dem Lock eintrifft, gehört zu einem geschlossenen
+     * Tresor. Prüfung und Veröffentlichung sind deshalb derselbe Schritt.
+     */
+    @Test
+    fun aLateRecipientReadDoesNotSurviveTheLock() = VaultThread().use { io ->
+        val gate = CountDownLatch(1)
+        val vm = AppViewModel(ioDispatcher = io.dispatcher)
+        // Mit einem echten Empfänger: eine leere Liste würde nicht zeigen, ob eine späte Liste
+        // veröffentlicht wurde (#2536 review).
+        val vault = TransferVault(
+            steps = emptyList(),
+            recipients = listOf(recipient("Stadtwerke Spandau")),
+            recipientGate = gate,
+        )
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+        awaitRecipientRead(vault)
+
+        vm.lock()
+        gate.countDown()
+        io.settle()
+
+        assertTrue("kein Empfänger im gesperrten Zustand", vm.state.value.knownRecipients.isEmpty())
+        assertNull(vm.state.value.error)
+        assertEquals(VaultState.Locked, vm.state.value.vaultState)
+    }
+
+    /**
+     * Review #2536: ein Tresorwechsel hält den Modus auf `Own`. Ein später Fehler von Tresor A darf
+     * deshalb die Empfängerliste von Tresor B weder leeren noch eine Fehlermeldung darüber setzen —
+     * Modus und Identität entscheiden zusammen, im selben Schritt wie das Schreiben.
+     */
+    @Test
+    fun aLateErrorFromTheOldVaultLeavesTheNewVaultAlone() = VaultThread().use { io ->
+        val gate = CountDownLatch(1)
+        val vm = AppViewModel(ioDispatcher = io.dispatcher)
+        val old = TransferVault(
+            steps = emptyList(),
+            recipientGate = gate,
+            recipientError = IllegalStateException("Tresor A antwortet nicht mehr"),
+        )
+        vm.adoptOwnVault(snapshotWithAccount(), old)
+        awaitRecipientRead(old)
+
+        val next = TransferVault(steps = emptyList(), recipients = listOf(recipient("Stadtwerke Spandau")))
+        vm.adoptOwnVault(snapshotWithAccount(), next)
+
+        // Erst Tresor A scheitern lassen, dann B lesen: derselbe Thread arbeitet die Aufträge der
+        // Reihe nach ab, A ist also vor B dran. `settle` wartet auf beide (#2536 review).
+        gate.countDown()
+        io.settle()
+
+        assertEquals(
+            "die Liste gehört weiter zu Tresor B",
+            listOf("Stadtwerke Spandau"),
+            vm.state.value.knownRecipients.map { it.name },
+        )
+        assertNull("kein Fehler von Tresor A über Tresor B", vm.state.value.error)
+    }
+
+    /**
+     * Review #2536, der enge Fall: wechselt der Tresor auf einen mit **gleicher** Momentaufnahme und
+     * ohne Empfänger, sieht `AppUiState` danach genauso aus wie vorher. Ein `_state.update` kann den
+     * Wechsel dann nicht bemerken — deshalb entscheidet der gemeinsame Halter, nicht der Zustandswert.
+     */
+    @Test
+    fun aLateErrorFromTheOldVaultIsNotPublishedWhenTheStateLooksTheSame() = VaultThread().use { io ->
+        val gate = CountDownLatch(1)
+        val vm = AppViewModel(ioDispatcher = io.dispatcher)
+        val old = TransferVault(
+            steps = emptyList(),
+            recipientGate = gate,
+            recipientError = IllegalStateException("Tresor A antwortet nicht mehr"),
+        )
+        vm.adoptOwnVault(snapshotWithAccount(), old)
+        awaitRecipientRead(old)
+        // Der Kaltstart lädt noch Demo-Daten (`loading = true`); erst danach steht der Zustand fest.
+        runBlocking { vm.demoLoad?.join() }
+
+        val before = vm.state.value
+        val next = TransferVault(steps = emptyList())
+        vm.adoptOwnVault(snapshotWithAccount(), next)
+        assertEquals("der Zustand sieht nach dem Wechsel gleich aus", before, vm.state.value)
+
+        gate.countDown()
+        io.settle()
+
+        assertNull("kein Fehler von Tresor A über Tresor B", vm.state.value.error)
+        assertEquals(VaultState.Own, vm.state.value.vaultState)
+        assertTrue(vm.state.value.knownRecipients.isEmpty())
+    }
+
+    /**
+     * Ein eigener Thread für die Empfängerlesevorgänge (#2536 review): [settle] wartet darauf, dass
+     * der Lesevorgang **samt Veröffentlichung** fertig ist, statt eine Wartezeit zu raten. Das ist
+     * deterministisch, weil der Thread seine Aufgaben der Reihe nach abarbeitet: die Veröffentlichung
+     * gehört zum laufenden Lesevorgang, der nächste Auftrag kommt erst danach dran.
+     */
+    private class VaultThread : AutoCloseable {
+        private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+        val dispatcher: CoroutineDispatcher = executor.asCoroutineDispatcher()
+
+        fun settle() {
+            executor.submit {}.get(5, TimeUnit.SECONDS)
+        }
+
+        override fun close() {
+            (dispatcher as ExecutorCoroutineDispatcher).close()
+        }
+    }
+
+    private fun recipient(name: String) = CoreKnownRecipient(
+        name = name,
+        iban = "DE44500105175407324931",
+        timesUsed = 0u,
+        lastUsed = "2026-12-01",
+        hidden = false,
+    )
+
+    private fun awaitRecipientRead(vault: TransferVault, timeoutMs: Long = 5_000) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (vault.recipientReads >= 1) return
+            Thread.sleep(10)
+        }
+        throw AssertionError("der Leselauf der Empfänger begann nicht innerhalb von $timeoutMs ms")
+    }
+
+    private fun awaitDemo(vm: AppViewModel, timeoutMs: Long = 5_000) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (vm.state.value.vaultState == VaultState.Demo) return
+            Thread.sleep(10)
+        }
+        throw AssertionError("der Demo-Modus wurde nicht gezeigt")
+    }
+
+    private fun awaitRecipients(vm: AppViewModel, timeoutMs: Long = 5_000) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (vm.state.value.knownRecipients.isNotEmpty()) return
+            Thread.sleep(10)
+        }
+        throw AssertionError("the core's recipients did not reach the state within $timeoutMs ms")
     }
 }
