@@ -700,6 +700,97 @@ fn fallback_does_not_give_the_reference_to_another_payee() {
     assert_eq!(ext_ids(&v).len(), 3);
 }
 
+/// #2539 with #1721: a booking that now names the ultimate party and still carries the stored
+/// ordinary name as `original_counterparty` is the stored booking, not another payee's.
+#[test]
+fn fallback_takes_the_booking_naming_the_stored_payee_as_original_counterparty() {
+    let (v, conn) = setup();
+    let buy = |date: &str, payee: &str, id: &str| RemoteTransaction {
+        purpose: "Einkauf".into(),
+        external_id: id.into(),
+        ..tx(date, -4_200, payee)
+    };
+    let dec = buy("2026-12-01", "Zahlungsdienstleister", "camt:REF1");
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![dec])).unwrap();
+    let mut dec = buy("2026-12-01", "Laden", "");
+    dec.original_counterparty = "Zahlungsdienstleister".into();
+    dec.external_id = dec.content_id(0);
+    let back = vec![buy("2026-11-01", "Zahlungsdienstleister", "camt:REF1"), dec];
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(back)).unwrap();
+    // only November is new
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
+/// #2539: a payee the user renamed (`text_ms`) is not the bank's name. Without a counterparty
+/// IBAN the fallback still takes the bank's booking instead of storing it a second time.
+#[test]
+fn fallback_takes_the_booking_of_a_payee_the_user_renamed() {
+    let (v, conn) = setup();
+    let rent = |date: &str, id: &str| RemoteTransaction {
+        purpose: "Miete".into(),
+        external_id: id.into(),
+        ..tx(date, -90_000, "Vermieter")
+    };
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![rent("2026-12-01", "camt:REF1")]),
+    )
+    .unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET counterparty = 'Wohnung', text_ms = 1
+              WHERE external_id = 'camt:REF1'",
+            [],
+        )
+        .unwrap();
+    let mut dec = rent("2026-12-01", "");
+    dec.external_id = dec.content_id(0);
+    let back = vec![rent("2026-11-01", "camt:REF1"), dec];
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(back)).unwrap();
+    // only November is new; December is the renamed row, not a second payment
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
+/// #2539: a payee the user renamed is not the bank's; the same counterparty IBAN still tells the
+/// stored booking, so it gets its reference back instead of being stored a second time.
+#[test]
+fn fallback_takes_the_booking_of_a_renamed_payee_by_its_iban() {
+    let (v, conn) = setup();
+    let rent = |date: &str, id: &str| RemoteTransaction {
+        purpose: "Miete".into(),
+        counterparty_iban: "DE89370400440532013000".into(),
+        external_id: id.into(),
+        ..tx(date, -90_000, "Vermieter")
+    };
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![rent("2026-12-01", "camt:REF1")]),
+    )
+    .unwrap();
+    let id = v
+        .db()
+        .unwrap()
+        .query_row("SELECT id FROM transactions", [], |r| r.get(0))
+        .unwrap();
+    v.update_transaction_text(id, "Wohnung".into(), "Miete".into())
+        .unwrap();
+    let mut dec = rent("2026-12-01", "");
+    dec.external_id = dec.content_id(0);
+    let back = vec![rent("2026-11-01", "camt:REF1"), dec];
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(back)).unwrap();
+    // only November is new
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(ext_ids(&v).len(), 2);
+    assert_eq!(rows_of(&v, "2026-12-01", "Wohnung"), 1);
+}
+
 /// #2539: an earlier displaced row without a payee must not take, by its fallback, the booking
 /// a later displaced row was paid to.
 #[test]

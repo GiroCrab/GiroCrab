@@ -442,13 +442,28 @@ pub(super) fn separate_reused_camt_refs(
         // identical booking next to it is another one (#2493), as is one naming another
         // counterparty IBAN or SEPA reference.
         let payee = squash(&stored_row.counterparty);
-        // The fallback never takes a booking naming another payee (#2539). A missing payee, or one
-        // with mojibake on either side, does not count as another one.
+        // The stored payee: also the ordinary name of a booking that now names the ultimate party
+        // (`original_counterparty`, #1721); refreshing the row renames it (`ultimate_rename`).
+        let names_payee = |t: &RemoteTransaction| {
+            squash(&t.counterparty) == payee
+                || (!payee.is_empty() && squash(&t.original_counterparty) == payee)
+        };
+        // The same counterparty IBAN on both sides is the same payee whatever the name says: one
+        // the user edited (`text_ms`) or the bank renamed.
+        let same_iban = |t: &RemoteTransaction| {
+            let iban = squash(&stored_row.ids.iban);
+            !iban.is_empty() && iban == squash(&t.counterparty_iban)
+        };
+        // The fallback never takes a booking naming another payee (#2539). A missing payee, one
+        // with mojibake on either side, or one the user edited (`text_ms`, not the bank's name)
+        // does not count as another one; conflicting IBANs or SEPA references still do (`found`).
         let other_payee = |t: &RemoteTransaction| {
             let theirs = squash(&t.counterparty);
-            !payee.is_empty()
+            !stored_row.edited
+                && !payee.is_empty()
                 && !theirs.is_empty()
-                && theirs != payee
+                && !names_payee(t)
+                && !same_iban(t)
                 && crate::text::is_clean(&stored_row.counterparty)
                 && crate::text::is_clean(&t.counterparty)
         };
@@ -461,7 +476,7 @@ pub(super) fn separate_reused_camt_refs(
                         .iter()
                         .any(|(a, id, _)| a == account_ref && id == &t.external_id)
                     && !Content::of(&t.booking_date, t.amount_cents, &t.purpose).differs(row)
-                    && (squash(&t.counterparty) == payee || (!same_payee && !other_payee(t)))
+                    && (names_payee(t) || (!same_payee && !other_payee(t)))
                     && !stored_row.ids.conflict(&Ids::of(t)))
                 .then(|| t.external_id.clone())
             })
