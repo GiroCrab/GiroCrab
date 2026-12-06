@@ -876,3 +876,89 @@ fn split_part_linked_to_unshared_loan_reads_as_transfer_in_summary() {
             .all(|p| p.loan_account_id.is_none() && p.loan_account_name.is_empty())
     );
 }
+
+/// #1662: a split booking has no flow of its own. `transactions` reads `split` and lists
+/// every part with its amount, category and flow, the same cold and with a warm class
+/// cache, also under a category filter that only one part meets.
+#[test]
+fn split_booking_lists_its_parts_with_their_flows() {
+    let (_d, v) = demo();
+    let giro = account_id(&v, "Musterbank Girokonto");
+    share(&v, &[giro], |_| {});
+    let b = v
+        .list_transactions(BookingFilter {
+            account_ids: vec![giro],
+            ..Default::default()
+        })
+        .unwrap()
+        .transactions
+        .into_iter()
+        .find(|t| {
+            !t.is_pending
+                && t.split_count == 0
+                && t.amount_cents < -1000
+                && t.flow == FlowKind::Consumption
+                && t.category_id.is_some()
+        })
+        .unwrap();
+    let food = b.category_id.unwrap();
+    let lent = v
+        .create_category("Ausgelegt".into(), None, String::new(), String::new())
+        .unwrap();
+    v.set_category_role(lent, Some(CategoryRole::Neutral))
+        .unwrap();
+    let half = b.amount_cents / 2;
+    let part = |category_id, amount_cents| TransactionSplitInput {
+        uuid: None,
+        category_id: Some(category_id),
+        amount_cents,
+        note: "Hälfte Anna".into(),
+    };
+    v.set_transaction_splits(
+        b.id,
+        vec![part(food, half), part(lent, b.amount_cents - half)],
+    )
+    .unwrap();
+    let paths = Vault::category_paths(&v.db().unwrap()).unwrap();
+    let row = |params: Value| {
+        all_pages(&v, params, 100)
+            .into_iter()
+            .find(|t| t["id"] == b.id)
+            .unwrap()
+    };
+    let expected = json!([
+        { "amount_cents": half, "category_id": food,
+          "category_path": paths[&food].1, "flow": "consumption" },
+        { "amount_cents": b.amount_cents - half, "category_id": lent,
+          "category_path": "Ausgelegt", "flow": "transfer" },
+    ]);
+    // right after the write the class cache is empty: the parts are classified here
+    let cold = row(json!({}));
+    assert_eq!(cold["flow"], "split");
+    assert_eq!(cold["amount_cents"], b.amount_cents);
+    assert_eq!(cold["parts"], expected);
+    assert!(!serde_json::to_string(&cold).unwrap().contains("Anna"));
+    // a filled cache gives the same flows
+    v.booking_classes(&v.db().unwrap()).unwrap();
+    assert_eq!(row(json!({})), cold);
+    // all parts, also when only one of them meets the filter
+    let filtered = row(json!({ "category_id": food }));
+    assert_eq!(filtered["parts"], expected);
+    // every row: parts exactly when the flow is `split`, and they add up to the booking
+    let rows = all_pages(&v, json!({}), 100);
+    assert!(rows.iter().any(|t| t.get("parts").is_none()));
+    for t in &rows {
+        let Some(parts) = t.get("parts") else {
+            assert_ne!(t["flow"], "split", "{t}");
+            continue;
+        };
+        assert_eq!(t["flow"], "split", "{t}");
+        let parts = parts.as_array().unwrap();
+        assert!(parts.iter().all(|p| p["flow"] != "split"), "{t}");
+        let sum: i64 = parts
+            .iter()
+            .map(|p| p["amount_cents"].as_i64().unwrap())
+            .sum();
+        assert_eq!(sum, t["amount_cents"].as_i64().unwrap(), "{t}");
+    }
+}

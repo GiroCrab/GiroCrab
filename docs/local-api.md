@@ -78,6 +78,12 @@ Verwendungszweck und Kontonummern geteilt sind, weil sie auch diese Felder durch
 Jede Buchung nennt `category_source`: `none`, `rule` (von einer Regel gesetzt, die sie wieder ändern
 kann) oder `manual` (vom Nutzer gesetzt), dazu ihre `tags` als Namen.
 
+Jede Buchung nennt ihre Art in `flow`: `consumption`, `income`, `investment`, `perk`, `transfer` oder
+`loan`. Eine aufgeteilte Buchung hat keine eigene Art, sie nennt `split` und listet in `parts` jeden Teil
+mit `amount_cents`, `category_id`, `category_path` und seiner eigenen `flow`, so wie `summary` und die App
+ihn zählen. Die Teile ergeben zusammen den Betrag der Buchung. `parts` enthält immer alle Teile, auch wenn
+ein Kategoriefilter nur zu einem davon passt; andere Buchungen haben kein `parts`.
+
 Jede Kategorie nennt ihre Rolle in Auswertungen ([ADR 0003](adr/0003-category-roles.md)): `consumption`,
 `income`, `salary`, `investment`, `loan` oder `neutral`. `role` ist die an der Kategorie gesetzte Rolle,
 `null`, wenn sie die Rolle der Kategorie darüber übernimmt; `effective_role` ist die Rolle, die gilt (ohne

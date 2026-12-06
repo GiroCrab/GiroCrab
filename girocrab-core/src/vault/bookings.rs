@@ -1189,16 +1189,17 @@ impl Vault {
         Ok(())
     }
 
-    /// The parts of the split bookings among `ids`, each with its own flow and stored
-    /// amount, by booking (#1662); other ids have no entry. For callers that sum finished
-    /// bookings themselves (local interface `summary`): from the class cache when it is
-    /// filled, else only these bookings are read again and their parts classified.
+    /// The parts of the split bookings among `ids`, each with its uuid, own flow and stored
+    /// amount, by booking (#1662); other ids have no entry. For callers that read finished
+    /// bookings themselves (local interface `transactions` and `summary`): from the class
+    /// cache when it is filled, else only these bookings are read again and their parts
+    /// classified.
     pub(crate) fn split_part_flows(
         &self,
         db: &rusqlite::Connection,
         ids: &[i64],
         visible: Option<&[i64]>,
-    ) -> Result<HashMap<i64, Vec<(FlowKind, i64)>>, CoreError> {
+    ) -> Result<HashMap<i64, Vec<(String, FlowKind, i64)>>, CoreError> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -1219,7 +1220,11 @@ impl Vault {
                 .iter()
                 .filter_map(|id| {
                     let class = classes.get(id).filter(|c| !c.parts.is_empty())?;
-                    Some((*id, class.part_shares(None)?))
+                    let parts = class.parts.iter();
+                    Some((
+                        *id,
+                        parts.map(|(u, f, c)| (u.to_string(), *f, *c)).collect(),
+                    ))
                 })
                 .collect());
         }
@@ -1262,7 +1267,10 @@ impl Vault {
             };
             let flows = parts
                 .iter()
-                .map(|p| (finisher.part_flow(&t, p, visible), p.amount_cents))
+                .map(|p| {
+                    let flow = finisher.part_flow(&t, p, visible);
+                    (p.uuid.clone(), flow, p.amount_cents)
+                })
                 .collect();
             out.insert(t.id, flows);
         }
