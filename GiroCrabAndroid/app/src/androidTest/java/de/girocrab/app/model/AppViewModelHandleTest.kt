@@ -33,6 +33,15 @@ class AppViewModelHandleTest {
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long = 0L
         override fun snapshot(): VaultSnapshot = VaultSnapshot()
 
+        // Einstellungen haben ihren eigenen Test (`AppViewModelWriteTest`); hier ist der Katalog
+        // leer, damit das Lesen beim Öffnen des Tresors keinen Fehler setzt.
+        override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> = emptyList()
+        override fun getSetting(key: String): String? = null
+        override fun setSetting(key: String, value: String) = Unit
+        override fun fintsProductIdMode(): String = ""
+        override fun setFintsProductIdMode(mode: String) = Unit
+        override fun fintsProductIdSource(): String = ""
+
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =
             throw UnsupportedOperationException("Überweisungen laufen hier nicht über den Kern")
 
