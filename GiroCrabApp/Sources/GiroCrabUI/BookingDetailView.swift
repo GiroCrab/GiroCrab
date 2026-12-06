@@ -37,6 +37,7 @@ struct InspectorView: View {
                             SubscriptionInspector()
                         } else {
                             SelectedLoanCard()
+                            SelectedSavingsCard()
                             if model.isMultiSelection {
                                 MultiSelectionCard()
                             } else if let booking = model.selectedBooking {
@@ -114,6 +115,19 @@ private struct SelectedLoanCard: View {
     var body: some View {
         if case .account(let id) = model.shownSelection, let a = model.account(for: id), a.kind == .loan {
             LoanProgressCard(account: a)
+        }
+    }
+}
+
+/// The interest card above the booking cards while a configured offline savings account is
+/// selected. A view of its own so only it follows the sidebar selection.
+private struct SelectedSavingsCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if case .account(let id) = model.shownSelection, let a = model.account(for: id),
+           a.kind == .savings, model.savingsInfo(id) != nil {
+            SavingsInterestCard(account: a)
         }
     }
 }

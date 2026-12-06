@@ -1720,6 +1720,7 @@ extension AppModel {
 
     func rebuildAccountIndex() {
         reloadLoans()
+        reloadSavings()
         reloadAssets()
         reloadCryptoAccounts()
         reloadOfflineAccounts()

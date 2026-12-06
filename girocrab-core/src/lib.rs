@@ -69,6 +69,7 @@ pub mod report_sanitizer;
 pub mod rule_exchange;
 pub mod rules;
 pub mod salary;
+pub mod savings;
 mod schema;
 pub mod search_expr;
 pub mod secret;

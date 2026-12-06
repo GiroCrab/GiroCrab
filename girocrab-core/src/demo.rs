@@ -3072,11 +3072,33 @@ impl Vault {
         let (everyday, _) =
             crate::user_groups::find_or_create(&tx, crate::i18n::tr("Alltag"), "person")?;
         crate::user_groups::assign(&tx, cash, Some(&everyday), 0)?;
+        // Offline savings account with automatic interest (#1785): the terms are seeded
+        // here, the credit that fell due is booked after the commit like on a real start.
+        let savings =
+            crate::offline::create_in(&tx, "Notgroschen", AccountKind::Savings, "EUR", 1_000_000)?;
+        tx.execute(
+            "INSERT INTO savings_terms(account_id, rate_ppm, interval, start_date, active, updated_ms)
+             VALUES (?1, 27500, 'monthly', ?2, 1, 0)",
+            params![
+                savings,
+                crate::dates::iso(today - crate::dates::days(70))
+            ],
+        )?;
+        let (savings_group, _) = crate::user_groups::find_or_create(
+            &tx,
+            crate::i18n::tr("Sparen & Vorsorge"),
+            "chart.pie",
+        )?;
+        crate::user_groups::assign(&tx, savings, Some(&savings_group), 0)?;
+        crate::opening_balance::refresh(&tx, savings)?;
         Vault::apply_rules_inner(&tx, true)?;
         demo_documents(&tx, today)?;
         demo_tags(&tx)?;
         tx.commit()?;
-        Ok(n)
+        drop(db);
+        // The started account books its due credit like every later app start would.
+        let credits = self.book_savings_interest(None)?;
+        Ok(n + credits)
     }
 }
 
@@ -3618,7 +3640,7 @@ mod tests {
     }
 
     #[test]
-    fn demo_seed_has_fifteen_accounts_and_all_seeded_bookings() {
+    fn demo_seed_has_sixteen_accounts_and_all_seeded_bookings() {
         let dir_dir = crate::test_support::TempDir::new("girocrab-test");
         let dir = dir_dir.join("v.db");
         let v = Vault::open(dir.to_string_lossy().to_string(), vec![7u8; 32]).unwrap();
@@ -3631,24 +3653,37 @@ mod tests {
             })
             .unwrap();
         assert_eq!(all.total_count, seeded);
-        assert_eq!(v.account_count().unwrap(), 15);
+        assert_eq!(v.account_count().unwrap(), 16);
         // #679: the offline cash account takes manual bookings and keeps its computed balance
-        let cash = v
-            .list_accounts()
-            .unwrap()
-            .into_iter()
-            .find(|a| a.name == "Bargeld")
-            .unwrap();
+        let accounts = v.list_accounts().unwrap();
+        let cash = accounts.iter().find(|a| a.name == "Bargeld").unwrap();
         assert_eq!(
             cash.balance_cents,
             120_00 + 15_00 - 24_50 + 80_00 - 12_40 - 3_80
         );
-        assert_eq!(v.list_offline_account_ids().unwrap(), vec![cash.id]);
+        // #1785: the offline savings account books its due interest like a real start
+        let savings = accounts.iter().find(|a| a.name == "Notgroschen").unwrap();
+        assert_eq!(
+            v.list_offline_account_ids().unwrap(),
+            vec![cash.id, savings.id]
+        );
+        let savings_info = v.list_savings_accounts().unwrap();
+        assert_eq!(savings_info.len(), 1);
+        assert_eq!(savings_info[0].account_id, savings.id);
+        assert_eq!(savings_info[0].setup.rate_ppm, 27_500);
+        assert_eq!(
+            savings_info[0].setup.interval,
+            crate::savings::SavingsInterval::Monthly
+        );
+        assert!(savings_info[0].status.credited_count >= 1);
+        assert_eq!(
+            savings.balance_cents,
+            1_000_000 + savings_info[0].status.credited_cents
+        );
         let car = v.list_manual_loans().unwrap();
         assert_eq!(car.len(), 1);
         assert_eq!(car[0].status.payment_count, 2);
         assert!(car[0].status.remaining_cents < 9_400_00 - 2 * 250_00);
-        let accounts = v.list_accounts().unwrap();
         let loan = accounts
             .iter()
             .find(|a| a.name == "Immobilien-Darlehen")

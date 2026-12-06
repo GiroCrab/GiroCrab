@@ -1609,6 +1609,17 @@
         }
       }
     },
+    "%lld Zinsgutschrift(en) gebucht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld interest credit(s) booked"
+          }
+        }
+      }
+    },
     "%lld abgerufen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9425,6 +9436,17 @@
         }
       }
     },
+    "Bisher gutgeschrieben" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credited so far"
+          }
+        }
+      }
+    },
     "Bitcoin Core (eigener Knoten)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12987,6 +13009,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The group is empty."
+          }
+        }
+      }
+    },
+    "Die Gutschrift erfolgt am Monats-, Quartals- bzw. Jahresende. Bereits gebuchte Zinsen bleiben unverändert; der Zinseszins wird mit jedem Saldo automatisch berücksichtigt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The credit is booked at the end of the month, quarter or year. Interest already booked stays unchanged; compound interest is included automatically with every balance."
           }
         }
       }
@@ -19633,6 +19666,28 @@
         }
       }
     },
+    "Gutgeschrieben" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credited"
+          }
+        }
+      }
+    },
+    "Gutgeschrieben: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credited: %@"
+          }
+        }
+      }
+    },
     "Gutschein" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19640,6 +19695,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Voucher"
+          }
+        }
+      }
+    },
+    "Gutschrift" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credit"
           }
         }
       }
@@ -19882,6 +19948,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Help & FAQ"
+          }
+        }
+      }
+    },
+    "Hinterlegen Sie Zinssatz und Gutschrift-Intervall – GiroCrab berechnet die Zinsen taggenau und bucht sie automatisch." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter the interest rate and credit interval – GiroCrab calculates the interest by the day and books it automatically."
           }
         }
       }
@@ -21452,6 +21529,17 @@
         }
       }
     },
+    "Jetzt buchen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Book now"
+          }
+        }
+      }
+    },
     "Jetzt in „%@“" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22833,6 +22921,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No Payment Selected"
+          }
+        }
+      }
+    },
+    "Keine Zinsen fällig" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No interest due"
           }
         }
       }
@@ -24835,6 +24934,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show Latest Transaction"
+          }
+        }
+      }
+    },
+    "Letzte Gutschrift" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last credit"
           }
         }
       }
@@ -28505,6 +28615,17 @@
         }
       }
     },
+    "Nominaler Jahreszins. GiroCrab rechnet taggenau (actual/365) auf den jeweiligen Saldo." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nominal annual rate. GiroCrab calculates by the day (actual/365) on the respective balance."
+          }
+        }
+      }
+    },
     "Normale Überweisung" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29075,6 +29196,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Next Transaction"
+          }
+        }
+      }
+    },
+    "Nächste Gutschrift" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Next credit"
           }
         }
       }
@@ -32746,6 +32878,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Since Last Salary"
+          }
+        }
+      }
+    },
+    "Seit letzter Gutschrift" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Since the last credit"
           }
         }
       }
@@ -39503,6 +39646,94 @@
         }
       }
     },
+    "Zinsen ab" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interest from"
+          }
+        }
+      }
+    },
+    "Zinsen automatisch berechnen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Calculate interest automatically"
+          }
+        }
+      }
+    },
+    "Zinsen automatisch berechnen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Calculate interest automatically…"
+          }
+        }
+      }
+    },
+    "Zinsen automatisch gutschreiben" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credit interest automatically"
+          }
+        }
+      }
+    },
+    "Zinsen bearbeiten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit interest"
+          }
+        }
+      }
+    },
+    "Zinsen bearbeiten …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit interest…"
+          }
+        }
+      }
+    },
+    "Zinsen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interest…"
+          }
+        }
+      }
+    },
+    "Zinssatz p. a. in %" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interest rate p.a. in %"
+          }
+        }
+      }
+    },
     "Zu %@ wechseln" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40991,6 +41222,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "e.g. 10"
+          }
+        }
+      }
+    },
+    "z. B. 3,5" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "e.g. 3.5"
           }
         }
       }
