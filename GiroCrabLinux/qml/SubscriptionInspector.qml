@@ -21,8 +21,9 @@ ColumnLayout {
         }
     }
     Repeater {
-        model: Subscriptions.selected ? [Subscriptions.selected.id] : []
-        SubscriptionDetail { Layout.fillWidth: true }
+        // the id, not the item: a save rebuilds the item, which must not recreate the editor (focus, expanded list)
+        model: Subscriptions.selectedID !== null ? [Subscriptions.selectedID] : []
+        SubscriptionDetail { Layout.fillWidth: true; visible: item !== null }
     }
 
     component SubscriptionDetail: ColumnLayout {
@@ -60,9 +61,9 @@ ColumnLayout {
         function flush() {
             saveTimer.stop()
             if (!pending || !item) return
-            pending = false
-            if (manual) Subscriptions.updateManual(Object.assign({}, manual, { details: draft }))
-            else Subscriptions.setDetails(item, draft)
+            // a failed save keeps the draft pending: the next change or leaving the entry tries again
+            pending = !(manual ? Subscriptions.updateManual(Object.assign({}, manual, { details: draft }))
+                               : Subscriptions.setDetails(item, draft))
         }
         Timer { id: saveTimer; interval: 400; onTriggered: detail.flush() }
 
@@ -110,7 +111,8 @@ ColumnLayout {
                 FieldRow {
                     visible: detail.manual !== null; label: qsTr("Name")
                     TextField { Layout.fillWidth: true; text: detail.manual ? detail.manual.name : ""
-                                onTextEdited: detail.changeManual({ name: text }); Sensitive {} }
+                                onTextEdited: detail.changeManual({ name: text }); Sensitive {}
+                                Accessible.name: qsTr("Name") }
                 }
                 FieldRow {
                     visible: detail.manual !== null; label: qsTr("Art")
@@ -126,7 +128,11 @@ ColumnLayout {
                         spacing: 6
                         TextField {
                             Layout.preferredWidth: 100; horizontalAlignment: Text.AlignRight; placeholderText: "0,00"
-                            text: detail.manual ? Fmt.plain(Math.abs(detail.manual.amountCents)) : ""
+                            // set once and after editing, not bound: a binding would reformat every keystroke („12,3“ → „12,30“)
+                            function shown() { return detail.manual ? Fmt.plain(Math.abs(detail.manual.amountCents)) : "" }
+                            Component.onCompleted: text = shown()
+                            onEditingFinished: text = shown()
+                            Accessible.name: qsTr("Betrag pro Zahlung")
                             onTextEdited: {
                                 if (text.indexOf("-") >= 0) { text = text.replace(/-/g, ""); return }
                                 const c = Fmt.parseCents(text)
