@@ -206,7 +206,9 @@ jobs:
       - name: Rust toolchain
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-          "$HOME/.cargo/bin/rustup" toolchain install  # version: rust-toolchain.toml
+          # a rebuilt tag from before rust-toolchain.toml has none: stable, as those releases were built
+          if [ -f rust-toolchain.toml ]; then "$HOME/.cargo/bin/rustup" toolchain install
+          else "$HOME/.cargo/bin/rustup" default stable; fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:

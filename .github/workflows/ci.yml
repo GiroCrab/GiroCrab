@@ -345,7 +345,8 @@ jobs:
           path: |
             GiroCrabApp/GiroCrabCore.xcframework
             GiroCrabApp/Sources/GiroCrabCore
-          key: xcf-macos-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
+          # rust-toolchain.toml: a new compiler builds the framework anew
+          key: xcf-macos-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
       - if: needs.changes.outputs.swift == 'true' && (steps.xcf-cache.outputs.cache-hit != 'true' || needs.changes.outputs.rust == 'true')
         run: rustup toolchain install  # version: rust-toolchain.toml
       - if: needs.changes.outputs.swift == 'true' && (steps.xcf-cache.outputs.cache-hit != 'true' || needs.changes.outputs.rust == 'true')
