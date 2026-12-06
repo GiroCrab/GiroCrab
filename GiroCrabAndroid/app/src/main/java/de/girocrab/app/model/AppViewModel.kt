@@ -12,6 +12,10 @@ import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
 import de.girocrab.app.security.TransferStep
 import de.girocrab.app.security.TransferUnknown
+import de.girocrab.app.security.SyncChallenge
+import de.girocrab.app.security.SyncRun
+import de.girocrab.app.security.SyncStep
+import de.girocrab.app.security.SyncSummary
 import de.girocrab.app.ui.screens.SepaTransferDraft
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -58,6 +62,21 @@ data class AppUiState(
      * solange nichts gelesen wurde. Sie stehen nicht im Speicherabzug.
      */
     val bankConnections: List<BankConnection> = emptyList(),
+    /**
+     * Der laufende Abruf (Stufe 3.2): Bank-Roundtrip, TAN-Warten oder eine Frage während des
+     * Abrufs. Getrennt von [saving], weil ein Abruf auch auf eine Freigabe in der Bank-App wartet.
+     */
+    val syncBusy: Boolean = false,
+    /** Der Zugang, für den die Oberfläche die PIN abfragt; null = kein Dialog. */
+    val syncPinFor: BankConnection? = null,
+    /** Die Bank will einen Code, eine Freigabe in ihrer App oder eine Weiterleitung. */
+    val syncChallenge: SyncChallenge? = null,
+    /** Die Anmeldung ist durch: eine Frage gilt jetzt einem Auftrag, den man auslassen darf. */
+    val syncFetching: Boolean = false,
+    /** Eine Zeile zum letzten Abruf, aus den Zahlen des Kerns ([SyncSummary.notice]). */
+    val syncNotice: String? = null,
+    /** Teile des Abrufs, die nicht gelaufen sind — sichtbar, nicht nur im Log. */
+    val syncWarnings: List<String> = emptyList(),
     val fintsProductId: String = "",
     /**
      * The rule draft's matches as the core reports them (`preview_rule`, at most
@@ -273,6 +292,7 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
         // it, and let no late answer of it land in the fresh state (#2311 review). Closing is not a
         // cancellation — the bank is told nothing here.
         retireTransfer()
+        retireSync()
         // Order matters: the handle has to go before the state, because closing fails when the
         // core no longer answers and the lock must not depend on it. The vault file is replaced by
         // "Wiederherstellen" right after this call — an open handle would still hold it.
@@ -320,6 +340,7 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
     override fun onCleared() {
         cleared = true
         retireTransfer()
+        retireSync()
         closeOwnVault()
         super.onCleared()
     }
@@ -1238,6 +1259,253 @@ class AppViewModel(private val core: CoreBridge = DefaultCoreBridge()) : ViewMod
 
     /** Speicherabzug und Bankliste aus einem Lesevorgang — sie gehören zusammen. */
     private class BankLists(val snapshot: VaultSnapshot, val connections: List<BankConnection>)
+
+    // ---------------------------------------------------------------------------------------
+    // Bankabruf über den Kern (Stufe 3.2). Der Kern führt die Zustandsmaschine
+    // (`begin_sync` → `start` → `submit_code`/`poll`/`skip`), holt Konten und Buchungen und
+    // speichert sie; die App zeigt nur die Schritte und liest danach Speicherabzug und Bankliste
+    // aus einem Lesevorgang neu. Nichts davon rechnet in Kotlin nach.
+    // ---------------------------------------------------------------------------------------
+
+    private var activeSync: SyncRun? = null
+
+    /**
+     * Zählt bei jedem Start, bei einer Sperre und beim Abbau hoch. Eine späte Antwort eines älteren
+     * Laufs findet damit keinen offenen Abruf und schreibt nichts in den frischen Zustand.
+     */
+    private var syncGeneration = 0
+
+    /** Der laufende Abruf; die Tests warten darauf wie auf [lastWrite]. */
+    var lastSync: Job? = null
+
+    /** Öffnet die PIN-Abfrage für einen Zugang. Die PIN geht je Lauf an die Bank, nicht in den Tresor. */
+    fun requestSync(connection: BankConnection) {
+        if (activeSync != null) {
+            _state.update { it.copy(error = "Es läuft bereits ein Abruf.") }
+            return
+        }
+        _state.update {
+            it.copy(syncPinFor = connection, syncNotice = null, syncWarnings = emptyList(), error = null)
+        }
+    }
+
+    fun dismissSyncPrompt() = _state.update { it.copy(syncPinFor = null) }
+
+    /**
+     * Fährt den Abruf für einen Zugang. Eine leere [pin] heißt „die im Tresor gespeicherte PIN" —
+     * der Kern nimmt sie aus `pin_key`; die App speichert keine PIN und zeigt sie nicht an.
+     */
+    fun startSync(connectionId: Long, pin: String) {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update {
+                it.copy(syncPinFor = null, error = "Ein Abruf braucht einen offenen Tresor.")
+            }
+            return
+        }
+        // `syncBusy` allein reicht nicht: während einer Code-Eingabe oder einer Freigabe in der
+        // Bank-App ist der Lauf offen, ohne dass die App beschäftigt ist.
+        if (activeSync != null) {
+            _state.update { it.copy(syncPinFor = null, error = "Es läuft bereits ein Abruf.") }
+            return
+        }
+        _state.update {
+            it.copy(
+                syncBusy = true,
+                syncPinFor = null,
+                error = null,
+                syncChallenge = null,
+                syncFetching = false,
+                syncNotice = null,
+                syncWarnings = emptyList(),
+            )
+        }
+        val generation = ++syncGeneration
+        lastSync = viewModelScope.launch {
+            try {
+                val run = withContext(Dispatchers.IO) { vault.beginSync(connectionId, pin, demo = false) }
+                activeSync = run
+                driveSync(run, run.start(), vault, generation)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == syncGeneration) failSync(e)
+            }
+        }
+    }
+
+    /** Der Code (SMS/TAN) oder die eingefügte Weiterleitung, den der Nutzer getippt hat. */
+    fun submitSyncCode(code: String) {
+        val run = activeSync ?: return
+        if (code.isBlank()) return
+        _state.update { it.copy(syncBusy = true, error = null) }
+        val generation = syncGeneration
+        lastSync = viewModelScope.launch {
+            try {
+                driveSync(run, run.submitCode(code), ownVault, generation)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == syncGeneration) failSync(e)
+            }
+        }
+    }
+
+    /**
+     * Lässt den Auftrag aus, für den die Bank eine TAN will (#1730): der Rest wird abgerufen und
+     * gespeichert, der Auftrag erscheint als Warnung. Eine Anmeldefrage lässt sich nicht auslassen —
+     * der Kern lehnt das ab, deshalb fragt die Oberfläche nur, solange [syncFetching] gilt.
+     */
+    fun skipSyncOrder() {
+        val run = activeSync ?: return
+        if (!_state.value.syncFetching) return
+        _state.update { it.copy(syncBusy = true, error = null) }
+        val generation = syncGeneration
+        lastSync = viewModelScope.launch {
+            try {
+                driveSync(run, run.skip(), ownVault, generation)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == syncGeneration) failSync(e)
+            }
+        }
+    }
+
+    /** Bricht den Abruf ab: der Kern setzt sein Abbruchzeichen und schließt den Bankdialog. */
+    fun cancelSync() {
+        val run = activeSync ?: return
+        val generation = syncGeneration
+        lastSync = viewModelScope.launch {
+            try {
+                run.cancel()
+                closeSync()
+                if (generation != syncGeneration) return@launch
+                _state.update {
+                    it.copy(
+                        syncBusy = false,
+                        syncChallenge = null,
+                        syncFetching = false,
+                        syncNotice = "Abruf abgebrochen — gespeichert ist nur, was die Bank bereits geliefert hat.",
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == syncGeneration) failSync(e)
+            }
+        }
+    }
+
+    /** Schließt nur die Meldung, ohne einen laufenden Abruf anzufassen. */
+    fun dismissSyncNotice() = _state.update { it.copy(syncNotice = null, syncWarnings = emptyList()) }
+
+    /**
+     * Läuft die Zustandsmaschine des Kerns ab, bis etwas zu sehen ist. Freigaben in der Bank-App und
+     * längere Downloads warten von selbst weiter, statt den Nutzer etwas tun zu lassen.
+     */
+    private suspend fun driveSync(run: SyncRun, first: SyncStep, vault: OwnVault?, generation: Int) {
+        var step = first
+        while (true) {
+            if (generation != syncGeneration) return
+            when (val current = step) {
+                is SyncStep.NeedsChallenge -> {
+                    _state.update {
+                        it.copy(
+                            syncChallenge = current.challenge,
+                            syncFetching = run.isFetching(),
+                            // Ein Code wartet auf den Nutzer; eine Freigabe in der Bank-App nicht.
+                            syncBusy = current.challenge.kind == ChallengeKind.PUSH ||
+                                current.challenge.kind == ChallengeKind.PROGRESS,
+                        )
+                    }
+                    if (current.challenge.kind != ChallengeKind.PUSH &&
+                        current.challenge.kind != ChallengeKind.PROGRESS
+                    ) {
+                        return
+                    }
+                    step = pollUntilAnswered(run, current.challenge)
+                }
+                is SyncStep.StillWaiting -> {
+                    _state.update {
+                        it.copy(
+                            syncChallenge = current.challenge,
+                            syncFetching = run.isFetching(),
+                            syncBusy = true,
+                        )
+                    }
+                    step = pollUntilAnswered(run, current.challenge)
+                }
+                is SyncStep.Finished -> {
+                    finishSync(current.summary, vault)
+                    return
+                }
+            }
+        }
+    }
+
+    /** Wartet den Takt ab, den die Bank nennt, und fragt, bis die Antwort nicht mehr „wartet" ist. */
+    private suspend fun pollUntilAnswered(run: SyncRun, challenge: SyncChallenge): SyncStep {
+        val interval = challenge.pollIntervalSeconds.coerceIn(1, 30) * 1_000L
+        val expiresAt = challenge.expiresInSeconds?.let { System.currentTimeMillis() + it * 1_000L }
+        while (true) {
+            delay(interval)
+            // Erst fragen, dann auf die Uhr sehen: die letzte Antwort des Kerns entscheidet, ob die
+            // Freigabe kam. Ein Ablaufen davor hieße „neu starten", obwohl der Abruf schon lief.
+            val step = run.poll()
+            if (step !is SyncStep.StillWaiting) return step
+            if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
+                throw IllegalStateException("Die Freigabe ist abgelaufen. Bitte den Abruf neu starten.")
+            }
+            _state.update { it.copy(syncChallenge = step.challenge, syncFetching = run.isFetching()) }
+        }
+    }
+
+    private suspend fun finishSync(summary: SyncSummary, vault: OwnVault?) {
+        closeSync()
+        _state.update {
+            it.copy(
+                syncBusy = false,
+                syncChallenge = null,
+                syncFetching = false,
+                // Die Meldung ist die Meldung des Kerns, nicht eine eigene Zählung.
+                syncNotice = summary.notice(),
+                syncWarnings = summary.warnings + summary.hints,
+            )
+        }
+        // Der Abruf hat Konten und Buchungen geschrieben: Speicherabzug und Bankliste (letzter
+        // Abruf) gehören zusammen und kommen aus einem Lesevorgang.
+        if (vault != null) runBankWrite("Abruf laden", vault) { }
+    }
+
+    private fun failSync(e: Throwable) {
+        closeSync()
+        _state.update {
+            it.copy(
+                syncBusy = false,
+                syncChallenge = null,
+                syncFetching = false,
+                error = errorText("Abruf", e),
+            )
+        }
+    }
+
+    private fun closeSync() {
+        runCatching { activeSync?.close() }
+        activeSync = null
+    }
+
+    /**
+     * Gibt den laufenden Abruf ohne Frage an die Bank auf: eine Sperre oder ein toter ViewModel darf
+     * keinen Abbruch melden, den er nie erhalten hat. Der Generationswechsel macht jede späte Antwort
+     * dieses Laufs wirkungslos, der abgebrochene Job beendet die Warteschleife.
+     */
+    private fun retireSync() {
+        syncGeneration++
+        lastSync?.cancel()
+        lastSync = null
+        closeSync()
+    }
 
     fun setOwnFintsId(own: Boolean) = _state.update { it.copy(useOwnFintsId = own) }
     fun setFintsProductId(id: String) = _state.update { it.copy(fintsProductId = id.trim()) }

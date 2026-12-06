@@ -503,6 +503,15 @@ fun GiroCrabRoot(
                             onOpenCategories = { dialog = ManagementDialog.Categories },
                             onAddBank = { dialog = ManagementDialog.AddBank },
                             onDeleteBank = vm::deleteBankConnection,
+                            onSyncBank = vm::requestSync,
+                            onStartSync = vm::startSync,
+                            onSyncCode = vm::submitSyncCode,
+                            onSkipSyncOrder = vm::skipSyncOrder,
+                            onCancelSync = vm::cancelSync,
+                            onDismissSync = {
+                                vm.dismissSyncPrompt()
+                                vm.dismissSyncNotice()
+                            },
                             onOpenPortfolio = { tab = MainTab.Portfolio },
                         )
                     }
