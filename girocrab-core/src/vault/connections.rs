@@ -272,6 +272,10 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         "UPDATE OR IGNORE loan_terms SET account_id = ?1 WHERE account_id = ?2",
         params![keep, dup],
     )?;
+    conn.execute(
+        "UPDATE OR IGNORE loan_conditions SET account_id = ?1 WHERE account_id = ?2",
+        params![keep, dup],
+    )?;
     let keep_has_holdings: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM holdings WHERE account_id = ?1)",
         [keep],
@@ -1268,6 +1272,11 @@ mod tests {
                 [dup_acc],
             )
             .unwrap();
+            db.execute(
+                "INSERT INTO loan_conditions(account_id, payment_cents, updated_ms) VALUES (?1, 90000, 5)",
+                [dup_acc],
+            )
+            .unwrap();
         }
         assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
         let db = v.db().unwrap();
@@ -1298,6 +1307,13 @@ mod tests {
                 left
             ),
             1
+        );
+        assert_eq!(
+            one(
+                "SELECT payment_cents FROM loan_conditions WHERE account_id = ?1",
+                left
+            ),
+            90000
         );
     }
 

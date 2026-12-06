@@ -1,13 +1,17 @@
 //! Terms of a loan account (#2247): rate, initial repayment rate or monthly payment, end of the
 //! fixed-rate period. Kept in their own table, not in `loan_terms`: a row there makes an account a
 //! manual loan whose balance GiroCrab computes (`is_manual_loan`), which a bank loan must not be.
+//! When vaults are merged, the row of an account with the newer `updated_ms` wins (`merge_attached`).
 
 use rusqlite::{Connection, OptionalExtension, params};
+
+use std::collections::HashMap;
 
 use super::{MAX_RATE_PPM, is_manual_loan, load_setup};
 use crate::dates::{now_ms, parse_iso};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
+use crate::schema::has_table;
 use crate::vault::Vault;
 
 pub(crate) const SCHEMA: &str = "
@@ -175,6 +179,52 @@ impl Vault {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Takes over the terms of an attached vault (`other`): per account the row with the newer
+/// `updated_ms` wins; equal stamps keep the own row. A cleared row (all `NULL`) travels too.
+pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> CoreResult<()> {
+    if !has_table(conn, "other", "loan_conditions")? {
+        return Ok(());
+    }
+    type Row = (
+        i64,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+        i64,
+    );
+    let rows: Vec<Row> = conn
+        .prepare(
+            "SELECT account_id, interest_rate_ppm, repayment_rate_ppm, payment_cents, fixed_until, updated_ms
+             FROM other.loan_conditions",
+        )?
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    for (oid, rate, repay, payment, fixed, stamp) in rows {
+        if let Some(id) = acc_map.get(&oid) {
+            conn.execute(
+                "INSERT INTO loan_conditions(account_id, interest_rate_ppm, repayment_rate_ppm, payment_cents, fixed_until, updated_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(account_id) DO UPDATE SET interest_rate_ppm = excluded.interest_rate_ppm,
+                     repayment_rate_ppm = excluded.repayment_rate_ppm, payment_cents = excluded.payment_cents,
+                     fixed_until = excluded.fixed_until, updated_ms = excluded.updated_ms
+                 WHERE excluded.updated_ms > loan_conditions.updated_ms",
+                params![id, rate, repay, payment, fixed, stamp],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
