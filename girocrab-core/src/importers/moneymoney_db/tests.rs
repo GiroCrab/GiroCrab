@@ -3314,6 +3314,79 @@ fn brand_banks_with_pseudo_bank_code_map_to_their_connector() {
     }
 }
 
+/// Banks without FinTS that GiroCrab reaches through their own login (#2695):
+/// by the bank code the bank search routes, else by a brand name of the bank
+/// search (no bank code, or one shared with other brands).
+#[test]
+fn own_logins_are_recognised_by_bank_code_or_brand_name() {
+    for (code, name, kind) in [
+        ("20120700", "Hanseatic Bank", ConnectorKind::HanseaticBank),
+        ("50025000", "Stellantis Bank", ConnectorKind::OpelDirektbank),
+        ("37021548", "Ford Bank", ConnectorKind::FordMoney),
+        ("25410200", "BHW Bausparkasse", ConnectorKind::Bhw),
+        ("50021120", "FIL Fondsbank", ConnectorKind::Ffb),
+        ("50012800", "Alte Leipziger", ConnectorKind::AlteLeipziger),
+        (
+            "62220000",
+            "Schwäbisch Hall",
+            ConnectorKind::SchwaebischHall,
+        ),
+        // Solaris holds the accounts of many brands
+        ("11010100", "Kontist", ConnectorKind::Kontist),
+        ("", "finpension", ConnectorKind::Finpension),
+        ("", "Lufthansa AirPlus", ConnectorKind::AirPlus),
+        ("", "BW-Bank Kreditkarte", ConnectorKind::BwBankCard),
+        ("", "Advanzia Bank", ConnectorKind::Advanzia),
+        ("", "Opel Bank", ConnectorKind::OpelDirektbank),
+        ("", "Volkswagen Bank", ConnectorKind::VolkswagenBank),
+        ("", "Go & Grow", ConnectorKind::GoAndGrow),
+    ] {
+        assert_eq!(connector_for(code, name), Some(kind), "{code} {name}");
+    }
+}
+
+/// A product word or a namesake is no brand: such a login stays without a
+/// connector rather than getting a wrong one (#2695).
+#[test]
+fn product_words_and_namesakes_get_no_own_login() {
+    for (code, name) in [
+        ("", "Tagesgeld"),
+        ("", "Mastercard"),
+        ("", "Geschäftskonto"),
+        ("", "Bausparen"),
+        ("11010100", "Solaris"),
+        // the Austrian easybank is another bank (#2256)
+        ("", "easybank"),
+        ("", "Sparkasse Schwäbisch Hall-Crailsheim"),
+        ("", "Bitcoin"),
+    ] {
+        assert_eq!(connector_for(code, name), None, "{code} {name}");
+    }
+}
+
+/// The preview offers such a login instead of "Nicht verfügbar" (#2695);
+/// PSD2 stays the alternative where the catalogue has the bank.
+#[test]
+fn own_logins_without_fints_are_offered_in_the_preview() {
+    let extra = "
+INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, systemid, local_storage) VALUES
+  (10, 'DE', '20120700', 'kunde', '', 'GEHEIM-10', 'Hanseatic Bank', 'SYS', 'LS'),
+  (11, 'DE', '11010100', 'max@example.com', '', 'GEHEIM-11', 'Kontist', 'SYS', 'LS');
+INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, bic, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) VALUES
+  (10, 10, '', '', 0, '', '', 'EUR', 'GenialCard', 'Max Mustermann', 0, 0, 10, 0, 1, 'GEHEIM'),
+  (11, 11, '', '', 0, '', '', 'EUR', 'Geschäftskonto', 'Max Mustermann', 0, 0, 11, 0, 1, 'GEHEIM');
+";
+    let p = vault()
+        .preview_moneymoney_database(fake_db_with(false, extra), PW.into(), None)
+        .unwrap();
+    let keys = |id: i64| -> Vec<String> {
+        let b = p.banks.iter().find(|b| b.mm_id == id).unwrap();
+        b.connection_options.iter().map(|o| o.key.clone()).collect()
+    };
+    assert_eq!(keys(10), ["hanseatic", "enablebanking:DE:Hanseatic Bank"]);
+    assert_eq!(keys(11), ["kontist"]);
+}
+
 /// A quirion login gets the quirion connector, and its first fetch takes over
 /// the imported clearing account (same IBAN) and depot (the only one without an
 /// IBAN) instead of adding them a second time.
