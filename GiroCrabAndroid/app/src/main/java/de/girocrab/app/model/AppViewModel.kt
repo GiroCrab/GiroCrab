@@ -361,6 +361,60 @@ class AppViewModel(
     }
 
     /**
+     * Writes a password-protected copy of the own vault (#2687).
+     *
+     * The encryption is the core's (`Vault::write_backup`), the same format the desktop clients
+     * write: only that way does the file open on another device with this password. A plain copy of
+     * the vault file is keyed by this device's Keystore key and is worthless once the device is gone.
+     *
+     * Runs off the caller's thread (PBKDF2 plus a full database copy are not instant). [onDone]
+     * arrives on Main with null on success, else the message for the dialog. The [Job] lets a test
+     * wait for the work instead of sleeping.
+     */
+    fun writeBackup(destPath: String, password: String, onDone: (String?) -> Unit): Job? {
+        val vault = ownVault ?: run {
+            onDone("Kein Tresor geöffnet — Sicherung nicht erstellt.")
+            return null
+        }
+        return viewModelScope.launch {
+            val problem = withContext(Dispatchers.IO) {
+                try {
+                    vault.writeBackup(destPath, password)
+                    null
+                } catch (e: Exception) {
+                    "Sicherung nicht erstellt (${e.javaClass.simpleName}: ${e.message})."
+                }
+            }
+            onDone(problem)
+        }
+    }
+
+    /**
+     * Replaces the open vault's contents with a backup (#2687) — `Vault::restore_backup`, the call
+     * the desktop clients make. A wrong password changes nothing; a raw copy over the vault file
+     * would instead leave it unreadable with no way back.
+     *
+     * The caller locks afterwards so the next unlock reads the restored data.
+     */
+    fun restoreBackup(backupPath: String, password: String, onDone: (String?) -> Unit): Job? {
+        val vault = ownVault ?: run {
+            onDone("Kein Tresor geöffnet — Wiederherstellen nicht möglich.")
+            return null
+        }
+        return viewModelScope.launch {
+            val problem = withContext(Dispatchers.IO) {
+                try {
+                    vault.restoreBackup(backupPath, password)
+                    null
+                } catch (e: Exception) {
+                    "Sicherung ließ sich nicht einspielen (${e.javaClass.simpleName}: ${e.message})."
+                }
+            }
+            onDone(problem)
+        }
+    }
+
+    /**
      * Closes the handle without touching the state: a close that fails cannot be shown anywhere
      * (the screen it belonged to is already gone) and must not keep the lock from happening.
      */

@@ -5,6 +5,7 @@ import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
 import java.time.LocalDate
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -36,8 +37,22 @@ class AppViewModelWriteTest {
 
         override val accountCount: Int get() = 0
         override val accountNames: List<String> get() = emptyList()
-        override fun writeBackup(destPath: String, password: String) = Unit
-        override fun restoreBackup(backupPath: String, password: String) = Unit
+        var backupPath: String? = null
+        var backupPassword: String? = null
+        var restorePath: String? = null
+        var restorePassword: String? = null
+
+        override fun writeBackup(destPath: String, password: String) {
+            if (failOn == "writeBackup") throw IllegalStateException("Schreibfehler im Test")
+            backupPath = destPath
+            backupPassword = password
+        }
+
+        override fun restoreBackup(backupPath: String, password: String) {
+            if (failOn == "restoreBackup") throw IllegalArgumentException("falsches Passwort")
+            restorePath = backupPath
+            restorePassword = password
+        }
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =
             throw UnsupportedOperationException("Überweisungen laufen hier nicht über den Kern")
@@ -234,6 +249,66 @@ class AppViewModelWriteTest {
             listOf("setTransactionCategory(7, 3)", "createTag(Spende, #00FF00)"),
             vault.calls,
         )
+    }
+
+    /** #2687: the password has to reach the core, otherwise the file is not protected by it. */
+    @Test
+    fun aBackupGoesThroughTheCoreWithThePassword() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        var done = false
+        var message: String? = "not called"
+        runBlocking {
+            vm.writeBackup("/tmp/sicherung.girocrab-backup", "geheim1234") { m -> done = true; message = m }?.join()
+        }
+
+        assertTrue("the callback must arrive", done)
+        assertNull("a successful write reports no problem", message)
+        assertEquals("/tmp/sicherung.girocrab-backup", vault.backupPath)
+        assertEquals("geheim1234", vault.backupPassword)
+    }
+
+    @Test
+    fun aFailedBackupReportsTheCoresReason() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(failOn = "writeBackup")
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        var message: String? = null
+        runBlocking { vm.writeBackup("/tmp/x", "geheim1234") { message = it }?.join() }
+
+        // A local val: `message` is assigned inside the callback, so it cannot be smart-cast.
+        val text = message
+        assertNotNull("a failed backup must not stay silent", text)
+        assertTrue("unexpected message: $text", text!!.contains("Sicherung nicht erstellt"))
+        assertTrue("the core's reason belongs in the message: $text", text.contains("Schreibfehler im Test"))
+    }
+
+    @Test
+    fun restoringNeedsAnOpenVaultAndSaysSo() {
+        val vm = AppViewModel()
+
+        var message: String? = null
+        val job = vm.restoreBackup("/tmp/x", "geheim1234") { message = it }
+
+        assertNull("nothing to run without a vault", job)
+        assertTrue("unexpected message: $message", message!!.contains("Kein Tresor geöffnet"))
+    }
+
+    @Test
+    fun aRestoreHandsThePasswordToTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        var message: String? = "not called"
+        runBlocking { vm.restoreBackup("/tmp/sicherung.girocrab-backup", "geheim1234") { message = it }?.join() }
+
+        assertNull("a successful restore reports no problem", message)
+        assertEquals("/tmp/sicherung.girocrab-backup", vault.restorePath)
+        assertEquals("geheim1234", vault.restorePassword)
     }
 
     private fun booking(id: String = "7", categoryId: String? = null, checked: Boolean = true) = Booking(

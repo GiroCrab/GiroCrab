@@ -555,7 +555,7 @@ fun SettingsScreen(
     onTogglePrivacy: () -> Unit,
     onUseOwnFintsId: (Boolean) -> Unit,
     onFintsProductId: (String) -> Unit,
-    onExportBackup: () -> Unit,
+    onExportBackup: (String) -> Unit,
     onRestoreBackup: () -> Unit,
     onOpenRules: () -> Unit,
     onOpenTags: () -> Unit,
@@ -570,6 +570,8 @@ fun SettingsScreen(
     vaultNames: List<String> = listOf("Haupttresor"),
     activeVault: String = vaultNames.firstOrNull() ?: "Haupttresor",
     verifiedAnnouncements: List<Announcement> = state.data.announcements,
+    /** True while the core writes or reads a backup; the section shows it instead of a progress lie. */
+    backupBusy: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -745,7 +747,10 @@ fun SettingsScreen(
         SettingsSection("Verschlüsseltes Backup") {
             var backupPw by rememberSaveable { mutableStateOf("") }
             val pwOk = backupPw.length >= 8
-            Text("Der Tresor wird unverändert (weiterhin verschlüsselt) exportiert.", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "Die Sicherung wird mit diesem Passwort verschlüsselt (Format der Desktop-App) und lässt sich auf einem anderen Gerät damit öffnen.",
+                style = MaterialTheme.typography.bodySmall,
+            )
             OutlinedTextField(
                 backupPw, { backupPw = it }, label = { Text("Backup-Passwort (mind. 8 Zeichen)") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), isError = backupPw.isNotEmpty() && !pwOk,
@@ -755,9 +760,14 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Password },
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onExportBackup, enabled = !state.demoActive && pwOk) { Text("Exportieren") }
-                OutlinedButton(onClick = onRestoreBackup, enabled = !state.demoActive) { Text("Wiederherstellen") }
+                Button(onClick = { onExportBackup(backupPw) }, enabled = !state.demoActive && pwOk && !backupBusy) {
+                    Text("Exportieren")
+                }
+                OutlinedButton(onClick = onRestoreBackup, enabled = !state.demoActive && !backupBusy) {
+                    Text("Wiederherstellen")
+                }
             }
+            if (backupBusy) Text("Sicherung läuft …", style = MaterialTheme.typography.bodySmall)
             Text("Hinweis: Beim Wiederherstellen auf einem neuen Gerät werden Geräteeinstellungen (Privatsphäre, FinTS-ID, Sync-Ordner) nicht übernommen und müssen neu gesetzt werden.", style = MaterialTheme.typography.bodySmall)
             if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
         }
