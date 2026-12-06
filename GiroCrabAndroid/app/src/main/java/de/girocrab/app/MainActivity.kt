@@ -495,6 +495,8 @@ fun GiroCrabRoot(
                             onTogglePrivacy = vm::togglePrivacy,
                             onUseOwnFintsId = vm::setOwnFintsId,
                             onFintsProductId = vm::setFintsProductId,
+                            onSaveSetting = vm::setVaultSetting,
+                            onRevealSetting = vm::revealSetting,
                             onExportBackup = onExportBackup,
                             onRestoreBackup = onRestoreBackup,
                             onOpenRules = { dialog = ManagementDialog.Rules },

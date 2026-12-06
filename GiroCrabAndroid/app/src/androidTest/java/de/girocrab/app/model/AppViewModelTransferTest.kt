@@ -398,6 +398,15 @@ class AppViewModelTransferTest {
             return VaultSnapshot()
         }
 
+        // Einstellungen haben ihren eigenen Test (`AppViewModelWriteTest`); hier ist der Katalog
+        // leer, damit das Lesen beim Öffnen des Tresors keinen Fehler setzt.
+        override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> = emptyList()
+        override fun getSetting(key: String): String? = null
+        override fun setSetting(key: String, value: String) = Unit
+        override fun fintsProductIdMode(): String = ""
+        override fun setFintsProductIdMode(mode: String) = Unit
+        override fun fintsProductIdSource(): String = ""
+
         private inner class Run : TransferRun {
             private fun next(): TransferStep =
                 steps.getOrElse(index++) { throw IllegalStateException("der Test hat keinen Schritt mehr") }

@@ -48,6 +48,15 @@ class AppViewModelRuleTest {
             throw UnsupportedOperationException("Überweisungen laufen hier nicht über den Kern")
 
         override fun checkpoint() = Unit
+
+        // Einstellungen haben ihren eigenen Test (`AppViewModelWriteTest`); hier ist der Katalog
+        // leer, damit das Lesen beim Öffnen des Tresors keinen Fehler setzt.
+        override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> = emptyList()
+        override fun getSetting(key: String): String? = null
+        override fun setSetting(key: String, value: String) = Unit
+        override fun fintsProductIdMode(): String = ""
+        override fun setFintsProductIdMode(mode: String) = Unit
+        override fun fintsProductIdSource(): String = ""
         override fun close() = Unit
         override fun seedDemoData(): Int = 0
 

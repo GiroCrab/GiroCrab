@@ -31,6 +31,20 @@ data class Account(
     val holder: String = "",
 )
 
+/** Eine Einstellung, wie der Kern sie führt (`SettingEntry`, `Vault::list_settings`). */
+data class VaultSetting(
+    val key: String,
+    val label: String,
+    val help: String,
+    /** Stabile (deutsche) Gruppen-Id; angezeigt wird [groupTitle]. */
+    val group: String,
+    val groupTitle: String,
+    /** Leer, wenn [isSecret] — dann liefert nur `getSetting` den Wert. */
+    val value: String,
+    val isSecret: Boolean,
+    val hasValue: Boolean,
+)
+
 data class SplitPart(
     val categoryId: String?,
     val amountCents: Long,
