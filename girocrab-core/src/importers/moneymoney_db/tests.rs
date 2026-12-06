@@ -2958,6 +2958,53 @@ INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, bic, 
 }
 
 #[test]
+fn ayvens_logins_are_recognised_by_name_or_bic() {
+    // #2665: a Dutch bank without a German bank code
+    for (code, name) in [
+        ("", "Ayvens Bank"),
+        ("", "LeasePlan Bank"),
+        ("", "Lease Plan Bank"),
+        ("LPLNNL2F", ""),
+        ("lplnnl2fxxx", "Tagesgeld"),
+    ] {
+        assert_eq!(
+            connector_for(code, name),
+            Some(ConnectorKind::AyvensBank),
+            "{code} {name}"
+        );
+    }
+    assert_eq!(connector_for("LPLN", ""), None); // too short for a BIC
+    assert_eq!(connector_for("INGBNL2A", "ING"), None);
+}
+
+#[test]
+fn ayvens_login_is_found_from_its_accounts() {
+    // #2665: a login whose name and code say nothing, found by the account's
+    // Dutch IBAN (bank part LPLN) or its BIC
+    let extra = "
+INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, systemid, local_storage) VALUES
+  (10, 'NL', '', 'sparer', '', 'GEHEIM-10', 'Tagesgeld', 'SYS', 'LS'),
+  (11, 'NL', '', 'sparer2', '', 'GEHEIM-11', 'Sparen', 'SYS', 'LS');
+INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, bic, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) VALUES
+  (10, 10, '', '', 0, 'NL79 LPLN 0123 4567 89', '', 'EUR', 'Tagesgeld', 'Max Mustermann', 0, 0, 10, 0, 1, 'GEHEIM'),
+  (11, 11, '', '', 0, '', 'LPLNNL2F', 'EUR', 'Sparkonto', 'Max Mustermann', 0, 0, 11, 0, 1, 'GEHEIM');
+";
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(fake_db_with(false, extra), PW.into(), None)
+        .unwrap();
+    for id in [10, 11] {
+        let b = p.banks.iter().find(|b| b.mm_id == id).unwrap();
+        assert_eq!(b.connector, Some(ConnectorKind::AyvensBank), "bank {id}");
+        assert_eq!(
+            b.connection_options.first().map(|o| o.key.as_str()),
+            Some("ayvens"),
+            "bank {id}"
+        );
+    }
+}
+
+#[test]
 fn asset_class_numbers_map_only_the_confirmed_axis() {
     for (number, asset_class, instrument) in [
         (1, Some(AssetClass::Equity), None),
