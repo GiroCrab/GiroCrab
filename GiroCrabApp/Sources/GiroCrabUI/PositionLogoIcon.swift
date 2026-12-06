@@ -2,7 +2,7 @@ import SwiftUI
 import GiroCrabCore
 
 /// The tile in front of a securities position (`docs/LOGOS_UI.md`): the logo of its ETF issuer or
-/// company when Einstellungen › Allgemein › Logos is on and the core knows the domain, else the
+/// company when Einstellungen › Darstellung › Logos is on and the core knows the domain, else the
 /// symbol of its class, so rows keep their grid while a logo is still loading. With logos off
 /// (no provider, or „Logos in der Depotansicht“ off) there is no tile at all: a plain table.
 struct PositionLogoIcon: View {

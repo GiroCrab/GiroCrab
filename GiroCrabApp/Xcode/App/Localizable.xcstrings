@@ -5338,6 +5338,28 @@
         }
       }
     },
+    "An: Das Symbol bleibt nach dem Fensterschließen sichtbar. Beenden per Rechtsklick › „GiroCrab beenden“. Aus: Kein Menüleistensymbol. Beim Fensterschließen gilt der Dock-Schalter." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On: The icon stays visible after you close the window. Right-click it and choose “Quit GiroCrab”. Off: No menu bar icon. The Dock switch determines what happens when you close the window."
+          }
+        }
+      }
+    },
+    "An: GiroCrab bleibt nach dem Schließen im Dock. Ein Klick öffnet das Fenster wieder. Aus: Bei aktiver Menüleiste läuft GiroCrab nur dort weiter. Sind beide Schalter aus, endet die App." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On: GiroCrab stays in the Dock after you close the window. Click the icon to reopen it. Off: With the menu bar enabled, GiroCrab keeps running there. With both switches off, the app quits."
+          }
+        }
+      }
+    },
     "Analyse" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6934,6 +6956,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "When off, the accounts of this group and its subgroups don’t count towards “Available” or the overview’s balance history – e.g. for business or children’s accounts."
+          }
+        }
+      }
+    },
+    "Ausgeschaltete Einträge werden bei der Erkennung übersprungen. Bearbeiten legt eine eigene Kopie an, die den eingebauten Eintrag ersetzt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disabled entries are skipped during recognition. Editing creates a custom copy that replaces the built-in entry."
           }
         }
       }
@@ -11841,6 +11874,17 @@
         }
       }
     },
+    "Der Anbieter liefert Logos für Händler, Banken und Wertpapiere. Er erhält nur die Website-Domain. Ohne Anbieter nutzt GiroCrab eingebaute Logos, Initialen oder Symbole." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The provider supplies logos for merchants, banks and securities. It receives only the website domain. Without a provider, GiroCrab uses included logos, initials or symbols."
+          }
+        }
+      }
+    },
     "Der Auftrag hat die Bank erreicht, aber die Antwort ist nicht eindeutig. Bitte zuerst im Online-Banking prüfen, ob der Dauerauftrag angelegt, geändert oder gelöscht wurde, bevor Sie es erneut versuchen.\n\nBank: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13640,6 +13684,17 @@
         }
       }
     },
+    "Diese App-Version enthält keine FinTS-Registrierung. Für echte FinTS-Abrufe brauchen Sie eine eigene Registrierungsnummer." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This build does not include a FinTS registration. Live FinTS connections require your own registration number."
+          }
+        }
+      }
+    },
     "Diese Bank verlangt für den Abruf eine Freigabe in der Banking-App, die ein Abruf im Hintergrund nicht geben kann. GiroCrab versucht den automatischen Abruf für diese Verbindung deshalb nur noch einmal am Tag; einen selbst gestarteten Abruf gib in der App frei." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14051,6 +14106,17 @@
         }
       }
     },
+    "Dock-Symbol nach Fensterschließen behalten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep Dock icon after closing the window"
+          }
+        }
+      }
+    },
     "Dokument auswählen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14404,6 +14470,17 @@
         }
       }
     },
+    "Du markierst Buchungen selbst als geprüft." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You mark transactions as reviewed yourself."
+          }
+        }
+      }
+    },
     "Du wählst gleich einen Ordner für die Dateien." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14602,6 +14679,17 @@
         }
       }
     },
+    "Eigene API-Zugänge, etwa für comdirect oder PayPal, richten Sie beim jeweiligen Bankzugang ein. Zugangsdaten liegen verschlüsselt im Tresor." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set up your own API credentials, for example for comdirect or PayPal, in the relevant bank connection. Credentials are encrypted in the vault."
+          }
+        }
+      }
+    },
     "Eigene Angabe" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14708,6 +14796,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Custom merchants come before the built-in ones. The counterparty is searched first; if several match there, the longest search word wins. A search word only matches as a whole word (also several words such as “sample shop”), regardless of case. The settings apply on all devices that sync via iCloud."
+          }
+        }
+      }
+    },
+    "Eigene Händler haben Vorrang. GiroCrab sucht zuerst im Zahlungspartner. Bei mehreren Treffern gewinnt das längste passende Suchwort. Mit iCloud-Abgleich gelten die Regeln auch auf anderen Geräten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Custom merchants take priority. GiroCrab checks the counterparty first. When several keywords match, the longest wins. With iCloud sync, the rules also apply on other devices."
           }
         }
       }
@@ -14917,6 +15016,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Select a document from the list to open its preview."
+          }
+        }
+      }
+    },
+    "Ein Klick markiert die Buchung sofort als geprüft. Beim Wechsel zu einem anderen Konto markiert GiroCrab auch alle übrigen ungelesenen Buchungen des vorherigen Kontos als geprüft, unabhängig von Zeitraum und Filtern." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clicking a transaction marks it as reviewed immediately. When you switch to another account, GiroCrab also marks all remaining unread transactions in the previous account as reviewed, regardless of the period and filters."
           }
         }
       }
@@ -15225,6 +15335,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Paste"
+          }
+        }
+      }
+    },
+    "Eingebaute Händler" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Built-in merchants"
           }
         }
       }
@@ -17846,6 +17967,17 @@
         }
       }
     },
+    "Für mehr als 90 Tage verlangen viele Banken eine TAN." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Many banks require a TAN for more than 90 days."
+          }
+        }
+      }
+    },
     "Für „Privacy URL“ und „Terms URL“ genügt z. B. https://girocrab.de oder https://github.com/GiroCrab/GiroCrab." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18749,6 +18881,17 @@
         }
       }
     },
+    "GiroCrab lädt Projektneuigkeiten ohne Tracking von GitHub. Sicherheitswarnungen bleiben auch bei ausgeschalteten Mitteilungen sichtbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GiroCrab downloads project news from GitHub without tracking. Security warnings remain visible when news is turned off."
+          }
+        }
+      }
+    },
     "GiroCrab läuft aus einer vorübergehenden Kopie. Bewegen Sie die App in den Ordner „Programme“ und starten Sie sie neu, damit der Pfad im Eintrag dauerhaft gilt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18756,6 +18899,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "GiroCrab is running from a temporary copy. Move the app to the Applications folder and restart it so the path in the entry stays valid."
+          }
+        }
+      }
+    },
+    "GiroCrab markiert eine einzelne ausgewählte Buchung nach der gewählten Wartezeit als geprüft. Wenn du mehrere Buchungen auswählst, greift diese Automatik nicht." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GiroCrab marks a single selected transaction as reviewed after the chosen delay. This does not happen when you select several transactions."
           }
         }
       }
@@ -18810,6 +18964,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "GiroCrab checks the existing documents for this bank connection again. Document types and manually chosen filing accounts may change. Existing booking links are preserved. Unlinked documents may be linked again, including links you previously removed."
+          }
+        }
+      }
+    },
+    "GiroCrab prüft nur ein leeres Formular. Daten aus der Zwischenablage bleiben auf dem Gerät. GiroCrab füllt Felder erst nach deiner Bestätigung aus." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GiroCrab checks only an empty form. Clipboard data stays on your device. GiroCrab fills in fields only after you confirm."
           }
         }
       }
@@ -21001,6 +21166,17 @@
         }
       }
     },
+    "In diesem Build ist die Update-Suche nicht verfügbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking for updates is unavailable in this build."
+          }
+        }
+      }
+    },
     "In diesem Zeitraum wurden keine wiederkehrenden Sparplan-Käufe erkannt. Sparplan-Ausführungen erscheinen hier, sobald das Depot sie liefert." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21151,6 +21327,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show Inspector (⌥⌘I)"
+          }
+        }
+      }
+    },
+    "Informationen zu %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Information about %@"
           }
         }
       }
@@ -21393,6 +21580,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Every hour"
+          }
+        }
+      }
+    },
+    "Jeder Balken zeigt einen Durchschnittssaldo. Bei „Automatisch“ richtet sich die Balkenbreite nach dem Zeitraum. Gestrichelte Linien markieren Jahreswechsel." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Each bar shows an average balance. “Automatic” chooses a bar width based on the time range. Dashed lines mark the start of a new year."
           }
         }
       }
@@ -23234,6 +23432,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Compact"
+          }
+        }
+      }
+    },
+    "Kompakt zeigt Details nur für die gewählte Buchung. Standard kürzt den Verwendungszweck. Großzügig zeigt mehr Details pro Zeile." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compact shows details only for the selected transaction. Standard shortens the transaction description. Spacious shows more detail per row."
+          }
+        }
+      }
+    },
+    "Kompakt zeigt Konten meist einzeilig. Großzügig ergänzt Bank und bei mehreren Kontoinhabern deren Initialen. Der Saldo bleibt in beiden Ansichten sichtbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compact usually shows accounts on one line. Spacious adds the bank and, for multiple account holders, their initials. Both views show the balance."
           }
         }
       }
@@ -26735,6 +26955,17 @@
         }
       }
     },
+    "Nach dem Fensterschließen bleibt GiroCrab im Dock. Bei aktiver Menüleiste läuft es auch mit ausgeschaltetem Dock-Symbol weiter." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GiroCrab stays in the Dock after you close its window. If the menu bar is enabled, GiroCrab keeps running with the Dock icon off."
+          }
+        }
+      }
+    },
     "Nach dieser Spalte sortieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -26742,6 +26973,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sort by this column"
+          }
+        }
+      }
+    },
+    "Nach einem Abruf kopiert GiroCrab Belege, Kontoauszüge und Postbox-Dokumente nach Konto und Jahr sortiert. Vorhandene Dateien bleiben erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After syncing, GiroCrab copies receipts, statements and mailbox documents into folders by account and year. Existing files are kept."
           }
         }
       }
@@ -27045,6 +27287,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Negative Amounts"
+          }
+        }
+      }
+    },
+    "Negative Beträge können neutral, rot oder kontrastreich dargestellt werden. Das Minuszeichen bleibt sichtbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Negative amounts can use a neutral, red or high-contrast color. The minus sign stays visible."
           }
         }
       }
@@ -29855,6 +30108,17 @@
         }
       }
     },
+    "PDF-Kopien sind unverschlüsselt, auch in iCloud Drive." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF copies are unencrypted, including in iCloud Drive."
+          }
+        }
+      }
+    },
     "PDF-Postbox abrufen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32420,6 +32684,17 @@
         }
       }
     },
+    "Schaltet durchscheinende Hintergründe aus. Die Bedienungshilfe des Systems hat Vorrang." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turns off translucent backgrounds. The system accessibility setting takes precedence."
+          }
+        }
+      }
+    },
     "Schiefer" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32471,6 +32746,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Close"
+          }
+        }
+      }
+    },
+    "Schließt du das Fenster, läuft GiroCrab weiter und bleibt im Dock. Ist die Menüleiste aktiv, läuft GiroCrab auch ohne diese Option weiter, dann nur dort." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When you close the window, GiroCrab keeps running and stays in the Dock. If the menu bar is enabled, GiroCrab keeps running even with this option off, but only in the menu bar."
           }
         }
       }
@@ -34296,6 +34582,17 @@
         }
       }
     },
+    "Suche zum Beispiel nach „Lebensmittel letzten Monat über 50 €“. Die Suche läuft auf diesem Gerät und nutzt Suchtext, Datum und Kategorienamen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Try searching for “groceries over €50 last month”. The search runs on this device and uses your query, the date and category names."
+          }
+        }
+      }
+    },
     "Suche:" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34396,6 +34693,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Search words"
+          }
+        }
+      }
+    },
+    "Suchwörter mit Komma trennen. GiroCrab sucht nach ganzen Wörtern oder Wortgruppen. Groß- und Kleinschreibung spielt keine Rolle." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Separate keywords with commas. GiroCrab matches whole words or phrases. Letter case does not matter."
           }
         }
       }
@@ -37022,6 +37330,17 @@
         }
       }
     },
+    "Verknüpfte Erstattungen senken die Ausgabe im Monat der ursprünglichen Buchung, wenn beide Konten in der Auswertung enthalten sind. Kontostände bleiben gleich." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Linked refunds reduce spending in the month of the original transaction when both accounts are included in the report. Balances stay the same."
+          }
+        }
+      }
+    },
     "Verknüpfte ursprüngliche Buchungen (%lld)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39153,6 +39472,17 @@
         }
       }
     },
+    "Wähle, ob nur Beträge oder auch Namen, Kontonummern und Verwendungszwecke verdeckt werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose whether to hide only amounts or also names, account numbers and transaction descriptions."
+          }
+        }
+      }
+    },
     "Wählen Sie den Ordner mit Datenbank und Kontoauszügen, damit auch die Kontoauszüge übernommen werden. Eine einzelne Datenbankdatei (.sqlite), etwa aus einem Backup, geht auch." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39361,6 +39691,28 @@
         }
       }
     },
+    "Zeigt Händlernamen und Logos anhand von Zahlungspartner und Verwendungszweck. Auswertungen bleiben gleich." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows merchant names and logos based on the counterparty and transaction description. Reports stay the same."
+          }
+        }
+      }
+    },
+    "Zeigt Kennzahlen und die Cashflow-Karte über den Buchungen. Diagramm und Budgets haben eigene Schalter." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows key figures and the cash flow card above transactions. The chart and budgets have separate switches."
+          }
+        }
+      }
+    },
     "Zeigt das GiroCrab-Symbol in der Menüleiste. Ein Klick öffnet ein Popover mit dem Kontostand eines gewählten Kontos oder der Gesamtsumme, ein Rechtsklick ein Menü. Bei gesperrtem Tresor oder bei aktivem „Beträge in der Menüleiste verdecken“ erscheinen weder Beträge noch Kontonamen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39389,6 +39741,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shows the balance after each booking and at the end of each day, to check it against the bank statement. For several accounts, the sum of the euro accounts without depots and loans. Within a day the order may differ from the bank's; the end-of-day balance is always exact. Can also be switched in the View menu."
+          }
+        }
+      }
+    },
+    "Zeigt den Saldo nach jeder Buchung und zum Tagesende. Bei mehreren Konten werden Euro-Konten ohne Depots und Darlehen summiert. Die Reihenfolge am selben Tag kann vom Kontoauszug abweichen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the balance after each transaction and at the end of the day. For multiple accounts, it totals euro accounts excluding investments and loans. Same-day transaction order can differ from the statement."
           }
         }
       }
@@ -41500,6 +41863,28 @@
         }
       }
     },
+    "Ändert die Farbe von Buchungsliste, Seitenleiste und Infobereich. Eigene Farben im Kopfbereich bleiben erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Changes the colors of the transaction list, sidebar and info pane. Custom header colors are preserved."
+          }
+        }
+      }
+    },
+    "Ändert die Schriftgröße in GiroCrab. Tastenkürzel: ⌘+, ⌘− und ⌘0." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Changes text size in GiroCrab. Shortcuts: ⌘+, ⌘− and ⌘0."
+          }
+        }
+      }
+    },
     "Änderung prüfen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -42376,6 +42761,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“Cancel import” discards everything – nothing is imported then."
+          }
+        }
+      }
+    },
+    "„Maximum“ lädt so weit zurück, wie die Bank es erlaubt. Die Auswahl gilt für neue Bankzugänge." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“Maximum” goes back as far as the bank allows. This setting applies to new bank connections."
           }
         }
       }

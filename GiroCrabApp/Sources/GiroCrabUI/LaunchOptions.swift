@@ -25,7 +25,8 @@ import Foundation
 ///               tags|tags-accounts|tag-filter|rule-tags|position-history|split|sync-run|sync-run-done
 ///                         (demo) open that sheet pre-filled with fictional data,
 ///                         for README / PR screenshots
-///  --demo-settings general|banks|groups|documents|security|external[:edit|:add|:remove|:select]
+///  --demo-settings general|appearance|banks|merchants|groups|documents|security|external|updates
+///                         Bank-Dialoge: banks:edit, banks:add, banks:remove, banks:select
 ///                         (demo) open the Settings window on that tab (`groups` opens the
 ///                         group editor sheet instead), optionally with
 ///                         the first bank's edit sheet or the "add bank" sheet;
