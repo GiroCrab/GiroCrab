@@ -2779,7 +2779,13 @@ export component MainWindow inherits Window {
         Text { text: "Farbe"; font-size: 11px; color: Theme.muted; }
         Swatches { colors: root.palette; choice <=> root.cat-color; }
         // #931, ADR 0003: the role from the core's list, applied at once
-        Text { text: "Rolle in Auswertungen"; font-size: 11px; color: Theme.muted; }
+        // names the row it writes to: the role applies at once, also while a new name is typed
+        Text {
+            text: root.cat-selected >= 0 && root.cat-selected < root.cat-rows.length
+                ? "Rolle in Auswertungen von „" + root.cat-rows[root.cat-selected].name + "“"
+                : "Rolle in Auswertungen";
+            font-size: 11px; color: Theme.muted; overflow: elide;
+        }
         ComboBox {
             model: root.cat-role-labels;
             current-index <=> root.cat-role-index;
