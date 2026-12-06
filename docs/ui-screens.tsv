@@ -26,6 +26,7 @@ settings	external	SettingsView.swift	--demo-settings external	macos!	-	1	Einstel
 sheet	split	PlanningUI.swift	--demo-sheet split	macos,ios,ipados	-	2	Umsatz aufteilen	window
 sheet	transfer	TransferSheetView.swift	--demo-sheet transfer	macos,ios,ipados	-	2	Überweisung	window
 sheet	new-category	NewCategoryDialog.swift	--demo-sheet category	macos,ios,ipados	-	2	Neue Unterkategorie	window
+sheet	category-manager	CategoryManager.swift	--demo-settings categories	macos,ios,ipados	-	2	Kategorien bearbeiten	window
 sheet	add-bank	AddBankAssistant.swift	--demo-sheet add-bank	macos,ios,ipados	-	2	Bank hinzufügen	window
 helper	command-palette	CommandPalette.swift	--demo-sheet palette	macos,ios,ipados	-	3	Befehlspalette	window
 helper	icon-color	AccountGroupsUI.swift	--demo-sheet icon-color	macos,ipados	-	3	Symbol & Farbe wählen	window

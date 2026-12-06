@@ -561,6 +561,9 @@ extension AppModel {
         id.flatMap { id in categories.first { $0.id == id }?.path }
     }
 
+    /// "Kategorien bearbeiten …": the category editor as a sheet of the main window (#2596).
+    func openCategoryManager() { showCategoryManager = true }
+
     func deleteCategory(_ id: Int64) {
         guard let vault else { return }
         runCore { try vault.deleteCategory(id: id) }
