@@ -146,19 +146,6 @@ fn expected_cash(
 /// amount. Only a unique candidate that no other transaction has claimed is
 /// linked, a tie stays unlinked. Returns the number of new links.
 pub(crate) fn link_cash_bookings(conn: &Connection) -> CoreResult<u32> {
-    let bitvavo_depot = crate::connectors::bitvavo::DEPOT;
-    // Both sides use Bitvavo's event ID, even when they were fetched separately.
-    let exact = conn.execute(
-        "UPDATE security_transactions AS s
-            SET cash_transaction_id = t.id
-           FROM accounts d, accounts a, transactions t
-          WHERE s.account_id = d.id AND d.external_ref = ?1
-            AND d.connection_id IS NOT NULL AND a.connection_id = d.connection_id
-            AND a.id != d.id AND a.deleted_ms IS NULL
-            AND t.account_id = a.id AND t.external_id = s.external_id AND t.deleted_ms IS NULL
-            AND s.deleted_ms IS NULL AND s.cash_transaction_id IS NULL",
-        [bitvavo_depot],
-    )? as u32;
     struct Row {
         id: i64,
         account_id: i64,
@@ -172,10 +159,9 @@ pub(crate) fn link_cash_bookings(conn: &Connection) -> CoreResult<u32> {
             "SELECT id, account_id, booking_date, settlement_date, currency, direction,
                     value_cents, fees_cents, taxes_cents, accrued_interest_cents
              FROM security_transactions
-             WHERE cash_transaction_id IS NULL AND deleted_ms IS NULL
-               AND account_id NOT IN (SELECT id FROM accounts WHERE external_ref = ?1)",
+             WHERE cash_transaction_id IS NULL AND deleted_ms IS NULL",
         )?;
-        let it = q.query_map([bitvavo_depot], |r| {
+        let it = q.query_map([], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, i64>(1)?,
@@ -209,7 +195,7 @@ pub(crate) fn link_cash_bookings(conn: &Connection) -> CoreResult<u32> {
         v
     };
     if rows.is_empty() {
-        return Ok(exact);
+        return Ok(0);
     }
     let mut cand = conn.prepare(
         "SELECT t.id FROM transactions t
@@ -241,7 +227,7 @@ pub(crate) fn link_cash_bookings(conn: &Connection) -> CoreResult<u32> {
             links.push((r.id, *only));
         }
     }
-    let mut n = exact;
+    let mut n = 0;
     for (sec, cash) in links {
         // two transactions fit the same booking: ambiguous, leave both open
         if claimed.get(&cash).copied().unwrap_or(0) == 1 {

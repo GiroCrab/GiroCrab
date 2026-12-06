@@ -347,9 +347,6 @@ pub struct Holding {
     pub profit_loss_purchase_cents: Option<i64>,
     #[uniffi(default = None)]
     pub profit_loss_purchase_rel: Option<f64>,
-    /// Exact cost of the remaining units when locally reconstructed from purchases.
-    #[uniffi(default = None)]
-    pub calculated_cost_cents: Option<i64>,
     /// Profit/loss against the previous day.
     #[uniffi(default = None)]
     pub profit_loss_prev_day_cents: Option<i64>,
@@ -1165,10 +1162,6 @@ pub struct DepotValuePoint {
     pub value_cents: i64,
     pub covered_depots: u32,
     pub total_depots: u32,
-    /// An end-of-day estimate from trades and market closes.
-    #[uniffi(default = false)]
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub reconstructed: bool,
 }
 
 /// An amount in one currency: what a category holds in currencies other than EUR (#1049).

@@ -5,28 +5,6 @@ import GiroCrabCore
 
 @MainActor
 final class DepotMetricsTests: XCTestCase {
-    func testReconstructedValueGapBreaksChartAndHasNoHoverValue() {
-        let points = [
-            DepotValuePoint(date: "2026-01-01", valueCents: 25_100, coveredDepots: 1, totalDepots: 1, reconstructed: true),
-            DepotValuePoint(date: "2026-01-02", valueCents: 0, coveredDepots: 0, totalDepots: 1, reconstructed: true),
-            DepotValuePoint(date: "2026-01-03", valueCents: 25_100, coveredDepots: 1, totalDepots: 1, reconstructed: true),
-            DepotValuePoint(date: "2026-01-04", valueCents: 25_100, coveredDepots: 1, totalDepots: 1)
-        ]
-        let segments = DepotValueHistory.segments(DepotValueHistory.drawn(points))
-        XCTAssertEqual(segments.map(\.isReconstructed), [true, true, false])
-        XCTAssertNil(DepotValueHistory.value(on: "2026-01-02", in: points))
-        XCTAssertNil(DepotValueHistory.change(of: points[3], since: points[0]))
-    }
-
-    func testPreciseCalculatedCostDrivesGain() throws {
-        var position = holding("BTC", qty: 0.006, price: 4_315_800, cost: 0)
-        position.valueCents = 25_899
-        position.calculatedCostCents = 25_000
-        let gain = try XCTUnwrap(HoldingFigures.gain(position, basis: .perUnit))
-        XCTAssertEqual(gain.cents, 899)
-        XCTAssertEqual(gain.costCents, 25_000)
-        XCTAssertFalse(gain.reported)
-    }
     private func holding(_ name: String, qty: Double = 10, price: Int64 = 10_000, cost: Int64 = 8_000,
                          prevValue: Int64? = nil, pl: Int64? = nil) -> Holding {
         Holding(isin: "ISIN-\(name)", wkn: "", name: name, quantity: qty, currentPriceCents: price,

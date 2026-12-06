@@ -2521,10 +2521,6 @@ fn english(de: &str) -> Option<&'static str> {
         "Rückvergütung" => "Rebate",
         "Staking-Ertrag" => "Staking reward",
         "Bitvavo-Transaktion" => "Bitvavo transaction",
-        "Realisierte GuV nach FIFO: {0}" => "Realized FIFO gain/loss: {0}",
-        "Realisierte GuV: Einstand nicht nachvollziehbar" => {
-            "Realized gain/loss: cost basis could not be reconciled"
-        }
         "Bitvavo: Depotbewertung konnte nicht abgerufen werden. Der bisherige Depotstand bleibt erhalten." => {
             "Bitvavo: Could not retrieve portfolio prices. The previous portfolio is retained."
         }

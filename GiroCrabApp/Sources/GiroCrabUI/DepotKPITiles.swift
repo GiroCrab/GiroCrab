@@ -76,7 +76,7 @@ enum DepotKPIs {
 
     /// Unrealized P&L and day change of the current holdings; distributions and costs of the period.
     static func securities(assets: [ClassifiedAsset], transactions: [SecurityTransaction], currency: String,
-                           periodTitle period: String, from: String?, to: String?, bitvavo: Bool = false) -> [DepotMetricTile] {
+                           periodTitle period: String, from: String?, to: String?) -> [DepotMetricTile] {
         let totals = SecurityActivityTotals.make(transactions, currency: currency, from: from, to: to)
         let unrealized = DepotMetrics.unrealized(assets)
         let day = DepotMetrics.dayChange(assets.map(\.holding))
@@ -89,8 +89,7 @@ enum DepotKPIs {
                 footnote: [String(localized: "Aktueller Bestand seit Einstand"),
                            unrealized.flatMap(DepotFormat.coverage),
                            (unrealized?.calculated ?? 0) > 0 ? String(localized: "teils berechnet") : nil].compactMap { $0 }.joined(separator: " · "),
-                missing: bitvavo ? String(localized: "Einstand aus der Historie nicht belegbar")
-                                 : String(localized: "Keine Einstandsdaten geliefert"),
+                missing: String(localized: "Keine Einstandsdaten geliefert"),
                 help: String(localized: "Bewertung des aktuellen Bestands gegenüber dem Einstand, nicht realisiert und unabhängig vom Zeitraum. Bankwert, sonst aus dem Einstandskurs berechnet.")),
             DepotMetricTile(
                 title: "Tagesveränderung",

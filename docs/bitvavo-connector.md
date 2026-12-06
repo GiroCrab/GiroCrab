@@ -1,13 +1,60 @@
-# Bitvavo
+# 💱 Bitvavo in GiroCrab
 
-Über „Bank hinzufügen“ Bitvavo auswählen und den API-Schlüssel eintragen. Das API-Geheimnis fragt GiroCrab beim ersten Abruf ab. In Bitvavo ausschließlich die Leseberechtigung aktivieren. [Offizielle REST-Dokumentation](https://docs.bitvavo.com/docs/rest-api/introduction/)
+<!-- sync:connector-note:start -->
+> **Hinweis / Note:** Dieser Connector ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zum Anbieter Bitvavo. Schnittstelle: offiziell. Bei inoffiziellen Schnittstellen kann die Nutzung gegen die Nutzungsbedingungen des Anbieters verstoßen.
+> This connector is an independent community project and is not affiliated with Bitvavo. Interface: official. Using unofficial interfaces may violate the provider's terms of service.
+<!-- sync:connector-note:end -->
 
-- Das EUR-Verrechnungskonto übernimmt das verfügbare und in offenen Aufträgen gebundene EUR-Guthaben. Im gewählten GiroCrab-Abrufzeitraum erscheinen gemeldete EUR-Zu- und Abflüsse einschließlich EUR-Gebühren. Käufe und Verkäufe zeigen im Buchungstext verfügbare Angaben zu Stückzahl, EUR-Ausführungskurs und Gebühr. Wenn nur der EUR- und der Krypto-Betrag vorliegen, berechnet der Konnektor daraus den Kurs. Ein erneuter Abruf desselben Zeitraums ergänzt alte Bitvavo-Buchungen anhand ihrer Transaktions-ID. Manuell geänderte Buchungstexte bleiben erhalten.
-- Das Krypto-Depot übernimmt gehaltene Mengen einschließlich der in offenen Aufträgen gebundenen Beträge. Für die Bewertung zählt der letzte gehandelte EUR-Kurs des jeweiligen Bitvavo-Markts. Fehlt für eine Position ein EUR-Kurs, bleibt ihre Menge sichtbar und ein Hinweis kennzeichnet den unvollständigen Bewertungsstand. Ein bereits gespeicherter Depot-Gesamtwert bleibt in diesem Fall erhalten.
-- Unter „Aktivitäten“ erscheinen Käufe und Verkäufe gegen EUR aus dem abgerufenen Zeitraum, auch nach einem vollständigen Verkauf. Die Bitvavo-Transaktions-ID verknüpft Aktivität und EUR-Buchung. Gebühren in Krypto stehen im Bankhinweis der Aktivität. Für ältere Geschäfte in einem bestehenden Zugang unter „Umsätze → Beim nächsten Abruf“ den gewünschten Zeitraum erneut wählen.
-- Für nachvollziehbare Bitvavo-EUR-Geschäfte berechnet GiroCrab den Einstand des Restbestands und die realisierte GuV pro Verkauf nach FIFO. Die realisierte GuV steht in den Details der Depotaktivität. Kauf- und Verkaufsgebühren in EUR fließen in Einstand bzw. Erlös ein. Gebühren im gehandelten Coin verändern die Stückzahl. Der errechnete Restbestand muss mit dem Bitvavo-Bestand übereinstimmen. Andere Krypto-Bewegungen, unaufgelöste Gebühren in Drittwährungen und nicht eindeutig zeitlich geordnete Geschäfte lassen den Einstand des betroffenen Coins offen. Ein manuell gepflegter Einstandskurs der Position hat Vorrang vor dem berechneten Einstand.
-- Für bis zu 365 abgeschlossene UTC-Tage kann GiroCrab den historischen Depotwert aus den nachvollziehbaren Tagesendbeständen und den Schlusskursen der jeweiligen Bitvavo-EUR-Märkte ergänzen. Ein Tag ist nur bewertbar, wenn die Kurse aller an diesem Tag gehaltenen Coins vorliegen. Rekonstruierte Tageswerte erscheinen im Einzeldepot gestrichelt. Vorhandene Abrufwerte haben Vorrang. Die Tagesveränderung vergleicht den heutigen Bestand mit dessen Wert zum letzten UTC-Tagesschluss. [Bitvavo-Tageskerzen](https://docs.bitvavo.com/docs/rest-api/get-candlestick-data/)
-- Sind Guthaben oder Buchungshistorie wegen eines Abruffehlers nicht verfügbar, schlägt der Abruf fehl. Fällt nur die Kursabfrage aus, meldet GiroCrab das Problem und behält den letzten Depotstand.
-- Die historische Abdeckung hängt von den Ereignissen im Bitvavo-Transaktionsverlauf und dem in GiroCrab gewählten Zeitraum ab. Der EUR-Saldo stammt direkt aus der API. Der Abruf erstellt keinen künstlichen Eröffnungsumsatz.
+GiroCrab ruft dein Bitvavo-Konto über die [offizielle REST-API](https://docs.bitvavo.com/docs/rest-api/introduction/) mit Leserechten ab.
 
-Rückmeldungen aus einem Abruf mit echtem Konto sind in [Issue #2671](https://github.com/GiroCrab/GiroCrab/issues/2671) willkommen.
+## ✨ Funktionsumfang
+
+- **EUR-Verrechnungskonto** – aktueller EUR-Saldo und Buchungen mit EUR-Auswirkung, etwa Käufe, Verkäufe, Ein- und Auszahlungen.
+- **Krypto-Depot** – aktuelle Bestände mit den verfügbaren EUR-Kursen von Bitvavo.
+
+## 🔑 API-Schlüssel erstellen
+
+Du brauchst ein Bitvavo-Konto mit aktivierter Zwei-Faktor-Authentifizierung.
+
+1. Melde dich auf der Bitvavo-Website an und öffne **Einstellungen → API**.
+2. Wähle **Neuen API-Key hinzufügen**.
+3. Aktiviere ausschließlich die **Leseberechtigung** und bestätige die Erstellung.
+4. Halte den API-Schlüssel und das API-Geheimnis für die Einrichtung bereit. Das Geheimnis wird dir nur einmal angezeigt.
+
+[Anleitung im Bitvavo-Hilfezentrum](https://support.bitvavo.com/hc/de/articles/4405059841809-Was-sind-API-Schl%C3%BCssel-und-wie-erstelle-ich-sie)
+
+## ⚙️ Zugang in GiroCrab einrichten
+
+1. Öffne **Bank hinzufügen**, suche nach **Bitvavo** und wähle den Eintrag aus.
+2. Trage unter **API-Schlüssel** den Schlüssel von Bitvavo ein und füge den Zugang hinzu.
+3. Gib beim Abruf das **API-Geheimnis** ein. Nach dem Abruf findest du das Verrechnungskonto unter **Bitvavo EUR** und das Depot unter **Bitvavo**.
+
+## 📊 Was du siehst
+
+### EUR-Verrechnungskonto
+
+Der Saldo kommt direkt von Bitvavo und umfasst auch EUR-Guthaben, das in offenen Aufträgen gebunden ist. GiroCrab übernimmt Buchungen aus dem gewählten Abrufzeitraum, wenn sich der EUR-Bestand dadurch ändert. Eine Gebühr in EUR zählt zum Buchungsbetrag.
+
+| Buchung | Betrag | Beispiel für den Buchungstext |
+| --- | ---: | --- |
+| Kauf BTC | −100,25 EUR | 0,001 BTC · Kurs: 100000,00 EUR · Gebühr: 0,25 EUR |
+| Verkauf ETH | +1250,00 EUR | 0,5 ETH · Kurs: 2500,00 EUR · Gebühr: 0,001 ETH |
+| Einzahlung | +500,00 EUR | 500,00 EUR |
+
+GiroCrab zeigt Menge, Kurs und Gebühr an, soweit sie aus dem Geschäft hervorgehen. Falls Bitvavo bei einem EUR-Geschäft keinen Kurs meldet, kann GiroCrab ihn aus dem EUR-Betrag des Geschäfts und der gehandelten Menge berechnen.
+
+### Krypto-Depot
+
+- **Menge** – verfügbarer Bestand plus Bestand in offenen Aufträgen.
+- **EUR-Kurs** – Preis des letzten Handels im jeweiligen Bitvavo-EUR-Markt, zum Beispiel `BTC-EUR`.
+- **Positionswert** – Menge mal EUR-Kurs.
+
+Fehlt einer Position der EUR-Kurs, bleibt ihre Menge sichtbar. GiroCrab weist auf die unvollständige Bewertung hin und behält einen bereits gespeicherten Depot-Gesamtwert bei. Falls die gesamte Kursabfrage ausfällt, bleibt der letzte Depotstand erhalten.
+
+## 🗓️ Ältere Buchungen abrufen
+
+Wähle beim Bitvavo-Zugang unter **Umsätze → Beim nächsten Abruf** den gewünschten Zeitraum. GiroCrab lädt die Buchungen, die Bitvavo für diesen Zeitraum meldet. Der aktuelle EUR-Saldo kommt unabhängig davon direkt von Bitvavo.
+
+## 💬 Rückmeldungen
+
+Ein Abruf über die Bitvavo-API wurde mit einem echten Konto erprobt. Rückmeldungen zur Anbindung sind in [Issue #2671](https://github.com/GiroCrab/GiroCrab/issues/2671) willkommen.
