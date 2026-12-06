@@ -134,17 +134,30 @@ pub(crate) fn held_keys(conn: &Connection, account_id: i64) -> CoreResult<HashSe
 }
 
 pub(crate) fn positions(conn: &Connection, account_id: i64) -> CoreResult<Vec<ValuePosition>> {
+    Ok(positions_with_days(conn, account_id)?
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect())
+}
+
+/// The positions of [`positions`] with the days they have a value on ([`day_key`], value), best
+/// source per day (what the coverage view reads).
+pub(crate) fn positions_with_days(
+    conn: &Connection,
+    account_id: i64,
+) -> CoreResult<Vec<(ValuePosition, Vec<(u32, i64)>)>> {
     let own = account_currency(conn, account_id)?;
     let held = held_keys(conn, account_id)?;
     // per position the account's currency, else the one reported latest
-    let mut best: HashMap<String, ((bool, i64), ValuePosition)> = HashMap::new();
+    type Best = ((bool, i64), ValuePosition, Vec<(u32, i64)>);
+    let mut best: HashMap<String, Best> = HashMap::new();
     let mut finish = |g: Group| {
         let days = best_per_day(&g.rows);
         let (Some(first), Some(last)) = (days.first(), days.last()) else {
             return;
         };
         let rank = (g.currency == own, g.latest_ms);
-        if best.get(&g.position).is_some_and(|(r, _)| *r >= rank) {
+        if best.get(&g.position).is_some_and(|(r, ..)| *r >= rank) {
             return;
         }
         let p = ValuePosition {
@@ -156,7 +169,7 @@ pub(crate) fn positions(conn: &Connection, account_id: i64) -> CoreResult<Vec<Va
             last_date: day_text(last.0),
             last_value_cents: last.1,
         };
-        best.insert(g.position, (rank, p));
+        best.insert(g.position, (rank, p, days));
     };
     // all position rows in one pass (the table's own order), a string only where a group starts
     // or a name changes
@@ -205,8 +218,8 @@ pub(crate) fn positions(conn: &Connection, account_id: i64) -> CoreResult<Vec<Va
     if let Some(done) = group {
         finish(done);
     }
-    let mut out: Vec<ValuePosition> = best.into_values().map(|(_, p)| p).collect();
-    out.sort_by_key(|p| p.name.to_lowercase());
+    let mut out: Vec<_> = best.into_values().map(|(_, p, d)| (p, d)).collect();
+    out.sort_by_key(|(p, _)| p.name.to_lowercase());
     Ok(out)
 }
 
