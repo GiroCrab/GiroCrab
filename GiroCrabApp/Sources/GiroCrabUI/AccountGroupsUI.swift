@@ -181,7 +181,7 @@ struct UserGroupHeader: View {
     }
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(alignment: SidebarTreeRowAlignment.top, spacing: DisclosureChevron.gap) {
             Button(action: toggle) {
                 DisclosureChevron(open: open)
             }
@@ -194,34 +194,48 @@ struct UserGroupHeader: View {
                 .foregroundStyle(selected || group.colorHex.isEmpty
                                  ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.readable(hex: group.colorHex)))
                 .modifier(SidebarIconColumn())
-            Text(group.name).lineLimit(2).fixedSize(horizontal: false, vertical: true).sensitive(.labels)
-                .foregroundStyle(.primary)
-            if !group.inTotal {
-                Image(systemName: "eye.slash")
-                    .appFont(.caption)
-                    .foregroundStyle(.secondary)
-                    .help("Nicht in der Gesamtsumme")
-                    .accessibilityLabel("Nicht in der Gesamtsumme")
+            #if os(macOS)
+            SidebarValueRow {
+                HStack(spacing: 4) { groupTitle }
+            } amount: {
+                groupTotals
             }
+            #else
+            groupTitle
             Spacer()
-            // one amount per currency, EUR last, like „Alle Konten“ (#1844);
-            // stacked, so several currencies never widen the row past the sidebar
-            let totals = group.balances.isEmpty
-                ? [CurrencyAmount(currency: "EUR", cents: group.balanceCents)] : group.balances
-            VStack(alignment: .trailing, spacing: 1) {
-                ForEach(totals, id: \.currency) { total in
-                    Text(Money.format(groupSumCents(total.cents), currency: total.currency))
-                        .sensitive(.amounts)
-                        .appFont(.footnote, weight: .semibold) // same size as in SectionHeader (#602)
-                        .monospacedDigit()
-                        .fixedSize() // the name truncates, never the balance (#343)
-                        .foregroundStyle(selected ? AnyShapeStyle(.primary) : groupSumColor(total.cents))
-                        .opacity(group.inTotal ? 1 : 0.6)
-                }
-            }
+            groupTotals
+            #endif
         }
         .appFont(.body, weight: .semibold) // as big as the account names
         .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private var groupTitle: some View {
+        Text(group.name).lineLimit(2).fixedSize(horizontal: false, vertical: true).sensitive(.labels)
+            .foregroundStyle(.primary)
+        if !group.inTotal {
+            Image(systemName: "eye.slash")
+                .appFont(.caption)
+                .foregroundStyle(.secondary)
+                .help("Nicht in der Gesamtsumme")
+                .accessibilityLabel("Nicht in der Gesamtsumme")
+        }
+    }
+
+    private var groupTotals: some View {
+        // One amount per currency, EUR last, stacked under the first one (#1844).
+        let totals = group.balances.isEmpty
+            ? [CurrencyAmount(currency: "EUR", cents: group.balanceCents)] : group.balances
+        return VStack(alignment: .trailing, spacing: 1) {
+            ForEach(totals, id: \.currency) { total in
+                Text(Money.format(groupSumCents(total.cents), currency: total.currency))
+                    .sensitive(.amounts)
+                    .appFont(.footnote, weight: .semibold, monospacedDigit: true)
+                    .fixedSize()
+                    .foregroundStyle(selected ? AnyShapeStyle(.primary) : groupSumColor(total.cents))
+                    .opacity(group.inTotal ? 1 : 0.6)
+            }
+        }
     }
 }
 
