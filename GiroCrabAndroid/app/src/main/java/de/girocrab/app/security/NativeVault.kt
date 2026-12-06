@@ -24,6 +24,7 @@ import uniffi.girocrab_core.BookingPage as CorePage
 import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.Holding as CoreHolding
 import uniffi.girocrab_core.Rule as CoreRule
+import uniffi.girocrab_core.SettingEntry as CoreSettingEntry
 import uniffi.girocrab_core.Tag as CoreTag
 import uniffi.girocrab_core.TransactionSplit as CoreSplit
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
@@ -268,6 +269,29 @@ interface OwnVault : AutoCloseable {
      */
     fun setCategoryRole(categoryId: Long, role: CategoryRole?): Unit =
         throw UnsupportedOperationException("setCategoryRole läuft hier nicht über den Kern")
+    // ---- Einstellungen (#1430) ----
+    //
+    // Die Einstellungen liegen im Tresor, nicht in der App: sonst überschreibt der nächste
+    // Kern-Schreibzugriff sie, und ein Gerätewechsel verliert sie. Geheimnisse kommen aus der Liste
+    // ohne Wert; nur [getSetting] gibt ihn her.
+
+    /** Alle bekannten Einstellungen mit Beschriftung, Gruppe und Kennzeichen „geheim" (`list_settings`). */
+    fun listSettings(): List<CoreSettingEntry>
+
+    /** Eine Einstellung im Klartext — der einzige Weg an ein Geheimnis (`get_setting`). */
+    fun getSetting(key: String): String?
+
+    /** Schreibt eine Einstellung (`set_setting`); ein leerer Wert löscht sie. */
+    fun setSetting(key: String, value: String)
+
+    /** Gewählte FinTS-Registrierung: `builtin`, `own` oder leer (`fints_product_id_mode`). */
+    fun fintsProductIdMode(): String
+
+    /** Setzt die FinTS-Registrierung (`set_fints_product_id_mode`); die eigene ID bleibt unberührt. */
+    fun setFintsProductIdMode(mode: String)
+
+    /** Welche Registrierung gerade gesendet würde — nie die ID selbst (`fints_product_id_source`). */
+    fun fintsProductIdSource(): String
 }
 
 /**
@@ -602,6 +626,29 @@ class NativeVaultOpener {
                     "EnableBanking, PayPal)",
             )
         }
+
+        @Suppress("UNCHECKED_CAST")
+        override fun listSettings(): List<CoreSettingEntry> =
+            callWith("listSettings") as? List<CoreSettingEntry>
+                ?: throw IllegalStateException("listSettings did not return a list")
+
+        override fun getSetting(key: String): String? = callWith("getSetting", key) as? String
+
+        override fun setSetting(key: String, value: String) {
+            callWith("setSetting", key, value)
+        }
+
+        override fun fintsProductIdMode(): String =
+            callWith("fintsProductIdMode") as? String
+                ?: throw IllegalStateException("fintsProductIdMode did not return a string")
+
+        override fun setFintsProductIdMode(mode: String) {
+            callWith("setFintsProductIdMode", mode)
+        }
+
+        override fun fintsProductIdSource(): String =
+            callWith("fintsProductIdSource") as? String
+                ?: throw IllegalStateException("fintsProductIdSource did not return a string")
 
         override fun createTag(name: String, colorHex: String) {
             callWith("createTag", name, colorHex)
