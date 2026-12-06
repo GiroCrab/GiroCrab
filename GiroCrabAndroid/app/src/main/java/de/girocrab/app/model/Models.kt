@@ -15,6 +15,23 @@ data class AccountGroup(
     val colorHex: Long = 0xFF2E7D32,
 )
 
+/**
+ * Ein Bankzugang des Tresors (Stufe 3, `list_bank_connections`). Die PIN steht bewusst nicht hier:
+ * der Kern speichert sie nicht, sie geht bei jedem Abruf in die Sitzung.
+ */
+data class BankConnection(
+    val id: Long,
+    val connector: ConnectorKind,
+    /** Name aus dem Tresor; leer, dann steht dort der Anmeldename. */
+    val displayName: String,
+    val loginName: String,
+    val bankCode: String = "",
+    /** Unix-Sekunden des letzten Abrufs; `null` heißt: noch nie abgerufen. */
+    val lastSyncUnix: Long? = null,
+    /** Alle Konten dieses Zugangs sind archiviert. */
+    val allAccountsArchived: Boolean = false,
+)
+
 data class Account(
     val id: String,
     val groupId: String,

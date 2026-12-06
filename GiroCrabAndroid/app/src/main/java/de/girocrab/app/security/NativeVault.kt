@@ -13,8 +13,10 @@ import uniffi.girocrab_core.Mandate as CoreMandate
 import uniffi.girocrab_core.ManualLoan as CoreManualLoan
 import uniffi.girocrab_core.StandingOrderInfo as CoreStandingOrder
 import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
+import uniffi.girocrab_core.BankConnection as CoreBankConnection
 import uniffi.girocrab_core.Booking as CoreBooking
 import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
+import uniffi.girocrab_core.ConnectorKind as CoreConnector
 import uniffi.girocrab_core.AccountGroup as CoreGroup
 import uniffi.girocrab_core.BookingPage as CorePage
 import uniffi.girocrab_core.Category as CoreCategory
@@ -53,6 +55,26 @@ interface OwnVault : AutoCloseable {
 
     /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
     fun restoreBackup(backupPath: String, password: String)
+
+    /**
+     * Die Bankzugänge des Tresors (`list_bank_connections`, Stufe 3). Sie stehen nicht im
+     * Speicherabzug: der Kern führt sie in einer eigenen Tabelle, und die App liest sie nach dem
+     * Öffnen und nach jeder Änderung neu.
+     */
+    fun listBankConnections(): List<CoreBankConnection> =
+        throw UnsupportedOperationException("listBankConnections läuft hier nicht über den Kern")
+
+    /**
+     * Legt einen Bankzugang an (`add_bank_connection`) und gibt seine Id zurück. [connector] ist
+     * der Name des App-Connectors (`FinTS`, `Comdirect`, `EnableBanking`, `PayPal`,
+     * `TradeRepublic`). Die PIN wird **nicht** gespeichert — sie geht je Abruf in die Session.
+     */
+    fun addBankConnection(connector: String, displayName: String, loginName: String): Long =
+        throw UnsupportedOperationException("addBankConnection läuft hier nicht über den Kern")
+
+    /** Entfernt einen Bankzugang samt seiner Konten (`delete_bank_connection`). */
+    fun deleteBankConnection(connectionId: Long): Unit =
+        throw UnsupportedOperationException("deleteBankConnection läuft hier nicht über den Kern")
 
     /**
      * Creates a local account — needed to prove an import really brought data along (#1428, 2.6)
@@ -427,6 +449,34 @@ class NativeVaultOpener {
         override fun listTransactionSplits(bookingId: Long): List<CoreSplit> =
             callWith("listTransactionSplits", bookingId) as? List<CoreSplit>
                 ?: throw IllegalStateException("listTransactionSplits did not return a list")
+        @Suppress("UNCHECKED_CAST")
+        override fun listBankConnections(): List<CoreBankConnection> =
+            callWith("listBankConnections") as? List<CoreBankConnection>
+                ?: throw IllegalStateException("listBankConnections did not return a list")
+
+        override fun addBankConnection(connector: String, displayName: String, loginName: String): Long =
+            callWith("addBankConnection", coreConnector(connector), displayName, loginName) as? Long
+                ?: throw IllegalStateException("addBankConnection did not return an id")
+
+        override fun deleteBankConnection(connectionId: Long) {
+            callWith("deleteBankConnection", connectionId)
+        }
+
+        /**
+         * Der App-Name des Connectors als Kern-Enum. `Import` und `Manual` sind keine Bankzugaenge —
+         * ein Zugang laesst sich damit nicht anlegen, und ein stiller Ersatz waere falsch.
+         */
+        private fun coreConnector(name: String): CoreConnector = when (name) {
+            "FinTS" -> CoreConnector.FIN_TS_GENERIC
+            "Comdirect" -> CoreConnector.COMDIRECT
+            "TradeRepublic" -> CoreConnector.TRADE_REPUBLIC
+            "EnableBanking" -> CoreConnector.ENABLE_BANKING
+            "PayPal" -> CoreConnector.PAY_PAL
+            else -> throw IllegalArgumentException(
+                "'$name' ist kein anlegbarer Bankzugang (nur FinTS, Comdirect, TradeRepublic, " +
+                    "EnableBanking, PayPal)",
+            )
+        }
 
         override fun createTag(name: String, colorHex: String) {
             callWith("createTag", name, colorHex)
