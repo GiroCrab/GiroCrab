@@ -174,6 +174,23 @@ struct FinTsState {
     /// after a 9210 "Bankleitzahl passt nicht zum Benutzer"; "" = the connector's.
     #[serde(default)]
     login_blz: String,
+    /// Sparkasse e-Postfach fallback state (trust cookies + known document ids, #2633).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    postfach: Option<super::sparkasse_postfach::PostfachState>,
+    /// Account refs where FinTS confirmed no PDF statements are offered (HIUPD omits
+    /// HKEKA/HKEKP, or bank rejected with 9130/9140/9370). Lets Sparkasse
+    /// `StatementsOnly` fetches go directly to the e-Postfach without opening a FinTS
+    /// dialog first (#2633).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fints_statements_denied: Vec<String>,
+    /// The login's sole Girokonto (if unambiguous), learned from `HIUPD`/account list
+    /// so `postfach_only` fetches assign general mailbox notices to it (#2633).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_postfach_account: Option<String>,
+    /// Persisted account identities (external_ref, IBAN, account number) from the
+    /// last FinTS account list, reused by `postfach_only` fetches (#2633).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    postfach_accounts: Vec<super::sparkasse_postfach::LoginAccount>,
 }
 
 /// Account from the user parameter data (HIUPD).
@@ -324,6 +341,15 @@ pub struct FinTsConnector {
     /// `sca_seen` changed during this connector's requests: a fetch that fails still hands the
     /// state back (`state_after_failed_fetch`, #1828).
     sca_seen_changed: bool,
+    /// `st.postfach` trust cookies or `fints_statements_denied` changed during the Sparkasse
+    /// e-Postfach fallback: keep them even if a later download step fails (#2633).
+    postfach_changed: bool,
+    /// `begin()` skipped the FinTS dialog because `StatementsOnly` goes straight to the
+    /// Sparkasse e-Postfach fallback (#2633).
+    postfach_only: bool,
+    /// Optional mock portal for deterministic unit tests of the Sparkasse e-Postfach fallback.
+    #[cfg(test)]
+    postfach_portal: Option<std::sync::Arc<dyn super::sparkasse_postfach::Portal>>,
     /// Jobs that demanded a TAN or an approval during this connector's requests: another
     /// account's reply without SCA does not forget them in the same fetch (#1828).
     sca_asked: HashSet<String>,
@@ -420,6 +446,10 @@ impl FinTsConnector {
             tan_skipped: false,
             approval_skipped: false,
             sca_seen_changed: false,
+            postfach_changed: false,
+            postfach_only: false,
+            #[cfg(test)]
+            postfach_portal: None,
             sca_asked: HashSet::new(),
             sca_approved: HashSet::new(),
             dialog_hktan_version: None,
@@ -441,6 +471,127 @@ impl FinTsConnector {
         connector.requires_rah10 = key.ends_with(":rah10");
         connector
     }
+
+    /// Portal host for the Sparkasse e-Postfach fallback, if this FinTS login
+    /// belongs to a known Sparkasse (#2633).
+    fn sparkasse_postfach_host(&self) -> Option<&'static str> {
+        super::sparkasse_postfach::portal_for_blz(&self.blz)
+    }
+
+    async fn run_sparkasse_postfach(
+        &mut self,
+        ctx: &ConnectContext,
+        host: &str,
+        login_accounts: &[super::sparkasse_postfach::LoginAccount],
+        wanted_refs: &[&str],
+        default_account: Option<&str>,
+    ) -> CoreResult<super::sparkasse_postfach::PostfachFetchResult> {
+        // Close the FinTS dialog before running HTTP calls or waiting for a pushTAN.
+        let sec = self.sec();
+        self.end_dialog(ctx, &sec).await;
+        let before = self.st.postfach.clone();
+        #[cfg(test)]
+        let res = if let Some(portal) = &self.postfach_portal {
+            super::sparkasse_postfach::fetch_with_portal(
+                ctx,
+                &self.blz,
+                portal.as_ref(),
+                login_accounts,
+                wanted_refs,
+                default_account,
+                &mut self.st.postfach,
+            )
+            .await
+        } else {
+            super::sparkasse_postfach::fetch_for_fints(
+                ctx,
+                &self.blz,
+                host,
+                login_accounts,
+                wanted_refs,
+                default_account,
+                &mut self.st.postfach,
+            )
+            .await
+        };
+        #[cfg(not(test))]
+        let res = super::sparkasse_postfach::fetch_for_fints(
+            ctx,
+            &self.blz,
+            host,
+            login_accounts,
+            wanted_refs,
+            default_account,
+            &mut self.st.postfach,
+        )
+        .await;
+        if self.st.postfach != before {
+            self.postfach_changed = true;
+        }
+        res
+    }
+
+    fn note_fints_statements_denied(&mut self, account_ref: &str) {
+        if !self
+            .st
+            .fints_statements_denied
+            .iter()
+            .any(|r| r == account_ref)
+        {
+            self.st
+                .fints_statements_denied
+                .push(account_ref.to_string());
+            self.postfach_changed = true;
+        }
+    }
+}
+
+fn to_login_accounts(
+    accounts: &[(SepaAccount, Option<UpdAccount>)],
+) -> Vec<super::sparkasse_postfach::LoginAccount> {
+    accounts
+        .iter()
+        .map(|(a, _)| {
+            super::sparkasse_postfach::LoginAccount::new(
+                account_label(a),
+                &a.iban,
+                &a.account_number,
+            )
+        })
+        .collect()
+}
+
+/// The login's sole Girokonto (mirroring `comdirect_postbox::default_account`),
+/// or its sole account if there is no Girokonto. Several checking accounts stay
+/// `None` so general mailbox notices are never filed on an arbitrary account.
+fn default_postfach_account(accounts: &[(SepaAccount, Option<UpdAccount>)]) -> Option<String> {
+    let mut checking = accounts
+        .iter()
+        .filter(|(_, u)| {
+            u.as_ref()
+                .map(|u| kind_from_code(u.kind_code))
+                .unwrap_or(AccountKind::Checking)
+                == AccountKind::Checking
+        })
+        .map(|(a, _)| account_label(a));
+    match (checking.next(), checking.next()) {
+        (Some(only), None) => Some(only),
+        (None, _) if accounts.len() == 1 => accounts.first().map(|(a, _)| account_label(a)),
+        _ => None,
+    }
+}
+
+/// FinTS bank errors on Sparkassen indicating that PDF statements (`HKEKA`/`HKEKP`)
+/// are not authorized or PDF format 3 is not offered for this account.
+/// `BankReply::check` stores the first message-level code (often `9050`), while
+/// segment-level codes such as `9370 [HKEKA #3]` appear in `message`.
+/// Non-Sparkasse refusals (including 9130/9140) are surfaced unchanged (#2619).
+fn is_sparkasse_statement_unsupported(err: &CoreError) -> bool {
+    let CoreError::Bank { code, message } = err else {
+        return false;
+    };
+    let has_code = |c: &str| code == c || message.contains(&format!("{c} ["));
+    has_code("9370") || message.contains("Unerlaubter Wert für das Auszugsformat")
 }
 
 #[async_trait]
@@ -531,6 +682,16 @@ impl BankConnector for FinTsConnector {
                     self.tan_medium_override.clone()
                 };
         }
+        // Sparkasse `StatementsOnly` when we already know FinTS does not offer
+        // statements for this specific account: skip the FinTS dialog completely
+        // and fetch straight from the e-Postfach portal.
+        if let super::Documents::StatementsOnly(wanted) = &ctx.documents
+            && self.sparkasse_postfach_host().is_some()
+            && self.st.fints_statements_denied.iter().any(|r| r == wanted)
+        {
+            self.postfach_only = true;
+            return Ok(Phase::Ready);
+        }
         self.login(ctx).await
     }
 
@@ -585,7 +746,52 @@ impl BankConnector for FinTsConnector {
 
     async fn fetch(&mut self, ctx: &ConnectContext) -> CoreResult<FetchResult> {
         self.approval_skipped = false;
+        if self.postfach_only
+            && let super::Documents::StatementsOnly(wanted) = &ctx.documents
+            && let Some(host) = self.sparkasse_postfach_host()
+        {
+            let login_accounts = if !self.st.postfach_accounts.is_empty() {
+                self.st.postfach_accounts.clone()
+            } else if crate::iban::validate_iban(wanted) {
+                vec![super::sparkasse_postfach::LoginAccount::new(
+                    wanted.clone(),
+                    wanted,
+                    "",
+                )]
+            } else {
+                let num = wanted.split('-').next().unwrap_or("");
+                vec![super::sparkasse_postfach::LoginAccount::new(
+                    wanted.clone(),
+                    "",
+                    num,
+                )]
+            };
+            let default_acc = self.st.default_postfach_account.clone();
+            let spk = self
+                .run_sparkasse_postfach(
+                    ctx,
+                    host,
+                    &login_accounts,
+                    &[wanted.as_str()],
+                    default_acc.as_deref(),
+                )
+                .await?;
+            return Ok(FetchResult {
+                documents: spk.documents,
+                documents_incomplete: spk.incomplete,
+                warnings: spk.warnings,
+                hints: spk.hints,
+                approval_skipped: spk.approval_skipped,
+                single_account: true,
+                state: Some(SecretJson::encode(&self.st)?),
+                ..Default::default()
+            });
+        }
         let (accounts, list_error) = self.account_list(ctx).await;
+        if self.sparkasse_postfach_host().is_some() && !accounts.is_empty() {
+            self.st.default_postfach_account = default_postfach_account(&accounts);
+            self.st.postfach_accounts = to_login_accounts(&accounts);
+        }
         // A rejected HKSPA only matters when the UPD lists no account either: flatex
         // answers it with 9380 on every sync and serves all accounts anyway (#1083).
         let mut errors: Vec<String> = list_error
@@ -613,23 +819,60 @@ impl BankConnector for FinTsConnector {
             let tx = self.statement_tx();
             let upd_allows = upd.as_ref().map(|u| u.allows(tx.unwrap_or("HKEKA")));
             self.log_statement_support(upd_allows);
-            // Not an error (#449), but said as it is (#2280): "no new statements" would
-            // suggest that later fetches might bring some.
-            if tx.is_none() || upd_allows == Some(false) {
+            let spk_host = self.sparkasse_postfach_host();
+            let fin_ts_tx = tx.filter(|_| upd_allows.unwrap_or(true));
+            if let Some(tx) = fin_ts_tx {
+                match self.statements_pdf(ctx, acc, wanted).await {
+                    Ok(d) => {
+                        result.documents = d;
+                        result.state = Some(SecretJson::encode(&self.st)?);
+                        return Ok(result);
+                    }
+                    Err(e) if spk_host.is_some() && is_sparkasse_statement_unsupported(&e) => {
+                        crate::depot_debug::log(&format!(
+                            "statements: {tx} unsupported ({})",
+                            e.to_string().chars().take(120).collect::<String>()
+                        ));
+                    }
+                    // A refusal is shown like any other (#2413/#2619).
+                    Err(e) => return Err(e),
+                }
+            } else {
                 crate::depot_debug::log("statements: no PDF statements offered for this account");
-                result.hints.push(
-                    tr("Die Bank bietet für dieses Konto keine elektronischen Kontoauszüge per FinTS an.")
-                        .into(),
-                );
+            }
+            if let Some(host) = spk_host {
+                self.note_fints_statements_denied(wanted);
+                let login_accounts = to_login_accounts(&accounts);
+                let default_acc = self.st.default_postfach_account.clone();
+                let spk = self
+                    .run_sparkasse_postfach(
+                        ctx,
+                        host,
+                        &login_accounts,
+                        &[wanted.as_str()],
+                        default_acc.as_deref(),
+                    )
+                    .await?;
+                result.documents = spk.documents;
+                result.documents_incomplete = spk.incomplete;
+                result.warnings = spk.warnings;
+                result.hints = spk.hints;
+                result.approval_skipped = spk.approval_skipped;
+                result.single_account = true;
+                result.state = Some(SecretJson::encode(&self.st)?);
                 return Ok(result);
             }
-            // A refusal is shown like any other (#2413): 9130/9140 say that a field of the
-            // request is missing or invalid, not that the bank offers no statements, and
-            // swallowing them looked like "no new statements".
-            result.documents = self.statements_pdf(ctx, acc, wanted).await?;
+            // Not an error (#449), but said as it is (#2280): "no new statements" would
+            // suggest that later fetches might bring some.
+            result.hints.push(
+                tr("Die Bank bietet für dieses Konto keine elektronischen Kontoauszüge per FinTS an.")
+                    .into(),
+            );
             result.state = Some(SecretJson::encode(&self.st)?);
             return Ok(result);
         }
+        // Accounts whose automatic weekly statements fall back to the Sparkasse e-Postfach.
+        let mut postfach_due: Vec<String> = Vec::new();
         // One account (#1124): ask the bank only for it.
         let labels: Vec<String> = accounts.iter().map(|(a, _)| account_label(a)).collect();
         let only = ctx.only_among(&labels);
@@ -937,6 +1180,21 @@ impl BankConnector for FinTsConnector {
                 }
             }
 
+            // Keep `fints_statements_denied` in sync with HIUPD so Sparkasse accounts
+            // without FinTS statements skip FinTS on later "Kontoauszüge abrufen" calls,
+            // and clear a denial only when HIUPD explicitly lists `statement_tx()`
+            // (an empty HIUPD allowed list is no positive evidence of restored support).
+            if self.sparkasse_postfach_host().is_some()
+                && let Some(u) = upd.as_ref()
+            {
+                if !u.allowed.is_empty()
+                    && self.statement_tx().is_some_and(|tx| u.allowed.contains(tx))
+                {
+                    self.st.fints_statements_denied.retain(|r| r != label);
+                } else if !self.statement_tx().is_some_and(allowed) {
+                    self.note_fints_statements_denied(label);
+                }
+            }
             // Opt-in (GitHub #57): PDF statements, at most weekly per account. A failure
             // never fails the sync; the explicit fetch reports errors instead.
             if auto_statements.contains(label) {
@@ -954,13 +1212,23 @@ impl BankConnector for FinTsConnector {
                             result.documents.extend(docs);
                             result.statements_fetched.push(label.clone());
                         }
-                        Err(e) => crate::depot_debug::log(&format!(
-                            "statements: auto fetch failed: {}",
-                            e.to_string().chars().take(160).collect::<String>()
-                        )),
+                        Err(e) => {
+                            if self.sparkasse_postfach_host().is_some()
+                                && is_sparkasse_statement_unsupported(&e)
+                            {
+                                self.note_fints_statements_denied(label);
+                                postfach_due.push(label.clone());
+                            }
+                            crate::depot_debug::log(&format!(
+                                "statements: auto fetch failed: {}",
+                                e.to_string().chars().take(160).collect::<String>()
+                            ));
+                        }
                     }
                     // #1997: a skipped automatic statement is only logged, it does not back the scheduled sync off
                     self.approval_skipped = approval_before;
+                } else if self.sparkasse_postfach_host().is_some() {
+                    postfach_due.push(label.clone());
                 }
             }
             if depot_value_unknown {
@@ -1023,6 +1291,44 @@ impl BankConnector for FinTsConnector {
             });
         }
         // Something worked: the sync is done, and says what did not (#1083).
+        if !postfach_due.is_empty()
+            && let Some(host) = self.sparkasse_postfach_host()
+        {
+            let login_accounts = to_login_accounts(&accounts);
+            let wanted: Vec<&str> = postfach_due.iter().map(String::as_str).collect();
+            let default_acc = self.st.default_postfach_account.clone();
+            match self
+                .run_sparkasse_postfach(ctx, host, &login_accounts, &wanted, default_acc.as_deref())
+                .await
+            {
+                Ok(spk) => {
+                    result.documents.extend(spk.documents);
+                    result.documents_incomplete |= spk.incomplete;
+                    let had_warnings = !spk.warnings.is_empty();
+                    errors.extend(spk.warnings);
+                    if spk.incomplete && !had_warnings {
+                        errors.push(
+                            tr("Nicht alle Postfach-Dokumente konnten heruntergeladen werden – bitte erneut abrufen.")
+                                .into(),
+                        );
+                    }
+                    if spk.fetched && !spk.incomplete {
+                        result.statements_fetched.extend(postfach_due);
+                    }
+                }
+                Err(e) => {
+                    result.documents_incomplete = true;
+                    errors.push(trf(
+                        "Postfach-Dokumente konnten nicht geladen werden: {0}",
+                        &[&e.to_string()],
+                    ));
+                    crate::depot_debug::log(&format!(
+                        "statements: sparkasse postfach auto fetch failed: {}",
+                        e.to_string().chars().take(160).collect::<String>()
+                    ));
+                }
+            }
+        }
         result.warnings = errors;
         result.hints = hints;
         result.approval_skipped = self.approval_skipped;
@@ -1041,15 +1347,24 @@ impl BankConnector for FinTsConnector {
 
     /// A bank that wants a TAN for every job fails the whole fetch (nothing was read), and the
     /// next automatic sync would send the same jobs again: the jobs this fetch found out about
-    /// are kept (#1828). Receipt codes that are new since `begin` are dropped: their statements'
-    /// PDFs went with the error, so they must never be acknowledged (HKQTG).
+    /// are kept (#1828). Receipt codes and e-Postfach document ids that are new since `begin`
+    /// are dropped: their PDFs went with the error, so they must never be acknowledged or
+    /// marked known.
     fn state_after_failed_fetch(&self) -> Option<SecretJson> {
-        if !self.sca_seen_changed {
+        if !self.sca_seen_changed && !self.postfach_changed {
             return None;
         }
         let mut kept = self.st.clone();
         kept.pending_receipts
             .retain(|code| self.stored.pending_receipts.contains(code));
+        if let Some(pf) = kept.postfach.as_mut() {
+            pf.documents = self
+                .stored
+                .postfach
+                .as_ref()
+                .map(|s| s.documents.clone())
+                .unwrap_or_default();
+        }
         SecretJson::encode(&kept).ok()
     }
 

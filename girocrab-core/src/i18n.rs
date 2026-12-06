@@ -465,6 +465,55 @@ fn english(de: &str) -> Option<&'static str> {
         "Bitte bei Schwäbisch Hall im Browserfenster anmelden und die Daten abrufen." => {
             "Please sign in to Schwäbisch Hall in the browser window and fetch your data."
         }
+        "Anmeldename und PIN werden benötigt." => "Login name and PIN are required.",
+        "Zu viele Weiterleitungen der Bank." => "Too many redirects from the bank.",
+        "Login-Formular der Bank nicht gefunden" => "Bank login form not found",
+        "PIN-Schritt des Logins nicht gefunden" => "PIN step of the login not found",
+        "Legitimations-Formular nicht gefunden" => "Credentials form not found",
+        "Die pushTAN-Freigabe ist abgelaufen." => "The pushTAN confirmation has expired.",
+        "Die pushTAN-Freigabe wurde abgelehnt oder abgebrochen ({0})." => {
+            "The pushTAN confirmation was rejected or cancelled ({0})."
+        }
+        "PIN wurde nicht akzeptiert." => "The PIN was not accepted.",
+        "Unbekannter Anmeldeschritt der Bank ({0})." => "Unknown bank login step ({0}).",
+        "Anmeldung konnte nicht abgeschlossen werden." => "Sign-in could not be completed.",
+        "Sitzung abgelaufen – bitte den Zugang erneut abrufen." => {
+            "Session expired – please fetch the connection again."
+        }
+        "Posteingang nicht erreichbar (Schritt {0})." => "Inbox not reachable (step {0}).",
+        "Nicht alle Postfach-Dokumente konnten heruntergeladen werden – bitte erneut abrufen." => {
+            "Not all mailbox documents could be downloaded – please fetch again."
+        }
+        "Postfach-Dokumente konnten nicht geladen werden: {0}" => {
+            "Mailbox documents could not be loaded: {0}"
+        }
+        "Posteingang-Formular nicht gefunden" => "Inbox form not found",
+        "Herunterladen-Schalter nicht gefunden" => "Download button not found",
+        "Workflow-Formular nicht gefunden" => "Workflow form not found",
+        "Speichern-Formular nicht gefunden" => "Save form not found",
+        "Freigabe erforderlich" => "Confirmation required",
+        "Bitte bestätigen Sie die Anmeldung in der pushTAN-App der Sparkasse." => {
+            "Please confirm the login in the pushTAN app of the Sparkasse."
+        }
+        "Kein Sparkassen-Portal-Host" => "Not a Sparkasse portal host",
+        "Das Online-Banking der Sparkasse ist vorübergehend nicht erreichbar (HTTP {0})." => {
+            "Sparkasse online banking is temporarily unavailable (HTTP {0})."
+        }
+        "Bank verwies auf ungültige Adresse." => "Bank redirected to an invalid address.",
+        "Bank verwies auf fremden Host." => "Bank redirected to a foreign host.",
+        "Erwarteter Formular-Schalter ({0}) nicht gefunden." => {
+            "Expected form button ({0}) not found."
+        }
+        "Bank lieferte kein Dokument ({0} Bytes, Typ {1})" => {
+            "Bank returned no document ({0} bytes, type {1})"
+        }
+        "Die Freigabe für das Sparkassen-Postfach wurde übersprungen." => {
+            "Confirmation for the Sparkasse mailbox was skipped."
+        }
+        "Unerwartete Antwort der Sparkasse (HTTP {0})." => {
+            "Unexpected response from Sparkasse (HTTP {0})."
+        }
+        "Ungültiges Dokumentenarchiv der Sparkasse." => "Invalid document archive from Sparkasse.",
         "Sharinbox: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "Sharinbox: Incomplete or invalid portal response. No data was imported."
         }
