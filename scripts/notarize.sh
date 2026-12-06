@@ -203,7 +203,8 @@ generate_macos_notes() {
     # every scope entry names another platform (e.g. fix(linux): …) -> skip; fix(linux,macos) stays
     scope="$(printf '%s' "$lsubj" | sed -nE 's/^[a-z]+\(([^)]*)\).*/\1/p' | tr -d ' ')"
     if [ -n "$scope" ] && ! grep -qvxE '(linux|windows|android|flatpak|qt|slint)' <<<"$(printf '%s\n' "$scope" | tr ',' '\n')"; then continue; fi
-    files="$(git diff-tree --no-commit-id --name-only -r "$sha" || true)"
+    # --root: the very first commit has no parent and would otherwise list no files
+    files="$(git diff-tree --root --no-commit-id --name-only -r "$sha" || true)"
     # only other-platform files -> skip
     # here-string, not a pipe: grep -q exits early and printf would get SIGPIPE (141 under pipefail) on big file lists
     if [ -n "$files" ] && ! grep -qvE '^(GiroCrabLinux|GiroCrabWindows|GiroCrabAndroid)/' <<<"$files"; then continue; fi
