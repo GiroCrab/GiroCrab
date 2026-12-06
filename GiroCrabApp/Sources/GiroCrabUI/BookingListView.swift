@@ -969,11 +969,15 @@ struct BookingRow: View {
 
     var body: some View {
         #if os(macOS)
-        if isLedger && !showsDetails {
-            ledgerBody
-        } else {
-            fullBody
+        // the row's secondary texts and symbols turn white on the solid selection (`RowText`, #2594)
+        Group {
+            if isLedger && !showsDetails {
+                ledgerBody
+            } else {
+                fullBody
+            }
         }
+        .environment(\.onSelectedBookingRow, isSelected)
         #else
         fullBody
         #endif
@@ -1185,7 +1189,7 @@ struct BookingRow: View {
             if density == .compact {
                 Text(DateText.medium(booking.bookingDate))
                     .appFont(.callout, monospacedDigit: true)
-                    .foregroundStyle(Theme.secondary)
+                    .foregroundStyle(RowText.secondary)
                     .lineLimit(1)
                     .fixedSize()
                     .bookingNoteOccupied()
@@ -1221,7 +1225,7 @@ struct BookingRow: View {
                     if model.recurringSeries(for: booking) != nil {
                         Image(systemName: "repeat")
                             .appFont(.caption, weight: .semibold)
-                            .foregroundStyle(Theme.secondary)
+                            .foregroundStyle(RowText.secondary)
                             .help("Wiederkehrende Buchung")
                             .accessibilityLabel("Wiederkehrend")
                     }
@@ -1229,7 +1233,7 @@ struct BookingRow: View {
                         // a split booking has no type of its own: its parts count (#1662)
                         Image(systemName: "arrow.triangle.branch")
                             .appFont(.caption, weight: .semibold)
-                            .foregroundStyle(Theme.secondary)
+                            .foregroundStyle(RowText.secondary)
                             .help("Aufgeteilt in \(Int(booking.splitCount)) Teile")
                             .accessibilityLabel("Aufgeteilt in \(Int(booking.splitCount)) Teile")
                     }
@@ -1257,7 +1261,7 @@ struct BookingRow: View {
                     }
                     #if os(macOS)
                     if density == .compact, booking.shownCents != nil {
-                        wholeAmountLabel(tint: Theme.tertiary)
+                        wholeAmountLabel(tint: RowText.tertiary)
                     }
                     #endif
                 }
@@ -1310,9 +1314,9 @@ struct BookingRow: View {
                 }
                 HStack(spacing: 8) {
                     if isLedger, booking.shownCents != nil {
-                        wholeAmountLabel(tint: Theme.tertiary)
+                        wholeAmountLabel(tint: RowText.tertiary)
                     }
-                    rowIndicators(sel: false)
+                    rowIndicators(sel: isSelected)
                 }
             }
             .fixedSize()
@@ -1382,7 +1386,7 @@ struct BookingRow: View {
                         }
                     #if !os(macOS)
                     if booking.shownCents != nil {
-                        wholeAmountLabel(tint: Theme.tertiary)
+                        wholeAmountLabel(tint: RowText.tertiary)
                     }
                     #endif
                 }
@@ -1438,7 +1442,7 @@ struct BookingRow: View {
             if !items.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     if source != nil {
-                        Text("Erstattung zu:").appFont(.caption2).foregroundStyle(Theme.tertiary)
+                        Text("Erstattung zu:").appFont(.caption2).foregroundStyle(RowText.tertiary)
                     }
                     ForEach(items, id: \.self) { item in
                         orderItemText(item)
@@ -1463,7 +1467,7 @@ struct BookingRow: View {
     }
 
     /// For a split booking shown in a filtered scope, name the whole bank booking.
-    private func wholeAmountLabel(tint: Color) -> some View {
+    private func wholeAmountLabel(tint: some ShapeStyle) -> some View {
         let whole = Money.format(booking.amountCents, currency: booking.currency)
         return Text("von \(whole)")
             .sensitive(.amounts)
@@ -1477,7 +1481,7 @@ struct BookingRow: View {
         Text(balance.text)
             .sensitive(.amounts)
             .appFont(.caption, monospacedDigit: true)
-            .foregroundStyle(Theme.tertiary)
+            .foregroundStyle(RowText.tertiary)
             .help("Saldo nach dieser Buchung")
             .accessibilityLabel(Text(verbatim: "\(String(localized: "Saldo")): \(redaction.masking(balance.text, .amounts))"))
     }
@@ -1528,7 +1532,7 @@ struct BookingRow: View {
                 // items beyond the two shown; the drill-down lists everything
                 Text("+\(ref.moreCount) weitere")
                     .appFont(.caption2, weight: .medium)
-                    .foregroundStyle(Theme.tertiary)
+                    .foregroundStyle(RowText.tertiary)
                     .lineLimit(1)
                     .help(ref.itemList.dropFirst(2).joined(separator: "\n"))
             }
@@ -1537,13 +1541,13 @@ struct BookingRow: View {
                 Label("Abo", systemImage: "arrow.triangle.2.circlepath")
                     .labelStyle(.titleAndIcon)
                     .appFont(.caption2, weight: .medium)
-                    .foregroundStyle(Theme.tertiary)
+                    .foregroundStyle(RowText.tertiary)
                     .help("Abonnement (Spar-Abo) – wiederkehrende Abbuchung")
             }
             Text("· #\(ref.code)")
                 .sensitive()
                 .appFont(.callout, monospacedDigit: true)
-                .foregroundStyle(Theme.tertiary)
+                .foregroundStyle(RowText.tertiary)
                 .lineLimit(1)
                 .fixedSize()
                 .layoutPriority(-1)
@@ -1552,7 +1556,7 @@ struct BookingRow: View {
                 Button { amazonExpanded.toggle() } label: {
                     Image(systemName: amazonExpanded ? "chevron.down" : "chevron.right")
                         .appFont(.caption2, weight: .semibold)
-                        .foregroundStyle(Theme.tertiary)
+                        .foregroundStyle(RowText.tertiary)
                 }
                 .buttonStyle(.borderless)
                 .bookingRowControl()
@@ -1566,13 +1570,13 @@ struct BookingRow: View {
             Text(verbatim: "\(isLedger ? "" : "· ")⇄ \(counter.name)")
                 .sensitive()
                 .appFont(.callout)
-                .foregroundStyle(Theme.secondary)
+                .foregroundStyle(RowText.secondary)
                 .lineLimit(1)
                 .layoutPriority(-1)
         } else if !booking.paymentMethod.isEmpty {
             Text(verbatim: "\(isLedger ? "" : "· ")\(booking.paymentMethod)")
                 .appFont(.callout)
-                .foregroundStyle(Theme.secondary)
+                .foregroundStyle(RowText.secondary)
                 .lineLimit(1)
                 .layoutPriority(-1)
         }
@@ -1580,7 +1584,7 @@ struct BookingRow: View {
 
     @ViewBuilder
     private func orderItemText(_ item: String) -> some View {
-        let text = Text(item).sensitive().appFont(.callout).foregroundStyle(Theme.secondary)
+        let text = Text(item).sensitive().appFont(.callout).foregroundStyle(RowText.secondary)
         if redaction.allowsBookingTextCopy {
             text.textSelection(.enabled)
         } else {
@@ -1788,7 +1792,9 @@ private struct BookingActionsMenu: View {
                 .appFont(.caption2, weight: .bold)
                 .foregroundStyle(tint)
         }
-        .menuStyle(.borderlessButton)
+        // not `.borderlessButton`: AppKit draws that label itself and ignores `tint` (#2594)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
         .help("Aktionen")
@@ -2106,6 +2112,7 @@ struct AmountLabel: View {
     /// On a selected (solid) row: white.
     var onSelection = false
     @Environment(\.negativeAmountStyle) private var negativeStyle
+    @Environment(\.onSelectedBookingRow) private var onSelectedRow
 
     private var code: String { currency.isEmpty ? "EUR" : currency.uppercased() }
 
@@ -2114,7 +2121,7 @@ struct AmountLabel: View {
             Text(cents > 0 ? Money.signed(cents, currency: code) : Money.format(cents, currency: code))
                 .sensitive(.amounts)
                 .appFont(.body, weight: .semibold, monospacedDigit: true)
-                .foregroundStyle(onSelection ? Color.white : cents > 0 ? negativeStyle.positiveColor : cents < 0 ? negativeStyle.color : Theme.outflow)
+                .foregroundStyle(onSelection || onSelectedRow ? Color.white : cents > 0 ? negativeStyle.positiveColor : cents < 0 ? negativeStyle.color : Theme.outflow)
         } else if cents > 0 {
             Text(Money.signed(cents, currency: code))
                 .sensitive(.amounts)
@@ -2126,7 +2133,7 @@ struct AmountLabel: View {
             Text(Money.format(cents, currency: code))
                 .sensitive(.amounts)
                 .appFont(.body, weight: .medium, monospacedDigit: true)
-                .foregroundStyle(cents < 0 ? negativeStyle.color : Theme.outflow)
+                .foregroundStyle(onSelectedRow ? Color.white : cents < 0 ? negativeStyle.color : Theme.outflow)
         }
     }
 }
@@ -2431,7 +2438,7 @@ struct SplitPartList: View {
                 ? (part.categorySymbol.isEmpty ? SymbolCatalog.defaultCategorySymbol : part.categorySymbol)
                 : "questionmark.folder")
                 .appFont(.caption)
-                .foregroundStyle(named ? Color.readable(hex: part.categoryColorHex) : Theme.tertiary)
+                .foregroundStyle(named ? AnyShapeStyle(Color.readable(hex: part.categoryColorHex)) : AnyShapeStyle(RowText.tertiary))
             Group {
                 if named {
                     Text(part.categoryName).sensitive(.labels)
@@ -2440,12 +2447,13 @@ struct SplitPartList: View {
                 }
             }
             .appFont(.callout)
+            .foregroundStyle(RowText.text)
             .lineLimit(1)
             if !part.note.isEmpty {
                 Text(part.note)
                     .sensitive()
                     .appFont(.callout)
-                    .foregroundStyle(Theme.secondary)
+                    .foregroundStyle(RowText.secondary)
                     .lineLimit(1)
             }
             if part.loanAccountId != nil, !part.loanAccountName.isEmpty {
@@ -2457,7 +2465,7 @@ struct SplitPartList: View {
                         .appFont(.caption)
                         .lineLimit(1)
                 }
-                .foregroundStyle(Theme.secondary)
+                .foregroundStyle(RowText.secondary)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 1)
                 .background(Capsule().fill(Theme.secondary.opacity(0.12)))
@@ -2466,7 +2474,7 @@ struct SplitPartList: View {
             Text(Money.format(part.amountCents, currency: booking.currency))
                 .sensitive(.amounts)
                 .appFont(.callout, monospacedDigit: true)
-                .foregroundStyle(Theme.secondary)
+                .foregroundStyle(RowText.secondary)
                 .fixedSize()
         }
     }

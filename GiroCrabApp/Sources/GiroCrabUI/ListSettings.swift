@@ -20,6 +20,9 @@ extension EnvironmentValues {
     /// Inside the header band: whether it is dark (light text) or light (dark text); nil elsewhere.
     /// `BandText` picks its text colours by it.
     @Entry var headerBandTone: HeaderBandTone? = nil
+    /// The view is part of a booking row that sits on the solid selection colour (macOS, #2594).
+    /// `RowText` turns white by it.
+    @Entry var onSelectedBookingRow = false
 }
 
 extension View {
