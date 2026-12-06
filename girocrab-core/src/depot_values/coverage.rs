@@ -16,7 +16,6 @@ use rusqlite::Connection;
 use super::observations::{day_text, position_key};
 use super::positions::positions_with_days;
 use crate::error::{CoreError, CoreResult};
-use crate::models::AccountKind;
 use crate::vault::Vault;
 
 /// A run of days with values that no gap interrupts.
@@ -200,11 +199,14 @@ fn is_crypto_depot(conn: &Connection, account_id: i64) -> CoreResult<bool> {
     if crate::crypto::is_crypto(conn, account_id)? {
         return Ok(true);
     }
+    // a Bitcoin wallet stays a crypto depot when it is empty (its holdings are removed then)
     Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM holdings WHERE account_id = ?1)
-            AND NOT EXISTS (SELECT 1 FROM holdings h
-                            LEFT JOIN holding_classifications c ON c.holding_id = h.id
-                            WHERE h.account_id = ?1 AND COALESCE(c.direct_crypto, 0) = 0)",
+        "SELECT EXISTS (SELECT 1 FROM accounts a JOIN bank_connections b ON b.id = a.connection_id
+                        WHERE a.id = ?1 AND b.connector IN ('bitcoin', 'bitcoincore'))
+            OR (EXISTS (SELECT 1 FROM holdings WHERE account_id = ?1)
+                AND NOT EXISTS (SELECT 1 FROM holdings h
+                                LEFT JOIN holding_classifications c ON c.holding_id = h.id
+                                WHERE h.account_id = ?1 AND COALESCE(c.direct_crypto, 0) = 0))",
         [account_id],
         |r| r.get(0),
     )?)
@@ -238,8 +240,11 @@ pub(crate) fn depot_coverage(
     }
     let assumed: BTreeSet<u32> = {
         let mut q = conn.prepare(
-            "SELECT DISTINCT value_date FROM depot_observations
-             WHERE account_id = ?1 AND kind = 'total' AND date_assumed = 1 AND currency = ?2",
+            "SELECT DISTINCT o.value_date FROM depot_observations o
+             JOIN depot_values v ON v.account_id = o.account_id AND v.value_date = o.value_date
+                  AND v.source = 'fetch' AND v.observed_ms = o.observed_ms
+             WHERE o.account_id = ?1 AND o.kind = 'total' AND o.date_assumed = 1
+                  AND o.currency = ?2 AND o.source = 'fetch'",
         )?;
         let rows = q.query_map(rusqlite::params![account_id, currency], |r| {
             r.get::<_, String>(0)
@@ -366,19 +371,21 @@ impl Vault {
         &self,
         account_ids: Vec<i64>,
     ) -> Result<Vec<DepotCoverage>, CoreError> {
-        let depots: Vec<_> = self
-            .list_accounts()?
-            .into_iter()
-            .filter(|a| {
-                a.kind == AccountKind::Brokerage
-                    && (account_ids.is_empty() || account_ids.contains(&a.id))
-            })
-            .collect();
         let today = crate::dates::today();
+        // one guard for the accounts and their coverage; no `list_accounts` (it refreshes balances)
         let conn = self.db()?;
+        let depots: Vec<(i64, String, String)> = {
+            let mut q = conn.prepare(
+                "SELECT id, name, currency FROM accounts
+                 WHERE kind = 'brokerage' AND deleted_ms IS NULL ORDER BY sort_order, id",
+            )?;
+            let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
         depots
             .into_iter()
-            .map(|a| depot_coverage(&conn, a.id, a.name, a.currency, today))
+            .filter(|(id, _, _)| account_ids.is_empty() || account_ids.contains(id))
+            .map(|(id, name, currency)| depot_coverage(&conn, id, name, currency, today))
             .collect()
     }
 }

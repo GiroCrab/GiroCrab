@@ -367,3 +367,57 @@ fn a_single_missing_day_is_a_gap_for_crypto_only() {
             .is_empty()
     );
 }
+
+#[test]
+fn an_empty_bitcoin_wallet_stays_a_crypto_depot() {
+    let (_d, v) = open("coverage-btc-empty");
+    let id = depot(&v, "Wallet");
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO bank_connections(connector, login_name, display_name) VALUES ('bitcoin', 'x', 'W')",
+        [],
+    )
+    .unwrap();
+    let conn_id = db.last_insert_rowid();
+    db.execute(
+        "UPDATE accounts SET connection_id = ?1 WHERE id = ?2",
+        params![conn_id, id],
+    )
+    .unwrap();
+    record_as(
+        &db,
+        id,
+        SOURCE_FETCH,
+        &[total("2026-11-06"), total("2026-11-09")],
+    )
+    .unwrap();
+    crate::depot_values::rebuild(&db, id, None).unwrap();
+    drop(db);
+    let c = coverage(&v, id);
+    // no holdings left, still every missing day (Sat, Sun) is a gap
+    assert!(c.crypto);
+    assert_eq!(c.gaps.len(), 1);
+    assert_eq!(c.gaps[0].missing_days, 2);
+}
+
+#[test]
+fn an_assumed_day_counts_only_when_the_picked_observation_is_assumed() {
+    let (_d, v) = open("coverage-assumed-picked");
+    let id = depot(&v, "D");
+    let db = v.db().unwrap();
+    let mut earlier = total("2026-11-05");
+    earlier.observed_ms = 1_000;
+    let mut later = total("2026-11-05");
+    later.observed_ms = 2_000;
+    later.value_cents = 120_000;
+    record_as(&db, id, SOURCE_FETCH, &[earlier, later]).unwrap();
+    // the earlier fetch named no day; the later one did and wins the day
+    db.execute(
+        "UPDATE depot_observations SET date_assumed = 1 WHERE observed_ms = 1000",
+        [],
+    )
+    .unwrap();
+    crate::depot_values::rebuild(&db, id, None).unwrap();
+    drop(db);
+    assert_eq!(coverage(&v, id).sources[0].assumed_days, 0);
+}
