@@ -36,6 +36,14 @@ class AppViewModelHandleTest {
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long = 0L
         override fun snapshot(): VaultSnapshot = VaultSnapshot()
 
+        override fun setTransactionSplits(
+            bookingId: Long,
+            splits: List<uniffi.girocrab_core.TransactionSplitInput>,
+        ): Unit = throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
+
+        override fun listTransactionSplits(bookingId: Long): List<uniffi.girocrab_core.TransactionSplit> =
+            throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
+
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =
             throw UnsupportedOperationException("Überweisungen laufen hier nicht über den Kern")
 

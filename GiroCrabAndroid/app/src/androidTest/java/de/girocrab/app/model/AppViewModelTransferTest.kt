@@ -412,6 +412,15 @@ class AppViewModelTransferTest {
             return VaultSnapshot()
         }
 
+        // Splits haben ihren eigenen Test (`AppViewModelWriteTest`).
+        override fun setTransactionSplits(
+            bookingId: Long,
+            splits: List<uniffi.girocrab_core.TransactionSplitInput>,
+        ): Unit = throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
+
+        override fun listTransactionSplits(bookingId: Long): List<uniffi.girocrab_core.TransactionSplit> =
+            throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
+
         private inner class Run : TransferRun {
             private fun next(): TransferStep =
                 steps.getOrElse(index++) { throw IllegalStateException("der Test hat keinen Schritt mehr") }
