@@ -2774,8 +2774,9 @@ export component MainWindow inherits Window {
             }
         }
         // Growing form body scrolls; the buttons below stay reachable.
+        // stretch 1: the column never has room to spare, so it only shrinks (low window)
         cat-form-scroll := ScrollView {
-            vertical-stretch: 0;
+            vertical-stretch: 1;
             min-height: 96px;
             preferred-height: cat-form.preferred-height;
             cat-form := VerticalLayout {
