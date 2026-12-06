@@ -558,10 +558,10 @@ struct SecuritySettings: View {
                     .textSelection(.enabled)
             } header: { Text("Tresor").appSectionHeader() }
             if model.hasOwnVault { VaultBackupSection() }
-            ICloudSyncSection(showKeySheet: $showKeySheet)
+            SyncFolderSection(showKeySheet: $showKeySheet)
             BankingPolicySection()
             Section {
-                Text("GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den iCloud-Sync oben einschalten, liegt der verschlüsselte Tresor in Ihrem iCloud Drive. PINs und TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht.")
+                Text("GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den Abgleich oben einschalten, liegt der verschlüsselte Tresor in dem Ordner, den Sie dafür wählen (iCloud Drive oder ein eigener Ordner). PINs und TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht.")
                     .appFont(.callout).foregroundStyle(.secondary)
             } header: { Text("Datenschutz").appSectionHeader() }
             if model.hasOwnVault && !model.isDemo {
@@ -736,8 +736,9 @@ struct UpdateSettings: View {
 }
 #endif
 
-/// Kompakter iCloud-Drive-Sync (nur die verschlüsselte Tresordatei).
-struct ICloudSyncSection: View {
+/// Kompakter Sync über einen Ordner (nur die verschlüsselte Tresordatei): iCloud Drive oder
+/// ein Ordner eigener Wahl, den ein anderes Programm verteilt (Syncthing, Nextcloud, WebDAV, #2024).
+struct SyncFolderSection: View {
     @Environment(AppModel.self) private var model
     @State private var sync = CloudSyncManager.shared
     @State private var picking = false
@@ -762,7 +763,7 @@ struct ICloudSyncSection: View {
 
     var body: some View {
         Section {
-            Toggle("Tresor über iCloud synchronisieren", isOn: Bindable(sync).isEnabled)
+            Toggle("Tresor zwischen Geräten abgleichen", isOn: Bindable(sync).isEnabled)
                 .onChange(of: sync.isEnabled) { _, on in
                     guard on else { return }
                     Task {
@@ -773,10 +774,18 @@ struct ICloudSyncSection: View {
                         model.syncNow()
                     }
                 }
+            Text("Der verschlüsselte Tresor liegt in einem Ordner: in Ihrer iCloud Drive oder in einem Ordner Ihrer Wahl.")
+                .appFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             // before the switch is turned: it shares the key as well (#1798)
             if !sync.isEnabled { keychainTradeOff }
             if sync.isEnabled {
                 LabeledContent("Ordner") { Text(sync.folderName ?? "iCloud Drive / GiroCrab").sensitive() }
+                if sync.folderChosen {
+                    Text("Den Dateitransport übernimmt das Programm, das diesen Ordner abgleicht – zum Beispiel Syncthing, der Nextcloud-Desktop oder ein WebDAV-Mount.")
+                        .appFont(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if sync.folderNotice {
                     Text("Der Ordner „GiroCrab“ in iCloud Drive enthält bereits andere Dateien. Ihre bisherigen Daten bleiben unverändert im bisherigen Ordner und werden dort weiter synchronisiert.")
                         .appFont(.caption).foregroundStyle(Theme.warning)
@@ -841,6 +850,11 @@ struct ICloudSyncSection: View {
                 if let note = KeychainSyncNote.text(available: VaultKeyManager.canShareViaICloudKeychain) {
                     Text(note).appFont(.caption).foregroundStyle(.secondary)
                 }
+                if sync.folderChosen {
+                    Text("Liegt der Ordner außerhalb von iCloud, greift der iCloud-Schlüsselbund nicht: Übertragen Sie den Schlüssel einmalig mit „Tresor-Schlüssel kopieren“ und „Schlüssel einfügen …“.")
+                        .appFont(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 keychainTradeOff
                 HStack {
                     Button {
@@ -885,15 +899,13 @@ struct ICloudSyncSection: View {
                         .appFont(.caption).foregroundStyle(Theme.negative)
                 }
                 if sync.keyMismatch {
-                    Label("Der iCloud-Tresor nutzt einen anderen Schlüssel. Fügen Sie den Schlüssel von Ihrem anderen Gerät ein.", systemImage: "exclamationmark.triangle.fill")
+                    Label("Der Tresor im Ordner nutzt einen anderen Schlüssel. Fügen Sie den Schlüssel von Ihrem anderen Gerät ein.", systemImage: "exclamationmark.triangle.fill")
                         .appFont(.caption).foregroundStyle(Theme.warning)
                 }
             }
-            Text(sync.location == .container
-                 ? LocalizedStringKey("Synchronisiert Ihren verschlüsselten Tresor über iCloud. Der Schlüssel liegt nie in iCloud Drive: Er wird über den iCloud-Schlüsselbund geteilt oder einmalig auf dem zweiten Gerät eingefügt.")
-                 : LocalizedStringKey("Synchronisiert Ihren verschlüsselten Tresor über iCloud Drive (Ordner „GiroCrab“). Der Schlüssel liegt nie im Ordner: Er wird über den iCloud-Schlüsselbund geteilt oder einmalig auf dem zweiten Gerät eingefügt."))
+            Text("Synchronisiert Ihren verschlüsselten Tresor über einen Ordner: iCloud Drive oder einen Ordner Ihrer Wahl. Der Schlüssel liegt nie im Ordner: Er wird über den iCloud-Schlüsselbund geteilt oder einmalig auf dem zweiten Gerät eingefügt.")
                 .appFont(.caption).foregroundStyle(.secondary)
-        } header: { Text("iCloud Sync").appSectionHeader() }
+        } header: { Text("Abgleich zwischen Geräten").appSectionHeader() }
         .onChange(of: sync.keyMismatch) { _, bad in if bad { showKeySheet = true } }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in
             if case .success(let url) = r {
@@ -979,7 +991,7 @@ struct KeyPasteSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Tresor-Schlüssel einfügen").appFont(.headline)
-            Text("Kopieren Sie den Schlüssel auf Ihrem anderen Gerät (Einstellungen › iCloud Sync › „Tresor-Schlüssel kopieren“) und fügen Sie ihn hier ein. Er wird im Schlüsselbund gespeichert, nie in iCloud Drive.")
+            Text("Kopieren Sie den Schlüssel auf Ihrem anderen Gerät (Einstellungen › Sicherheit › Abgleich zwischen Geräten › „Tresor-Schlüssel kopieren“) und fügen Sie ihn hier ein. Er wird im Schlüsselbund gespeichert, nie im Ordner.")
                 .appFont(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             SecureField("Schlüssel (Base64 oder Hex)", text: $text)
