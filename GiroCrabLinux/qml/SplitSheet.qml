@@ -259,7 +259,10 @@ Sheet {
                 text: qsTr("Aufteilung aufheben")
                 palette.buttonText: Theme.negative
                 onClicked: {
-                    if (AppModel.hasPartLoanLinks(sheet.booking)) {
+                    // the stored links, not the copy the sheet opened with (a reload may be pending);
+                    // if that read fails, ask rather than drop a link unseen
+                    const current = AppModel.freshBooking(sheet.booking)
+                    if (current === null || AppModel.hasPartLoanLinks(current)) {
                         sheet.confirmRemoveSplit = true
                     } else {
                         sheet.error = AppModel.saveSplits([], sheet.booking)

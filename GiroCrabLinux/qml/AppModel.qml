@@ -3258,9 +3258,17 @@ QtObject {
         if (run(() => { core("set_split_part_loan", { transaction_id: b.id, part_uuid: part.uuid, loan_account_id: loanId }); return true }) === undefined) return
         const updated = Object.assign({}, part, { loan_account_id: loanId })
         UndoManager.register(qsTr("Darlehenszuordnung"), () => assignPartLoan(previous, updated, b))
+        const loan = loanId !== null ? manualLoan(loanId) : null
+        // update the loaded row and the sticky inspector copy right away, as on macOS: a booking
+        // that left the list comes back from the sticky copy on the reload below
+        const patched = x => x && x.id === b.id ? Object.assign({}, x, {
+            parts: x.parts.map(p => p.uuid !== part.uuid ? p
+                : Object.assign({}, p, { loan_account_id: loanId, loan_account_name: loan ? loan.setup.name : "" }))
+        }) : x
+        if (stickyBooking !== null) stickyBooking = patched(stickyBooking)
+        if (bookings.some(x => x.id === b.id)) { bookings = bookings.map(patched); rebuildStream() }
         const fallback = b.merchant.name === "" ? b.counterparty : b.merchant.name
         const name = part.category_name ? part.category_name : (part.note ? part.note : fallback)
-        const loan = loanId !== null ? manualLoan(loanId) : null
         toast = loan ? qsTr("„%1“ dem Darlehen „%2“ zugeordnet").arg(name).arg(loan.setup.name)
                      : qsTr("Zuordnung von „%1“ aufgehoben").arg(name)
         reloadAccounts(); reloadLoansNow(); reloadBookings()

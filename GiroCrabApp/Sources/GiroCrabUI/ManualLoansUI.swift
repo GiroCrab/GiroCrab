@@ -635,7 +635,7 @@ struct LoanAssignMenu: View {
             )) {
                 Text("Keinem Darlehen").tag(Int64?.none)
                 ForEach(model.assignableLoans, id: \.accountId) { l in
-                    Text(l.setup.name).tag(Int64?.some(l.accountId))
+                    Text(l.setup.name).sensitive().tag(Int64?.some(l.accountId))
                 }
             }
             .pickerStyle(.inline)
@@ -660,7 +660,7 @@ struct LoanAssignMenu: View {
                     )) {
                         Text("Keinem Darlehen").tag(Int64?.none)
                         ForEach(loans, id: \.accountId) { l in
-                            Text(l.setup.name).tag(Int64?.some(l.accountId))
+                            Text(l.setup.name).sensitive().tag(Int64?.some(l.accountId))
                         }
                     }
                     .pickerStyle(.inline)
@@ -694,7 +694,7 @@ struct SplitPartLoanMenu: View {
                     )) {
                         Text("Keinem Darlehen").tag(Int64?.none)
                         ForEach(loans, id: \.accountId) { l in
-                            Text(l.setup.name).tag(Int64?.some(l.accountId))
+                            Text(l.setup.name).sensitive().tag(Int64?.some(l.accountId))
                         }
                     }
                     .pickerStyle(.inline)

@@ -217,6 +217,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-paypal-logins.mjs
       - name: Test the depot value history functions of the Linux app (#578)
         run: node --test GiroCrabLinux/scripts/test-depot-value-history.mjs
+      - name: Test the loan links of split parts in the Linux app (#2345)
+        run: node --test GiroCrabLinux/scripts/test-split-part-loan.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
       - name: Free functions are exported to UniFFI only from ffi.rs

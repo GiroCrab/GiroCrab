@@ -1,0 +1,105 @@
+// Loan links of split parts in the Linux app (#2345): assigning updates the shown copies at
+// once, and removing a split checks the stored links, not the copy the sheet opened with.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import { test } from "node:test";
+
+const model = readFileSync(new URL("../qml/AppModel.qml", import.meta.url), "utf8");
+const sheet = readFileSync(new URL("../qml/SplitSheet.qml", import.meta.url), "utf8");
+function bodyAfter(marker, text) {
+    assert.ok(text.includes(marker), marker);
+    const start = text.indexOf("{", text.indexOf(marker));
+    let depth = 1, end = start + 1;
+    for (; depth && end < text.length; end++) {
+        if (text[end] === "{") depth++;
+        if (text[end] === "}") depth--;
+    }
+    assert.equal(depth, 0);
+    return text.slice(start + 1, end - 1);
+}
+
+const booking = () => ({ id: 7, merchant: { name: "Bank" }, counterparty: "", parts: [
+    { uuid: "a", amount_cents: -500, loan_account_id: null, loan_account_name: "" },
+    { uuid: "b", amount_cents: -300, loan_account_id: null, loan_account_name: "" },
+] });
+
+function assignContext(listed) {
+    const b = booking();
+    const s = {
+        bookings: listed ? [b] : [], stickyBooking: b, toast: "", calls: [],
+        qsTr: t => ({ arg(x) { return qsTrArg(t, x) } }),
+        run: fn => fn(), core(name, args) { s.calls.push([name, args]) },
+        UndoManager: { register() {} },
+        manualLoan: id => id === 3 ? { setup: { name: "Haus" } } : null,
+        rebuildStream() { s.rebuilt = true },
+        reloadAccounts() {}, reloadLoansNow() {}, reloadBookings() { s.reloadSaw = s.stickyBooking },
+    };
+    function qsTrArg(t, x) { const r = t.replace("%1", x); return { arg: y => r.replace("%2", y) } }
+    vm.createContext(s);
+    vm.runInContext(`function assignPartLoan(loanId, part, b) {${bodyAfter("function assignPartLoan(loanId, part, b)", model)}}`, s);
+    return { s, b };
+}
+
+for (const listed of [true, false]) {
+    test(`assigning a part's loan updates the sticky copy${listed ? " and the listed row" : ""} before the reload`, () => {
+        const { s, b } = assignContext(listed);
+        vm.runInContext("assignPartLoan(3, b.parts[1], b)", Object.assign(s, { b }));
+        assert.equal(JSON.stringify(s.calls[0]), JSON.stringify(["set_split_part_loan", { transaction_id: 7, part_uuid: "b", loan_account_id: 3 }]));
+        for (const copy of listed ? [s.stickyBooking, s.bookings[0]] : [s.stickyBooking]) {
+            assert.equal(copy.parts[1].loan_account_id, 3);
+            assert.equal(copy.parts[1].loan_account_name, "Haus");
+            assert.equal(copy.parts[0].loan_account_id, null);
+        }
+        assert.equal(s.reloadSaw.parts[1].loan_account_id, 3);
+        assert.equal(!!s.rebuilt, listed);
+        assert.equal(b.parts[1].loan_account_id, null, "the caller's object is not mutated");
+    });
+}
+
+test("unlinking a part clears the shown loan name too", () => {
+    const { s, b } = assignContext(true);
+    s.stickyBooking.parts[0] = Object.assign({}, b.parts[0], { loan_account_id: 3, loan_account_name: "Haus" });
+    s.bookings = [s.stickyBooking];
+    vm.runInContext("assignPartLoan(null, stickyBooking.parts[0], stickyBooking)", s);
+    assert.equal(s.stickyBooking.parts[0].loan_account_id, null);
+    assert.equal(s.stickyBooking.parts[0].loan_account_name, "");
+});
+
+const removeClick = bodyAfter('text: qsTr("Aufteilung aufheben")\n                palette.buttonText: Theme.negative\n                onClicked:', sheet);
+const hasPartLoanLinks = bodyAfter("function hasPartLoanLinks(b)", model);
+function remove(stored) {
+    const saved = [];
+    const s = {
+        sheet: { booking: booking(), confirmRemoveSplit: false, error: "", closed: false, close() { this.closed = true } },
+        AppModel: {
+            freshBooking: () => stored,
+            saveSplits: (parts, b) => { saved.push([parts, b.id]); return "" },
+        },
+    };
+    vm.createContext(s);
+    vm.runInContext(`AppModel.hasPartLoanLinks = function (b) {${hasPartLoanLinks}}`, s);
+    vm.runInContext(removeClick, s);
+    return { s, saved };
+}
+
+test("removing a split asks when the stored booking has a link the open copy lacks", () => {
+    const stored = booking();
+    stored.parts[1].loan_account_id = 3;
+    const { s, saved } = remove(stored);
+    assert.equal(s.sheet.confirmRemoveSplit, true);
+    assert.equal(saved.length, 0);
+});
+
+test("removing a split asks when the stored booking can't be read", () => {
+    const { s, saved } = remove(null);
+    assert.equal(s.sheet.confirmRemoveSplit, true);
+    assert.equal(saved.length, 0);
+});
+
+test("removing a split without stored links removes it at once", () => {
+    const { s, saved } = remove(booking());
+    assert.equal(s.sheet.confirmRemoveSplit, false);
+    assert.equal(JSON.stringify(saved), "[[[],7]]");
+    assert.equal(s.sheet.closed, true);
+});
