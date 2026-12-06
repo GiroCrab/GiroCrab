@@ -208,6 +208,20 @@ fn show_role(win: &MainWindow, cat: Option<&Category>) {
     with_ui(|u| u.role_choices = choices);
 }
 
+/// Writes a saved role into the cached tree (`Ui::categories`), which a re-selection reads its
+/// role list from: a failed reload after the save must not bring back the old role. The
+/// "(aktuell: …)" labels of inheriting sub-categories follow with the next successful reload.
+fn remember_role(
+    cats: &mut [Category],
+    id: i64,
+    role: Option<girocrab_core::CategoryRole>,
+) -> Option<Category> {
+    let c = cats.iter_mut().find(|c| c.id == id)?;
+    c.role = role;
+    c.effective_role = role.unwrap_or(c.inherited_role);
+    Some(c.clone())
+}
+
 /// Lock (`views_ui::on_lock`): the category dialog closes and forgets the tree, the form and
 /// the role list.
 pub fn on_lock(win: &MainWindow) {
@@ -464,9 +478,10 @@ fn wire_categories(win: &MainWindow, vault: &VaultSlot) {
                 // The reload refills name and colour from the vault: keep what was typed
                 // but not saved yet, the role touches neither.
                 let (name, color) = (win.get_cat_name(), win.get_cat_color());
-                // A failed reload must not leave the old list: with it, picking the role just
-                // replaced would write nothing. Empty, every pick waits for a fresh list.
-                with_ui(|u| u.role_choices.clear());
+                // The cached tree learns the saved role first: if the reload fails, the list
+                // and a later re-selection still show what the vault holds.
+                let saved = with_ui(|u| remember_role(&mut u.categories, current.id, role));
+                show_role(&win, saved.as_ref());
                 refresh_categories(&win, &v, Some(current.id));
                 win.set_cat_name(name);
                 win.set_cat_color(color);
@@ -754,6 +769,58 @@ mod tests {
         assert_eq!(child.sf_symbol, "tram");
         assert_ne!(child.id, sub);
         assert_eq!(child.role, None);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn saved_role_survives_a_failed_reload() {
+        use girocrab_core::{CategoryRole, category_role_choices};
+        let (v, path) = demo_vault("role");
+        let parent = v
+            .create_category("Reisen".into(), None, String::new(), "#112233".into())
+            .unwrap();
+        let child = v
+            .create_category("Bahn".into(), Some(parent), String::new(), "#112233".into())
+            .unwrap();
+        let mut cats = v.list_categories(None, None).unwrap();
+        let sub = cats.iter().find(|c| c.id == child).unwrap().clone();
+        assert_eq!(sub.role, None);
+        v.set_category_role(sub.id, Some(CategoryRole::Neutral))
+            .unwrap();
+        // The reload after the save failed: only the cache can know the new role.
+        let saved = super::remember_role(&mut cats, sub.id, Some(CategoryRole::Neutral)).unwrap();
+        assert_eq!(saved.effective_role, CategoryRole::Neutral);
+        let again = cats.iter().find(|c| c.id == sub.id).unwrap();
+        let choices = category_role_choices(again.role, again.inherited_role, true);
+        let neutral = choices
+            .iter()
+            .position(|c| c.role == Some(CategoryRole::Neutral))
+            .unwrap() as i32;
+        // Re-selected, Neutral is checked (nothing to write) and "inherit" writes again.
+        assert_eq!(manage::role_change(&choices, neutral), None);
+        assert_eq!(manage::role_change(&choices, 0), Some(None));
+        // The cached row is what the vault holds, for a role and for "inherit" again.
+        let stored = |id| {
+            let c = v
+                .list_categories(None, None)
+                .unwrap()
+                .into_iter()
+                .find(|c| c.id == id)
+                .unwrap();
+            (c.role, c.effective_role, c.inherited_role)
+        };
+        assert_eq!(
+            stored(child),
+            (saved.role, saved.effective_role, saved.inherited_role)
+        );
+        v.set_category_role(child, None).unwrap();
+        let back = super::remember_role(&mut cats, child, None).unwrap();
+        assert_eq!(back.effective_role, CategoryRole::Consumption);
+        assert_eq!(
+            stored(child),
+            (back.role, back.effective_role, back.inherited_role)
+        );
+        assert!(super::remember_role(&mut cats, -1, None).is_none());
         let _ = std::fs::remove_file(&path);
     }
 }
