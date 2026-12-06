@@ -2385,6 +2385,89 @@ fn one_iban_typed_into_two_accounts_under_one_stamp_stays_on_one() {
     }
 }
 
+/// Sets IBAN `DE02120300000000202051` as typed under stamp 5000 on the account `name`.
+fn type_iban_at_5000(v: &Vault, name: &str) {
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET iban = 'DE02120300000000202051', iban_ms = 5000 WHERE name = ?1",
+            [name],
+        )
+        .unwrap();
+}
+
+/// #2607 review: an equal stamp no reference decides (the same reference on two logins)
+/// clears the IBAN on both accounts instead of leaving it on two, on both devices.
+#[test]
+fn one_iban_typed_under_one_stamp_into_two_logins_with_one_reference_is_cleared() {
+    for a_first in [true, false] {
+        let dir = temp_dir("iban-tie-ref");
+        let a = open(&dir, "a.db");
+        let b = open(&dir, "b.db");
+        for v in [&a, &b] {
+            seed(v);
+            v.db()
+                .unwrap()
+                .execute_batch(
+                    "INSERT INTO bank_connections(connector, display_name, login_name)
+                         VALUES ('fints:87654321', 'Bank 2', 'me');
+                     INSERT INTO accounts(connection_id, group_id, external_ref, name, kind)
+                         VALUES (last_insert_rowid(), (SELECT id FROM account_groups WHERE name = 'G'),
+                                 'A1', 'Giro 2', 'checking');",
+                )
+                .unwrap();
+        }
+        type_iban_at_5000(&a, "Giro");
+        type_iban_at_5000(&b, "Giro 2");
+        if a_first {
+            sync_both_ways(&a, &b);
+        } else {
+            sync_both_ways(&b, &a);
+        }
+        for v in [&a, &b] {
+            assert_eq!(account(v, "Giro").iban, "", "a_first: {a_first}");
+            assert_eq!(account(v, "Giro 2").iban, "", "a_first: {a_first}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// #2607 review: one account under different references on the two devices (#537) can
+/// make each device keep the IBAN on another account when both merge at once; the next
+/// sync clears both, and no two accounts are left holding it.
+#[test]
+fn a_tie_decided_differently_on_two_devices_leaves_no_doubled_iban() {
+    let dir = temp_dir("iban-tie-two-refs");
+    let a = open(&dir, "a.db");
+    let b = open(&dir, "b.db");
+    seed(&a);
+    seed(&b);
+    // Visa sorts after Giro on a, before it on b
+    for (v, visa_ref) in [(&a, "A3"), (&b, "A0")] {
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET account_number = '4711', external_ref = ?1 WHERE name = 'Visa'",
+                [visa_ref],
+            )
+            .unwrap();
+    }
+    type_iban_at_5000(&a, "Giro");
+    type_iban_at_5000(&b, "Visa");
+    // both merge the other's state at the same time
+    let (a0, b0) = (dir.join("a0.db"), dir.join("b0.db"));
+    a.write_snapshot(a0.to_string_lossy().into()).unwrap();
+    b.write_snapshot(b0.to_string_lossy().into()).unwrap();
+    a.merge_peer_snapshot(b0.to_string_lossy().into()).unwrap();
+    b.merge_peer_snapshot(a0.to_string_lossy().into()).unwrap();
+    sync_both_ways(&a, &b);
+    for v in [&a, &b] {
+        assert_eq!(account(v, "Giro").iban, "");
+        assert_eq!(account(v, "Visa").iban, "");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// #2607 review: a bank's IBAN written with other spaces (U+00A0) is still the IBAN
 /// of that account: typing it into another one is refused.
 #[test]

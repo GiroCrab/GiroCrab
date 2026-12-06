@@ -400,9 +400,12 @@ pub(crate) fn merge_kind_owner_amount(
 
 /// Two devices typed one IBAN into two different accounts (#2607 review); on one
 /// device `set_account_iban` refuses that. The IBAN from a bank or the newer typed
-/// one stays (under an equal stamp the one of the smaller reference, the same on
-/// both devices), the other is cleared under a newer stamp, which clears it on the
-/// other device too. IBANs compare normalised. Returns the number cleared.
+/// one stays, the other is cleared under a newer stamp, which clears it on the
+/// other device too. Under an equal stamp the one of the smaller reference stays;
+/// an account has no identity shared by every device, so equal references (other
+/// logins) clear both, and so may references that differ between devices (#537):
+/// the user types it again, never are two accounts left with it. IBANs compare
+/// normalised. Returns the number cleared.
 fn drop_doubled_typed_ibans(conn: &Connection) -> CoreResult<u32> {
     // (id, IBAN, stamp, reference) of the live accounts with an IBAN
     let held: Vec<(i64, String, i64, String)> = conn
@@ -426,7 +429,7 @@ fn drop_doubled_typed_ibans(conn: &Connection) -> CoreResult<u32> {
             && held.iter().any(|(o, o_iban, o_ms, o_ref)| {
                 o != id
                     && o_iban == iban
-                    && (*o_ms == 0 || o_ms > ms || (o_ms == ms && o_ref < reference))
+                    && (*o_ms == 0 || o_ms > ms || (o_ms == ms && o_ref <= reference))
             });
         if gives_way {
             conn.execute(
