@@ -189,7 +189,7 @@ struct SidebarView: View {
                 }
                 .listRowInsets(Self.rowInsets)
             }
-            if !accountsCollapsed || model.allAccounts.isEmpty {
+            if !accountsCollapsed || model.isSidebarAccountSearching || model.allAccounts.isEmpty {
             // the root of the account tree
             // no system badge here: it took the room of the name („All…“); „Neue Umsätze“ and the accounts show the count
             AllAccountsRow()

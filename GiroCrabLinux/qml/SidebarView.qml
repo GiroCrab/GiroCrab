@@ -24,7 +24,7 @@ Rectangle {
         const sm = SidebarModel
         const out = []
         const shown = a => m.isSidebarAccountListed(a)
-        if (!sm.accountsCollapsed || !m.allAccounts.length) {
+        if (!sm.accountsCollapsed || m.isSidebarAccountSearching || !m.allAccounts.length) {
             // the root of the account tree: „Alle Konten“
             out.push({ type: "allAccounts" })
             if (m.showsAccountTree) {
@@ -303,6 +303,24 @@ Rectangle {
                     chevronEnd: 8 + SidebarModel.rowLeading + g.depth * SidebarModel.iconInset + SidebarModel.slot + 4
                     onDoubleClicked: recursive => AppModel.toggleCollapsedUserGroup(g.uuid, recursive)
                     TapHandler { acceptedButtons: Qt.RightButton; onTapped: sidebar.openGroupMenu(groupRow.g, groupRow) }
+                    // an account goes to the top of this group; a group above it
+                    // (upper half) or into it as a subgroup (lower half); placed
+                    // before RowLayout (like category rows) so its DragHandler does
+                    // not swallow clicks on SidebarChevron
+                    DropSlot {
+                        key: "g:" + g.uuid
+                        freeLeading: SidebarModel.rowLeading + SidebarModel.slot + g.depth * SidebarModel.iconInset
+                        payload: g.is_ungrouped ? null : { type: "group", uuid: g.uuid, label: g.name }
+                        edgeFor: (half, p) => {
+                            if (p.type !== "group") return "below"
+                            const into = half === "below" && !g.is_ungrouped
+                            return AppModel.canDropGroup(p.uuid, g, into) ? (into ? "into" : "above") : null
+                        }
+                        onPerform: (p, edge) => {
+                            if (p.type === "account") AppModel.moveAccount(p.id, g.uuid, 0)
+                            else AppModel.dropUserGroup(p.uuid, g, edge !== "into")
+                        }
+                    }
                     RowLayout {
                         anchors.fill: parent; anchors.leftMargin: SidebarModel.rowLeading + g.depth * SidebarModel.iconInset; anchors.rightMargin: SidebarModel.rowTrailing
                         spacing: SidebarModel.gap
@@ -337,22 +355,6 @@ Rectangle {
                                     Sensitive { amounts: true }
                                 }
                             }
-                        }
-                    }
-                    // an account goes to the top of this group; a group above it
-                    // (upper half) or into it as a subgroup (lower half)
-                    DropSlot {
-                        key: "g:" + g.uuid
-                        freeLeading: SidebarModel.rowLeading + SidebarModel.slot + g.depth * SidebarModel.iconInset
-                        payload: g.is_ungrouped ? null : { type: "group", uuid: g.uuid, label: g.name }
-                        edgeFor: (half, p) => {
-                            if (p.type !== "group") return "below"
-                            const into = half === "below" && !g.is_ungrouped
-                            return AppModel.canDropGroup(p.uuid, g, into) ? (into ? "into" : "above") : null
-                        }
-                        onPerform: (p, edge) => {
-                            if (p.type === "account") AppModel.moveAccount(p.id, g.uuid, 0)
-                            else AppModel.dropUserGroup(p.uuid, g, edge !== "into")
                         }
                     }
                 } }
