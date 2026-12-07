@@ -1800,6 +1800,18 @@ class AppViewModel(
                         val summary = finishQuietRun(run, run.start(), generation)
                         if (generation != syncGeneration) break
                         summary.describe()?.let { lines += "${connection.displayName}: $it" }
+                        // Teilausfälle des Kerns (nicht geladene Konten, ungeöffnete Postfächer)
+                        // stehen in warnings/hints des Zusammenfassungsberichts — sie dürfen im
+                        // Stillabgleich nicht unter den Tisch fallen (#2809 review).
+                        (summary.warnings + summary.hints).forEach {
+                            problems += "${connection.displayName}: $it"
+                        }
+                        // Der Lauf ist zu Ende: Handle schließen, bevor die Marke wechselt — sonst
+                        // hängt die Reinigung der letzten Sitzung am Garbage Collector (#2809 review).
+                        closeSync()
+                        // Auch die zwischengespeicherte Frage des Laufs weg: ein STILL wartender
+                        // Code gehört zur Bank, nicht zum nächsten Zugang (#2809 review).
+                        _state.update { it.copy(syncChallenge = null, syncFetching = false) }
                         // Der Lauf hat geschrieben: Speicherabzug und Bankliste je Zugang neu,
                         // damit die Zahlen sichtbar ankommen, bevor der nächste Zugang drankommt.
                         runBankWrite("Abruf laden", vault) { }
@@ -1809,6 +1821,10 @@ class AppViewModel(
                         // Der Lauf dieses Zugangs ist zu Ende, sein Handle nicht: schließen, bevor
                         // der nächste Zugang übernimmt — sonst bliebe eine Banksitzung offen.
                         closeSync()
+                        _state.update { it.copy(syncChallenge = null, syncFetching = false) }
+                        // Auch ein Fehler kann nach dem Speichern kommen (persist.rs store_fetch):
+                        // die gespeicherten Zahlen trotzdem neu lesen (#2809 review).
+                        runBankWrite("Abruf laden", vault) { }
                         problems += "${connection.displayName}: " +
                             (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
                     }

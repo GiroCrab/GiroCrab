@@ -1155,6 +1155,7 @@ class AppViewModelWriteTest {
             banks.add(coreBank(5, "demo", "Erste Bank"))
             banks.add(coreBank(6, "demo", "Zweite Bank"))
             quietSteps += SyncStep.Finished(SyncSummary(transactionsImported = 3))
+            quietSteps += SyncStep.Finished(SyncSummary(transactionsImported = 4))
         }
         vm.adoptOwnVault(VaultSnapshot(), vault)
         runBlocking { vm.banksLoad?.join() }
@@ -1167,6 +1168,7 @@ class AppViewModelWriteTest {
         assertTrue("die Meldung nennt beide Zugänge: $notice", notice.contains("Erste Bank"))
         assertTrue(notice.contains("Zweite Bank"))
         assertTrue(notice.contains("3 neue Buchungen"))
+        assertTrue(notice.contains("4 neue Buchungen"))
         assertNull(vm.state.value.error)
         assertFalse(vm.state.value.syncBusy)
     }

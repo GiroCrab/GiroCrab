@@ -917,51 +917,6 @@ fun SettingsScreen(
             )
         }
 
-        // PIN-Abfrage: sie geht je Lauf an die Bank, nicht in den Tresor.
-        val pinFor = state.syncPinFor
-        if (pinFor != null) {
-            // PIN nicht in den gespeicherten Zustand (#2660 review), siehe AddBankDialog.
-            var pin by remember(pinFor.id) { mutableStateOf("") }
-            AlertDialog(
-                onDismissRequest = onDismissSync,
-                title = { Text("Abruf: ${pinFor.displayName}") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            "Für den Abruf braucht die Bank die PIN. Sie geht nur an die Bank und wird " +
-                                "nicht gespeichert. Leer lassen, wenn sie im Tresor liegt.",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        OutlinedTextField(
-                            value = pin,
-                            onValueChange = { pin = it },
-                            label = { Text("PIN") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        )
-                    }
-                },
-                confirmButton = {
-                    Button(onClick = { onStartSync(pinFor.id, pin) }) { Text("Abrufen") }
-                },
-                dismissButton = {
-                    TextButton(onClick = onDismissSync) { Text("Abbrechen") }
-                },
-            )
-        }
-
-        // Die Frage der Bank: Code, Freigabe in ihrer App, Weiterleitung oder ein laufender Download.
-        state.syncChallenge?.let { challenge ->
-            SyncChallengeDialog(
-                challenge = challenge,
-                fetching = state.syncFetching,
-                busy = state.syncBusy,
-                onCode = onSyncCode,
-                onSkip = onSkipSyncOrder,
-                onCancel = onCancelSync,
-            )
-        }
 
         var couple by rememberSaveable { mutableStateOf(false) }
         var bankAlloc by remember { mutableStateOf<Map<String, Int>>(if (state.demoActive) mapOf("Musterbank" to 450, "Trade Republic" to 350) else emptyMap()) }
@@ -1306,4 +1261,65 @@ private fun SyncChallengeDialog(
             }
         },
     )
+}
+
+/**
+ * Der Interaktionshost des Abrufs (PIN-Abfrage und Frage der Bank). Er hängt an MainActivity,
+ * nicht an einer Karte: ein Abruf je Konto (#2809) kann von jedem Reiter aus fragen, nicht nur
+ * von „Mehr" — sonst wartet eine Eingabe, die der Nutzer auf dem Kontenreiter nie sieht.
+ */
+@Composable
+internal fun SyncInteractionHost(
+    state: AppUiState,
+    onStartSync: (Long, String) -> Unit,
+    onSyncCode: (String) -> Unit,
+    onSkipSyncOrder: () -> Unit,
+    onCancelSync: () -> Unit,
+    onDismissSync: () -> Unit,
+) {
+        // PIN-Abfrage: sie geht je Lauf an die Bank, nicht in den Tresor.
+        val pinFor = state.syncPinFor
+        if (pinFor != null) {
+            // PIN nicht in den gespeicherten Zustand (#2660 review), siehe AddBankDialog.
+            var pin by remember(pinFor.id) { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = onDismissSync,
+                title = { Text("Abruf: ${pinFor.displayName}") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Für den Abruf braucht die Bank die PIN. Sie geht nur an die Bank und wird " +
+                                "nicht gespeichert. Leer lassen, wenn sie im Tresor liegt.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        OutlinedTextField(
+                            value = pin,
+                            onValueChange = { pin = it },
+                            label = { Text("PIN") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { onStartSync(pinFor.id, pin) }) { Text("Abrufen") }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismissSync) { Text("Abbrechen") }
+                },
+            )
+        }
+
+        // Die Frage der Bank: Code, Freigabe in ihrer App, Weiterleitung oder ein laufender Download.
+        state.syncChallenge?.let { challenge ->
+            SyncChallengeDialog(
+                challenge = challenge,
+                fetching = state.syncFetching,
+                busy = state.syncBusy,
+                onCode = onSyncCode,
+                onSkip = onSkipSyncOrder,
+                onCancel = onCancelSync,
+            )
+        }
 }
