@@ -176,7 +176,7 @@ component SideLine inherits Rectangle {
         if r.fold != 0: Rectangle {
             width: 16px;
             Chevron { expanded: r.fold != 2; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
-            if r.kind == 4: TouchArea {
+            if r.kind == 2 || r.kind == 4: TouchArea {
                 pointer-event(e) => {
                     if e.kind == PointerEventKind.down { root.chevron-alt = e.modifiers.alt; }
                 }
@@ -1603,14 +1603,14 @@ export component MainWindow inherits Window {
                             r: r;
                             active: root.side-selected == r.key;
                             clicked(alt) => {
-                                if r.kind == 1 || r.kind == 2 {
+                                if r.kind == 1 {
                                     root.side-fold(r.key, alt);
-                                } else {
+                                } else if r.kind != 2 {
                                     root.side-click(r.key);
                                 }
                             }
                             double-clicked(alt) => {
-                                if r.kind == 4 && r.fold != 0 {
+                                if r.kind == 2 || (r.kind == 4 && r.fold != 0) {
                                     root.side-fold(r.key, alt);
                                 }
                             }

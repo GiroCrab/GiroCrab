@@ -26,6 +26,8 @@ final class AccountGroupsTests: XCTestCase {
 
     private static func clearDefaults() {
         for k in defaultsKeys { AppDefaults.store.removeObject(forKey: k) }
+        AppDefaults.store.removeObject(forKey: "sidebar.categoriesCollapsed")
+        AppDefaults.store.removeObject(forKey: AppModel.expandedCategoriesKey(demo: true))
     }
 
     // MARK: helpers

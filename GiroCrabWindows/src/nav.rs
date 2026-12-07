@@ -453,9 +453,10 @@ fn build_with(
             .iter()
             .filter(|a| account_matches(a, input.query))
             .collect();
+        let grouped_rows = grouped(&visible, input.user_groups, input.mode);
         let searching = !input.query.trim().is_empty();
         let mut skip_group_below: Option<i32> = None;
-        for (label, group, members) in grouped(&visible, input.user_groups, input.mode) {
+        for (gi, (label, group, members)) in grouped_rows.iter().enumerate() {
             let gid = match group {
                 Some(g) => format!("g:{}", g.uuid),
                 None => format!("g:{}", label.trim()),
@@ -490,8 +491,9 @@ fn build_with(
                 }
             };
             // user groups without a search take the core's balances, which
-            // include the counted subgroups; a search sums only the matches,
-            // bank and account-type headers always sum their members
+            // include the counted subgroups; a search sums matching accounts
+            // across this group and its visible subgroups; bank and account-type
+            // headers always sum their members.
             let core = group.filter(|_| !searching);
             let mut totals: Vec<(String, i64)> = if let Some(g) = core {
                 g.balances
@@ -502,7 +504,17 @@ fn build_with(
                 let mut sums: std::collections::BTreeMap<String, i64> =
                     std::collections::BTreeMap::new();
                 // no currency counts as EUR, codes upper case, like the core (#2154)
-                for a in members.iter().filter(|a| counts(a)) {
+                let subtree_members = members.iter().copied().chain(
+                    grouped_rows[gi + 1..]
+                        .iter()
+                        .take_while(|(sub_label, _, _)| {
+                            let sub_depth =
+                                1 + (sub_label.len() - sub_label.trim_start().len()) as i32 / 2;
+                            sub_depth > depth
+                        })
+                        .flat_map(|(_, _, sub_members)| sub_members.iter().copied()),
+                );
+                for a in subtree_members.filter(|a| counts(a)) {
                     let code = if a.currency.is_empty() {
                         "EUR".to_string()
                     } else {
@@ -1464,6 +1476,21 @@ mod tests {
                 .any(|r| r.key == "toggle:g:u-child" && r.fold == 2)
         );
         assert!(!built2.iter().any(|r| r.key == "acct:2"));
+
+        // Search retains container-only parent with summed matching descendant balance (200 ct).
+        let mut inp_search = input(&accounts, &[], &folded, GroupMode::Groups, "Konto B");
+        inp_search.user_groups = &groups;
+        let built_search = build(&inp_search, &money);
+        let parent_row = built_search
+            .iter()
+            .find(|r| r.key == "toggle:g:u-parent")
+            .expect("container parent shown during search");
+        assert_eq!(parent_row.amount, money(200, "EUR"));
+        assert_eq!(
+            built_search.iter().filter(|r| r.key == "acct:2").count(),
+            1,
+            "descendant account rendered only once under its direct group"
+        );
 
         // Nested categories: Alt-click on root branch covers branch descendants only (not leaves).
         let cats = [

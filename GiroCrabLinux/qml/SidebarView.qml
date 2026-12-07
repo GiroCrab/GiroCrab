@@ -128,13 +128,61 @@ Rectangle {
             return
         }
     }
-    /// →/←: expand / collapse the selected category; ← on a sub-category selects its parent.
-    function foldSelection(expand) {
+    /// →/←: expand / collapse the selected disclosure row (Shift+→/← acts recursively on
+    /// the entire subtree); ← on a sub-category selects its parent.
+    function foldSelection(expand, recursive) {
         const sel = AppModel.sidebarSelection
         const i = rows.findIndex(r => rowKey(r) === sel)
-        if (i < 0 || rows[i].type !== "category") return false
+        if (i < 0) return false
         const r = rows[i]
-        if (r.hasChildren && r.open !== expand) { AppModel.toggleExpandedCategory(r.category.id); return true }
+        if (r.type === "allAccounts") {
+            if (AppModel.allAccounts.length === 0) return false
+            if (AppModel.showsAccountTree !== expand || recursive) {
+                if (AppModel.showsAccountTree === expand && recursive)
+                    AppModel.setAllCurrentAccountGroupsCollapsed(!expand)
+                else
+                    AppModel.toggleAllAccountsCollapsed(!!recursive)
+                return true
+            }
+            return false
+        }
+        if (r.type === "userGroup") {
+            if (r.open !== expand || recursive) {
+                if (r.open === expand && recursive) {
+                    const c = Object.assign({}, AppModel.collapsedUserGroups)
+                    for (const g of AppModel.userGroupSubtree(r.group.uuid)) {
+                        if (expand) delete c[g.uuid]; else c[g.uuid] = true
+                    }
+                    AppModel.collapsedUserGroups = c
+                } else {
+                    AppModel.toggleCollapsedUserGroup(r.group.uuid, !!recursive)
+                }
+                return true
+            }
+            return false
+        }
+        if (r.type === "kindGroup") {
+            if (r.open !== expand) {
+                if (r.bank) AppModel.toggleCollapsedBank(r.group.id)
+                else AppModel.toggleCollapsedGroup(r.group.id)
+                return true
+            }
+            return false
+        }
+        if (r.type !== "category") return false
+        if (r.hasChildren && (r.open !== expand || recursive)) {
+            if (r.open === expand && recursive) {
+                const c = Object.assign({}, AppModel.expandedCategories)
+                const node = AppModel._findCategoryNode(AppModel.categoryTree, r.category.id)
+                const ids = []
+                if (node) AppModel._collectCategoryBranchIDs([node], ids)
+                for (const cid of ids) { if (expand) c[cid] = true; else delete c[cid] }
+                AppModel.expandedCategories = c
+            } else {
+                AppModel.toggleExpandedCategory(r.category.id, !!recursive)
+            }
+            return true
+        }
         if (expand) return false
         for (let j = i - 1; j >= 0 && rows[j].type === "category"; j--) {
             if (rows[j].depth === r.depth - 1) {
@@ -164,10 +212,11 @@ Rectangle {
             Keys.onPressed: e => {
                 // keys the search field (a child) does not take stay with the field
                 if (!keyNav.activeFocus) return
-                if (e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier | Qt.ShiftModifier)) return
-                if (e.key === Qt.Key_Down) { sidebar.moveSelection(1); e.accepted = true }
-                else if (e.key === Qt.Key_Up) { sidebar.moveSelection(-1); e.accepted = true }
-                else if (e.key === Qt.Key_Right || e.key === Qt.Key_Left) e.accepted = sidebar.foldSelection(e.key === Qt.Key_Right)
+                if (e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
+                const shift = !!(e.modifiers & Qt.ShiftModifier)
+                if (!shift && e.key === Qt.Key_Down) { sidebar.moveSelection(1); e.accepted = true }
+                else if (!shift && e.key === Qt.Key_Up) { sidebar.moveSelection(-1); e.accepted = true }
+                else if (e.key === Qt.Key_Right || e.key === Qt.Key_Left) e.accepted = sidebar.foldSelection(e.key === Qt.Key_Right, shift)
             }
             // Mouse drags move accounts and groups (like the Mac sidebar); the wheel scrolls –
             // over the rows (handler on the ListView, which as a non-interactive Flickable does
