@@ -5680,6 +5680,120 @@ fn a_finished_database_import_is_in_the_sync_log() {
     assert_eq!(log[0].connection_name, "Datenimport");
 }
 
+/// The bookings the summary lists are in the Abrufprotokoll too (outcome partial), by
+/// account, date, amount, name and reason; past ten only counted. A bug report masks
+/// account, name and amount.
+#[test]
+fn booking_issues_are_in_the_sync_log() {
+    let log_of = |v: &Vault| {
+        v.list_sync_log(crate::sync_log::SyncLogFilter {
+            connection_id: None,
+            only_errors: false,
+            search: None,
+            limit: 0,
+        })
+        .unwrap()
+    };
+    let one = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (20, 1, '', '', -50.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Rest offen', 'Markt A', 0, 1, 20, 1),
+  (21, 1, '', '', -30.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Rest offen', 'Markt A', 0, 0, 20, 2),
+  (22, 1, '', '', -10.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Rest offen', 'Markt A', 0, 0, 20, 4);
+"#;
+    let v = vault();
+    import_with(&v, &fake_db_with(false, one), |_| {});
+    let log = log_of(&v);
+    assert_eq!(log[0].outcome, crate::sync_log::SyncLogOutcome::Partial);
+    let m = &log[0].message;
+    let (_, note) = m.split_once(". ").unwrap();
+    assert_eq!(
+        note,
+        "Eine Buchung weicht von den importierten Daten ab: «Girokonto», 2026-03-07, -50,00 EUR, «Markt A»: Teile ergeben nicht den Betrag, einzeln übernommen"
+    );
+    // a bug report keeps date and reason, never the account, the name or the amount
+    let public = crate::report_sanitizer::sanitize_report_text(note.into(), vec![]);
+    assert_eq!(
+        public,
+        "Eine Buchung weicht von den importierten Daten ab: [REDACTED], 2026-03-07, [Betrag] EUR, [REDACTED]: Teile ergeben nicht den Betrag, einzeln übernommen"
+    );
+
+    // twelve without a date, named by their purpose: ten named, two counted
+    let rows: Vec<String> = (0..12)
+        .map(|i| {
+            format!(
+                "({}, 1, '', '', -1.0, 'EUR', NULL, 0, '', 1, 'KARTENZAHLUNG', 'Kinderfrau Anna Muster {i} Rechnung 4711 vom Maerz', '', 0, 0, 0, 1)",
+                90 + i
+            )
+        })
+        .collect();
+    let many = format!(
+        "INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES {};",
+        rows.join(",")
+    );
+    let v = vault();
+    import_with(&v, &fake_db_with(false, &many), |_| {});
+    let m = &log_of(&v)[0].message;
+    let (_, note) = m.split_once(". ").unwrap();
+    assert!(
+        note.starts_with(
+            "12 Buchungen weichen von den importierten Daten ab: «Girokonto», ohne Datum, -1,00 EUR, «Kinderfrau Anna Muster 0 Rechnung 4711 v…»: Ohne Datum oder Betrag, nicht übernommen; "
+        ),
+        "{note}"
+    );
+    assert_eq!(note.matches("»: ").count(), 10, "{note}");
+    assert!(note.ends_with(" (und 2 weitere)"), "{note}");
+    let public = crate::report_sanitizer::sanitize_report_text(note.into(), vec![]);
+    assert!(
+        !public.contains("Anna") && !public.contains("1,00"),
+        "{public}"
+    );
+
+    // a purpose over several lines stays on one, inside its «…»
+    let lines = "INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES (90, 1, '', '', -1.0, 'EUR', NULL, 0, '', 1, 'KARTENZAHLUNG', 'RG-NR 4711' || char(10) || 'KUNDE MUSTER', '', 0, 0, 0, 1);";
+    let v = vault();
+    import_with(&v, &fake_db_with(false, lines), |_| {});
+    let m = &log_of(&v)[0].message;
+    assert!(
+        m.contains("«RG-NR 4711 KUNDE MUSTER»") && !m.contains('\n'),
+        "{m}"
+    );
+    let public = crate::report_sanitizer::sanitize_report_text(m.clone(), vec![]);
+    assert!(
+        !public.contains("MUSTER") && !public.contains("RG-NR"),
+        "{public}"
+    );
+}
+
+#[test]
+fn the_logged_issues_leave_room_for_the_count() {
+    // long account and booking names: the list stops before the log's cut would take
+    // the count after it
+    let issue = |n: usize| MoneyMoneyDbBookingIssue {
+        account: format!("Gemeinschaftskonto {} ", "x".repeat(80)),
+        booking_date: "2026-03-07".into(),
+        amount_cents: Some(-100),
+        currency: "EUR".into(),
+        name: format!("Händler {n} {}", "y".repeat(80)),
+        kind: MoneyMoneyDbIssueKind::SplitSumDiffers,
+    };
+    let issues: Vec<_> = (0..12).map(issue).collect();
+    let note = issues_note(&issues).unwrap();
+    // about 165 characters each: nine fit into 1500
+    let listed = note.matches("»: ").count();
+    assert_eq!(listed, 9, "{note}");
+    assert!(
+        note.ends_with(&format!(" (und {} weitere)", 12 - listed)),
+        "{note}"
+    );
+    assert!(note.chars().count() < 1800, "{}", note.chars().count());
+    assert!(note.contains(&format!("«Gemeinschaftskonto {}…»", "x".repeat(21))));
+    // a guillemet or quote in the name does not end the mask early
+    let mut odd = issue(0);
+    odd.name = "Café «Zur Linde» \"Inh.\" Muster's".into();
+    let note = issues_note(&[odd]).unwrap();
+    assert!(note.contains("«Café Zur Linde Inh. Musters»"), "{note}");
+}
+
 #[test]
 fn a_refusal_after_a_merge_takes_that_merge_back_too() {
     // the EUR wallet merges first, then the USD wallet's target is refused: the import is one

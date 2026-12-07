@@ -153,7 +153,13 @@ fn sanitize_line(line: &str, terms: &[Regex]) -> String {
     static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}").unwrap()
     });
-    let mut s = EMAIL.replace_all(line, "[E-Mail]").into_owned();
+    // A log line puts a booking's name in «…» (the database import's issues): it may
+    // be a purpose or a payee the vault never stored, so no known term covers it.
+    // First, before a rule below can eat the closing », and without one (a name cut
+    // by the log's `scrub`) up to the end of the line.
+    static MARKED_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"«[^»]*(?:»|$)").unwrap());
+    let mut s = MARKED_NAME.replace_all(line, REDACTED).into_owned();
+    s = EMAIL.replace_all(&s, "[E-Mail]").into_owned();
     // Paths name customers and accounts too ("/customers/<name>/…").
     static URL_PATH: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(https?://[^\s/?#]+)[/?#]\S*").unwrap());
@@ -206,6 +212,27 @@ mod tests {
 
     fn clean(text: &str) -> String {
         sanitize_report_text(text.into(), vec![])
+    }
+
+    #[test]
+    fn masks_marked_booking_names_and_their_amounts() {
+        let s = clean(
+            "Girokonto, 2026-03-07, -1.234,50 EUR, «Kinderfrau Anna Muster März»: Teile ergeben nicht den Betrag; ohne Datum, 12,00 EUR, «Kiosk»: Ohne Datum",
+        );
+        assert_eq!(
+            s,
+            "Girokonto, 2026-03-07, [Betrag] EUR, [REDACTED]: Teile ergeben nicht den Betrag; ohne Datum, [Betrag] EUR, [REDACTED]: Ohne Datum"
+        );
+
+        // a URL in the name, or a name whose » the log's scrub took: masked to the end
+        assert_eq!(
+            clean("Girokonto, «Anna Muster https://x.de/y», Grund"),
+            "Girokonto, [REDACTED], Grund"
+        );
+        assert_eq!(
+            clean("Girokonto, «Kiosk Muster Tan: •••"),
+            "Girokonto, [REDACTED]"
+        );
     }
 
     #[test]

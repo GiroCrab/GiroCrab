@@ -60,6 +60,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
 use crate::iban::{normalize_iban, validate_iban};
 use crate::models::{AccountKind, ConnectorKind, Holding};
+use crate::money::format_cents;
 use crate::secret::SecretString;
 use crate::sync_log::SyncLogOutcome;
 use crate::vault::Vault;
@@ -5016,6 +5017,109 @@ impl Vault {
     }
 }
 
+/// Bookings of the import's issues the Abrufprotokoll names; the rest are counted.
+const LOGGED_ISSUES: usize = 10;
+/// Characters the named issues take at most, so the count after them survives the
+/// log's cut at 2000 (`sync_log::scrub`).
+const LOGGED_CHARS: usize = 1500;
+/// Characters of an account or booking name in the log.
+const LOGGED_NAME: usize = 40;
+
+/// `issues` for the Abrufprotokoll, each with what finds it in the booking list:
+/// account, date, amount, name (counterparty or purpose) and reason. Account and name
+/// stand in «…», which a bug report always masks (`report_sanitizer`): neither need be
+/// among the vault's known names (a purpose, a booking never imported, an account
+/// merged into one named otherwise). `None` without issues.
+fn issues_note(issues: &[MoneyMoneyDbBookingIssue]) -> Option<String> {
+    if issues.is_empty() {
+        return None;
+    }
+    // in «…», on one line (a purpose may have several), at most LOGGED_NAME characters,
+    // without guillemets or quotes of its own: one would end the mask early, the log's
+    // `scrub` may take a quoted stretch together with the opening «
+    let marked = |s: &str| {
+        let s = s.replace(['«', '»', '"', '\''], "");
+        let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        match s.char_indices().nth(LOGGED_NAME) {
+            Some((at, _)) => format!("«{}…»", &s[..at]),
+            None if s.is_empty() => s,
+            None => format!("«{s}»"),
+        }
+    };
+    let mut listed = Vec::new();
+    let mut chars = 0;
+    for i in issues.iter().take(LOGGED_ISSUES) {
+        let date = if i.booking_date.is_empty() {
+            tr("ohne Datum").to_string()
+        } else {
+            i.booking_date.clone()
+        };
+        let name = Some(marked(&i.name))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| tr("Ohne Namen").to_string());
+        let place = [
+            Some(marked(&i.account)).filter(|a| !a.is_empty()),
+            Some(date),
+            i.amount_cents.map(|c| format_cents(c, i.currency.clone())),
+            Some(name),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ");
+        let entry = format!("{place}: {}", i.kind.reason());
+        chars += entry.chars().count() + 2;
+        if !listed.is_empty() && chars > LOGGED_CHARS {
+            break;
+        }
+        listed.push(entry);
+    }
+    let rest = issues.len() - listed.len();
+    let listed = listed.join("; ");
+    let mut note = if issues.len() == 1 {
+        trf(
+            "Eine Buchung weicht von den importierten Daten ab: {0}",
+            &[&listed],
+        )
+    } else {
+        trf(
+            "{0} Buchungen weichen von den importierten Daten ab: {1}",
+            &[&issues.len(), &listed],
+        )
+    };
+    if rest > 0 {
+        note.push(' ');
+        note.push_str(&trf("(und {0} weitere)", &[&rest]));
+    }
+    Some(note)
+}
+
+impl MoneyMoneyDbIssueKind {
+    /// Why the booking came over otherwise, as the import summary says it.
+    fn reason(self) -> &'static str {
+        match self {
+            Self::MissingDateOrAmount => tr("Ohne Datum oder Betrag, nicht übernommen"),
+            Self::SplitSumDiffers => tr("Teile ergeben nicht den Betrag, einzeln übernommen"),
+            Self::SplitCurrencyDiffers => tr("Ein Teil in anderer Währung, einzeln übernommen"),
+            Self::SplitWithoutBooking => tr("Splitbuchung nicht gebucht, Teile einzeln übernommen"),
+            Self::OldPartsAmbiguous => tr("Frühere Teilbuchungen nicht eindeutig, bleiben einzeln"),
+            Self::OldPartsChanged => {
+                tr("Frühere Teilbuchung gelöscht oder aufgeteilt, Teile bleiben einzeln")
+            }
+            Self::OldPartsLinked => {
+                tr("Frühere Teilbuchung mit Beleg oder Darlehen, Teile bleiben einzeln")
+            }
+            Self::BookingChanged => {
+                tr("Buchung der Bank gelöscht oder aufgeteilt, Teile bleiben einzeln")
+            }
+            Self::OldPartsTaken => {
+                tr("Frühere Teilbuchung gehört zu einer anderen Buchung, Teile bleiben einzeln")
+            }
+            Self::OldPartsIncomplete => tr("Frühere Teilbuchungen nur zum Teil da, bitte prüfen"),
+        }
+    }
+}
+
 impl Vault {
     /// Runs the import and notes it in the Abrufprotokoll, success or not (the entry is
     /// written after the import's transaction, so a failed import keeps it).
@@ -5028,14 +5132,21 @@ impl Vault {
     ) -> CoreResult<MoneyMoneyDbImportResult> {
         let res = self.run_import_moneymoney(path, password, options, observer);
         let (outcome, message, imported) = match &res {
-            Ok(r) => (
-                SyncLogOutcome::Ok,
-                trf(
+            Ok(r) => {
+                let done = trf(
                     "Datenimport: {0} neue Buchungen, {1} Konten neu, {2} zusammengeführt",
                     &[&r.bookings_new, &r.accounts_created, &r.accounts_merged],
-                ),
-                r.bookings_new,
-            ),
+                );
+                // the bookings the summary lists, so they stay findable after it closes
+                match issues_note(&r.booking_issues) {
+                    Some(note) => (
+                        SyncLogOutcome::Partial,
+                        format!("{done}. {note}"),
+                        r.bookings_new,
+                    ),
+                    None => (SyncLogOutcome::Ok, done, r.bookings_new),
+                }
+            }
             Err(e) if e.to_string() == cancelled().to_string() => {
                 (SyncLogOutcome::Cancelled, e.to_string(), 0)
             }
