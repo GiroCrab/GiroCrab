@@ -881,7 +881,8 @@ struct MainSplitView: View {
                 .environment(model)
         }
         .capturableSheet(item: $model.customRecurringBooking) { b in
-            CustomDatesSheet(initialDates: model.recurringSeries(for: b).flatMap { $0.interval == .custom ? $0.customDates : nil } ?? []) { dates in
+            CustomDatesSheet(initialDates: model.recurringSeries(for: b).flatMap { $0.interval == .custom ? $0.customDates : nil } ?? [],
+                             gone: model.goneBookingIDs.contains(b.id)) { dates in
                 model.markRecurring(b, .custom, customDates: dates)
             }
             .environment(model)
