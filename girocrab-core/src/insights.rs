@@ -147,7 +147,7 @@ impl Vault {
                     all.push(b);
                 }
             })?;
-            let marked = crate::recurring::marked_series(&db)?;
+            let marked = crate::recurring::marked_monthly_series(&db)?;
             (all, self.merchant_rules(&db)?, flows, marked)
         };
 
@@ -190,6 +190,8 @@ impl Vault {
         // plan (#1811).
         let mut plans: HashMap<String, (crate::merchants::MerchantInfo, Vec<&Booking>)> =
             HashMap::new();
+        let mut executions: Vec<&Booking> = Vec::new();
+        let mut marked_buys: HashMap<String, Vec<&Booking>> = HashMap::new();
         let (mut sb_earned, mut sb_count, mut ru_inv, mut ru_count, mut perks_month) =
             (0i64, 0u32, 0i64, 0u32, 0i64);
         for b in &all {
@@ -217,32 +219,49 @@ impl Vault {
             if b.flow == FlowKind::Investment
                 && b.amount_cents < 0
                 && b.booking_date.as_str() >= first_month.as_str()
-                && (is_savings_plan_text(&format!(
+            {
+                if is_savings_plan_text(&format!(
                     "{} {} {}",
                     b.counterparty, b.purpose, b.booking_text
-                )) || marked.contains(&crate::recurring::series_key(b)))
-            {
-                // One plan per security of the bundled table: the user's merchant
-                // changes (#1373) rename a plan but never join or split one. The plan
-                // shows the booking's merchant under that key (its id in the grid).
-                // A security the table does not know is named by the purpose (#2762).
-                let bundled = merchants.bundled(&b.counterparty, &b.purpose).key;
-                let security = crate::recurring::unknown_security(b, &bundled);
-                let key = security.map_or_else(|| bundled.to_string(), |n| format!("s:{n}"));
-                plans
-                    .entry(key.clone())
-                    .or_insert_with(|| {
-                        let mut shown = b.merchant.clone();
-                        if let Some(name) = security.filter(|_| shown.key.starts_with("x:")) {
-                            shown.name = name.to_string();
-                            shown.monogram = crate::merchants::monogram(name);
-                        }
-                        shown.key = key;
-                        (shown, Vec::new())
-                    })
-                    .1
-                    .push(b);
+                )) {
+                    executions.push(b);
+                } else {
+                    let series = crate::recurring::series_key(b);
+                    if marked.contains(&series) {
+                        marked_buys.entry(series).or_default().push(b);
+                    }
+                }
             }
+        }
+        // A series the user marked as monthly (#2762): only its repeated amounts are plan
+        // executions, a one-off extra buy of the same security is not (#1811).
+        for list in marked_buys.values() {
+            executions.extend(crate::recurring::repeated_amounts(list));
+        }
+        for b in executions {
+            // One plan per security of the bundled table: the user's merchant
+            // changes (#1373) rename a plan but never join or split one. The plan
+            // shows the booking's merchant under that key (its id in the grid).
+            // A security the table does not know is named by the purpose (#2762).
+            let bundled = merchants.bundled(&b.counterparty, &b.purpose).key;
+            let security = crate::recurring::unknown_security(b, &bundled);
+            let key = security.map_or_else(
+                || bundled.to_string(),
+                |n| format!("s:{}", n.to_lowercase()),
+            );
+            plans
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    let mut shown = b.merchant.clone();
+                    if let Some(name) = security.filter(|_| shown.key.starts_with("x:")) {
+                        shown.name = name.to_string();
+                        shown.monogram = crate::merchants::monogram(name);
+                    }
+                    shown.key = key;
+                    (shown, Vec::new())
+                })
+                .1
+                .push(b);
         }
         let today = crate::dates::today();
         let mut out_plans: Vec<SavingsPlan> = plans
@@ -1637,5 +1656,34 @@ mod dashboard_plan_tests {
             )]
         );
         assert_eq!(d.total_monthly_cents, 75_00);
+
+        // a one-off extra buy of the marked ETF is no execution and no new rate, and the same
+        // security in other letter case is the same plan (CodeRabbit on #2769)
+        let extra = book(5, etf, -500_00);
+        let upper = book(
+            100,
+            "VANECK MORNINGSTAR DEVELOPED MARKETS DIVIDEND LEADERS (DIST) 1.2 Stk.",
+            -75_00,
+        );
+        for id in [extra, upper] {
+            v.set_transaction_category(id, Some(category)).unwrap();
+        }
+        let d = v.investment_dashboard(6).unwrap();
+        let plans: Vec<(i64, i64)> = d
+            .plans
+            .iter()
+            .map(|p| (p.monthly_cents, p.total_invested_cents))
+            .collect();
+        assert_eq!(plans, vec![(75_00, 300_00)]);
+        assert_eq!(d.total_monthly_cents, 75_00);
+
+        // the grid shows monthly rates: a quarterly mark makes no plan
+        v.mark_booking_recurring(
+            plan[0],
+            crate::recurring::RecurrenceInterval::Quarterly,
+            vec![],
+        )
+        .unwrap();
+        assert!(v.investment_dashboard(6).unwrap().plans.is_empty());
     }
 }

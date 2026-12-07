@@ -236,11 +236,12 @@ pub(crate) fn unknown_security<'a>(b: &'a Booking, merchant_key: &str) -> Option
     Some(name.trim()).filter(|n| is_quantity && !n.is_empty())
 }
 
-/// Series the user marked as recurring (`series_key` values, #2762).
-pub(crate) fn marked_series(conn: &Connection) -> CoreResult<HashSet<String>> {
+/// Series the user marked as monthly (`series_key` values, #2762): the savings plan grid
+/// shows monthly rates, so other intervals stay out of it.
+pub(crate) fn marked_monthly_series(conn: &Connection) -> CoreResult<HashSet<String>> {
     Ok(load_stored(conn)?
         .into_iter()
-        .filter(|(_, s)| !s.ignored && !s.auto)
+        .filter(|(_, s)| !s.ignored && !s.auto && s.interval == RecurrenceInterval::Monthly)
         .map(|(key, _)| key)
         .collect())
 }
@@ -431,6 +432,11 @@ fn amount_clusters<'a>(list: &[&'a Booking]) -> Vec<Vec<&'a Booking>> {
         c.sort_by(|a, b| (&a.booking_date, a.id).cmp(&(&b.booking_date, b.id)));
     }
     clusters
+}
+
+/// The bookings of `list` whose amount recurs (±10 %, at least twice), date-sorted per amount.
+pub(crate) fn repeated_amounts<'a>(list: &[&'a Booking]) -> Vec<&'a Booking> {
+    amount_clusters(list).into_iter().flatten().collect()
 }
 
 /// Does `b` belong to series `s`?
