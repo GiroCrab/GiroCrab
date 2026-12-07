@@ -32,6 +32,8 @@ public final class AppModel {
             advanziaWorkflow?.cancel()
             // connection ids belong to one vault: the demo must not show the own vault's progress
             historyIncomplete = [:]
+            // account ids of another vault: an archived account of this one must not stay in the menu
+            if vault !== oldValue { documentAccountIDs = [] }
             if vault != nil { refreshSidebarCounts() }
         }
     }

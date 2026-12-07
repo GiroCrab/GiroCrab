@@ -44,4 +44,12 @@ struct DocumentsAccountSectionsTests {
         model.documentAccountIDs = []
         #expect(!listedIDs(model).contains(account.id))
     }
+
+    /// The ids belong to one vault: a swap clears them before the new vault's accounts show.
+    @Test func vaultSwapClearsDocumentAccounts() {
+        let model = demoModel()
+        model.documentAccountIDs = [1, 2, 3]
+        model.releaseVaultState()
+        #expect(model.documentAccountIDs.isEmpty)
+    }
 }
