@@ -208,10 +208,39 @@ pub(crate) fn same_file(conn: &Connection, bytes: &[u8]) -> CoreResult<Option<i6
     Ok(None)
 }
 
-fn already_stored() -> CoreError {
-    CoreError::InvalidInput {
-        message: tr("Dokument bereits vorhanden").into(),
-    }
+/// "Already stored", naming the stored copy and its account: after deleting one copy the user
+/// must find the other one (#2714).
+fn already_stored(conn: &Connection, id: i64) -> CoreError {
+    let found: Option<(String, String)> = conn
+        .query_row(
+            "SELECT CASE WHEN d.title != '' THEN d.title ELSE d.file_name END,
+                    COALESCE(a.name, '')
+               FROM booking_documents d
+               LEFT JOIN transactions t ON t.id = d.booking_id AND t.deleted_ms IS NULL
+               LEFT JOIN accounts da ON da.id = d.account_id AND da.deleted_ms IS NULL
+               LEFT JOIN accounts a ON a.id = COALESCE(da.id, t.account_id)
+              WHERE d.id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let message = match found {
+        Some((title, account)) => {
+            let account = if account.trim().is_empty() {
+                tr("Ohne Konto").to_string()
+            } else {
+                account
+            };
+            trf(
+                "Dokument bereits vorhanden: „{0}“ bei {1}",
+                &[&title, &account],
+            )
+        }
+        None => tr("Dokument bereits vorhanden").to_string(),
+    };
+    CoreError::InvalidInput { message }
 }
 
 // ------------------------------------------------------------------ PDF text extraction
@@ -979,8 +1008,8 @@ impl Vault {
         doc_type: String,
     ) -> Result<i64, CoreError> {
         let db = self.db()?;
-        if same_file(&db, &bytes)?.is_some() {
-            return Err(already_stored());
+        if let Some(id) = same_file(&db, &bytes)? {
+            return Err(already_stored(&db, id));
         }
         let mime = sniff_mime(&bytes, &file_name);
         let today = crate::dates::today_iso();
@@ -1149,8 +1178,11 @@ impl Vault {
             text.push_str(&extract_pdf_text(&bytes));
         }
         // the same file dropped again (#2714): no second copy, and no second booking for it
-        if same_file(&*self.db()?, &bytes)?.is_some() {
-            return Err(already_stored());
+        {
+            let db = self.db()?;
+            if let Some(id) = same_file(&db, &bytes)? {
+                return Err(already_stored(&db, id));
+            }
         }
         let mut bookings = self.bookings_for_matching(&text)?;
         if let Some(acc) = account_id {
@@ -2253,7 +2285,11 @@ mod tests {
         };
         let before = count();
         let again = v.auto_match_document_for_account("info.pdf".into(), pdf.clone(), None, None);
-        assert!(matches!(again, Err(CoreError::InvalidInput { .. })));
+        // names the stored copy, so it can be found after deleting another one
+        assert!(
+            matches!(&again, Err(CoreError::InvalidInput { message }) if message.contains("„info“")),
+            "{again:?}"
+        );
         let acc: i64 = v
             .db()
             .unwrap()
