@@ -1131,7 +1131,10 @@ fn files_of_a_booking_keep_their_order_when_a_reference_joins() {
     let pdf = crate::documents::simple_pdf(&["Rechnung".into()]);
     v.attach_document_to_booking(t1, "ohne.pdf".into(), pdf.clone())
         .unwrap();
-    v.attach_document_to_booking(t1, "frueher.pdf".into(), pdf)
+    // dasselbe Blatt zweimal an einer Buchung ist seit #2803 eine Kopie; der Test braucht
+    // für die Ordnung nur zwei Dateien mit eigenem Datum
+    let second = crate::documents::simple_pdf(&["Rechnunh".into()]);
+    v.attach_document_to_booking(t1, "frueher.pdf".into(), second)
         .unwrap();
     exec(
         &v,
