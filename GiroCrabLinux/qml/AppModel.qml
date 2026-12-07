@@ -4061,9 +4061,11 @@ QtObject {
     }
     /// Renames a group; on a clash with a sibling nothing changes and the merge question is returned.
     function renameUserGroup(g, name) {
-        const other = siblingGroupNamed(name, g)
-        if (other) return { kind: "merge", from: g, into: other }
-        updateUserGroup(g, { name: name })
+        // the dialog keeps the group as it was opened; a sync may have moved it since
+        const current = userGroups.find(x => x.uuid === g.uuid) || g
+        const other = siblingGroupNamed(name, current)
+        if (other) return { kind: "merge", from: current, into: other }
+        updateUserGroup(current, { name: name })
         return null
     }
     function mergeUserGroups(from, into) {
