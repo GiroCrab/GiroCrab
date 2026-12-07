@@ -9,9 +9,12 @@ Die Seite ist der dauerhafte Ort für diesen Plan; die einzelnen Arbeitsblöcke 
 Was als Nächstes ansteht, steht unten unter „Nächste Schritte" — in der Reihenfolge, in der es
 voneinander abhängt.
 
-Die beiden letzten Schreibpfade aus Stufe 2 liegen als PR vor: Splits **#2656**, Einstellungen
-**#2657**. Bis zum Merge ist `main` unverändert; die Zahlen unten beschreiben weiterhin `9aef2917`,
-die Zahlen der beiden Zweige stehen bei den Schritten.
+Nachtrag 7.12.2026 (Zahlen gegen `00f7c3c9`): die Empfängervorschläge (#2536), Splits (#2656),
+Bankzugänge 3.1 (#2659) und der einfache Bankabruf (#2660) sind auf `main`. Auf main ruft Android
+damit **38** Kernmethoden über die Reflection-Schicht auf (plus die typisierten
+Transfer-/Sync-Sessions); die Apple-App nutzt **186** verschiedene `vault.*`-Methoden. Die
+Oberflächengröße: iOS zählt 44 Views, Android sieben Screens. Nur der PR **#2657** (Einstellungen
+über den Kern) steht noch außerhalb; die folgenden Abschnitte beschreiben `main`.
 
 ## Kurzfassung
 
@@ -47,11 +50,11 @@ lesend — und zeigt acht Compose-Oberflächen (sieben Screens plus Buchungsdeta
   abgelehnte Echtzeitüberweisung (nichts gesendet, Entwurf bleibt) und „Status unklar" (nicht erneut
   senden, Ende-zu-Ende-Kennung zeigen). Der Demo-Tresor hat keinen Kern und bucht weiter lokal — die
   Zeile danach sagt das auch.
-- **Offen.** **Bankzugänge als ganze Stufe 3**
-  (die Knöpfe „Abrufen"/„Sync" laufen derzeit in leere Lambdas), manuelle Buchungen/Loans/Sachwerte
-  (nur Demo), Daueraufträge/Mandate/Kredite über den Kern (3.2b), die Ankündigungen aus der
-  signierten Policy-Datei, 3.3 Cursor-Paging, 3.4 Analysesummen und das Lesen des Snapshots
-  außerhalb des Main-Threads.
+- **Offen.** Der Rest von Stufe 3 (Quiet-Sync, Abruf je Konto, Zugang ändern, Sonder-Konnektoren),
+  manuelle Buchungen/Loans/Sachwerte (nur Demo), das Schreiben von Daueraufträgen/Mandaten/Krediten
+  (3.2b), die Ankündigungen aus der signierten Policy-Datei, 3.3 Cursor-Paging, 3.4 Analysesummen
+  und das Lesen des Snapshots außerhalb des Main-Threads. Der Gesamtvergleich der Oberflächen
+  (iOS 44 Views gegen Android 7 Screens) steht unten unter „Funktionelle Lücken gegen iOS".
 - **Alpha.** Debug-APK als CI-Artefakt; die Release-APK baut derselbe Job nur als
   R8-Smoke-Test und lädt sie nicht hoch. Instrumentierte Tests im Job `android-instrumented`. Das Alpha-Label fällt nach Stufe 2.
 
@@ -131,24 +134,31 @@ Vier Stufen statt „Android wie macOS" als ein Ziel. Jede Stufe ist für sich b
 NDK/UniFFI in der CI, CI-Gate gegen APKs ohne `.so`, Keystore-umhüllter Tresorschlüssel,
 `openOwnVault()` über die Bindings, Mapper auf `VaultSnapshot`, Import der Desktop-Sicherung.
 
-**Stufe 2 — Schreibpfade.** *Sechs von sechs Pfaden umgesetzt — Splits (#2656) und Einstellungen
-(#2657) in Review (#1430), dazu die Rollenauswahl der Kategorien (#931).* Buchungsfelder,
+**Stufe 2 — Schreibpfade.** *Abgeschlossen bis auf den Merge von #2657.* Splits (#2656),
+Empfängervorschläge (#2536) und die Rollenauswahl der Kategorien (#931) sind auf `main`; Buchungsfelder,
 Tag-/Kategorieverwaltung, Regeln (#2309) und Überweisungen (#2311) gehen über die Kern-API und werden
-nach jedem Schreibzugriff neu gelesen (Reload-Disziplin, sichtbare Fehler). Splits und Einstellungen
-gehen ebenfalls über den Kern, sobald #2656 und #2657 gemergt sind. Eine Kategorie trägt seit ADR 0003
-eine Rolle für die Auswertungen; die App zeigt die vom Kern beschriftete Auswahl und schreibt nur, wenn
-sich die Wahl ändert. Ergebnis: die Alpha-Kennzeichnung fällt.
+nach jedem Schreibzugriff neu gelesen (Reload-Disziplin, sichtbare Fehler). Die Einstellungen (#2657)
+liegen als Review vor — nach dem Merge fallen das Alpha-Label und der Alpha-Hinweis im README.
 
-**Stufe 3 — Konten.** *Offen — und der größte Block.*
-Bankzugänge über die bestehenden Konnektoren in `girocrab-core/src/connectors/` (FinTS, comdirect,
-Trade Republic, Enable Banking, PayPal, Portal-Importer), alles über denselben FFI-Rand — kein eigener
-Android-Code. Der Kern kann es bereits (`begin_sync`, `begin_quiet_sync`, `begin_account_sync` in
-`girocrab-core/src/connectors/persist.rs`); die App ruft keine dieser Methoden auf. Ein aus dem
-Desktop importierter Tresor zeigt auf Android also echte Konten und Buchungen — was fehlt, ist der
-**Abruf** neuer Zahlen bei der Bank. Die Aufgaben 3.1 bis 3.4 gehören dagegen zu Stufe 1c
-(Issue #1429) und stehen dort.
+**Stufe 3 — Konten.** *Teilweise auf main.* 3.1 (Zugänge lesen, anlegen, löschen, #2659) und der
+einfache Abruf über `begin_sync` samt TAN-Pfaden (#2660) sind gemergt — ein aus dem Desktop
+importierter Tresor kann auf Android jetzt echte Zahlen abrufen. Weiter offen, alles über denselben
+FFI-Rand, kein eigener Android-Code (der Kern kann es bereits, `girocrab-core/src/connectors/persist.rs`):
 
-**Stufe 4 — Rest.** Import/Export, Dokumente, Daueraufträge, Depot.
+1. **Quiet-Sync.** `begin_quiet_sync` — der Abruf im Hintergrund ohne Prompt, den die Apple-App
+   beim Start bzw. nach Zeitplan fährt. Ohne ihn fragt Android bei jedem „Abrufen" aktiv nach.
+2. **Abruf je Konto.** `begin_account_sync` — ein einzelnes Konto aktualisieren statt dem ganzen
+   Tresor.
+3. **Zugang ändern.** `update_bank_connection`, PIN-Hinterlegung (`set_connection_pin`,
+   `set_connection_session`) — Zugänge bearbeiten, nicht nur neu anlegen.
+4. **Sonder-Konnektoren.** Enable Banking (Verbindungs-App-Auswahl, Login-Liste, Application-Check:
+   `add_enable_banking_connection`, `list_enable_banking_aspsps`, `list_enable_banking_logins`,
+   `check_enable_banking_application`), comdirect Postbox und Zugangswechsel, Trade Republic
+   Historie-Reset, Advanzia, BHW-Dokumente, PayPal — die Apple-App deckt die ab, Android zeigt die
+   Konnektoren noch gar nicht in der Anlage.
+
+**Stufe 4 — Rest.** Import/Export, Dokumente, Depot, und die Pflegefunktionen, die iOS rund um die
+Listen hat. Unten unter „Funktionelle Lücken gegen iOS" als Blöcke 4.1 bis 4.8 aufgeschlüsselt.
 
 Nicht vorgesehen: lokale Schnittstelle (Unix-Socket) und MCP-Adapter. Beides ist heute eine
 macOS-Funktion (`docs/local-api.md`: „Nur auf dem Mac") und der MCP-Adapter hängt an genau diesem
@@ -167,6 +177,61 @@ geschlossenen PR #1375):
 2. **Release-Zug.** Android bleibt in Stufe 1–2 ein eigenes Alpha-APK-Artefakt; macOS hängt am
    Sparkle-Appcast, iOS an App Store/TestFlight. Das Alpha-Label fällt nach Abschluss von Stufe 2.
 3. **Stufe 1 nur lesend.** Ja — erst Build-Pipeline, Keystore und Lesepfad stabil, dann Schreibpfade.
+
+## Funktionelle Lücken gegen iOS
+
+Vollinventar der Kernmethoden (7.12.2026, gemessen, `00f7c3c9`): iOS 186 verschiedene
+`vault.*`-Methoden, Android 38 über die Reflection-Schicht plus die typisierten
+Transfer-/Sync-Sessions; iOS 44 Views, Android 7 Screens. Die Lücken in nutzer-sichtbaren Blöcken —
+jeder Block ist ein eigener PR mit CI-Beleg, die Reihenfolge ist Nutzen je Aufwand:
+
+**4.1 Dokumente (Stufe 4, der größte Lücken-Block).** iOS zeigt und verwaltet Dokumente
+(`DocumentsView`): Listen, `getDocumentBytes`, Anhang an Buchungen (`attachDocumentToBooking`,
+`listDocumentsForBooking`), als gesehen markieren, zu Konten sortieren, Abruf-Einstellungen,
+Refund-Verknüpfungen. Android kennt Dokumente nur als `documentCount`-Feld im Mapper.
+
+**4.2 Konten pflegen.** Umbenennen, Archivieren, Farbe, Symbol, IBAN, Notiz, Insgesamt-Einbezug,
+Start-/Offenlegungssaldo und Offline-Saldo-Korrektur (`renameAccount`, `setAccount*`,
+`correctOfflineBalance`, `createOfflineAccount` ist da). Aus dem Kern: „die App entscheidet nichts
+über Geld" gilt, die Felder gehen direkt in den Tresor.
+
+**4.3 Konto-Gruppen.** `listUserGroups`, `createUserGroup`, `setUserGroupParent`,
+`setUserGroupColor`, `moveAccountToGroup`, `reorderAccountsInGroup`, `mergeUserGroups` — die
+Gruppenliste liest Android bereits, alles darunter fehlt.
+
+**4.4 Zahlarten jenseits der Einzelüberweisung.** Überweisungsvorlagen (`saveTransferTemplate`),
+Sammelüberweisung (`beginBatchTransfer`), Lastschrift (`beginDirectDebit`), Dauerauftrag anlegen
+(`beginStandingOrder`) — alle vier stehen im Kern, die TAN-Pfade der Überweisungs-Session
+kann die App wiederverwenden (#2660 hat die Schiene gelegt).
+
+**4.5 Buchungspflege in die Tiefe.** Buchungstext ändern (`updateTransactionText`),
+wiederkehrend markieren/ignorieren/zurücksetzen (`markBookingRecurring`, `ignoreRecurring`,
+`resetRecurring`), manuelle Buchungen anlegen (`saveManualBooking`, `deleteManualBooking`),
+Checked-Häkchen nach Filter setzen (`setCheckedForFilter`, `setCheckedForIds`).
+
+**4.6 Tags/Kategorien in die Tiefe.** Reihenfolge (`reorderTags`, `reorderCategories`,
+`reorderUserGroups`), Tag umbenennen und zusammenführen (`renameTag`, `mergeTagInto`),
+Tag-Farben (`setTagColor`), Kategorie-Budgets (`setCategoryBudget`), Vorschläge
+(`suggestCategories`).
+
+**4.7 Depot in die Tiefe.** Kursaktualisierung (`refreshAssetPrices`, `assetUnitValueOn`),
+Klassifikationen übersteuern (`setAssetClassOverride`, `setInstrumentOverride`),
+Security-Transactions (`listSecurityTransactions`), Depot-Historien (`depotValueHistory`,
+`depotValuePositions`, `assetItemHistory`, `categoryHistoryByUnit`), Sparpläne
+(`depotSavingsPlans`), Sachwerte und Krypto-Positionen pflegen (`createTangibleAccount`,
+`deleteCryptoPosition`, `createOfflineLoan`).
+
+**4.8 Sonstiges.** Merchants (Erkennung, Domain, Logos: `merchantHistory`, `setMerchantDomain`,
+`fetchLogo`, `merchantRecognitionEnabled`), Sync-Log lesen (`logSync`), Ankündigungen aus der
+signierten `policy/announcements.json`, MoneyMoney-Import
+(`previewMoneymoneyDatabaseWithFiles`, `importMoneymoneyDatabaseWithProgress`,
+`importPortalCaptureCards`), Dokument-Export (`exportDocuments`), Merge-Funktionen
+(`mergeOtherVault`, `mergePeerSnapshot`), Sprach-Auswahl (`LanguagePromptView`), Kommandopalette
+und Hilfe/Bugreport — die letzten drei sind Oberflächen ohne Kern-Bedarf, iOS-only kann für sie
+eine bewusste Entscheidung sein.
+
+Dazu zwei technische Lücken ohne eigenes Feature: **3.3 Cursor-Paging** (`list_transactions(filter)
+-> BookingPage` statt Seiten à 1.000 mit Deckel) und **Snapshot-Lesen außerhalb des Main-Threads**.
 
 ## Offene Entscheidungen
 
@@ -232,51 +297,45 @@ Die 23 Aufgaben standen mit Belegkriterium in vier übernehmbaren Blöcken; Stan
   nichts, sonst gälte eine nie gewählte Rolle als gewählt). → Issue #1430
 - **Abschluss Stufe 1/2:**
   - [x] `SECURITY.md` nennt Android mit Schlüsselablage (Keystore) und Import.
-  - [ ] Alpha-Hinweis im README entfernen — nach dem Merge von #2656 und #2657.
+  - [ ] Alpha-Hinweis im README entfernen — nach dem Merge von #2656 und #2657. (#2656 ist drin,
+        #2657 steht noch in Review.)
   - [ ] Diese Seite nach dem Merge von #2656/#2657 auf den dann aktuellen Stand ziehen.
+        (#2656 ist gemergt; die 7.12.-Nachträge oben sind der erste Teil davon.)
 
 ## Nächste Schritte
 
 In dieser Reihenfolge; jeder Schritt ist ein eigener PR mit CI-Beleg, keiner braucht den vorherigen
-zwingend, aber die Reihenfolge ist die mit dem meisten Nutzen je Aufwand.
+zwingend, aber die Reihenfolge ist die mit dem meisten Nutzen je Aufwand. Der Tracking-Issue #1431
+trägt das Label `post-1.0` — die Blöcke ab 4 warten nach dem Feature-Freeze, die kleinen Schritte
+vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen, früher dran.
 
-1. **Splits über den Kern (#1430) — umgesetzt, PR #2656.** `AppViewModel.setSplits` schrieb
-   `editBooking { it.copy(splits = …) }`, also nur in den Speicherabzug; der nächste Kern-Schreibzugriff
-   löscht das wieder. Der Kern hat den Pfad (`set_transaction_splits`,
-   `girocrab-core/src/planning.rs:228`), die Apple-App nutzt ihn (`PlanningUI.swift`), und
-   `listTransactionSplits` liefert die Teile zurück. Dazu: Teile nach jedem Schreibzugriff neu lesen,
-   Fehler sichtbar machen, ein instrumentierter Test für „Splits überleben den nächsten Kern-Schreibzugriff".
-   Der Zweig hat 174 instrumentierte Tests (drei mehr) und 34 über Reflexion erreichbare Kernmethoden
-   (zwei mehr: `setTransactionSplits`, `listTransactionSplits`); CI grün.
-2. **Einstellungen über den Kern (#1430) — umgesetzt, PR #2657.** Kein `setSetting`/`getSetting` im Android-Client; der Kern
-   bietet `set_setting`, `get_setting` und `list_settings` (`girocrab-core/src/vault/settings.rs:386`),
-   die Apple-App nutzt sie. Danach fallen die letzten beiden Pfade vom Speicherabzug weg — und die
-   Alpha-Kennzeichnung kann fallen. Der Zweig hat 179 instrumentierte Tests (acht mehr) und 38
-   über Reflexion erreichbare Kernmethoden (sechs mehr: `listSettings`, `getSetting`, `setSetting`,
-   `fintsProductIdMode`, `setFintsProductIdMode`, `fintsProductIdSource`); CI grün.
-   Wichtig beim Lesen: `list_settings` liefert die **wirksame** Einstellung, also den gespeicherten
-   Wert oder den Standard des Kerns — ein leerer Wert löscht die Zeile und stellt den Standard
-   wieder her.
-3. **Bankzugänge (Stufe 3).** Schritt 3.1 (Zugänge lesen, anlegen, löschen) liegt als PR #2659 vor;
-   der Abruf ist Schritt 3.2 und der größere Teil. Dafür `begin_sync`, `begin_quiet_sync` und
-   `begin_account_sync` anbinden, die
-   vorhandenen Prompt-/TAN-Pfade der Überweisungs-Session wiederverwenden, Fehler sichtbar machen und
-   nach dem Lauf neu lesen. Solange das fehlt, sind „Abrufen" und „Sync" Attrappen — bis dahin sind sie
-   besser ausgeblendet als ins Leere zeigend.
-4. **3.3 Cursor-Paging (#1429).** Der Kern liefert `list_transactions(filter) -> BookingPage`
+1. **#2657 abschließen.** Einstellungen über den Kern — der letzte Schreibpfad von Stufe 2.
+   Beide Review-Befunde sind umgesetzt (Anzeige-Randfall über Änderungszähler, Produkt-ID-Reload
+   nach gescheitertem Bank-Insert); offen sind die Bestätigung der Runde, ein instrumentierter
+   Neulauf (der letzte brach an einem Maven-Netzwerkfehler) und der Merge. Danach Alpha-Label
+   und README-Hinweis ziehen.
+2. **Quiet-Sync und Abruf je Konto (Stufe 3).** `begin_quiet_sync` und `begin_account_sync`
+   anbinden — dieselbe Sync-Session-Maschine wie #2660, wiederverwendbare TAN-/Prompt-Pfade,
+   danach neu lesen. Quiet-Sync braucht zusätzlich die Android-Bausteine für „im Hintergrund
+   ohne Prompt" (WorkManager + verlängerter Zeitraum), das ist der einzige echte Android-Anteil.
+3. **Zugang ändern (Stufe 3).** `update_bank_connection`, PIN-/Session-Hinterlegung — bescheidener
+   Umfang, aber erst damit ist „Zugänge verwalten" nicht mehr nur „anlegen und löschen".
+4. **Cursor-Paging (3.3).** Der Kern liefert `list_transactions(filter) -> BookingPage`
    (`girocrab-core/src/vault/bookings.rs:1456`); die App liest den Snapshot in Seiten à 1.000 ab
    Offset 0, bis die `totalCount` des Kerns gedeckt ist (`BookingsPaging.readAll`, Deckel
-   `MAX_PAGES = 100` ⇒ 100.000 Buchungen; darüber meldet die Liste den Rest als fehlend). Offen ist
-   damit nicht „mehr lesen", sondern der Wechsel auf die Cursor-Seite des Kerns, der den Deckel
-   überflüssig macht und den Speicherbedarf planbar.
-5. **Rest aus 1c und 4.** 3.2b (Daueraufträge, Mandate und Kredite **schreiben**: gelesen werden
-   alle drei längst über den Kern — `listStandingOrders`, `listMandates`, `listManualLoans` —, aber
-   kein Android-Aufruf schreibt sie, und Kredite anlegen/ändern mutiert weiter nur den Speicher), 3.4
-   (Analysesummen — die Apple-App rechnet sie ebenfalls selbst; ob der Punkt noch gewollt ist, ist eine
-   Entscheidung, kein Defekt), Lesen des Snapshots außerhalb des Main-Threads, Ankündigungen aus der
-   signierten Policy-Datei, manuelle Buchungen/Loans/Sachwerte.
-6. **Danach:** Alpha-APK signiert ausliefern (#2349), damit Obtainium aktualisieren kann.
-   Unabhängig von der Parität.
+   `MAX_PAGES = 100` ⇒ 100.000 Buchungen; darüber meldet die Liste den Rest als fehlend). Der
+   Wechsel auf die Cursor-Seite des Kerns macht den Deckel überflüssig und den Speicherbedarf
+   planbar.
+5. **Snapshot-Lesen aus dem Hintergrund (technische Lücke).** `snapshot()` läuft noch im
+   Main-Thread; der eigene Schritt muss die Zustellung mitbauen (Dispatcher-Wechsel, kein
+   Feature).
+6. **Blöcke 4.1–4.8 aus „Funktionelle Lücken gegen iOS"**, in der Reihenfolge Nutzen je Aufwand:
+   4.2 (Konten pflegen) und 4.4 (Vorlagen/Sammel/Lastschrift/Dauerauftrag) haben die beste
+   Balance aus Nutzen und geringem Risiko, weil die Kern-Methoden stehen und die TAN-Schiene aus
+   #2660 wiederverwendet wird. 4.1 (Dokumente) ist der größte Block und braucht eigene
+   Oberflächen — erst danach anfangen, wenn die Pflegeblöcke sitzen.
+7. **Danach:** Alpha-APK signiert ausliefern (#2349), damit Obtainium aktualisieren kann.
+   Unabhängig von der Parität; kann jederzeit vorgezogen werden.
 
 ## Belege nachprüfen
 
@@ -327,3 +386,12 @@ Die Zahlen stammen aus Werkzeugausgaben, nicht aus dem Changelog.
 Nachtrag 6.12.2026: die Schritte 1 und 2 aus „Nächste Schritte" sind als #2656 und #2657 gebaut
 (182 Tests und 40 Kernmethoden nach beiden Merges, gemessen auf den Zweigen); Stufe 2 ist damit
 vollständig umgesetzt, offen ist nur noch der Merge.
+
+Nachtrag 7.12.2026: #2536, #2656, #2659 und #2660 sind gemergt (dr-prinz, 6.12.); dieser Stand
+beschreibt `main` (`00f7c3c9`). Neu erhoben: 186 `vault.*`-Methoden in Swift (vorher 184),
+38 Kernmethoden auf Android (vorher 32; #2657 bringt sie auf 44), 44 iOS-Views gegen 7
+Android-Screens. Sync-Reste und Konnektor-Sonderwege sind in Stufe 3 als vier Punkte
+aufgeschlüsselt, der Stufenplan trägt die Lücken des Rests als „Funktionelle Lücken gegen iOS"
+(Blöcke 4.1 bis 4.8). Herausgearbeitet durch den Funktionsvergleich iOS↔Android gegen den
+gesamten `GiroCrabApp/Sources`-Baum; die Zahlen stammen aus Werkzeugausgaben gegen den
+gemergten Code.
