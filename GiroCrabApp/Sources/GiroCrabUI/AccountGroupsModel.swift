@@ -497,8 +497,10 @@ extension AppModel {
     /// Renames a group. If a sibling already has that name, nothing is
     /// changed and the merge question is returned instead.
     func renameUserGroup(_ g: UserGroup, to name: String) -> GroupDialog? {
-        if let other = userGroup(named: name, siblingOf: g) { return .merge(from: g, into: other) }
-        updateUserGroup(g, name: name)
+        // the dialog keeps the group as it was opened; a sync may have moved it since
+        let current = userGroups.first { $0.uuid == g.uuid } ?? g
+        if let other = userGroup(named: name, siblingOf: current) { return .merge(from: current, into: other) }
+        updateUserGroup(current, name: name)
         return nil
     }
 

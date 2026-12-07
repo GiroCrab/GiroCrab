@@ -135,6 +135,20 @@ final class AccountGroupsTests: XCTestCase {
         assertConsistent()
     }
 
+    /// #2627 review: a rename dialog opened before the group moved checks the
+    /// siblings where the group is now, not where it was.
+    func testRenameChecksTheSiblingsOfTheCurrentParent() throws {
+        let parent = try XCTUnwrap(model.createUserGroup(name: "Eltern (2627b)"))
+        XCTAssertNotNil(model.createUserGroup(name: "Geschwister (2627b)", parent: parent))
+        let kid = try XCTUnwrap(model.createUserGroup(name: "Kind (2627b)", parent: parent))
+        let opened = try group(kid)
+        model.setUserGroupParent(opened, parent: nil)
+        XCTAssertNil(model.renameUserGroup(opened, to: "Geschwister (2627b)"), "no sibling of that name at the top level")
+        XCTAssertEqual(try group(kid).name, "Geschwister (2627b)")
+        XCTAssertNil(try group(kid).parentUuid)
+        assertConsistent()
+    }
+
     func testRenameToExistingNameAsksToMerge() throws {
         let from = groups[2], into = groups[0], other = groups[1].uuid
         let untouched = groups.dropFirst(3).map(\.uuid)
