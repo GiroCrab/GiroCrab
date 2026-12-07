@@ -38,7 +38,7 @@ The macOS user interface uses only native Apple system frameworks (`SwiftUI`, `A
 | **`rustls`** | `0.23.46` | `Apache-2.0 OR ISC OR MIT` | [https://github.com/rustls/rustls](https://github.com/rustls/rustls) |
 | **`rustls-platform-verifier`** | `0.7.1` | `MIT OR Apache-2.0` | [https://github.com/rustls/rustls-platform-verifier](https://github.com/rustls/rustls-platform-verifier) |
 | **`serde`** | `1.0.229` | `MIT OR Apache-2.0` | [https://github.com/serde-rs/serde](https://github.com/serde-rs/serde) |
-| **`serde_json`** | `1.0.154` | `MIT OR Apache-2.0` | [https://github.com/serde-rs/json](https://github.com/serde-rs/json) |
+| **`serde_json`** | `1.0.157` | `MIT OR Apache-2.0` | [https://github.com/serde-rs/json](https://github.com/serde-rs/json) |
 | **`sha1`** | `0.11.0` | `MIT OR Apache-2.0` | [https://github.com/RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | **`sha2`** | `0.11.1` | `MIT OR Apache-2.0` | [https://github.com/RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | **`simpleicons-rs`** | `16.37.0` | `MIT AND CC0-1.0` | [https://github.com/cscnk52/simpleicons-rs](https://github.com/cscnk52/simpleicons-rs) |
@@ -351,7 +351,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `z
 | `serde` | `1.0.229` | `MIT OR Apache-2.0` | [Repo](https://github.com/serde-rs/serde) (Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <d) |
 | `serde_core` | `1.0.229` | `MIT OR Apache-2.0` | [Repo](https://github.com/serde-rs/serde) (Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <d) |
 | `serde_derive` | `1.0.229` | `MIT OR Apache-2.0` | [Repo](https://github.com/serde-rs/serde) (Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <d) |
-| `serde_json` | `1.0.154` | `MIT OR Apache-2.0` | [Repo](https://github.com/serde-rs/json) |
+| `serde_json` | `1.0.157` | `MIT OR Apache-2.0` | [Repo](https://github.com/serde-rs/json) |
 | `serde_spanned` | `1.1.3` | `MIT OR Apache-2.0` | [Repo](https://github.com/toml-rs/toml) |
 | `serde_urlencoded` | `0.7.1` | `MIT/Apache-2.0` | [Repo](https://github.com/nox/serde_urlencoded) (Anthony Ramine <n.oxyde@gmail.com>) |
 | `serdect` | `0.4.3` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/formats) (RustCrypto Developers) |
