@@ -1475,3 +1475,81 @@ async fn cross_page_duplicate_same_day_rows_get_distinct_scan_wide_ids() {
     assert!(st.contains_doc(&format!("{notice}|2026-12-01")));
     assert!(st.contains_doc(&format!("{notice}|2026-12-01#2")));
 }
+
+#[test]
+fn masked_card_number_resolves_to_matching_fints_card_account() {
+    let giro_iban = german_iban(TEST_BLZ, "12345678").unwrap();
+    let card_pan = "1234567890125678";
+    let accounts = vec![
+        LoginAccount::new(giro_iban.clone(), &giro_iban, "12345678"),
+        LoginAccount::new(card_pan.into(), "", card_pan),
+    ];
+
+    assert_eq!(
+        masked_card_number("1234********5678 ABRECHNUNG 2026-12-04").as_deref(),
+        Some("1234********5678")
+    );
+    assert_eq!(
+        masked_card_number("1234 **** **** 5678 Abrechnung").as_deref(),
+        Some("1234********5678")
+    );
+    assert_eq!(
+        file_account("1234________5678_ABRECHNUNG_2026-12-04").as_deref(),
+        Some("1234********5678")
+    );
+    assert_eq!(
+        masked_card_number("Kontoauszug 11/2026 zu Konto 12345678"),
+        None
+    );
+
+    assert_eq!(
+        LoginAccount::resolve(&accounts, TEST_BLZ, "1234********5678").as_deref(),
+        Some(card_pan)
+    );
+    // Non-matching card stays unassigned (never falls back to Girokonto).
+    assert_eq!(
+        resolve_doc_account(
+            &accounts,
+            TEST_BLZ,
+            Some("1234********9999"),
+            Some(&giro_iban)
+        ),
+        ""
+    );
+    // Ambiguous two cards with identical prefix/suffix stay unassigned.
+    let dup_cards = vec![
+        LoginAccount::new("card-a".into(), "", "1234000011115678"),
+        LoginAccount::new("card-b".into(), "", "1234999922225678"),
+    ];
+    assert_eq!(
+        LoginAccount::resolve(&dup_cards, TEST_BLZ, "1234********5678"),
+        None
+    );
+
+    // End-to-end inbox row + extraction maps the Visa statement directly to the card account.
+    let html = inbox_page(
+        "p1",
+        r##"<tr class="postbox-message-row"><td>
+            <input type="checkbox" name="cb" value="v1">
+            <a class="postbox-message" href="/doc">1234********5678 ABRECHNUNG 2026-12-04</a>
+            <span>04.12.2026</span>
+        </td></tr>"##,
+        "",
+    );
+    let (rows, _) = inbox_rows(&html);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].account_number.as_deref(), Some("1234********5678"));
+    let row_refs: Vec<&InboxRow> = rows.iter().collect();
+    let (docs, covered) = extract_documents(
+        TEST_BLZ,
+        &accounts,
+        Some(&giro_iban),
+        b"%PDF-1.4 visa",
+        "application/pdf",
+        &row_refs,
+    )
+    .unwrap();
+    assert_eq!(covered.len(), 1);
+    assert_eq!(docs.len(), 1);
+    assert_eq!(docs[0].account_ref, card_pan);
+}

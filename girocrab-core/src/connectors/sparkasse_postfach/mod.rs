@@ -186,12 +186,26 @@ impl LoginAccount {
         }
     }
 
-    /// Resolves a mailbox account number (digits without leading zeros) to
-    /// an existing FinTS account's `external_ref`. When `accounts` is non-empty,
-    /// numbers that belong to no account of this login return `None` (so
-    /// `store_fetch` never falls back to an unrelated account).
+    /// Resolves a mailbox account number (digits without leading zeros, or a
+    /// normalized masked card number like `"1234********5678"`) to an existing
+    /// FinTS account's `external_ref`. When `accounts` is non-empty, numbers
+    /// that belong to no account of this login return `None` (so `store_fetch`
+    /// never falls back to an unrelated account).
     fn resolve(accounts: &[Self], blz: &str, raw_number: &str) -> Option<String> {
-        let number = strip_leading_zeros(raw_number);
+        let trimmed = raw_number.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.contains('*') {
+            let mut hits = accounts
+                .iter()
+                .filter(|a| matches_masked_card(&a.number, trimmed));
+            return match (hits.next(), hits.next()) {
+                (Some(only), None) => Some(only.external_ref.clone()),
+                _ => None,
+            };
+        }
+        let number = strip_leading_zeros(trimmed);
         if number.is_empty() {
             return None;
         }
@@ -210,6 +224,58 @@ impl LoginAccount {
             _ => None,
         }
     }
+}
+
+/// Extracts a partially masked credit-card number (e.g. `"1234********5678"`,
+/// `"1234 **** **** 5678"`, `"1234XXXXXXXX5678"`, `"1234________5678"`) and
+/// normalizes mask characters to `'*'` without spaces (length 12..=19).
+fn masked_card_number(text: &str) -> Option<String> {
+    static RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:^|[^0-9A-Za-z])(\d{4,6}(?:\s?[*Xx_]){4,10}\s?\d{4})(?:$|[^0-9A-Za-z])")
+            .expect("valid regex")
+    });
+    for cap in RE.captures_iter(text) {
+        let norm: String = cap[1]
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .map(|c| {
+                if matches!(c, '*' | 'X' | 'x' | '_') {
+                    '*'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        if (12..=19).contains(&norm.len()) {
+            return Some(norm);
+        }
+    }
+    None
+}
+
+/// Checks whether a FinTS card/account number (full digits or also masked)
+/// matches a normalized masked card number (`"1234********5678"`) of identical
+/// length with at least 4 matching digits.
+fn matches_masked_card(account_number: &str, masked: &str) -> bool {
+    let acc: String = account_number
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace() && *c != '-')
+        .collect();
+    if acc.len() != masked.len() || !(12..=19).contains(&acc.len()) {
+        return false;
+    }
+    let mut matched_digits = 0usize;
+    for (a, m) in acc.bytes().zip(masked.bytes()) {
+        if m == b'*' {
+            continue;
+        }
+        if a == m && a.is_ascii_digit() {
+            matched_digits += 1;
+        } else if !matches!(a, b'*' | b'X' | b'x') {
+            return false;
+        }
+    }
+    matched_digits >= 4
 }
 
 fn strip_leading_zeros(s: &str) -> String {
@@ -1820,7 +1886,8 @@ fn inbox_rows_raw(body: &str) -> (Vec<InboxRow>, Option<(String, Vec<(String, St
         let account_number = KONTO_RE
             .captures(&title)
             .map(|c| strip_leading_zeros(&c[1]))
-            .filter(|n| !n.is_empty() && n.len() <= 10);
+            .filter(|n| !n.is_empty() && n.len() <= 10)
+            .or_else(|| masked_card_number(&title));
         let id = format!("{title}|{date}");
         rows.push(InboxRow {
             id,
@@ -2296,12 +2363,24 @@ fn file_month_year(norm: &str) -> Option<(i32, u32)> {
     None
 }
 
-/// Account number from `"Konto_0012345678..."` without leading zeros.
+/// Account number from `"Konto_0012345678..."` without leading zeros, or a
+/// normalized masked card number (`"1234********5678"`).
 fn file_account(stem: &str) -> Option<String> {
     static RE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)konto[_-]?(\d{5,12})").expect("valid regex"));
-    let n = strip_leading_zeros(&RE.captures(stem)?[1]);
-    (!n.is_empty() && n.len() <= 10).then_some(n)
+    if let Some(cap) = RE.captures(stem) {
+        let n = strip_leading_zeros(&cap[1]);
+        if !n.is_empty() && n.len() <= 10 {
+            return Some(n);
+        }
+    }
+    masked_card_number(stem)
+}
+
+fn accounts_compatible(a: &str, b: &str) -> bool {
+    a == b
+        || (b.contains('*') && matches_masked_card(a, b))
+        || (a.contains('*') && matches_masked_card(b, a))
 }
 
 fn match_score(file_stem: &str, row: &InboxRow) -> u32 {
@@ -2311,7 +2390,7 @@ fn match_score(file_stem: &str, row: &InboxRow) -> u32 {
 
     match (file_account(file_stem), row.account_number.as_deref()) {
         // Conflicting account numbers must never match.
-        (Some(fa), Some(ra)) if fa != ra => return 0,
+        (Some(fa), Some(ra)) if !accounts_compatible(&fa, ra) => return 0,
         (Some(_), Some(_)) => score += 4,
         (None, Some(ra)) if file.contains(ra) => score += 4,
         _ => {}
