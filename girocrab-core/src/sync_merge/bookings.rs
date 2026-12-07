@@ -34,7 +34,8 @@ struct BookingFields {
     tags_ms: i64,
     deleted_ms: Option<i64>,
     advanzia_hold_ms: i64,
-    /// the deletion a repair brought the booking back from (#2404)
+    /// step 62 (#2404): > 0 the deletion it brought the booking back from,
+    /// -1 a deletion from before it (possibly step 50's)
     restored_ms: i64,
 }
 
@@ -139,13 +140,25 @@ impl BookingFields {
             Clone::clone,
         );
         // A bank snapshot can supersede a previous snapshot, never a permanent deletion.
-        // A repair that brought the booking back outranks the deletion it came back
-        // from and older ones, never a newer one (#2404).
-        self.restored_ms = self.restored_ms.max(o.restored_ms);
-        let permanent = self
-            .permanent_deletion()
-            .max(o.permanent_deletion())
-            .filter(|&stamp| stamp > self.restored_ms);
+        // A booking step 62 brought back on any device outranks the deletions a
+        // vault held before step 62 (possibly step 50's); one made since always
+        // wins (#2404).
+        let deletion = |f: &Self, before: bool| {
+            f.permanent_deletion()
+                .filter(|_| (f.restored_ms < 0) == before)
+        };
+        let made_since = deletion(self, false).max(deletion(o, false));
+        let restored = self.restored_ms.max(o.restored_ms).max(0);
+        let permanent = if made_since.is_some() || restored > 0 {
+            made_since
+        } else {
+            deletion(self, true).max(deletion(o, true))
+        };
+        self.restored_ms = if permanent.is_some() && made_since.is_none() {
+            -1
+        } else {
+            restored
+        };
         let rank = |stamp: i64| (stamp.unsigned_abs(), stamp > 0);
         if permanent.is_some() {
             self.advanzia_hold_ms = 0;

@@ -70,13 +70,22 @@ const STEP_50_SINCE_MS: i64 = 1_795_824_000_000;
 /// A row comes back only on evidence: its unit keeps it, or its end-to-end id
 /// rules out the camt row it was paired with. Losing its pair alone does not
 /// bring it back.
-/// A row that comes back keeps the deletion it came back from in
-/// `restored_ms`: in the iCloud merge that outranks this deletion and older
-/// ones, so a device that still holds the deletion of step 50 cannot delete the
-/// row again, even where that device's copy no longer matches it (an edited
-/// camt purpose). A deletion made later wins as before. A snapshot of another
-/// device is migrated before a merge, so this runs on it too.
+/// For the iCloud merge, `restored_ms` marks the `c…` rows deleted since step
+/// 50 shipped as deleted before this step (-1): they may be step 50's, even
+/// where this step no longer finds their camt row (an edited purpose). A row
+/// that comes back keeps the deletion it came back from there (> 0), and on
+/// every device that outranks the marked deletions, never one made since. A
+/// snapshot of another device is migrated before a merge, so this runs on it
+/// too.
 pub(crate) fn restore_separate_bookings(conn: &Connection) -> CoreResult<()> {
+    conn.execute(
+        "UPDATE transactions SET restored_ms = -1
+          WHERE deleted_ms >= ?1 AND restored_ms = 0 AND external_id GLOB ?2",
+        params![
+            STEP_50_SINCE_MS,
+            format!("{CONTENT_ID_PREFIX}{}", "[0-9a-f]".repeat(16))
+        ],
+    )?;
     let since = Some(STEP_50_SINCE_MS);
     let camt = camt_rows(conn, false, since)?;
     let shipped = candidate_lists(conn, &camt, false, false, since)?;
@@ -1238,12 +1247,22 @@ mod tests {
     /// before step 50 shipped.
     #[test]
     fn step_62_leaves_copies_and_older_deletions() {
+        // the iCloud merge's mark on what stays deleted: -1 since step 50 shipped
+        let marks = |c: &Connection| -> Vec<i64> {
+            c.prepare("SELECT restored_ms FROM transactions WHERE deleted_ms IS NOT NULL")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
         // a camt booking stored a second time under occurrence 0
-        after_step_62(|c| {
+        let c = after_step_62(|c| {
             parsed(c, 18, Ok("P"), "");
             let copy = parsed(c, 18, Err(0), "");
             (vec![copy], vec![copy])
         });
+        assert_eq!(marks(&c), [-1]);
         // two identical MT940 bookings beside their two camt bookings
         after_step_62(|c| {
             parsed(c, 18, Ok("R1"), "E1");
@@ -1286,7 +1305,7 @@ mod tests {
             let hold = c.last_insert_rowid();
             (vec![hold], vec![hold])
         });
-        after_step_62(|c| {
+        let c = after_step_62(|c| {
             parsed(c, 18, Ok("P"), "");
             let older = parsed(c, 18, Err(1), "");
             c.execute(
@@ -1296,6 +1315,7 @@ mod tests {
             .unwrap();
             (vec![], vec![older])
         });
+        assert_eq!(marks(&c), [0]);
     }
 
     fn giro(conn: &Connection) {

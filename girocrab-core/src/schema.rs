@@ -120,8 +120,9 @@
 //! - 62: repair of step 50 (#2404): replays step 50 as it is now on the rows the shipped step
 //!   compared (`connectors::restore_separate_bookings`): bookings a camt document delivered
 //!   more than once come back, and the MT940 copy left in their place goes.
-//!   `transactions.restored_ms` keeps the deletion a booking came back from; the iCloud
-//!   merge lets it outrank that deletion and older ones, never a newer one.
+//!   `transactions.restored_ms`: > 0 the deletion a booking came back from, -1 a `c…` row
+//!   deleted since step 50 shipped and before this step. In the iCloud merge a booking brought
+//!   back on any device outranks the deletions marked -1, never one made since.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
