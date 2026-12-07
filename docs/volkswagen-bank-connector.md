@@ -26,7 +26,9 @@ Portal: `https://banking.volkswagenbank.de/#/login` (React-Single-Page-App) übe
 ## Kontoauszüge (PDF)
 
 Abruf je Konto über „Dokumente / Kontoauszüge“ → „Kontoauszüge abrufen“ (bis zu zehn Jahre zurück,
-in Jahresschritten; endet beim ersten leeren älteren Jahr) oder automatisch beim Sync (letztes Jahr).
+in Jahresschritten; endet beim ersten leeren älteren Jahr) oder automatisch beim Sync (letztes Jahr;
+nach dem Wiedereinschalten des Dokumentabrufs bis zum Tag des Abschaltens, höchstens zehn Jahre,
+ebenfalls mit Ende beim ersten leeren älteren Jahr).
 
 | Aufruf | Beleg |
 |---|---|

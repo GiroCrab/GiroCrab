@@ -355,9 +355,18 @@ impl Portal for HttpPortal {
         let mut known = KnownDocuments::from_state(&ctx.state);
         if let Documents::StatementsOnly(only) = &ctx.documents {
             let wanted = numbers(std::slice::from_ref(only));
-            let fetched =
-                statements::fetch(self, &wanted, &mut known, today, statements::ALL_YEARS).await?;
+            let fetched = statements::fetch(
+                self,
+                &wanted,
+                &mut known,
+                today,
+                statements::ALL_YEARS,
+                &ctx.cancelled,
+            )
+            .await?;
+            // one account's statements: the login's sync date and catch-up stay
             return Ok(FetchResult {
+                single_account: true,
                 documents: fetched.documents,
                 documents_incomplete: fetched.incomplete,
                 warnings: fetched.warnings,
@@ -394,7 +403,15 @@ impl Portal for HttpPortal {
             let mut fetched_ids = known.clone();
             // after retrieval was switched on again: back to the day it was switched off
             let years = statements::sync_years(ctx.documents.catchup_since(), today);
-            match statements::fetch(self, &wanted, &mut fetched_ids, today, years).await {
+            let fetched = statements::fetch(
+                self,
+                &wanted,
+                &mut fetched_ids,
+                today,
+                years,
+                &ctx.cancelled,
+            );
+            match fetched.await {
                 Ok(fetched) => {
                     if !fetched.incomplete {
                         out.statements_fetched = due.to_vec();
@@ -402,6 +419,7 @@ impl Portal for HttpPortal {
                     out.documents = fetched.documents;
                     out.documents_incomplete = fetched.incomplete;
                     out.warnings.extend(fetched.warnings);
+                    out.hints.extend(fetched.hints);
                     out.state = fetched_ids.to_state();
                 }
                 Err(e) => {

@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::{bad_response, portal_date, text};
 use crate::{
-    connectors::{KnownDocuments, MAX_DOC_BYTES},
+    connectors::{CancelFlag, KnownDocuments, MAX_DOC_BYTES},
     documents::RemoteDocument,
     error::{CoreError, CoreResult},
     i18n::{tr, trf},
@@ -120,6 +120,18 @@ fn parse_list(
     Ok((out, !list.is_empty(), unreadable))
 }
 
+/// CRC-32 (ZIP, polynomial 0xEDB88320) of `data`.
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    !crc
+}
+
 fn u16_at(b: &[u8], at: usize) -> Option<usize> {
     let s = b.get(at..at.checked_add(2)?)?;
     Some(u16::from_le_bytes(s.try_into().ok()?).into())
@@ -131,8 +143,8 @@ fn u32_at(b: &[u8], at: usize) -> Option<usize> {
 }
 
 /// The single PDF of a downloaded ZIP (stored or deflated, read through the
-/// central directory). `None`: not a ZIP, damaged, too large, or not exactly
-/// one PDF in it.
+/// central directory, checksum checked). `None`: not a ZIP, damaged, too
+/// large, or not exactly one PDF in it.
 fn single_pdf(zip: &[u8]) -> Option<Vec<u8>> {
     // End of central directory: 22 bytes plus a comment of at most 64 KiB.
     let last = zip.len().checked_sub(22)?;
@@ -146,6 +158,7 @@ fn single_pdf(zip: &[u8]) -> Option<Vec<u8>> {
             return None;
         }
         let method = u16_at(zip, at + 10)?;
+        let checksum = u32_at(zip, at + 16)?;
         let packed = u32_at(zip, at + 20)?;
         let name_len = u16_at(zip, at + 28)?;
         let local = u32_at(zip, at + 42)?;
@@ -164,6 +177,9 @@ fn single_pdf(zip: &[u8]) -> Option<Vec<u8>> {
             8 => miniz_oxide::inflate::decompress_to_vec_with_limit(data, MAX_DOC_BYTES).ok()?,
             _ => return None,
         };
+        if usize::try_from(crc32(&pdf)).ok()? != checksum {
+            return None;
+        }
         found = Some(pdf);
     }
     found.filter(|pdf| pdf.starts_with(b"%PDF"))
@@ -203,13 +219,14 @@ fn document(e: &Entry, bytes: Vec<u8>) -> RemoteDocument {
 /// Statements of the accounts in `wanted` that are not in `known`, going back
 /// up to `years` years. An older year the bank refuses or a single failed
 /// download leaves the rest usable; a lost sign-in or a failing newest year
-/// is an error.
+/// is an error. Once `cancelled` is set no further request goes out (#1730).
 pub(super) async fn fetch(
     archive: &mut dyn Archive,
     wanted: &HashMap<String, String>,
     known: &mut KnownDocuments,
     today: Date,
     years: u32,
+    cancelled: &CancelFlag,
 ) -> CoreResult<Statements> {
     let mut out = Statements::default();
     if wanted.is_empty() {
@@ -223,6 +240,9 @@ pub(super) async fn fetch(
     let mut listed_any = false;
     let mut unreadable = 0;
     for year in 0..years {
+        if cancelled.is_set() {
+            return Err(CoreError::SessionClosed);
+        }
         let from = to.saturating_sub(jiff::Span::new().years(1));
         let listed = match archive.list(from, to).await {
             Ok(v) => parse_list(&v, wanted),
@@ -283,6 +303,9 @@ pub(super) async fn fetch(
         let key = format!("{}:{}", e.account_number, e.id);
         if known.contains(&key) {
             continue;
+        }
+        if cancelled.is_set() {
+            return Err(CoreError::SessionClosed);
         }
         let pdf = match archive.download(&e.id).await {
             Ok(zip) => single_pdf(&zip).ok_or_else(bad_response),

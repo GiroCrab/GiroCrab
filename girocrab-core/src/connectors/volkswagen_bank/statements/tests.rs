@@ -24,6 +24,7 @@ fn zip(members: &[(&str, &[u8])], deflate: bool) -> Vec<u8> {
         let mut head = vec![0u8; 46];
         head[..4].copy_from_slice(b"PK\x01\x02");
         head[10..12].copy_from_slice(&method.to_le_bytes());
+        head[16..20].copy_from_slice(&crc32(data).to_le_bytes());
         head[20..24].copy_from_slice(&(packed.len() as u32).to_le_bytes());
         head[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
         head[42..46].copy_from_slice(&offset.to_le_bytes());
@@ -113,9 +114,16 @@ async fn only_new_statements_of_the_chosen_account_are_loaded() {
     };
     let mut known = KnownDocuments::default();
     known.insert("111:111-2025-10".into());
-    let out = fetch(&mut archive, &wanted(), &mut known, today(), ALL_YEARS)
-        .await
-        .unwrap();
+    let out = fetch(
+        &mut archive,
+        &wanted(),
+        &mut known,
+        today(),
+        ALL_YEARS,
+        &CancelFlag::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(archive.downloaded, ["111-2026-10"]);
     // stops at the first empty older year; the years do not overlap
     assert_eq!(
@@ -145,9 +153,16 @@ async fn a_failed_download_is_reported_and_tried_again() {
         ..Default::default()
     };
     let mut known = KnownDocuments::default();
-    let out = fetch(&mut archive, &wanted(), &mut known, today(), 1)
-        .await
-        .unwrap();
+    let out = fetch(
+        &mut archive,
+        &wanted(),
+        &mut known,
+        today(),
+        1,
+        &CancelFlag::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(out.documents.len(), 1);
     assert!(out.incomplete && out.warnings.len() == 1);
     assert!(!out.warnings[0].contains("111"), "{}", out.warnings[0]);
@@ -160,9 +175,16 @@ async fn a_failed_download_is_reported_and_tried_again() {
         ..Default::default()
     };
     assert!(
-        fetch(&mut archive, &wanted(), &mut known, today(), 1)
-            .await
-            .is_err()
+        fetch(
+            &mut archive,
+            &wanted(),
+            &mut known,
+            today(),
+            1,
+            &CancelFlag::default()
+        )
+        .await
+        .is_err()
     );
 }
 
@@ -174,9 +196,16 @@ async fn the_last_ten_digits_name_the_account_too() {
         ..Default::default()
     };
     let mut known = KnownDocuments::default();
-    let out = fetch(&mut archive, &long, &mut known, today(), 1)
-        .await
-        .unwrap();
+    let out = fetch(
+        &mut archive,
+        &long,
+        &mut known,
+        today(),
+        1,
+        &CancelFlag::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(out.documents[0].account_ref, "DE00LONG");
     assert_eq!(out.documents[0].title, "Kontoauszug 2026-10");
 }
@@ -188,16 +217,32 @@ async fn documents_that_fit_no_account_are_not_dropped_silently() {
         ..Default::default()
     };
     let mut known = KnownDocuments::default();
-    let out = fetch(&mut archive, &wanted(), &mut known, today(), 1)
-        .await
-        .unwrap();
+    let out = fetch(
+        &mut archive,
+        &wanted(),
+        &mut known,
+        today(),
+        1,
+        &CancelFlag::default(),
+    )
+    .await
+    .unwrap();
     assert!(out.documents.is_empty());
     assert_eq!(out.warnings.len(), 1);
 }
 
 /// The hints of a fetch that brings nothing.
 async fn hint(archive: &mut Fake, known: &mut KnownDocuments) -> String {
-    let out = fetch(archive, &wanted(), known, today(), 1).await.unwrap();
+    let out = fetch(
+        archive,
+        &wanted(),
+        known,
+        today(),
+        1,
+        &CancelFlag::default(),
+    )
+    .await
+    .unwrap();
     assert!(out.documents.is_empty() && out.warnings.is_empty());
     out.hints.join(" ")
 }
@@ -244,9 +289,16 @@ async fn an_unreadable_entry_does_not_hold_back_the_other_accounts() {
         ..Default::default()
     };
     let mut known = KnownDocuments::default();
-    let out = fetch(&mut archive, &wanted, &mut known, today(), 1)
-        .await
-        .unwrap();
+    let out = fetch(
+        &mut archive,
+        &wanted,
+        &mut known,
+        today(),
+        1,
+        &CancelFlag::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(archive.downloaded, ["333-2026-10"]);
     assert_eq!(out.documents[0].account_ref, "DE00333");
     // reported, and tried again next time
@@ -280,9 +332,42 @@ async fn the_catch_up_years_are_all_listed() {
     };
     let mut known = KnownDocuments::default();
     let years = sync_years(Some("2024-01-15"), today());
-    let out = fetch(&mut archive, &wanted(), &mut known, today(), years)
-        .await
-        .unwrap();
+    let out = fetch(
+        &mut archive,
+        &wanted(),
+        &mut known,
+        today(),
+        years,
+        &CancelFlag::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(out.documents.len(), 3);
     assert_eq!(archive.ranges.last().unwrap().0, "2023-12-02");
+}
+
+#[test]
+fn a_member_with_a_wrong_checksum_is_refused() {
+    let pdf: &[u8] = b"%PDF-1.7 demo";
+    assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    for deflate in [false, true] {
+        let mut z = zip(&[("a.pdf", pdf)], deflate);
+        let dir = z.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        z[dir + 16] ^= 1;
+        assert_eq!(single_pdf(&z), None, "deflate {deflate}");
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_sync_sends_no_further_request() {
+    let mut archive = Fake {
+        years: vec![vec![item("111", "111-2026-10")]],
+        ..Default::default()
+    };
+    let cancelled = CancelFlag::default();
+    cancelled.set();
+    let mut known = KnownDocuments::default();
+    let r = fetch(&mut archive, &wanted(), &mut known, today(), 1, &cancelled).await;
+    assert!(matches!(r, Err(CoreError::SessionClosed)));
+    assert!(archive.ranges.is_empty() && archive.downloaded.is_empty());
 }
