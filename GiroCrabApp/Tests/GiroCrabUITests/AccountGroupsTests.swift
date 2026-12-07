@@ -649,6 +649,93 @@ final class AccountGroupsTests: XCTestCase {
         model.sidebarAccountSearch = "Girokonto"
         XCTAssertTrue(model.isBankGroupOpen("Musterbank"), "search expands bank sections")
     }
+
+    func testRecursiveCollapseAndExpandForNestedUserGroups() throws {
+        let parentUUID = try XCTUnwrap(model.createUserGroup(name: "Girokonto (Rec)"))
+        let childUUID = try XCTUnwrap(model.createUserGroup(name: "Bank (Rec)", parent: parentUUID))
+        let grandUUID = try XCTUnwrap(model.createUserGroup(name: "Unterordner (Rec)", parent: childUUID))
+        let siblingUUID = try XCTUnwrap(model.createUserGroup(name: "Depot (Rec)"))
+
+        let parent = try XCTUnwrap(model.userGroups.first { $0.uuid == parentUUID })
+        let child = try XCTUnwrap(model.userGroups.first { $0.uuid == childUUID })
+        let grand = try XCTUnwrap(model.userGroups.first { $0.uuid == grandUUID })
+        let sibling = try XCTUnwrap(model.userGroups.first { $0.uuid == siblingUUID })
+
+        XCTAssertTrue(model.isUserGroupOpen(parent))
+        XCTAssertTrue(model.isUserGroupOpen(child))
+        XCTAssertTrue(model.isUserGroupOpen(grand))
+
+        // Option-click on open parent collapses parent AND every descendant, leaving siblings untouched.
+        model.toggleCollapsed(parent, recursive: true)
+        XCTAssertFalse(model.isUserGroupOpen(parent))
+        XCTAssertFalse(model.isUserGroupOpen(child))
+        XCTAssertFalse(model.isUserGroupOpen(grand))
+        XCTAssertTrue(model.isUserGroupOpen(sibling))
+
+        // Normal reopen of parent keeps descendants collapsed.
+        model.toggleCollapsed(parent, recursive: false)
+        XCTAssertTrue(model.isUserGroupOpen(parent))
+        XCTAssertFalse(model.isUserGroupOpen(child))
+        XCTAssertFalse(model.isUserGroupOpen(grand))
+
+        // Collapse parent normally, then Option-click to expand entire subtree at once.
+        model.toggleCollapsed(parent, recursive: false)
+        model.toggleCollapsed(parent, recursive: true)
+        XCTAssertTrue(model.isUserGroupOpen(parent))
+        XCTAssertTrue(model.isUserGroupOpen(child))
+        XCTAssertTrue(model.isUserGroupOpen(grand))
+    }
+
+    func testRecursiveAllAccountsAndCategoriesCollapseAndExpand() throws {
+        // All accounts recursive toggle collapses every group in active mode, then expands them.
+        model.accountView = .byBank
+        model.allAccountsCollapsed = false
+        model.collapsedBankGroups = []
+
+        model.toggleAllAccountsCollapsed(recursive: true)
+        XCTAssertTrue(model.allAccountsCollapsed)
+        for bg in model.bankGroups {
+            XCTAssertTrue(model.collapsedBankGroups.contains(bg.id))
+        }
+        model.toggleAllAccountsCollapsed(recursive: true)
+        XCTAssertFalse(model.allAccountsCollapsed)
+        for bg in model.bankGroups {
+            XCTAssertFalse(model.collapsedBankGroups.contains(bg.id))
+        }
+
+        // Categories recursive toggle covers parent + descendant branches (not leaves).
+        let rootBranch = try XCTUnwrap(model.categoryTree.first { !($0.children ?? []).isEmpty })
+        model.expandedCategories = []
+        model.toggleExpandedCategory(rootBranch.id, recursive: true)
+        for id in rootBranch.branchIDs {
+            XCTAssertTrue(model.expandedCategories.contains(id))
+        }
+        model.toggleExpandedCategory(rootBranch.id, recursive: true)
+        for id in rootBranch.branchIDs {
+            XCTAssertFalse(model.expandedCategories.contains(id))
+        }
+
+        // Categories section recursive toggle expands all branches / clears all branches.
+        model.categoriesCollapsed = true
+        model.expandedCategories = []
+        model.toggleCategoriesCollapsed(recursive: true)
+        XCTAssertFalse(model.categoriesCollapsed)
+        XCTAssertEqual(model.expandedCategories, Set(model.categoryTree.allBranchIDs))
+        model.toggleCategoriesCollapsed(recursive: true)
+        XCTAssertTrue(model.categoriesCollapsed)
+        XCTAssertTrue(model.expandedCategories.isEmpty)
+
+        // Double-click helper toggles the selected collapsible row and ignores non-collapsible rows.
+        model.sidebarSelection = .category(rootBranch.id)
+        XCTAssertEqual(model.selectedSidebarChevronIndent(), 0)
+        model.toggleSelectedSidebarNode(recursive: false)
+        XCTAssertTrue(model.expandedCategories.contains(rootBranch.id))
+        model.toggleSelectedSidebarNode(recursive: false)
+        XCTAssertFalse(model.expandedCategories.contains(rootBranch.id))
+
+        model.sidebarSelection = .wealth
+        XCTAssertNil(model.selectedSidebarChevronIndent())
+    }
 }
 
 /// Deterministic random numbers (SplitMix64), so a failure is reproducible.

@@ -11,6 +11,81 @@ extension AppModel {
         Set(AppDefaults.store.array(forKey: expandedCategoriesKey(demo: demo)) as? [Int64] ?? [])
     }
 
+    /// Toggles a category's disclosure state; with `recursive` (Option-click), expands
+    /// or collapses every nested sub-category below it as well.
+    func toggleExpandedCategory(_ id: Int64, recursive: Bool = false) {
+        let shouldExpand = !expandedCategories.contains(id)
+        if recursive {
+            let ids = categoryTree.node(id)?.branchIDs ?? [id]
+            if shouldExpand { expandedCategories.formUnion(ids) }
+            else { expandedCategories.subtract(ids) }
+        } else if shouldExpand {
+            expandedCategories.insert(id)
+        } else {
+            expandedCategories.remove(id)
+        }
+    }
+
+    /// Toggles the „Kategorien“ section; with `recursive` (Option-click), expands or
+    /// collapses every category branch inside it as well.
+    func toggleCategoriesCollapsed(recursive: Bool = false) {
+        let shouldCollapse = !categoriesCollapsed
+        categoriesCollapsed = shouldCollapse
+        if recursive {
+            if shouldCollapse { expandedCategories.removeAll() }
+            else { expandedCategories.formUnion(categoryTree.allBranchIDs) }
+        }
+    }
+
+    /// Category tree currently rendered by the sidebar (respects active booking filter).
+    private var displayedCategoryTree: [CategoryNode] {
+        scope == .all ? categoryTree : (scopeCategoryIDs.map { categoryTree.limited(to: $0) } ?? [])
+    }
+
+    /// Leading indent (in points) before the chevron of the currently selected collapsible
+    /// sidebar row, or `nil` when the selected row has no disclosure chevron.
+    func selectedSidebarChevronIndent() -> CGFloat? {
+        switch sidebarSelection {
+        case .allAccounts:
+            return allAccounts.isEmpty ? nil : 0
+        case .userGroup(let uuid):
+            guard let g = userGroups.first(where: { $0.uuid == uuid }) else { return nil }
+            return CGFloat(g.depth) * DisclosureChevron.indentStep
+        case .bank, .group:
+            return 0
+        case .category(let id):
+            let tree = displayedCategoryTree
+            guard let depth = tree.depth(of: id),
+                  tree.node(id)?.children != nil else { return nil }
+            return CGFloat(depth) * DisclosureChevron.indentStep
+        default:
+            return nil
+        }
+    }
+
+    /// Toggles disclosure of the currently selected sidebar row (double-click on macOS).
+    func toggleSelectedSidebarNode(recursive: Bool = false) {
+        switch sidebarSelection {
+        case .allAccounts where !allAccounts.isEmpty:
+            toggleAllAccountsCollapsed(recursive: recursive)
+        case .userGroup(let uuid):
+            if let g = userGroups.first(where: { $0.uuid == uuid }) {
+                toggleCollapsed(g, recursive: recursive)
+            }
+        case .bank(let key):
+            toggleCollapsedBank(key)
+        case .group(let id):
+            if collapsedGroups.contains(id) { collapsedGroups.remove(id) }
+            else { collapsedGroups.insert(id) }
+        case .category(let id):
+            if displayedCategoryTree.node(id)?.children != nil {
+                toggleExpandedCategory(id, recursive: recursive)
+            }
+        default:
+            break
+        }
+    }
+
     #if os(macOS)
     func selectFromSidebar(_ selection: SidebarItem?) {
         let previous = sidebarSelection

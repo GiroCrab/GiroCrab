@@ -92,10 +92,10 @@ Rectangle {
     }
     /// SidebarView.swift › selectedCategoryID: a selected category becomes the parent of „Neue Kategorie“.
     readonly property var selectedCategoryID: AppModel.sidebarSelection.startsWith("category:") ? Number(AppModel.sidebarSelection.slice(9)) : null
-    function toggleCaption(key) {
+    function toggleCaption(key, recursive) {
         if (key === "payments") SidebarModel.paymentsCollapsed = !SidebarModel.paymentsCollapsed
         else if (key === "documents") SidebarModel.documentsCollapsed = !SidebarModel.documentsCollapsed
-        else if (key === "categories") AppModel.categoriesCollapsed = !AppModel.categoriesCollapsed
+        else if (key === "categories") AppModel.toggleCategoriesCollapsed(!!recursive)
     }
 
     /// The selection key of a row, "" for rows that cannot be selected.
@@ -217,12 +217,14 @@ Rectangle {
                     selectionKey: "all"
                     // the height of an account row, text centred (#658); SidebarView.swift › AccountRowHeight (#884)
                     rowHeight: Math.round((SidebarModel.compact ? 26 : 34) * Theme.textScale)
+                    chevronEnd: 8 + SidebarModel.rowLeading + SidebarModel.slot + 4
+                    onDoubleClicked: recursive => { if (AppModel.allAccounts.length > 0) AppModel.toggleAllAccountsCollapsed(recursive) }
                     TapHandler { acceptedButtons: Qt.RightButton; onTapped: allMenu.popup() }
                     RowLayout {
                         anchors.fill: parent; anchors.leftMargin: SidebarModel.rowLeading; anchors.rightMargin: SidebarModel.rowTrailing
                         spacing: SidebarModel.gap
                         SidebarChevron { visible: AppModel.allAccounts.length > 0; open: AppModel.showsAccountTree
-                                         onToggled: AppModel.allAccountsCollapsed = !AppModel.allAccountsCollapsed
+                                         onToggled: recursive => AppModel.toggleAllAccountsCollapsed(recursive)
                                          accessibleName: open ? qsTr("Alle Konten einklappen") : qsTr("Alle Konten ausklappen") }
                         Item { visible: AppModel.allAccounts.length === 0; implicitWidth: SidebarModel.slot }   // keeps the icon axis
                         SFIcon { symbol: "square.grid.2x2"; size: 16; color: Theme.secondary; Layout.preferredWidth: 20 }
@@ -249,11 +251,13 @@ Rectangle {
                     // taller hit area for the drop zones (.padding(.vertical, 3))
                     topGap: g.depth === 0 ? 10 : 4
                     rowHeight: Math.max(30, Math.ceil(userGroupName.implicitHeight) + 10, Math.ceil(groupBalances.implicitHeight) + 10)   // a second line instead of "…" (#650); one line per currency (#1844)
+                    chevronEnd: 8 + SidebarModel.rowLeading + g.depth * SidebarModel.iconInset + SidebarModel.slot + 4
+                    onDoubleClicked: recursive => AppModel.toggleCollapsedUserGroup(g.uuid, recursive)
                     TapHandler { acceptedButtons: Qt.RightButton; onTapped: sidebar.openGroupMenu(groupRow.g, groupRow) }
                     RowLayout {
                         anchors.fill: parent; anchors.leftMargin: SidebarModel.rowLeading + g.depth * SidebarModel.iconInset; anchors.rightMargin: SidebarModel.rowTrailing
                         spacing: SidebarModel.gap
-                        SidebarChevron { open: modelData.open; onToggled: AppModel.toggleCollapsedUserGroup(g.uuid)
+                        SidebarChevron { open: modelData.open; onToggled: recursive => AppModel.toggleCollapsedUserGroup(g.uuid, recursive)
                                          accessibleName: open ? qsTr("Gruppe einklappen") : qsTr("Gruppe ausklappen") }
                         // the group's colour, like an account's icon
                         SFIcon { symbol: g.sf_symbol; size: 15; Layout.preferredWidth: 20
@@ -311,11 +315,13 @@ Rectangle {
                     selectionKey: modelData.bank ? "bank:" + g.id : "group:" + g.id
                     topGap: 10
                     rowHeight: Math.max(30, Math.ceil(kindGroupName.implicitHeight) + 10)   // SectionHeader: .lineLimit(2) (#650)
+                    chevronEnd: 8 + SidebarModel.rowLeading + SidebarModel.slot + 4
+                    onDoubleClicked: _ => modelData.bank ? AppModel.toggleCollapsedBank(g.id) : AppModel.toggleCollapsedGroup(g.id)
                     RowLayout {
                         anchors.fill: parent; anchors.leftMargin: SidebarModel.rowLeading; anchors.rightMargin: SidebarModel.rowTrailing
                         spacing: SidebarModel.gap
                         SidebarChevron { open: modelData.open
-                                         onToggled: modelData.bank ? AppModel.toggleCollapsedBank(g.id) : AppModel.toggleCollapsedGroup(g.id)
+                                         onToggled: _ => modelData.bank ? AppModel.toggleCollapsedBank(g.id) : AppModel.toggleCollapsedGroup(g.id)
                                          readonly property string spokenName: modelData.bank ? g.name : AppModel.masking(g.name, AppModel.redactLabels)
                                          accessibleName: open ? qsTr("„%1“ einklappen").arg(spokenName) : qsTr("„%1“ ausklappen").arg(spokenName) }
                         SFIcon { symbol: g.sf_symbol; size: 15; Layout.preferredWidth: 20 }
@@ -386,11 +392,11 @@ Rectangle {
                     id: captionRow
                     required property var modelData
                     width: ListView.view.width; height: 32
-                    TapHandler { onTapped: sidebar.toggleCaption(captionRow.modelData.key) }
+                    TapHandler { id: capTap; onTapped: sidebar.toggleCaption(captionRow.modelData.key, !!(capTap.point.modifiers & Qt.AltModifier)) }
                     RowLayout {
                         x: 8 + SidebarModel.rowLeading; y: 12; width: parent.width - x - 14; height: 20
                         spacing: SidebarModel.gap
-                        SidebarChevron { open: captionRow.modelData.open; onToggled: sidebar.toggleCaption(captionRow.modelData.key)
+                        SidebarChevron { open: captionRow.modelData.open; onToggled: recursive => sidebar.toggleCaption(captionRow.modelData.key, recursive)
                                          accessibleName: open ? qsTr("%1 einklappen").arg(captionRow.modelData.title) : qsTr("%1 ausklappen").arg(captionRow.modelData.title) }
                         Text { text: captionRow.modelData.title; font.pixelSize: Theme.caption; font.weight: Font.DemiBold; color: Theme.secondary
                                elide: Text.ElideRight; Layout.fillWidth: true; Accessible.role: Accessible.Heading }
@@ -416,6 +422,8 @@ Rectangle {
                     required property var modelData
                     readonly property var c: modelData.category
                     selectionKey: "category:" + c.id
+                    chevronEnd: modelData.hasChildren ? 8 + SidebarModel.rowLeading + modelData.depth * SidebarModel.iconInset + SidebarModel.slot + 4 : 0
+                    onDoubleClicked: recursive => { if (modelData.hasChildren) AppModel.toggleExpandedCategory(c.id, recursive) }
                     TapHandler { acceptedButtons: Qt.RightButton; onTapped: sidebar.openCategoryMenu(catRow.c, catRow) }
                     // WP3 (#366): bookings dragged from the list onto a category (leaves only)
                     BookingDropTarget { categoryID: catRow.c.id; enabled: !catRow.modelData.hasChildren }
@@ -437,7 +445,7 @@ Rectangle {
                     RowLayout {
                         anchors.fill: parent; anchors.leftMargin: SidebarModel.rowLeading + modelData.depth * SidebarModel.iconInset; anchors.rightMargin: SidebarModel.rowTrailing
                         spacing: SidebarModel.gap
-                        SidebarChevron { visible: modelData.hasChildren; open: modelData.open; onToggled: AppModel.toggleExpandedCategory(c.id)
+                        SidebarChevron { visible: modelData.hasChildren; open: modelData.open; onToggled: recursive => AppModel.toggleExpandedCategory(c.id, recursive)
                                          accessibleName: open ? qsTr("„%1“ einklappen").arg(AppModel.masking(c.name, AppModel.redactLabels)) : qsTr("„%1“ ausklappen").arg(AppModel.masking(c.name, AppModel.redactLabels)) }
                         Item { visible: !modelData.hasChildren; implicitWidth: SidebarModel.slot }
                         // CategoryRow: HStack(spacing: 8)
