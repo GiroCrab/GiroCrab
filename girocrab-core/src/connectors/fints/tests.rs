@@ -1282,8 +1282,14 @@ fn pdf_statements_skip_hkeka_when_it_offers_no_pdf() {
     // #2575: the Sparkasse refuses HKEKA format 3 (9010 "Unerlaubter Wert für das
     // Auszugsformat"): its PDF statements come through HKEKP
     let mut c = FinTsConnector::new("40351060");
-    c.learn_bpd(&reply(SPARKASSE_STATEMENT_BPD.as_bytes()));
+    let bpa = |v: &str| format!("HIBPA:5:3:3+{v}+280:40351060+Sparkasse+1'");
+    c.learn_bpd(&reply(
+        format!("{}{SPARKASSE_STATEMENT_BPD}", bpa("6")).as_bytes(),
+    ));
     assert_eq!(c.statement_tx(), Some("HKEKP"));
+    // a new BPD version without HIEKAS parameters drops the old formats: HKEKA as before
+    c.learn_bpd(&reply(bpa("7").as_bytes()));
+    assert_eq!(c.statement_tx(), Some("HKEKA"));
     // without HKEKP the bank offers no PDF statements at all
     let mut c = FinTsConnector::new("40351060");
     c.learn_bpd(&reply(b"HIEKAS:30:3:4+1+1+0+J:J:N:1'"));

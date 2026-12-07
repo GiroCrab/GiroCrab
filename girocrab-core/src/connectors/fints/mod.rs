@@ -121,7 +121,7 @@ struct FinTsState {
     #[serde(default)]
     camt_formats: Vec<String>,
     /// Statement formats HIEKAS offers per HKEKA version ("1" MT940, "2" ISO 8583, "3" PDF).
-    /// Sparkassen offer only MT940 there and PDF through HKEKP (#2575).
+    /// Sparkassen offer only MT940 there and PDF through HKEKP (#2575). Replaced by a new BPD version.
     #[serde(default)]
     hkeka_formats: HashMap<u32, Vec<String>>,
     /// Receipt codes (hex) of statements stored with this state; acknowledged
