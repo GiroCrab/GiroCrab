@@ -93,10 +93,9 @@ extension AppModel {
             guard let self else { return }
             self.startSelectionLoad(keepingShown: true)
             await self.selectionLoadTask?.value
-            // the selected booking may carry a new merchant key now: its history, and a
-            // booking kept on screen outside the page, follow the published data
+            // the selected booking may carry a new merchant key now: its history follows the
+            // published data (the load read the booking itself again, also outside the page)
             self.refreshSelectedBookingHistory()
-            await self.refreshStickyBooking()
         }
     }
 
@@ -108,14 +107,5 @@ extension AppModel {
         let found = try? await vaultOffMain { try $0.merchantHistory(merchantKey: key, accountId: 0) }
         guard let history = found ?? nil, history.all.count == 0, merchantFocus == focus else { return }
         leaveMerchantFocus()
-    }
-
-    /// The booking kept on screen outside the loaded page (`stickyBooking`), read again so it
-    /// shows its merchant under the new settings.
-    private func refreshStickyBooking() async {
-        guard let sticky = stickyBooking else { return }
-        let found = try? await vaultOffMain { try $0.listBookingsByIds(ids: [sticky.id]) }
-        guard let fresh = (found ?? nil)?.first, stickyBooking?.id == sticky.id else { return }
-        stickyBooking = fresh
     }
 }

@@ -599,18 +599,59 @@ final class SelectionLoadTests: XCTestCase {
         XCTAssertEqual(model.recurringMonth?.openExpenseCents, allOpen)
     }
 
-    /// #2710: `freshBooking` reads the booking by its id at the vault's current state, also when
-    /// the held copy's date and account are out of date; a booking that is gone reads as nil.
-    func testFreshBookingFindsTheBookingByIdWhenTheCopyIsOutdated() throws {
+    /// #2710: after a write through `runCore` the inspector shows the booking as the core has it,
+    /// before any list load; the list row follows with the next load. A read through `runCore`
+    /// does not read the booking again.
+    func testInspectorShowsAWriteAtOnceByTheBookingsID() throws {
         let vault = try XCTUnwrap(model.vault)
-        var held = try XCTUnwrap(vault.listTransactions(filter: model.currentFilter).transactions.first)
-        try vault.updateTransactionNote(transactionId: held.id, note: "neu")
-        held.bookingDate = "1999-01-01"
-        held.accountId = -1
-        let fresh = try XCTUnwrap(model.freshBooking(held))
-        XCTAssertEqual(fresh.id, held.id)
-        XCTAssertEqual(fresh.note, "neu")
-        held.id = -1
-        XCTAssertNil(model.freshBooking(held))
+        model.reloadBookings()
+        let b = try XCTUnwrap(model.bookings.first)
+        model.selectedBookingID = b.id
+        let generation = model.heldReadGeneration
+        model.runCore { _ = try vault.listTags() }
+        XCTAssertEqual(model.heldReadGeneration, generation, "a read is not a write")
+
+        model.runCore { try vault.updateTransactionNote(transactionId: b.id, note: "neu") }
+        XCTAssertEqual(model.selectedBooking?.note, "neu")
+        XCTAssertEqual(model.bookings.first { $0.id == b.id }?.note, b.note, "the row waits for the list")
+        model.reloadBookings()
+        XCTAssertEqual(model.bookings.first { $0.id == b.id }?.note, "neu")
+        XCTAssertEqual(model.selectedBooking?.note, "neu")
+    }
+
+    /// #2710: a booking kept in the inspector after it left the list follows writes by its id, also
+    /// when the copy it was kept with is out of date; once it is gone, it is no longer kept.
+    func testKeptBookingFollowsWritesUntilItIsGone() throws {
+        let vault = try XCTUnwrap(model.vault)
+        let account = try vault.createOfflineAccount(name: "Bar", kind: .cash, currency: "EUR", openingCents: 0)
+        let id = try vault.saveManualBooking(accountId: account, bookingId: nil, setup: ManualBookingSetup(
+            bookingDate: "2026-01-15", amountCents: -500, counterparty: "Bäckerei", purpose: "", categoryId: nil, note: ""))
+        var copy = try XCTUnwrap(vault.listBookingsByIds(ids: [id]).first)
+        model.selectedBookingID = id
+        copy.bookingDate = "1999-01-01"
+        model.keepSticky(copy)
+        model.runCore { try vault.updateTransactionNote(transactionId: id, note: "neu") }
+        XCTAssertEqual(model.selectedBooking?.note, "neu")
+        XCTAssertEqual(model.selectedBooking?.bookingDate, "2026-01-15")
+        XCTAssertEqual(model.stickyBookingID, id)
+
+        model.runCore { try vault.deleteManualBooking(bookingId: id) }
+        XCTAssertNil(model.stickyBookingID)
+        XCTAssertNil(model.selectedBooking)
+    }
+
+    /// #2710: a list load that started before a write does not put its older read of the
+    /// selected booking back.
+    func testOlderListLoadKeepsTheNewerReadOfTheSelectedBooking() throws {
+        let vault = try XCTUnwrap(model.vault)
+        model.reloadBookings()
+        let b = try XCTUnwrap(model.bookings.first)
+        model.selectedBookingID = b.id
+        let filter = model.listFilter
+        let older = AppModel.readHeld(model.heldReadRequest, in: vault)
+        let page = try vault.listTransactions(filter: filter)
+        model.runCore { try vault.updateTransactionNote(transactionId: b.id, note: "neu") }
+        model.publish(page, filter: filter, held: older)
+        XCTAssertEqual(model.selectedBooking?.note, "neu")
     }
 }
