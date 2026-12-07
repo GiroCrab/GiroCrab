@@ -17,10 +17,13 @@
 //! even if another device edited them later (delete wins).
 //! Automatic placements use timestamp 0, so any explicit user choice wins.
 //!
-//! The name is a group's identity for the user, so live names are unique
-//! (case-insensitive) across devices too: if two devices each created
-//! "Privat", the merge combines them into the one with the lower uuid. A
-//! combined group is a tombstone with `merged_into`; accounts placed in it –
+//! Within one parent the name is a group's identity for the user, so the
+//! live names of sibling groups are unique (case-insensitive) across devices
+//! too: if two devices each created "Privat" at the top level, the merge
+//! combines them into the one with the lower uuid. Groups in different
+//! parents may share a name ("Aufgelöst" in "Giro" and in "Depots", #2627);
+//! older builds combined every same-name pair, so schema step 64 keeps them
+//! away from such a vault. A combined group is a tombstone with `merged_into`; accounts placed in it –
 //! also later, from a device that hasn't merged yet – follow that pointer.
 //! The user can combine groups the same way (`merge_user_groups`).
 //!
@@ -242,22 +245,21 @@ fn not_found(uuid: &str) -> CoreError {
     }
 }
 
-/// Trimmed, non-empty name that no other live group uses (case-insensitive).
-fn valid_name(conn: &Connection, name: &str, except: Option<&str>) -> CoreResult<String> {
+/// Trimmed, non-empty name that no other live group directly inside `parent`
+/// uses (case-insensitive; `None` = top level).
+fn valid_name(
+    conn: &Connection,
+    name: &str,
+    except: Option<&str>,
+    parent: Option<&str>,
+) -> CoreResult<String> {
     let name = name.trim().to_string();
     if name.is_empty() {
         return Err(CoreError::invalid(tr(
             "Der Gruppenname darf nicht leer sein",
         )));
     }
-    let clash: Option<i64> = conn
-        .query_row(
-            "SELECT 1 FROM user_groups WHERE deleted_ms IS NULL AND lower(name) = lower(?1) AND uuid IS NOT ?2",
-            params![name, except],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if clash.is_some() {
+    if named_in(conn, &name, parent, except)?.is_some() {
         return Err(CoreError::invalid(trf(
             "Es gibt schon eine Gruppe „{0}“",
             &[&name],
@@ -266,30 +268,49 @@ fn valid_name(conn: &Connection, name: &str, except: Option<&str>) -> CoreResult
     Ok(name)
 }
 
-/// Finds a live group by name (case-insensitive) or creates it.
-/// Returns `(uuid, created)`.
+/// The live group other than `except` called `name` (trimmed, case-insensitive)
+/// directly inside `parent` (`None` = top level), as the tree is shown.
+fn named_in(
+    conn: &Connection,
+    name: &str,
+    parent: Option<&str>,
+    except: Option<&str>,
+) -> CoreResult<Option<String>> {
+    let parents = effective_parents(conn)?;
+    let same: Vec<String> = conn
+        .prepare(
+            "SELECT uuid FROM user_groups WHERE deleted_ms IS NULL AND lower(name) = lower(?1) AND uuid IS NOT ?2
+             ORDER BY uuid",
+        )?
+        .query_map(params![name.trim(), except], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(same
+        .into_iter()
+        .find(|u| parents.get(u).cloned().flatten().as_deref() == parent))
+}
+
+/// Finds a live group by name (case-insensitive) directly inside `parent`
+/// (`None` = top level) or creates it there. Returns `(uuid, created)`.
 pub(crate) fn find_or_create(
     conn: &Connection,
     name: &str,
     symbol: &str,
+    parent: Option<&str>,
 ) -> CoreResult<(String, bool)> {
-    if let Some(uuid) = conn
-        .query_row(
-            "SELECT uuid FROM user_groups WHERE deleted_ms IS NULL AND lower(name) = lower(?1)",
-            [name.trim()],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?
-    {
+    if let Some(uuid) = named_in(conn, name, parent, None)? {
         return Ok((uuid, false));
     }
-    let name = valid_name(conn, name, None)?;
+    let name = valid_name(conn, name, None, parent)?;
     let uuid = uuid::Uuid::new_v4().to_string();
+    let now = now_ms();
     conn.execute(
         "INSERT INTO user_groups(uuid, name, sf_symbol, sort_order, updated_ms, name_ms, symbol_ms, total_ms, order_ms)
          VALUES (?1, ?2, ?3, (SELECT IFNULL(MAX(sort_order), -1) + 1 FROM user_groups WHERE deleted_ms IS NULL), ?4, ?4, ?4, ?4, ?4)",
-        params![uuid, name, symbol, now_ms()],
+        params![uuid, name, symbol, now],
     )?;
+    if parent.is_some() {
+        set_parent(conn, &uuid, parent, now)?;
+    }
     Ok((uuid, true))
 }
 
@@ -768,54 +789,63 @@ fn group_upsert_sql() -> String {
     )
 }
 
-/// Live groups with the same name (case-insensitive, e.g. "Privat" created on
-/// two devices) become one: the lower uuid survives – the same choice on every
-/// device – and takes each field from the duplicate that edited it last (the
-/// same rule as the merge). The others become tombstones pointing at it.
-/// Nothing is stamped with the current time, so every device computes exactly
-/// the same result.
+/// Live groups with the same name (case-insensitive) in the same parent, e.g.
+/// "Privat" created on two devices, become one: the lower uuid survives – the
+/// same choice on every device – and takes each field from the duplicate
+/// that edited it last (the same rule as the merge). The others become
+/// tombstones pointing at it. Groups in different parents stay apart (#2627);
+/// combining two groups can bring their subgroups together, so this repeats
+/// until no pair is left. Nothing is stamped with the current time, so every
+/// device computes exactly the same result.
 fn combine_same_names(tx: &Connection) -> CoreResult<u32> {
-    let rows: Vec<(String, String)> = tx
-        .prepare(
-            "SELECT lower(trim(name)), uuid FROM user_groups g
-             WHERE deleted_ms IS NULL AND EXISTS (
-                SELECT 1 FROM user_groups o WHERE o.deleted_ms IS NULL AND o.uuid != g.uuid
-                  AND lower(trim(o.name)) = lower(trim(g.name)))
-             ORDER BY 1, uuid",
-        )?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<_, _>>()?;
     let mut changed = 0;
-    for dups in rows.chunk_by(|a, b| a.0 == b.0) {
-        let survivor = &dups[0].1;
-        for (f, ms) in GROUP_FIELDS {
-            // the winning value among all duplicates, by (stamp, value)
-            tx.execute(
-                &format!(
-                    "UPDATE user_groups SET ({f}, {ms}) = (
-                        SELECT d.{f}, d.{ms} FROM user_groups d
-                        WHERE d.deleted_ms IS NULL AND lower(trim(d.name)) = ?2
-                        ORDER BY d.{ms} DESC, IFNULL(d.{f}, '') DESC LIMIT 1)
-                     WHERE uuid = ?1"
-                ),
-                params![survivor, dups[0].0],
-            )?;
+    loop {
+        let parents = effective_parents(tx)?;
+        let mut sets: BTreeMap<(Option<String>, String), Vec<String>> = BTreeMap::new();
+        for row in tx
+            .prepare("SELECT lower(trim(name)), uuid FROM user_groups WHERE deleted_ms IS NULL")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        {
+            let (name, uuid) = row?;
+            let parent = parents.get(&uuid).cloned().flatten();
+            sets.entry((parent, name)).or_default().push(uuid);
         }
-        let stamp: i64 = tx.query_row(
-            "SELECT max(updated_ms) FROM user_groups WHERE deleted_ms IS NULL AND lower(trim(name)) = ?1",
-            [&dups[0].0],
-            |r| r.get(0),
-        )?;
-        tx.execute(
-            "UPDATE user_groups SET updated_ms = ?2 WHERE uuid = ?1",
-            params![survivor, stamp],
-        )?;
-        for d in &dups[1..] {
-            retire_into(tx, &d.1, survivor, stamp)?;
-            changed += 1;
+        let before = changed;
+        for mut dups in sets.into_values().filter(|d| d.len() > 1) {
+            dups.sort_unstable();
+            let survivor = &dups[0];
+            let all = serde_json::to_string(&dups)?;
+            for (f, ms) in GROUP_FIELDS {
+                // the winning value among all duplicates, by (stamp, value)
+                tx.execute(
+                    &format!(
+                        "UPDATE user_groups SET ({f}, {ms}) = (
+                            SELECT d.{f}, d.{ms} FROM user_groups d
+                            WHERE d.uuid IN (SELECT value FROM json_each(?2))
+                            ORDER BY d.{ms} DESC, IFNULL(d.{f}, '') DESC LIMIT 1)
+                         WHERE uuid = ?1"
+                    ),
+                    params![survivor, all],
+                )?;
+            }
+            let stamp: i64 = tx.query_row(
+                "SELECT max(updated_ms) FROM user_groups WHERE uuid IN (SELECT value FROM json_each(?1))",
+                [&all],
+                |r| r.get(0),
+            )?;
+            tx.execute(
+                "UPDATE user_groups SET updated_ms = ?2 WHERE uuid = ?1",
+                params![survivor, stamp],
+            )?;
+            for d in &dups[1..] {
+                retire_into(tx, d, survivor, stamp)?;
+                changed += 1;
+            }
+        }
+        if changed == before {
+            return Ok(changed);
         }
     }
-    Ok(changed)
 }
 
 /// Turns `from` into a tombstone that points at `into`.
@@ -1227,11 +1257,28 @@ impl Vault {
         Ok(out)
     }
 
-    /// Creates a group at the end of the list and returns its uuid.
+    /// Creates a top-level group at the end of the list and returns its uuid.
     pub fn create_user_group(&self, name: String, sf_symbol: String) -> Result<String, CoreError> {
+        self.create_user_group_in(name, sf_symbol, None)
+    }
+
+    /// Creates a group inside `parent_uuid` (`None` = top level) and returns
+    /// its uuid. Only its siblings must not use the name already (#2627).
+    pub fn create_user_group_in(
+        &self,
+        name: String,
+        sf_symbol: String,
+        parent_uuid: Option<String>,
+    ) -> Result<String, CoreError> {
         let db = self.db()?;
-        let name = valid_name(&db, &name, None)?;
-        Ok(find_or_create(&db, &name, &sf_symbol)?.0)
+        if let Some(p) = &parent_uuid
+            && !group_exists(&db, p)?
+        {
+            return Err(not_found(p));
+        }
+        let parent = parent_uuid.as_deref();
+        let name = valid_name(&db, &name, None, parent)?;
+        Ok(find_or_create(&db, &name, &sf_symbol, parent)?.0)
     }
 
     /// Renames a group, changes its symbol and whether it counts towards the total.
@@ -1254,7 +1301,8 @@ impl Vault {
         let name = if same && !name.trim().is_empty() {
             name.trim().to_string()
         } else {
-            valid_name(&db, &name, Some(&uuid))?
+            let parent = effective_parents(&db)?.remove(&uuid).flatten();
+            valid_name(&db, &name, Some(&uuid), parent.as_deref())?
         };
         // only fields that actually change get a new stamp, so a concurrent
         // edit of another field on another device survives the merge
@@ -1292,11 +1340,18 @@ impl Vault {
                 "Eine Gruppe kann nicht in sich selbst oder eine ihrer Untergruppen verschoben werden",
             )));
         }
+        let name: String = db.query_row(
+            "SELECT name FROM user_groups WHERE uuid = ?1",
+            [&uuid],
+            |r| r.get(0),
+        )?;
+        valid_name(&db, &name, Some(&uuid), parent_uuid.as_deref())?;
         set_parent(&db, &uuid, parent_uuid.as_deref(), now_ms())
     }
 
     /// Deletes a group. Its accounts and subgroups are kept and move up into
-    /// the group it was in (accounts of a top-level group: "Ohne Gruppe").
+    /// the group it was in (accounts of a top-level group: "Ohne Gruppe"). A
+    /// subgroup that meets one of the same name there is combined with it.
     pub fn delete_user_group(&self, uuid: String) -> Result<(), CoreError> {
         let db = self.db()?;
         if !group_exists(&db, &uuid)? {
@@ -1326,13 +1381,17 @@ impl Vault {
         for id in ids {
             assign(&tx, id, parent.as_deref(), now)?;
         }
+        // what every device's next merge would combine anyway
+        combine_same_names(&tx)?;
+        follow_merges(&tx)?;
         tx.commit()?;
         Ok(())
     }
 
     /// Combines two groups: the accounts of `from` move to the end of `into`,
-    /// its subgroups become subgroups of `into` and `from` is removed. Other
-    /// devices follow on their next sync.
+    /// its subgroups become subgroups of `into` (one with the name of a
+    /// subgroup `into` already has is combined with it) and `from` is
+    /// removed. Other devices follow on their next sync.
     pub fn merge_user_groups(&self, from_uuid: String, into_uuid: String) -> Result<(), CoreError> {
         let db = self.db()?;
         for u in [&from_uuid, &into_uuid] {
@@ -1358,6 +1417,7 @@ impl Vault {
             set_parent(&tx, child, Some(&into_uuid), now)?;
         }
         retire_into(&tx, &from_uuid, &into_uuid, now)?;
+        combine_same_names(&tx)?;
         follow_merges(&tx)?;
         tx.commit()?;
         Ok(())
@@ -1590,5 +1650,49 @@ fn valid_color(color_hex: Option<String>) -> Result<Option<String>, CoreError> {
         }
         Some(h) => Err(CoreError::invalid(trf("Ungültige Farbe: {0}", &[&h]))),
         None => Ok(None),
+    }
+}
+
+/// `create_user_group_in` (#2627), apart from `tests.rs`: the tests there
+/// must also build without it.
+#[cfg(test)]
+mod create_in_tests {
+    use super::tests::{open, temp_dir};
+
+    #[test]
+    fn creates_a_group_inside_its_parent() {
+        let dir = temp_dir("create-in");
+        let v = open(&dir, "a.db");
+        let giro = v
+            .create_user_group("Girokonten".into(), "folder".into())
+            .unwrap();
+        let top = v
+            .create_user_group("Aufgelöst".into(), "folder".into())
+            .unwrap();
+        // a top-level group of that name doesn't block it inside "Girokonten"
+        let sub = v
+            .create_user_group_in("Aufgelöst".into(), "archivebox".into(), Some(giro.clone()))
+            .unwrap();
+        assert_ne!(sub, top);
+        let g = v
+            .list_user_groups()
+            .unwrap()
+            .into_iter()
+            .find(|g| g.uuid == sub)
+            .unwrap();
+        assert_eq!(g.parent_uuid.as_deref(), Some(giro.as_str()));
+        assert_eq!(g.sf_symbol, "archivebox");
+        // a sibling of that name, an unknown parent and an empty name are refused
+        for (name, parent) in [
+            ("aufgelöst", giro.clone()),
+            ("Neu", "nope".into()),
+            (" ", giro.clone()),
+        ] {
+            assert!(
+                v.create_user_group_in(name.into(), "folder".into(), Some(parent))
+                    .is_err()
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -4719,6 +4719,8 @@ impl ImportCtx<'_> {
 
     /// Puts an account the user never placed (an explicit "Ohne Gruppe" is
     /// kept, too) into the MoneyMoney groups it is in, created as needed.
+    /// Each group is looked up by name inside the one above it, so subgroups
+    /// of the same name in different groups stay apart (#2627).
     fn place_in_groups(&mut self, account_id: i64, a: &SrcAccount) -> CoreResult<()> {
         let conn = self.conn;
         let a_groups = self.src.group_chain(a.group_key);
@@ -4737,14 +4739,11 @@ impl ImportCtx<'_> {
         // the MoneyMoney groups from the top level down to the account's own
         let mut parent: Option<String> = None;
         for (key, name) in &a_groups {
-            let (uuid, created) = crate::user_groups::find_or_create(conn, name, "folder")?;
+            let (uuid, created) =
+                crate::user_groups::find_or_create(conn, name, "folder", parent.as_deref())?;
             if created {
                 self.res.groups_created += 1;
                 self.created_groups.push((*key, uuid.clone()));
-                // only new groups are nested: one the user already has stays where it is
-                if let Some(p) = parent.as_deref().filter(|p| *p != uuid) {
-                    crate::user_groups::set_parent(conn, &uuid, Some(p), now)?;
-                }
             }
             parent = Some(uuid);
         }
