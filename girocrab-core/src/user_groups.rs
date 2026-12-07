@@ -800,19 +800,8 @@ fn group_upsert_sql() -> String {
 fn combine_same_names(tx: &Connection) -> CoreResult<u32> {
     let mut changed = 0;
     loop {
-        let parents = effective_parents(tx)?;
-        let mut sets: BTreeMap<(Option<String>, String), Vec<String>> = BTreeMap::new();
-        for row in tx
-            .prepare("SELECT lower(trim(name)), uuid FROM user_groups WHERE deleted_ms IS NULL")?
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-        {
-            let (name, uuid) = row?;
-            let parent = parents.get(&uuid).cloned().flatten();
-            sets.entry((parent, name)).or_default().push(uuid);
-        }
         let before = changed;
-        for mut dups in sets.into_values().filter(|d| d.len() > 1) {
-            dups.sort_unstable();
+        for dups in same_name_sets(tx)?.into_values() {
             let survivor = &dups[0];
             let all = serde_json::to_string(&dups)?;
             for (f, ms) in GROUP_FIELDS {
@@ -846,6 +835,26 @@ fn combine_same_names(tx: &Connection) -> CoreResult<u32> {
             return Ok(changed);
         }
     }
+}
+
+/// Live groups that share a name (trimmed, case-insensitive) with a sibling,
+/// as the tree is shown: (parent, name) → their uuids, sorted.
+fn same_name_sets(
+    conn: &Connection,
+) -> CoreResult<BTreeMap<(Option<String>, String), Vec<String>>> {
+    let parents = effective_parents(conn)?;
+    let mut sets: BTreeMap<(Option<String>, String), Vec<String>> = BTreeMap::new();
+    for row in conn
+        .prepare("SELECT lower(trim(name)), uuid FROM user_groups WHERE deleted_ms IS NULL")?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+    {
+        let (name, uuid) = row?;
+        let parent = parents.get(&uuid).cloned().flatten();
+        sets.entry((parent, name)).or_default().push(uuid);
+    }
+    sets.retain(|_, d| d.len() > 1);
+    sets.values_mut().for_each(|d| d.sort_unstable());
+    Ok(sets)
 }
 
 /// Turns `from` into a tombstone that points at `into`.
@@ -1321,7 +1330,8 @@ impl Vault {
     }
 
     /// Makes a group a subgroup of `parent_uuid` (`None` = top level). A group
-    /// can't be moved into itself or one of its own subgroups.
+    /// can't be moved into itself or one of its own subgroups, and no move may
+    /// put two groups of the same name side by side.
     pub fn set_user_group_parent(
         &self,
         uuid: String,
@@ -1340,13 +1350,28 @@ impl Vault {
                 "Eine Gruppe kann nicht in sich selbst oder eine ihrer Untergruppen verschoben werden",
             )));
         }
-        let name: String = db.query_row(
-            "SELECT name FROM user_groups WHERE uuid = ?1",
-            [&uuid],
-            |r| r.get(0),
-        )?;
-        valid_name(&db, &name, Some(&uuid), parent_uuid.as_deref())?;
-        set_parent(&db, &uuid, parent_uuid.as_deref(), now_ms())
+        // the moved group, or one a parent loop left by sync showed elsewhere until
+        // now, must not end up next to a group of its name (#2627 review)
+        let before = same_name_sets(&db)?;
+        let tx = db.unchecked_transaction()?;
+        set_parent(&tx, &uuid, parent_uuid.as_deref(), now_ms())?;
+        if let Some((_, dups)) = same_name_sets(&tx)?
+            .into_iter()
+            .find(|(k, _)| !before.contains_key(k))
+        {
+            let name: String = tx.query_row(
+                "SELECT name FROM user_groups WHERE uuid = ?1",
+                [&dups[0]],
+                |r| r.get(0),
+            )?;
+            // dropping `tx` rolls the move back
+            return Err(CoreError::invalid(trf(
+                "Es gibt schon eine Gruppe „{0}“",
+                &[&name],
+            )));
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Deletes a group. Its accounts and subgroups are kept and move up into

@@ -2989,3 +2989,31 @@ fn delete_and_merge_combine_same_name_subgroups() {
     assert_eq!(paths(&v), s(&["Aufgelöst: Depot, Giro, Visa"]));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// #2627 review: two devices nesting P and Q into each other leave a parent
+/// loop in the stored data, shown cut at P (P on top, Q inside it). A group in
+/// Q may then be called "P". Moving Q elsewhere would open the loop and put P
+/// next to it, so that move is refused and nothing changes.
+#[test]
+fn move_that_opens_a_parent_loop_beside_a_namesake_is_refused() {
+    let dir = temp_dir("samename-loop");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let p = group_with_uuid(&a, "P", "10000000-0000-4000-8000-000000000000");
+    let q = group_with_uuid(&a, "Q", "20000000-0000-4000-8000-000000000000");
+    let c = a.create_user_group("C".into(), "folder".into()).unwrap();
+    sync_both_ways(&a, &b);
+    a.set_user_group_parent(p.clone(), Some(q.clone())).unwrap();
+    tick();
+    b.set_user_group_parent(q.clone(), Some(p)).unwrap();
+    tick();
+    sync_both_ways(&a, &b);
+    let d = a.create_user_group("D".into(), "folder".into()).unwrap();
+    a.set_user_group_parent(d.clone(), Some(q.clone())).unwrap();
+    a.update_user_group(d, "P".into(), "folder".into(), true)
+        .unwrap();
+    let before = paths(&a);
+    assert_eq!(before, s(&["C: ", "P: ", "P › Q: ", "Q › P: "]));
+    assert!(a.set_user_group_parent(q, Some(c)).is_err());
+    assert_eq!(paths(&a), before);
+    let _ = std::fs::remove_dir_all(dir);
+}
