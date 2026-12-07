@@ -919,6 +919,7 @@ fun SettingsScreen(
 
 
         var couple by rememberSaveable { mutableStateOf(false) }
+
         var bankAlloc by remember { mutableStateOf<Map<String, Int>>(if (state.demoActive) mapOf("Musterbank" to 450, "Trade Republic" to 350) else emptyMap()) }
         var newBank by rememberSaveable { mutableStateOf("") }
         var newAmount by rememberSaveable { mutableStateOf("") }
@@ -1265,8 +1266,8 @@ private fun SyncChallengeDialog(
 
 /**
  * Der Interaktionshost des Abrufs (PIN-Abfrage und Frage der Bank). Er hängt an MainActivity,
- * nicht an einer Karte: ein Abruf je Konto (#2809) kann von jedem Reiter aus fragen, nicht nur
- * von „Mehr" — sonst wartet eine Eingabe, die der Nutzer auf dem Kontenreiter nie sieht.
+ * nicht an einer Karte: ein Abruf je Konto (#2809) kann von jedem Reiter aus fragen, nicht
+ * nur von „Mehr" — sonst wartet eine Eingabe, die der Nutzer auf dem Kontenreiter nie sieht.
  */
 @Composable
 internal fun SyncInteractionHost(
@@ -1322,4 +1323,5 @@ internal fun SyncInteractionHost(
                 onCancel = onCancelSync,
             )
         }
+
 }
