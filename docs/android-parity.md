@@ -223,12 +223,12 @@ Security-Transactions (`listSecurityTransactions`), Depot-Historien (`depotValue
 
 **4.8 Sonstiges.** Merchants (Erkennung, Domain, Logos: `merchantHistory`, `setMerchantDomain`,
 `fetchLogo`, `merchantRecognitionEnabled`), Sync-Log lesen (`logSync`), Ankündigungen aus der
-signierten `policy/announcements.json`, MoneyMoney-Import
-(`previewMoneymoneyDatabaseWithFiles`, `importMoneymoneyDatabaseWithProgress`,
-`importPortalCaptureCards`), Dokument-Export (`exportDocuments`), Merge-Funktionen
-(`mergeOtherVault`, `mergePeerSnapshot`), Sprach-Auswahl (`LanguagePromptView`), Kommandopalette
-und Hilfe/Bugreport — die letzten drei sind Oberflächen ohne Kern-Bedarf, iOS-only kann für sie
-eine bewusste Entscheidung sein.
+signierten `policy/announcements.json`, der Datenbank-Import des Vorgängerprogramms (Vorschau und
+Import über den Kern; Details stehen im Umschreib-Faq unter `docs/` und im Code, nicht in der
+Oberfläche), Dokument-Export
+(`exportDocuments`), Merge-Funktionen (`mergeOtherVault`, `mergePeerSnapshot`),
+Sprach-Auswahl (`LanguagePromptView`), Kommandopalette und Hilfe/Bugreport — die letzten drei
+sind Oberflächen ohne Kern-Bedarf, iOS-only kann für sie eine bewusste Entscheidung sein.
 
 Dazu zwei technische Lücken ohne eigenes Feature: **3.3 Cursor-Paging** (`list_transactions(filter)
 -> BookingPage` statt Seiten à 1.000 mit Deckel) und **Snapshot-Lesen außerhalb des Main-Threads**.
