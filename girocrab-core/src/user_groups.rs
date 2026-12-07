@@ -303,14 +303,14 @@ pub(crate) fn find_or_create(
     let name = valid_name(conn, name, None, parent)?;
     let uuid = uuid::Uuid::new_v4().to_string();
     let now = now_ms();
+    // the parent goes in with the row, so a failure can't leave it at the top level
     conn.execute(
-        "INSERT INTO user_groups(uuid, name, sf_symbol, sort_order, updated_ms, name_ms, symbol_ms, total_ms, order_ms)
-         VALUES (?1, ?2, ?3, (SELECT IFNULL(MAX(sort_order), -1) + 1 FROM user_groups WHERE deleted_ms IS NULL), ?4, ?4, ?4, ?4, ?4)",
-        params![uuid, name, symbol, now],
+        "INSERT INTO user_groups(uuid, name, sf_symbol, sort_order, updated_ms, name_ms, symbol_ms, total_ms, order_ms,
+                                 parent_uuid, parent_ms)
+         VALUES (?1, ?2, ?3, (SELECT IFNULL(MAX(sort_order), -1) + 1 FROM user_groups WHERE deleted_ms IS NULL), ?4, ?4, ?4, ?4, ?4,
+                 ?5, CASE WHEN ?5 IS NULL THEN 0 ELSE ?4 END)",
+        params![uuid, name, symbol, now, parent],
     )?;
-    if parent.is_some() {
-        set_parent(conn, &uuid, parent, now)?;
-    }
     Ok((uuid, true))
 }
 
