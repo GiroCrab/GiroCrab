@@ -60,14 +60,19 @@ fn merge_pairs(conn: &Connection, coded: bool) -> CoreResult<()> {
 const STEP_50_SINCE_MS: i64 = 1_795_824_000_000;
 
 /// The row was deleted by merging a possible duplicate by hand
-/// (`merge_possible_duplicate`, #2576), not by step 50: that merge stamps every
-/// edit of the booking it keeps (same account, day and amount) with its time,
-/// just before it deletes the other row. A later edit only raises a stamp, so
-/// the lowest one is that time until all four have been edited. Step 50 left
-/// the stamps as they were.
+/// (`merge_possible_duplicate`, #2576), not by step 50: that merge pairs two
+/// rows with the same account, day, amount, counterparty and purpose, and
+/// stamps every edit of the one it keeps with its time just before it deletes
+/// the other. A later edit only raises a stamp, so the lowest one is that time
+/// until all four have been edited. Step 50 left the stamps as they were.
+/// Only a booking with the deleted row's text shows the merge: once its text
+/// is edited, it is no longer told apart from another booking of that day, and
+/// the row is treated like step 50's (in doubt the booking comes back).
 const MERGED_BY_HAND: &str = "EXISTS (SELECT 1 FROM transactions k
      WHERE k.account_id = transactions.account_id AND k.booking_date = transactions.booking_date
        AND k.amount_cents = transactions.amount_cents AND k.deleted_ms IS NULL
+       AND k.counterparty = transactions.counterparty
+       AND trim(k.purpose) = trim(transactions.purpose)
        AND min(k.text_ms, k.category_ms, k.note_ms, k.checked_ms)
            BETWEEN transactions.deleted_ms - 10000 AND transactions.deleted_ms)";
 
@@ -82,7 +87,7 @@ const MERGED_BY_HAND: &str = "EXISTS (SELECT 1 FROM transactions k
 /// A row comes back only on evidence: its unit keeps it, or its end-to-end id
 /// rules out the camt row it was paired with. Losing its pair alone does not
 /// bring it back. A row the user merged away by hand ([`MERGED_BY_HAND`])
-/// stays deleted.
+/// stays deleted while the booking kept has its text.
 /// For the iCloud merge, `restored_ms` marks the other `c…` rows deleted since
 /// step 50 shipped as deleted before this step (-1): they may be step 50's, even
 /// where this step no longer finds their camt row (an edited purpose). A row

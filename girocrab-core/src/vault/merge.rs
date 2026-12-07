@@ -442,14 +442,22 @@ mod merge_tests {
     }
 
     /// #2404: before step 62, the user merged the twins by hand on b
-    /// (`merge_possible_duplicate`), with or without editing the purpose after.
-    /// Step 62 on b leaves the merge alone, and it wins against the twin step
-    /// 62 brought back on a, whichever side merges first.
+    /// (`merge_possible_duplicate`) and then edited category, note and check
+    /// mark (`marks`) or the purpose (`text`) of the booking kept; a brought
+    /// the twin back. While the booking kept has the twin's text, step 62 on b
+    /// leaves the merge alone and it wins against a, whichever side merges
+    /// first. With its text edited, the merge is no longer told apart from
+    /// another booking of that day: in doubt the twin comes back on both.
     #[test]
-    fn merge_keeps_a_merge_by_hand_from_before_step_62() {
-        for b_edits in [false, true] {
+    fn step_62_and_a_merge_by_hand_from_before_it() {
+        for (marks, text, live) in [
+            (false, false, 1),
+            (true, false, 1),
+            (false, true, 2),
+            (true, true, 2),
+        ] {
             for a_first in [true, false] {
-                let case = format!("b edits: {b_edits}, a first: {a_first}");
+                let case = format!("marks: {marks}, text: {text}, a first: {a_first}");
                 let dir = temp_dir("restore-by-hand");
                 let key = vec![7u8; 32];
                 let a = Vault::open(path_in(&dir, "a.db"), key.clone()).unwrap();
@@ -460,24 +468,85 @@ mod merge_tests {
                 let pair = b.possible_duplicates().unwrap().remove(0);
                 b.merge_possible_duplicate(pair.bank.booking_id, pair.imported.booking_id, true)
                     .unwrap();
-                if b_edits {
+                let kept = id_of(&b, "camt:P");
+                if marks {
+                    let category = {
+                        let c = b.db().unwrap();
+                        c.execute("INSERT INTO categories(name) VALUES ('Verein')", [])
+                            .unwrap();
+                        c.last_insert_rowid()
+                    };
+                    b.set_transaction_category(kept, Some(category)).unwrap();
+                    b.update_transaction_note(kept, "geprüft".into()).unwrap();
+                    b.set_transaction_checked(kept, true).unwrap();
+                }
+                if text {
                     b.update_transaction_text(
-                        id_of(&b, "camt:P"),
+                        kept,
                         "Muster Verein".into(),
                         "Beitrag Dezember".into(),
                     )
                     .unwrap();
                 }
-                // the upgrade to step 62 on b
+                // the upgrade to step 62 on b, which does not undo the merge
                 crate::connectors::restore_separate_bookings(&b.db().unwrap()).unwrap();
                 assert_eq!(count(&b, LIVE_750), 1, "{case}");
                 merge_both_ways(&a, &b, a_first);
                 for v in [&a, &b] {
-                    assert_eq!(count(v, LIVE_750), 1, "{case}");
+                    assert_eq!(count(v, LIVE_750), live, "{case}");
                 }
                 crate::sync_merge::assert_converged(&a, &b);
                 let _ = std::fs::remove_dir_all(dir);
             }
+        }
+    }
+
+    /// #2404: another payment of the same day and amount on b, its text edited
+    /// just before b's step 50 and category, note and check mark after, is no
+    /// sign of a merge by hand: step 62 brings the twin back on b too, and both
+    /// devices keep it with the receipt a linked, whichever side merges first.
+    #[test]
+    fn another_booking_edited_at_step_50_does_not_hide_the_twin() {
+        for a_first in [true, false] {
+            let case = format!("a first: {a_first}");
+            let dir = temp_dir("restore-other");
+            let key = vec![7u8; 32];
+            let a = Vault::open(path_in(&dir, "a.db"), key.clone()).unwrap();
+            let b = Vault::open(path_in(&dir, "b.db"), key).unwrap();
+            let twin = step_50_left(&a, A_STEP_50);
+            crate::connectors::restore_separate_bookings(&a.db().unwrap()).unwrap();
+            let b_step_50 = A_STEP_50 + 86_400_000;
+            step_50_left(&b, b_step_50);
+            b.db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                         amount_cents, counterparty, purpose, text_ms, category_ms, note_ms, checked_ms)
+                     VALUES ((SELECT id FROM accounts LIMIT 1), 'camt:Q', '2026-11-18', '2026-11-18',
+                             -750, 'Andere GmbH', 'Rechnung 7', ?1, ?2, ?2, ?2)",
+                    params![b_step_50 - 1_000, b_step_50 + 60_000],
+                )
+                .unwrap();
+            crate::connectors::restore_separate_bookings(&b.db().unwrap()).unwrap();
+            a.attach_document_link(
+                id_of(&a, &twin),
+                "https://beleg.example/b".into(),
+                "Beleg B".into(),
+            )
+            .unwrap();
+            merge_both_ways(&a, &b, a_first);
+            for v in [&a, &b] {
+                assert_eq!(count(v, LIVE_750), 3, "{case}");
+                let docs: Vec<String> = v
+                    .list_documents_for_booking(id_of(v, &twin))
+                    .unwrap()
+                    .into_iter()
+                    .map(|d| d.title)
+                    .collect();
+                assert_eq!(docs, ["Beleg B"], "{case}");
+            }
+            crate::sync_merge::assert_converged(&a, &b);
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 

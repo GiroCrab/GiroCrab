@@ -120,7 +120,8 @@
 //! - 62: repair of step 50 (#2404): replays step 50 as it is now on the rows the shipped step
 //!   compared (`connectors::restore_separate_bookings`): bookings a camt document delivered
 //!   more than once come back, and the MT940 copy left in their place goes. A row the user
-//!   merged away by hand (`merge_possible_duplicate`, #2576) stays deleted.
+//!   merged away by hand (`merge_possible_duplicate`, #2576) stays deleted while the booking
+//!   kept has its text; once that text is edited, in doubt it comes back.
 //!   `transactions.restored_ms`: > 0 the deletion a booking came back from, -1 another `c…` row
 //!   deleted since step 50 shipped and before this step. In the iCloud merge a booking brought
 //!   back on any device outranks the deletions marked -1, never one made since.
