@@ -303,6 +303,20 @@ mod merge_tests {
     /// deleted at `step_50`, its identical twin from the same camt document.
     /// Returns the twin's id.
     fn step_50_left(v: &Vault, step_50: i64) -> String {
+        let twin = ing_twins(v);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET deleted_ms = ?1 WHERE external_id = ?2",
+                params![step_50, twin],
+            )
+            .unwrap();
+        twin
+    }
+
+    /// Two identical bookings from one camt document (#2404): `camt:P` and
+    /// its twin. Returns the twin's id.
+    fn ing_twins(v: &Vault) -> String {
         seed(v, false, "", false);
         let twin = crate::connectors::RemoteTransaction {
             booking_date: "2026-11-18".into(),
@@ -324,11 +338,6 @@ mod merge_tests {
             )
             .unwrap();
         }
-        c.execute(
-            "UPDATE transactions SET deleted_ms = ?1 WHERE external_id = ?2",
-            params![step_50, twin],
-        )
-        .unwrap();
         twin
     }
 
@@ -422,6 +431,46 @@ mod merge_tests {
                 // the user merges it away as a duplicate, or a fetch removes it
                 let on_a = id_of(&a, &twin);
                 crate::sync_merge::soft_delete_booking(&a.db().unwrap(), on_a).unwrap();
+                merge_both_ways(&a, &b, a_first);
+                for v in [&a, &b] {
+                    assert_eq!(count(v, LIVE_750), 1, "{case}");
+                }
+                crate::sync_merge::assert_converged(&a, &b);
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    /// #2404: before step 62, the user merged the twins by hand on b
+    /// (`merge_possible_duplicate`), with or without editing the purpose after.
+    /// Step 62 on b leaves the merge alone, and it wins against the twin step
+    /// 62 brought back on a, whichever side merges first.
+    #[test]
+    fn merge_keeps_a_merge_by_hand_from_before_step_62() {
+        for b_edits in [false, true] {
+            for a_first in [true, false] {
+                let case = format!("b edits: {b_edits}, a first: {a_first}");
+                let dir = temp_dir("restore-by-hand");
+                let key = vec![7u8; 32];
+                let a = Vault::open(path_in(&dir, "a.db"), key.clone()).unwrap();
+                let b = Vault::open(path_in(&dir, "b.db"), key).unwrap();
+                step_50_left(&a, A_STEP_50);
+                crate::connectors::restore_separate_bookings(&a.db().unwrap()).unwrap();
+                ing_twins(&b);
+                let pair = b.possible_duplicates().unwrap().remove(0);
+                b.merge_possible_duplicate(pair.bank.booking_id, pair.imported.booking_id, true)
+                    .unwrap();
+                if b_edits {
+                    b.update_transaction_text(
+                        id_of(&b, "camt:P"),
+                        "Muster Verein".into(),
+                        "Beitrag Dezember".into(),
+                    )
+                    .unwrap();
+                }
+                // the upgrade to step 62 on b
+                crate::connectors::restore_separate_bookings(&b.db().unwrap()).unwrap();
+                assert_eq!(count(&b, LIVE_750), 1, "{case}");
                 merge_both_ways(&a, &b, a_first);
                 for v in [&a, &b] {
                     assert_eq!(count(v, LIVE_750), 1, "{case}");

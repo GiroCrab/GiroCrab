@@ -59,6 +59,18 @@ fn merge_pairs(conn: &Connection, coded: bool) -> CoreResult<()> {
 /// deleted for another reason (a withdrawn entry, a card hold).
 const STEP_50_SINCE_MS: i64 = 1_795_824_000_000;
 
+/// The row was deleted by merging a possible duplicate by hand
+/// (`merge_possible_duplicate`, #2576), not by step 50: that merge stamps every
+/// edit of the booking it keeps (same account, day and amount) with its time,
+/// just before it deletes the other row. A later edit only raises a stamp, so
+/// the lowest one is that time until all four have been edited. Step 50 left
+/// the stamps as they were.
+const MERGED_BY_HAND: &str = "EXISTS (SELECT 1 FROM transactions k
+     WHERE k.account_id = transactions.account_id AND k.booking_date = transactions.booking_date
+       AND k.amount_cents = transactions.amount_cents AND k.deleted_ms IS NULL
+       AND min(k.text_ms, k.category_ms, k.note_ms, k.checked_ms)
+           BETWEEN transactions.deleted_ms - 10000 AND transactions.deleted_ms)";
+
 /// Schema step 62 (#2404): step 50 as it shipped compared without the proof of
 /// [`units`] and without end-to-end ids. Where a camt document gave the bank
 /// reference to one of several bookings (ING reuses it, #445), it took the
@@ -69,9 +81,10 @@ const STEP_50_SINCE_MS: i64 = 1_795_824_000_000;
 /// old step left in its place goes.
 /// A row comes back only on evidence: its unit keeps it, or its end-to-end id
 /// rules out the camt row it was paired with. Losing its pair alone does not
-/// bring it back.
-/// For the iCloud merge, `restored_ms` marks the `c…` rows deleted since step
-/// 50 shipped as deleted before this step (-1): they may be step 50's, even
+/// bring it back. A row the user merged away by hand ([`MERGED_BY_HAND`])
+/// stays deleted.
+/// For the iCloud merge, `restored_ms` marks the other `c…` rows deleted since
+/// step 50 shipped as deleted before this step (-1): they may be step 50's, even
 /// where this step no longer finds their camt row (an edited purpose). A row
 /// that comes back keeps the deletion it came back from there (> 0), and on
 /// every device that outranks the marked deletions, never one made since. A
@@ -79,8 +92,11 @@ const STEP_50_SINCE_MS: i64 = 1_795_824_000_000;
 /// too.
 pub(crate) fn restore_separate_bookings(conn: &Connection) -> CoreResult<()> {
     conn.execute(
-        "UPDATE transactions SET restored_ms = -1
-          WHERE deleted_ms >= ?1 AND restored_ms = 0 AND external_id GLOB ?2",
+        &format!(
+            "UPDATE transactions SET restored_ms = -1
+              WHERE deleted_ms >= ?1 AND restored_ms = 0 AND external_id GLOB ?2
+                AND NOT {MERGED_BY_HAND}"
+        ),
         params![
             STEP_50_SINCE_MS,
             format!("{CONTENT_ID_PREFIX}{}", "[0-9a-f]".repeat(16))
@@ -91,12 +107,13 @@ pub(crate) fn restore_separate_bookings(conn: &Connection) -> CoreResult<()> {
     let shipped = candidate_lists(conn, &camt, false, false, since)?;
     // card holds an older version stored as bookings (#2113) are deleted by a
     // fetch, not by step 50
-    let mut is_deleted = conn.prepare(
+    let mut is_deleted = conn.prepare(&format!(
         "SELECT deleted_ms IS NOT NULL
                 AND NOT (booking_text = 'Kartenumsatz'
                          AND (purpose LIKE 'Vorgemerkt%' OR counterparty LIKE 'Vorgemerkt%'))
-           FROM transactions WHERE id = ?1",
-    )?;
+                AND NOT {MERGED_BY_HAND}
+           FROM transactions WHERE id = ?1"
+    ))?;
     let mut deleted = HashSet::new();
     for &id in shipped.iter().flatten() {
         if is_deleted.query_row([id], |r| r.get(0))? {
