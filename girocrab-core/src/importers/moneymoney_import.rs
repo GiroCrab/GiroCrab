@@ -793,6 +793,40 @@ impl KnownKeys {
             || r.named_fp().is_some_and(|k| self.named.contains(&k))
     }
 
+    /// Whether one of `parts` (of a row taken apart) is not here, judged as
+    /// [`Self::has_parts`] takes them: a part by its own key or, its texts changed
+    /// since, by date and amount. Each booking stands for one part only. A part of 0.00
+    /// missing loses nothing (`fold_plan` leaves those out too).
+    fn misses_part(&self, parts: &[MmRow]) -> bool {
+        let mut left: HashMap<(&str, i64), u32> = HashMap::new();
+        for p in parts {
+            left.entry((&p.booking_date, p.amount_cents))
+                .or_insert_with(|| {
+                    self.imported
+                        .get(&(p.booking_date.clone(), p.amount_cents))
+                        .copied()
+                        .unwrap_or(0)
+                });
+        }
+        // a part here by its own key takes its own booking's place first
+        for p in parts.iter().filter(|p| self.contains(p)) {
+            if let Some(n) = left.get_mut(&(p.booking_date.as_str(), p.amount_cents)) {
+                *n = n.saturating_sub(1);
+            }
+        }
+        parts
+            .iter()
+            .filter(|p| p.amount_cents != 0 && !self.contains(p))
+            .any(|p| {
+                let Some(n) = left.get_mut(&(p.booking_date.as_str(), p.amount_cents)) else {
+                    return true;
+                };
+                let missing = *n == 0;
+                *n = n.saturating_sub(1);
+                missing
+            })
+    }
+
     fn has_parts(&self, parts: &[MmRow]) -> bool {
         if parts.iter().any(|p| self.contains(p)) {
             return true;
@@ -1016,11 +1050,7 @@ pub(crate) fn with_known_parts(
     let mut cut = Vec::new();
     for (i, r) in rows.iter().enumerate() {
         if taken_apart(r) {
-            // a part of 0.00 missing loses nothing (`fold_plan` leaves those out too)
-            if r.parts
-                .iter()
-                .any(|p| p.amount_cents != 0 && !keys.contains(p))
-            {
+            if keys.misses_part(&r.parts) {
                 cut.push(i);
             }
             out.extend(r.parts.iter().filter(|p| keys.contains(p)).cloned());

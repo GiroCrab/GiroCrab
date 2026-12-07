@@ -9509,3 +9509,56 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
     assert_eq!(r.bookings_new, 0);
     assert_eq!(issue_kinds(&r), vec![]);
 }
+
+#[test]
+fn a_deleted_part_stands_for_itself_only() {
+    // two parts of the same date and amount (other payees), one old booking for the
+    // second, deleted: it does not stand for the first too, which is missing
+    let extra = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (40, 1, '', '', -80.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Einkauf', 'Markt Z', 0, 1, 40, 1),
+  (41, 1, '', '', -40.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Teil eins', 'Kiosk Y', 0, 0, 40, 2),
+  (42, 1, '', '', -40.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Teil zwei', 'Markt Z', 0, 0, 40, 4);
+"#;
+    let path = fake_db_with(false, extra);
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    let whole = one_booking(&v, giro, -8_000).id;
+    let db = v.db().unwrap();
+    db.execute("DELETE FROM transactions WHERE id = ?1", [whole])
+        .unwrap();
+    db.execute(
+        "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose, deleted_ms)
+         VALUES (?1, 'mm-z-0', '2026-03-07', -4000, 'Markt Z', 'Teil zwei', 1)",
+        [giro],
+    )
+    .unwrap();
+    drop(db);
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(
+        issue_kinds(&r),
+        vec![MoneyMoneyDbIssueKind::OldPartsIncomplete]
+    );
+}
+
+#[test]
+fn reimport_misses_no_deleted_part_with_other_texts() {
+    // old parts with other texts than the database's, deleted: here by date and amount,
+    // so the split booking is taken apart and nothing is missing
+    let path = fake_db_with(false, "");
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    let renamed = [
+        ("mm-a-0", -6000, "KAUFHAUS MUSTER GMBH", "alt"),
+        ("mm-b-0", -4000, "KAUFHAUS MUSTER GMBH", "alt"),
+    ];
+    for id in pre_877_parts(&v, giro, &renamed) {
+        v.db()
+            .unwrap()
+            .execute("UPDATE transactions SET deleted_ms = 1 WHERE id = ?1", [id])
+            .unwrap();
+    }
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(r.bookings_new, 0);
+    assert_eq!(issue_kinds(&r), vec![]);
+}
