@@ -699,10 +699,10 @@ impl BankConnector for FinTsConnector {
                 );
             }
 
-            // --- Depot value (HKWPD / MT535), only for depots that allow it
-            // Some banks omit HKWPD from HIUPD although HIWPDS is in the BPD: try it
-            // anyway for depots; a 9xxx rejection just lands in the error list.
-            if kind == AccountKind::Brokerage && self.bank_supports("HKWPD") {
+            // --- Depot value (HKWPD / MT535), only for depots that allow it. A Sparkasse
+            // lists HKWPD in its BPD but leaves it out of the HIUPD of a Deka depot, and
+            // answers it there with 9010 "Konto nicht zugeordnet" (#2778).
+            if kind == AccountKind::Brokerage && self.bank_supports("HKWPD") && allowed("HKWPD") {
                 match self.holdings(ctx, acc).await {
                     Ok(st) => {
                         crate::depot_debug::log(&format!(
