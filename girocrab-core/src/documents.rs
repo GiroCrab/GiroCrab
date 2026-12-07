@@ -826,7 +826,8 @@ fn list_all_documents_sql() -> String {
     format!(
         "{select} WHERE (?1 IS NULL OR COALESCE(da.id, t.account_id) = ?1)
             AND (?2 IS NULL OR d.doc_type = ?2)
-            AND (?3 IS NULL OR d.title LIKE ?3 OR d.file_name LIKE ?3 OR t.counterparty LIKE ?3)
+            AND (?3 IS NULL OR d.title LIKE ?3 OR d.file_name LIKE ?3 OR t.counterparty LIKE ?3
+                 OR a.name LIKE ?3 OR a.bank_name LIKE ?3)
             AND (?4 = 0 OR t.id IS NULL)
             AND (?5 IS NULL OR a.connection_id = ?5)
          ORDER BY COALESCE(NULLIF(d.doc_date,''), t.booking_date) DESC, d.id DESC"
@@ -1920,6 +1921,57 @@ mod tests {
             );
             assert!(p.contains("COVERING INDEX booking_documents_info"), "{p}");
         }
+    }
+
+    /// #2714: the search finds a document by the name and bank of its account, also when the
+    /// account is archived and so missing from the account menu.
+    #[test]
+    fn search_finds_documents_by_account_and_bank_name() {
+        let dir = crate::test_support::TempDir::new("girocrab-docs-search");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![8u8; 32],
+        )
+        .unwrap();
+        {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            let g = db.last_insert_rowid();
+            db.execute(
+                "INSERT INTO accounts(group_id, external_ref, name, bank_name, archived_unix)
+                 VALUES (?1, 'x', 'Plus Sparbrief', 'Beispielbank', 1)",
+                [g],
+            )
+            .unwrap();
+            let acc = db.last_insert_rowid();
+            insert_doc(
+                &db,
+                None,
+                Some(acc),
+                "Bestaetigung Kontoeroeffnung",
+                "postbox",
+                "application/pdf",
+                "a.pdf",
+                b"%PDF-1.4 a",
+                "",
+                "2026-01-02",
+            )
+            .unwrap()
+            .unwrap();
+        }
+        let found = |q: &str| {
+            v.list_all_documents(DocumentFilter {
+                search: Some(q.into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .len()
+        };
+        assert_eq!(found("Sparbrief"), 1);
+        assert_eq!(found("beispielbank"), 1);
+        assert_eq!(found("Kontoeroeffnung"), 1);
+        assert_eq!(found("Girokonto"), 0);
     }
 
     #[test]
