@@ -21,7 +21,6 @@
 # and this script never prints it except for `get`.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$ROOT"
 
 SERVICE="${FINTS_PRODUCT_ID_KEYCHAIN_SERVICE:-GiroCrab FinTS Product ID}"
 ACCOUNT="release"
@@ -36,7 +35,11 @@ value() {
 }
 
 trimmed_value() {
-  printf '%s' "$(value)" | tr -d '[:space:]'
+  local v
+  v="$(value)"
+  v="${v#"${v%%[![:space:]]*}"}"
+  v="${v%"${v##*[![:space:]]}"}"
+  printf '%s' "$v"
 }
 
 check_binary() {
@@ -114,6 +117,7 @@ case "${1:-}" in
     check_binary "$tmp/girocrab"
     ;;
   scan)
+    cd "$ROOT"
     # An assignment of a long hex-looking value to the variable anywhere in the repo.
     if git grep -nIE "GIROCRAB_FINTS_PRODUCT_ID[\"']?[[:space:]]*[=:][[:space:]]*[\"']?[0-9A-Fa-f]{16,}" -- . ':!scripts/fints-registrierung.sh' >/dev/null; then
       die "something that looks like a FinTS product ID is committed (file names above are hidden on purpose): git grep GIROCRAB_FINTS_PRODUCT_ID"

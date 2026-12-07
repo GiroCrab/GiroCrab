@@ -210,10 +210,20 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: scripts/fints-registrierung.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Verify FinTS product registration secret
         env:
           GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.GIROCRAB_FINTS_PRODUCT_ID }}
-        run: scripts/fints-registrierung.sh require
+        run: |
+          install -m 0755 .release-tools/scripts/fints-registrierung.sh "$RUNNER_TEMP/fints-registrierung.sh"
+          rm -rf .release-tools
+          "$RUNNER_TEMP/fints-registrierung.sh" require
       - name: Rust toolchain
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
@@ -239,7 +249,7 @@ jobs:
           GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.GIROCRAB_FINTS_PRODUCT_ID }}
         run: |
           deb="$(ls GiroCrabLinux/target/debian/*.deb | head -n 1)"
-          scripts/fints-registrierung.sh check-deb "$deb"
+          "$RUNNER_TEMP/fints-registrierung.sh" check-deb "$deb"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: girocrab-linux-deb-${{ matrix.arch }}
@@ -268,10 +278,20 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: scripts/fints-registrierung.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Verify FinTS product registration secret
         env:
           GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.GIROCRAB_FINTS_PRODUCT_ID }}
-        run: scripts/fints-registrierung.sh require
+        run: |
+          install -m 0755 .release-tools/scripts/fints-registrierung.sh "$RUNNER_TEMP/fints-registrierung.sh"
+          rm -rf .release-tools
+          "$RUNNER_TEMP/fints-registrierung.sh" require
       - name: Flatpak-Installation in die beschreibbare Schicht kopieren
         run: |
           cp -a /var/lib/flatpak /var/lib/flatpak.rw
@@ -290,7 +310,8 @@ jobs:
       - name: Verify FinTS product registration in Flatpak
         env:
           GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.GIROCRAB_FINTS_PRODUCT_ID }}
-        run: scripts/fints-registrierung.sh check-flatpak "girocrab-linux-${{ matrix.arch }}.flatpak"
+        run: |
+          "$RUNNER_TEMP/fints-registrierung.sh" check-flatpak "girocrab-linux-${{ matrix.arch }}.flatpak"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: girocrab-linux-flatpak-${{ matrix.arch }}
