@@ -4023,18 +4023,22 @@ QtObject {
     function menuText(s) { return (s || "").split("&").join("&&") }
     /// UserGroup.indentedName
     function indentedName(g) { return " ".repeat(g.depth) + g.name }
-    /// Another group with this name (case-insensitive), if any.
-    function userGroupNamed(name, exceptUUID) {
+    /// A sibling of `g` with this name (case-insensitive), if any. Groups in
+    /// other parents may share it (#2627).
+    function siblingGroupNamed(name, g) {
         const key = name.trim().toLowerCase()
-        return namedUserGroups.find(g => g.uuid !== exceptUUID && g.name.toLowerCase() === key) || null
+        const parent = g.parent_uuid || null
+        return namedUserGroups.find(x => x.uuid !== g.uuid && (x.parent_uuid || null) === parent
+                                         && x.name.toLowerCase() === key) || null
     }
     function uncollapseUserGroup(uuid) { if (collapsedUserGroups[uuid]) toggleCollapsedUserGroup(uuid) }
 
     /// Creates a group (and moves `accountID` into it). Returns the uuid.
     function createUserGroup(name, accountID, parent) {
         const uuid = run(() => {
-            const u = core("create_user_group", { name: name, sf_symbol: "folder" })
-            if (parent) { core("set_user_group_parent", { uuid: u, parent_uuid: parent }); uncollapseUserGroup(parent) }
+            // created right in its parent: only its siblings must not use the name (#2627)
+            const u = core("create_user_group_in", { name: name, sf_symbol: "folder", parent_uuid: parent || null })
+            if (parent) uncollapseUserGroup(parent)
             if (accountID !== null && accountID !== undefined) core("move_account_to_group", { account_id: accountID, group_uuid: u, index: null })
             return u
         })
@@ -4055,9 +4059,9 @@ QtObject {
         if (g.is_ungrouped) return
         if (run(() => { core("set_user_group_color", { uuid: g.uuid, color_hex: hex }); return true })) afterGroupChange()
     }
-    /// Renames a group; on a name clash nothing changes and the merge question is returned.
+    /// Renames a group; on a clash with a sibling nothing changes and the merge question is returned.
     function renameUserGroup(g, name) {
-        const other = userGroupNamed(name, g.uuid)
+        const other = siblingGroupNamed(name, g)
         if (other) return { kind: "merge", from: g, into: other }
         updateUserGroup(g, { name: name })
         return null
