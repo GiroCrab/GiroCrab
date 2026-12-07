@@ -3998,7 +3998,7 @@ fn check_account(
         load_existing, match_bank_without_counterparty, match_by_fingerprint, match_folded_name,
     };
     let existing = load_existing(conn, account_id)?;
-    let rows = with_known_parts(&r.rows, || KnownKeys::from_existing(&existing));
+    let rows = with_known_parts(&r.rows, || KnownKeys::from_existing(&existing, &r.rows));
     let (mut matched, mut used) = match_by_fingerprint(&rows, &existing);
     match_folded_name(&rows, &existing, &mut matched, &mut used);
     match_bank_without_counterparty(&rows, &existing, &mut matched, &mut used);
