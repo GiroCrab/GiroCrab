@@ -935,6 +935,17 @@
         }
       }
     },
+    "%lld Buchungen fehlen oder weichen von den importierten Daten ab." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld bookings are missing or differ from the imported data."
+          }
+        }
+      }
+    },
     "%lld Buchungen kategorisieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14214,7 +14225,7 @@
         }
       }
     },
-    "Diese Buchungen fehlen in GiroCrab oder stehen dort anders als in den importierten Daten. Prüfen Sie sie in der Buchungsliste." : {
+    "Diese Buchungen fehlen in GiroCrab oder weichen dort von den importierten Daten ab. Prüfen Sie sie in der Buchungsliste." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -15733,6 +15744,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show"
+          }
+        }
+      }
+    },
+    "Eine Buchung fehlt oder weicht von den importierten Daten ab." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "One booking is missing or differs from the imported data."
           }
         }
       }

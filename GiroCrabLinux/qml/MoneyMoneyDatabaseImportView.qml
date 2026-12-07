@@ -80,7 +80,9 @@ ColumnLayout {
 
     // MARK: - Header texts
 
+    // no account check failed and no booking came over otherwise
     readonly property bool allChecksOk: result !== null && result.account_checks.every(c => c.ok)
+                                        && !(result.booking_issues && result.booking_issues.length)
     readonly property string stepTitle: {
         switch (step) {
         case "source": return qsTr("Vorhandene Daten importieren")
@@ -106,10 +108,15 @@ ColumnLayout {
             const line = qsTr("%1 Buchungen aus %2 Konten übernommen.").arg(Fmt.count(result.bookings_new)).arg(result.accounts_created + result.accounts_merged)
             const checks = result.account_checks
             const problems = checks.filter(c => !c.ok).length
-            if (!checks.length) return line
-            if (problems > 0) return line + " " + qsTr("%1 von %2 Konten weichen von den importierten Daten ab.").arg(problems).arg(checks.length)
-            return line + " " + (checks.length === 1 ? qsTr("Das Konto stimmt mit den importierten Daten überein.")
-                                                       : qsTr("Alle %1 Konten stimmen mit den importierten Daten überein.").arg(checks.length))
+            const issues = result.booking_issues ? result.booking_issues.length : 0
+            const parts = [line]
+            if (problems > 0) parts.push(qsTr("%1 von %2 Konten weichen von den importierten Daten ab.").arg(problems).arg(checks.length))
+            else if (checks.length) parts.push(checks.length === 1 ? qsTr("Das Konto stimmt mit den importierten Daten überein.")
+                                                                   : qsTr("Alle %1 Konten stimmen mit den importierten Daten überein.").arg(checks.length))
+            // the accounts can agree while single bookings came over otherwise
+            if (issues > 0) parts.push(issues === 1 ? qsTr("Eine Buchung fehlt oder weicht von den importierten Daten ab.")
+                                                    : qsTr("%1 Buchungen fehlen oder weichen von den importierten Daten ab.").arg(issues))
+            return parts.join(" ")
         }
         }
     }
@@ -771,7 +778,7 @@ ColumnLayout {
                 FormSection {
                     visible: doneCol.issues.length > 0
                     title: qsTr("Abweichend übernommen")
-                    footers: [qsTr("Diese Buchungen fehlen in GiroCrab oder stehen dort anders als in den importierten Daten. Prüfen Sie sie in der Buchungsliste.")]
+                    footers: [qsTr("Diese Buchungen fehlen in GiroCrab oder weichen dort von den importierten Daten ab. Prüfen Sie sie in der Buchungsliste.")]
                     Repeater {
                         model: doneCol.issueAccounts
                         ColumnLayout {

@@ -178,7 +178,7 @@ struct MoneyMoneyDatabaseImportView: View {
     @ViewBuilder
     private var header: some View {
         if step == .done, let r = result {
-            let ok = r.accountChecks.allSatisfy(\.ok)
+            let ok = r.accountChecks.allSatisfy(\.ok) && r.bookingIssues.isEmpty
             ImportAssistantHeader(title: stepTitle, subtitle: stepSubtitle,
                                   symbol: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
                                   tint: ok ? Theme.inflow : Theme.warning)
@@ -219,13 +219,22 @@ struct MoneyMoneyDatabaseImportView: View {
             let line = String(localized: "\(r.bookingsNew.formatted()) Buchungen aus \(accounts) Konten übernommen.")
             let checks = r.accountChecks
             let problems = checks.filter { !$0.ok }.count
-            if checks.isEmpty { return line }
+            let issues = r.bookingIssues.count
+            var parts = [line]
             if problems > 0 {
-                return line + " " + String(localized: "\(problems) von \(checks.count) Konten weichen von den importierten Daten ab.")
+                parts.append(String(localized: "\(problems) von \(checks.count) Konten weichen von den importierten Daten ab."))
+            } else if !checks.isEmpty {
+                parts.append(checks.count == 1
+                    ? String(localized: "Das Konto stimmt mit den importierten Daten überein.")
+                    : String(localized: "Alle \(checks.count) Konten stimmen mit den importierten Daten überein."))
             }
-            return line + " " + (checks.count == 1
-                ? String(localized: "Das Konto stimmt mit den importierten Daten überein.")
-                : String(localized: "Alle \(checks.count) Konten stimmen mit den importierten Daten überein."))
+            // the accounts can agree while single bookings came over otherwise
+            if issues > 0 {
+                parts.append(issues == 1
+                    ? String(localized: "Eine Buchung fehlt oder weicht von den importierten Daten ab.")
+                    : String(localized: "\(issues) Buchungen fehlen oder weichen von den importierten Daten ab."))
+            }
+            return parts.joined(separator: " ")
         }
     }
 
@@ -919,7 +928,7 @@ struct MoneyMoneyDatabaseImportView: View {
             } header: {
                 Text("Abweichend übernommen").appSectionHeader()
             } footer: {
-                footerText("Diese Buchungen fehlen in GiroCrab oder stehen dort anders als in den importierten Daten. Prüfen Sie sie in der Buchungsliste.")
+                footerText("Diese Buchungen fehlen in GiroCrab oder weichen dort von den importierten Daten ab. Prüfen Sie sie in der Buchungsliste.")
             }
         }
     }
