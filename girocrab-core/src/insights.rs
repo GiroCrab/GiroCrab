@@ -133,7 +133,7 @@ impl Vault {
         // Each booking with what it adds to the monthly flows: its flow and KPI share, for a
         // split booking each part with its own (#1662); linked refunds netted when the user
         // chose so (#714), within the totals set like the tiles and the cashflow card.
-        let (all, merchants, flows): (Vec<Booking>, _, Vec<Vec<(FlowKind, i64)>>) = {
+        let (all, merchants, flows, marked): (Vec<Booking>, _, Vec<Vec<(FlowKind, i64)>>, _) = {
             let db = self.db()?;
             let allowed = crate::user_groups::total_account_ids(&db)?;
             let filter = BookingFilter {
@@ -147,7 +147,8 @@ impl Vault {
                     all.push(b);
                 }
             })?;
-            (all, self.merchant_rules(&db)?, flows)
+            let marked = crate::recurring::marked_series(&db)?;
+            (all, self.merchant_rules(&db)?, flows, marked)
         };
 
         // Monthly flows
@@ -216,22 +217,26 @@ impl Vault {
             if b.flow == FlowKind::Investment
                 && b.amount_cents < 0
                 && b.booking_date.as_str() >= first_month.as_str()
-                && is_savings_plan_text(&format!(
+                && (is_savings_plan_text(&format!(
                     "{} {} {}",
                     b.counterparty, b.purpose, b.booking_text
-                ))
+                )) || marked.contains(&crate::recurring::series_key(b)))
             {
                 // One plan per security of the bundled table: the user's merchant
                 // changes (#1373) rename a plan but never join or split one. The plan
                 // shows the booking's merchant under that key (its id in the grid).
-                let key = merchants
-                    .bundled(&b.counterparty, &b.purpose)
-                    .key
-                    .to_string();
+                // A security the table does not know is named by the purpose (#2762).
+                let bundled = merchants.bundled(&b.counterparty, &b.purpose).key;
+                let security = crate::recurring::unknown_security(b, &bundled);
+                let key = security.map_or_else(|| bundled.to_string(), |n| format!("s:{n}"));
                 plans
                     .entry(key.clone())
                     .or_insert_with(|| {
                         let mut shown = b.merchant.clone();
+                        if let Some(name) = security.filter(|_| shown.key.starts_with("x:")) {
+                            shown.name = name.to_string();
+                            shown.monogram = crate::merchants::monogram(name);
+                        }
                         shown.key = key;
                         (shown, Vec::new())
                     })
@@ -1549,5 +1554,88 @@ mod dashboard_plan_tests {
             ),
             (15_00, 1, 4_50, 1, 19_50)
         );
+    }
+
+    #[test]
+    fn a_buy_marked_as_recurring_makes_a_plan_of_its_security_only() {
+        // #2762: a broker writes "Kauf" as counterparty and the security only in the purpose,
+        // without the word "Sparplan". A plan the user marked as recurring counts, a one-off buy
+        // of another security in the same format does not (#1811).
+        let dir = crate::test_support::TempDir::new("girocrab-plan-marked");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![6u8; 32]).unwrap();
+        let today = crate::dates::today();
+        let etf = "VanEck Morningstar Developed Markets Dividend Leaders (Dist) 1.36215 Stk.";
+        let stock = "NVIDIA Corp. 2 Stk.";
+        let book = |days: i64, purpose: &str, cents: i64| {
+            let db = v.db().unwrap();
+            db.execute(
+                "INSERT OR IGNORE INTO account_groups(name) VALUES ('G')",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO accounts(group_id, external_ref, name) \
+                 SELECT (SELECT id FROM account_groups WHERE name = 'G'), 'broker', 'Broker' \
+                  WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE external_ref = 'broker')",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, \
+                 counterparty, purpose, booking_text) \
+                 VALUES ((SELECT id FROM accounts WHERE external_ref = 'broker'), \
+                 lower(hex(randomblob(8))), ?1, ?2, 'Kauf', ?3, 'MSC999000')",
+                rusqlite::params![
+                    (today - crate::dates::days(days)).to_string(),
+                    cents,
+                    purpose
+                ],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        };
+        let category = v
+            .create_category("ETF-Sparplan".into(), None, "tag".into(), "".into())
+            .unwrap();
+        v.set_category_role(category, Some(CategoryRole::Investment))
+            .unwrap();
+        let mut plan = Vec::new();
+        for days in [10, 40, 70] {
+            plan.push(book(days, etf, -75_00));
+        }
+        let mut buys = vec![book(20, stock, -300_00), book(50, stock, -300_00)];
+        buys.extend(&plan);
+        for id in buys {
+            v.set_transaction_category(id, Some(category)).unwrap();
+        }
+        assert!(v.investment_dashboard(6).unwrap().plans.is_empty());
+
+        v.mark_booking_recurring(
+            plan[0],
+            crate::recurring::RecurrenceInterval::Monthly,
+            vec![],
+        )
+        .unwrap();
+        let d = v.investment_dashboard(6).unwrap();
+        let plans: Vec<(String, i64, i64)> = d
+            .plans
+            .iter()
+            .map(|p| {
+                (
+                    p.merchant.name.clone(),
+                    p.monthly_cents,
+                    p.total_invested_cents,
+                )
+            })
+            .collect();
+        assert_eq!(
+            plans,
+            vec![(
+                "VanEck Morningstar Developed Markets Dividend Leaders (Dist)".to_string(),
+                75_00,
+                225_00
+            )]
+        );
+        assert_eq!(d.total_monthly_cents, 75_00);
     }
 }

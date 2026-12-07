@@ -199,6 +199,8 @@ pub(crate) fn series_key_with(b: &Booking, merchant_key: &str) -> String {
         } else {
             format!("{dir}iban:{iban}")
         }
+    } else if let Some(name) = unknown_security(b, merchant_key) {
+        format!("{dir}s:{}", name.to_lowercase())
     } else if !merchant_key.is_empty() {
         format!("{dir}m:{merchant_key}")
     } else {
@@ -215,6 +217,32 @@ pub(crate) fn series_key_with(b: &Booking, merchant_key: &str) -> String {
         // Non-EUR bookings never merge into a EUR series of the same payee (#569, #2335).
         format!("{base}@{}", cur.to_ascii_uppercase())
     }
+}
+
+/// The security an investment booking names only in its purpose ("<name> <quantity> Stk."),
+/// when the merchant table knows neither it nor the counterparty (e.g. "Kauf", #2762). Without
+/// it all such buys of an account would share one series and one savings plan.
+pub(crate) fn unknown_security<'a>(b: &'a Booking, merchant_key: &str) -> Option<&'a str> {
+    if b.flow != FlowKind::Investment || !merchant_key.starts_with("x:") {
+        return None;
+    }
+    let p = b.purpose.trim();
+    let rest = p.strip_suffix("Stk.").or_else(|| p.strip_suffix("Stk"))?;
+    let (name, quantity) = rest.trim_end().rsplit_once(' ')?;
+    let is_quantity = quantity.chars().any(|c| c.is_ascii_digit())
+        && quantity
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.' || c == ',');
+    Some(name.trim()).filter(|n| is_quantity && !n.is_empty())
+}
+
+/// Series the user marked as recurring (`series_key` values, #2762).
+pub(crate) fn marked_series(conn: &Connection) -> CoreResult<HashSet<String>> {
+    Ok(load_stored(conn)?
+        .into_iter()
+        .filter(|(_, s)| !s.ignored && !s.auto)
+        .map(|(key, _)| key)
+        .collect())
 }
 
 /// The key a decision was stored under before #615 (IBAN without merchant),
