@@ -783,6 +783,8 @@ fun SettingsScreen(
     onAddBank: () -> Unit,
     onDeleteBank: (Long) -> Unit = {},
     onSyncBank: (BankConnection) -> Unit = {},
+    /** Stillabgleich über alle Zugänge (`begin_quiet_sync`, ohne Frage an den Nutzer). */
+    onStartQuietSync: () -> Unit = {},
     onStartSync: (Long, String) -> Unit = { _, _ -> },
     onSyncCode: (String) -> Unit = {},
     onSkipSyncOrder: () -> Unit = {},
@@ -858,7 +860,18 @@ fun SettingsScreen(
                     },
                 )
             }
-            TextButton(onClick = onAddBank) { Text("Bankzugang hinzufügen") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onAddBank) { Text("Bankzugang hinzufügen") }
+                TextButton(
+                    onClick = onStartQuietSync,
+                    enabled = state.bankConnections.isNotEmpty() && !state.syncBusy && !state.demoActive,
+                ) { Text("Alle still abrufen") }
+            }
+            Text(
+                "Still abrufen fragt niemanden: läuft der Abruf mit der gespeicherten PIN und eine " +
+                    "Bank will trotzdem etwas wissen, erscheint der Zugang unten als eigene Zeile.",
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
 
         // Abruf: Fortschritt, Ergebnis und was nicht gelaufen ist. Alle Zahlen kommen aus dem Kern.
