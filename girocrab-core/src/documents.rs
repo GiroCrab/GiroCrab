@@ -518,6 +518,14 @@ pub(crate) fn amount_occurrences(text: &str) -> impl Iterator<Item = (usize, i64
         {
             return None;
         }
+        // A rate is no amount: "Zinssatz 3,00 % p. a." linked a savings statement to a 3,00 EUR
+        // booking (#2714).
+        if text[amount.end()..]
+            .trim_start_matches([' ', '\u{a0}', '\u{202f}'])
+            .starts_with('%')
+        {
+            return None;
+        }
         let cents = crate::money::parse_cents(amount.as_str()).ok()?.abs();
         (cents > 0).then_some((amount.start(), cents))
     })
@@ -1890,6 +1898,18 @@ mod tests {
         );
         assert!(dates_in("am 31.02.2025 fällig").is_empty());
         assert!(dates_in("Rechnung_2025-02-30.pdf").is_empty());
+    }
+
+    #[test]
+    fn rates_are_no_amounts() {
+        // #2714: the rate of a savings account opening letter matched a 3,00 EUR booking
+        assert_eq!(
+            amounts_in("Zinssatz 3,00 % p. a., Anlagebetrag 10.000,00 EUR"),
+            vec![10_000_00]
+        );
+        assert_eq!(amounts_in("Zins 2,50%"), Vec::<i64>::new());
+        assert_eq!(amounts_in("Zins 1,75\u{a0}%"), Vec::<i64>::new());
+        assert_eq!(amounts_in("Gebühr 3,00 EUR"), vec![3_00]);
     }
 
     fn demo_vault() -> (crate::test_support::TempDir, std::sync::Arc<Vault>) {
