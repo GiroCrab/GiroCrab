@@ -1364,3 +1364,42 @@ fn moves_and_partner_lookups_use_their_indexes() {
     assert!(partner.contains("tx_import_fp"), "{partner}");
     assert!(!partner.contains("tx_account_category"), "{partner}");
 }
+
+/// #2714: the account menu of a bank connection uses the same rule as the document list.
+#[test]
+fn connection_account_ids_follow_the_document_filter() {
+    let dir = crate::test_support::TempDir::new("girocrab-docs-same-bank-menu");
+    let v = Vault::open(
+        dir.join("v.db").to_string_lossy().to_string(),
+        vec![8u8; 32],
+    )
+    .unwrap();
+    let (conn, own, imported) = {
+        let db = v.db().unwrap();
+        db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+            .unwrap();
+        db.execute(
+            "INSERT INTO bank_connections(connector, display_name, bank_code)
+                 VALUES ('demo', 'Bank', '12030000')",
+            [],
+        )
+        .unwrap();
+        let conn = db.last_insert_rowid();
+        let add = |ext: &str, conn: Option<i64>, iban: &str| {
+            db.execute(
+                "INSERT INTO accounts(group_id, external_ref, name, connection_id, iban)
+                     VALUES ((SELECT id FROM account_groups), ?1, ?1, ?2, ?3)",
+                params![ext, conn, iban],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        };
+        let own = add("own", Some(conn), "DE02120300000000202051");
+        let imported = add("imp", None, "DE02120300000000202099");
+        add("other", None, "DE89370400440532013000");
+        (conn, own, imported)
+    };
+    let mut ids = v.document_connection_account_ids(conn).unwrap();
+    ids.sort_unstable();
+    assert_eq!(ids, vec![own, imported]);
+}

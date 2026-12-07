@@ -85,8 +85,44 @@ pub struct DocumentFilter {
     /// Only documents not linked to a booking (PostBox / unmatched).
     pub unlinked_only: bool,
     /// Only documents of accounts of this bank connection (`accounts.connection_id` of the
-    /// document's account; documents without an account never match).
+    /// document's account, plus accounts of the same bank without a connection, see
+    /// [`connection_accounts_sql`]; documents without an account never match).
     pub connection_id: Option<i64>,
+}
+
+/// German bank code (BLZ) of an IBAN column, '' for other IBANs.
+fn blz_sql(col: &str) -> String {
+    let c = format!("replace({col}, ' ', '')");
+    format!(
+        "(CASE WHEN upper(substr({c}, 1, 2)) = 'DE' AND length({c}) = 22 THEN substr({c}, 5, 8) ELSE '' END)"
+    )
+}
+
+/// Whether account `x` (no connection) is of the same bank as account `c` of connection `b`:
+/// the same bank name, or the bank code of its IBAN is that of `c`'s IBAN or of the login.
+fn same_bank_sql() -> String {
+    let (x, c) = (blz_sql("x.iban"), blz_sql("c.iban"));
+    format!(
+        "((trim(x.bank_name) != '' AND lower(trim(x.bank_name)) = lower(trim(c.bank_name)))
+          OR ({x} != '' AND ({x} = {c} OR {x} = b.bank_code)))"
+    )
+}
+
+/// The ids of the accounts the document filter counts to bank connection `param` (#2714): its
+/// own accounts and accounts without a connection (e.g. imported ones) of the same bank, when
+/// no other connection is of that bank too (two logins at one bank keep their own accounts).
+pub(crate) fn connection_accounts_sql(param: &str) -> String {
+    let same = same_bank_sql();
+    format!(
+        "SELECT x.id FROM accounts x
+          WHERE x.deleted_ms IS NULL AND (x.connection_id = {param}
+             OR (x.connection_id IS NULL
+                 AND EXISTS (SELECT 1 FROM accounts c JOIN bank_connections b ON b.id = c.connection_id
+                              WHERE c.connection_id = {param} AND c.deleted_ms IS NULL AND {same})
+                 AND (SELECT count(DISTINCT c.connection_id) FROM accounts c
+                        JOIN bank_connections b ON b.id = c.connection_id AND b.deleted_ms IS NULL
+                       WHERE c.deleted_ms IS NULL AND {same}) = 1))"
+    )
 }
 
 /// Document delivered by a bank connector.
@@ -823,13 +859,14 @@ fn list_all_documents_sql() -> String {
         "FROM booking_documents d",
         "FROM booking_documents d INDEXED BY booking_documents_info",
     );
+    let connected = connection_accounts_sql("?5");
     format!(
         "{select} WHERE (?1 IS NULL OR COALESCE(da.id, t.account_id) = ?1)
             AND (?2 IS NULL OR d.doc_type = ?2)
             AND (?3 IS NULL OR d.title LIKE ?3 OR d.file_name LIKE ?3 OR t.counterparty LIKE ?3
                  OR a.name LIKE ?3 OR a.bank_name LIKE ?3)
             AND (?4 = 0 OR t.id IS NULL)
-            AND (?5 IS NULL OR a.connection_id = ?5)
+            AND (?5 IS NULL OR a.id IN ({connected}))
          ORDER BY COALESCE(NULLIF(d.doc_date,''), t.booking_date) DESC, d.id DESC"
     )
 }
@@ -917,6 +954,21 @@ impl Vault {
         let rows = self.list_stored_documents(&db, &merchants, &filter, search.as_deref())?;
         let links = crate::document_links::list_all(&db, &merchants, &filter, search.as_deref())?;
         Ok(with_links(rows, links))
+    }
+
+    /// The accounts the document filter counts to bank connection `connection_id`: its own and
+    /// those of the same bank without a connection (#2714), for the account menu of
+    /// "Belege & Postbox".
+    pub fn document_connection_account_ids(
+        &self,
+        connection_id: i64,
+    ) -> Result<Vec<i64>, CoreError> {
+        let db = self.db()?;
+        let mut st = db.prepare(&connection_accounts_sql("?1"))?;
+        let ids = st
+            .query_map([connection_id], |r| r.get(0))?
+            .collect::<Result<Vec<i64>, _>>()?;
+        Ok(ids)
     }
 
     /// Marks documents read (`seen` true) or unread. Returns how many changed.
@@ -2019,6 +2071,95 @@ mod tests {
         assert_eq!(stored("2025-03-04T10:00:00Z"), "2025-03-04");
         assert_eq!(stored("2025-02-30"), "");
         assert_eq!(stored("../x"), "");
+    }
+
+    /// #2714: a bank connection also shows the documents of imported accounts of its bank
+    /// (same bank name or bank code), unless another login is of that bank too.
+    #[test]
+    fn connection_filter_includes_imported_accounts_of_the_same_bank() {
+        let dir = crate::test_support::TempDir::new("girocrab-docs-same-bank");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![8u8; 32],
+        )
+        .unwrap();
+        let (conn, own, by_blz, by_name, other_bank) = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            db.execute(
+                "INSERT INTO bank_connections(connector, display_name, bank_code)
+                 VALUES ('demo', 'Bank', '12030000')",
+                [],
+            )
+            .unwrap();
+            let conn = db.last_insert_rowid();
+            let add = |ext: &str, conn: Option<i64>, bank: &str, iban: &str| {
+                db.execute(
+                    "INSERT INTO accounts(group_id, external_ref, name, connection_id, bank_name, iban)
+                     VALUES ((SELECT id FROM account_groups), ?1, ?1, ?2, ?3, ?4)",
+                    params![ext, conn, bank, iban],
+                )
+                .unwrap();
+                db.last_insert_rowid()
+            };
+            let own = add("own", Some(conn), "Beispielbank", "DE02120300000000202051");
+            let by_blz = add("imp-blz", None, "", "DE02 1203 0000 0000 2020 99");
+            let by_name = add("imp-name", None, "beispielbank ", "");
+            let other_bank = add("imp-other", None, "Andere Bank", "DE89370400440532013000");
+            for acc in [own, by_blz, by_name, other_bank] {
+                insert_doc(
+                    &db,
+                    None,
+                    Some(acc),
+                    &format!("Doc {acc}"),
+                    "kontoauszug",
+                    "application/pdf",
+                    "x.pdf",
+                    format!("%PDF-1.4 {acc}").as_bytes(),
+                    "",
+                    "2026-01-02",
+                )
+                .unwrap()
+                .unwrap();
+            }
+            (conn, own, by_blz, by_name, other_bank)
+        };
+        let listed = || {
+            let mut ids: Vec<i64> = v
+                .list_all_documents(DocumentFilter {
+                    connection_id: Some(conn),
+                    ..Default::default()
+                })
+                .unwrap()
+                .into_iter()
+                .filter_map(|d| d.account_id)
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(listed(), vec![own, by_blz, by_name]);
+        assert!(!listed().contains(&other_bank));
+
+        // a second login at the same bank: imported accounts are no longer guessed
+        {
+            let db = v.db().unwrap();
+            db.execute(
+                "INSERT INTO bank_connections(connector, display_name, bank_code)
+                 VALUES ('demo', 'Bank 2', '12030000')",
+                [],
+            )
+            .unwrap();
+            let second = db.last_insert_rowid();
+            db.execute(
+                "INSERT INTO accounts(group_id, external_ref, name, connection_id, bank_name, iban)
+                 VALUES ((SELECT id FROM account_groups), 'two', 'two', ?1, 'Beispielbank',
+                         'DE02120300000000202077')",
+                [second],
+            )
+            .unwrap();
+        }
+        assert_eq!(listed(), vec![own]);
     }
 
     #[test]
