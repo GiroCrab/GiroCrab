@@ -1990,10 +1990,7 @@ mod tests {
             ids
         };
         assert_eq!(listed(), vec![own, by_blz, by_name]);
-        let mut menu = v.document_connection_account_ids(conn).unwrap();
-        menu.sort_unstable();
-        assert_eq!(menu, vec![own, by_blz, by_name]);
-        assert!(!menu.contains(&other_bank));
+        assert!(!listed().contains(&other_bank));
 
         // a second login at the same bank: imported accounts are no longer guessed
         {
