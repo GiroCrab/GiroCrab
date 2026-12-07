@@ -487,16 +487,17 @@ extension AppModel {
         account.userGroupUuid.flatMap { u in userGroups.first { $0.uuid == u } }
     }
 
-    /// Another group with this name (case-insensitive), if any.
-    func userGroup(named name: String, except uuid: String) -> UserGroup? {
+    /// A sibling of `g` with this name (case-insensitive), if any. Groups in
+    /// other parents may share it (#2627).
+    func userGroup(named name: String, siblingOf g: UserGroup) -> UserGroup? {
         let key = name.trimmingCharacters(in: .whitespaces).lowercased()
-        return namedUserGroups.first { $0.uuid != uuid && $0.name.lowercased() == key }
+        return namedUserGroups.first { $0.uuid != g.uuid && $0.parentUuid == g.parentUuid && $0.name.lowercased() == key }
     }
 
-    /// Renames a group. If another group already has that name, nothing is
+    /// Renames a group. If a sibling already has that name, nothing is
     /// changed and the merge question is returned instead.
     func renameUserGroup(_ g: UserGroup, to name: String) -> GroupDialog? {
-        if let other = userGroup(named: name, except: g.uuid) { return .merge(from: g, into: other) }
+        if let other = userGroup(named: name, siblingOf: g) { return .merge(from: g, into: other) }
         updateUserGroup(g, name: name)
         return nil
     }
@@ -532,11 +533,9 @@ extension AppModel {
     func createUserGroup(name: String, symbol: String = "folder", moving accountID: Int64? = nil, parent: String? = nil) -> String? {
         guard let vault else { return nil }
         do {
-            let uuid = try vault.createUserGroup(name: name, sfSymbol: symbol)
-            if let parent {
-                try vault.setUserGroupParent(uuid: uuid, parentUuid: parent)
-                collapsedUserGroups.remove(parent)
-            }
+            // created right in its parent: only its siblings must not use the name (#2627)
+            let uuid = try vault.createUserGroupIn(name: name, sfSymbol: symbol, parentUuid: parent)
+            if let parent { collapsedUserGroups.remove(parent) }
             if let accountID { try vault.moveAccountToGroup(accountId: accountID, groupUuid: uuid, index: nil) }
             accountView = .byGroup
             collapsedUserGroups.remove(uuid)
