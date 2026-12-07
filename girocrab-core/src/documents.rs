@@ -187,6 +187,33 @@ pub(crate) fn insert_doc(
     })
 }
 
+/// A stored document with exactly these bytes, if there is one. A file added by hand has no
+/// `source_url`, so `booking_documents_source` does not catch the second drop of the same PDF
+/// (#2714). Candidates of the same length come from `booking_documents_info` alone; only their
+/// files are read and compared.
+pub(crate) fn same_file(conn: &Connection, bytes: &[u8]) -> CoreResult<Option<i64>> {
+    let candidates: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM booking_documents INDEXED BY booking_documents_info
+              WHERE length(pdf_bytes) = ?1",
+        )?
+        .query_map([bytes.len() as i64], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut same = conn.prepare("SELECT pdf_bytes = ?2 FROM booking_documents WHERE id = ?1")?;
+    for id in candidates {
+        if same.query_row(params![id, bytes], |r| r.get::<_, bool>(0))? {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
+fn already_stored() -> CoreError {
+    CoreError::InvalidInput {
+        message: tr("Dokument bereits vorhanden").into(),
+    }
+}
+
 // ------------------------------------------------------------------ PDF text extraction
 
 /// IBM-273 (German EBCDIC) as Unicode. Some banks (comdirect) print their documents from a mainframe: the
@@ -952,6 +979,9 @@ impl Vault {
         doc_type: String,
     ) -> Result<i64, CoreError> {
         let db = self.db()?;
+        if same_file(&db, &bytes)?.is_some() {
+            return Err(already_stored());
+        }
         let mime = sniff_mime(&bytes, &file_name);
         let today = crate::dates::today_iso();
         let id = insert_doc(
@@ -1117,6 +1147,10 @@ impl Vault {
         if bytes.starts_with(b"%PDF") {
             text.push(' ');
             text.push_str(&extract_pdf_text(&bytes));
+        }
+        // the same file dropped again (#2714): no second copy, and no second booking for it
+        if same_file(&*self.db()?, &bytes)?.is_some() {
+            return Err(already_stored());
         }
         let mut bookings = self.bookings_for_matching(&text)?;
         if let Some(acc) = account_id {
@@ -1940,11 +1974,13 @@ mod tests {
         let yesterday = (crate::dates::today() - crate::dates::days(1))
             .strftime("%d.%m.%Y")
             .to_string();
-        let lines = || {
+        // two different files of one receipt: the same file twice is refused (#2714)
+        let lines = |copy: &str| {
             simple_pdf(&[
                 "REWE Markt GmbH".into(),
                 format!("Datum {yesterday}"),
                 "Summe 47,82 EUR".into(),
+                copy.into(),
             ])
         };
         let rewe = v
@@ -1972,7 +2008,7 @@ mod tests {
         // The booking belongs to another account: no match, kept on the chosen one.
         let before = docs_of(other).len();
         let hit = v
-            .auto_match_document_for_account("a.pdf".into(), lines(), None, Some(other))
+            .auto_match_document_for_account("a.pdf".into(), lines("Kopie 1"), None, Some(other))
             .unwrap();
         assert!(hit.is_none(), "{hit:?}");
         let docs = docs_of(other);
@@ -1984,7 +2020,7 @@ mod tests {
 
         // Its own account still finds the booking.
         let hit = v
-            .auto_match_document_for_account("b.pdf".into(), lines(), None, Some(rewe))
+            .auto_match_document_for_account("b.pdf".into(), lines("Kopie 2"), None, Some(rewe))
             .unwrap();
         assert!(hit.as_deref().unwrap_or("").starts_with("REWE"), "{hit:?}");
         assert!(
@@ -2197,6 +2233,46 @@ mod tests {
             .count();
         assert_eq!(listed as u32, v.unseen_document_count().unwrap());
         assert_eq!(listed, 4);
+    }
+
+    /// #2714: dropping the same PDF again stores no second copy, also when it matched no booking.
+    #[test]
+    fn the_same_file_is_stored_once() {
+        let (_dir, v) = demo_vault();
+        let pdf = simple_pdf(&["Information Einlagensicherung".into()]);
+        assert_eq!(
+            v.auto_match_document_for_account("info.pdf".into(), pdf.clone(), None, None)
+                .unwrap(),
+            None
+        );
+        let count = || -> i64 {
+            v.db()
+                .unwrap()
+                .query_row("SELECT count(*) FROM booking_documents", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = count();
+        let again = v.auto_match_document_for_account("info.pdf".into(), pdf.clone(), None, None);
+        assert!(matches!(again, Err(CoreError::InvalidInput { .. })));
+        let acc: i64 = v
+            .db()
+            .unwrap()
+            .query_row("SELECT id FROM accounts LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        let to_account = v.attach_document_to_account(
+            acc,
+            "Info".into(),
+            "info.pdf".into(),
+            pdf,
+            "beleg".into(),
+        );
+        assert!(matches!(to_account, Err(CoreError::InvalidInput { .. })));
+        assert_eq!(count(), before);
+        // another file of the same length is no duplicate
+        let other = simple_pdf(&["Information Einlagensicherunh".into()]);
+        v.auto_match_document_for_account("other.pdf".into(), other, None, None)
+            .unwrap();
+        assert_eq!(count(), before + 1);
     }
 
     #[test]
