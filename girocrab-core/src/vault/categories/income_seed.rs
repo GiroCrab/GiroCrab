@@ -50,6 +50,30 @@ impl Vault {
             }
         }
 
+        let depth = |id: i64| {
+            let mut cur = parent(id);
+            let mut d = 0;
+            while let Some(p) = cur.filter(|_| d <= 32) {
+                d += 1;
+                cur = parent(p);
+            }
+            d
+        };
+
+        let mut candidates: Vec<(usize, i64)> = parents
+            .keys()
+            .copied()
+            .filter(|&id| created_after.is_none_or(|after| id > after))
+            .filter(|id| explicit.get(id) == Some(&(None, 0)))
+            .filter(|id| effective.get(id) == Some(&(CategoryRole::Consumption, false)))
+            .map(|id| (depth(id), id))
+            .collect();
+        candidates.sort_unstable();
+        if candidates.is_empty() {
+            // nothing to seed (an import without new categories): skip the scan over every booking
+            return Ok(Vec::new());
+        }
+
         // id → whether it took in more than it paid out in every currency (absent: no bookings).
         // A booking without a currency is in its account's; spelling does not matter.
         let mut earns: HashMap<i64, bool> = HashMap::new();
@@ -83,25 +107,6 @@ impl Vault {
             }
             earns.get(&root) == Some(&true)
         };
-        let depth = |id: i64| {
-            let mut cur = parent(id);
-            let mut d = 0;
-            while let Some(p) = cur.filter(|_| d <= 32) {
-                d += 1;
-                cur = parent(p);
-            }
-            d
-        };
-
-        let mut candidates: Vec<(usize, i64)> = parents
-            .keys()
-            .copied()
-            .filter(|&id| created_after.is_none_or(|after| id > after))
-            .filter(|id| explicit.get(id) == Some(&(None, 0)))
-            .filter(|id| effective.get(id) == Some(&(CategoryRole::Consumption, false)))
-            .map(|id| (depth(id), id))
-            .collect();
-        candidates.sort_unstable();
         let mut seeded: HashSet<i64> = HashSet::new();
         for (_, id) in candidates {
             // below a category seeded just now: it already inherits income
