@@ -1218,7 +1218,7 @@ pub fn make_connector_for(kind: ConnectorKind, key: &str, demo: bool) -> Box<dyn
         ConnectorKind::GoAndGrow => Box::new(goandgrow::GoAndGrowConnector::new()),
         ConnectorKind::AyvensBank => Box::new(ayvens::AyvensConnector::new()),
         ConnectorKind::BwBankCard => Box::new(bwbank::BwBankCardConnector::new()),
-        ConnectorKind::Bitvavo => Box::new(bitvavo::BitvavoConnector),
+        ConnectorKind::Bitvavo => Box::new(bitvavo::BitvavoConnector::default()),
         ConnectorKind::ScalableCapital => Box::new(scalable::ScalableConnector::new()),
         ConnectorKind::EnableBanking => {
             let (country, aspsp) = ConnectorKind::enable_banking_target(key).unwrap_or(("DE", ""));

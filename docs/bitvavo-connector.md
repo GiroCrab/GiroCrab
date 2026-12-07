@@ -45,15 +45,15 @@ GiroCrab zeigt Menge, Kurs und Gebühr an, soweit sie aus dem Geschäft hervorge
 
 ### Krypto-Depot
 
-- **Menge** – verfügbarer Bestand plus Bestand in offenen Aufträgen.
+- **Menge** – verfügbarer Bestand und Bestand in offenen Aufträgen aus der [Saldoabfrage](https://docs.bitvavo.com/docs/rest-api/get-account-balance/) zuzüglich der separat gemeldeten [Fixed-Staking-Bestände](https://docs.bitvavo.com/docs/rest-api/get-staking-balance/).
 - **EUR-Kurs** – Preis des letzten Handels im jeweiligen Bitvavo-EUR-Markt, zum Beispiel `BTC-EUR`.
 - **Positionswert** – Menge mal EUR-Kurs.
 
-Fehlt einer Position der EUR-Kurs, bleibt ihre Menge sichtbar. GiroCrab weist auf die unvollständige Bewertung hin und behält einen bereits gespeicherten Depot-Gesamtwert bei. Falls die gesamte Kursabfrage ausfällt, bleibt der letzte Depotstand erhalten.
+Fehlt einer Position der EUR-Kurs, bleibt ihre Menge sichtbar. GiroCrab weist auf die unvollständige Bewertung hin und behält einen bereits gespeicherten Depot-Gesamtwert bei. Falls die Staking- oder die gesamte Kursabfrage ausfällt, bleibt der letzte Depotstand erhalten.
 
 ## 🗓️ Ältere Buchungen abrufen
 
-Wähle beim Bitvavo-Zugang unter **Umsätze → Beim nächsten Abruf** den gewünschten Zeitraum. GiroCrab lädt die Buchungen, die Bitvavo für diesen Zeitraum meldet. Der aktuelle EUR-Saldo kommt unabhängig davon direkt von Bitvavo.
+Wähle beim Bitvavo-Zugang unter **Umsätze → Beim nächsten Abruf** den gewünschten Zeitraum. GiroCrab übernimmt aus diesem Zeitraum nur Buchungen, die den EUR-Bestand verändern. Reine Krypto-Buchungen wie eine in Coins ausgezahlte Staking-Prämie erscheinen daher nicht auf dem EUR-Verrechnungskonto. Der aktuelle EUR-Saldo kommt unabhängig davon direkt von Bitvavo.
 
 ## 💬 Rückmeldungen
 

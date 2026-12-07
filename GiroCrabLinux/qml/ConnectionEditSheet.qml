@@ -183,8 +183,7 @@ Sheet {
         if (kind === "Advanzia" && l !== connection.login_name) AppModel.forgetWebCookies(connection.id)
         AppModel.updateConnection(connection.id, name, l)
         if (usesPin) {
-            if (!storePin) AppModel.setConnectionPin(connection.id, null)
-            else if (pin !== "") AppModel.setConnectionPin(connection.id, pin)
+            if ((!storePin || pin !== "") && !AppModel.setConnectionPin(connection.id, storePin ? pin : null)) return false
         }
         if (!saveSettings(keys.concat(advancedKeys, postboxKeys))) return false
         if (keys.concat(advancedKeys).some(isEBAppKey)) {
@@ -394,7 +393,7 @@ Sheet {
                     }
                     CheckBox {
                         visible: sheet.usesPin
-                        text: sheet.isRah10 ? qsTr("Passwort im Tresor speichern") : sheet.kind === "Bunq" ? qsTr("API-Schlüssel im Tresor speichern") : sheet.kind === "Ibkr" ? qsTr("Flex-Query-ID im Tresor speichern") : ["Bhw", "Bitvavo"].indexOf(sheet.kind) >= 0 ? qsTr("Anmeldedaten im Tresor speichern") : sheet.usesPassword ? qsTr("Passwort im Tresor speichern") : qsTr("PIN im Tresor speichern")
+                        text: sheet.isRah10 ? qsTr("Passwort im Tresor speichern") : sheet.kind === "Bunq" ? qsTr("API-Schlüssel im Tresor speichern") : sheet.kind === "Ibkr" ? qsTr("Flex-Query-ID im Tresor speichern") : sheet.kind === "Bitvavo" ? qsTr("API-Geheimnis im Tresor speichern") : sheet.kind === "Bhw" ? qsTr("Anmeldedaten im Tresor speichern") : sheet.usesPassword ? qsTr("Passwort im Tresor speichern") : qsTr("PIN im Tresor speichern")
                         checked: sheet.storePin
                         onToggled: sheet.storePin = checked
                     }

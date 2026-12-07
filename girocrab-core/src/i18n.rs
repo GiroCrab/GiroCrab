@@ -2521,8 +2521,14 @@ fn english(de: &str) -> Option<&'static str> {
         "Rückvergütung" => "Rebate",
         "Staking-Ertrag" => "Staking reward",
         "Bitvavo-Transaktion" => "Bitvavo transaction",
+        "Bitvavo: Der EUR-Saldo konnte nicht gelesen werden." => {
+            "Bitvavo: Could not read the EUR balance."
+        }
+        "Bitvavo: Die EUR-Buchungen konnten nicht vollständig abgerufen werden." => {
+            "Bitvavo: Could not retrieve the complete EUR transaction history."
+        }
         "Bitvavo: Depotbewertung konnte nicht abgerufen werden. Der bisherige Depotstand bleibt erhalten." => {
-            "Bitvavo: Could not retrieve portfolio prices. The previous portfolio is retained."
+            "Bitvavo: Could not retrieve the portfolio valuation. The previous portfolio is retained."
         }
         "Bitvavo: Für einzelne Krypto-Bestände fehlt ein EUR-Kurs." => {
             "Bitvavo: Some crypto holdings have no EUR price."

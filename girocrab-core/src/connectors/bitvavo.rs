@@ -1,6 +1,6 @@
 //! Read-only Bitvavo REST connector for the EUR cash account and crypto depot.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use async_trait::async_trait;
 use hmac::{Hmac, KeyInit, Mac};
@@ -23,7 +23,15 @@ const HOST: &str = "https://api.bitvavo.com";
 const CASH: &str = "bitvavo-eur";
 const DEPOT: &str = "bitvavo-crypto";
 
-pub struct BitvavoConnector;
+pub struct BitvavoConnector {
+    host: String,
+}
+
+impl Default for BitvavoConnector {
+    fn default() -> Self {
+        Self { host: HOST.into() }
+    }
+}
 
 #[async_trait]
 impl BankConnector for BitvavoConnector {
@@ -38,42 +46,48 @@ impl BankConnector for BitvavoConnector {
 
     async fn fetch(&mut self, ctx: &ConnectContext) -> CoreResult<FetchResult> {
         let http = super::http_client_no_redirect()?;
-        let balances: Vec<Balance> = get(&http, "/v2/balance", Some(ctx)).await?;
+        let balances: Vec<Balance> = get(&self.host, &http, "/v2/balance", Some(ctx)).await?;
         let mut result = FetchResult::default();
         if ctx.only_account.as_deref() != Some(DEPOT) {
             let eur = balances.iter().find(|row| row.symbol == "EUR");
-            let amount = eur.map(Balance::quantity).transpose()?.unwrap_or_default();
-            result.accounts.push(account(
-                CASH,
-                "Bitvavo EUR",
-                AccountKind::Checking,
-                to_cents(amount)?,
-            ));
-            result.balances_reported.push(CASH.into());
-        }
-        if ctx.only_account.as_deref() != Some(CASH) && !ctx.skipped_accounts.contains(DEPOT) {
-            let assets = balances
-                .iter()
-                .filter(|row| row.symbol != "EUR")
-                .collect::<Vec<_>>();
-            let prices = if assets.is_empty() {
-                Ok(Vec::new())
-            } else {
-                get::<Vec<Ticker>>(&http, "/v2/ticker/price", None).await
+            let cents = eur.map_or(Ok(0), |row| row.quantity().and_then(to_cents));
+            let balance = match cents {
+                Ok(cents) => {
+                    result.balances_reported.push(CASH.into());
+                    cents
+                }
+                Err(_) => {
+                    result.balances_unknown.push(CASH.into());
+                    result
+                        .warnings
+                        .push(tr("Bitvavo: Der EUR-Saldo konnte nicht gelesen werden.").into());
+                    0
+                }
             };
-            if prices
-                .and_then(|prices| add_depot(&mut result, &assets, prices))
+            result
+                .accounts
+                .push(account(CASH, "Bitvavo EUR", AccountKind::Checking, balance));
+        }
+        if ctx.only_account.as_deref() != Some(CASH)
+            && !ctx.skipped_accounts.contains(DEPOT)
+            && fetch_depot(&self.host, &http, ctx, &balances, &mut result)
+                .await
                 .is_err()
-            {
-                result
-                    .accounts
-                    .push(account(DEPOT, "Bitvavo", AccountKind::Brokerage, 0));
-                result.balances_unknown.push(DEPOT.into());
-                result.warnings.push(tr("Bitvavo: Depotbewertung konnte nicht abgerufen werden. Der bisherige Depotstand bleibt erhalten.").into());
-            }
+        {
+            result
+                .accounts
+                .push(account(DEPOT, "Bitvavo", AccountKind::Brokerage, 0));
+            result.balances_unknown.push(DEPOT.into());
+            result.warnings.push(tr("Bitvavo: Depotbewertung konnte nicht abgerufen werden. Der bisherige Depotstand bleibt erhalten.").into());
         }
         if ctx.only_account.as_deref() != Some(DEPOT) && !ctx.skipped_accounts.contains(CASH) {
-            fetch_bookings(&http, ctx, &mut result).await?;
+            match fetch_bookings(&self.host, &http, ctx).await {
+                Ok(bookings) => result.transactions = bookings,
+                Err(_) => {
+                    result.history_incomplete = true;
+                    result.warnings.push(tr("Bitvavo: Die EUR-Buchungen konnten nicht vollständig abgerufen werden.").into());
+                }
+            }
         }
         Ok(result)
     }
@@ -106,11 +120,12 @@ fn signature(secret: &[u8], timestamp: &str, path: &str) -> CoreResult<HeaderVal
 }
 
 async fn get<T: DeserializeOwned>(
+    host: &str,
     http: &reqwest::Client,
     path: &str,
     ctx: Option<&ConnectContext>,
 ) -> CoreResult<T> {
-    let mut request = http.get(format!("{HOST}{path}"));
+    let mut request = http.get(format!("{host}{path}"));
     if let Some(ctx) = ctx {
         let (key, secret) = credentials(ctx)?;
         let timestamp = dates::now_ms().to_string();
@@ -137,15 +152,16 @@ async fn get<T: DeserializeOwned>(
 #[derive(Deserialize)]
 struct Balance {
     symbol: String,
-    available: String,
-    #[serde(rename = "inOrder")]
-    in_order: String,
+    #[serde(default)]
+    available: serde_json::Value,
+    #[serde(default, rename = "inOrder")]
+    in_order: serde_json::Value,
 }
 
 impl Balance {
     fn quantity(&self) -> CoreResult<Decimal> {
-        amount(&self.available)?
-            .checked_add(amount(&self.in_order)?)
+        amount(self.available.as_str().ok_or_else(invalid_amount)?)?
+            .checked_add(amount(self.in_order.as_str().ok_or_else(invalid_amount)?)?)
             .ok_or_else(invalid_amount)
     }
 }
@@ -170,7 +186,48 @@ fn account(reference: &str, name: &str, kind: AccountKind, balance_cents: i64) -
     }
 }
 
-fn add_depot(out: &mut FetchResult, assets: &[&Balance], prices: Vec<Ticker>) -> CoreResult<()> {
+#[derive(Deserialize)]
+struct Staked {
+    symbol: String,
+    amount: String,
+}
+
+async fn fetch_depot(
+    host: &str,
+    http: &reqwest::Client,
+    ctx: &ConnectContext,
+    balances: &[Balance],
+    out: &mut FetchResult,
+) -> CoreResult<()> {
+    let staked: Vec<Staked> = get(host, http, "/v2/stakingBalance", Some(ctx)).await?;
+    let quantities = inventory(balances, staked)?;
+    let prices = if quantities.is_empty() {
+        Vec::new()
+    } else {
+        get(host, http, "/v2/ticker/price", None).await?
+    };
+    add_depot(out, quantities, prices)
+}
+
+fn inventory(balances: &[Balance], staked: Vec<Staked>) -> CoreResult<BTreeMap<String, Decimal>> {
+    let mut quantities = BTreeMap::new();
+    for row in balances.iter().filter(|row| row.symbol != "EUR") {
+        quantities.insert(row.symbol.clone(), row.quantity()?);
+    }
+    for row in staked {
+        let quantity = quantities.entry(row.symbol).or_default();
+        *quantity = quantity
+            .checked_add(amount(&row.amount)?)
+            .ok_or_else(invalid_amount)?;
+    }
+    Ok(quantities)
+}
+
+fn add_depot(
+    out: &mut FetchResult,
+    assets: BTreeMap<String, Decimal>,
+    prices: Vec<Ticker>,
+) -> CoreResult<()> {
     let prices: HashMap<_, _> = prices
         .iter()
         .filter_map(|row| {
@@ -181,12 +238,11 @@ fn add_depot(out: &mut FetchResult, assets: &[&Balance], prices: Vec<Ticker>) ->
     let mut holdings = Vec::new();
     let mut unknown = false;
     let mut total = 0i64;
-    for asset in assets {
-        let quantity = asset.quantity()?;
+    for (symbol, quantity) in assets {
         if quantity.is_zero() {
             continue;
         }
-        let (price, value) = match prices.get(asset.symbol.as_str()) {
+        let (price, value) = match prices.get(symbol.as_str()) {
             Some(&price) => {
                 let value = quantity.checked_mul(price).ok_or_else(invalid_amount)?;
                 (to_cents(price)?, to_cents(value)?)
@@ -201,8 +257,8 @@ fn add_depot(out: &mut FetchResult, assets: &[&Balance], prices: Vec<Ticker>) ->
             account_ref: DEPOT.into(),
             direct_crypto: true,
             holding: Holding {
-                wkn: asset.symbol.clone(),
-                name: asset.symbol.clone(),
+                wkn: symbol.clone(),
+                name: symbol,
                 quantity: quantity.to_f64().ok_or_else(invalid_amount)?,
                 current_price_cents: price,
                 value_cents: value,
@@ -251,10 +307,11 @@ struct Event {
 }
 
 async fn fetch_bookings(
+    host: &str,
     http: &reqwest::Client,
     ctx: &ConnectContext,
-    out: &mut FetchResult,
-) -> CoreResult<()> {
+) -> CoreResult<Vec<RemoteTransaction>> {
+    let mut bookings = Vec::new();
     let since = ctx.since_for(CASH);
     let from = dates::parse_iso(since)
         .and_then(|date| {
@@ -269,7 +326,7 @@ async fn fetch_bookings(
     for page in 1.. {
         let path =
             format!("/v2/account/history?fromDate={from}&toDate={to}&page={page}&maxItems=100");
-        let result: HistoryPage = get(http, &path, Some(ctx)).await?;
+        let result: HistoryPage = get(host, http, &path, Some(ctx)).await?;
         let total_pages = result.total_pages.max(1);
         if result.current_page != page || total_pages != *last_page.get_or_insert(total_pages) {
             return Err(CoreError::protocol(
@@ -281,14 +338,14 @@ async fn fetch_bookings(
                 && let Some(booking) = item.booking()?
                 && booking.booking_date.as_str() >= since
             {
-                out.transactions.push(booking);
+                bookings.push(booking);
             }
         }
         if page == total_pages {
             break;
         }
     }
-    Ok(())
+    Ok(bookings)
 }
 
 impl Event {

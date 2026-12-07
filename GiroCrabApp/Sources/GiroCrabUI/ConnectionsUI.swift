@@ -22,7 +22,6 @@ struct PinSheet: View {
     private var secretLabel: String { isRah10 ? "Passwort der Schlüsseldatei" : (bankCatalog().first { $0.kind == connection.connector }?.secretLabel ?? String(localized: "PIN")) }
 
     private var isTR: Bool { connection.connector == .tradeRepublic }
-    private var usesCredentialLabel: Bool { [.bhw, .bitvavo].contains(connection.connector) }
 
     var body: some View {
         let d = bankCatalog().first { $0.kind == connection.connector }
@@ -58,13 +57,15 @@ struct PinSheet: View {
                 SecureField(secretLabel, text: $secret)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(start)
-                Toggle(isRah10 ? "Passwort im Tresor speichern" : usesCredentialLabel ? "Anmeldedaten im Tresor speichern" : "PIN im Tresor speichern", isOn: $savePin)
+                Toggle(isRah10 ? "Passwort im Tresor speichern" : connection.connector == .bitvavo ? "API-Geheimnis im Tresor speichern" : connection.connector == .bhw ? "Anmeldedaten im Tresor speichern" : "PIN im Tresor speichern", isOn: $savePin)
                     .appFont(.caption)
                     .help("Verschlüsselt in der SQLCipher-Datenbank; beim nächsten Abruf wird nicht mehr gefragt.")
             }
             Text(isRah10
                  ? (savePin ? "Das Passwort wird verschlüsselt im Tresor gespeichert." : "Das Passwort wird nur für diesen Abruf verwendet.")
-                 : usesCredentialLabel
+                 : connection.connector == .bitvavo
+                 ? (savePin ? "Das API-Geheimnis wird verschlüsselt im Tresor gespeichert. Der API-Schlüssel bleibt beim Zugang gespeichert." : "Das API-Geheimnis wird nur für diesen Abruf verwendet. Der API-Schlüssel bleibt beim Zugang gespeichert.")
+                 : connection.connector == .bhw
                  ? (savePin ? "Die Anmeldedaten werden verschlüsselt im Tresor gespeichert." : "Die Anmeldedaten werden nur für diesen Abruf verwendet und nie gespeichert.")
                  : (savePin ? "Die PIN wird verschlüsselt im Tresor gespeichert." : "Die PIN wird nur für diesen Abruf verwendet und nie gespeichert."))
                 .appFont(.caption).foregroundStyle(Theme.secondary)
@@ -134,8 +135,8 @@ struct PinSheet: View {
         guard !secret.isEmpty else { return }
         saveLoginIfChanged()
         let s = secret
+        guard model.saveConnectionSecret(connection.id, store: savePin, entered: s) else { return }
         secret = ""
-        model.setConnectionPin(connection.id, savePin ? s : nil)
         model.startSync(currentConnection, secret: s)
     }
 }
@@ -355,7 +356,7 @@ struct ConnectionEditSheet: View {
                         LabeledContent("BLZ", value: blz)
                     }
                     if usesPin {
-                        Toggle(isRah10 ? "Passwort im Tresor speichern" : connection.connector == .bunq ? "API-Schlüssel im Tresor speichern" : connection.connector == .ibkr ? "Flex-Query-ID im Tresor speichern" : [.bhw, .bitvavo].contains(connection.connector) ? "Anmeldedaten im Tresor speichern" : usesPassword ? "Passwort im Tresor speichern" : "PIN im Tresor speichern", isOn: $storePin)
+                        Toggle(isRah10 ? "Passwort im Tresor speichern" : connection.connector == .bunq ? "API-Schlüssel im Tresor speichern" : connection.connector == .ibkr ? "Flex-Query-ID im Tresor speichern" : connection.connector == .bitvavo ? "API-Geheimnis im Tresor speichern" : connection.connector == .bhw ? "Anmeldedaten im Tresor speichern" : usesPassword ? "Passwort im Tresor speichern" : "PIN im Tresor speichern", isOn: $storePin)
                         if storePin {
                             if connection.connector == .bitvavo, let descriptor {
                                 SecureField(descriptor.secretLabel, text: $pin)
@@ -996,13 +997,7 @@ struct ConnectionEditSheet: View {
         }
         let l = isTR ? normalizePhoneNumber(input: login) : login.trimmingCharacters(in: .whitespaces)
         model.updateConnection(connection.id, name: name, login: l)
-        if usesPin {
-            if !storePin {
-                model.setConnectionPin(connection.id, nil)
-            } else if !pin.isEmpty {
-                model.setConnectionPin(connection.id, pin)
-            }
-        }
+        if usesPin, !model.saveConnectionSecret(connection.id, store: storePin, entered: pin) { return false }
         if savesPortalLogin {
             let key = AppModel.portalLoginKey(connection.id)
             let user = connection.connector == .amazonVisa
