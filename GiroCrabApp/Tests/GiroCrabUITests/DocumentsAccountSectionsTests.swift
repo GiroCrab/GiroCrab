@@ -32,4 +32,16 @@ struct DocumentsAccountSectionsTests {
         model.documentsAccountFilter = account.id
         #expect(listedIDs(model).contains(account.id))
     }
+
+    /// #2714: an archived account that holds documents (statements of a closed savings account)
+    /// stays in the menu, or they could only be found under „Alle Konten“.
+    @Test func archivedAccountWithDocumentsIsOffered() throws {
+        let model = demoModel()
+        let account = try #require(model.accountMenuSections.first?.accounts.first)
+        model.setAccountArchived(account, true)
+        model.documentAccountIDs = [account.id]
+        #expect(listedIDs(model).contains(account.id))
+        model.documentAccountIDs = []
+        #expect(!listedIDs(model).contains(account.id))
+    }
 }
