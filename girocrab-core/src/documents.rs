@@ -950,6 +950,29 @@ impl Vault {
         )? as u32)
     }
 
+    /// The accounts at least one document belongs to, as the document list assigns them (its own
+    /// account, else that of its booking), references (#590) included. The account menu of
+    /// "Belege & Postbox" keeps an archived account only when it is in here (#2015, #2714).
+    pub fn document_account_ids(&self) -> Result<Vec<i64>, CoreError> {
+        let db = self.db()?;
+        let mut st = db.prepare(
+            "SELECT COALESCE(da.id, t.account_id) AS acc
+               FROM booking_documents d INDEXED BY booking_documents_info
+               LEFT JOIN transactions t ON t.id = d.booking_id AND t.deleted_ms IS NULL
+               LEFT JOIN accounts da ON da.id = d.account_id AND da.deleted_ms IS NULL
+              WHERE acc IS NOT NULL
+             UNION
+             SELECT COALESCE(la.id, t.account_id) AS acc FROM document_links l
+               LEFT JOIN transactions t ON t.id = l.booking_id AND t.deleted_ms IS NULL
+               LEFT JOIN accounts la ON la.id = l.account_id AND la.deleted_ms IS NULL
+              WHERE l.deleted_ms IS NULL AND acc IS NOT NULL",
+        )?;
+        let ids = st
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<Vec<i64>, _>>()?;
+        Ok(ids)
+    }
+
     /// The file of a stored document. A reference (#590) has none.
     pub fn get_document_bytes(&self, doc_id: i64) -> Result<Vec<u8>, CoreError> {
         if crate::document_links::row_id_of(doc_id).is_some() {
@@ -2525,5 +2548,76 @@ mod mirror_tests {
         assert_eq!(std::fs::read_dir(&year).unwrap().count(), 2);
         drop(v);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// #2714: the account menu of "Belege & Postbox" needs the accounts with documents, archived
+    /// ones included; a deleted account and an account without documents are not among them.
+    #[test]
+    fn document_account_ids_name_each_account_with_documents() {
+        let dir = crate::test_support::TempDir::new("girocrab-docs-accounts");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![8u8; 32],
+        )
+        .unwrap();
+        let (archived, booked, deleted) = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            let g = db.last_insert_rowid();
+            let add = |ext: &str| {
+                db.execute(
+                    "INSERT INTO accounts(group_id, external_ref, name) VALUES (?1, ?2, 'Konto')",
+                    params![g, ext],
+                )
+                .unwrap();
+                db.last_insert_rowid()
+            };
+            let archived = add("a");
+            let booked = add("b");
+            let deleted = add("c");
+            let _empty = add("d");
+            db.execute(
+                "UPDATE accounts SET archived_unix = 1 WHERE id = ?1",
+                [archived],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+                 VALUES (?1, 'x1', '2026-01-02', -100)",
+                [booked],
+            )
+            .unwrap();
+            let booking = db.last_insert_rowid();
+            let doc = |booking: Option<i64>, acc: Option<i64>, bytes: &[u8]| {
+                insert_doc(
+                    &db,
+                    booking,
+                    acc,
+                    "T",
+                    "kontoauszug",
+                    "application/pdf",
+                    "x.pdf",
+                    bytes,
+                    "",
+                    "2026-01-02",
+                )
+                .unwrap()
+                .unwrap();
+            };
+            doc(None, Some(archived), b"%PDF-1.4 a");
+            doc(Some(booking), None, b"%PDF-1.4 b");
+            doc(None, Some(deleted), b"%PDF-1.4 c");
+            db.execute(
+                "UPDATE accounts SET deleted_ms = 1 WHERE id = ?1",
+                [deleted],
+            )
+            .unwrap();
+            (archived, booked, deleted)
+        };
+        let mut ids = v.document_account_ids().unwrap();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![archived, booked]);
+        assert!(!ids.contains(&deleted));
     }
 }

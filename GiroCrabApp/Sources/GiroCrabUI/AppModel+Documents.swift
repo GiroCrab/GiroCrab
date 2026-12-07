@@ -247,12 +247,14 @@ extension AppModel {
     }
 
     /// The account menu of "Belege & Postbox", narrowed to the chosen bank connection (#1042).
-    /// Archived (hidden) accounts are left out (#2015), except the one currently selected.
+    /// Archived (hidden) accounts are left out when they have no documents (#2015): those with
+    /// documents stay, or their statements could only be found under "Alle Konten" (#2714).
     var documentsAccountSections: [AccountMenuSection] {
         let cid = documentsConnectionFilter.flatMap { $0 == Self.documentsWithoutAccount ? nil : $0 }
         return accountMenuSections.compactMap { section in
             let accounts = section.accounts.filter {
-                ($0.id == documentsAccountFilter || !$0.isArchived) && (cid == nil || $0.connectionId == cid)
+                ($0.id == documentsAccountFilter || !$0.isArchived || documentAccountIDs.contains($0.id))
+                    && (cid == nil || $0.connectionId == cid)
             }
             return accounts.isEmpty ? nil : AccountMenuSection(id: section.id, title: section.title, accounts: accounts)
         }
