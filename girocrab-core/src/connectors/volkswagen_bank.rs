@@ -392,7 +392,9 @@ impl Portal for HttpPortal {
         if !wanted.is_empty() {
             // Optional: a failed statement fetch never fails the sync.
             let mut fetched_ids = known.clone();
-            match statements::fetch(self, &wanted, &mut fetched_ids, today, 1).await {
+            // after retrieval was switched on again: back to the day it was switched off
+            let years = statements::sync_years(ctx.documents.catchup_since(), today);
+            match statements::fetch(self, &wanted, &mut fetched_ids, today, years).await {
                 Ok(fetched) => {
                     if !fetched.incomplete {
                         out.statements_fetched = due.to_vec();

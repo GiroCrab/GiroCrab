@@ -23,6 +23,24 @@ use crate::{
 /// How far "Kontoauszüge abrufen" goes back, in one-year requests.
 pub(super) const ALL_YEARS: u32 = 10;
 
+/// One-year requests of an automatic sync: the latest year, or back to the day
+/// document retrieval was switched off (`catchup_since`), at most [`ALL_YEARS`].
+pub(super) fn sync_years(catchup_since: Option<&str>, today: Date) -> u32 {
+    let Some(day) = catchup_since.and_then(crate::dates::parse_iso) else {
+        return 1;
+    };
+    let mut years = 1;
+    let mut from = today.saturating_sub(jiff::Span::new().years(1));
+    while from > day && years < ALL_YEARS {
+        // the next request ends the day before (`fetch`)
+        from = from
+            .saturating_sub(crate::dates::days(1))
+            .saturating_sub(jiff::Span::new().years(1));
+        years += 1;
+    }
+    years
+}
+
 #[async_trait]
 pub(super) trait Archive: Send {
     /// The raw `archivedocumentinfos` answer for the days `from..=to`.
@@ -63,14 +81,19 @@ fn account_ref<'a>(wanted: &'a HashMap<String, String>, related: &str) -> Option
     })
 }
 
-/// Entries of the accounts in `wanted` (account number → external ref), and
-/// whether the answer listed anything at all.
-fn parse_list(v: &Value, wanted: &HashMap<String, String>) -> CoreResult<(Vec<Entry>, bool)> {
+/// Entries of the accounts in `wanted` (account number → external ref),
+/// whether the answer listed anything at all, and how many entries of those
+/// accounts were unreadable (no id or date): they are left out, the others stay usable.
+fn parse_list(
+    v: &Value,
+    wanted: &HashMap<String, String>,
+) -> CoreResult<(Vec<Entry>, bool, usize)> {
     let list = v
         .get("ArchiveDocumentInfos")
         .and_then(Value::as_array)
         .ok_or_else(bad_response)?;
     let mut out = Vec::new();
+    let mut unreadable = 0;
     for item in list {
         let account_number = text(item, "RelatedAccountNumber").trim();
         let Some(account_ref) = account_ref(wanted, account_number) else {
@@ -82,12 +105,11 @@ fn parse_list(v: &Value, wanted: &HashMap<String, String>) -> CoreResult<(Vec<En
             _ => String::new(),
         };
         let created = text(item, "CreationDate");
-        let date = portal_date(created)
-            .or_else(|| created.get(..10)?.parse().ok())
-            .ok_or_else(bad_response)?;
-        if id.is_empty() {
-            return Err(bad_response());
-        }
+        let date = portal_date(created).or_else(|| created.get(..10)?.parse().ok());
+        let Some(date) = date.filter(|_| !id.is_empty()) else {
+            unreadable += 1;
+            continue;
+        };
         out.push(Entry {
             id,
             account_number: account_number.to_string(),
@@ -95,7 +117,7 @@ fn parse_list(v: &Value, wanted: &HashMap<String, String>) -> CoreResult<(Vec<En
             date,
         });
     }
-    Ok((out, !list.is_empty()))
+    Ok((out, !list.is_empty(), unreadable))
 }
 
 fn u16_at(b: &[u8], at: usize) -> Option<usize> {
@@ -199,6 +221,7 @@ pub(super) async fn fetch(
     let mut entries: Vec<Entry> = Vec::new();
     let mut to = today;
     let mut listed_any = false;
+    let mut unreadable = 0;
     for year in 0..years {
         let from = to.saturating_sub(jiff::Span::new().years(1));
         let listed = match archive.list(from, to).await {
@@ -206,8 +229,9 @@ pub(super) async fn fetch(
             Err(e) => Err(e),
         };
         match listed {
-            Ok((found, any)) => {
+            Ok((found, any, skipped)) => {
                 listed_any |= any;
+                unreadable += skipped;
                 entries.extend(found);
                 // an empty older year: the archive ends here
                 if !any && year > 0 {
@@ -224,8 +248,15 @@ pub(super) async fn fetch(
         }
         to = from.saturating_sub(crate::dates::days(1));
     }
+    if unreadable > 0 {
+        out.incomplete = true;
+        out.warnings.push(trf(
+            "Volkswagen Bank: {0} Einträge der Kontoauszugsliste waren unlesbar und wurden übersprungen.",
+            &[&unreadable],
+        ));
+    }
     // never end without a word when the archive has documents but none fits
-    if listed_any && entries.is_empty() {
+    if listed_any && entries.is_empty() && unreadable == 0 {
         out.warnings.push(
             tr("Volkswagen Bank: Das Archiv enthält Dokumente, aber keines ließ sich dem gewählten Konto zuordnen.")
                 .into(),

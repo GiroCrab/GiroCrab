@@ -220,11 +220,69 @@ async fn an_empty_result_says_why() {
 fn list_answers_are_read_strictly() {
     let w = wanted();
     assert!(parse_list(&json!({}), &w).is_err());
+    // an entry without id or date is left out and counted
     let no_id = json!({"ArchiveDocumentInfos": [{"RelatedAccountNumber": "111", "CreationDate": "2026-10-01"}]});
-    assert!(parse_list(&no_id, &w).is_err());
+    assert_eq!(parse_list(&no_id, &w).unwrap(), (vec![], true, 1));
+    let bad_day = json!({"ArchiveDocumentInfos": [{"Id": 7, "RelatedAccountNumber": "111", "CreationDate": "soon"}]});
+    assert_eq!(parse_list(&bad_day, &w).unwrap(), (vec![], true, 1));
     let day = json!({"ArchiveDocumentInfos": [{"Id": 7, "RelatedAccountNumber": "111", "CreationDate": "2026-10-01"}]});
-    let (entries, any) = parse_list(&day, &w).unwrap();
-    assert!(any);
+    let (entries, any, unreadable) = parse_list(&day, &w).unwrap();
+    assert!(any && unreadable == 0);
     assert_eq!(entries[0].date, jiff::civil::date(2026, 10, 1));
     assert_eq!(title(&entries[0]), "Kontoauszug 2026-10-01");
+}
+
+#[tokio::test]
+async fn an_unreadable_entry_does_not_hold_back_the_other_accounts() {
+    let wanted = HashMap::from([
+        ("111".to_string(), "DE00111".to_string()),
+        ("333".to_string(), "DE00333".to_string()),
+    ]);
+    let broken = json!({"RelatedAccountNumber": "111", "CreationDate": "2026-10-31"});
+    let mut archive = Fake {
+        years: vec![vec![broken, item("333", "333-2026-10")]],
+        ..Default::default()
+    };
+    let mut known = KnownDocuments::default();
+    let out = fetch(&mut archive, &wanted, &mut known, today(), 1)
+        .await
+        .unwrap();
+    assert_eq!(archive.downloaded, ["333-2026-10"]);
+    assert_eq!(out.documents[0].account_ref, "DE00333");
+    // reported, and tried again next time
+    assert!(out.incomplete);
+    assert!(out.warnings[0].contains('1'), "{:?}", out.warnings);
+}
+
+#[test]
+fn a_sync_reaches_back_to_the_day_retrieval_was_switched_off() {
+    let today = today();
+    assert_eq!(sync_years(None, today), 1);
+    assert_eq!(sync_years(Some("2026-06-01"), today), 1);
+    // the first year ends at 2025-12-04, the second at 2024-12-03
+    assert_eq!(sync_years(Some("2025-12-04"), today), 1);
+    assert_eq!(sync_years(Some("2025-12-03"), today), 2);
+    assert_eq!(sync_years(Some("2024-12-04"), today), 2);
+    assert_eq!(sync_years(Some("2024-12-02"), today), 3);
+    assert_eq!(sync_years(Some("1990-01-01"), today), ALL_YEARS);
+    assert_eq!(sync_years(Some("kaputt"), today), 1);
+}
+
+#[tokio::test]
+async fn the_catch_up_years_are_all_listed() {
+    let mut archive = Fake {
+        years: vec![
+            vec![item("111", "111-2026-10")],
+            vec![item("111", "111-2025-10")],
+            vec![item("111", "111-2024-10")],
+        ],
+        ..Default::default()
+    };
+    let mut known = KnownDocuments::default();
+    let years = sync_years(Some("2024-01-15"), today());
+    let out = fetch(&mut archive, &wanted(), &mut known, today(), years)
+        .await
+        .unwrap();
+    assert_eq!(out.documents.len(), 3);
+    assert_eq!(archive.ranges.last().unwrap().0, "2023-12-02");
 }

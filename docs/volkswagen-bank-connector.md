@@ -74,8 +74,9 @@ in Jahresschritten; endet beim ersten leeren älteren Jahr) oder automatisch bei
 ## Mitschnitt (HAR) für photoTAN und Fehlerfälle
 
 Im Browser (Entwicklertools → Netzwerk, „Log beibehalten“) aufzeichnen und vor dem Teilen
-schwärzen: Passwort, Benutzername, Cookies/Tokens (`Authorization`, `Set-Cookie`), IBANs, Namen,
-Beträge. Endpunkte, Feldnamen, Methoden, Statuscodes und Header-*Namen* müssen bleiben. Beim
+schwärzen: Passwort, Benutzername, Cookies/Tokens (`Authorization`, `Set-Cookie`), IBANs,
+Kontonummern (auch die Werte von `RelatedAccountNumber` und die Kontonummer vorn in den `Id`s der
+Kontoauszugsliste), Namen, Beträge. Endpunkte, Feldnamen, Methoden, Statuscodes und Header-*Namen* müssen bleiben. Beim
 Schwärzen darauf achten, dass das JSON gültig bleibt (ein Wert wie `\"Balance\":\"1.00\"` darf keine
 Anführungszeichen verlieren).
 

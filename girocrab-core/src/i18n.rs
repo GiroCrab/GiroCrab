@@ -1522,6 +1522,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Volkswagen Bank: Nicht alle Kontoauszüge konnten geladen werden (fehlgeschlagen: {0}). Bitte später erneut abrufen." => {
             "Volkswagen Bank: not all statements could be downloaded (failed: {0}). Please try again later."
         }
+        "Volkswagen Bank: {0} Einträge der Kontoauszugsliste waren unlesbar und wurden übersprungen." => {
+            "Volkswagen Bank: {0} entries of the statement list were unreadable and were skipped."
+        }
         "Volkswagen Bank: Das Archiv enthält Dokumente, aber keines ließ sich dem gewählten Konto zuordnen." => {
             "Volkswagen Bank: the archive holds documents, but none could be matched to the chosen account."
         }
