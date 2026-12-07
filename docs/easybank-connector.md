@@ -67,6 +67,13 @@ Server-Kontext für `GetTransactions`) und liefert die Karten unter
 `CurrentBalance{Value,Currency.Code}`, `AvailableCreditLimit`, `CurrentCreditLimit`,
 `NextPaymentDate`, `NextPaymentAmount`, `TotalAmountDue`.
 Mapping: `AccountKind::CreditCard`, `external_ref` = `Number`, Saldo = `CurrentBalance.Value` (negativ = Schuld).
+`AvailableCreditLimit{Value,Currency.Code}` ist der Betrag, den die Bank als „noch verfügbar“ führt (Vormerkungen schon abgezogen,
+im Saldo nicht): wird je Karte gespeichert (`available_credit_cents`, #2626) und im Kartenkopf als „Verfügbar“ gezeigt.
+`OpenToBuyAmount`, `AvailableCash` und `AvailableBalanceInLocalCurrency` lieferten im Live-Test denselben Wert.
+Kreditrahmen (#2592) = `CurrentCreditLimit` (Betrag oder `{Value, Currency.Code}`; ein Code muss zur Karte passen) → `FetchResult.credit_limits`,
+Anzeige „Verfügbar X von Y“. Fehlt der Wert, ist er kein Betrag, negativ oder in anderer Währung, bleibt der gespeicherte Rahmen unverändert
+und der Abruf läuft weiter; `0` ersetzt den Rahmen („kein Rahmen“). `AvailableCreditLimit` ist der noch verfügbare Betrag und wird nie als Rahmen gespeichert.
+An einer echten Karte bestätigt: `CurrentCreditLimit` ist der Rahmen („von Y“) und `CurrentBalance` stimmt mit dem Saldo der easybank-App überein. „Verfügbar“ zeigt `AvailableCreditLimit` (wie „noch verfügbar“ in der App, Vormerkungen schon abgezogen), auch ohne Rahmen und auch negativ. Nur wenn die Bank keinen brauchbaren Betrag liefert, bleibt die Rückfallrechnung `Rahmen + Saldo` (gebuchte Sicht, um die Vormerkungen höher). Der Rahmen wird nie aus `AvailableCreditLimit + |CurrentBalance|` abgeleitet, er wäre um die Vormerkungen zu klein.
 
 ## Umsätze
 
@@ -105,11 +112,14 @@ Mapping: `AccountKind::CreditCard`, `external_ref` = `Number`, Saldo = `CurrentB
 | `TransactionCodeDescription` / `TransactionCode` | `booking_text` | Codes z. B. `6107` Kauf, `6124` Gutschrift, `6550` Lastschrift-Gutschrift |
 | `Amount.Value` + `Amount.Currency.Code` | (Fremdwährung) | bei Nicht-EUR Originalbetrag, z. B. in `purpose` anhängen |
 | – | `external_id` | leer → Inhalts-ID aus `store_fetch`. `InternalID` wird **bei jedem Login neu vergeben** (Live-Test: zweiter Abruf verdoppelte alle Buchungen); `ReferenceNumber`/`TransactionReferenceNumber` sind nicht eindeutig. |
-| `TransactionType` | | `Billed` (abgerechnet, `StatementDate` gesetzt) / `Unbilled` |
-| `IsPending` | | vorgemerkte Umsätze – werden übersprungen |
+| `TransactionType` | | `Billed` (abgerechnet, `StatementDate` gesetzt) / `Unbilled` / `Pending` (Vormerkung) |
+| `IsPending` | | `true` nur im Dashboard; in `GetTransactions` tragen Vormerkungen `IsPending: false` |
+| `TransactionType == "Pending"` oder `IsPending` | `external_id` | Vormerkung (#2640): `pending-hold-easybank-<Inhalts-ID>`, gestrichelt, zählt nicht im Saldo. Jeder Abruf liest mindestens 89 Tage, damit `hold_prefix` Vormerkungen entfernt, die nicht mehr gemeldet werden. Liefert auch der 89-Tage-Abruf wegen OTP keine Liste, bleibt die Karte in `holds_incomplete`. Vormerkungen, die ältere Versionen als Buchung gespeichert haben, tragen keinen Marker und bleiben bis zum Löschen stehen. |
 | `MCCCode`, `CountryCode`, `MerchantData.Name` | | optional für Händlerzuordnung |
 
 ## Offene Punkte
+
+- [x] „Verfügbar“ ohne Vormerkungen (#2592): umgesetzt in #2626, `AvailableCreditLimit` wird je Karte gespeichert (`available_credit_cents`) und im Kartenkopf gezeigt. Offen: die Ports (Linux, Windows, Android) zeigen den Betrag noch nicht.
 
 - [x] `InternalID` ist nicht stabil (neu pro Login) → Inhalts-ID.
 - [ ] Bleiben Datum/Händler/Zweck beim Wechsel `Unbilled` → `Billed` gleich? (Sonst Dublette nach

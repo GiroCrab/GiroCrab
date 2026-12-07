@@ -38,10 +38,14 @@ Regeln, keine echten Werte.
 
 ## Authentifizierung der Portal-API
 
-* Alle Portal- und Dokument-Anfragen laufen im angemeldeten WebView: Die
+* Alle Portal-Anfragen laufen im angemeldeten WebView: Die
   JavaScript-Fetches nutzen `credentials: 'include'` und damit die
-  Session-Cookies des Portals. Eine zusätzliche Header-Behandlung ist nicht
-  implementiert.
+  Session-Cookies des Portals.
+* Der Dokument-Request (`mb-api-documents/…`) authentifiziert sich **nicht**
+  über Session-Cookies, sondern über den Custom-Header `accesstoken`
+  (live-geprüft am echten Portal: ohne den Header bleibt der Abruf leer). Sein
+  Wert liest das Abruf-Skript zur Laufzeit aus dem Cookie `accessToken` der
+  angemeldeten Portalseite.
 * Vor jedem einzelnen Download prüft die App, dass die Portalseite noch auf
   dem Host steht, auf dem der Abruf begonnen hat, und nicht auf der
   Login-Seite; sonst bricht der Abruf ab. Das Skript für direkte PDF-Links
@@ -67,19 +71,23 @@ Regeln, keine echten Werte.
 
 ## PDF-Abruf (zweistufig)
 
-Beide Schritte laufen als JavaScript im WebView der angemeldeten Portalseite
-(`credentials: 'include'`); das Ergebnis geht als Base64 an die App, die auf den
-`%PDF`-Kopf prüft:
+Der erste Schritt läuft als JavaScript im WebView der angemeldeten
+Portalseite; das Ergebnis geht als Base64/JSON an die App:
 
 1. `GET {api-host}/mb-api-documents/v2/documents/{documentId}/versions/{version}`
-   → die Antwort enthält das Feld `documentUri`.
+   mit dem Header `accesstoken` (Wert aus dem Cookie `accessToken`) und **ohne
+   Cookies** (`credentials: 'omit'` — ein credentialed Request scheitert an der
+   Wildcard-CORS-Antwort des API-Servers) → die Antwort enthält das Feld
+   `documentUri`.
 2. Die `documentUri` ist eine **selbst-authentifizierende, kurzlebige
    S3-Signed-URL** (Parameter `X-Amz-Security-Token` u. a., Host
-   `*.s3.eu-west-1.amazonaws.com`) und wird im zweiten Fetch (anderer Host
-   erlaubt) geladen. Die URL wird nie geloggt.
+   `*.s3.eu-west-1.amazonaws.com`). Sie authentifiziert sich selbst — die App
+   lädt sie nativ (URLSession), nicht per In-Page-Fetch (kein CORS auf S3).
+   Die URL wird nie geloggt oder gespeichert; die App prüft den `%PDF`-Kopf.
 
-Daneben können sichtbare PDF-Links der Seite (gleicher Host) direkt geladen
-werden; Einträge ohne nutzbares Schlussdatum gelten als Fehlschlag.
+Daneben können sichtbare PDF-Links der Seite (gleicher Host) direkt im WebView
+geladen werden (`credentials: 'include'`, Base64, `%PDF`-Prüfung); Einträge
+ohne nutzbares Schlussdatum gelten als Fehlschlag.
 
 ## Konsequenzen für die Speicherung
 

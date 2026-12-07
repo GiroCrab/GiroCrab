@@ -15,6 +15,29 @@ data class AccountGroup(
     val colorHex: Long = 0xFF2E7D32,
 )
 
+/**
+ * Ein Bankzugang des Tresors (Stufe 3, `list_bank_connections`). Die PIN steht bewusst nicht hier:
+ * der Kern speichert sie nicht, sie geht bei jedem Abruf in die Sitzung.
+ */
+data class BankConnection(
+    val id: Long,
+    /**
+     * Der Connector, wie die App ihn kennt; `null` bei Anbietern ohne Gegenstück in der App (etwa
+     * Bunq oder Scalable). Die App fasst Anbieter nicht zu einem falschen Namen zusammen.
+     */
+    val connector: ConnectorKind?,
+    /** Was in der Liste steht — auch für Anbieter, die die App nicht führt. */
+    val connectorLabel: String,
+    /** Name aus dem Tresor; leer, dann steht dort der Anmeldename. */
+    val displayName: String,
+    val loginName: String,
+    val bankCode: String = "",
+    /** Unix-Sekunden des letzten Abrufs; `null` heißt: noch nie abgerufen. */
+    val lastSyncUnix: Long? = null,
+    /** Alle Konten dieses Zugangs sind archiviert. */
+    val allAccountsArchived: Boolean = false,
+)
+
 data class Account(
     val id: String,
     val groupId: String,
@@ -35,6 +58,12 @@ data class SplitPart(
     val categoryId: String?,
     val amountCents: Long,
     val note: String = "",
+    /**
+     * Die Identität dieses Teils im Kern (#1662), leer für einen neuen Teil. Der Kern hält daran
+     * Verknüpfungen (z. B. Erstattungen) fest; ohne sie bekäme bei jedem Speichern jeder Teil eine
+     * neue Identität und die Verknüpfung wäre weg.
+     */
+    val uuid: String = "",
 )
 
 data class Booking(
@@ -102,6 +131,28 @@ data class Category(
     val colorHex: Long = 0xFF607D8B,
     val icon: String = "label",
     val monthlyBudgetCents: Long? = null,
+    /** Gewählte Rolle in Auswertungen; `null` = von der übergeordneten Kategorie erben (#931). */
+    val role: CategoryRole? = null,
+    /** Die Rolle, die diese Kategorie beim Erben bekommt — der Kern löst sie auf (#931). */
+    val inheritedRole: CategoryRole = CategoryRole.Consumption,
+)
+
+/**
+ * Die finanzielle Rolle einer Kategorie (ADR 0003, #931) — dieselben sechs Rollen wie im Kern
+ * (`CategoryRole` in `models.rs`). Sie entscheidet, wie die Buchungen der Kategorie in
+ * Auswertungen zählen; die Beschriftungen liefert der Kern, damit alle Oberflächen dieselben zeigen.
+ */
+enum class CategoryRole { Consumption, Income, Salary, Investment, Loan, Neutral }
+
+/**
+ * Ein Eintrag der Rollenauswahl, so wie der Kern ihn beschriftet (`category_role_choices`, #931).
+ * [label] wird unverändert angezeigt — auch „(noch ohne Wirkung)" und der Name der Rolle, von der
+ * geerbt wird, stehen dort schon drin. Ein zweiter Textbau in Kotlin würde davon abweichen.
+ */
+data class CategoryRoleChoice(
+    val role: CategoryRole?,
+    val label: String,
+    val selected: Boolean,
 )
 
 data class Tag(val id: String, val name: String, val colorHex: Long = 0xFF1976D2)

@@ -1938,14 +1938,14 @@ impl Vault {
             (
                 12,
                 "Stadtwerke München",
-                "DE89370400440532013000",
+                "DE98701500001002233445",
                 8_500,
                 "Abschlag Strom Kd-Nr 482910",
             ),
             (
                 23,
                 "Finanzamt Musterstadt",
-                "DE75512108001245126199",
+                "DE21520503530001234567",
                 62_000,
                 "Einkommensteuer Vorauszahlung Q4",
             ),
@@ -1977,7 +1977,7 @@ impl Vault {
         }
         // A submitted direct debit collection (#143): two member fees due soon.
         for (n, (name, iban, purpose)) in [
-            ("Mia Beispiel", "DE89370400440532013000", "Mitgliedsbeitrag"),
+            ("Mia Beispiel", "DE50430609671001234500", "Mitgliedsbeitrag"),
             ("Jan Muster", "DE02120300000000202051", "Mitgliedsbeitrag"),
         ]
         .into_iter()
@@ -2013,7 +2013,7 @@ impl Vault {
             ),
             (
                 "Sparverein Nord",
-                "DE89370400440532013000",
+                "DE34200505501234567890",
                 30_000,
                 "Quartalssparen",
                 "M",
@@ -2061,7 +2061,7 @@ impl Vault {
         for (name, iban, reference, signed, scheme, cents, purpose, active, last) in [
             (
                 "Mia Beispiel",
-                "DE89370400440532013000",
+                "DE50430609671001234500",
                 "M-2024-001",
                 "2024-03-01",
                 "CORE",
@@ -2094,7 +2094,7 @@ impl Vault {
             ),
             (
                 "Eva Probe",
-                "DE89370400440532013000",
+                "DE38600501010007654321",
                 "M-2023-007",
                 "2023-09-10",
                 "CORE",
@@ -3075,6 +3075,13 @@ impl Vault {
         Vault::apply_rules_inner(&tx, true)?;
         demo_documents(&tx, today)?;
         demo_tags(&tx)?;
+        // Demo credit card with a line; the bank's "available" amount is lower than line + balance
+        // because of unbooked items (#2626).
+        tx.execute(
+            "UPDATE accounts SET credit_limit_cents = 500000, available_credit_cents = 240000 \
+             WHERE external_ref = 'demo-visa'",
+            [],
+        )?;
         tx.commit()?;
         Ok(n)
     }
@@ -3194,6 +3201,33 @@ mod tests {
                 .len(),
             12
         );
+    }
+
+    #[test]
+    fn demo_payments_never_go_to_a_demo_account() {
+        // #2566: the planned transfer to "Stadtwerke München" used the Girokonto's own IBAN,
+        // so screenshots showed a transfer from an account to itself.
+        let dir = crate::test_support::TempDir::new("demo-own-iban");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let db = v.db().unwrap();
+        for (table, name, iban) in [
+            ("planned_transfers", "recipient_name", "recipient_iban"),
+            ("standing_orders", "recipient_name", "recipient_iban"),
+            ("mandates", "debtor_name", "debtor_iban"),
+        ] {
+            let own: Vec<String> = db
+                .prepare(&format!(
+                    "SELECT {name} FROM {table}
+                     WHERE {iban} IN (SELECT iban FROM accounts WHERE iban <> '')"
+                ))
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(own.is_empty(), "{table}: {own:?}");
+        }
     }
 
     #[test]

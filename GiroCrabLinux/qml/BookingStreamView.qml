@@ -933,8 +933,17 @@ Rectangle {
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             onClicked: m => {
                 stream.forceActiveFocus()
-                // the context menu acts on its own row and leaves the selection alone
-                if (m.button === Qt.RightButton) { stream.openRowMenu(dc.booking, dc, m.x, m.y); return }
+                // the context menu acts on its own row and leaves the selection alone;
+                // right-clicking an assignable split part opens its loan menu instead (#2345)
+                if (m.button === Qt.RightButton) {
+                    const part = row.splitPartAt(dc, m.x, m.y)
+                    if (part && AppModel.partLoanAssignable(part, dc.booking)) {
+                        stream.openPartMenu(dc.booking, part, dc, m.x, m.y)
+                        return
+                    }
+                    stream.openRowMenu(dc.booking, dc, m.x, m.y)
+                    return
+                }
                 // the Amazon drill-down chevron sits below this area
                 const c = row.chevron
                 if (c.visible && c.contains(c.mapFromItem(dc, m.x, m.y))) { stream.toggleAmazonExpanded(dc.booking.id); return }
@@ -966,11 +975,21 @@ Rectangle {
     // shown for the row that was right-clicked. A menu per row was rebuilt with every list
     // reload and made switching accounts slow with many bookings.
     property var menuBooking: null
+    property var menuPart: null
     // BookingCategoryLabel's popover (#1857): one for the whole list, opened at the clicked label
     readonly property BookingCategoryPicker categoryPicker: BookingCategoryPicker { parent: stream }
     function openRowMenu(booking, item, x, y) {
         menuBooking = booking
         rowMenu.popup(item, x, y)
+    }
+    function openPartMenu(booking, part, item, x, y) {
+        menuBooking = booking
+        menuPart = part
+        partMenu.popup(item, x, y)
+    }
+    AppMenu {
+        id: partMenu
+        LoanAssignMenu { booking: stream.menuBooking; part: stream.menuPart }
     }
     AppMenu {
         id: rowMenu
@@ -1121,6 +1140,10 @@ Rectangle {
             const f = detailsLoader.item ? detailsLoader.item.categoryField : null
             if (f && f.visible && f.contains(f.mapFromItem(item, x, y))) return { openPicker: () => stream.categoryPicker.show(booking, f) }
             return null
+        }
+        /// The split part under `(x, y)` of `item`, or null (the row's MouseArea lies above it, #2345).
+        function splitPartAt(item, x, y) {
+            return splitPartsList.visible ? splitPartsList.partAt(item, x, y) : null
         }
         property alias noteIcon: noteIcon
         /// BookingNoteIndicator.preview(of:): the first three lines of at most 240 characters.
@@ -1455,7 +1478,9 @@ Rectangle {
             }
             // an opened split booking lists its parts (#1662)
             SplitPartList {
+                id: splitPartsList
                 booking: br.booking
+                ownContextMenu: false
                 visible: br.showsDetails && parts.length > 0
                 Layout.fillWidth: true; Layout.leftMargin: br.detailInset; Layout.topMargin: 2; Layout.bottomMargin: 4
             }

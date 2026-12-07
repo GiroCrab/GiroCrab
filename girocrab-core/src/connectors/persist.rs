@@ -161,7 +161,8 @@ fn switched_source_candidates(
     // `+external_id`: the GLOB's prefix (`c`) would otherwise range-scan the
     // `(account_id, external_id)` key, which also holds every `camt:` row.
     let mut candidates = tx.prepare_cached(
-        "SELECT id, external_id, counterparty, purpose, counterparty_iban FROM transactions
+        "SELECT id, external_id, counterparty, purpose, counterparty_iban,
+                COALESCE(text_ms, 0) FROM transactions
           WHERE account_id = ?1 AND +external_id GLOB ?2 AND deleted_ms IS NULL
             AND booking_date = ?3 AND value_date = ?4 AND amount_cents = ?5
             AND (?6 = '' OR upper(currency) = upper(?6))
@@ -183,6 +184,7 @@ fn switched_source_candidates(
                 r.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                r.get::<_, i64>(5)?,
             ))
         },
     )?;
@@ -191,12 +193,21 @@ fn switched_source_candidates(
     let stored_is_mt940 = t.external_id.starts_with(CAMT_ID_PREFIX);
     let mut found = Vec::new();
     for row in rows {
-        let (id, external_id, counterparty, stored_purpose, stored_iban) = row?;
+        let (id, external_id, counterparty, stored_purpose, stored_iban, text_ms) = row?;
         if fetched.contains(&(account_id, external_id.as_str()))
-            || (switch_purpose(&stored_purpose) != purpose
-                && switch_purpose(without_purpose_code(&stored_purpose, &t.purpose_code))
-                    != purpose)
             || iban_conflict(&stored_iban, &t.counterparty_iban)
+        {
+            continue;
+        }
+        // A row whose text the user edited (`text_ms`, #2429, #2622) no longer
+        // carries the bank's text: purpose and name do not decide, and the rank
+        // does not depend on them. Day, amount and currency were matched in SQL.
+        if text_ms > 0 {
+            found.push(((true, true), id, external_id));
+            continue;
+        }
+        if switch_purpose(&stored_purpose) != purpose
+            && switch_purpose(without_purpose_code(&stored_purpose, &t.purpose_code)) != purpose
         {
             continue;
         }
@@ -371,6 +382,7 @@ mod switch_planning_tests {
                external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
                deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
+               text_ms INTEGER NOT NULL DEFAULT 0,
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -614,6 +626,7 @@ mod joint_planning_tests {
                external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
                deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
+               text_ms INTEGER NOT NULL DEFAULT 0,
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -823,6 +836,7 @@ mod source_switch_tests {
                 external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                 amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
                 deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
+                text_ms INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -996,7 +1010,7 @@ fn adopt_legacy_content_id(
 mod legacy_adoption_tests;
 
 mod switch_repair;
-pub(crate) use switch_repair::merge_switched_duplicates;
+pub(crate) use switch_repair::{merge_coded_duplicates, merge_switched_duplicates};
 mod reused_refs;
 
 /// The row stored under a fetched booking's `(account_id, external_id)`,
@@ -1014,6 +1028,7 @@ struct Stored {
     creditor_id: String,
     item_refs: String,
     booking_text: String,
+    text_ms: i64,
 }
 
 impl Stored {
@@ -1025,7 +1040,7 @@ impl Stored {
         Ok(tx
             .prepare_cached(
                 "SELECT id, deleted_ms IS NOT NULL, counterparty, purpose, purpose_code, gvc,
-                        end_to_end_id, mandate_id, creditor_id, item_refs, booking_text
+                        end_to_end_id, mandate_id, creditor_id, item_refs, booking_text, text_ms
                    FROM transactions WHERE account_id = ?1 AND external_id = ?2",
             )?
             .query_row(params![account_id, external_id], |r| {
@@ -1041,6 +1056,7 @@ impl Stored {
                     creditor_id: r.get(8)?,
                     item_refs: r.get(9)?,
                     booking_text: r.get(10)?,
+                    text_ms: r.get(11)?,
                 })
             })
             .optional()?)
@@ -1055,6 +1071,7 @@ fn refresh_existing(
     tx: &rusqlite::Connection,
     s: &Stored,
     t: &RemoteTransaction,
+    tr_transfer_reference: bool,
 ) -> CoreResult<()> {
     // A group is filled only while all of it is empty, so a row never mixes
     // codes or references of two deliveries.
@@ -1077,12 +1094,32 @@ fn refresh_existing(
     let [named] = fill([&s.counterparty], [&t.counterparty]);
     // likewise a booking text, e.g. the booking key of a Hanseatic interest booking
     let [text] = fill([&s.booking_text], [&t.booking_text]);
-    let set = [
+    // Trade Republic used the same status in both fields before it read the
+    // reference. Correct only that legacy value and respect manual text edits.
+    let purpose = if tr_transfer_reference && s.text_ms != 0 {
+        None
+    } else if tr_transfer_reference
+        && s.purpose == s.booking_text
+        && super::trade_republic::is_transfer_status(&s.purpose)
+    {
+        Some(t.purpose.as_str())
+    } else {
+        heal(&s.purpose, &t.purpose)
+    };
+    // A name the user edited or cleared (`text_ms`, #2622) stays as it is:
+    // neither the bank's name nor an ultimate party refills it, also not after
+    // a source switch adopted the row or a reference match reused it.
+    let counterparty_update = if s.text_ms != 0 {
+        None
+    } else {
         // an ultimate party replaces the `Cdtr`/`Dbtr` name an older version stored (#1721)
         heal(&s.counterparty, &t.counterparty)
             .or(named)
-            .or_else(|| ultimate_rename(&s.counterparty, t)),
-        heal(&s.purpose, &t.purpose),
+            .or_else(|| ultimate_rename(&s.counterparty, t))
+    };
+    let set = [
+        counterparty_update,
+        purpose,
         code,
         gvc,
         e2e,
@@ -1485,6 +1522,18 @@ pub(crate) fn store_fetch(
                     params![cents, id],
                 )?;
             }
+            // The bank's own figure goes with this fetch's balance: a fetch without it clears
+            // the old one, which would no longer match the new balance (#2626).
+            tx.execute(
+                "UPDATE accounts SET available_credit_cents = ?1 WHERE id = ?2",
+                params![
+                    data.available_credits
+                        .iter()
+                        .find(|(r, _)| *r == acc.external_ref)
+                        .map(|(_, cents)| cents),
+                    id
+                ],
+            )?;
             accounts_updated += 1;
             account_ids.insert(acc.external_ref.clone(), id);
             if is_new && had_accounts > 0 {
@@ -1749,7 +1798,14 @@ pub(crate) fn store_fetch(
                         } else if stored.deleted {
                             continue;
                         }
+                        let tr_transfer_reference = kind == ConnectorKind::TradeRepublic
+                            && t.account_ref == "tr:cash"
+                            && super::trade_republic::is_transfer_status(&t.booking_text)
+                            && !t.purpose.is_empty()
+                            && t.purpose != t.booking_text
+                            && crate::text::is_clean(&t.purpose);
                         if hold
+                            || (tr_transfer_reference && stored.text_ms != 0)
                             || !crate::importers::moneymoney_import::merge_synced_twin_or_original(
                                 &tx,
                                 stored.id,
@@ -1761,7 +1817,7 @@ pub(crate) fn store_fetch(
                                 &t.purpose,
                             )?
                         {
-                            refresh_existing(&tx, &stored, t)?;
+                            refresh_existing(&tx, &stored, t, tr_transfer_reference)?;
                         } else {
                             rename_taken_over(&tx, *acc_id, t)?;
                         }

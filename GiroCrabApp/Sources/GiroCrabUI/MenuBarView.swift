@@ -417,37 +417,31 @@ public struct MenuBarPopover: View {
 /// Settings › Allgemein › Dock & Menüleiste.
 struct DockAndMenuBarSettingsSection: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(DockKeepAlive.enabledKey) private var keepAppOpenInDock = false
-    @AppStorage(MenuBarSummary.enabledKey) private var enabled = false
+    @AppStorage(DockKeepAlive.enabledKey, store: AppDefaults.store) private var keepAppOpenInDock = false
+    @AppStorage(MenuBarSummary.enabledKey, store: AppDefaults.store) private var enabled = false
     @AppStorage(MenuBarSummary.privateKey) private var privateMode = false
     @AppStorage(MenuBarSummary.accountsKey) private var accountsRaw = ""
     @AppStorage(MenuBarSummary.barDisplayKey) private var display = MenuBarSummary.BarDisplay.amount
 
     var body: some View {
         Section {
-            Toggle("GiroCrab nach Fensterschließen geöffnet lassen", isOn: $keepAppOpenInDock)
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(.red)
-                    .accessibilityLabel(Text("Schließen"))
-                Text("schließt das Fenster. GiroCrab läuft weiter.")
+            SettingsInfoRow("Dock-Symbol nach Fensterschließen behalten",
+                            help: Text("An: GiroCrab bleibt nach dem Schließen im Dock. Ein Klick öffnet das Fenster wieder. Aus: Bei aktiver Menüleiste läuft GiroCrab nur dort weiter. Sind beide Schalter aus, endet die App.")) {
+                Toggle("Dock-Symbol nach Fensterschließen behalten", isOn: $keepAppOpenInDock)
             }
-            .appFont(.caption).foregroundStyle(.secondary)
-            .accessibilityElement(children: .combine)
-
-            Toggle("Konten in der Menüleiste anzeigen", isOn: $enabled)
+            SettingsInfoRow("Konten in der Menüleiste anzeigen", help: Text("An: Das Symbol bleibt nach dem Fensterschließen sichtbar. Beenden per Rechtsklick › „GiroCrab beenden“. Aus: Kein Menüleistensymbol. Beim Fensterschließen gilt der Dock-Schalter.")) {
+                Toggle("Konten in der Menüleiste anzeigen", isOn: $enabled)
+            }
             if enabled {
-                Text("Zeigt das GiroCrab-Symbol in der Menüleiste. Ein Klick öffnet ein Popover mit dem Kontostand eines gewählten Kontos oder der Gesamtsumme, ein Rechtsklick ein Menü. Bei gesperrtem Tresor oder bei aktivem „Beträge in der Menüleiste verdecken“ erscheinen weder Beträge noch Kontonamen.")
-                    .appFont(.caption).foregroundStyle(.secondary)
-                Picker("In der Menüleiste", selection: $display) {
-                    Text("Symbol und Betrag").tag(MenuBarSummary.BarDisplay.amount)
-                    Text("Nur Symbol").tag(MenuBarSummary.BarDisplay.iconOnly)
+                SettingsInfoRow("In der Menüleiste", help: Text("Bei „Nur Symbol“ steht der Betrag nur im Popover.")) {
+                    Picker("In der Menüleiste", selection: $display) {
+                        Text("Symbol und Betrag").tag(MenuBarSummary.BarDisplay.amount)
+                        Text("Nur Symbol").tag(MenuBarSummary.BarDisplay.iconOnly)
+                    }
                 }
-                Text("Bei „Nur Symbol“ steht der Betrag nur im Popover.")
-                    .appFont(.caption).foregroundStyle(.secondary)
-                Toggle("Beträge in der Menüleiste verdecken", isOn: $privateMode)
-                Text("Verdeckt Beträge und Kontonamen in der Menüleiste und im Popover.")
-                    .appFont(.caption).foregroundStyle(.secondary)
+                SettingsInfoRow("Beträge in der Menüleiste verdecken", help: Text("Verdeckt Beträge und Kontonamen in der Menüleiste und im Popover.")) {
+                    Toggle("Beträge in der Menüleiste verdecken", isOn: $privateMode)
+                }
                 if model.isUnlocked {
                     let accounts = model.allAccounts.filter { !$0.isArchived }
                     ForEach(accounts) { account in
@@ -456,9 +450,6 @@ struct DockAndMenuBarSettingsSection: View {
                         }
                     }
                 }
-            } else {
-                Text("Zeigt das GiroCrab-Symbol oben in der Menüleiste.")
-                    .appFont(.caption).foregroundStyle(.secondary)
             }
         } header: { Text("Dock & Menüleiste").appSectionHeader() }
     }

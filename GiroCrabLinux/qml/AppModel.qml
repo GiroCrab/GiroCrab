@@ -509,6 +509,8 @@ QtObject {
         // a report still waiting to be built holds the previous vault's rows: building it now
         // would add this vault's daily balances; it is dropped with its notice
         if (printBuildTimer.running) { printBuildTimer.stop(); printBuildTimer.args = null; printJob = null }
+        // connection ids belong to one vault: the demo must not show the own vault's progress
+        historyIncomplete = ({})
         revealTimer.stop()
         revealTimer.request++
         cancelLoad("revealBooking")
@@ -869,15 +871,12 @@ QtObject {
         for (const k of keys) if (visible[k] || Number(k) === selectedBookingID || (listSource && listSource.keeps(Number(k)))) { kept[k] = true; n++ }
         if (n !== keys.length) selectedBookingIDs = kept
     }
-    /// Re-reads one booking from the vault (independent of the list filter).
+    /// Re-reads one booking from the vault by its id (independent of the list filter and of
+    /// the date and account the held copy shows); null when it is gone.
     function freshBooking(b) {
         if (!b || !isUnlocked) return null
-        try {
-            const f = { account_ids: [b.account_id], category_id: null, include_subcategories: true, uncategorized_only: false,
-                        search: null, date_from: b.booking_date, date_to: b.booking_date, limit: 0, offset: 0,
-                        scope: "All", merchant_key: null, direction: "All", checked: null, whole_days: false }
-            return core("list_transactions", { filter: f }).transactions.find(x => x.id === b.id) || null
-        } catch (e) { return null }
+        const found = coreOrNull("list_bookings_by_ids", { ids: [b.id] })
+        return (found && found[0]) || null
     }
     /// dayGroups / streamItems from `bookings` (`StreamItem.flatten`).
     function rebuildStream() {
@@ -889,7 +888,7 @@ QtObject {
                 days.push(current)
             }
             current.bookings.push(b)
-            current.sum += b.amount_cents
+            current.sum += (b.shown_cents !== null && b.shown_cents !== undefined) ? b.shown_cents : b.amount_cents
         }
         dayGroups = days
         const items = []
@@ -2546,7 +2545,10 @@ QtObject {
         } else if (step.Finished) {
             const s = step.Finished.summary
             // what the bank would not give is no success (#1627)
-            logSync(connection.id, s.warnings.length > 0 ? "Partial" : "Ok", s.warnings.concat(s.hints).join(" / "), s.transactions_imported, syncLogSource(connection.id))
+            logSync(connection.id, s.warnings.length > 0 ? "Partial" : "Ok",
+                    connection.connector === "TradeRepublic" ? syncLogMessage(s) : s.warnings.concat(s.hints).join(" / "),
+                    s.transactions_imported, syncLogSource(connection.id))
+            setHistoryIncomplete(connection.id, s.history_incomplete ? { remaining: s.history_remaining, total: s.history_total } : null)
             activeChallenge = null
             syncingConnectionID = null
             activeSession = null
@@ -2567,7 +2569,7 @@ QtObject {
             } else {
                 // scheduled syncs only speak up when something changed
                 if (quietSyncConnectionID !== connection.id || s.transactions_imported > 0 || s.new_accounts.length || s.revoked_accounts.length) {
-                    toast = syncNotice(connection, s)
+                    toast = syncNotice(connection, s) + historyNote(s)
                     if (s.postbox_documents > 0) toast += " · " + postboxNote(s, connection)
                 }
                 if (s.postbox_documents > 0) documentsVersion++
@@ -2591,6 +2593,61 @@ QtObject {
             if (id === undefined || accountSelectionConnection !== null) return
             accountSelectionConnection = connections.find(c => c.id === id) || null
         }, () => {})
+    }
+    // MARK: Trade Republic history in stages
+    /// Connections whose last sync read only part of the history: id → { remaining, total }.
+    property var historyIncomplete: ({})
+    function setHistoryIncomplete(id, progress) {
+        const x = Object.assign({}, historyIncomplete)
+        if (progress) x[id] = progress
+        else delete x[id]
+        historyIncomplete = x
+    }
+    /// HistoryProgress.fraction: 0…1 of the timeline already read; 0 when the total is unknown.
+    function historyFraction(p) { return p.total > 0 ? Math.min(1, Math.max(0, (p.total - p.remaining) / p.total)) : 0 }
+    /// HistoryProgress.text: "noch ca. 600 von 2.900 Trades", empty when the total is unknown.
+    function historyProgressText(p) {
+        return p.total > 0 ? qsTr("noch ca. %1 von %2 Trades").arg(Fmt.count(p.remaining)).arg(Fmt.count(p.total)) : ""
+    }
+    /// Toast suffix after a sync that left history for the next one.
+    function historyNote(s) {
+        if (!s.history_incomplete) return ""
+        const progress = historyProgressText({ remaining: s.history_remaining, total: s.history_total })
+        return " · " + qsTr("Historie noch nicht vollständig – bitte noch einmal abrufen") + (progress ? " (" + progress + ")" : "")
+    }
+    /// SyncLog.syncLogMessage: the bookings, then what else the sync delivered; zero counts stay out.
+    function syncLogMessage(s) {
+        const parts = [s.transactions_imported === 0 ? qsTr("Keine neuen Buchungen") : qsTr("%1 neue Buchungen").arg(s.transactions_imported)]
+        if (s.documents_imported > 0) parts.push(qsTr("%1 neue Dokumente").arg(s.documents_imported))
+        if (s.security_transactions > 0) parts.push(qsTr("%1 Wertpapiergeschäfte").arg(s.security_transactions))
+        if (s.holdings > 0) parts.push(qsTr("%1 Positionen").arg(s.holdings))
+        // the log must show why no document came: the retrieval is switched off for this login
+        if (s.documents_off) parts.push(qsTr("Dokumentenabruf aus"))
+        if (s.history_incomplete) {
+            const progress = historyProgressText({ remaining: s.history_remaining, total: s.history_total })
+            parts.push(qsTr("Historie noch nicht vollständig") + (progress ? " (" + progress + ")" : ""))
+        }
+        return parts.concat(s.warnings, s.hints).join(" · ")
+    }
+    /// „Historie neu aufbauen“: the next syncs read bookings, activities and missing documents again.
+    function resetTradeRepublicHistory(id) {
+        if (syncingConnectionID !== null) return
+        const generation = vaultGeneration
+        // bound to the vault confirmed in: a switch before the worker runs refuses the reset
+        const identity = run(() => core("refund_vault_identity"))
+        if (identity === undefined) return
+        coreAsync("reset_trade_republic_history", { connection_id: id, vault_identity: identity }, () => {
+            if (generation !== vaultGeneration) return
+            const message = qsTr("Historie wird neu aufgebaut")
+            setHistoryIncomplete(id, { remaining: 0, total: 0 })
+            toast = message
+            logSync(id, "Ok", message, 0, "Manual")
+        }, err => {
+            if (generation !== vaultGeneration) return
+            const message = parseCoreError(err).message
+            toast = message
+            logSync(id, "Error", message, 0, "Manual")
+        })
     }
     function syncNotice(connection, s) {
         const parts = [qsTr("%1: %2 neue Buchungen, %3 kategorisiert").arg(connection.display_name).arg(s.transactions_imported).arg(s.transactions_categorized)]
@@ -3128,7 +3185,7 @@ QtObject {
     property int loanGeneration: 0
     function indexLoanLinks(links) {
         const m = {}
-        for (const l of links) if (m[l.transaction_id] === undefined) m[l.transaction_id] = l
+        for (const l of links) if (!l.part_uuid && m[l.transaction_id] === undefined) m[l.transaction_id] = l
         return m
     }
     /// Off the GUI thread (both calls walk every loan's bookings); the last call wins.
@@ -3159,6 +3216,16 @@ QtObject {
     function loanLink(b) { return b ? (loanLinks[b.id] || null) : null }
     /// "Darlehen zuordnen" applies: no loan booking, and an outflow or already linked (#429).
     function loanAssignable(b) { return !!b && b.account_kind !== "Loan" && !(b.split_count > 0) && (b.amount_cents < 0 || loanLink(b) !== null) }
+    /// "Darlehen zuordnen" on one part of a split booking (#2345): no loan booking, and an
+    /// outflow or already linked.
+    function partLoanAssignable(part, b) {
+        return !!b && !!part && b.account_kind !== "Loan" && !!part.uuid
+            && (part.amount_cents < 0 || (part.loan_account_id !== null && part.loan_account_id !== undefined))
+    }
+    /// Whether any part of `b` is currently linked to a manual loan (#2345).
+    function hasPartLoanLinks(b) {
+        return !!b && Array.isArray(b.parts) && b.parts.some(p => p.loan_account_id !== null && p.loan_account_id !== undefined)
+    }
     /// Why `b` can't be split, or "" (#1662): the core refuses the same.
     function splitBlockReason(b) {
         if (!b) return ""
@@ -3176,6 +3243,29 @@ QtObject {
         UndoManager.register(qsTr("Darlehenszuordnung"), () => assignLoan(previous, b))
         const name = b.merchant.name === "" ? b.counterparty : b.merchant.name
         const loan = loanId !== null ? manualLoan(loanId) : null
+        toast = loan ? qsTr("„%1“ dem Darlehen „%2“ zugeordnet").arg(name).arg(loan.setup.name)
+                     : qsTr("Zuordnung von „%1“ aufgehoben").arg(name)
+        reloadAccounts(); reloadLoansNow(); reloadBookings()
+    }
+    /// Links (or with `null` unlinks) one part of a split booking (#2345); undoable via Bearbeiten › Rückgängig.
+    function assignPartLoan(loanId, part, b) {
+        if (!b || !part || !part.uuid) return
+        const previous = (part.loan_account_id !== null && part.loan_account_id !== undefined) ? part.loan_account_id : null
+        if (previous === loanId) return
+        if (run(() => { core("set_split_part_loan", { transaction_id: b.id, part_uuid: part.uuid, loan_account_id: loanId }); return true }) === undefined) return
+        const updated = Object.assign({}, part, { loan_account_id: loanId })
+        UndoManager.register(qsTr("Darlehenszuordnung"), () => assignPartLoan(previous, updated, b))
+        const loan = loanId !== null ? manualLoan(loanId) : null
+        // update the loaded row and the sticky inspector copy right away, as on macOS: a booking
+        // that left the list comes back from the sticky copy on the reload below
+        const patched = x => x && x.id === b.id ? Object.assign({}, x, {
+            parts: x.parts.map(p => p.uuid !== part.uuid ? p
+                : Object.assign({}, p, { loan_account_id: loanId, loan_account_name: loan ? loan.setup.name : "" }))
+        }) : x
+        if (stickyBooking !== null) stickyBooking = patched(stickyBooking)
+        if (bookings.some(x => x.id === b.id)) { bookings = bookings.map(patched); rebuildStream() }
+        const fallback = b.merchant.name === "" ? b.counterparty : b.merchant.name
+        const name = part.category_name ? part.category_name : (part.note ? part.note : fallback)
         toast = loan ? qsTr("„%1“ dem Darlehen „%2“ zugeordnet").arg(name).arg(loan.setup.name)
                      : qsTr("Zuordnung von „%1“ aufgehoben").arg(name)
         reloadAccounts(); reloadLoansNow(); reloadBookings()
@@ -3685,6 +3775,11 @@ QtObject {
     function setAccountOwner(id, owner) {
         if (run(() => { core("set_account_owner", { account_id: id, owner: owner }); return true })) { reloadAccounts(); return true } else return false
     }
+    /// AccountGroupsModel.swift › saveAccountEdits › setAccountIban (#2607): the IBAN typed in for an
+    /// account the bank delivers without one (`iban_editable`); empty clears it.
+    function setAccountIban(id, iban) {
+        if (run(() => { core("set_account_iban", { account_id: id, iban: iban }); return true })) { reloadAccounts(); return true } else return false
+    }
     /// AppModel.swift › setAccountNote: empty clears it; synced like the name (#980).
     function setAccountNote(id, note) {
         if (run(() => { core("set_account_note", { account_id: id, note: note }); return true })) { reloadAccounts(); return true } else return false
@@ -4005,6 +4100,7 @@ QtObject {
                      { transaction_id: b.id, category_id: categoryID })
         })
         reloadAccounts(); reloadCategories(); reloadBookings(); reloadPlanning()
+        if (categoryID !== null && list.some(b => b.split_count > 0)) reloadLoans()
         // rule counts and the investment dashboard (Swift: rulesStale / dashboardStale)
         if (showRuleEditor) reloadRules()
         if (scope === "Investments") reloadDashboard()
@@ -5335,7 +5431,7 @@ QtObject {
             ListFilters.clearAmount()
             MerchantFocus.sidebarChanged()
             searchTimer.stop()
-        } else if (["documents", "wealth", "planned", "directDebits"].includes(sidebarSelection) || DepotState.presentation !== "bookings") {
+        } else if (["documents", "wealth", "planned", "directDebits", "subscriptions"].includes(sidebarSelection) || DepotState.presentation !== "bookings") {
             sidebarSelection = "all"
         }
         revealTimer.bookingID = id
@@ -5420,6 +5516,7 @@ QtObject {
         case "vermoegen-sachwerte": sidebarSelection = "wealth"; wealthScope = "tangibles"; break
         case "geplant": case "planned": sidebarSelection = "planned"; break
         case "lastschriften": case "debits": sidebarSelection = "directDebits"; break
+        case "abos": case "subscriptions": sidebarSelection = "subscriptions"; break
         }
         const q = launchValue("--select")
         const account = q ? allAccounts.find(a => a.name.toLowerCase().includes(q)) : null

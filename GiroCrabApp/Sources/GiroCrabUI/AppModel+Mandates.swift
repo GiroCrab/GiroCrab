@@ -16,22 +16,26 @@ extension AppModel {
         debitAccounts.first { $0.id == mandateAccountID } ?? debitAccounts.first
     }
 
-    func reloadMandates() async {
+    /// `false` when the vault read failed or the result is stale (another account or version):
+    /// `creditorID` then still belongs to the previous load.
+    @discardableResult
+    func reloadMandates() async -> Bool {
         guard let acc = effectiveMandateAccount?.id else {
             mandates = []; creditorID = ""
-            return
+            return true
         }
         let version = mandatesVersion
         guard let r = try? await vaultOffMain({ v in
             (try v.listMandates(accountId: acc), try v.creditorId(accountId: acc), try v.suggestedCreditorId(),
              try v.openMandateReturns(accountId: acc))
-        }) else { return }
-        guard acc == effectiveMandateAccount?.id, version == mandatesVersion else { return }
+        }) else { return false }
+        guard acc == effectiveMandateAccount?.id, version == mandatesVersion else { return false }
         mandates = r.0
         creditorID = r.1
         suggestedCreditorID = r.2
         openMandateReturns = r.3
         if let s = selectedMandateID, !mandates.contains(where: { $0.id == s }) { selectedMandateID = nil }
+        return true
     }
 
     /// Open returns of one mandate, newest first.

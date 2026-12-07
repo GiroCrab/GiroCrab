@@ -330,5 +330,8 @@
   "PDF wird erstellt …": "Creating the PDF …",
   "Summen gefiltert – %1": "Totals filtered – %1",
   "Steuererstattung": "Tax refund",
-  "Buchungen werden geladen …": "Loading transactions…"
+  "Buchungen werden geladen …": "Loading transactions…",
+  "Markiere eine Serie unter „Wiederkehrende Buchungen“ über ihr Menü als Abo.": "Mark a series under “Recurring Transactions” as a subscription from its menu.",
+  "noch ca. %1 von %2 Trades": "about %1 of %2 trades left",
+  "Verlängerung": "Renewal"
 }

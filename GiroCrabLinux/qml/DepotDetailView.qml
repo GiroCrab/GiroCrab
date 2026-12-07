@@ -123,6 +123,38 @@ AssetAccountFrame {
         ]
     }
 
+    // MARK: historyBanner
+    // The last sync read only part of the history: said in the depot itself, with the way on.
+    Rectangle {
+        id: historyBanner
+        readonly property var connection: dv.account ? AppModel.connections.find(x => x.id === dv.account.connection_id) || null : null
+        readonly property var progress: connection ? AppModel.historyIncomplete[connection.id] || null : null
+        visible: progress !== null
+        Layout.fillWidth: true
+        implicitHeight: bannerRow.implicitHeight + 20
+        radius: 10
+        color: Qt.alpha(Theme.warning, 0.12)
+        RowLayout {
+            id: bannerRow
+            anchors { fill: parent; margins: 10 }
+            spacing: 10
+            SFIcon { symbol: "clock.arrow.circlepath"; color: Theme.warning; Layout.alignment: Qt.AlignTop }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Text { text: qsTr("Historie noch nicht vollständig. Der nächste Abruf setzt sie fort."); font.pixelSize: Theme.callout; color: Theme.text
+                       wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                ProgressBar { visible: historyBanner.progress !== null && historyBanner.progress.total > 0; Layout.fillWidth: true
+                              from: 0; to: 1; value: historyBanner.progress ? AppModel.historyFraction(historyBanner.progress) : 0 }
+                Text { visible: historyBanner.progress !== null && historyBanner.progress.total > 0
+                       text: historyBanner.progress ? AppModel.historyProgressText(historyBanner.progress) : ""
+                       font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.secondary }
+            }
+            Button { text: qsTr("Weiter abrufen"); enabled: AppModel.syncingConnectionID === null
+                     onClicked: AppModel.requestSync(historyBanner.connection) }
+        }
+    }
+
     // MARK: four figures
     DepotMetricGrid {
         visible: dv.loaded
@@ -192,6 +224,10 @@ AssetAccountFrame {
         onCopyAll: AppModel.copyToClipboard(dv.positions.map(p => DepotMetrics.clipboardLine(p.holding, dv.currency)).join("\n"))
         historyAvailable: p => !!dv.heldHistory[p.id]
         onHistoryRequested: p => { const v = dv.heldHistory[p.id]; if (v) dv.openHistory(v) }
+        // DepotDetailView.swift: the single depot lets the purchase price be set (#1987)
+        purchasePriceEdit: p => purchaseSheet.show({ accountId: dv.account.id, isin: p.holding.isin, wkn: p.holding.wkn,
+                                                     name: p.displayName, currency: dv.currency,
+                                                     currentCents: p.holding.purchase_price_cents })
     }
     readonly property var shownSold: loaded ? soldPositions.filter(v => matchesSold(v, DepotState.query)) : []
     SoldPositionsSection {
@@ -204,6 +240,7 @@ AssetAccountFrame {
         request: dv.historyRequest
         onDismissed: dv.historyRequest = null
     }
+    PurchasePriceSheet { id: purchaseSheet; onSaved: dv.reload() }
 
     // activities
     DepotActivitiesView {

@@ -275,7 +275,20 @@ Sheet {
                 Text { text: Fmt.medium(modelData.booking_date); font.pixelSize: Theme.callout; font.features: { "tnum": 1 }; color: Theme.secondary }
                 Text { text: modelData.merchant.name === "" ? modelData.counterparty : modelData.merchant.name
                        font.pixelSize: Theme.callout; color: Theme.text; elide: Text.ElideRight; Layout.fillWidth: true; Sensitive {} }
-                Text { text: Fmt.money(modelData.amount_cents); font.pixelSize: Theme.callout; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
+                ColumnLayout {
+                    spacing: 1
+                    Text {
+                        Layout.alignment: Qt.AlignRight
+                        text: Fmt.money(modelData.shown_cents !== null && modelData.shown_cents !== undefined ? modelData.shown_cents : modelData.amount_cents, modelData.currency)
+                        font.pixelSize: Theme.callout; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true }
+                    }
+                    Text {
+                        Layout.alignment: Qt.AlignRight
+                        visible: modelData.shown_cents !== null && modelData.shown_cents !== undefined
+                        text: qsTr("von %1").arg(Fmt.money(modelData.amount_cents, modelData.currency))
+                        font.pixelSize: Theme.caption2; font.features: { "tnum": 1 }; color: Theme.tertiary; Sensitive { amounts: true }
+                    }
+                }
             }
         }
         Text {

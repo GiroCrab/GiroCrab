@@ -8,6 +8,13 @@ use std::io;
 use std::os::unix::io::{AsRawFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 
+/// Runs `f` when the process exits normally (`exit`, the end of `main`, the macOS
+/// app's quit), not on a crash or a kill.
+pub(crate) fn at_exit(f: extern "C" fn()) {
+    // SAFETY: registers a plain function pointer; libc keeps it for the whole process.
+    unsafe { libc::atexit(f) };
+}
+
 /// The real user ID of this process.
 pub(crate) fn getuid() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.
@@ -77,5 +84,31 @@ pub(crate) fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     {
         let _ = fd;
         Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::vault::Vault;
+
+    /// #2670: quitting the app does not drop its vault; the exit handler removes the file.
+    /// Here, not in `vault.rs`: it calls a function new in #2670, and fix-proof rebuilds
+    /// a test file that does not build on the base without its tests.
+    #[test]
+    fn exit_handler_removes_lock_file_of_open_vault() {
+        let dir = crate::test_support::TempDir::new("gc-vault-lock-exit");
+        let path: String = dir.join("own.girocrab").to_string_lossy().into();
+        let lock_file = dir.join("own.girocrab.lock");
+
+        let vault = Vault::open(path, vec![7u8; 32]).unwrap();
+        assert!(lock_file.exists());
+        // only this test's file: the vault lock tests run in parallel
+        let canonical = std::fs::canonicalize(&lock_file).unwrap();
+        crate::vault::remove_held_lock_files_where(|p| p == canonical);
+        assert!(
+            !lock_file.exists(),
+            "exit handler must remove the lock file"
+        );
+        drop(vault);
     }
 }

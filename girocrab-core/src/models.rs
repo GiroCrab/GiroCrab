@@ -444,6 +444,11 @@ pub struct Account {
     pub bank_name: String,
     pub owner: String,
     pub iban: String,
+    /// The user may enter or change the IBAN (`Vault::set_account_iban`, #2607): the bank
+    /// delivered none, or the stored one was typed in. A bank's IBAN stays as it is.
+    #[uniffi(default = false)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub iban_editable: bool,
     pub account_number: String,
     pub currency: String,
     pub kind: AccountKind,
@@ -462,6 +467,11 @@ pub struct Account {
     #[uniffi(default = None)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub credit_limit_cents: Option<i64>,
+    /// What the bank says is still available on the card (cents), `None` = it did not say (#2626).
+    /// It already deducts pending payments, which the balance does not.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub available_credit_cents: Option<i64>,
     /// User-defined group ("Nach Gruppe" view); `None` = "Ohne Gruppe".
     pub user_group_uuid: Option<String>,
     /// The account's own switch for the overall money totals (#337): whether
@@ -827,6 +837,9 @@ pub struct Booking {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BookingPart {
+    #[uniffi(default = "")]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub uuid: String,
     pub category_id: Option<i64>,
     /// "" = no category.
     pub category_name: String,
@@ -834,6 +847,18 @@ pub struct BookingPart {
     pub category_symbol: String,
     pub amount_cents: i64,
     pub note: String,
+    /// Manual loan account this part is linked to (#2345), if any.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub loan_account_id: Option<i64>,
+    /// Name of the linked manual loan account ("" if none).
+    #[uniffi(default = "")]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub loan_account_name: String,
+    /// "Oberkategorie › Unterkategorie" of the part's category (#2528); "" = no category.
+    #[uniffi(default = "")]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub category_path: String,
 }
 
 /// Serde default of `Booking::refund_marker` (JSON front ends): no refund link.

@@ -17,7 +17,7 @@ Rectangle {
     onBChanged: if (b !== null) cardBooking = b
     /// The single-booking cards are shown, so their layout can be edited.
     /// BookingDetailView.swift: „Geplant“ and „Lastschriften“ show their own inspector instead of the booking cards.
-    readonly property bool bookingPage: AppModel.sidebarSelection !== "planned" && AppModel.sidebarSelection !== "directDebits"
+    readonly property bool bookingPage: ["planned", "directDebits", "subscriptions"].indexOf(AppModel.sidebarSelection) < 0
     readonly property bool showsBookingCards: bookingPage
                                               && !AppModel.isMultiSelection && b !== null
     /// `--demo-inspector-edit` (LaunchOptions.swift) opens the edit mode, for screenshots.
@@ -55,6 +55,7 @@ Rectangle {
     property Component rawDataCard: Component { RawDataCard { booking: inspector.cardBooking } }
     property Component plannedInspector: Component { PlannedInspector {} }
     property Component mandateInspector: Component { MandateInspector {} }
+    property Component subscriptionInspector: Component { SubscriptionInspector {} }
     function cardComponent(section, placeholderWhenEmpty) {
         switch (section) {
         case "refunds": return refundCard
@@ -154,7 +155,8 @@ Rectangle {
                 active: !inspector.bookingPage
                 visible: active
                 Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
-                sourceComponent: AppModel.sidebarSelection === "planned" ? plannedInspector : mandateInspector
+                sourceComponent: AppModel.sidebarSelection === "planned" ? plannedInspector
+                               : AppModel.sidebarSelection === "subscriptions" ? subscriptionInspector : mandateInspector
             }
             Item { implicitHeight: 2 }
         }

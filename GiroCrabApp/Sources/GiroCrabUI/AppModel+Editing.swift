@@ -85,13 +85,15 @@ extension AppModel {
             // Partly written: show the database state as before (synchronous).
             errorMessage = describe(error)
             reloadAfterCategoryChange()
+            if !split.isEmpty { reloadLoans() }
             return
         }
         if split.isEmpty {
             showCategory(categoryID, on: Set(bookingIDs))
         } else {
-            // the parts are gone: the rows need the real data, not only the new category
+            // the parts are gone: the rows need the real data, and any part loan links went too (#2345)
             reloadAfterCategoryChange()
+            reloadLoans()
         }
         // Merchant histories count categories: keep the shown one until the new one is in.
         refreshSelectedBookingHistory()
@@ -119,7 +121,7 @@ extension AppModel {
 
     /// Shows an edit on the loaded rows (and a sticky inspector booking) before the background
     /// refresh brings the real data; derived fields (merchant, flow) follow from the refresh.
-    private func patchLoadedRows(_ ids: Set<Booking.ID>, _ change: (inout Booking) -> Void) {
+    func patchLoadedRows(_ ids: Set<Booking.ID>, _ change: (inout Booking) -> Void) {
         var rows = bookings
         var touched = false
         for i in rows.indices where ids.contains(rows[i].id) { change(&rows[i]); touched = true }
@@ -153,6 +155,7 @@ extension AppModel {
         let (from, to) = periodRange
         let sums = categorySumsRequest
         let uncategorizedQuery = uncategorizedCountFilter(sums)
+        let pillQuery = uncategorizedPillFilter
         let listHasFlow = filter.listHasFlow || kpiFollowsList
         categoryRefreshTask = Task { [weak self] in
             do {
@@ -174,6 +177,7 @@ extension AppModel {
                         flow: flow,
                         categories: try vault.categorySums(sums),
                         uncategorized: Int(try vault.countTransactions(filter: uncategorizedQuery)),
+                        pill: try Self.countUncategorizedPill(vault, pillQuery),
                         groups: try vault.listAccountGroups(),
                         userGroups: try vault.listUserGroups()
                     )
@@ -203,6 +207,7 @@ extension AppModel {
                        currentCountFilter.excludeArchivedAccounts == uncategorizedQuery.excludeArchivedAccounts {
                         self.uncategorizedFilteredCount = r.uncategorized
                     }
+                    if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = r.pill }
                     self.categoryTree = Self.buildTree(r.categories)
                     // the edit may have put a booking of the filter into another category
                     self.loadScopeCategories()
@@ -221,6 +226,7 @@ extension AppModel {
         let flow: SelectionFlow
         let categories: [GiroCrabCore.Category]
         let uncategorized: Int?
+        let pill: (filter: BookingFilter, count: Int)?
         let groups: [AccountGroup]
         let userGroups: [UserGroup]
     }
@@ -554,6 +560,9 @@ extension AppModel {
     func categoryPath(_ id: Int64?) -> String? {
         id.flatMap { id in categories.first { $0.id == id }?.path }
     }
+
+    /// "Kategorien bearbeiten …": the category editor as a sheet of the main window (#2596).
+    func openCategoryManager() { showCategoryManager = true }
 
     func deleteCategory(_ id: Int64) {
         guard let vault else { return }

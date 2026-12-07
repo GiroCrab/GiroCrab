@@ -1,0 +1,8 @@
+# The Rust version for every build: rustup locally, CI, release builds, and the Nix shell (flake.nix).
+# Not Flatpak: its manifest builds with the SDK's rust-stable extension.
+# Raise it on purpose in its own PR (channel here, then clippy + tests); `nix flake update rust-overlay`
+# when flake.lock does not know the new version yet.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

@@ -10,6 +10,11 @@ extension AppModel {
         return isTangible(accountId) ? .tangible : .securities
     }
 
+    /// Booking lists (including savings plans) and recurring-payment lists use the shared inspector.
+    var showsBookingInspector: Bool {
+        mainColumn.hasInspector && presentation == .bookings
+    }
+
     /// How the shown selection is presented: bookings, a securities depot or a Sachwerte account.
     var presentation: AccountPresentation {
         guard case .account(let id)? = shownSelection else { return .bookings }

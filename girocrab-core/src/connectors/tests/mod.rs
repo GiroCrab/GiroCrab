@@ -337,6 +337,101 @@ fn store_fetch_keeps_no_purchase_price_when_stored_rows_disagree_or_currency_cha
 }
 
 #[test]
+fn refreshes_only_unedited_transfer_status_purposes() {
+    let dir = crate::test_support::TempDir::new("girocrab-tr-transfer-purpose");
+    let vault = Vault::open(dir.join("v.db").to_string_lossy().into_owned(), vec![7; 32]).unwrap();
+    let kind = ConnectorKind::TradeRepublic;
+    let connection = vault
+        .add_bank_connection(kind, String::new(), "synthetic-login".into())
+        .unwrap();
+    let fetch = |purposes: [&str; 4]| FetchResult {
+        accounts: vec![RemoteAccount {
+            external_ref: "tr:cash".into(),
+            name: "Testkonto".into(),
+            kind: AccountKind::Checking,
+            currency: "EUR".into(),
+            balance_date: "2026-12-05".into(),
+            iban: String::new(),
+            owner: String::new(),
+            account_number: String::new(),
+            balance_cents: 0,
+        }],
+        transactions: purposes
+            .into_iter()
+            .enumerate()
+            .map(|(index, purpose)| RemoteTransaction {
+                account_ref: "tr:cash".into(),
+                external_id: format!("synthetic-transfer-{index}"),
+                booking_date: "2026-12-05".into(),
+                value_date: "2026-12-05".into(),
+                amount_cents: -4000 - index as i64,
+                currency: "EUR".into(),
+                counterparty: "Test Gegenpartei".into(),
+                purpose: purpose.into(),
+                booking_text: "Gesendet".into(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    store_fetch(
+        &vault,
+        kind,
+        connection,
+        fetch(["Gesendet", "Gesendet", "Vorhandener Zweck", "Gesendet"]),
+    )
+    .unwrap();
+    vault
+        .db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET text_ms = 1, note = 'Eigene Notiz'
+         WHERE external_id = 'synthetic-transfer-1'",
+            [],
+        )
+        .unwrap();
+    let rows = || {
+        let db = vault.db().unwrap();
+        let mut query = db
+            .prepare(
+                "SELECT id, purpose, note FROM transactions
+             WHERE deleted_ms IS NULL ORDER BY external_id",
+            )
+            .unwrap();
+        query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    let before = rows();
+    for _ in 0..2 {
+        let summary = store_fetch(
+            &vault,
+            kind,
+            connection,
+            fetch([
+                "Rechnung Test 2588",
+                "Banktext",
+                "Anderer Banktext",
+                "Gesendet",
+            ]),
+        )
+        .unwrap();
+        assert_eq!(summary.transactions_imported, 0);
+    }
+    let mut expected = before;
+    expected[0].1 = "Rechnung Test 2588".into();
+    assert_eq!(rows(), expected);
+}
+
+#[test]
 fn history_bookings_arrive_checked_and_stored_documents_get_linked() {
     let p_dir = crate::test_support::TempDir::new("girocrab-history-docs");
     let p = p_dir.join("v.db");
@@ -1347,6 +1442,65 @@ fn a_derived_card_balance_drops_the_removed_legacy_holds() {
     std::fs::remove_file(path).ok();
 }
 
+/// #2626: the amount the bank reports as available is stored per account with the fetch's
+/// balance. A fetch without it clears the old figure, which would no longer match the balance.
+#[test]
+fn the_available_amount_of_the_bank_follows_each_fetch() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::FinTsGeneric, String::new(), "u".into())
+        .unwrap();
+    let account = |external_ref: &str| RemoteAccount {
+        external_ref: external_ref.into(),
+        name: format!("Karte {}", external_ref.to_uppercase()),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::CreditCard,
+        balance_cents: -123_45,
+        balance_date: "2026-11-29".into(),
+    };
+    let fetch = |available: Vec<(String, i64)>| FetchResult {
+        accounts: vec![account("f:a"), account("f:b")],
+        balances_reported: vec!["f:a".into(), "f:b".into()],
+        available_credits: available,
+        ..Default::default()
+    };
+    // read back through the account listing, the way the apps see it
+    let list = |v: &Vault| {
+        let accounts = v.list_accounts().unwrap();
+        ["Karte F:A", "Karte F:B"].map(|name| {
+            accounts
+                .iter()
+                .find(|a| a.name == name)
+                .unwrap()
+                .available_credit_cents
+        })
+    };
+    // only the first card is given a figure; 0 and negative values are real ones
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(vec![("f:a".into(), 2_371_55)]),
+    )
+    .unwrap();
+    assert_eq!(list(&v), [Some(2_371_55), None]);
+    store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        conn,
+        fetch(vec![("f:a".into(), 0), ("f:b".into(), -10_50)]),
+    )
+    .unwrap();
+    assert_eq!(list(&v), [Some(0), Some(-10_50)]);
+    // not delivered this time: both figures go
+    store_fetch(&v, ConnectorKind::FinTsGeneric, conn, fetch(vec![])).unwrap();
+    assert_eq!(list(&v), [None, None]);
+    std::fs::remove_file(path).ok();
+}
+
 /// #2155: an old hold stored as a booking is looked for from the first day the card
 /// request covered, not only from the earliest booking the bank reported.
 #[test]
@@ -2174,6 +2328,59 @@ fn an_owner_the_user_cleared_is_not_refilled_by_a_fetch() {
     fetch("U", "Erika Mustermann");
     assert_eq!(owner_of("C").1, "");
     assert_eq!(owner_of("U").1, "Erika Mustermann");
+    std::fs::remove_file(path).ok();
+}
+
+/// #2607: the Trade Republic cash account comes without an IBAN. The one the user types
+/// in stays through the next fetch (which still reports none), so the account remains a
+/// target of an Umbuchung.
+#[test]
+fn a_typed_iban_of_the_trade_republic_cash_account_survives_the_next_fetch() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(
+            ConnectorKind::TradeRepublic,
+            String::new(),
+            "+4917012345678".into(),
+        )
+        .unwrap();
+    let fetch = || {
+        store_fetch(
+            &v,
+            ConnectorKind::TradeRepublic,
+            conn,
+            FetchResult {
+                accounts: vec![RemoteAccount {
+                    external_ref: "tr:cash".into(),
+                    name: "Verrechnungskonto".into(),
+                    owner: String::new(),
+                    iban: String::new(),
+                    account_number: String::new(),
+                    currency: "EUR".into(),
+                    kind: AccountKind::Checking,
+                    balance_cents: 0,
+                    balance_date: "2026-12-06".into(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    let cash = || {
+        v.list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.connection_id == Some(conn))
+            .unwrap()
+    };
+    fetch();
+    assert_eq!(cash().iban, "");
+    assert!(cash().iban_editable);
+    v.set_account_iban(cash().id, "DE02 1203 0000 0000 2020 51".into())
+        .unwrap();
+    fetch();
+    assert_eq!(cash().iban, "DE02120300000000202051");
+    assert!(cash().iban_editable, "a typed IBAN can be corrected");
     std::fs::remove_file(path).ok();
 }
 

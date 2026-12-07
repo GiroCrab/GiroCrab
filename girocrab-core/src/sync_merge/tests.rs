@@ -1297,6 +1297,56 @@ fn twin_merge_soft_deletes_the_bank_copy() {
 }
 
 #[test]
+fn twin_merge_keeps_a_rule_loan_link_the_moneymoney_row_is_excluded_from() {
+    let v = open(&temp_dir("twin-loan"), "a.db");
+    let csv = "Datum;Name;Verwendungszweck;Betrag;Kategorie;Notiz\n10.05.2026;REWE Markt;Einkauf;-12,50;;\n";
+    let acc = v
+        .import_moneymoney_data(csv.as_bytes().to_vec(), "t.csv".into(), None, true, true)
+        .unwrap()
+        .account_id;
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+         VALUES (?1, 'f1', '2026-05-10', -1250, 'REWE', 'Einkauf')",
+        [acc],
+    )
+    .unwrap();
+    let bank_id = db.last_insert_rowid();
+    // the loan rule matched the bank row; the user excluded the MoneyMoney row from that loan
+    db.execute(
+        "INSERT INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, 'rule')",
+        [bank_id, acc],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO loan_links(transaction_id, loan_account_id, source)
+         SELECT id, ?1, 'excluded' FROM transactions WHERE id != ?2",
+        [acc, bank_id],
+    )
+    .unwrap();
+    assert!(
+        !crate::importers::moneymoney_import::merge_synced_twin(
+            &db,
+            bank_id,
+            "2026-05-10",
+            -1250,
+            "",
+            "REWE",
+            "Einkauf"
+        )
+        .unwrap()
+    );
+    let live: i64 = db
+        .query_row(
+            "SELECT count(*) FROM transactions WHERE id = ?1 AND deleted_ms IS NULL",
+            [bank_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(live, 1);
+}
+
+#[test]
 fn revive_brings_back_cascade_bookings_but_not_individually_deleted_ones() {
     let v = open(&temp_dir("cascade"), "a.db");
     let c = v
@@ -4795,6 +4845,38 @@ fn moneymoney_twin_of_a_bank_account_is_folded_on_open() {
             )
         ),
         1
+    );
+}
+
+/// #2607 review: an IBAN typed into the bank account (the bank sends none) keeps
+/// the MoneyMoney account without IBAN its twin: number, kind and bookings decide.
+#[test]
+fn a_typed_iban_keeps_the_moneymoney_twin_a_twin() {
+    let dir = temp_dir("twin-typed-iban");
+    let v = open(&dir, "a.db");
+    let c = comdirect(&v);
+    let bank = giro(&v, c, "API1", &["mm-1", "mm-2", "b1"]);
+    giro(&v, c, MM_GIRO, &["mm-1", "mm-2", "mm-3"]);
+    exec(
+        &v,
+        &format!(
+            "UPDATE accounts SET iban = '';
+             UPDATE accounts SET iban = '{GIRO_IBAN}', iban_ms = 5 WHERE id = {bank};"
+        ),
+    );
+    drop(v);
+    let v = open(&dir, "a.db");
+    assert_eq!(
+        n(&v, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
+        1
+    );
+    assert_eq!(
+        text(
+            &v,
+            &format!("SELECT iban FROM accounts WHERE id = {bank} AND deleted_ms IS NULL")
+        ),
+        GIRO_IBAN,
+        "the bank account stays, with the IBAN"
     );
 }
 

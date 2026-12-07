@@ -344,6 +344,45 @@ impl Vault {
 
     /// Adds a bank login. Credentials (PIN/password) are *not* stored here;
     /// they are passed to `begin_sync` each time.
+    /// Legt einen Bankzugang mit Bankleitzahl an. Der Schlüssel ist dann `fints:<blz>`
+    /// statt nur `fints`, so wie ihn der MoneyMoney-Import und RAH10 schon schreiben
+    /// (`add_bank_connection_keyed`): zwei Banken mit demselben Anmeldenamen bleiben damit
+    /// zwei Zugänge, und `begin_sync` findet über `ConnectorKind::fints_blz` die FinTS-URL
+    /// des richtigen Instituts. Eine leere [bank_code] verhält sich wie
+    /// [add_bank_connection].
+    pub fn add_bank_connection_with_bank_code(
+        &self,
+        connector: ConnectorKind,
+        bank_code: String,
+        display_name: String,
+        login_name: String,
+    ) -> Result<i64, CoreError> {
+        if !crate::demo::is_magic_demo_login(&login_name) {
+            crate::banking_gate::check_connector(connector.as_str())?;
+        }
+        let code = bank_code.trim().to_string();
+        let (key, code) = if code.is_empty() {
+            (connector.as_str().to_string(), None)
+        } else {
+            (format!("fints:{code}"), Some(code))
+        };
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let (id, created) = Self::add_bank_connection_keyed(
+            &tx,
+            connector,
+            &key,
+            code.as_deref(),
+            display_name,
+            login_name,
+        )?;
+        if created {
+            crate::connectors::history::request_default(&tx, id)?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
     pub fn add_bank_connection(
         &self,
         connector: ConnectorKind,
@@ -565,7 +604,8 @@ impl Vault {
                     a.initial_balance_cents, g.uuid, {in_total},
                     a.color_hex, IFNULL(c.connector, ''), IFNULL(c.bank_code, ''), IFNULL(c.login_name, ''), a.external_ref,
                     a.archived_unix, a.access_revoked,
-                    o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix, a.credit_limit_cents
+                    o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix, a.credit_limit_cents, a.available_credit_cents,
+                    IFNULL(a.iban, '') = '' OR a.iban_ms > 0
              FROM accounts a LEFT JOIN bank_connections c ON c.id = a.connection_id
              LEFT JOIN user_groups g ON g.uuid = a.user_group_uuid AND g.deleted_ms IS NULL
              LEFT JOIN opening_balances o ON o.account_id = a.id
@@ -587,6 +627,7 @@ impl Vault {
                 bank_name: r.get(5)?,
                 owner: r.get(6)?,
                 iban: r.get(7)?,
+                iban_editable: r.get(37)?,
                 account_number: r.get(8)?,
                 currency: r.get(9)?,
                 kind: AccountKind::from_str(&r.get::<_, String>(10)?),
@@ -604,6 +645,7 @@ impl Vault {
                 user_group_uuid: r.get(19)?,
                 include_in_total: r.get(32)?,
                 credit_limit_cents: r.get::<_, Option<i64>>(35)?.filter(|c| *c > 0),
+                available_credit_cents: r.get(36)?,
                 in_total: r.get(20)?,
                 // filled in below for accounts without a chosen colour
                 color_hex: match r.get::<_, Option<String>>(21)? {
@@ -722,7 +764,8 @@ impl Vault {
 
     /// End-of-day balances for the last `days` days (oldest first), for the
     /// header chart. Empty `account_ids` = all EUR accounts. Computed backwards
-    /// from the current balance, so it is exact in cents.
+    /// from the current balance, so it is exact in cents. `days == 0` = the whole
+    /// history: from the day before the oldest booking of the chosen accounts (#2685).
     pub fn balance_history(
         &self,
         account_ids: Vec<i64>,
@@ -744,7 +787,32 @@ impl Vault {
         let mut balance: i64 = chosen.iter().map(|a| a.balance_cents).sum();
         let ids: Vec<i64> = chosen.iter().map(|a| a.id).collect();
         let today = crate::dates::today();
-        let start = today - crate::dates::days(days.max(1) as i64 - 1);
+        let days = if days == 0 {
+            let db = self.db()?;
+            let mut oldest: Option<String> = None;
+            for id in &ids {
+                let first: Option<String> = db.query_row(
+                    "SELECT MIN(booking_date) FROM transactions
+                      WHERE account_id = ?1 AND deleted_ms IS NULL",
+                    params![id],
+                    |r| r.get(0),
+                )?;
+                oldest = match (oldest, first) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+            }
+            // one extra point: the balance before the first booking
+            oldest
+                .as_deref()
+                .and_then(crate::dates::parse_iso)
+                .map_or(1, |d| {
+                    (crate::dates::days_between(d, today) + 2).clamp(1, i64::from(u32::MAX)) as u32
+                })
+        } else {
+            days
+        };
+        let start = today - crate::dates::days(days as i64 - 1);
         // Securities depots with a valuation history (`depot_values`) take their course from it;
         // the walk back over bookings is only for the other accounts, so nothing counts twice.
         let depot_series = crate::depot_values::series(&*self.db()?, &ids, start, today, true)?;
@@ -1047,6 +1115,61 @@ impl Vault {
         Ok(())
     }
 
+    /// Sets the IBAN of an account the bank delivers without one (#2607), e.g. the Trade
+    /// Republic cash account, so it can be the target of an Umbuchung and transfers to it
+    /// count as own. Empty clears it. Only while the account's IBAN is empty or was typed
+    /// in (`Account::iban_editable`): a bank's IBAN stays. Syncs like the owner: the newer
+    /// edit wins, the same IBAN again is no edit.
+    pub fn set_account_iban(&self, account_id: i64, iban: String) -> Result<(), CoreError> {
+        let iban = crate::iban::normalize_iban(&iban);
+        if !iban.is_empty() && !crate::iban::validate_iban(&iban) {
+            return Err(CoreError::invalid(tr("Die IBAN ist ungültig.")));
+        }
+        let db = self.db()?;
+        let editable: Option<bool> = db
+            .query_row(
+                "SELECT IFNULL(iban, '') = '' OR iban_ms > 0 FROM accounts
+                  WHERE id = ?1 AND deleted_ms IS NULL",
+                [account_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match editable {
+            None => Err(CoreError::NotFound {
+                what: trf("Konto {0}", &[&account_id]),
+            }),
+            Some(false) => Err(CoreError::invalid(tr(
+                "Die IBAN dieses Kontos kommt von der Bank und lässt sich nicht ändern.",
+            ))),
+            Some(true) => {
+                // two own accounts with one IBAN would make the Umbuchung target ambiguous;
+                // compared normalised: a bank's IBAN may hold other spaces (U+00A0)
+                let others: Vec<String> = db
+                    .prepare(
+                        "SELECT iban FROM accounts WHERE id <> ?1 AND deleted_ms IS NULL
+                            AND IFNULL(iban, '') <> ''",
+                    )?
+                    .query_map([account_id], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
+                if !iban.is_empty()
+                    && others
+                        .iter()
+                        .any(|o| crate::iban::normalize_iban(o) == iban)
+                {
+                    return Err(CoreError::invalid(tr(
+                        "Diese IBAN gehört schon zu einem anderen Konto.",
+                    )));
+                }
+                db.execute(
+                    "UPDATE accounts SET iban = ?1, iban_ms = max(iban_ms + 1, ?3)
+                      WHERE id = ?2 AND IFNULL(iban, '') IS NOT ?1",
+                    params![iban, account_id, crate::dates::now_ms()],
+                )?;
+                Ok(())
+            }
+        }
+    }
+
     /// Sets the account note (#512); empty clears it. Syncs like the name: the
     /// newer edit wins (#980), so saving an unchanged note keeps its stamp, and
     /// an edit is always newer than the note it replaces (a note from a device
@@ -1295,6 +1418,85 @@ mod kind_owner_tests {
         assert_eq!(a.owner, "Erika Muster");
         v.set_account_owner(id, String::new()).unwrap();
         assert!(v.set_account_kind(id + 999, AccountKind::Cash).is_err());
+        drop(v);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod bank_code_tests {
+    use super::*;
+
+    fn open(name: &str) -> (std::sync::Arc<Vault>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("gc-{}-{}", name, std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        (v, dir)
+    }
+
+    /// Zwei Banken mit demselben Anmeldenamen sind zwei Zugänge, solange die Bankleitzahl
+    /// mitgeht — der Schlüssel ist dann `fints:<blz>`. Vorher fielen beide auf `fints`
+    /// zusammen, und `begin_sync` fand über `ConnectorKind::fints_blz` keine FinTS-URL.
+    #[test]
+    fn same_login_with_different_bank_codes_stays_two_connections() {
+        let (v, dir) = open("bankcode-split");
+        let dkb = v
+            .add_bank_connection_with_bank_code(
+                ConnectorKind::FinTsGeneric,
+                "12030000".to_string(),
+                "DKB".to_string(),
+                "demo".to_string(),
+            )
+            .unwrap();
+        let ing = v
+            .add_bank_connection_with_bank_code(
+                ConnectorKind::FinTsGeneric,
+                "50010517".to_string(),
+                "ING".to_string(),
+                "demo".to_string(),
+            )
+            .unwrap();
+
+        assert_ne!(dkb, ing, "gleicher Login, andere BLZ: zwei Zugänge");
+        assert_eq!(2, v.list_bank_connections().unwrap().len());
+
+        // Dieselbe Bank noch einmal: derselbe Zugang, nichts doppelt.
+        let again = v
+            .add_bank_connection_with_bank_code(
+                ConnectorKind::FinTsGeneric,
+                "12030000".to_string(),
+                "DKB".to_string(),
+                "demo".to_string(),
+            )
+            .unwrap();
+        assert_eq!(dkb, again);
+        drop(v);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Ohne Bankleitzahl bleibt es beim bisherigen Verhalten (Schlüssel = Zugangsart).
+    #[test]
+    fn without_a_bank_code_the_old_key_is_used() {
+        let (v, dir) = open("bankcode-empty");
+        let plain = v
+            .add_bank_connection_with_bank_code(
+                ConnectorKind::FinTsGeneric,
+                String::new(),
+                "Testbank".to_string(),
+                "demo".to_string(),
+            )
+            .unwrap();
+        let same = v
+            .add_bank_connection(
+                ConnectorKind::FinTsGeneric,
+                "Testbank".to_string(),
+                "demo".to_string(),
+            )
+            .unwrap();
+        assert_eq!(
+            plain, same,
+            "leere BLZ verhält sich wie add_bank_connection"
+        );
         drop(v);
         let _ = std::fs::remove_dir_all(dir);
     }

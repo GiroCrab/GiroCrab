@@ -355,6 +355,12 @@ extension Account {
     /// The bank in the sidebar row (#1467): the user's label, else the bank name.
     var sidebarBankName: String { bankLabel ?? bankName }
 
+    /// Website domain of the account's institution for the logo in the sidebar (core: `institutions.rs`);
+    /// nil when the bank is not known.
+    var logoDomain: String? {
+        institutionDomain(connector: connector, kind: kind, iban: iban, bankName: bankName)
+    }
+
     /// The subtitle combines the chosen bank label with the distinction for namesakes.
     func sidebarSubtitle(distinction: String) -> String {
         [sidebarBankName, distinction].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -615,11 +621,19 @@ extension AppModel {
 
     /// „Sichern“ in Kontoeinstellungen: writes the fields that differ from `original`, the account
     /// when the sheet opened, so a value a sync brought in meanwhile is no edit (#980). One reload.
-    func saveAccountEdits(_ original: Account, name: String, owner: String, kind: AccountKind, note: String, bankLabel: String?) {
-        guard let vault else { return }
+    /// `iban`: the IBAN typed in for an account the bank delivers without one (#2607), nil = not offered.
+    /// Whether every edit was saved. The typed IBAN (#2607) goes first: when the core refuses it
+    /// (taken by another account), nothing else is written and the sheet keeps the draft.
+    @discardableResult
+    func saveAccountEdits(_ original: Account, name: String, owner: String, kind: AccountKind, note: String, bankLabel: String?, iban: String? = nil) -> Bool {
+        guard let vault else { return false }
         let id = original.id
         let kindChanged = kind != original.kind && !isOffline(id)
+        var saved = true
         do {
+            if let iban, iban.uppercased() != original.iban.filter({ !$0.isWhitespace }).uppercased() {
+                try vault.setAccountIban(accountId: id, iban: iban)
+            }
             if name != original.name.trimmingCharacters(in: .whitespaces) { try vault.renameAccount(accountId: id, name: name) }
             if owner != original.owner.trimmingCharacters(in: .whitespaces) { try vault.setAccountOwner(accountId: id, owner: owner) }
             if kindChanged { try vault.setAccountKind(accountId: id, kind: kind) }
@@ -627,9 +641,11 @@ extension AppModel {
             if bankLabel != original.bankLabel { try vault.setAccountBankLabel(accountId: id, label: bankLabel) }
         } catch {
             errorMessage = describe(error)
+            saved = false
         }
         // a new kind can change "Verfügbar" and its history (see `setAccountKind`)
         if kindChanged { afterGroupChange() } else { reloadAccounts() }
+        return saved
     }
 
     func renameAccount(_ accountId: Int64, to name: String) {

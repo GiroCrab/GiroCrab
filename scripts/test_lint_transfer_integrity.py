@@ -128,6 +128,36 @@ class LintTransferIntegrityTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("cannot fetch base", r.stderr)
 
+    def drift_base(self):
+        """The base moves on after the PR branched: a newer base commit names a payment field."""
+        self.git("checkout", "-q", "main")
+        (self.repo / "girocrab-core/src/drift.rs").write_text("let creditor_iban = 1;\n")
+        self.commit("base adds a payment field")
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "pr")
+
+    def test_base_drift_is_not_the_prs_change(self):
+        # #2519: only the PR's own diff counts, not commits that landed on the base later.
+        (self.repo / "girocrab-core/src/http.rs").write_text("fn timeout() {}\n")
+        self.commit("touch http only")
+        self.drift_base()
+        r = self.lint(GITHUB_BASE_REF="main", PR_BODY="")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_payment_pr_after_base_drift_still_needs_checklist(self):
+        self.touch_payment_path()
+        self.drift_base()
+        r = self.lint(GITHUB_BASE_REF="main", PR_BODY="")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("checklist item", r.stderr)
+
+    def test_no_common_history_with_base_fails(self):
+        self.git("checkout", "-q", "--orphan", "unrelated")
+        self.commit("unrelated history")
+        r = self.lint(GITHUB_BASE_REF="main", PR_BODY=TICKED)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no common history", r.stderr)
+
     def test_unanchored_ownerless_rule_fails_closed(self):
         # On GitHub a trailing `payment_input.rs` rule without owner would strip the owner
         # of girocrab-core/src/payment_input.rs; the earlier directory rule must not pass it.

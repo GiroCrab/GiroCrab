@@ -64,6 +64,13 @@ public struct AnimatedCrabLogoView: View {
     public var showBackgroundSquircle: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(macOS)
+    @Environment(\.controlActiveState) private var controlActiveState
+    private var windowActive: Bool { controlActiveState != .inactive }
+    #else
+    @Environment(\.scenePhase) private var scenePhase
+    private var windowActive: Bool { scenePhase == .active }
+    #endif
 
     // Animations-Zustände (normiert auf den 1024x1024 Canvas)
     @State private var hopOffsetY: CGFloat = 0
@@ -77,6 +84,10 @@ public struct AnimatedCrabLogoView: View {
     @State private var eyeScaleY: CGFloat = 1.0
     @State private var isReplaying: Bool = false
     @State private var idleTask: Task<Void, Never>?
+    /// Start of the current pause and the sum of all earlier pauses: the idle clock skips
+    /// them, so the crab resumes in the pose it stopped in instead of jumping.
+    @State private var pausedSince: Date?
+    @State private var pausedTotal: TimeInterval = 0
 
     public init(
         size: CGFloat = 160,
@@ -105,10 +116,33 @@ public struct AnimatedCrabLogoView: View {
         return (5 * sin(2 * .pi * t / 2.4), 3.5 * sin(2 * .pi * t / 3.1 + 1.3))
     }
 
+    /// Frame limit of the idle animation (slow sine movements need no display rate).
+    static let frameInterval: TimeInterval = 1.0 / 30.0
+
+    /// The time line stands still with "reduce motion" and while the window is not active
+    /// (app in the background): otherwise every display frame recomposes the crab with its
+    /// large shadows and keeps WindowServer busy (#2635).
+    static func isAnimationPaused(reduceMotion: Bool, windowActive: Bool) -> Bool {
+        reduceMotion || !windowActive
+    }
+
+    /// Animation time without the paused stretches (`pausedTotal` = their summed length).
+    static func clockDate(_ date: Date, pausedTotal: TimeInterval) -> Date {
+        date.addingTimeInterval(-pausedTotal)
+    }
+
+    private var isPaused: Bool {
+        Self.isAnimationPaused(reduceMotion: reduceMotion, windowActive: windowActive)
+    }
+
     public var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { context in
-            let wave = reduceMotion ? (claw: 0, card: 0) : Self.idleWave(at: context.date)
-            crab(hoverOffsetY: hoverOffset(at: context.date), idleClawDegrees: wave.claw, idleCardDegrees: wave.card)
+        TimelineView(.animation(
+            minimumInterval: Self.frameInterval,
+            paused: isPaused
+        )) { context in
+            let clock = Self.clockDate(context.date, pausedTotal: pausedTotal)
+            let wave = reduceMotion ? (claw: 0, card: 0) : Self.idleWave(at: clock)
+            crab(hoverOffsetY: hoverOffset(at: clock), idleClawDegrees: wave.claw, idleCardDegrees: wave.card)
         }
         .frame(width: size, height: size)
         .contentShape(Rectangle())
@@ -116,7 +150,16 @@ public struct AnimatedCrabLogoView: View {
             triggerCoinTossAndShimmer()
         }
         .onAppear {
+            if isPaused { pausedSince = Date() }
             startAnimations()
+        }
+        .onChange(of: isPaused) { _, paused in
+            if paused {
+                pausedSince = Date()
+            } else if let since = pausedSince {
+                pausedTotal += Date().timeIntervalSince(since)
+                pausedSince = nil
+            }
         }
         .onDisappear {
             idleTask?.cancel()

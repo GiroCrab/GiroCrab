@@ -190,6 +190,20 @@ depot_values(
   ab ihrem ersten Wert, bis heute oder bis zum Verkauf (`PositionHistorySheet`). Eine Reihe in anderer Währung wird in
   ihrer eigenen gezeigt.
 
+**Datenlage** (`Vault::depot_history_coverage(account_ids)`, `depot_values/coverage.rs`): welche Tage ein Depot und jede
+Position als Wert haben, als Abschnitte (`spans`) und Lücken (`gaps`), nicht als Tagespunkte. Reine Leseabfrage auf
+`depot_values` (Depotwert je Quelle), `depot_observations` (angenommene Tage, andere Währungen) und
+`positions::positions_with_days` (Positionen), ohne Schema. Je Depot: Abschnitte und Lücken je Quelle (`fetch`,
+`import`) und über beide zusammen, `assumed_days` (Datum = Abruftag), `overlap_days` (Tag in beiden Quellen),
+`foreign_currencies` (Werte in anderer Währung, nicht in der Summe), Positionen mit Verlauf (`held`, `sold`,
+`foreign_currency`) und gehaltene Positionen ohne Verlauf.
+- **Lückenregel** (nur im Kern): zwischen zwei Tagen mit Wert eine Folge fehlender Tage mit mindestens **2 Werktagen in
+  Folge**; ein Wochenende unterbricht die Folge nicht und zählt nicht. Krypto-Depots (Konto aus dem Krypto-Bestand oder
+  alle Positionen direkt gehalten): **jeder fehlende Kalendertag** (Krypto handelt täglich; Werte entstehen nur beim Aktualisieren der Kurse). Vor dem ersten und nach dem letzten Tag keine Lücke; ein letzter
+  Tag älter als drei Werktage (Krypto: Tage) setzt `stale`. Feiertage kennt die Regel nicht (sie zählen als Werktage).
+- Sonderfälle: ein bestätigter Wert 0 ist ein Tag (verkauft), eine unbestätigte 0 hinterlässt keinen; `date_assumed`
+  zählt als Tag und wird ausgewiesen; ein Depot ohne Beobachtungen ist `balance_only`.
+
 **Demo** (`--demo-seed`): Das Welt-Depot hat ein Jahr lückenloser Abruf-Werte mit Positionen und einer vor 60 Tagen
 verkauften Position, das Einzeltitel-Depot beginnt erst vor 120 Tagen (Teilsumme in der Summe), das Krypto-Depot hat
 Lücken von ein bis drei Tagen und eine ältere importierte Strecke, an deren Überlappung der Abruf gewinnt.

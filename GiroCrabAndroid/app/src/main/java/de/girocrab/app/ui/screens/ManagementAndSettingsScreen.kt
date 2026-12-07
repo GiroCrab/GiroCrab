@@ -1,6 +1,11 @@
 package de.girocrab.app.ui.screens
 
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -36,6 +42,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -50,16 +57,29 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.Announcement
 import de.girocrab.app.model.AppUiState
+import de.girocrab.app.model.BankConnection
+import de.girocrab.app.security.ChallengeKind
+import de.girocrab.app.security.SyncChallenge
+import de.girocrab.app.model.ConnectorKind
+import de.girocrab.app.model.Category
+import de.girocrab.app.model.CategoryRole
+import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.MatchKind
 import de.girocrab.app.model.Rule
 import de.girocrab.app.model.RuleField
+import de.girocrab.app.model.VaultState
 import java.time.format.DateTimeFormatter
 
 // ---------------------------------------------------------------------------------------------
@@ -95,6 +115,14 @@ data class BankConnectRequest(
     val fintsProductId: String?,
 )
 
+/** Der Kern-Connector zu einer Auswahl im Dialog; Sonderfälle vor der Zugangsart. */
+fun BankConnectRequest.connector(): ConnectorKind = when {
+    bank.name.equals("Trade Republic", true) -> ConnectorKind.TradeRepublic
+    bank.name.equals("comdirect", true) -> ConnectorKind.Comdirect
+    access == BankAccess.Psd2 -> ConnectorKind.EnableBanking
+    else -> ConnectorKind.FinTS
+}
+
 /**
  * Three steps: bank -> access -> setup. The FinTS product ID field only exists when the user
  * chose "Own ID" in settings; with the built-in ID it is never asked for (#789).
@@ -111,18 +139,19 @@ fun AddBankDialog(
     var bankName by rememberSaveable { mutableStateOf<String?>(null) }
     var access by rememberSaveable { mutableStateOf(BankAccess.FinTS) }
     var userId by rememberSaveable { mutableStateOf("") }
-    var pin by rememberSaveable { mutableStateOf("") }
+    // PIN bewusst ohne `rememberSaveable` (#2660 review): der gespeicherte Instance-State landet
+    // im Bundle des Systems — eine Bank-PIN gehört dort nicht hin.
+    var pin by remember { mutableStateOf("") }
     var productId by rememberSaveable { mutableStateOf(state.fintsProductId) }
-    var waitingTan by rememberSaveable { mutableStateOf(false) }
 
     val bank = popularBanks.firstOrNull { it.name == bankName }
     val needsProductId = access == BankAccess.FinTS && state.useOwnFintsId
     val canNext = when (step) {
         0 -> bank != null
         1 -> bank != null && access in bank.ways
-        else -> if (access == BankAccess.FinTS)
-            userId.isNotBlank() && pin.isNotBlank() && (!needsProductId || productId.isNotBlank())
-        else true
+        // Die PIN wird hier nur gesammelt, nicht gespeichert; der erste Abruf fragt sie erneut
+        // (Stufe 3, Schritt 2). Verbindlich ist der Anmeldename.
+        else -> userId.isNotBlank() && (!needsProductId || productId.isNotBlank())
     }
 
     AlertDialog(
@@ -132,14 +161,6 @@ fun AddBankDialog(
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (state.demoActive) DemoHintBanner()
                 when {
-                    waitingTan -> {
-                        Text("Bitte bestätige die Anmeldung in deiner Banking-App (Decoupled TAN).")
-                        Text(
-                            "Nach der Freigabe wird automatisch fortgefahren.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
                     step == 0 -> {
                         OutlinedTextField(
                             value = query, onValueChange = { query = it }, singleLine = true,
@@ -177,9 +198,10 @@ fun AddBankDialog(
                     else -> if (access == BankAccess.FinTS) {
                         OutlinedTextField(userId, { userId = it }, label = { Text("Anmeldename") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(
-                            pin, { pin = it }, label = { Text("PIN") }, singleLine = true,
+                            pin, { pin = it }, label = { Text("PIN (wird nicht gespeichert)") }, singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            supportingText = { Text("GiroCrab speichert keine Bank-PIN; der erste Abruf fragt sie erneut.") },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         if (needsProductId) {
@@ -192,23 +214,34 @@ fun AddBankDialog(
                             Text("FinTS-Registrierung: GiroCrab (integriert) – keine Produkt-ID nötig.", style = MaterialTheme.typography.bodySmall)
                         }
                     } else {
-                        Text("Du wirst zur Freigabe bei deiner Bank weitergeleitet.")
+                        OutlinedTextField(
+                            userId, { userId = it }, label = { Text("Anmeldename bei der Bank") },
+                            singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "Die Freigabe läuft bei deiner Bank; der Anmeldename ordnet den Zugang zu.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
             }
         },
         confirmButton = {
-            if (!waitingTan) Button(enabled = canNext, onClick = {
-                if (step < 2) step++ else {
+            Button(enabled = canNext, onClick = {
+                if (step < 2) {
+                    step++
+                } else {
+                    // Der Zugang wird jetzt wirklich im Tresor angelegt. Konten und Buchungen
+                    // kommen mit dem Abruf (Stufe 3, Schritt 2) — bis dahin bleibt die Liste leer.
                     onConnect(BankConnectRequest(bank!!, access, userId.trim(), pin, if (needsProductId) productId.trim() else null))
-                    waitingTan = true
+                    onDismiss()
                 }
-            }) { Text(if (step < 2) "Weiter" else "Verbinden") }
+            }) { Text(if (step < 2) "Weiter" else "Zugang anlegen") }
         },
         dismissButton = {
             Row {
-                if (step > 0 && !waitingTan) TextButton(onClick = { step-- }) { Text("Zurück") }
-                TextButton(onClick = onDismiss) { Text(if (waitingTan) "Schließen" else "Abbrechen") }
+                if (step > 0) TextButton(onClick = { step-- }) { Text("Zurück") }
+                TextButton(onClick = onDismiss) { Text("Abbrechen") }
             }
         },
     )
@@ -481,10 +514,13 @@ fun CategoryManagerDialog(
     state: AppUiState,
     onAdd: (name: String, parentId: String?) -> Unit,
     onDelete: (String) -> Unit,
+    onRoles: (Category) -> List<CategoryRoleChoice>?,
+    onSetRole: (String, CategoryRole?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
     var parent by remember { mutableStateOf<String?>(null) }
+    var roleFor by remember { mutableStateOf<Category?>(null) }
     val roots = state.data.categories.filter { it.parentId == null }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -504,7 +540,17 @@ fun CategoryManagerDialog(
                             modifier = Modifier.padding(start = (depth * 20).dp),
                             leadingContent = { Box(Modifier.size(14.dp).background(Color(c.colorHex), CircleShape)) },
                             headlineContent = { Text(c.name) },
-                            trailingContent = { IconButton(onClick = { onDelete(c.id) }) { Icon(Icons.Default.Delete, "Löschen") } },
+                            trailingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    // Rollen gibt es nur mit Kern-Handle: im Demo-Modus kämen die
+                                    // Beschriftungen aus Kotlin statt aus dem Kern, und schreiben
+                                    // ließe sich dort nichts (#931).
+                                    if (state.vaultState == VaultState.Own) {
+                                        TextButton(onClick = { roleFor = c }) { Text("Rolle") }
+                                    }
+                                    IconButton(onClick = { onDelete(c.id) }) { Icon(Icons.Default.Delete, "Löschen") }
+                                }
+                            },
                         )
                     }
                 }
@@ -512,6 +558,40 @@ fun CategoryManagerDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Fertig") } },
     )
+    roleFor?.let { category ->
+        // Die Liste kommt beschriftet aus dem Kern; die Auswahl schreibt nur, wenn sie sich
+        // unterscheidet (#931).
+        val choices = remember(category.id, category.role) { onRoles(category) }
+        AlertDialog(
+            onDismissRequest = { roleFor = null },
+            title = { Text("Rolle in Auswertungen") },
+            text = {
+                if (choices == null) {
+                    Text("Die Rollen kommen aus dem Tresor; er ist gerade nicht geöffnet.")
+                } else {
+                    Column {
+                        choices.forEach { choice ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSetRole(category.id, choice.role); roleFor = null }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(
+                                    selected = choice.selected,
+                                    onClick = { onSetRole(category.id, choice.role); roleFor = null },
+                                )
+                                Text(choice.label, modifier = Modifier.padding(start = 8.dp))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { roleFor = null }) { Text("Abbrechen") } },
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -552,12 +632,19 @@ fun SettingsScreen(
     onTogglePrivacy: () -> Unit,
     onUseOwnFintsId: (Boolean) -> Unit,
     onFintsProductId: (String) -> Unit,
-    onExportBackup: () -> Unit,
+    onExportBackup: (String) -> Unit,
     onRestoreBackup: () -> Unit,
     onOpenRules: () -> Unit,
     onOpenTags: () -> Unit,
     onOpenCategories: () -> Unit,
     onAddBank: () -> Unit,
+    onDeleteBank: (Long) -> Unit = {},
+    onSyncBank: (BankConnection) -> Unit = {},
+    onStartSync: (Long, String) -> Unit = { _, _ -> },
+    onSyncCode: (String) -> Unit = {},
+    onSkipSyncOrder: () -> Unit = {},
+    onCancelSync: () -> Unit = {},
+    onDismissSync: () -> Unit = {},
     onOpenPortfolio: () -> Unit = {},
     onSyncNow: (folder: String) -> Unit = {},
     onCopyVaultKey: () -> Unit = {},
@@ -567,6 +654,8 @@ fun SettingsScreen(
     vaultNames: List<String> = listOf("Haupttresor"),
     activeVault: String = vaultNames.firstOrNull() ?: "Haupttresor",
     verifiedAnnouncements: List<Announcement> = state.data.announcements,
+    /** True while the core writes or reads a backup; the section shows it instead of a progress lie. */
+    backupBusy: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -574,10 +663,148 @@ fun SettingsScreen(
 
         SettingsSection("Verwalten") {
             ListItem(headlineContent = { Text("Depot / Vermögen") }, modifier = Modifier.clickable(onClick = onOpenPortfolio))
-            ListItem(headlineContent = { Text("Bank hinzufügen") }, modifier = Modifier.clickable(onClick = onAddBank))
             ListItem(headlineContent = { Text("Regeln (${state.data.rules.size})") }, modifier = Modifier.clickable(onClick = onOpenRules))
             ListItem(headlineContent = { Text("Kategorien (${state.data.categories.size})") }, modifier = Modifier.clickable(onClick = onOpenCategories))
             ListItem(headlineContent = { Text("Tags (${state.data.tags.size})") }, modifier = Modifier.clickable(onClick = onOpenTags))
+        }
+
+        var bankToDelete by remember { mutableStateOf<BankConnection?>(null) }
+
+        SettingsSection("Bankzugänge") {
+            Text(
+                "Zugänge und Konten führt der Kern; GiroCrab speichert keine Bank-PIN. Konten und Buchungen kommen mit dem Abruf.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (state.bankConnections.isEmpty()) {
+                Text("Kein Bankzugang im Tresor.", style = MaterialTheme.typography.bodySmall)
+            }
+            state.bankConnections.forEach { conn ->
+                ListItem(
+                    headlineContent = { Text(conn.displayName) },
+                    supportingContent = {
+                        Text(
+                            buildString {
+                                append(conn.connectorLabel)
+                                append(" · ")
+                                append(if (conn.loginName.isBlank()) "ohne Anmeldenamen" else conn.loginName)
+                                append(" · ")
+                                append(lastSyncText(conn.lastSyncUnix))
+                                if (conn.allAccountsArchived) append(" · alle Konten archiviert")
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    },
+                    trailingContent = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { onSyncBank(conn) },
+                                enabled = !state.syncBusy && !state.demoActive,
+                            ) {
+                                Icon(
+                                    Icons.Default.Sync,
+                                    contentDescription = "Bankzugang ${conn.displayName} abrufen",
+                                )
+                            }
+                            IconButton(onClick = { bankToDelete = conn }) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = "Bankzugang ${conn.displayName} löschen",
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+            TextButton(onClick = onAddBank) { Text("Bankzugang hinzufügen") }
+        }
+
+        // Abruf: Fortschritt, Ergebnis und was nicht gelaufen ist. Alle Zahlen kommen aus dem Kern.
+        if (state.syncBusy || state.syncNotice != null || state.syncWarnings.isNotEmpty()) {
+            SettingsSection("Letzter Abruf") {
+                if (state.syncBusy) {
+                    Text("Abruf läuft …", style = MaterialTheme.typography.bodySmall)
+                }
+                state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                state.syncWarnings.forEach { warning ->
+                    Text(
+                        warning,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (!state.syncBusy) {
+                    TextButton(onClick = onDismissSync) { Text("Meldung schließen") }
+                }
+            }
+        }
+
+        // Löschen nimmt mehr mit als eine Zeile: der Kern entfernt Konten und Buchungen und
+        // verwirft die gespeicherten Zugangsdaten. Das gehört vorher gesagt (Review #2659).
+        val pending = bankToDelete
+        if (pending != null) {
+            AlertDialog(
+                onDismissRequest = { bankToDelete = null },
+                title = { Text("Zugang löschen?") },
+                text = {
+                    Text(
+                        "„${pending.displayName}\u201C wird aus dem Tresor entfernt — mit seinen Konten und " +
+                            "Buchungen, und die gespeicherten Zugangsdaten werden verworfen. " +
+                            "Das lässt sich nicht rückgängig machen.",
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = { onDeleteBank(pending.id); bankToDelete = null }) { Text("Löschen") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { bankToDelete = null }) { Text("Abbrechen") }
+                },
+            )
+        }
+
+        // PIN-Abfrage: sie geht je Lauf an die Bank, nicht in den Tresor.
+        val pinFor = state.syncPinFor
+        if (pinFor != null) {
+            // PIN nicht in den gespeicherten Zustand (#2660 review), siehe AddBankDialog.
+            var pin by remember(pinFor.id) { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = onDismissSync,
+                title = { Text("Abruf: ${pinFor.displayName}") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Für den Abruf braucht die Bank die PIN. Sie geht nur an die Bank und wird " +
+                                "nicht gespeichert. Leer lassen, wenn sie im Tresor liegt.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        OutlinedTextField(
+                            value = pin,
+                            onValueChange = { pin = it },
+                            label = { Text("PIN") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { onStartSync(pinFor.id, pin) }) { Text("Abrufen") }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismissSync) { Text("Abbrechen") }
+                },
+            )
+        }
+
+        // Die Frage der Bank: Code, Freigabe in ihrer App, Weiterleitung oder ein laufender Download.
+        state.syncChallenge?.let { challenge ->
+            SyncChallengeDialog(
+                challenge = challenge,
+                fetching = state.syncFetching,
+                busy = state.syncBusy,
+                onCode = onSyncCode,
+                onSkip = onSkipSyncOrder,
+                onCancel = onCancelSync,
+            )
         }
 
         var couple by rememberSaveable { mutableStateOf(false) }
@@ -742,21 +969,40 @@ fun SettingsScreen(
         SettingsSection("Verschlüsseltes Backup") {
             var backupPw by rememberSaveable { mutableStateOf("") }
             val pwOk = backupPw.length >= 8
-            Text("Der Tresor wird unverändert (weiterhin verschlüsselt) exportiert.", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "Die Sicherung wird mit diesem Passwort verschlüsselt (Format der Desktop-App) und lässt sich auf einem anderen Gerät damit öffnen.",
+                style = MaterialTheme.typography.bodySmall,
+            )
             OutlinedTextField(
                 backupPw, { backupPw = it }, label = { Text("Backup-Passwort (mind. 8 Zeichen)") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), isError = backupPw.isNotEmpty() && !pwOk,
                 supportingText = { if (backupPw.isNotEmpty() && !pwOk) Text("Das Passwort muss mindestens 8 Zeichen lang sein.") },
-                modifier = Modifier.fillMaxWidth(),
+                // ContentType.Password (#2682): autofill can save this password and put it back in
+                // here — the vault key itself lives in the AndroidKeyStore and has no export path.
+                modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Password },
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onExportBackup, enabled = !state.demoActive && pwOk) { Text("Exportieren") }
-                OutlinedButton(onClick = onRestoreBackup, enabled = !state.demoActive) { Text("Wiederherstellen") }
+                Button(onClick = { onExportBackup(backupPw) }, enabled = !state.demoActive && pwOk && !backupBusy) {
+                    Text("Exportieren")
+                }
+                OutlinedButton(onClick = onRestoreBackup, enabled = !state.demoActive && !backupBusy) {
+                    Text("Wiederherstellen")
+                }
             }
+            if (backupBusy) Text("Sicherung läuft …", style = MaterialTheme.typography.bodySmall)
             Text("Hinweis: Beim Wiederherstellen auf einem neuen Gerät werden Geräteeinstellungen (Privatsphäre, FinTS-ID, Sync-Ordner) nicht übernommen und müssen neu gesetzt werden.", style = MaterialTheme.typography.bodySmall)
             if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
         }
     }
+}
+
+/** „zuletzt abgerufen …" oder der ehrliche Hinweis, dass es noch nie passiert ist. */
+private fun lastSyncText(unix: Long?): String {
+    if (unix == null) return "noch nie abgerufen"
+    val day = DateTimeFormatter.ofPattern("dd.MM.yyyy")
+        .withZone(java.time.ZoneId.systemDefault())
+        .format(java.time.Instant.ofEpochSecond(unix))
+    return "zuletzt abgerufen $day"
 }
 
 @Composable
@@ -767,4 +1013,124 @@ private fun SettingsSection(title: String, content: @Composable () -> Unit) {
             content()
         }
     }
+}
+
+/**
+ * Die Frage der Bank während des Abrufs. Gezeigt wird, was der Kern geschickt hat: Text und
+ * TAN-Verfahren der Bank, das photoTAN-Bild, die Weiterleitung. „Überspringen" gibt es nur, wenn
+ * der Abruf schon läuft — eine Anmeldefrage lässt sich nicht auslassen, nur abbrechen (#1730).
+ */
+@Composable
+private fun SyncChallengeDialog(
+    challenge: SyncChallenge,
+    fetching: Boolean,
+    busy: Boolean,
+    onCode: (String) -> Unit,
+    onSkip: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    var code by rememberSaveable(challenge.title, challenge.methodName) { mutableStateOf("") }
+    val context = LocalContext.current
+    var copied by remember(challenge.redirectUrl) { mutableStateOf(false) }
+    var redirectProblem by remember(challenge.redirectUrl) { mutableStateOf<String?>(null) }
+    val needsCode = challenge.kind == ChallengeKind.CODE || challenge.kind == ChallengeKind.IMAGE_CODE ||
+        challenge.kind == ChallengeKind.REDIRECT
+    val image = remember(challenge.image) {
+        challenge.image?.let { bytes ->
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(challenge.title.ifBlank { "Freigabe der Bank" }) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (challenge.message.isNotBlank()) {
+                    Text(challenge.message, style = MaterialTheme.typography.bodySmall)
+                }
+                if (challenge.methodName.isNotBlank()) {
+                    Text("Verfahren: ${challenge.methodName}", style = MaterialTheme.typography.bodySmall)
+                }
+                if (image != null) {
+                    Image(
+                        bitmap = image,
+                        contentDescription = "photoTAN-Code der Bank",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (challenge.kind == ChallengeKind.REDIRECT && challenge.redirectUrl != null) {
+                    // Die Weiterleitung war reiner Text: sie ließ sich weder öffnen noch kopieren,
+                    // also musste man sie vom Bildschirm abtippen (#2660 review).
+                    Text(challenge.redirectUrl, style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            onClick = {
+                                val opened = runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(challenge.redirectUrl)),
+                                    )
+                                }
+                                redirectProblem = opened.exceptionOrNull()
+                                    ?.let { "Kein Browser für die Weiterleitung (${it.javaClass.simpleName})." }
+                            },
+                        ) { Text("Im Browser öffnen") }
+                        TextButton(
+                            onClick = {
+                                // Über den Systemdienst statt `LocalClipboardManager`: der ist in
+                                // Compose 1.8 als veraltet markiert.
+                                context.getSystemService(android.content.ClipboardManager::class.java)
+                                    ?.setPrimaryClip(
+                                        android.content.ClipData.newPlainText("Weiterleitung", challenge.redirectUrl),
+                                    )
+                                copied = true
+                            },
+                        ) { Text(if (copied) "Kopiert" else "Kopieren") }
+                    }
+                    redirectProblem?.let { problem ->
+                        Text(problem, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                if (!fetching) {
+                    Text(
+                        "Anmeldung bei der Bank — dieser Schritt lässt sich nur abbrechen.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (needsCode) {
+                    OutlinedTextField(
+                        value = code,
+                        onValueChange = { code = it },
+                        label = {
+                            Text(
+                                if (challenge.kind == ChallengeKind.REDIRECT) {
+                                    "Ergebnis der Weiterleitung"
+                                } else {
+                                    "TAN / Code"
+                                },
+                            )
+                        },
+                        singleLine = true,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (needsCode) {
+                Button(onClick = { onCode(code) }, enabled = code.isNotBlank() && !busy) { Text("Weiter") }
+            } else if (fetching) {
+                // Während der Kern auf die Freigabe in der Bank-App wartet, ist `busy` gesetzt —
+                // der Knopf war damit genau dann gesperrt, wenn man den Auftrag auslassen will
+                // (#2660 review). Hier läuft kein Absenden, also gibt es nichts zu schützen.
+                TextButton(onClick = onSkip) { Text("Diesen Auftrag überspringen") }
+            }
+        },
+        dismissButton = {
+            Row {
+                if (fetching && needsCode) {
+                    TextButton(onClick = onSkip, enabled = !busy) { Text("Überspringen") }
+                }
+                TextButton(onClick = onCancel) { Text("Abbrechen") }
+            }
+        },
+    )
 }

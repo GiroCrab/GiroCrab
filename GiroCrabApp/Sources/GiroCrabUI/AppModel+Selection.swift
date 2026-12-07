@@ -206,7 +206,7 @@ extension AppModel {
 
     private func reloadSelectionNow(periodChanged: Bool) {
         refreshSalaryCycle()
-        if periodChanged { reloadCategories() } else { refreshRecurring() }
+        if periodChanged { reloadCategories() } else { refreshRecurring(); refreshUncategorizedPill() }
         reloadBookings()
         reloadHistory()
         showSelection() // the data is in: header and title follow at once (#1413)
@@ -326,6 +326,7 @@ extension AppModel {
                 let categoryChart = self.categoryHistoryRequest
                 let sums = self.categorySumsRequest
                 let uncategorizedQuery = self.uncategorizedCountFilter(sums)
+                let pillQuery = self.uncategorizedPillFilter
                 // order evidence for a pure order selection (single account or
                 // a group of only order accounts, #337): per currency, and no
                 // money KPIs for such a view
@@ -347,6 +348,7 @@ extension AppModel {
                     let recurring = try vault.recurringSnapshot(accountIds: ids, year: Int32(month.year ?? 2026), month: UInt32(month.month ?? 1))
                     let categories = try vault.categorySums(sums)
                     let uncategorized = Int(try vault.countTransactions(filter: uncategorizedQuery))
+                    let pill = try Self.countUncategorizedPill(vault, pillQuery)
                     try Task.checkCancellation()
                     let history = try vault.balanceHistory(accountIds: chart.ids, days: chart.days)
                     let categoryHistory = try categoryChart.map {
@@ -356,7 +358,7 @@ extension AppModel {
                     let otherCurrencies = try categoryChart.map {
                         try vault.categoryOtherCurrencies(categoryId: $0.id, accountIds: $0.accounts, dateFrom: $0.from, dateTo: $0.to)
                     } ?? []
-                    return (orders: orders, page: page, flow: flow, recurring: recurring, categories: categories, uncategorized: uncategorized, history: history, categoryHistory: categoryHistory, otherCurrencies: otherCurrencies)
+                    return (orders: orders, page: page, flow: flow, recurring: recurring, categories: categories, uncategorized: uncategorized, pill: pill, history: history, categoryHistory: categoryHistory, otherCurrencies: otherCurrencies)
                 }
                 // A newer selection or a synchronous reload cancelled this request.
                 guard !Task.isCancelled else { return }
@@ -392,6 +394,7 @@ extension AppModel {
                 if self.uncategorizedCountFilter(self.categorySumsRequest) == uncategorizedQuery {
                     self.uncategorizedFilteredCount = loaded.uncategorized
                 }
+                if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = loaded.pill }
                 self.categoryTree = Self.buildTree(loaded.categories)
                 if self.scopeCategoriesAwaitRefresh || categoriesChanged { self.loadScopeCategories() }
                 self.history = Self.trimmedHistory(loaded.history, from: from, to: to)
@@ -451,6 +454,8 @@ extension AppModel {
             uncategorizedPillReturn = nil
             interactiveSidebarSelection = back
         } else {
+            // the list keeps the accounts the pill counted (#2681); leaving it resets the shared category filters
+            if let accounts = uncategorizedPillAccounts { globalCategoryFilters.accounts = Set(accounts) }
             uncategorizedPillReturn = sidebarSelection ?? .allAccounts
             interactiveSidebarSelection = .uncategorized
         }
@@ -772,13 +777,11 @@ extension AppModel {
         reloadBookings()
     }
 
-    /// Re-reads one booking from the vault (independent of the list filter).
+    /// Re-reads one booking from the vault by its id (independent of the list filter and of
+    /// the date and account the held copy shows); nil when it is gone.
     func freshBooking(_ b: Booking) -> Booking? {
         guard let vault else { return nil }
-        let f = BookingFilter(accountIds: [b.accountId], categoryId: nil, includeSubcategories: true, uncategorizedOnly: false,
-                              search: nil, dateFrom: b.bookingDate, dateTo: b.bookingDate, limit: 0, offset: 0,
-                              scope: .all, merchantKey: nil, direction: .all, checked: nil, wholeDays: false)
-        return (try? vault.listTransactions(filter: f))?.transactions.first { $0.id == b.id }
+        return (try? vault.listBookingsByIds(ids: [b.id]))?.first
     }
 
     // MARK: - Keyboard navigation

@@ -34,7 +34,7 @@ jobs:
         with:
           ref: main
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - run: rustup toolchain install  # version: rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Build app bundle (ad-hoc signed)
         run: ./package-macos-app.sh
@@ -80,7 +80,7 @@ jobs:
           echo "tag=v${NEXT}-nightly.$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
       - run: scripts/set-windows-version.sh "${{ steps.ver.outputs.tag }}"
         shell: bash
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - run: rustup toolchain install  # version: rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: GiroCrabWindows

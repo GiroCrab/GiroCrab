@@ -1065,6 +1065,12 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
         Some(ConnectorKind::Quirion)
     } else if n.contains("fnz") || n.contains("ebase") {
         Some(ConnectorKind::Fnz)
+    } else if n.contains("ayvens")
+        || n.contains("leaseplan")
+        || n.contains("lease plan")
+        || is_ayvens_bic(bankcode)
+    {
+        Some(ConnectorKind::AyvensBank)
     } else {
         None // incl. any other German bank with an 8-digit code
     }
@@ -1124,6 +1130,19 @@ fn is_bunq_account(bic: &str, iban: &str, bankcode: &str) -> bool {
         Some("DE") => iban.get(4..12) == Some(BUNQ_DE_BLZ),
         _ => false,
     }
+}
+
+/// Ayvens Bank N.V. (formerly LeasePlan Bank): BIC `LPLNNL2F` (#2665).
+fn is_ayvens_bic(s: &str) -> bool {
+    let s = s.trim();
+    (s.len() == 8 || s.len() == 11) && s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("LPLN"))
+}
+
+/// Whether a MoneyMoney account is held at Ayvens Bank: by its BIC or its
+/// Dutch IBAN, which carries the BIC prefix (`NLkk LPLN …`).
+fn is_ayvens_account(bic: &str, iban: &str) -> bool {
+    let iban = normalize_iban(iban);
+    is_ayvens_bic(bic) || (iban.starts_with("NL") && iban.get(4..8) == Some("LPLN"))
 }
 
 fn wrong_password() -> CoreError {
@@ -2229,6 +2248,9 @@ impl Source {
             {
                 return Some(keyed(ConnectorKind::Bunq));
             }
+            if accounts.clone().any(|a| is_ayvens_account(&a.bic, &a.iban)) {
+                return Some(keyed(ConnectorKind::AyvensBank));
+            }
             if is_easybank_de_account("", "", &b.bankcode)
                 || accounts
                     .clone()
@@ -2642,13 +2664,14 @@ fn find_existing_accounts(
         let mut logins = import_logins(conn, src, b, None)?;
         logins.sort_unstable();
         logins.dedup();
-        // the cards `card_taken_over_from` accepts too: no IBAN, and below in `a`'s currency
-        // (a card in another currency is not `a`, not even for a tie, #1976)
+        // the cards `card_taken_over_from` accepts too: no IBAN (a typed one, #2607, does not
+        // count), and below in `a`'s currency (a card in another currency is not `a`, not even
+        // for a tie, #1976)
         let mut st = conn.prepare(
             "SELECT id, name, IFNULL(account_number, ''), upper(IFNULL(currency, '')) FROM accounts
              WHERE connection_id = ?1 AND kind = ?2 AND deleted_ms IS NULL
                AND external_ref NOT LIKE 'moneymoney-db:%'
-               AND replace(IFNULL(iban, ''), ' ', '') = ''",
+               AND (replace(IFNULL(iban, ''), ' ', '') = '' OR iban_ms > 0)",
         )?;
         let mut synced: Vec<(i64, String, String, String)> = Vec::new();
         for login in logins {
@@ -2767,10 +2790,11 @@ fn match_by_iban(
 }
 
 /// Whether the vault account `id` is the MoneyMoney card `a` that a fetch took over by its
-/// number (#1691): neither has an IBAN, the account is a card under the bank's reference on
-/// a login the import links `a`'s bank to (`import_logins`), in `a`'s currency, and the
-/// number the import stored (a fetch never replaces it) names `a` and no other MoneyMoney
-/// account. `chosen`: the way this import connects `a`'s bank, if it sets one up.
+/// number (#1691): neither has an IBAN (one the user typed in, #2607, does not count), the
+/// account is a card under the bank's reference on a login the import links `a`'s bank to
+/// (`import_logins`), in `a`'s currency, and the number the import stored (a fetch never
+/// replaces it) names `a` and no other MoneyMoney account. `chosen`: the way this import
+/// connects `a`'s bank, if it sets one up.
 fn card_taken_over_from(
     conn: &Connection,
     src: &Source,
@@ -2785,7 +2809,7 @@ fn card_taken_over_from(
         .query_row(
             "SELECT connection_id, IFNULL(account_number, '') FROM accounts
              WHERE id = ?1 AND kind = ?2 AND external_ref NOT LIKE 'moneymoney-db:%'
-               AND replace(IFNULL(iban, ''), ' ', '') = ''
+               AND (replace(IFNULL(iban, ''), ' ', '') = '' OR iban_ms > 0)
                AND upper(IFNULL(currency, '')) IN ('', ?3)",
             params![
                 id,
@@ -2927,10 +2951,11 @@ pub(crate) fn adopt_account_checked(
         // archived (closed in MoneyMoney) accounts are never guessed, or an old
         // card next to the active one would block the takeover (#816); nor are
         // those the #998 repair reactivated while another one fits (they may
-        // be closed cards, too)
+        // be closed cards, too). An IBAN the user typed in (#2607) is no
+        // IBAN of the bank: the account counts as one without.
         let unknown = archive_unknown(conn)?;
         let mut st = conn.prepare(
-            "SELECT id, IFNULL(account_number, ''), replace(IFNULL(iban, ''), ' ', '') <> '',
+            "SELECT id, IFNULL(account_number, ''), replace(IFNULL(iban, ''), ' ', '') <> '' AND iban_ms = 0,
                     upper(IFNULL(currency, ''))
              FROM accounts WHERE connection_id = ?1 AND external_ref LIKE 'moneymoney-db:%'
                AND kind = ?2 AND archived_unix IS NULL",
@@ -2952,7 +2977,7 @@ pub(crate) fn adopt_account_checked(
         }
         if scalable {
             let mut unlinked = conn.prepare(
-                "SELECT id, IFNULL(account_number, ''), replace(IFNULL(iban, ''), ' ', '') <> '',
+                "SELECT id, IFNULL(account_number, ''), replace(IFNULL(iban, ''), ' ', '') <> '' AND iban_ms = 0,
                         upper(IFNULL(currency, ''))
                  FROM accounts WHERE connection_id IS NULL
                    AND external_ref LIKE 'moneymoney-db:%'
@@ -3009,7 +3034,7 @@ pub(crate) fn adopt_account_checked(
                 "SELECT id FROM accounts WHERE connection_id = ?1 AND kind = ?2
                    AND external_ref LIKE ?4 || '%' AND deleted_ms IS NULL
                    AND archived_unix IS NULL
-                   AND replace(IFNULL(iban, ''), ' ', '') = ''
+                   AND (replace(IFNULL(iban, ''), ' ', '') = '' OR iban_ms > 0)
                    AND (?3 = '' OR upper(IFNULL(currency, '')) IN ('', ?3)) LIMIT 2",
             )?;
             let ids: Vec<i64> = st
@@ -3122,7 +3147,8 @@ pub(crate) fn adopt_account_checked(
         // The import puts each bank on a connection of its own; as long as that
         // one never synced, another connection of the same bank (a new FinTS
         // login, a direct connector instead of PSD2) takes its accounts over
-        // instead of adding a second set (#2283).
+        // instead of adding a second set (#2283). An IBAN the user typed in (#2607)
+        // binds only an account of the fetched kind: it may be another account's.
         let currency = currency.trim().to_uppercase();
         let mut st = conn.prepare(
             // includes soft-deleted rows
@@ -3133,10 +3159,11 @@ pub(crate) fn adopt_account_checked(
                          WHERE id <> ?1 AND last_sync_unix IS NULL AND deleted_ms IS NULL))
                AND external_ref LIKE 'moneymoney-db:%' AND upper(replace(iban, ' ', '')) = ?2
                AND (?3 = '' OR upper(IFNULL(currency, '')) IN ('', ?3))
+               AND (iban_ms = 0 OR kind = ?4)
              ORDER BY 2, 3, id",
         )?;
         let hits: Vec<(i64, i64, bool)> = st
-            .query_map(params![connection_id, iban, currency], |r| {
+            .query_map(params![connection_id, iban, currency, kind.as_str()], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })?
             .collect::<Result<_, _>>()?;

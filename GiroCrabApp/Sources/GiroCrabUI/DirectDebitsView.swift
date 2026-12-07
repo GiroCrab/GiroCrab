@@ -9,12 +9,26 @@ struct DirectDebitsView: View {
     @FocusState private var listFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var creditorText = ""
+    /// `creditorText` holds the saved creditor ID of the shown account (not yet the initial `""`).
+    @State private var creditorLoaded = false
     @State private var showImporter = false
     @State private var deleting: Mandate?
 
     private struct ReloadKey: Equatable {
         let account: Int64?
         let version: Int
+    }
+
+    /// „Speichern“ next to the creditor ID: active only once the saved ID is loaded into the field
+    /// and the text differs from it (#2630).
+    nonisolated static func canSaveCreditor(text: String, saved: String, loaded: Bool) -> Bool {
+        loaded && text.trimmingCharacters(in: .whitespaces) != saved
+    }
+
+    /// Field text after a reload: what the user typed while it ran stays (and can be saved),
+    /// otherwise the saved ID of the account (#2630).
+    nonisolated static func creditorTextAfterReload(current: String, atStart: String, saved: String) -> String {
+        current == atStart ? saved : current
     }
 
     var body: some View {
@@ -44,8 +58,14 @@ struct DirectDebitsView: View {
         .padding(.top, 16)
         .background(Theme.canvas)
         .task(id: ReloadKey(account: model.effectiveMandateAccount?.id, version: model.mandatesVersion)) {
-            await model.reloadMandates()
-            creditorText = model.creditorID
+            creditorLoaded = false
+            let textAtStart = creditorText
+            // a failed or superseded reload keeps „Speichern“ closed; the next account or
+            // version change loads again
+            guard await model.reloadMandates(), !Task.isCancelled else { return }
+            creditorText = Self.creditorTextAfterReload(current: creditorText, atStart: textAtStart,
+                                                        saved: model.creditorID)
+            creditorLoaded = true
         }
         .capturableSheet(item: $model.mandateDraft) { MandateEditorSheet(initial: $0) }
         .capturableSheet(isPresented: $model.showCollectionSheet) { CollectionSheet() }
@@ -129,11 +149,12 @@ struct DirectDebitsView: View {
                         collectButton
                     }
                     VStack(alignment: .leading, spacing: 10) {
-                        accountPicker
+                        // import and export are rare: in a menu next to the account, so the
+                        // two main actions below keep their room
                         HStack(spacing: 12) {
-                            importButton
-                            exportButton
+                            accountPicker
                             Spacer(minLength: 0)
+                            transferMenu
                         }
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 12) {
@@ -158,7 +179,7 @@ struct DirectDebitsView: View {
                     .sensitive()
                     .onSubmit { model.saveCreditorID(creditorText) }
                 Button("Speichern") { model.saveCreditorID(creditorText) }
-                    .disabled(creditorText.trimmingCharacters(in: .whitespaces) == model.creditorID)
+                    .disabled(!Self.canSaveCreditor(text: creditorText, saved: model.creditorID, loaded: creditorLoaded))
                 if model.creditorID.isEmpty, !model.suggestedCreditorID.isEmpty, creditorText.isEmpty {
                     Button("„\(model.suggestedCreditorID)“ übernehmen") {
                         creditorText = model.suggestedCreditorID
@@ -210,6 +231,15 @@ struct DirectDebitsView: View {
     private var importButton: some View {
         Button("Importieren …", systemImage: "square.and.arrow.down") { showImporter = true }
             .help("CSV-Mitgliederliste oder SEPA-Lastschriftdatei (pain.008)")
+    }
+
+    private var transferMenu: some View {
+        Menu {
+            importButton
+            exportButton
+        } label: { Label("Importieren und Exportieren", systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
+            .menuIndicator(.hidden)
+            .fixedSize()
     }
 
     private var exportButton: some View {

@@ -1,5 +1,8 @@
 import SwiftUI
 import GiroCrabCore
+#if os(macOS)
+import AppKit
+#endif
 
 /// Column 1: collapsible account sections with subtotals, then categories.
 struct SidebarView: View {
@@ -416,7 +419,7 @@ struct SidebarView: View {
                 .contextMenu {
                     UserGroupMenu(group: group)
                 }
-                .capturablePopover(isPresented: model.iconColorBinding(.group(group.uuid)), arrowEdge: .trailing) {
+                .capturablePopover(isPresented: model.iconColorBinding(.group(group.uuid)), arrowEdge: IconColorPopover.arrowEdge) {
                     IconColorPopover(target: .group(group.uuid)).environment(model)
                 }
                 // no custom preview: the drag shows the row itself, like MoneyMoney
@@ -517,7 +520,7 @@ struct SidebarView: View {
             .listRowInsets(Self.rowInsets)
             .tag(SidebarItem.account(account.id))
             .contextMenu { accountMenu(account) }
-            .capturablePopover(isPresented: model.iconColorBinding(.account(account.id)), arrowEdge: .trailing) {
+            .capturablePopover(isPresented: model.iconColorBinding(.account(account.id)), arrowEdge: IconColorPopover.arrowEdge) {
                 IconColorPopover(target: .account(account.id)).environment(model)
             }
             #if os(iOS)
@@ -575,7 +578,7 @@ struct SidebarView: View {
         return AnyView(ForEach(nodes) { node in
             if let kids = node.children {
                 let open = model.expandedCategories.contains(node.id)
-                HStack(spacing: DisclosureChevron.gap) {
+                HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
                     Button {
                         withAnimation(Motion.animation(.easeInOut(duration: 0.15))) {
                             if open { model.expandedCategories.remove(node.id) } else { model.expandedCategories.insert(node.id) }
@@ -605,7 +608,7 @@ struct SidebarView: View {
                     categoryRows(kids, depth: depth + 1)
                 }
             } else {
-                HStack(spacing: DisclosureChevron.gap) {
+                HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
                     SidebarLeadingSlot()
                     CategoryRow(category: node.category)
                 }
@@ -719,6 +722,35 @@ private struct SidebarSelectionList<Content: View>: View {
     @Environment(AppModel.self) private var model
     #if os(macOS)
     @FocusState private var focused: Bool
+    @State private var sidebarWidth: CGFloat = 0
+
+    private var valueColumns: SidebarValueColumns {
+        let amountStyle: Font.TextStyle = density == .compact ? .subheadline : .callout
+        let amountFont = NSFont.monospacedDigitSystemFont(
+            ofSize: amountStyle.macSize(scale: textScale), weight: .semibold)
+        func amountWidth(_ value: Int64, currency: String = "EUR") -> CGFloat {
+            (Money.format(value, currency: currency) as NSString).size(withAttributes: [.font: amountFont]).width
+        }
+        let accountWidths = model.allAccounts.lazy.filter { !$0.isArchived }
+            .map { amountWidth($0.displayBalanceCents, currency: $0.currency) }
+        let overallWidths = AllAccountsTotal.totals(of: model.allAccounts)
+            .map { amountWidth($0.cents, currency: $0.currency) }
+        let groupWidths = model.userGroups.flatMap { group in
+            group.balances.isEmpty ? [amountWidth(group.balanceCents)] :
+                group.balances.map { amountWidth($0.cents, currency: $0.currency) }
+        }
+        let sectionWidths = model.groups.map { amountWidth($0.balanceCents) }
+            + model.bankGroups.map { amountWidth($0.balanceCents) }
+        func categoryWidth(_ nodes: [CategoryNode]) -> CGFloat {
+            nodes.reduce(0) { widest, node in
+                max(widest, amountWidth(node.category.totalCents, currency: model.categorySumCurrency),
+                    categoryWidth(node.children ?? []))
+            }
+        }
+        let amount = max(accountWidths.max() ?? 0, overallWidths.max() ?? 0, groupWidths.max() ?? 0,
+                         sectionWidths.max() ?? 0, model.categoriesCollapsed ? 0 : categoryWidth(model.categoryTree))
+        return SidebarValueColumns(sidebarWidth: sidebarWidth, amountWidth: ceil(amount), textScale: textScale)
+    }
     #endif
     @Environment(\.textScale) private var textScale
     let density: SidebarDensity
@@ -741,16 +773,20 @@ private struct SidebarSelectionList<Content: View>: View {
             content.listRowSeparator(.hidden)
         }
         .contentMargins(.top, 14, for: .scrollContent)
+        .environment(\.sidebarValueColumns, valueColumns)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
         .focused($focused)
         .onChange(of: focused) { _, focused in model.sidebarHasKeyboardFocus = focused }
         // locked: the state goes with the view, without a change
         .onDisappear { model.sidebarHasKeyboardFocus = false }
+        // One list style for both densities (#2616): `.sidebar` has its own top and side insets,
+        // so switching between it and `.inset` moved the whole list up and to the side.
+        // Compact only lowers the minimum row height, which `.sidebar` would not allow.
+        let styled = list.listStyle(.inset)
         if density.usesTighterAccountSpacing {
-            // The macOS sidebar style has its own minimum height.
-            list.listStyle(.inset)
-                .environment(\.defaultMinListRowHeight, 27 * textScale)
+            styled.environment(\.defaultMinListRowHeight, 27 * textScale)
         } else {
-            list.listStyle(.sidebar)
+            styled
         }
         #else
         @Bindable var model = model
@@ -785,6 +821,83 @@ struct DisclosureChevron: View {
             .contentShape(Rectangle())
     }
 }
+
+extension VerticalAlignment {
+    private enum SidebarTitleCenter: AlignmentID {
+        static func defaultValue(in dimensions: ViewDimensions) -> CGFloat {
+            dimensions[VerticalAlignment.center]
+        }
+    }
+
+    static let sidebarTitleCenter = VerticalAlignment(SidebarTitleCenter.self)
+
+    static var sidebarTreeTitle: VerticalAlignment {
+        #if os(macOS)
+        .sidebarTitleCenter
+        #else
+        .center
+        #endif
+    }
+}
+
+#if os(macOS)
+/// The sidebar chooses one arrangement for all financial rows.
+struct SidebarValueColumns: Equatable {
+    static let spacing: CGFloat = 6
+    static let countSpacing: CGFloat = 4
+    let stacked: Bool
+
+    init(sidebarWidth: CGFloat, amountWidth: CGFloat, textScale: CGFloat) {
+        let badgeFont = NSFont.monospacedDigitSystemFont(
+            ofSize: Font.TextStyle.caption2.macSize(scale: textScale), weight: .semibold)
+        let widestBadge = ceil(("999+" as NSString).size(withAttributes: [.font: badgeFont]).width) + 10
+        // Leave room for list insets, disclosure, symbol and one level of
+        // indentation, plus a readable name column at the current text size.
+        let leadingSpace = 72 * textScale + SidebarIconColumn.titleInset(textScale: textScale)
+        let minimumNameWidth = 128 * textScale
+        stacked = sidebarWidth < leadingSpace + minimumNameWidth + amountWidth + widestBadge + Self.spacing + Self.countSpacing
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var sidebarValueColumns = SidebarValueColumns(sidebarWidth: 0, amountWidth: 0, textScale: 1)
+}
+
+struct SidebarValueRow<Title: View, Amount: View, Count: View>: View {
+    @Environment(\.sidebarValueColumns) private var columns
+    let hasAmount: Bool
+    let hasCount: Bool
+    @ViewBuilder let title: Title
+    @ViewBuilder let amount: Amount
+    @ViewBuilder let count: Count
+
+    var body: some View {
+        let stacked = columns.stacked && hasAmount
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: SidebarValueColumns.spacing))
+        layout {
+            title
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // Icons and disclosure buttons follow the name even when the value is stacked.
+                .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
+            HStack(alignment: .firstTextBaseline, spacing: SidebarValueColumns.countSpacing) {
+                amount
+                if hasCount {
+                    count
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+extension SidebarValueRow where Count == EmptyView {
+    init(hasAmount: Bool = true, @ViewBuilder title: () -> Title, @ViewBuilder amount: () -> Amount) {
+        self.init(hasAmount: hasAmount, hasCount: false, title: title, amount: amount, count: { EmptyView() })
+    }
+}
+#endif
 
 struct SectionHeader: View {
     @Environment(AppModel.self) private var model
@@ -821,7 +934,7 @@ struct SectionHeader: View {
     private var displayCents: Int64 { isOrderSection ? abs(balanceCents) : balanceCents }
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
             Button(action: toggle) {
                 DisclosureChevron(open: open)
             }
@@ -846,22 +959,38 @@ struct SectionHeader: View {
             }
             .modifier(SidebarIconColumn())
             .accessibilityHidden(true)
-            Text(name)
-                .sensitive(nameRedaction)
-                .lineLimit(2) // a second line instead of "…" at large text sizes (#571)
-                .fixedSize(horizontal: false, vertical: true)
-                .foregroundStyle(.primary)
+            #if os(macOS)
+            SidebarValueRow {
+                groupTitle
+            } amount: {
+                groupAmount
+            }
+            #else
+            groupTitle
             Spacer()
-            Text(Money.format(displayCents))
-                .sensitive(.amounts)
-                .appFont(.footnote, weight: .semibold) // same size as the account balances
-                .monospacedDigit()
-                .fixedSize() // the name truncates, never the balance (#343)
-                .foregroundStyle(selected ? AnyShapeStyle(.primary) : sumColor)
+            groupAmount
+            #endif
         }
         .appFont(.body, weight: .semibold) // as big as the account names
         .foregroundStyle(.secondary)
     }
+
+    private var groupTitle: some View {
+        Text(name)
+            .sensitive(nameRedaction)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(.primary)
+    }
+
+    private var groupAmount: some View {
+        Text(Money.format(displayCents))
+            .sensitive(.amounts)
+            .appFont(.footnote, weight: .semibold, monospacedDigit: true)
+            .fixedSize()
+            .foregroundStyle(selected ? AnyShapeStyle(.primary) : sumColor)
+    }
+
 }
 
 /// A bank's or broker's logo in the sidebar; the group symbol shows while bank logos are off, the
@@ -913,9 +1042,21 @@ struct SidebarNavigationIcon: View {
 /// Reserves at least the symbol’s intrinsic width when text scaling outgrows the column.
 struct SidebarIconColumn: ViewModifier {
     @Environment(\.textScale) private var textScale
+    var reservesTitleInset = true
+
+    static func titleInset(textScale: CGFloat) -> CGFloat {
+        #if os(macOS)
+        1.5 * textScale
+        #else
+        0
+        #endif
+    }
 
     func body(content: Content) -> some View {
-        content.fixedSize().frame(minWidth: 20 * textScale)
+        content
+            .fixedSize()
+            .frame(minWidth: 20 * textScale)
+            .padding(.trailing, reservesTitleInset ? Self.titleInset(textScale: textScale) : 0)
     }
 }
 
@@ -948,14 +1089,29 @@ struct AccountRow: View {
     }
 
     private var signetSize: CGFloat { density == .compact ? 20 : 24 }
-    private var signetGap: CGFloat { density == .compact ? DisclosureChevron.gap : 9 }
+    private var signetGap: CGFloat {
+        let base = density == .compact ? DisclosureChevron.gap : 9
+        return base + SidebarIconColumn.titleInset(textScale: textScale)
+    }
     private var detailIndent: CGFloat { signetSize * textScale + signetGap }
 
     var body: some View {
         let line2 = secondLine
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: usesLargeText ? .top : .center, spacing: signetGap) {
+            HStack(alignment: accountRowAlignment, spacing: signetGap) {
                 accountIcon
+                #if os(macOS)
+                SidebarValueRow(hasAmount: !account.isArchived, hasCount: account.newCount > 0) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        accountName
+                        indicators(line2)
+                    }
+                } amount: {
+                    accountBalance
+                } count: {
+                    NewCountBadge(count: Int(account.newCount), onSelection: onSelection)
+                }
+                #else
                 if usesLargeText {
                     VStack(alignment: .leading, spacing: 2) {
                         accountName
@@ -982,6 +1138,7 @@ struct AccountRow: View {
                         accountBalance
                     }
                 }
+                #endif
             }
             detailLine(line2)
         }
@@ -994,14 +1151,43 @@ struct AccountRow: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var accountIcon: some View {
+    private var accountRowAlignment: VerticalAlignment {
+        #if os(macOS)
+        .sidebarTreeTitle
+        #else
+        usesLargeText ? .top : .center
+        #endif
+    }
+
+    /// The bank's logo instead of the account's symbol when „Bank-Logos in der Seitenleiste“ is on, the
+    /// accounts are not grouped by bank and the bank is known; the symbol shows while the logo loads or is
+    /// missing (`docs/LOGOS_UI.md`).
+    @ViewBuilder private var accountIcon: some View {
+        #if os(macOS)
+        Group {
+            if let domain = model.sidebarLogoDomain(account) {
+                InstitutionLogoIcon(domain: domain, size: signetSize) { accountSymbol }
+            } else {
+                accountSymbol
+            }
+        }
+        .modifier(SidebarIconColumn(reservesTitleInset: false))
+        // signetGap carries the title inset so the subtitle follows the same axis.
+        .frame(width: signetSize * textScale, alignment: .leading)
+        #else
+        if let domain = model.sidebarLogoDomain(account) {
+            InstitutionLogoIcon(domain: domain, size: signetSize) { accountSymbol }
+        } else {
+            accountSymbol
+        }
+        #endif
+    }
+
+    @ViewBuilder private var accountSymbol: some View {
         #if os(macOS)
         Image(systemName: account.sfSymbol)
             .appFont(.body, weight: .semibold)
             .foregroundStyle(onSelection ? Color.primary : model.accountColor(account.id))
-            .modifier(SidebarIconColumn())
-            // Keep the account name and subtitle on the same axis in either density.
-            .frame(width: signetSize * textScale, height: signetSize * textScale, alignment: .leading)
         #else
         AccountSignet(account: account, size: signetSize, color: model.accountColor(account.id), onSelection: onSelection)
         #endif
@@ -1010,8 +1196,13 @@ struct AccountRow: View {
     private var accountName: some View {
         Text(account.name)
             .appFont(density == .compact ? .callout : .body, weight: .medium)
+            #if os(macOS)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+            #else
             .lineLimit(usesLargeText ? nil : 1)
             .fixedSize(horizontal: false, vertical: usesLargeText)
+            #endif
             .sensitive()
             .help(redaction.masking(account.owner))
     }
@@ -1027,8 +1218,10 @@ struct AccountRow: View {
                 .sensitive()
         }
         revokedIcon
+        #if !os(macOS)
         NewCountBadge(count: Int(account.newCount), onSelection: onSelection)
             .layoutPriority(1)
+        #endif
         if syncing {
             ProgressView().controlSize(.mini)
                 .accessibilityLabel(Text("Wird synchronisiert"))
@@ -1198,45 +1391,85 @@ struct PinnedFilterMark: View {
 
 struct CategoryRow: View {
     /// Gap between a category's symbol and its name.
-    static let symbolGap: CGFloat = 8
+    static let symbolGap: CGFloat = {
+        #if os(macOS)
+        DisclosureChevron.gap
+        #else
+        8
+        #endif
+    }()
     @Environment(AppModel.self) private var model
     let category: GiroCrabCore.Category
 
     var body: some View {
-        // "Zusätzlich" (#1049): what the category holds in currencies other than EUR, under its total.
-        let other = (model.categoryOtherTotals[category.id] ?? []).map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
-        HStack(spacing: Self.symbolGap) {
+        let other = (model.categoryOtherTotals[category.id] ?? [])
+            .map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
+        HStack(alignment: .sidebarTreeTitle, spacing: Self.symbolGap) {
             Image(systemName: category.sfSymbol)
                 .foregroundStyle(Color.readable(hex: category.colorHex).opacity(0.85))
                 .modifier(SidebarIconColumn())
-            // the category counts by filters of its own (#1469): its name and the pin show their criteria
-            let pinned = model.pinnedCategoryKeys.contains("c\(category.id)")
-            HStack(spacing: 4) {
-                Text(category.name).lineLimit(1).appDefaultFont().sensitive(.labels)
-                if pinned { PinnedFilterMark() }
+            #if os(macOS)
+            VStack(alignment: .trailing, spacing: 2) {
+                if category.totalCents != 0 {
+                    SidebarValueRow {
+                        categoryTitle
+                    } amount: {
+                        categoryAmount
+                    }
+                } else {
+                    categoryTitle
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
+                }
+                if !other.isEmpty {
+                    otherAmounts(other)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .help(pinned ? model.pinnedFilterSummary(forKey: "c\(category.id)") : "")
+            #else
+            categoryTitle
             Spacer(minLength: 4)
             if category.totalCents != 0 || !other.isEmpty {
                 VStack(alignment: .trailing, spacing: 1) {
-                    if category.totalCents != 0 {
-                        Text(Money.format(category.totalCents, currency: model.categorySumCurrency))
-                            .sensitive(.amounts)
-                            .appFont(.caption, monospacedDigit: true)
-                            .fixedSize()
-                            .foregroundStyle(.secondary) // follows selection, Dark Mode, Increase Contrast
-                    }
-                    if !other.isEmpty {
-                        Text("Zusätzlich: \(other)")
-                            .sensitive(.amounts)
-                            .appFont(.caption2, monospacedDigit: true)
-                            .fixedSize()
-                            .foregroundStyle(.secondary)
-                            .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
-                    }
+                    if category.totalCents != 0 { categoryAmount }
+                    if !other.isEmpty { otherAmounts(other).fixedSize() }
                 }
             }
+            #endif
         }
+    }
+
+    private var categoryTitle: some View {
+        let pinned = model.pinnedCategoryKeys.contains("c\(category.id)")
+        return HStack(spacing: 4) {
+            Text(category.name)
+                #if os(macOS)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                #else
+                .lineLimit(1)
+                #endif
+                .appDefaultFont().sensitive(.labels)
+            if pinned { PinnedFilterMark() }
+        }
+        .help(pinned ? model.pinnedFilterSummary(forKey: "c\(category.id)") : "")
+    }
+
+    private var categoryAmount: some View {
+        Text(Money.format(category.totalCents, currency: model.categorySumCurrency))
+            .sensitive(.amounts)
+            .appFont(.caption, monospacedDigit: true)
+            .fixedSize()
+            .foregroundStyle(.secondary)
+    }
+
+    private func otherAmounts(_ text: String) -> some View {
+        Text("Zusätzlich: \(text)")
+            .sensitive(.amounts)
+            .appFont(.caption2, monospacedDigit: true)
+            .foregroundStyle(.secondary)
+            .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
     }
 }
 
@@ -1398,7 +1631,7 @@ private struct CategoryIconColorPopover: ViewModifier {
     let id: Int64
 
     func body(content: Content) -> some View {
-        content.capturablePopover(isPresented: model.iconColorBinding(.category(id)), arrowEdge: .trailing) {
+        content.capturablePopover(isPresented: model.iconColorBinding(.category(id)), arrowEdge: IconColorPopover.arrowEdge) {
             IconColorPopover(target: .category(id)).environment(model)
         }
     }
@@ -1463,6 +1696,12 @@ private struct CategoriesHeader: View {
                 .paneCaption()
                 .accessibilityAddTraits(.isHeader)
             Spacer()
+            Button { model.openCategoryManager() } label: {
+                Image(systemName: "slider.horizontal.3").frame(width: 24, height: 18).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help("Kategorien bearbeiten …")
+            .accessibilityLabel("Kategorien bearbeiten")
         }
         .foregroundStyle(Theme.secondary)
         .padding(.top, 10)
@@ -1473,7 +1712,7 @@ private struct CategoriesHeader: View {
     }
 }
 
-/// Small bubble with the number of new bookings, next to an account's name.
+/// Small bubble with the number of new bookings for an account.
 struct NewCountBadge: View {
     let count: Int
     var onSelection = false

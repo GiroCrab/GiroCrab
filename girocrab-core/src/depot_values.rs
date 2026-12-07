@@ -21,6 +21,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::CoreResult;
 
+pub(crate) mod coverage;
 pub(crate) mod observations;
 pub(crate) mod positions;
 

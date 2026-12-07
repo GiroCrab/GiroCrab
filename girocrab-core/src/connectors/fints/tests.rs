@@ -3073,6 +3073,40 @@ async fn a_skipped_automatic_statement_does_not_report_a_skipped_approval() {
     );
 }
 
+/// `mock_bank` label: a statement request with the first field of its account (IBAN or number).
+fn statement_account(s: &syntax::Segment) -> String {
+    match s.id() {
+        id @ ("HKEKA" | "HKEKP") => format!("{id}:{} {}", s.version(), s.get(1, 0)),
+        id => id.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn statement_requests_address_the_account_by_iban_from_hkeka_v4_and_hkekp_v1() {
+    // #2604: a bank offering HKEKA only up to v4 (or HKEKP only as v1) expects
+    // IBAN:BIC:…, the national Konto:Unterkonto:280:BLZ would be read as the IBAN
+    for (tx, version, first) in [
+        ("HKEKA", 3, "0532013000"),
+        ("HKEKA", 4, IBAN_A),
+        ("HKEKA", 5, IBAN_A),
+        ("HKEKP", 1, IBAN_A),
+        ("HKEKP", 2, IBAN_A),
+    ] {
+        let (url, seen) = mock_bank_with(vec![ACCEPT], statement_account);
+        let mut c = two_step_connector(&url, synced());
+        c.st.versions.insert(tx.into(), vec![version]);
+        c.statements_pdf(&test_ctx(), &sepa_acc(IBAN_A, "0532013000"), "Giro")
+            .await
+            .unwrap();
+        let sent = format!("{tx}:{version} {first}");
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.iter().flatten().any(|i| *i == sent),
+            "{sent}: {seen:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn statements_fetch_says_when_the_bank_offers_none() {
     // #2280: norisbank lists neither HKEKA nor HKEKP in its BPD: "Kontoauszüge abrufen"
@@ -3099,6 +3133,39 @@ async fn statements_fetch_says_when_the_bank_offers_none() {
     );
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     assert!(seen.lock().unwrap().is_empty(), "nothing asked of the bank");
+}
+
+/// The bank lists HKEKA but refuses the request: 9130 names a missing or invalid field.
+const EKA_9130: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'HIRMS:3:2:3+9130::Pflichtfeld nicht gefunden.'";
+
+#[tokio::test]
+async fn a_refused_statements_request_is_reported() {
+    // #2413: a refusal of "Kontoauszüge abrufen" must not look like "no new statements",
+    // nor be called "the bank offers none": it says the request was refused
+    let (url, seen) = mock_bank(vec![EKA_9130]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKSAL": [7], "HKEKA": [5], "HKTAN": [6]}, "tan_required": {}});
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc(
+        "0532013000",
+        "",
+        IBAN_A,
+        "Girokonto",
+        &["HKSAL", "HKEKA"],
+    )];
+    let ctx = ConnectContext {
+        documents: crate::connectors::Documents::StatementsOnly(IBAN_A.to_string()),
+        ..test_ctx()
+    };
+    let err = c.fetch(&ctx).await.unwrap_err();
+    assert!(
+        matches!(&err, CoreError::Bank { code, message } if code == "9130" && message.contains("HKEKA")),
+        "{err:?}"
+    );
+    assert!(
+        seen.lock().unwrap().iter().flatten().any(|i| i == "HKEKA"),
+        "{:?}",
+        seen.lock().unwrap()
+    );
 }
 
 #[tokio::test]

@@ -319,7 +319,7 @@ ApplicationWindow {
                 SplitView.minimumWidth: Math.max(360, Math.min(560, window.width - sidebarPane.width - (inspectorPane.visible ? 280 : 0) - 2))
                 SplitView.fillWidth: true
                 currentIndex: DepotState.presentation === "securities" ? 5 : DepotState.presentation === "tangible" ? 6
-                              : ({ documents: 1, wealth: 2, planned: 3, directDebits: 4 })[AppModel.sidebarSelection] ?? 0
+                              : ({ documents: 1, wealth: 2, planned: 3, directDebits: 4, subscriptions: 7 })[AppModel.sidebarSelection] ?? 0
                 BookingStreamView {}
                 DocumentsView {}
                 // built only while shown (it loads the depot positions and the cash history)
@@ -340,6 +340,8 @@ ApplicationWindow {
                         TangibleAccountDetailView { required property var modelData; anchors.fill: parent; account: AppModel.account(modelData) }
                     }
                 }
+                // „Abos & Verträge“ (#1787)
+                Loader { active: AppModel.sidebarSelection === "subscriptions"; sourceComponent: Component { SubscriptionsView {} } }
             }
             InspectorView {
                 id: inspectorPane
@@ -468,7 +470,8 @@ ApplicationWindow {
         z: 100
         RowLayout { id: toastRow; anchors.centerIn: parent; spacing: 6
             SFIcon { symbol: "checkmark.circle.fill"; size: 16; color: Theme.inflow }
-            Text { text: AppModel.toast; color: Theme.text; font.pixelSize: Theme.body } }
+            // names of accounts, merchants, loans and notes: covered like on macOS (ToastText.shown)
+            Text { text: AppModel.toast; color: Theme.text; font.pixelSize: Theme.body; Sensitive {} } }
         // a changed notice gets its full time again
         Timer { id: toastTimer; interval: 3500; onTriggered: AppModel.toast = "" }
         Connections { target: AppModel; function onToastChanged() { if (AppModel.toast !== "") toastTimer.restart() } }

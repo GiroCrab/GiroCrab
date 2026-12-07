@@ -53,3 +53,22 @@ final class SidebarDensityTests: XCTestCase {
         XCTAssertEqual(SidebarDensity.initials(of: "Muster GmbH, Berlin"), "MB")
     }
 }
+
+
+#if os(macOS)
+final class SidebarValueColumnsTests: XCTestCase {
+    func testWidthRatherThanTextSizeDeterminesRowArrangement() {
+        for scale: CGFloat in [1, 1.15, 1.3] {
+            XCTAssertTrue(SidebarValueColumns(sidebarWidth: 240 * scale, amountWidth: 95 * scale,
+                                              textScale: scale).stacked)
+            XCTAssertFalse(SidebarValueColumns(sidebarWidth: 480 * scale, amountWidth: 95 * scale,
+                                               textScale: scale).stacked)
+        }
+    }
+
+    func testWiderAmountsTriggerStackingAtSameWidth() {
+        XCTAssertFalse(SidebarValueColumns(sidebarWidth: 360, amountWidth: 80, textScale: 1).stacked)
+        XCTAssertTrue(SidebarValueColumns(sidebarWidth: 360, amountWidth: 140, textScale: 1).stacked)
+    }
+}
+#endif

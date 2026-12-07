@@ -142,9 +142,16 @@ struct StreamHeaderCard: View {
                 .fixedSize(horizontal: false, vertical: stacked)
             if !compactHeader {
                 Text(hb.label).appFont(.caption).foregroundStyle(BandText.secondary)
-                // credit line the issuer reports (#1143): available of the whole line
-                if let a = account, let limit = a.creditLimitCents {
-                    Text("Verfügbar \(Money.format(max(0, limit + a.balanceCents), currency: a.currency)) von \(Money.format(limit, currency: a.currency))")
+                // credit line the issuer reports (#1143): available of the whole line; the bank's own
+                // figure when it gave one, as it also deducts pending payments (#2626)
+                if let a = account, let available = a.availableCreditCents ?? a.creditLimitCents.map({ max(0, $0 + a.balanceCents) }) {
+                    Group {
+                        if let limit = a.creditLimitCents {
+                            Text("Verfügbar \(Money.format(available, currency: a.currency)) von \(Money.format(limit, currency: a.currency))")
+                        } else {
+                            Text("Verfügbar \(Money.format(available, currency: a.currency))")
+                        }
+                    }
                         .sensitive(.amounts)
                         .appFont(.caption, monospacedDigit: true)
                         .foregroundStyle(BandText.secondary)
@@ -233,14 +240,16 @@ struct StreamHeaderCard: View {
                         if let a = account {
                             Text(accountSubtitle(a))
                                 .sensitive()
-                            if let holder = accountHolderLine(a) {
-                                Text(holder)
-                                    .sensitive()
-                                    .appFont(.caption)
-                                    .foregroundStyle(BandText.secondary)
-                                    .lineLimit(1)
-                                    .help(redaction.masking(holder))
-                            }
+                            // Zeile immer rendern: ohne Inhaber bleibt die Höhe erhalten (#2612)
+                            let holder = accountHolderLine(a)
+                            Text(holderLineText(holder))
+                                .sensitive()
+                                .appFont(.caption)
+                                .foregroundStyle(BandText.secondary)
+                                .lineLimit(1)
+                                .help(holder.map { redaction.masking($0) } ?? "")
+                                .opacity(holder == nil ? 0 : 1)
+                                .accessibilityHidden(holder == nil)
                             let note = model.accountNote(for: a.id)
                             if !note.isEmpty {
                                 Text(note)
@@ -696,9 +705,10 @@ struct StreamHeaderCard: View {
             Button { model.toggleUncategorizedPill() } label: {
                 HStack(spacing: 3) {
                     Text(model.uncategorizedLabel).sensitive(.labels)
-                    Text(verbatim: "(\(model.uncategorizedCount))")
+                    if let count = model.uncategorizedPillCount { Text(verbatim: "(\(count))") }
                 }
-                .appFont(.caption, weight: active ? .semibold : .medium)
+                // system size like the filter pills beside it (same height as the pills with an icon)
+                .font(.app(.body).weight(active ? .semibold : .medium))
                 .lineLimit(1).fixedSize()
             }
             .buttonStyle(.plain)
@@ -708,7 +718,7 @@ struct StreamHeaderCard: View {
         let unchecked = model.statusFilter == .new
         Button { model.toggleUncheckedPill() } label: {
             Text("Nur ungeprüfte")
-                .appFont(.caption, weight: unchecked ? .semibold : .medium)
+                .font(.app(.body).weight(unchecked ? .semibold : .medium))
                 .lineLimit(1).fixedSize()
         }
         .buttonStyle(.plain)

@@ -771,6 +771,154 @@ impl KnownKeys {
     }
 }
 
+/// #877: the split bookings among `rows` (by index) whose parts an import before #877
+/// brought over as bookings of their own, with the ids of those bookings in the order of
+/// the row's splits: one live, unsplit MoneyMoney row without a stored document or loan link per
+/// part ≠ 0, same date and amount, adding up to the booking. The exact fingerprint finds a
+/// part; otherwise only the one MoneyMoney row of that date and amount (deleted ones count).
+/// A booking that matches a row of this import is that row's and never taken for a part. Such a booking is imported whole and the parts
+/// folded into it ([`fold_old_parts`]). Any part not found, deleted, split or with a
+/// document or loan link: the row stays with [`with_known_parts`].
+fn fold_plan(
+    conn: &Connection,
+    rows: &[MmRow],
+    existing: &[Existing],
+) -> CoreResult<HashMap<usize, Vec<i64>>> {
+    let mut plan = HashMap::new();
+    if rows.iter().all(|r| r.splits.is_empty()) {
+        return Ok(plan);
+    }
+    // a booking that matches a row of this import is that row's, never a part
+    let mut twins: HashSet<String> = HashSet::new();
+    for r in rows {
+        twins.insert(r.fp());
+        twins.insert(r.weak_fp());
+        twins.extend(r.named_fp());
+    }
+    let twin =
+        |e: &Existing| twins.contains(&e.fp) || twins.contains(&e.weak) || twins.contains(&e.named);
+    // MoneyMoney rows by (date, amount), deleted ones included
+    let mut by_key: HashMap<(&str, i64), Vec<usize>> = HashMap::new();
+    for (j, e) in existing.iter().enumerate() {
+        if e.imported.is_some() && !twin(e) {
+            by_key
+                .entry((e.booking_date.as_str(), e.amount_cents))
+                .or_default()
+                .push(j);
+        }
+    }
+    let mut used = vec![false; existing.len()];
+    for (i, r) in rows.iter().enumerate() {
+        let parts: Vec<&MmRow> = r.parts.iter().filter(|p| p.amount_cents != 0).collect();
+        if r.splits.is_empty() || parts.len() < 2 {
+            continue;
+        }
+        let mut found: Vec<usize> = Vec::new();
+        for p in &parts {
+            let candidates = by_key
+                .get(&(p.booking_date.as_str(), p.amount_cents))
+                .map_or(&[][..], Vec::as_slice);
+            let fp = p.fp();
+            let exact = candidates
+                .iter()
+                .copied()
+                .find(|&j| !used[j] && !found.contains(&j) && existing[j].fp == fp);
+            let hit = exact.or(match candidates {
+                [j] if !used[*j] && !found.contains(j) => Some(*j),
+                _ => None,
+            });
+            let Some(j) = hit else {
+                break;
+            };
+            found.push(j);
+        }
+        let sum: i64 = found.iter().map(|&j| existing[j].amount_cents).sum();
+        if found.len() != parts.len()
+            || sum != r.amount_cents
+            || found
+                .iter()
+                .any(|&j| existing[j].deleted || existing[j].split_set)
+        {
+            continue;
+        }
+        let ids: Vec<i64> = found.iter().map(|&j| existing[j].id).collect();
+        let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        // a stored document or a loan link would be lost with the part
+        let keep: bool = conn.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM booking_documents WHERE booking_id IN ({list}))
+                     OR EXISTS(SELECT 1 FROM loan_links WHERE transaction_id IN ({list}))"
+            ),
+            [],
+            |r| r.get(0),
+        )?;
+        if keep {
+            continue;
+        }
+        for &j in &found {
+            used[j] = true;
+        }
+        plan.insert(i, ids);
+    }
+    Ok(plan)
+}
+
+/// Folds the bookings `ids` an earlier import made of `r`'s parts (in the order of its
+/// splits) into the booking `id` as its splits, with what the user set on them since
+/// ([`fold_imported_parts`](super::portal_import::fold_imported_parts)). Each split's
+/// note: the booking's note and, as on a new import, the part's own text.
+fn fold_old_parts(conn: &Connection, id: i64, r: &MmRow, ids: &[i64]) -> CoreResult<()> {
+    let mut parts = Vec::with_capacity(ids.len());
+    for (part, split) in ids.iter().zip(&r.splits) {
+        let (cents, category, note, checked): (i64, Option<i64>, String, bool) = conn.query_row(
+            "SELECT amount_cents, category_id, note, checked FROM transactions WHERE id = ?1",
+            [part],
+            |q| Ok((q.get(0)?, q.get(1)?, q.get(2)?, q.get(3)?)),
+        )?;
+        let text = split.text.trim();
+        let note = if note.contains(text) {
+            note
+        } else {
+            join_notes([note.trim().to_string(), text.to_string()])
+        };
+        parts.push((*part, cents, category, note, checked));
+    }
+    let checked: bool = conn.query_row(
+        "SELECT checked FROM transactions WHERE id = ?1",
+        [id],
+        |q| q.get(0),
+    )?;
+    super::portal_import::fold_imported_parts(conn, id, r.amount_cents, checked, &parts)
+}
+
+/// `rows` for [`merge_rows`]: the rows not in `plan` as [`with_known_parts`] leaves them,
+/// then the rows in `plan` whole. Beside each row its index in `rows` and the part
+/// bookings to fold into it, for a row in `plan`.
+fn with_folds<'a>(
+    rows: &'a [MmRow],
+    plan: &HashMap<usize, Vec<i64>>,
+    existing: &[Existing],
+) -> (Cow<'a, [MmRow]>, Vec<Option<(usize, Vec<i64>)>>) {
+    if plan.is_empty() {
+        let all = with_known_parts(rows, || KnownKeys::from_existing(existing));
+        let none = vec![None; all.len()];
+        return (all, none);
+    }
+    let plain: Vec<MmRow> = (0..rows.len())
+        .filter(|i| !plan.contains_key(i))
+        .map(|i| rows[i].clone())
+        .collect();
+    let mut all = with_known_parts(&plain, || KnownKeys::from_existing(existing)).into_owned();
+    let mut folds = vec![None; all.len()];
+    for (i, r) in rows.iter().enumerate() {
+        if let Some(ids) = plan.get(&i) {
+            all.push(r.clone());
+            folds.push(Some((i, ids.clone())));
+        }
+    }
+    (Cow::Owned(all), folds)
+}
+
 pub(crate) fn with_known_parts(
     rows: &[MmRow],
     keys: impl FnOnce() -> KnownKeys,
@@ -779,7 +927,8 @@ pub(crate) fn with_known_parts(
         return Cow::Borrowed(rows);
     }
     let keys = keys();
-    let taken_apart = |r: &MmRow| keys.has_parts(&r.parts);
+    // not once the whole booking is here (parts folded into it, #877)
+    let taken_apart = |r: &MmRow| !keys.fp.contains(&r.fp()) && keys.has_parts(&r.parts);
     if !rows.iter().any(taken_apart) {
         return Cow::Borrowed(rows);
     }
@@ -1460,11 +1609,38 @@ pub(crate) fn merge_rows(
     st: &mut Stats,
 ) -> CoreResult<()> {
     let existing = load_existing(conn, st.account_id)?;
-    let rows = with_known_parts(rows, || KnownKeys::from_existing(&existing));
-    let match_of = match_existing(&rows, &existing);
+    // #877: split bookings whose parts an earlier import left as bookings of their own are
+    // imported whole and the parts folded into them; the other rows as before
+    let mut plan = fold_plan(conn, rows, &existing)?;
+    let (rows, fold_ids, match_of) = loop {
+        let (all, fold_ids) = with_folds(rows, &plan, &existing);
+        let match_of = match_existing(&all, &existing);
+        // A fold row stays with the old path when its booking here is deleted, split or
+        // one of its parts, or when another row matches one of its parts (that part is
+        // the other row's booking).
+        let mut bad = Vec::new();
+        for (i, f) in fold_ids.iter().enumerate() {
+            let Some((orig, ids)) = f else { continue };
+            let own = match_of[i].map(|j| &existing[j]);
+            let taken = match_of
+                .iter()
+                .enumerate()
+                .any(|(k, m)| k != i && m.is_some_and(|j| ids.contains(&existing[j].id)));
+            if taken || own.is_some_and(|e| e.deleted || e.split_set || ids.contains(&e.id)) {
+                bad.push(*orig);
+            }
+        }
+        if bad.is_empty() {
+            break (all, fold_ids, match_of);
+        }
+        for i in bad {
+            plan.remove(&i);
+        }
+    };
 
     let mut seen: HashMap<String, usize> = HashMap::new();
     for (i, r) in rows.iter().enumerate() {
+        let fold = fold_ids[i].as_ref().map(|(_, ids)| ids.as_slice());
         let fp = r.fp();
         let k = {
             let n = seen.entry(fp.clone()).or_insert(0);
@@ -1491,7 +1667,8 @@ pub(crate) fn merge_rows(
         // parts' notes. `notes`: how many MoneyMoney notes `note` carries.
         let (note_text, notes): (Cow<str>, u32) = if !preserve_notes {
             (Cow::Borrowed(""), 0)
-        } else if preserve_categories || r.splits.is_empty() {
+        } else if preserve_categories || r.splits.is_empty() || fold.is_some() {
+            // folded parts keep their own notes
             (Cow::Borrowed(&r.note), u32::from(!r.note.is_empty()))
         } else {
             let own = std::iter::once(&r.note).chain(r.splits.iter().map(|s| &s.note));
@@ -1519,6 +1696,7 @@ pub(crate) fn merge_rows(
             // #877: a booking already here (e.g. from the bank) becomes the split
             // booking, unless the user categorised or split it.
             if preserve_categories
+                && fold.is_none()
                 && !r.splits.is_empty()
                 && !e.split_set
                 && e.category_source != "manual"
@@ -1533,6 +1711,15 @@ pub(crate) fn merge_rows(
                     params![note, e.id, now_ms()],
                 )?;
                 st.notes += notes;
+                changed = true;
+            }
+            if let Some(ids) = fold {
+                fold_old_parts(conn, e.id, r, ids)?;
+                // the next import finds the split booking itself
+                conn.execute(
+                    "UPDATE transactions SET import_fp = ?2 WHERE id = ?1 AND import_fp = ''",
+                    params![e.id, fp],
+                )?;
                 changed = true;
             }
             if changed {
@@ -1580,8 +1767,15 @@ pub(crate) fn merge_rows(
             // The column is NOT NULL, "" = unknown (`e2e_ref` reads it as none).
             r.e2e().unwrap_or("")
         ])?;
+        let id = conn.last_insert_rowid();
+        if let Some(ids) = fold {
+            // the parts were counted already and go now
+            fold_old_parts(conn, id, r, ids)?;
+            st.new += 1;
+            st.notes += notes;
+            continue;
+        }
         if preserve_categories && !r.splits.is_empty() {
-            let id = conn.last_insert_rowid();
             write_splits(conn, id, &r.splits, preserve_notes, cat_cache, st)?;
         }
         st.new += 1;
@@ -1941,10 +2135,26 @@ fn take_over(
     Ok(())
 }
 
+/// The bank row `?1` if it is live and untouched by the user: no manual category, note,
+/// check mark, splits, loan assignment, documents or linked receipts. Only such a row may
+/// give way to the MoneyMoney row it duplicates. Its tags do not count: rules stamp
+/// them like an edit (`tag_by_rules`), so they go over to the row that stays. A loan link the loan's match
+/// rule made is no edit; the user's own (`manual`, `excluded`) is.
+const UNTOUCHED_BANK_ROW_SQL: &str =
+    "SELECT account_id, external_id, counterparty_iban, booking_text FROM transactions
+      WHERE id = ?1
+        AND deleted_ms IS NULL AND category_source != 'manual' AND checked = 0 AND trim(note) = ''
+        AND NOT EXISTS (SELECT 1 FROM loan_links k
+                         WHERE k.transaction_id = transactions.id AND k.source != 'rule')
+        AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = transactions.id)
+        AND NOT EXISTS (SELECT 1 FROM booking_documents d WHERE d.booking_id = transactions.id)
+        AND NOT EXISTS (SELECT 1 FROM document_links l
+                         WHERE l.booking_id = transactions.id AND l.deleted_ms IS NULL)";
+
 /// Re-sync repair: the bank booking `bank_id` is stored (old duplicate) while its
-/// MoneyMoney twin is still un-adopted. If the bank row is untouched (no manual category,
-/// note, check mark, splits, documents or linked receipts) it is removed and the rich
-/// MoneyMoney row takes over its external id. Returns true when merged.
+/// MoneyMoney twin is still un-adopted. If the bank row is untouched
+/// ([`UNTOUCHED_BANK_ROW_SQL`]) it is removed and the rich MoneyMoney row takes over its
+/// external id. Returns true when merged.
 pub(crate) fn merge_synced_twin(
     conn: &Connection,
     bank_id: i64,
@@ -1955,16 +2165,10 @@ pub(crate) fn merge_synced_twin(
     purpose: &str,
 ) -> CoreResult<bool> {
     let bank: Option<(i64, String, String, String)> = conn
-        .prepare_cached(
-            "SELECT account_id, external_id, counterparty_iban, booking_text FROM transactions
-              WHERE id = ?1
-                AND deleted_ms IS NULL AND category_source != 'manual' AND checked = 0 AND trim(note) = ''
-                AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = transactions.id)
-                AND NOT EXISTS (SELECT 1 FROM booking_documents d WHERE d.booking_id = transactions.id)
-                AND NOT EXISTS (SELECT 1 FROM document_links l
-                                 WHERE l.booking_id = transactions.id AND l.deleted_ms IS NULL)",
-        )?
-        .query_row([bank_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .prepare_cached(UNTOUCHED_BANK_ROW_SQL)?
+        .query_row([bank_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
         .optional()?;
     let Some((account_id, external_id, bank_iban, bank_text)) = bank else {
         return Ok(false);
@@ -1982,6 +2186,9 @@ pub(crate) fn merge_synced_twin(
     else {
         return Ok(false);
     };
+    if !loan_link_kept(conn, bank_id, mm_id)? {
+        return Ok(false);
+    }
     // The twin continues under the bank's external id; the deleted copy
     // keeps the twin's old MoneyMoney id as a tombstone, so another device
     // still holding that row deletes it on merge. (account, external_id) is
@@ -2007,7 +2214,55 @@ pub(crate) fn merge_synced_twin(
         params![bank_id, mm_ext],
     )?;
     crate::document_links::hand_over(conn, bank_id, mm_id)?;
+    crate::tags::hand_over_tags(conn, bank_id, mm_id)?;
     crate::sync_merge::soft_delete_booking(conn, bank_id)?;
+    Ok(true)
+}
+
+/// A loan link of the bank row `dup` survives its removal only when `keep` is linked to
+/// the same loan: a loan rule may match the bank's text of `dup` alone (the MoneyMoney
+/// row keeps its own purpose), and the payment would drop out of the loan balance.
+/// An `excluded` link of `keep` to that loan does not count: it takes the payment out
+/// of the balance. Links the user set already keep `dup` ([`UNTOUCHED_BANK_ROW_SQL`]).
+fn loan_link_kept(conn: &Connection, dup: i64, keep: i64) -> CoreResult<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT NOT EXISTS (SELECT 1 FROM loan_links d
+                                 WHERE d.transaction_id = ?1
+                                   AND NOT EXISTS (SELECT 1 FROM loan_links k
+                                                    WHERE k.transaction_id = ?2
+                                                      AND k.loan_account_id = d.loan_account_id
+                                                      AND k.source != 'excluded'))",
+        )?
+        .query_row([dup, keep], |r| r.get(0))?)
+}
+
+/// Repair of a bank booking `dup_id` that a fetch stored a second time beside the
+/// adopted MoneyMoney row `keep_id`, which already holds the bank's id. An untouched copy
+/// ([`UNTOUCHED_BANK_ROW_SQL`]) hands its refund pairing, receipt links and tags to `keep_id` and
+/// is soft-deleted under its own id, so a fetch that computes that id again finds it
+/// deleted. A loan link the loan's match rule made goes with it; one the user set keeps
+/// the copy ([`UNTOUCHED_BANK_ROW_SQL`]), as does a refund pairing that has no part of the
+/// same amount on `keep_id` to go to ([`crate::refunds::fold_keeps_pairings`]). Returns
+/// true when the copy was removed.
+pub(crate) fn drop_untouched_duplicate(
+    conn: &Connection,
+    dup_id: i64,
+    keep_id: i64,
+) -> CoreResult<bool> {
+    if !conn
+        .prepare_cached(UNTOUCHED_BANK_ROW_SQL)?
+        .exists([dup_id])?
+        || !loan_link_kept(conn, dup_id, keep_id)?
+        || !crate::refunds::fold_keeps_pairings(conn, dup_id, keep_id)?
+    {
+        return Ok(false);
+    }
+    // untouched: the copy has no splits
+    crate::refunds::fold_booking(conn, dup_id, keep_id, true, false)?;
+    crate::document_links::hand_over(conn, dup_id, keep_id)?;
+    crate::tags::hand_over_tags(conn, dup_id, keep_id)?;
+    crate::sync_merge::soft_delete_booking(conn, dup_id)?;
     Ok(true)
 }
 

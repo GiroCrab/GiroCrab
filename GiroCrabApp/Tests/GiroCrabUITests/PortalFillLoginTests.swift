@@ -11,13 +11,18 @@ final class PortalFillLoginTests: XCTestCase {
         _ = NSApplication.shared
         let browser = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(["portal.example"]),
             captureTraffic: false, websiteDataStore: .nonPersistent())
-        defer { browser.teardown() }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 650),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         browser.webView.frame = window.contentLayoutRect
         window.contentView = browser.webView
-        defer { window.close() }
+        // Reihenfolge: erst Browser abbauen, dann die WebView aus dem Fenster lösen, dann schließen.
+        // Sonst wird die WebView aus einem Fenster heraus zerlegt (KVO-Absturz in WebKit/ScreenTime, #2545).
+        defer {
+            browser.teardown()
+            window.contentView = nil
+            window.close()
+        }
         let html = """
         <html><body><script>window.fixtureReady=true;</script>
         <form><input id="user" name="username" value="\(existingUser)"><input id="pw" type="password"></form>

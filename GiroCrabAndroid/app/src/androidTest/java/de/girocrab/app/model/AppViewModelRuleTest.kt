@@ -2,6 +2,7 @@ package de.girocrab.app.model
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
 import org.junit.Assert.assertEquals
@@ -12,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
 import uniffi.girocrab_core.Rule as CoreRule
 
 /**
@@ -47,7 +49,20 @@ class AppViewModelRuleTest {
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =
             throw UnsupportedOperationException("Überweisungen laufen hier nicht über den Kern")
 
+        override fun setTransactionSplits(
+            bookingId: Long,
+            splits: List<uniffi.girocrab_core.TransactionSplitInput>,
+        ): Unit = throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
+
+        override fun listTransactionSplits(bookingId: Long): List<uniffi.girocrab_core.TransactionSplit> =
+            throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
+        override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Abrufe laufen hier nicht über den Kern")
+
         override fun checkpoint() = Unit
+
+        // Bankzugänge führt der Kern; hier ist die Liste leer, damit das Öffnen keinen Fehler setzt.
+        override fun listBankConnections(): List<uniffi.girocrab_core.BankConnection> = emptyList()
         override fun close() = Unit
         override fun seedDemoData(): Int = 0
 
@@ -88,6 +103,9 @@ class AppViewModelRuleTest {
             if (previewFails) throw IllegalStateException("RegEx nicht fertig")
             return emptyList()
         }
+
+        // #2401: die Empfängerliste kommt aus dem Kern; dieser Test handelt von Regeln.
+        override fun knownRecipients(): List<CoreKnownRecipient> = emptyList()
 
         // Not part of this test: the write path of #1430 has its own.
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = notWired()

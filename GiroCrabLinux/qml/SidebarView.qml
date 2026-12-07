@@ -37,8 +37,8 @@ Rectangle {
                         if (!open) continue
                         if (!m.isSidebarAccountSearching && !g.accounts.length && !g.is_ungrouped && m.userGroupSubtree(g.uuid).length === 1)
                             out.push({ type: "hint", depth: g.depth, text: qsTr("Konten hierher ziehen"), group: g })
-                        // icon on the group header's icon axis (behind the chevron column)
-                        g.accounts.forEach((a, i) => { if (shown(a)) out.push({ type: "account", account: a, indent: (g.depth + 1) * sm.iconInset, group: g, row: i }) })
+                        // one indentStep in from the group header's icon, like DisclosureChevron.accountInset
+                        g.accounts.forEach((a, i) => { if (shown(a)) out.push({ type: "account", account: a, indent: (g.depth + 1) * sm.iconInset + sm.indentStep, group: g, row: i }) })
                     }
                 } else {
                     const byBank = m.accountView === "byBank"
@@ -61,6 +61,8 @@ Rectangle {
             out.push({ type: "nav", key: "planned", symbol: "calendar.badge.clock", title: qsTr("Geplant"), badge: sm.plannedCount })
             // „Lastschriften“ (#143): mandates and collections
             out.push({ type: "nav", key: "directDebits", symbol: "arrow.down.left.arrow.up.right.square", title: qsTr("Lastschriften"), badge: sm.mandateCount })
+            // „Abos & Verträge“ (#1787): marked recurring expenses and incomes
+            out.push({ type: "nav", key: "subscriptions", symbol: "repeat.circle", title: qsTr("Abos & Verträge"), badge: 0 })
         }
         out.push({ type: "caption", key: "documents", title: qsTr("Dokumente"), open: !sm.documentsCollapsed })
         if (!sm.documentsCollapsed)

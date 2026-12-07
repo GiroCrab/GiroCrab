@@ -309,6 +309,19 @@ fn set_connection_account_choices(v: &Arc<Vault>, a: &Value) -> R {
     ok(())
 }
 
+/// ConnectionEditSheet › „Historie neu aufbauen …“: `vault_identity` (`refund_vault_identity`
+/// when the user confirmed) binds the reset to that vault, so a request that reaches the worker
+/// after a lock or switch cannot reset a login with the same id in the vault now in front.
+fn reset_trade_republic_history(v: &Vault, a: &Value) -> R {
+    let identity: String = arg(a, "vault_identity")?;
+    if !is_pinned_vault(v, &identity) {
+        return Err(crate::i18n::tr("Tresor ist gesperrt"));
+    }
+    v.reset_trade_republic_history(arg(a, "connection_id")?)
+        .map_err(|e| e.to_string())?;
+    ok(())
+}
+
 /// Largest Finpension export read (a CSV/JSON of holdings and cash bookings is far smaller).
 const MAX_FINPENSION_FILE: u64 = 32 * 1024 * 1024;
 
@@ -837,6 +850,8 @@ fn call(method: &str, a: &Value) -> R {
         "set_connection_account_choices" => set_connection_account_choices(&vault()?, a),
         // Finpension export (#975), a local file: no login, no network
         "import_finpension_file" => import_finpension_file(&vault()?, a),
+        // Trade Republic: the next syncs read the history again
+        "reset_trade_republic_history" => reset_trade_republic_history(&*vault()?, a),
         // catalog / directory (free functions of the core)
         "bank_catalog" => ok(girocrab_core::bank_catalog()),
         "fints_presets" => ok(girocrab_core::connectors::fints_presets::fints_presets()),
@@ -2096,6 +2111,8 @@ vault_methods! {
     list_holdings(account_id) balance_history(account_ids, days)
     // ConnectionEditSheet › „Dokumente neu einsortieren …“ (AppModel+Documents.swift)
     resort_portal_documents(connection_id)
+    // DepotPositionsTable › „Einstandskurs bearbeiten …“ (#1987)
+    set_holding_purchase_price(account_id, isin, wkn, purchase_price_cents)
     rename_account(account_id, name)
     // --- depot / loans / dashboard ---
     set_account_initial_balance(account_id, cents) investment_dashboard(months)
@@ -2113,6 +2130,7 @@ vault_methods! {
     list_manual_loans() list_loan_links() create_manual_loan(setup)
     update_manual_loan(account_id, setup) preview_manual_loan(account_id, setup, limit)
     set_booking_loan(transaction_id, loan_account_id)
+    set_split_part_loan(transaction_id, part_uuid, loan_account_id)
     set_account_opening_balance(account_id, cents, date)
     preview_account_opening_balance(account_id, date)
     // --- documents ---
@@ -2134,6 +2152,8 @@ vault_methods! {
     set_account_archived(account_id, archived) set_account_color(account_id, color_hex)
     set_account_symbol(account_id, sf_symbol) reset_account_symbol(account_id)
     set_account_kind(account_id, kind) set_account_owner(account_id, owner)
+    // Kontoeinstellungen › IBAN of an account the bank delivers without one (#2607)
+    set_account_iban(account_id, iban)
     set_account_note(account_id, note)
     // Kontoeinstellungen › Bank in der Seitenleiste (#1467)
     set_account_bank_label(account_id, label)
@@ -2142,6 +2162,8 @@ vault_methods! {
     create_category(name, parent_id, sf_symbol, color_hex)
     // bookings
     count_transactions(filter) list_transactions(filter)
+    // the bookings the inspector and sheets hold, at the current state (#2710)
+    list_bookings_by_ids(ids)
     set_transaction_category(transaction_id, category_id)
     replace_split_with_category(transaction_id, category_id)
     set_transaction_checked(transaction_id, checked)
@@ -3481,6 +3503,26 @@ mod tests {
         );
     }
 
+    /// #2710: the inspector and sheets read the bookings they hold by id, as list rows;
+    /// an unknown id is left out.
+    #[test]
+    fn list_bookings_by_ids_call() {
+        let path =
+            std::env::temp_dir().join(format!("girocrab-by-ids-{}.girocrab", std::process::id()));
+        let v = Vault::open(path.display().to_string(), vec![8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let row = v
+            .list_transactions(Default::default())
+            .unwrap()
+            .transactions[2]
+            .clone();
+        let held = dispatch_vault(&v, "list_bookings_by_ids", &json!({ "ids": [row.id, -1] }))
+            .unwrap()
+            .unwrap();
+        assert_eq!(held, json!([row]));
+        let _ = std::fs::remove_file(path);
+    }
+
     /// Kategorie-Vorschläge (#664, CategorySuggestions.qml) and Regeln vergeben Tags (#580,
     /// RuleEditorView.qml / RuleForm.qml / TagManagerSheet.qml): suggestions only for
     /// uncategorised bookings, with the basis as its enum name; a tag-only rule (category 0)
@@ -3981,6 +4023,73 @@ mod tests {
             json!({ "account_id": id, "setup": setup }),
         );
         assert!(call("list_loan_links", json!({})).is_array());
+        // #2345: split-part loan link round-trip through Linux JSON dispatch
+        let page = call(
+            "list_transactions",
+            json!({ "filter": girocrab_core::models::BookingFilter {
+                direction: girocrab_core::models::BookingDirection::Expense,
+                limit: 50,
+                ..Default::default()
+            } }),
+        );
+        let b = page["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| {
+                !t["is_pending"].as_bool().unwrap_or(false)
+                    && t["currency"] == "EUR"
+                    && t["amount_cents"].as_i64().unwrap_or(0) <= -200
+                    && t["split_count"] == 0
+            })
+            .unwrap();
+        let tx_id = b["id"].as_i64().unwrap();
+        let amount = b["amount_cents"].as_i64().unwrap();
+        let half = amount / 2;
+        call(
+            "set_transaction_splits",
+            json!({
+                "transaction_id": tx_id,
+                "splits": [
+                    { "uuid": null, "category_id": null, "amount_cents": half, "note": "Darlehensteil" },
+                    { "uuid": null, "category_id": null, "amount_cents": amount - half, "note": "Rest" },
+                ],
+            }),
+        );
+        let splits = call(
+            "list_transaction_splits",
+            json!({ "transaction_id": tx_id }),
+        );
+        let part_uuid = splits[0]["uuid"].as_str().unwrap().to_string();
+        call(
+            "set_split_part_loan",
+            json!({ "transaction_id": tx_id, "part_uuid": part_uuid, "loan_account_id": id }),
+        );
+        let loan_page = call(
+            "list_transactions",
+            json!({ "filter": girocrab_core::models::BookingFilter {
+                account_ids: vec![id.as_i64().unwrap()],
+                limit: 20,
+                ..Default::default()
+            } }),
+        );
+        let pulled = loan_page["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == json!(tx_id))
+            .unwrap();
+        assert_eq!(pulled["shown_cents"], json!(half));
+        assert_eq!(pulled["parts"][0]["uuid"], json!(part_uuid));
+        assert_eq!(pulled["parts"][0]["loan_account_id"], id);
+        call(
+            "set_split_part_loan",
+            json!({ "transaction_id": tx_id, "part_uuid": part_uuid, "loan_account_id": null }),
+        );
+        call(
+            "set_transaction_splits",
+            json!({ "transaction_id": tx_id, "splits": [] }),
+        );
 
         let accounts = call("list_accounts", json!({}));
         let derived = accounts
@@ -4456,6 +4565,33 @@ mod tests {
             .unwrap();
         assert_eq!(acc["kind"], "Savings");
         assert_eq!(acc["owner"], "Erika Muster");
+        // Kontoeinstellungen › IBAN of an account the bank delivers without one (#2607)
+        let card = |v: &Value| -> Value {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["kind"] == "CreditCard")
+                .cloned()
+                .unwrap()
+        };
+        let visa = card(&call("list_accounts", json!({})));
+        assert_eq!(
+            (visa["iban"].clone(), visa["iban_editable"].clone()),
+            (json!(""), json!(true))
+        );
+        let invalid = json!({ "account_id": visa["id"], "iban": "DE00 1234" });
+        assert!(
+            dispatch_vault(&v, "set_account_iban", &invalid)
+                .unwrap()
+                .is_err()
+        );
+        call(
+            "set_account_iban",
+            json!({ "account_id": visa["id"], "iban": "de77 1001 0010 0123 4567 89" }),
+        );
+        let visa = card(&call("list_accounts", json!({})));
+        assert_eq!(visa["iban"], "DE77100100100123456789");
+        assert_eq!(visa["iban_editable"], true);
         assert_eq!(
             call_ok("bic_for_iban", json!({ "iban": "DE89370400440532013000" })),
             json!("COBADEFF")
@@ -5811,6 +5947,38 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as f64
+    }
+
+    /// „Historie neu aufbauen …“: resets a Trade Republic login, refuses other logins, and a
+    /// reset confirmed before another vault came to the front (CodeRabbit #2454).
+    #[test]
+    fn reset_trade_republic_history_call() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let connections = call_ok("list_bank_connections", json!({}));
+        let id_of = |kind: &str| {
+            connections
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["connector"] == json!(kind))
+                .unwrap()["id"]
+                .clone()
+        };
+        let identity = call_ok("refund_vault_identity", json!({}));
+        let reset = |id: &Value| -> Value {
+            serde_json::from_str(&call_json(
+                "reset_trade_republic_history",
+                &json!({ "connection_id": id, "vault_identity": identity }).to_string(),
+            ))
+            .unwrap()
+        };
+        let tr = id_of("TradeRepublic");
+        assert!(reset(&tr)["err"].is_null(), "{}", reset(&tr));
+        assert!(reset(&id_of("VolksbankKasselGoettingen"))["err"].is_string());
+        // confirmed before another vault came to the front: refused there
+        call_ok("open_demo", json!({}));
+        assert!(reset(&tr)["err"].is_string(), "a stale reset is refused");
     }
 
     /// Einstellungen › Analyse (#136, AppModel+LocalApi.swift): the socket starts only for the

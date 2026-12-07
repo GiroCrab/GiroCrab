@@ -562,7 +562,7 @@ struct MainSplitView: View {
                 bookingColumn
                 // Belege & Postbox has its own preview and Vermögen no booking list (#1808): the booking
                 // inspector has nothing to show there.
-                if showInspector, model.mainColumn.hasInspector {
+                if showInspector, model.showsBookingInspector {
                     inspectorSplitter
                         .zIndex(1) // the grab zone overlaps the inspector's edge
                     InspectorView()
@@ -574,8 +574,8 @@ struct MainSplitView: View {
             // min widths: 240 (sidebar) + 560 + 280 (inspector) keep the minimum window size.
             // Must not depend on `inspectorWidth`: the split view re-lays out whenever these
             // change, which made the column jump while the splitter was dragged (#828).
-            .macColumnWidth(min: showInspector && model.mainColumn.hasInspector ? 560 + InspectorWidth.minimum * textScale : 560,
-                            ideal: showInspector && model.mainColumn.hasInspector ? 700 + InspectorWidth.standard * textScale : 700)
+            .macColumnWidth(min: showInspector && model.showsBookingInspector ? 560 + InspectorWidth.minimum * textScale : 560,
+                            ideal: showInspector && model.showsBookingInspector ? 700 + InspectorWidth.standard * textScale : 700)
         }
         .navigationSplitViewStyle(.balanced)
         .sidebarDividerToTop()
@@ -705,6 +705,10 @@ struct MainSplitView: View {
             .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
             .presentationDragIndicator(.visible)
         }
+        // Clear any pending sheet request when navigating to a view that hides the inspector.
+        .onChange(of: model.showsBookingInspector) { _, shows in
+            if !shows { model.showBookingSheet = false }
+        }
         // Unfolding or widening the window (compact → regular) would otherwise
         // bring the sidebar back as an overlay on top of the booking column.
         .onChange(of: hSize) { _, new in
@@ -724,10 +728,9 @@ struct MainSplitView: View {
     }
 
     /// Room for the booking column (about a phone's width) next to the detail
-    /// column. The documents view has its own preview, and „Vermögen“ has nothing to
-    /// select: the column would show the booking picked last in another list.
+    /// column. The current view must also support the inspector.
     private var inspectorFits: Bool {
-        model.mainColumn != .documents && model.mainColumn != .wealth && span.full >= 760 * textScale
+        model.showsBookingInspector && span.full >= 760 * textScale
     }
 
     /// The detail column is on screen: there is room for it and the user has not
@@ -750,7 +753,7 @@ struct MainSplitView: View {
     /// The list in the booking column has a selection the detail sheet can show.
     private var hasDetailSelection: Bool {
         switch model.mainColumn {
-        case .bookings: model.selectedBookingID != nil
+        case .bookings: model.showsBookingInspector && model.selectedBookingID != nil
         case .planned: model.selectedPlannedID != nil
         case .directDebits: model.selectedMandateID != nil
         case .subscriptions: model.selectedSubscriptionID != nil
@@ -805,7 +808,7 @@ struct MainSplitView: View {
         .tangibleAssetSheets(model)
         .modifier(AdvanziaBackgroundModifier())
         #if os(macOS)
-        // AppModel.openSettings(_:), e.g. the merchant-logo tip → Settings › Allgemein › Logos
+        // AppModel.openSettings(_:), e.g. the merchant-logo tip → Settings › Darstellung › Logos
         .onChange(of: model.settingsRequested) { _, requested in
             guard requested else { return }
             model.settingsRequested = false
@@ -814,6 +817,10 @@ struct MainSplitView: View {
         #endif
         .capturableSheet(isPresented: $model.showGroupManager) {
             GroupManagerSheet()
+                .environment(model)
+        }
+        .capturableSheet(isPresented: $model.showCategoryManager) {
+            CategoryManagerSheet()
                 .environment(model)
         }
         #if os(macOS)
@@ -969,9 +976,15 @@ struct MainSplitView: View {
             Button("Abbrechen", role: .cancel) { model.splitCategoryRequest = nil }
         } message: { r in
             let name = model.categories.first { $0.id == r.categoryID }?.name ?? ""
-            Text(r.bookings.count == 1
-                ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt."), name)
-                : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt."), r.splitCount, r.bookings.count, name))
+            if r.hasPartLoanLinks {
+                Text(r.bookings.count == 1
+                    ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird die Aufteilung samt Darlehenszuordnung entfernt."), name)
+                    : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird ihre Aufteilung samt Darlehenszuordnung entfernt."), r.splitCount, r.bookings.count, name))
+            } else {
+                Text(r.bookings.count == 1
+                    ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt."), name)
+                    : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt."), r.splitCount, r.bookings.count, name))
+            }
         }
         .alert("Stornierung nicht bestätigt", isPresented: Binding(get: { model.transferCancelNotice != nil }, set: { if !$0 { model.transferCancelNotice = nil } })) {
             Button("Status erneut prüfen") { model.recheckTransferCancel() }

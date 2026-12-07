@@ -667,9 +667,9 @@ public final class CloudSyncManager {
 
     nonisolated private static var keyMismatchError: NSError {
         #if os(iOS)
-        let message = String(localized: "Der Tresor in iCloud nutzt einen anderen Schlüssel. Aktivieren Sie den iCloud-Schlüsselbund oder fügen Sie den Tresor-Schlüssel von Ihrem anderen Gerät ein (Einstellungen › Sicherheit).")
+        let message = String(localized: "Der Tresor im Ordner nutzt einen anderen Schlüssel. Aktivieren Sie den iCloud-Schlüsselbund oder fügen Sie den Tresor-Schlüssel von Ihrem anderen Gerät ein (Einstellungen › Sicherheit › Abgleich zwischen Geräten).")
         #else
-        let message = String(localized: "Der Tresor in iCloud nutzt einen anderen Schlüssel. Aktivieren Sie den iCloud-Schlüsselbund oder fügen Sie den Tresor-Schlüssel von Ihrem anderen Gerät ein (Einstellungen › iCloud Sync).")
+        let message = String(localized: "Der Tresor im Ordner nutzt einen anderen Schlüssel. Aktivieren Sie den iCloud-Schlüsselbund oder fügen Sie den Tresor-Schlüssel von Ihrem anderen Gerät ein (Einstellungen › Sicherheit › Abgleich zwischen Geräten).")
         #endif
         return NSError(domain: "CloudSync", code: 3, userInfo: [NSLocalizedDescriptionKey: message])
     }

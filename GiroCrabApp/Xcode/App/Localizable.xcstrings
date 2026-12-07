@@ -1916,6 +1916,17 @@
         }
       }
     },
+    "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird ihre Aufteilung samt Darlehenszuordnung entfernt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld of %lld bookings are split, and their parts have their own categories and loan assignments. Giving them the category “%@” removes their split and loan assignments."
+          }
+        }
+      }
+    },
     "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2726,6 +2737,17 @@
         }
       }
     },
+    "(Regel)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(rule)"
+          }
+        }
+      }
+    },
     "(verknüpft)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2733,6 +2755,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "(linked)"
+          }
+        }
+      }
+    },
+    "(von Hand)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(by hand)"
           }
         }
       }
@@ -3266,6 +3299,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Check against the imported data"
+          }
+        }
+      }
+    },
+    "Abgleich zwischen Geräten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync between devices"
           }
         }
       }
@@ -5294,6 +5338,28 @@
         }
       }
     },
+    "An: Das Symbol bleibt nach dem Fensterschließen sichtbar. Beenden per Rechtsklick › „GiroCrab beenden“. Aus: Kein Menüleistensymbol. Beim Fensterschließen gilt der Dock-Schalter." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On: The icon stays visible after you close the window. Right-click it and choose “Quit GiroCrab”. Off: No menu bar icon. The Dock switch determines what happens when you close the window."
+          }
+        }
+      }
+    },
+    "An: GiroCrab bleibt nach dem Schließen im Dock. Ein Klick öffnet das Fenster wieder. Aus: Bei aktiver Menüleiste läuft GiroCrab nur dort weiter. Sind beide Schalter aus, endet die App." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On: GiroCrab stays in the Dock after you close the window. Click the icon to reopen it. Off: With the menu bar enabled, GiroCrab keeps running there. With both switches off, the app quits."
+          }
+        }
+      }
+    },
     "Analyse" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5970,6 +6036,17 @@
         }
       }
     },
+    "Antippen, um diesen Eintrag zu behalten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tap to keep this entry"
+          }
+        }
+      }
+    },
     "Anwendung für diesen Bankzugang gespeichert. Beim nächsten Abruf ist eine neue Zustimmung nötig." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6541,6 +6618,17 @@
         }
       }
     },
+    "Aus dem Datenimport" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "From the data import"
+          }
+        }
+      }
+    },
     "Aus dem Datum und dem Turnus berechnet GiroCrab die nächste Zahlung. Eine Notiz trägst du danach in der rechten Spalte ein." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6559,6 +6647,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Calculated from the cost price"
+          }
+        }
+      }
+    },
+    "Aus dem Postfach abrufen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch from mailbox"
           }
         }
       }
@@ -6857,6 +6956,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "When off, the accounts of this group and its subgroups don’t count towards “Available” or the overview’s balance history – e.g. for business or children’s accounts."
+          }
+        }
+      }
+    },
+    "Ausgeschaltete Einträge werden bei der Erkennung übersprungen. Bearbeiten legt eine eigene Kopie an, die den eingebauten Eintrag ersetzt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disabled entries are skipped during recognition. Editing creates a custom copy that replaces the built-in entry."
           }
         }
       }
@@ -7496,6 +7606,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Search bank, bank code or IBAN…"
+          }
+        }
+      }
+    },
+    "Bank-Logos in der Seitenleiste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank Logos in the Sidebar"
+          }
+        }
+      }
+    },
+    "Bankabruf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank fetch"
+          }
+        }
+      }
+    },
+    "Bankabruf (zweite Kennung)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank fetch (second ID)"
           }
         }
       }
@@ -10118,6 +10261,17 @@
         }
       }
     },
+    "Buchungsart-Filter in der Mitte anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Transaction Type Filter in the Middle"
+          }
+        }
+      }
+    },
     "Buchungsdichte" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11500,6 +11654,17 @@
         }
       }
     },
+    "Den Dateitransport übernimmt das Programm, das diesen Ordner abgleicht – zum Beispiel Syncthing, der Nextcloud-Desktop oder ein WebDAV-Mount." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The file transfer is handled by whatever syncs that folder – for example Syncthing, the Nextcloud desktop app or a WebDAV mount."
+          }
+        }
+      }
+    },
     "Den Schlüssel sehen Sie nur direkt nach dem Erzeugen: Ersetzen Sie „gcapi_…“ durch Ihren Schlüssel, oder erzeugen Sie einen neuen, dann steht er bereits im Eintrag." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11705,6 +11870,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The Advanzia connection could not be prepared. Check the vault and security notices."
+          }
+        }
+      }
+    },
+    "Der Anbieter liefert Logos für Händler, Banken und Wertpapiere. Er erhält nur die Website-Domain. Ohne Anbieter nutzt GiroCrab eingebaute Logos, Initialen oder Symbole." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The provider supplies logos for merchants, banks and securities. It receives only the website domain. Without a provider, GiroCrab uses included logos, initials or symbols."
           }
         }
       }
@@ -11995,24 +12171,24 @@
         }
       }
     },
-    "Der Tresor in iCloud nutzt einen anderen Schlüssel. Aktivieren Sie den iCloud-Schlüsselbund oder fügen Sie den Tresor-Schlüssel von Ihrem anderen Gerät ein (Einstellungen › Sicherheit)." : {
+    "Der Tresor im Ordner nutzt einen anderen Schlüssel. Aktivieren Sie den iCloud-Schlüsselbund oder fügen Sie den Tresor-Schlüssel von Ihrem anderen Gerät ein (Einstellungen › Sicherheit › Abgleich zwischen Geräten)." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The iCloud vault uses a different key. Enable iCloud Keychain or paste the vault key from your other device (Settings › Security)."
+            "value" : "The vault in the folder uses a different key. Enable iCloud Keychain or paste the vault key from your other device (Settings › Security › Sync between devices)."
           }
         }
       }
     },
-    "Der Tresor in iCloud nutzt einen anderen Schlüssel. Aktivieren Sie den iCloud-Schlüsselbund oder fügen Sie den Tresor-Schlüssel von Ihrem anderen Gerät ein (Einstellungen › iCloud Sync)." : {
+    "Der Tresor im Ordner nutzt einen anderen Schlüssel. Fügen Sie den Schlüssel von Ihrem anderen Gerät ein." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The iCloud vault uses a different key. Enable iCloud Keychain or paste the vault key from your other device (Settings › iCloud Sync)."
+            "value" : "The vault in the folder uses a different key. Insert the key from your other device."
           }
         }
       }
@@ -12226,13 +12402,13 @@
         }
       }
     },
-    "Der iCloud-Tresor nutzt einen anderen Schlüssel. Fügen Sie den Schlüssel von Ihrem anderen Gerät ein." : {
+    "Der iCloud-Schlüsselbund teilt den Schlüssel unabhängig vom Ordner, solange der Schalter oben an ist. Ist er aus – oder nutzt das andere Gerät einen anderen Apple Account –, übertragen Sie den Schlüssel einmalig mit „Tresor-Schlüssel kopieren“ und „Schlüssel einfügen …“; das läuft über die geteilte Zwischenablage und braucht denselben Apple Account." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The iCloud vault uses a different key. Paste the key from your other device."
+            "value" : "The iCloud keychain shares the key regardless of the folder as long as the switch above is on. If it is off – or the other device uses a different Apple Account – transfer the key once with “Copy vault key” and “Paste key…”; this runs through the shared clipboard and needs the same Apple Account."
           }
         }
       }
@@ -12266,6 +12442,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The original loan amount isn't a valid number."
+          }
+        }
+      }
+    },
+    "Der verschlüsselte Tresor liegt in einem Ordner: in Ihrer iCloud Drive oder in einem Ordner Ihrer Wahl." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The encrypted vault lives in a folder: in your iCloud Drive or in a folder of your choice."
           }
         }
       }
@@ -12567,6 +12754,17 @@
         }
       }
     },
+    "Die Bank bietet Kontoauszüge nur im Postfach ihres Online-Bankings an. „Aus dem Postfach abrufen“ öffnet es; jedes dort heruntergeladene PDF landet beim Konto, zu dem es gehört." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The bank offers statements only in the mailbox of its online banking. “Fetch from mailbox” opens it; every PDF downloaded there lands on the account it belongs to."
+          }
+        }
+      }
+    },
     "Die Bank hat abgelehnt (%@): %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12628,6 +12826,17 @@
         }
       }
     },
+    "Die Bank liefert für dieses Konto keine IBAN. Mit IBAN steht es bei Umbuchungen als Ziel zur Wahl." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The bank provides no IBAN for this account. With an IBAN, it can be chosen as the target of an internal transfer."
+          }
+        }
+      }
+    },
     "Die Bank liefert sie gebucht erneut" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12646,6 +12855,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The bank still requires your explicit confirmation before it asks for the approval."
+          }
+        }
+      }
+    },
+    "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird die Aufteilung samt Darlehenszuordnung entfernt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This booking is split, and its parts have their own categories and loan assignments. Giving it the category “%@” removes its split and loan assignments."
           }
         }
       }
@@ -13464,6 +13684,17 @@
         }
       }
     },
+    "Diese App-Version enthält keine FinTS-Registrierung. Für echte FinTS-Abrufe brauchen Sie eine eigene Registrierungsnummer." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This build does not include a FinTS registration. Live FinTS connections require your own registration number."
+          }
+        }
+      }
+    },
     "Diese Bank verlangt für den Abruf eine Freigabe in der Banking-App, die ein Abruf im Hintergrund nicht geben kann. GiroCrab versucht den automatischen Abruf für diese Verbindung deshalb nur noch einmal am Tag; einen selbst gestarteten Abruf gib in der App frei." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13658,6 +13889,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "This beta build does not include GiroCrab’s FinTS registration. Please report this to the developers."
+          }
+        }
+      }
+    },
+    "Dieser Eintrag bleibt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This entry stays"
           }
         }
       }
@@ -13864,6 +14106,17 @@
         }
       }
     },
+    "Dock-Symbol nach Fensterschließen behalten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep Dock icon after closing the window"
+          }
+        }
+      }
+    },
     "Dokument auswählen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13915,6 +14168,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fetch documents"
+          }
+        }
+      }
+    },
+    "Dokumente aus dem Postfach" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Documents from the mailbox"
           }
         }
       }
@@ -14206,6 +14470,17 @@
         }
       }
     },
+    "Du markierst Buchungen selbst als geprüft." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You mark transactions as reviewed yourself."
+          }
+        }
+      }
+    },
     "Du wählst gleich einen Ordner für die Dateien." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14404,6 +14679,17 @@
         }
       }
     },
+    "Eigene API-Zugänge, etwa für comdirect oder PayPal, richten Sie beim jeweiligen Bankzugang ein. Zugangsdaten liegen verschlüsselt im Tresor." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set up your own API credentials, for example for comdirect or PayPal, in the relevant bank connection. Credentials are encrypted in the vault."
+          }
+        }
+      }
+    },
     "Eigene Angabe" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14510,6 +14796,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Custom merchants come before the built-in ones. The counterparty is searched first; if several match there, the longest search word wins. A search word only matches as a whole word (also several words such as “sample shop”), regardless of case. The settings apply on all devices that sync via iCloud."
+          }
+        }
+      }
+    },
+    "Eigene Händler haben Vorrang. GiroCrab sucht zuerst im Zahlungspartner. Bei mehreren Treffern gewinnt das längste passende Suchwort. Mit iCloud-Abgleich gelten die Regeln auch auf anderen Geräten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Custom merchants take priority. GiroCrab checks the counterparty first. When several keywords match, the longest wins. With iCloud sync, the rules also apply on other devices."
           }
         }
       }
@@ -14719,6 +15016,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Select a document from the list to open its preview."
+          }
+        }
+      }
+    },
+    "Ein Klick markiert die Buchung sofort als geprüft. Beim Wechsel zu einem anderen Konto markiert GiroCrab auch alle übrigen ungelesenen Buchungen des vorherigen Kontos als geprüft, unabhängig von Zeitraum und Filtern." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clicking a transaction marks it as reviewed immediately. When you switch to another account, GiroCrab also marks all remaining unread transactions in the previous account as reviewed, regardless of the period and filters."
           }
         }
       }
@@ -15027,6 +15335,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Paste"
+          }
+        }
+      }
+    },
+    "Eingebaute Händler" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Built-in merchants"
           }
         }
       }
@@ -16037,13 +16356,13 @@
         }
       }
     },
-    "Ersetzt alle Daten dieses Tresors durch die Sicherung. Ist iCloud Sync aktiv, kommen Änderungen Ihrer anderen Geräte beim nächsten Abgleich wieder hinzu." : {
+    "Ersetzt alle Daten dieses Tresors durch die Sicherung. Ist der Abgleich aktiv, kommen Änderungen Ihrer anderen Geräte beim nächsten Abgleich wieder hinzu." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Replaces all data in this vault with the backup. If iCloud Sync is on, changes from your other devices come back with the next sync."
+            "value" : "Replaces all data in this vault with the backup. If syncing is on, changes from your other devices come back with the next sync."
           }
         }
       }
@@ -17648,6 +17967,17 @@
         }
       }
     },
+    "Für mehr als 90 Tage verlangen viele Banken eine TAN." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Many banks require a TAN for more than 90 days."
+          }
+        }
+      }
+    },
     "Für „Privacy URL“ und „Terms URL“ genügt z. B. https://girocrab.de oder https://github.com/GiroCrab/GiroCrab." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17837,6 +18167,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Filtered total"
+          }
+        }
+      }
+    },
+    "Gegenkonto „%@“ gehört zu Ihren eigenen Konten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The counterparty account „%@“ is one of your own accounts."
           }
         }
       }
@@ -18540,6 +18881,17 @@
         }
       }
     },
+    "GiroCrab lädt Projektneuigkeiten ohne Tracking von GitHub. Sicherheitswarnungen bleiben auch bei ausgeschalteten Mitteilungen sichtbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GiroCrab downloads project news from GitHub without tracking. Security warnings remain visible when news is turned off."
+          }
+        }
+      }
+    },
     "GiroCrab läuft aus einer vorübergehenden Kopie. Bewegen Sie die App in den Ordner „Programme“ und starten Sie sie neu, damit der Pfad im Eintrag dauerhaft gilt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18547,6 +18899,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "GiroCrab is running from a temporary copy. Move the app to the Applications folder and restart it so the path in the entry stays valid."
+          }
+        }
+      }
+    },
+    "GiroCrab markiert eine einzelne ausgewählte Buchung nach der gewählten Wartezeit als geprüft. Wenn du mehrere Buchungen auswählst, greift diese Automatik nicht." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GiroCrab marks a single selected transaction as reviewed after the chosen delay. This does not happen when you select several transactions."
           }
         }
       }
@@ -18601,6 +18964,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "GiroCrab checks the existing documents for this bank connection again. Document types and manually chosen filing accounts may change. Existing booking links are preserved. Unlinked documents may be linked again, including links you previously removed."
+          }
+        }
+      }
+    },
+    "GiroCrab prüft nur ein leeres Formular. Daten aus der Zwischenablage bleiben auf dem Gerät. GiroCrab füllt Felder erst nach deiner Bestätigung aus." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GiroCrab checks only an empty form. Clipboard data stays on your device. GiroCrab fills in fields only after you confirm."
           }
         }
       }
@@ -18671,13 +19045,13 @@
         }
       }
     },
-    "GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den iCloud-Sync oben einschalten, liegt der verschlüsselte Tresor in Ihrem iCloud Drive. PINs und TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht." : {
+    "GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den Abgleich oben einschalten, liegt der verschlüsselte Tresor in dem Ordner, den Sie dafür wählen (iCloud Drive oder ein eigener Ordner). PINs und TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "GiroCrab connects to your banks directly from this device. There is no GiroCrab server and no tracking. Only if you turn on iCloud sync above is the encrypted vault stored in your iCloud Drive. PINs and TANs are only kept in memory for a single fetch and deleted afterwards."
+            "value" : "GiroCrab connects directly from this device to your banks. There is no GiroCrab server and no tracking. Only when you switch on syncing above does the encrypted vault live in the folder you choose for it (iCloud Drive or a folder of your own). PINs and TANs stay in memory for one fetch and are deleted afterwards."
           }
         }
       }
@@ -18913,6 +19287,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Same merchant"
+          }
+        }
+      }
+    },
+    "Gleiches Konto, gleicher Betrag: ein Bankabruf und ein Eintrag aus dem Datenimport höchstens drei Tage auseinander, oder dieselbe Buchung zweimal von der Bank (gleicher Tag, gleicher Text). Tippen Sie den Eintrag an, dessen Texte bleiben sollen. Nichts, was Sie eingetragen haben, geht verloren: Eine von Hand vergebene Kategorie gewinnt, Notizen werden zusammengefügt, Tags beider bleiben. „wird übernommen“ zeigt, was vom entfernten Eintrag mitkommt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Same account, same amount: a bank booking and an entry from the data import at most three days apart, or the same booking delivered twice by the bank (same day, same text). Tap the entry whose texts should stay. Nothing you entered is lost: a category assigned by hand wins, notes are joined, tags of both stay. “carried over” shows what comes along from the removed entry."
           }
         }
       }
@@ -20312,13 +20697,13 @@
         }
       }
     },
-    "Im gewählten Ordner liegt noch kein Tresor. Wählen Sie den Ordner, den Ihr anderes Gerät nutzt, oder aktivieren Sie dort iCloud Sync, warten auf den ersten Upload und versuchen es erneut." : {
+    "Im gewählten Ordner liegt noch kein Tresor. Wählen Sie den Ordner, den Ihr anderes Gerät nutzt, oder aktivieren Sie dort den Abgleich, warten auf den ersten Upload und versuchen es erneut." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "There is no vault in the chosen folder yet. Choose the folder your other device uses, or turn on iCloud Sync there, wait for the first upload and try again."
+            "value" : "The chosen folder holds no vault yet. Choose the folder your other device uses, or switch on syncing there, wait for the first upload and try again."
           }
         }
       }
@@ -20345,13 +20730,13 @@
         }
       }
     },
-    "Im iCloud-Speicher der App liegt noch kein Tresor. Synchronisiert Ihr anderes Gerät (etwa die Mac-App) über den Ordner „GiroCrab“ in iCloud Drive, wählen Sie diesen Ordner aus. Sonst aktivieren Sie iCloud Sync auf dem anderen Gerät, warten auf den ersten Upload und versuchen es erneut." : {
+    "Im iCloud-Container der App liegt noch kein Tresor. Synchronisiert Ihr anderes Gerät (etwa die Mac-App) über einen eigenen Ordner, wählen Sie diesen Ordner hier aus; nutzt es den Ordner „GiroCrab“ in iCloud Drive, wählen Sie diesen. Sonst aktivieren Sie auf dem anderen Gerät den Abgleich, warten auf den ersten Upload und versuchen es erneut." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "There is no vault in the app’s iCloud storage yet. If your other device (such as the Mac app) syncs via the folder “GiroCrab” in iCloud Drive, choose that folder. Otherwise turn on iCloud Sync on the other device, wait for the first upload and try again."
+            "value" : "The app’s iCloud container holds no vault yet. If your other device (e.g. the Mac app) syncs through a folder of its own, choose that folder here; if it uses the folder “GiroCrab” in iCloud Drive, choose that one. Otherwise switch on syncing on the other device, wait for the first upload and try again."
           }
         }
       }
@@ -20557,6 +20942,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Import (%lld)"
+          }
+        }
+      }
+    },
+    "Importieren und Exportieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import and Export"
           }
         }
       }
@@ -20770,6 +21166,17 @@
         }
       }
     },
+    "In diesem Build ist die Update-Suche nicht verfügbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking for updates is unavailable in this build."
+          }
+        }
+      }
+    },
     "In diesem Zeitraum wurden keine wiederkehrenden Sparplan-Käufe erkannt. Sparplan-Ausführungen erscheinen hier, sobald das Depot sie liefert." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20920,6 +21327,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show Inspector (⌥⌘I)"
+          }
+        }
+      }
+    },
+    "Informationen zu %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Information about %@"
           }
         }
       }
@@ -21162,6 +21580,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Every hour"
+          }
+        }
+      }
+    },
+    "Jeder Balken zeigt einen Durchschnittssaldo. Bei „Automatisch“ richtet sich die Balkenbreite nach dem Zeitraum. Gestrichelte Linien markieren Jahreswechsel." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Each bar shows an average balance. “Automatic” chooses a bar width based on the time range. Dashed lines mark the start of a new year."
           }
         }
       }
@@ -21451,6 +21880,17 @@
         }
       }
     },
+    "Kategorie löschen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete Category"
+          }
+        }
+      }
+    },
     "Kategorie löschen …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21550,6 +21990,28 @@
         }
       }
     },
+    "Kategorien bearbeiten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit Categories"
+          }
+        }
+      }
+    },
+    "Kategorien bearbeiten …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit Categories…"
+          }
+        }
+      }
+    },
     "Kategorien einklappen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21601,6 +22063,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sort categories"
+          }
+        }
+      }
+    },
+    "Kategorien suchen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search Categories"
           }
         }
       }
@@ -21832,6 +22305,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No database password set? Set one first in the program that created the database."
+          }
+        }
+      }
+    },
+    "Kein Doppel" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not a Duplicate"
           }
         }
       }
@@ -22342,6 +22826,17 @@
         }
       }
     },
+    "Keine Kategorie ausgewählt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No category selected"
+          }
+        }
+      }
+    },
     "Keine Konflikte" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22650,6 +23145,17 @@
         }
       }
     },
+    "Keine möglichen Doppel gefunden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No possible duplicates found."
+          }
+        }
+      }
+    },
     "Keine neuen Bestellungen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22926,6 +23432,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Compact"
+          }
+        }
+      }
+    },
+    "Kompakt zeigt Details nur für die gewählte Buchung. Standard kürzt den Verwendungszweck. Großzügig zeigt mehr Details pro Zeile." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compact shows details only for the selected transaction. Standard shortens the transaction description. Spacious shows more detail per row."
+          }
+        }
+      }
+    },
+    "Kompakt zeigt Konten meist einzeilig. Großzügig ergänzt Bank und bei mehreren Kontoinhabern deren Initialen. Der Saldo bleibt in beiden Ansichten sichtbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compact usually shows accounts on one line. Spacious adds the bank and, for multiple account holders, their initials. Both views show the balance."
           }
         }
       }
@@ -23981,13 +24509,13 @@
         }
       }
     },
-    "Kopieren Sie den Schlüssel auf Ihrem anderen Gerät (Einstellungen › iCloud Sync › „Tresor-Schlüssel kopieren“) und fügen Sie ihn hier ein. Er wird im Schlüsselbund gespeichert, nie in iCloud Drive." : {
+    "Kopieren Sie den Schlüssel auf Ihrem anderen Gerät (Einstellungen › Sicherheit › Abgleich zwischen Geräten › „Tresor-Schlüssel kopieren“) und fügen Sie ihn hier ein. Er wird im Schlüsselbund gespeichert, nie im Ordner." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copy the key on your other device (Settings › iCloud Sync › “Copy vault key”) and paste it here. It is stored in the Keychain, never in iCloud Drive."
+            "value" : "Copy the key on your other device (Settings › Security › Sync between devices › “Copy vault key”) and paste it here. It is stored in the keychain, never in the folder."
           }
         }
       }
@@ -25334,6 +25862,17 @@
         }
       }
     },
+    "Melden Sie sich an, öffnen Sie das Postfach und laden Sie die gewünschten Dokumente herunter. GiroCrab übernimmt jedes PDF, dessen Download fertig ist, solange dieses Fenster offen ist." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in, open the mailbox and download the documents you want. GiroCrab takes over every PDF whose download has finished while this window is open."
+          }
+        }
+      }
+    },
     "Melden Sie sich bei AirPlus an, bestätigen Sie die TAN und öffnen Sie die Umsatzübersicht Ihrer Karte. Der Abruf startet dann von selbst." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25675,6 +26214,17 @@
         }
       }
     },
+    "Mindestens ein Teil dieser Buchung ist einem Darlehen zugeordnet. Wenn Sie die Aufteilung aufheben, fällt die Darlehenszuordnung weg." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "At least one part of this booking is assigned to a loan. Removing the split also removes its loan assignment."
+          }
+        }
+      }
+    },
     "Mindestens zwei Tags auswählen (⌘-Klick)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25737,6 +26287,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Use + to create your first group."
+          }
+        }
+      }
+    },
+    "Mit + legen Sie die erste Kategorie an." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use + to add the first category."
           }
         }
       }
@@ -25813,6 +26374,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Use groups to separate, for example, personal and business accounts or the accounts of family members."
+          }
+        }
+      }
+    },
+    "Mit Kategorien ordnen Sie Ihre Buchungen, z. B. nach Wohnen, Mobilität oder Freizeit." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Categories organise your bookings, e.g. by housing, mobility or leisure."
           }
         }
       }
@@ -26108,6 +26680,28 @@
         }
       }
     },
+    "Mögliche Doppel" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Possible Duplicates"
+          }
+        }
+      }
+    },
+    "Mögliche Doppel …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Possible Duplicates …"
+          }
+        }
+      }
+    },
     "Müll" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -26361,6 +26955,17 @@
         }
       }
     },
+    "Nach dem Fensterschließen bleibt GiroCrab im Dock. Bei aktiver Menüleiste läuft es auch mit ausgeschaltetem Dock-Symbol weiter." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GiroCrab stays in the Dock after you close its window. If the menu bar is enabled, GiroCrab keeps running with the Dock icon off."
+          }
+        }
+      }
+    },
     "Nach dieser Spalte sortieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -26368,6 +26973,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sort by this column"
+          }
+        }
+      }
+    },
+    "Nach einem Abruf kopiert GiroCrab Belege, Kontoauszüge und Postbox-Dokumente nach Konto und Jahr sortiert. Vorhandene Dateien bleiben erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After syncing, GiroCrab copies receipts, statements and mailbox documents into folders by account and year. Existing files are kept."
           }
         }
       }
@@ -26671,6 +27287,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Negative Amounts"
+          }
+        }
+      }
+    },
+    "Negative Beträge können neutral, rot oder kontrastreich dargestellt werden. Das Minuszeichen bleibt sichtbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Negative amounts can use a neutral, red or high-contrast color. The minus sign stays visible."
           }
         }
       }
@@ -27987,6 +28614,17 @@
         }
       }
     },
+    "Noch keine Kategorien" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No categories yet"
+          }
+        }
+      }
+    },
     "Noch keine Konten abgerufen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29057,6 +29695,17 @@
         }
       }
     },
+    "Ohne Name" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Name"
+          }
+        }
+      }
+    },
     "Ohne Namen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29459,6 +30108,17 @@
         }
       }
     },
+    "PDF-Kopien sind unverschlüsselt, auch in iCloud Drive." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF copies are unencrypted, including in iCloud Drive."
+          }
+        }
+      }
+    },
     "PDF-Postbox abrufen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29631,6 +30291,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Couple"
+          }
+        }
+      }
+    },
+    "Paare (%lld)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pairs (%lld)"
           }
         }
       }
@@ -31288,6 +31959,17 @@
         }
       }
     },
+    "Reihenfolge und Ebene per Ziehen ändern: auf den Rand einer Zeile legen (davor/danach) oder in die Mitte (darunter)." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drag to change order and level: drop on the edge of a row (before/after) or in its middle (below it)."
+          }
+        }
+      }
+    },
     "Reisen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32002,6 +32684,17 @@
         }
       }
     },
+    "Schaltet durchscheinende Hintergründe aus. Die Bedienungshilfe des Systems hat Vorrang." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turns off translucent backgrounds. The system accessibility setting takes precedence."
+          }
+        }
+      }
+    },
     "Schiefer" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32053,6 +32746,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Close"
+          }
+        }
+      }
+    },
+    "Schließt du das Fenster, läuft GiroCrab weiter und bleibt im Dock. Ist die Menüleiste aktiv, läuft GiroCrab auch ohne diese Option weiter, dann nur dort." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When you close the window, GiroCrab keeps running and stays in the Dock. If the menu bar is enabled, GiroCrab keeps running even with this option off, but only in the menu bar."
           }
         }
       }
@@ -33878,6 +34582,17 @@
         }
       }
     },
+    "Suche zum Beispiel nach „Lebensmittel letzten Monat über 50 €“. Die Suche läuft auf diesem Gerät und nutzt Suchtext, Datum und Kategorienamen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Try searching for “groceries over €50 last month”. The search runs on this device and uses your query, the date and category names."
+          }
+        }
+      }
+    },
     "Suche:" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33978,6 +34693,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Search words"
+          }
+        }
+      }
+    },
+    "Suchwörter mit Komma trennen. GiroCrab sucht nach ganzen Wörtern oder Wortgruppen. Groß- und Kleinschreibung spielt keine Rolle." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Separate keywords with commas. GiroCrab matches whole words or phrases. Letter case does not matter."
           }
         }
       }
@@ -34367,24 +35093,13 @@
         }
       }
     },
-    "Synchronisiert Ihren verschlüsselten Tresor über iCloud Drive (Ordner „GiroCrab“). Der Schlüssel liegt nie im Ordner: Er wird über den iCloud-Schlüsselbund geteilt oder einmalig auf dem zweiten Gerät eingefügt." : {
+    "Synchronisiert Ihren verschlüsselten Tresor über einen Ordner: iCloud Drive oder einen Ordner Ihrer Wahl. Der Schlüssel liegt nie im Ordner: Er wird über den iCloud-Schlüsselbund geteilt oder einmalig auf dem zweiten Gerät eingefügt." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Syncs your encrypted vault via iCloud Drive (folder “GiroCrab”). The key is never stored in the folder: it is shared via iCloud Keychain or pasted once on the second device."
-          }
-        }
-      }
-    },
-    "Synchronisiert Ihren verschlüsselten Tresor über iCloud. Der Schlüssel liegt nie in iCloud Drive: Er wird über den iCloud-Schlüsselbund geteilt oder einmalig auf dem zweiten Gerät eingefügt." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Syncs your encrypted vault via iCloud. The key is never stored in iCloud Drive: it is shared via iCloud Keychain or pasted once on the second device."
+            "value" : "Syncs your encrypted vault through a folder: iCloud Drive or a folder of your choice. The key never lies in the folder: it is shared via the iCloud keychain or inserted once on the second device."
           }
         }
       }
@@ -35222,13 +35937,13 @@
         }
       }
     },
-    "Tresor aus der Sicherung wiederhergestellt. Der Stand wird mit Ihren anderen Geräten abgeglichen; das Ergebnis sehen Sie unter Einstellungen › iCloud Sync." : {
+    "Tresor aus der Sicherung wiederhergestellt. Der Stand wird mit Ihren anderen Geräten abgeglichen; das Ergebnis sehen Sie unter Einstellungen › Sicherheit › Abgleich zwischen Geräten." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vault restored from the backup. It will be synchronized with your other devices; see Settings › iCloud Sync for the result."
+            "value" : "Vault restored from the backup. Its state is merged with your other devices; the result appears under Settings › Security › Sync between devices."
           }
         }
       }
@@ -35376,6 +36091,17 @@
         }
       }
     },
+    "Tresor zwischen Geräten abgleichen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync vault between devices"
+          }
+        }
+      }
+    },
     "Tresor öffnen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35383,17 +36109,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Open Vault"
-          }
-        }
-      }
-    },
-    "Tresor über iCloud synchronisieren" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sync vault via iCloud"
           }
         }
       }
@@ -35442,13 +36157,13 @@
         }
       }
     },
-    "Tresor-Schlüssel übernommen – iCloud Sync aktiv" : {
+    "Tresor-Schlüssel übernommen – Abgleich aktiv" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vault key applied – iCloud sync active"
+            "value" : "Vault key adopted – sync on"
           }
         }
       }
@@ -35563,6 +36278,50 @@
         }
       }
     },
+    "Umbuchung erkannt: Der Betrag gleicht eine Kreditkartenabrechnung aus." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer detected: the amount settles a credit card statement."
+          }
+        }
+      }
+    },
+    "Umbuchung erkannt: Der Buchungstext deutet auf eine Übertragung zwischen eigenen Konten oder eine Abrechnung hin." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer detected: the booking text points to a transfer between own accounts or a settlement."
+          }
+        }
+      }
+    },
+    "Umbuchung erkannt: Die Buchung gehört zu einem ausgeblendeten Darlehen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer detected: the booking belongs to a hidden loan."
+          }
+        }
+      }
+    },
+    "Umbuchung erkannt: Die Gegenkonto-IBAN gehört zu einem eigenen Konto." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer detected: the counterparty IBAN belongs to one of your own accounts."
+          }
+        }
+      }
+    },
     "Umbuchung erkannt: Die Kategorie der Buchung zählt nicht als Einnahme oder Ausgabe." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35570,6 +36329,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Transfer detected: the booking's category does not count as income or expense."
+          }
+        }
+      }
+    },
+    "Umbuchung erkannt: Übertrag zwischen Ihrem Konto und einem Zahlungsdienst." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer detected: transfer between your account and a payment service."
           }
         }
       }
@@ -36389,6 +37159,17 @@
         }
       }
     },
+    "Verfügbar %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Available %@"
+          }
+        }
+      }
+    },
     "Verfügbar %@ von %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36545,6 +37326,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Linked refunds (%lld)"
+          }
+        }
+      }
+    },
+    "Verknüpfte Erstattungen senken die Ausgabe im Monat der ursprünglichen Buchung, wenn beide Konten in der Auswertung enthalten sind. Kontostände bleiben gleich." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Linked refunds reduce spending in the month of the original transaction when both accounts are included in the report. Balances stay the same."
           }
         }
       }
@@ -38680,6 +39472,17 @@
         }
       }
     },
+    "Wähle, ob nur Beträge oder auch Namen, Kontonummern und Verwendungszwecke verdeckt werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose whether to hide only amounts or also names, account numbers and transaction descriptions."
+          }
+        }
+      }
+    },
     "Wählen Sie den Ordner mit Datenbank und Kontoauszügen, damit auch die Kontoauszüge übernommen werden. Eine einzelne Datenbankdatei (.sqlite), etwa aus einem Backup, geht auch." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -38752,6 +39555,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Select a group on the left."
+          }
+        }
+      }
+    },
+    "Wählen Sie links eine Kategorie aus." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose a category on the left."
           }
         }
       }
@@ -38877,6 +39691,28 @@
         }
       }
     },
+    "Zeigt Händlernamen und Logos anhand von Zahlungspartner und Verwendungszweck. Auswertungen bleiben gleich." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows merchant names and logos based on the counterparty and transaction description. Reports stay the same."
+          }
+        }
+      }
+    },
+    "Zeigt Kennzahlen und die Cashflow-Karte über den Buchungen. Diagramm und Budgets haben eigene Schalter." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows key figures and the cash flow card above transactions. The chart and budgets have separate switches."
+          }
+        }
+      }
+    },
     "Zeigt das GiroCrab-Symbol in der Menüleiste. Ein Klick öffnet ein Popover mit dem Kontostand eines gewählten Kontos oder der Gesamtsumme, ein Rechtsklick ein Menü. Bei gesperrtem Tresor oder bei aktivem „Beträge in der Menüleiste verdecken“ erscheinen weder Beträge noch Kontonamen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -38905,6 +39741,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shows the balance after each booking and at the end of each day, to check it against the bank statement. For several accounts, the sum of the euro accounts without depots and loans. Within a day the order may differ from the bank's; the end-of-day balance is always exact. Can also be switched in the View menu."
+          }
+        }
+      }
+    },
+    "Zeigt den Saldo nach jeder Buchung und zum Tagesende. Bei mehreren Konten werden Euro-Konten ohne Depots und Darlehen summiert. Die Reihenfolge am selben Tag kann vom Kontoauszug abweichen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the balance after each transaction and at the end of the day. For multiple accounts, it totals euro accounts excluding investments and loans. Same-day transaction order can differ from the statement."
           }
         }
       }
@@ -39873,6 +40720,17 @@
         }
       }
     },
+    "bleibt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "stays"
+          }
+        }
+      }
+    },
     "bunq-API-Schlüssel" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40057,17 +40915,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "https://…"
-          }
-        }
-      }
-    },
-    "iCloud Sync" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iCloud Sync"
           }
         }
       }
@@ -40544,6 +41391,28 @@
         }
       }
     },
+    "wird entfernt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "removed"
+          }
+        }
+      }
+    },
+    "wird ersetzt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "replaced"
+          }
+        }
+      }
+    },
     "wird nicht angelegt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40562,6 +41431,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "not stored"
+          }
+        }
+      }
+    },
+    "wird übernommen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "carried over"
           }
         }
       }
@@ -40983,6 +41863,28 @@
         }
       }
     },
+    "Ändert die Farbe von Buchungsliste, Seitenleiste und Infobereich. Eigene Farben im Kopfbereich bleiben erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Changes the colors of the transaction list, sidebar and info pane. Custom header colors are preserved."
+          }
+        }
+      }
+    },
+    "Ändert die Schriftgröße in GiroCrab. Tastenkürzel: ⌘+, ⌘− und ⌘0." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Changes text size in GiroCrab. Shortcuts: ⌘+, ⌘− and ⌘0."
+          }
+        }
+      }
+    },
     "Änderung prüfen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41164,6 +42066,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Imported"
+          }
+        }
+      }
+    },
+    "Übernommen: %lld, schon vorhanden: %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Taken over: %lld, already there: %lld"
           }
         }
       }
@@ -41848,6 +42761,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“Cancel import” discards everything – nothing is imported then."
+          }
+        }
+      }
+    },
+    "„Maximum“ lädt so weit zurück, wie die Bank es erlaubt. Die Auswahl gilt für neue Bankzugänge." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“Maximum” goes back as far as the bank allows. This setting applies to new bank connections."
           }
         }
       }

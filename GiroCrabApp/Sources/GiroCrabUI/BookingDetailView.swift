@@ -128,6 +128,37 @@ struct ReceiptCard: View {
     @State private var draftName = ""
     @State private var draftPurpose = ""
 
+    /// Name des eigenen Kontos hinter der Gegenkonto-IBAN (#2211) — nur der Grund `OwnAccount`
+    /// nennt es; alle anderen Sätze brauchen keinen Kontonamen.
+    private func ownAccountName(for booking: Booking) -> String? {
+        let iban = booking.counterpartyIban.replacingOccurrences(of: " ", with: "")
+        guard !iban.isEmpty else { return nil }
+        return model.accountsByID.values.first {
+            $0.iban.replacingOccurrences(of: " ", with: "").caseInsensitiveCompare(iban) == .orderedSame
+        }?.name
+    }
+
+    /// Der Hinweis auf die Umbuchung. Nur der Grund `OwnAccount` nennt einen Kontonamen — und nur
+    /// dann trägt er die Redaktion der Felder darüber, damit der Name im Datenschutz-Modus und im
+    /// Fehlerbericht nicht stehen bleibt (#2637).
+    @ViewBuilder
+    private func transferCauseBanner(_ cause: TransferReason) -> some View {
+        let accountName = ownAccountName(for: booking)
+        let banner = Label(
+            transferCauseText(cause, ownAccountName: accountName),
+            systemImage: "arrow.left.arrow.right",
+        )
+            .appFont(.caption)
+            .foregroundStyle(Theme.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        if cause == .ownAccount, let accountName,
+           !accountName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            banner.sensitive()
+        } else {
+            banner
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
@@ -170,23 +201,12 @@ struct ReceiptCard: View {
             }
             .appFont(.caption)
             .foregroundStyle(Theme.secondary)
-            if booking.flow == .transfer, booking.splitCount == 0 {
-                // #574: why this booking counts as an internal transfer
-                let ownIban = !booking.counterpartyIban.isEmpty && model.accountsByID.values.contains {
-                    $0.iban.replacingOccurrences(of: " ", with: "").caseInsensitiveCompare(booking.counterpartyIban.replacingOccurrences(of: " ", with: "")) == .orderedSame
-                }
-                let reason: LocalizedStringKey = if ownIban {
-                    "Umbuchung erkannt: Die Gegenkonto-IBAN gehört zu einem eigenen Konto."
-                } else if let cid = booking.categoryId,
-                          model.categories.first(where: { $0.id == cid })?.effectiveRole == .neutral {
-                    "Umbuchung erkannt: Die Kategorie der Buchung zählt nicht als Einnahme oder Ausgabe."
-                } else {
-                    "Umbuchung erkannt: Der Buchungstext deutet auf eine Übertragung zwischen eigenen Konten oder eine Abrechnung hin."
-                }
-                Label(reason, systemImage: "arrow.left.arrow.right")
-                    .appFont(.caption)
-                    .foregroundStyle(Theme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            if booking.flow == .transfer, booking.splitCount == 0,
+               // #2211: den Grund nennt der Kern - die App leitet ihn nicht mehr aus IBAN, Kategorie
+               // und Buchungstext ab (das tat sie bis hierher und erklärte die Buchung damit anders
+               // als Android, Windows und Linux).
+               let cause = booking.transferReason {
+                transferCauseBanner(cause)
             }
             if let ref = AmazonOrderRef.parse(purpose: booking.purpose, merchantDomain: booking.merchantDomain, bookingText: booking.bookingText, itemRefs: booking.itemRefs), !ref.itemList.isEmpty {
                 // Amazon order: one item per line instead of the ";" purpose run;
@@ -226,9 +246,13 @@ struct ReceiptCard: View {
                 Button {
                     model.selectedBookingID = source.id
                 } label: {
-                    Label("Erstattung zu: \(source.items)", systemImage: "arrow.uturn.backward")
-                        .sensitive()
-                        .appFont(.caption)
+                    Label {
+                        source.items.isEmpty ? Text("Zur erstatteten Bestellung springen") : Text("Erstattung zu: \(source.items)")
+                    } icon: {
+                        Image(systemName: "arrow.uturn.backward")
+                    }
+                    .sensitive()
+                    .appFont(.caption)
                 }
                 .buttonStyle(.borderless)
                 .foregroundStyle(Theme.accent)
@@ -1086,6 +1110,16 @@ struct ReceiptControls: View {
     @Environment(AppModel.self) private var model
     let booking: Booking
 
+    @ViewBuilder private var pendingBadge: some View {
+        if booking.isPending {
+            Text("Vorgemerkt")
+                .appFont(.caption2, weight: .medium)
+                .foregroundStyle(Theme.warning)
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Theme.warning.opacity(0.16)))
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Divider()
@@ -1096,6 +1130,10 @@ struct ReceiptControls: View {
                         Text("Geprüft").appFont(.callout, weight: .medium)
                         Text(verbatim: "⇧⌘U").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
                             .accessibilityHidden(true)
+                        #if os(iOS)
+                        // the switch sits at the trailing edge here: the badge goes beside the label, not over the switch
+                        pendingBadge
+                        #endif
                     }
                 }
                 #if os(macOS)
@@ -1105,16 +1143,10 @@ struct ReceiptControls: View {
                 #endif
                 Spacer()
             }
+            #if os(macOS)
             // an overlay: the badge must not change the height, or the cards below move between bookings
-            .overlay(alignment: .trailing) {
-                if booking.isPending {
-                    Text("Vorgemerkt")
-                        .appFont(.caption2, weight: .medium)
-                        .foregroundStyle(Theme.warning)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Theme.warning.opacity(0.16)))
-                }
-            }
+            .overlay(alignment: .trailing) { pendingBadge }
+            #endif
             // two equal buttons with their symbols
             HStack(spacing: 8) {
                 Button { model.openSplit(booking) } label: {

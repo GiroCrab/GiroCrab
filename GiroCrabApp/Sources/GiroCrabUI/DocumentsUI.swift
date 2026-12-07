@@ -107,6 +107,8 @@ struct DocumentsCard: View {
     @State private var selected: Int64?
     @State private var targeted = false
     @State private var exporting = false
+    /// iOS: the file picker behind "Beleg hinzufügen …" (an iPhone has no drag & drop from Files, #2668).
+    @State private var importing = false
     @State private var docToDelete: DocumentInfo?
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
 
@@ -161,6 +163,17 @@ struct DocumentsCard: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border))
             }
+            #if os(iOS)
+            // iPhone: pick files instead of dragging them (#2668); iPad drag & drop still lands here.
+            Button { importing = true } label: {
+                Label("Beleg hinzufügen …", systemImage: "plus.circle")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(!model.isUnlocked)
+            .dropDestination(for: URL.self) { urls, _ in
+                model.attach(urls, to: booking)
+            }
+            #else
             // Drop zone
             VStack(spacing: 4) {
                 Image(systemName: "arrow.down.doc").appFont(.title3)
@@ -174,6 +187,7 @@ struct DocumentsCard: View {
             .dropDestination(for: URL.self) { urls, _ in
                 model.attach(urls, to: booking)
             } isTargeted: { targeted = $0 }
+            #endif
             Button {
                 chooseExportFolder(model: model, fallback: $exporting)
             } label: {
@@ -185,6 +199,20 @@ struct DocumentsCard: View {
         .flatSection()
         .fileImporter(isPresented: $exporting, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result { model.exportAllDocuments(to: url) }
+        }
+        // Beside the export's importer, not on the same view (as in `DocumentsView`): two
+        // importers on one view do not both present.
+        .background {
+            Color.clear
+                .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf, .png, .jpeg, .heic], allowsMultipleSelection: true) { result in
+                    switch result {
+                    case .success(let urls):
+                        model.attach(urls, to: booking)
+                    case .failure(let error):
+                        guard (error as NSError).code != NSUserCancelledError else { return }
+                        model.showError(String(localized: "Beleg konnte nicht importiert werden"), error.localizedDescription)
+                    }
+                }
         }
         .confirmationDialog("Beleg löschen?", isPresented: Binding(get: { docToDelete != nil }, set: { if !$0 { docToDelete = nil } }), presenting: docToDelete) { d in
             Button("Löschen", role: .destructive) { model.deleteDocument(d) }
@@ -317,7 +345,8 @@ struct DocumentsView: View {
                     if let previewDoc, !ids.contains(previewDoc.id) { self.previewDoc = nil }
                 }
             }
-            .padding(isCompact ? 12 : 18)
+            .padding(.horizontal, ViewLayout.sectionInset)
+            .padding(.vertical, isCompact ? 12 : 18)
             .frame(minWidth: 0, maxWidth: isCompact ? .infinity : 520, alignment: .leading)
             if !isCompact {
             Divider()
@@ -499,18 +528,27 @@ struct DocumentsView: View {
                     filterRows(choices)
                 }
                 documentsOffHint
-                ViewThatFits(in: .horizontal) {
+                if isCompact {
+                    // iPhone: only the main action in the row, the export goes into the menu
                     HStack(spacing: 8) {
                         importButton
                         Spacer(minLength: 12)
-                        exportButton(docs)
-                        moreMenu(docs)
+                        moreMenu(docs, withExport: true)
                     }
-                    VStack(alignment: .leading, spacing: 8) {
-                        importButton
+                } else {
+                    ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) {
+                            importButton
+                            Spacer(minLength: 12)
                             exportButton(docs)
                             moreMenu(docs)
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            importButton
+                            HStack(spacing: 8) {
+                                exportButton(docs)
+                                moreMenu(docs)
+                            }
                         }
                     }
                 }
@@ -575,14 +613,21 @@ struct DocumentsView: View {
         search = ""
     }
 
+    private func startExport(_ docs: [DocumentInfo]) {
+        exportIDs = isFiltered ? docs.map(\.id) : nil
+        chooseExportFolder(model: model, fallback: $exporting, ids: exportIDs, subfolder: exportSubfolder)
+    }
+
+    private func exportTitle(_ docs: [DocumentInfo]) -> String {
+        isFiltered ? String(localized: "\(docs.count) exportieren …") : String(localized: "Alle exportieren …")
+    }
+
     private func exportButton(_ docs: [DocumentInfo]) -> some View {
         let filtered = isFiltered
         return Button {
-            exportIDs = filtered ? docs.map(\.id) : nil
-            chooseExportFolder(model: model, fallback: $exporting, ids: exportIDs, subfolder: exportSubfolder)
+            startExport(docs)
         } label: {
-            Label(filtered ? String(localized: "\(docs.count) exportieren …") : String(localized: "Alle exportieren …"),
-                  systemImage: "square.and.arrow.up")
+            Label(exportTitle(docs), systemImage: "square.and.arrow.up")
                 .lineLimit(isCompact ? nil : 1).fixedSize(horizontal: !isCompact, vertical: true)
         }
         .disabled(filtered && docs.isEmpty)
@@ -591,9 +636,14 @@ struct DocumentsView: View {
     }
 
     /// Less frequent list actions, next to the export (#1543).
-    private func moreMenu(_ docs: [DocumentInfo]) -> some View {
+    private func moreMenu(_ docs: [DocumentInfo], withExport: Bool = false) -> some View {
         let unread = docs.filter { !$0.seen }.map(\.id)
         return Menu {
+            if withExport {
+                Button(exportTitle(docs), systemImage: "square.and.arrow.up") { startExport(docs) }
+                    .disabled(isFiltered && docs.isEmpty)
+                Divider()
+            }
             Button("Alle als gelesen markieren") { model.markDocumentsSeen(unread, seen: true) }
                 .disabled(unread.isEmpty)
                 .help("Markiert die Dokumente, die gerade in der Liste stehen, als gelesen")

@@ -497,9 +497,13 @@ fn refresh_booking(win: &MainWindow) {
         };
         Some((id, format!("{who} · {}", format_plain(r.amount_cents))))
     });
-    let linked = booking
-        .as_ref()
-        .is_some_and(|(id, _)| with_ui(|u| u.links.iter().any(|l| l.transaction_id == *id)));
+    let linked = booking.as_ref().is_some_and(|(id, _)| {
+        with_ui(|u| {
+            u.links
+                .iter()
+                .any(|l| l.transaction_id == *id && l.part_uuid.is_empty())
+        })
+    });
     st.set_has_booking(booking.is_some());
     st.set_booking_linked(linked);
     st.set_booking_info(booking.map(|b| b.1).unwrap_or_default().into());

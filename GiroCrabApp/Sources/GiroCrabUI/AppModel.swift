@@ -23,6 +23,7 @@ public final class AppModel {
     private(set) var vault: Vault? {
         didSet {
             vaultRevision &+= 1
+            if vault !== oldValue { dropVaultUndoSteps() }
             refundPickerBooking = nil
             refundUndo = nil
             offlineStore.loanPaymentRequest = nil
@@ -137,6 +138,8 @@ public final class AppModel {
     var uncategorizedFilteredCount: Int? { didSet { uncategorizedCountTask?.cancel() } }
     /// The badge's background count (`reloadUncategorizedCount`).
     @ObservationIgnored var uncategorizedCountTask: Task<Void, Never>?
+    /// The „Ohne Kategorie“ pill's own count in the account views (#2681), with the query it answers; loaded with the badge.
+    var uncategorizedPillCounted: (filter: BookingFilter, count: Int)?
     var dashboard: InvestmentDashboard?
     var merchantStats: MerchantStats?
     /// The same history restricted to the booking's own account (#299).
@@ -681,6 +684,8 @@ public final class AppModel {
     var settingsRequested = false
     /// "Gruppen bearbeiten …": the account-group editor sheet (list, details, accounts).
     var showGroupManager = false
+    /// "Kategorien bearbeiten …": the category editor sheet (#2596).
+    var showCategoryManager = false
     /// Konten › Tags verwalten … (⇧⌘T) and the tag card's „Verwalten …“: the tag sheet (#228).
     var showTagManager = false
     /// The tag sheet's unsaved names, colours and order.
@@ -1284,10 +1289,13 @@ public final class AppModel {
                 settingsTab = SettingsTab(demoName: parts[0]) ?? .general
                 demoSettingsSheet = parts.count > 1 ? parts[1] : nil
                 let groups = parts[0] == "groups"   // the group editor is a sheet of the main window now
+                let categories = parts[0] == "categories"   // so is the category editor (#2596)
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 600_000_000)
                     if groups {
                         self?.showGroupManager = true
+                    } else if categories {
+                        self?.showCategoryManager = true
                     } else {
                         #if os(iOS)
                         self?.showSettings = true   // the settings sheet of RootView (no settings window on iOS)
@@ -1330,7 +1338,7 @@ public final class AppModel {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 await self.reloadMandates()
-                if name == "mandate" { self.newMandate(); self.mandateDraft?.name = "Mia Beispiel"; self.mandateDraft?.iban = "DE89 3704 0044 0532 0130 00"
+                if name == "mandate" { self.newMandate(); self.mandateDraft?.name = "Mia Beispiel"; self.mandateDraft?.iban = "DE50 4306 0967 1001 2345 00"
                     self.mandateDraft?.reference = "M-2026-001"; self.mandateDraft?.amountText = "12,50"
                     self.mandateDraft?.purpose = "Mitgliedsbeitrag" }
                 else if name == "mandate-select" {
@@ -1388,7 +1396,7 @@ public final class AppModel {
         case "standing-order", "standing-order-confirm":
             newStandingOrder()
             standingDraft.name = "Stadtwerke München"
-            standingDraft.iban = BatchRow.grouped("DE89370400440532013000")
+            standingDraft.iban = BatchRow.grouped(ParsedPayment.demo.iban ?? "")
             standingDraft.amountText = Money.plain(8500)
             standingDraft.purpose = "Abschlag Strom Kd-Nr 482910"
             standingDraft.execDay = 3
@@ -1435,7 +1443,7 @@ public final class AppModel {
             guard let connection = connections.first else { break }
             let result: PayeeMatch = name == "payee-match" ? .match : name == "payee-close" ? .closeMatch : .noMatch
             payeeCheck = PendingPayeeCheck(connection: connection, check: PayeeCheck(
-                result: result, enteredName: "Stadtwerke Muenchen", iban: "DE89370400440532013000",
+                result: result, enteredName: "Stadtwerke Muenchen", iban: ParsedPayment.demo.iban ?? "",
                 bankName: result == .closeMatch ? "Stadtwerke München GmbH" : nil, reason: nil,
                 notice: result == .noMatch ? "Wenn Sie die Überweisung trotzdem freigeben, kann das Geld an einen anderen Empfänger gehen." : nil))
         case let n where n == "add-bank" || n.hasPrefix("add-bank:"):
@@ -1578,12 +1586,18 @@ public final class AppModel {
         return v
     }
 
+    /// `--demo-logos`: a demo vault starts with a logo provider set.
+    private func applyDemoLogos(_ v: Vault) {
+        if let provider = options.demoLogos { try? v.setSetting(key: "merchants.online_logos", value: provider) }
+    }
+
     private func adoptDemoVault(_ v: Vault, emptyVaultFallback: Bool = false) {
         demoIsEmptyVaultFallback = emptyVaultFallback
         resetSubscriptionState()
         cancelPsd2Enrollment()
         // pairs of the previous vault must not stay on screen
         closeDuplicates()
+        applyDemoLogos(v)
         vault = v
         accountsLoaded = false
         lockPreview = false
@@ -1644,6 +1658,7 @@ public final class AppModel {
             cancelPsd2Enrollment()
             // pairs of the own vault must not stay on screen over the demo
             closeDuplicates()
+            applyDemoLogos(v)
             vault = v
             accountsLoaded = false
             lockPreview = false
@@ -1842,7 +1857,7 @@ public final class AppModel {
 
     /// Merges the other devices' snapshots and writes this device's one.
     /// The open vault does this with its own key: no biometric prompt.
-    /// Returns whether a sync started: never while iCloud Sync is off (a
+    /// Returns whether a sync started: never while the sync is off (a
     /// restore used to sync anyway, into the folder from an earlier setting).
     @discardableResult
     func syncNow() -> Bool {
@@ -1912,7 +1927,7 @@ public final class AppModel {
                 await cloud.sync(vault: v)
                 self.finishKeyAdoption(vault: v)
                 self.keyAdoption = .done
-                self.toast = String(localized: "Tresor-Schlüssel übernommen – iCloud Sync aktiv")
+                self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
             } catch {
                 self.keyAdoption = .failed(describe(error)); self.toast = describe(error)
             }
@@ -1961,7 +1976,7 @@ public final class AppModel {
                     guard self.ownVault === opened else { self.keyAdoption = .idle; return }
                     self.finishKeyAdoption(vault: opened)
                     self.keyAdoption = .done
-                    self.toast = String(localized: "Tresor-Schlüssel übernommen – iCloud Sync aktiv")
+                    self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
                 } else {
                     // The provisional vault at the final path goes away unless its key was stored.
                     var keepFile = false
@@ -1988,12 +2003,12 @@ public final class AppModel {
                     keepFile = true
                     self.vaultState = .unlocking
                     await self.adoptOpenedOwnVault(opened, isEmpty: !hasData)
-                    // Reading the snapshot was needed for recovery; publishing one only with iCloud Sync on.
+                    // Reading the snapshot was needed for recovery; publishing one only with the sync on.
                     if cloud.isEnabled { await cloud.sync(vault: opened) }
                     guard self.ownVault === opened else { self.keyAdoption = .idle; return }
                     self.finishKeyAdoption(vault: opened)
                     self.keyAdoption = .done
-                    self.toast = String(localized: "Tresor-Schlüssel übernommen – iCloud Sync aktiv")
+                    self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
                 }
             } catch {
                 self.keyAdoption = .failed(describe(error)); self.toast = describe(error)
@@ -2040,7 +2055,7 @@ public final class AppModel {
             || showBatchSheet || showStandingSheet || refundPickerBooking != nil
             || webLoginConnection != nil || activeChallenge != nil || pendingLogin != nil
             || setupRequest != nil || payeeCheck != nil || advanziaWorkflow != nil
-            || newCategoryRequest != nil || splitCategoryRequest != nil || transferBusy
+            || newCategoryRequest != nil || splitCategoryRequest != nil || transferBusy || showCategoryManager
     }
 
     private func hasRealVaultData(_ v: Vault) -> Bool {
@@ -2080,7 +2095,7 @@ public final class AppModel {
 
     /// After a restore (#1090): waits for a running sync, then syncs the restored
     /// vault (`CloudSyncManager.syncWhenIdle`). `onStart` runs once that sync has
-    /// started; false (and no `onStart`) when iCloud Sync is off, was switched
+    /// started; false (and no `onStart`) when the sync is off, was switched
     /// off or the vault was locked/released during the wait, or it did not run.
     @discardableResult
     func syncRestoredVault(onStart: @escaping @MainActor () -> Void) async -> Bool {

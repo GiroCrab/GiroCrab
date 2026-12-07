@@ -141,7 +141,7 @@ private struct BackupPasswordSheet: View {
                 // AutoFill from the Passwords app (or another password manager) instead of typing.
                 .textContentType(.password)
             if restoring {
-                Text("Ersetzt alle Daten dieses Tresors durch die Sicherung. Ist iCloud Sync aktiv, kommen Änderungen Ihrer anderen Geräte beim nächsten Abgleich wieder hinzu.")
+                Text("Ersetzt alle Daten dieses Tresors durch die Sicherung. Ist der Abgleich aktiv, kommen Änderungen Ihrer anderen Geräte beim nächsten Abgleich wieder hinzu.")
                     .appFont(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
