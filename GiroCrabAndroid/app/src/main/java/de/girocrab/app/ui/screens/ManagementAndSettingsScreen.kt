@@ -250,6 +250,10 @@ fun AddBankDialog(
                                         bankMode = ""
                                         bankAspsp = ""
                                         bankCountry = ""
+                                        access = b.ways.first()
+                                        // Auch hier: ein Klick reicht — die populären Banken
+                                        // landen direkt bei den Anmeldedaten.
+                                        step = 2
                                     },
                                     colors = androidx.compose.material3.ListItemDefaults.colors(
                                         containerColor = if (b.name == bankName) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
@@ -288,6 +292,10 @@ fun AddBankDialog(
                                         bankAspsp = hit.aspsp
                                         bankCountry = hit.country
                                         access = if (hit.mode == BankAccessMode.PSD2) BankAccess.Psd2 else BankAccess.FinTS
+                                        // Ein Treffer Klick genügt: der Weg steht fest, also direkt
+                                        // zu den Anmeldedaten. Der Zwischenschritt bleibt über
+                                        // „Zurück" erreichbar.
+                                        step = 2
                                     },
                                     colors = androidx.compose.material3.ListItemDefaults.colors(
                                         containerColor = if (hit.name == bankName) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
