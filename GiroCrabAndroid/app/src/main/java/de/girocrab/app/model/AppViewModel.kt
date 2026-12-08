@@ -1795,11 +1795,16 @@ class AppViewModel(
                         // Collector hängen — deshalb hier schließen und weiterwerfen.
                         var run: SyncRun? = null
                         try {
-                            run = withContext(Dispatchers.IO) {
-                                vault.beginQuietSync(connection.id, "", demo = false)
+                            // Das Handle wird schon im IO-Block der Variablen zugewiesen: bricht die
+                            // Coroutine nach `beginQuietSync` ab (Tresor sperrt, retireSync()), ist
+                            // `run` trotzdem gesetzt und der Catch unten kann die Sitzung schließen.
+                            // Weist man erst nach der Rückkehr des `withContext` zu (wie in launchSync),
+                            // bleibt `run` null und die Banksitzung hängt am Garbage Collector.
+                            withContext(Dispatchers.IO) {
+                                run = vault.beginQuietSync(connection.id, "", demo = false)
                             }
                             if (generation != syncGeneration) {
-                                runCatching { run.close() }
+                                runCatching { run?.close() }
                                 break
                             }
                             activeSync = run
