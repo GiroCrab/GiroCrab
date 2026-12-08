@@ -1072,7 +1072,35 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
     {
         Some(ConnectorKind::AyvensBank)
     } else {
-        None // incl. any other German bank with an 8-digit code
+        // Web-App-Konnektoren ohne FinTS-Eintrag (#2695): die Banksuche ordnet
+        // dieselben Konnektoren über die `own_api`-Stichwörter zu — der Import
+        // nutzt dieselbe Zuordnung, statt je Bank nachzutragen. Die Wörter des
+        // Anzeigenamens müssen alle im Login-Namen stehen; ein Wort wie „bank"
+        // allein reicht nicht, deshalb zählen nur Mehrwort-Namen. Ein-Wort-
+        // Zeilen (PayPal, bunq) sind oben schon per Namenskette abgedeckt.
+        let rows = crate::connectors::bank_directory::own_api();
+        // Klammern im Anzeigenamen werden entfernt, ihre Wörter aber weiter
+        // verlangt („FFB (FIL Fondsbank)" verlangt alle drei Wörter); alle
+        // Wörter müssen als eigene Wörter im Login-Namen stehen — ein
+        // Teilstring wie „alt" in „Meilen alt" zählt nicht.
+        let tokens: std::collections::HashSet<&str> = n.split_whitespace().collect();
+        let words_of = |name: &str| {
+            let clean: String = name.chars().filter(|c| !c.is_ascii_punctuation()).collect();
+            clean
+                .to_lowercase()
+                .split(' ')
+                .map(|w| w.to_string())
+                .collect::<Vec<String>>()
+        };
+        let by_name = rows.iter().find(|(_, name, _)| {
+            let words = words_of(name);
+            words.len() > 1 && words.iter().all(|w| tokens.contains(w.as_str()))
+        });
+        // Bewusst kein Nachbessern über einzelne Wörter: „Alte Meilenkarte"
+        // gehört nicht zur Alten Leipziger. Ein Login, dessen Name nur einen
+        // Teil des Anzeigenamens trägt („FFB"), bleibt ohne Konnektor und
+        // bekommt den PSD2-Vorschlag — falsche Zuordnungen wären schlimmer.
+        by_name.map(|(kind, _, _)| *kind)
     }
 }
 
