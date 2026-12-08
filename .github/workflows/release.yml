@@ -183,7 +183,7 @@ jobs:
           gh release upload "$TARGET_TAG" dist/GiroCrab-Android-alpha.apk --clobber --repo "$REPO"
 
   linux-release-preflight:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: github.repository == 'GiroCrab/GiroCrab' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -208,7 +208,8 @@ jobs:
     name: Linux .deb (Debian 13 ${{ matrix.arch }})
     needs: [draft-release, linux-release-preflight]
     if: >-
-      !cancelled() && needs.linux-release-preflight.result == 'success' &&
+      !cancelled() &&
+      (github.repository != 'GiroCrab/GiroCrab' || needs.linux-release-preflight.result == 'success') &&
       (needs.draft-release.result == 'success' || github.event_name == 'workflow_dispatch')
     strategy:
       fail-fast: false
@@ -252,11 +253,12 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
-          GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.GIROCRAB_FINTS_PRODUCT_ID }}
+          GIROCRAB_FINTS_PRODUCT_ID: ${{ github.repository == 'GiroCrab/GiroCrab' && secrets.GIROCRAB_FINTS_PRODUCT_ID || '' }}
         run: |
           TARGET_TAG="${INPUT_TAG:-$REF_NAME}"
           DEB_VERSION="${TARGET_TAG#v}" ./packaging/build-deb.sh
       - name: Verify FinTS product registration in .deb
+        if: github.repository == 'GiroCrab/GiroCrab'
         env:
           GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.GIROCRAB_FINTS_PRODUCT_ID }}
         run: |
@@ -272,7 +274,8 @@ jobs:
     name: Linux Flatpak (${{ matrix.arch }})
     needs: [draft-release, linux-release-preflight]
     if: >-
-      !cancelled() && needs.linux-release-preflight.result == 'success' &&
+      !cancelled() &&
+      (github.repository != 'GiroCrab/GiroCrab' || needs.linux-release-preflight.result == 'success') &&
       (needs.draft-release.result == 'success' || github.event_name == 'workflow_dispatch')
     strategy:
       fail-fast: false
@@ -299,7 +302,7 @@ jobs:
           mv /var/lib/flatpak.rw /var/lib/flatpak
       - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
         env:
-          GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.GIROCRAB_FINTS_PRODUCT_ID }}
+          GIROCRAB_FINTS_PRODUCT_ID: ${{ github.repository == 'GiroCrab/GiroCrab' && secrets.GIROCRAB_FINTS_PRODUCT_ID || '' }}
         with:
           manifest-path: GiroCrabLinux/packaging/flatpak/de.girocrab.GiroCrab.yml
           bundle: girocrab-linux-${{ matrix.arch }}.flatpak
@@ -308,6 +311,7 @@ jobs:
           cache-key: flatpak-builder-release-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
           upload-artifact: false
       - name: Verify FinTS product registration in Flatpak
+        if: github.repository == 'GiroCrab/GiroCrab'
         env:
           GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.GIROCRAB_FINTS_PRODUCT_ID }}
         run: |
