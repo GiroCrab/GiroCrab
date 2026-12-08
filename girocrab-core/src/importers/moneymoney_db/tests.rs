@@ -3491,7 +3491,7 @@ fn external_refs_never_change() {
 
 #[test]
 fn own_api_banks_without_fints_entry_map_by_name() {
-        let extra = "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+    let extra = "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
              VALUES (4, 'DE', '77777777', 'max.m', 'max.m', 'GEHEIM-4', 'Alte Leipziger Bauspar', '', 'SYS', 'LS');
              INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
              VALUES (5, 'DE', '77777777', 'max.m', 'max.m', 'GEHEIM-5', 'Ford Money Tagesgeld', '', 'SYS', 'LS');
@@ -3509,32 +3509,34 @@ fn own_api_banks_without_fints_entry_map_by_name() {
              VALUES (7, 'DE', '77777777', 'max.m', 'max.m', 'GEHEIM-7', 'Opel Direktbank Tagesgeld', '', 'SYS', 'LS');
              INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
              VALUES (7, 6, 'A6', '', 0, '', 'EUR', 'Opel-Konto', 'Max', 0, 0, 7, 0, 1, 'GEHEIM');";
-        let path = fake_db_with(false, extra);
-        let v = vault();
-        let p = v
-            .preview_moneymoney_database(path, PW.into(), None)
-            .unwrap();
-        let kind_of = |name: &str| {
-            p.banks
-                .iter()
-                .find(|b| b.name == name)
-                .unwrap()
-                .connector
-        };
-        assert_eq!(
-            kind_of("Alte Leipziger Bauspar"),
-            Some(ConnectorKind::AlteLeipziger)
-        );
-        assert_eq!(kind_of("Ford Money Tagesgeld"), Some(ConnectorKind::FordMoney));
-        assert_eq!(kind_of("Opel Direktbank"), Some(ConnectorKind::OpelDirektbank));
-        assert_eq!(kind_of("Opel Direktbank Tagesgeld"), Some(ConnectorKind::OpelDirektbank));
-        assert_eq!(kind_of("Advanzia Bank"), Some(ConnectorKind::Advanzia));
-        // ohne Treffer bleibt None (PSD2-Vorschlag), wie die Muster-Sparkasse
-        // ohne Verbindungsdaten
-        let sparkasse = p.banks.iter().find(|b| b.mm_id == 3).unwrap();
-        assert_eq!(sparkasse.connector, None);
-    }
-
+    let path = fake_db_with(false, extra);
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(path, PW.into(), None)
+        .unwrap();
+    let kind_of = |name: &str| p.banks.iter().find(|b| b.name == name).unwrap().connector;
+    assert_eq!(
+        kind_of("Alte Leipziger Bauspar"),
+        Some(ConnectorKind::AlteLeipziger)
+    );
+    assert_eq!(
+        kind_of("Ford Money Tagesgeld"),
+        Some(ConnectorKind::FordMoney)
+    );
+    assert_eq!(
+        kind_of("Opel Direktbank"),
+        Some(ConnectorKind::OpelDirektbank)
+    );
+    assert_eq!(
+        kind_of("Opel Direktbank Tagesgeld"),
+        Some(ConnectorKind::OpelDirektbank)
+    );
+    assert_eq!(kind_of("Advanzia Bank"), Some(ConnectorKind::Advanzia));
+    // ohne Treffer bleibt None (PSD2-Vorschlag), wie die Muster-Sparkasse
+    // ohne Verbindungsdaten
+    let sparkasse = p.banks.iter().find(|b| b.mm_id == 3).unwrap();
+    assert_eq!(sparkasse.connector, None);
+}
 
 #[test]
 fn adopt_account_reuses_imported_trade_republic_checking_account_without_iban() {
@@ -3576,5 +3578,4 @@ fn adopt_account_reuses_imported_trade_republic_checking_account_without_iban() 
             .unwrap();
         assert_eq!(ext, "tr:cash");
     }
-
 }

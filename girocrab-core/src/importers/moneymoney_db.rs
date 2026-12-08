@@ -859,14 +859,13 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
         // allein reicht nicht, deshalb zählen nur Mehrwort-Namen. Ein-Wort-
         // Zeilen (PayPal, bunq) sind oben schon per Namenskette abgedeckt.
         let rows = crate::connectors::bank_directory::own_api();
-        // Klammerzusätze („BHW (Bausparen)") zählen nicht zum Namen; alle
-        // Wörter des Anzeigenamens müssen als eigene Wörter im Login-Namen
-        // stehen — ein Teilstring wie „alt" in „Meilen alt" zählt nicht.
-        let tokens: std::collections::HashSet<&str> =
-            n.split_whitespace().collect();
+        // Klammern im Anzeigenamen werden entfernt, ihre Wörter aber weiter
+        // verlangt („FFB (FIL Fondsbank)" verlangt alle drei Wörter); alle
+        // Wörter müssen als eigene Wörter im Login-Namen stehen — ein
+        // Teilstring wie „alt" in „Meilen alt" zählt nicht.
+        let tokens: std::collections::HashSet<&str> = n.split_whitespace().collect();
         let words_of = |name: &str| {
-            let clean: String =
-                name.chars().filter(|c| !c.is_ascii_punctuation()).collect();
+            let clean: String = name.chars().filter(|c| !c.is_ascii_punctuation()).collect();
             clean
                 .to_lowercase()
                 .split(' ')
