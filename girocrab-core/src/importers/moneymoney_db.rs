@@ -1087,34 +1087,55 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
         // ein Wort reduzieren („BHW (Bausparen)"), fallen unter den
         // Mehrwort-Schutz unten und bleiben bewusst ohne Konnektor.
         let tokens: std::collections::HashSet<&str> = n.split_whitespace().collect();
-        let words_of = |name: &str| {
-            let mut without_parens = String::new();
+        // Wortliste eines Anzeigenamens; `keep_parens` entscheidet, ob die
+        // Klammer-Zusätze dazugehören.
+        let words_of = |name: &str, keep_parens: bool| {
+            let mut text = String::new();
             let mut depth = 0usize;
             for c in name.chars() {
                 match c {
+                    '(' if keep_parens => text.push(c),
                     '(' => depth += 1,
+                    ')' if keep_parens => text.push(c),
                     ')' => depth = depth.saturating_sub(1),
-                    _ if depth == 0 => without_parens.push(c),
+                    _ if depth == 0 || keep_parens => text.push(c),
                     _ => {}
                 }
             }
-            without_parens
-                .chars()
-                .filter(|c| !c.is_ascii_punctuation())
+            // Satzeichen weg; im Klammer-Modus werden die Klammern zu
+            // Trennzeichen (Leerzeichen), damit „(FIL Fondsbank)“ in zwei
+            // Wörter fällt statt an den Klammern zu kleben.
+            text.chars()
+                .filter_map(|c| {
+                    if c == '(' || c == ')' {
+                        keep_parens.then_some(' ')
+                    } else if c.is_ascii_punctuation() {
+                        None
+                    } else {
+                        Some(c)
+                    }
+                })
                 .collect::<String>()
                 .to_lowercase()
                 .split_whitespace()
                 .map(|w| w.to_string())
                 .collect::<Vec<String>>()
         };
-        let by_name = rows.iter().find(|(_, name, _)| {
-            let words = words_of(name);
-            words.len() > 1 && words.iter().all(|w| tokens.contains(w.as_str()))
-        });
-        // Bewusst kein Nachbessern über einzelne Wörter: „Alte Meilenkarte"
+        let matches =
+            |words: &[String]| words.len() > 1 && words.iter().all(|w| tokens.contains(w.as_str()));
+        // Die Zuordnung akzeptiert beide Formen des Anzeigenamens (#2843
+        // review): ohne Klammer-Zusätze („Interactive Brokers“ zu „Interactive
+        // Brokers (IBKR)“) und mit ihnen — ein ausgeschriebener Login wie „FFB
+        // FIL Fondsbank“ enthält jedes Wort der Qualifikation und zählt deshalb
+        // mit. Ein nackter „FFB“-Login enthält die Zusatz-Wörter nicht und
+        // bleibt ohne Konnektor.
+        let by_name = rows
+            .iter()
+            .find(|(_, name, _)| matches(&words_of(name, false)) || matches(&words_of(name, true)));
+        // Bewusst kein Nachbessern über einzelne Wörter: „Alte Meilenkarte“
         // gehört nicht zur Alten Leipziger. Ein Login, dessen Name nur einen
-        // Teil des Anzeigenamens trägt („FFB"), bleibt ohne Konnektor und
-        // bekommt den PSD2-Vorschlag — falsche Zuordnungen wären schlimmer.
+        // Teil des Anzeigenamens trägt, bleibt ohne Konnektor und bekommt den
+        // PSD2-Vorschlag — falsche Zuordnungen wären schlimmer.
         by_name.map(|(kind, _, _)| *kind)
     }
 }

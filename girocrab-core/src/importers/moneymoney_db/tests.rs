@@ -6985,7 +6985,15 @@ fn own_api_banks_without_fints_entry_map_by_name() {
              INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
              VALUES (9, 'DE', '77777777', 'max.m', 'max.m', 'GEHEIM-9', 'Interactive Brokers', '', 'SYS', 'LS');
              INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
-             VALUES (10, 9, 'A9b', '', 0, '', 'EUR', 'Ibkr-Konto', 'Max', 1, 0, 9, 0, 1, 'GEHEIM');";
+             VALUES (10, 9, 'A9b', '', 0, '', 'EUR', 'Ibkr-Konto', 'Max', 1, 0, 9, 0, 1, 'GEHEIM');
+             INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+             VALUES (10, 'DE', '77777777', 'max.m', 'max.m', 'GEHEIM-10', 'FFB FIL Fondsbank', '', 'SYS', 'LS');
+             INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
+             VALUES (11, 10, 'A10', '', 0, '', 'EUR', 'Ffb-Konto', 'Max', 1, 0, 10, 0, 1, 'GEHEIM');
+             INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+             VALUES (11, 'DE', '77777777', 'max.m', 'max.m', 'GEHEIM-11', 'FFB', '', 'SYS', 'LS');
+             INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
+             VALUES (12, 11, 'A11', '', 0, '', 'EUR', 'Ffb-Kurz-Konto', 'Max', 1, 0, 11, 0, 1, 'GEHEIM')";
     let path = fake_db_with(false, extra);
     let v = vault();
     let p = v
@@ -7012,6 +7020,13 @@ fn own_api_banks_without_fints_entry_map_by_name() {
     // Klammer-Zusatz des Verzeichnisnamens zählt nicht („Interactive Brokers
     // (IBKR)" matcht den Login „Interactive Brokers").
     assert_eq!(kind_of("Interactive Brokers"), Some(ConnectorKind::Ibkr));
+    // Ausgeschriebener Login mit den Klammer-Wörtern matcht weiterhin (#2843
+    // review): „FFB FIL Fondsbank" ist die Qualifikation von „FFB (FIL
+    // Fondsbank)".
+    assert_eq!(kind_of("FFB FIL Fondsbank"), Some(ConnectorKind::Ffb));
+    // …aber der nackte Kurzname nicht (Mehrwort-Schutz): nur „FFB" bekommt
+    // keinen Konnektor.
+    assert_eq!(kind_of("FFB"), None);
     // ohne Treffer bleibt None (PSD2-Vorschlag), wie die Muster-Sparkasse
     // ohne Verbindungsdaten
     let sparkasse = p.banks.iter().find(|b| b.mm_id == 3).unwrap();
