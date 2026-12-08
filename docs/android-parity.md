@@ -333,7 +333,12 @@ vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen,
    auch nicht aufheben. Der Plan braucht zuerst eine echte Cursor-API im Kern (z. B. ein
    `cursor`-Feld oder ein `list_transactions_page`, das die nächste Seite samt Cursor liefert)
    und in der App das blattweise Weiterlesen bis zur leeren Seite; erst dann entfällt der
-   `MAX_PAGES`-Deckel und der Speicherbedarf wird planbar.
+   `MAX_PAGES`-Deckel und der Speicherbedarf wird planbar. Grenze bleiben muss trotzdem der
+   Speicher: `BookingsPaging.readAll` hält jede gelesene Seite in einer Liste und
+   `NativeVault.snapshot()` überreicht alle Zeilen an den Mapper — ohne Deckel wächst der
+   Verbrauch mit dem Tresor. Der Schritt braucht daher auch eine begrenzte Lade- oder
+   Haltestrategie (z. B. seitenweise Verarbeiten statt Gesamtsnapshot), sonst tauscht der
+   Plan nur den harten Deckel gegen unbegrenztes Wachstum.
 5. **Snapshot-Lesen aus dem Hintergrund (technische Lücke).** `snapshot()` läuft noch im
    Main-Thread; der eigene Schritt muss die Zustellung mitbauen (Dispatcher-Wechsel, kein
    Feature).
