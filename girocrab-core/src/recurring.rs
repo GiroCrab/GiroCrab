@@ -552,7 +552,22 @@ fn build_series(
     let mut out = Vec::new();
     for (key, mut list) in groups {
         list.sort_by(|a, b| (&a.booking_date, a.id).cmp(&(&b.booking_date, b.id)));
-        let shared = list.first().and_then(|b| shared_security_key(b));
+        // The old shared key applies only when all bookings had it (buys of one security
+        // under two payees were two series before #2762), and not over the security's own
+        // `auto` ("Automatisch erkennen").
+        let shared = list
+            .first()
+            .and_then(|b| shared_security_key(b))
+            .filter(|k| {
+                list.iter()
+                    .all(|b| shared_security_key(b).as_ref() == Some(k))
+            })
+            .filter(|_| !stored.get(&key).is_some_and(|s| s.auto));
+        // An old decision for one amount of the shared series (`-m:x:kauf#5000`).
+        let shared_sub = |sub: &str| {
+            let (_, med) = sub.rsplit_once('#')?;
+            Some(format!("{}#{med}", shared.as_ref()?))
+        };
         match decision(stored, &key, shared.as_deref()) {
             Some(s) if s.ignored => {}
             Some(s) => out.extend(make_series(
@@ -594,6 +609,12 @@ fn build_series(
                     detect_group(&list)
                 };
                 if let Some(i) = whole {
+                    // the old amount series may be this security's whole series now
+                    let med = median(list.iter().map(|b| b.amount_cents.abs()).collect());
+                    let old = shared_sub(&format!("{key}#{med}"));
+                    if old.and_then(|k| stored.get(&k)).is_some_and(|s| s.ignored) {
+                        continue;
+                    }
                     out.extend(make_series(
                         key.clone(),
                         &key,
@@ -606,9 +627,9 @@ fn build_series(
                     continue;
                 }
                 for (sub, cluster, i) in found {
-                    let shared_sub = shared.as_ref().zip(sub.rsplit_once('#'));
-                    let shared_sub = shared_sub.map(|(k, (_, med))| format!("{k}#{med}"));
-                    if decision(stored, &sub, shared_sub.as_deref()).is_some_and(|s| s.ignored) {
+                    if decision(stored, &sub, shared_sub(&sub).as_deref())
+                        .is_some_and(|s| s.ignored)
+                    {
                         continue;
                     }
                     out.extend(make_series(
@@ -1613,6 +1634,69 @@ mod tests {
             source("-s:beta ag"),
             Some(RecurringSource::Detected),
             "{s:?}"
+        );
+    }
+
+    #[test]
+    fn old_amount_decisions_and_other_payees_of_unknown_securities() {
+        let v = buys_of_unknown_securities();
+        // hidden before #2762 for one amount: that security is the amount series now
+        let mut stored = HashMap::new();
+        stored.insert("-m:x:kauf#5000".to_string(), stored_entry(true, false));
+        let s = build_series(&v, &stored, today());
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert_eq!(s[0].series_key, "-s:beta ag");
+
+        // the same security bought under another payee was a series of its own before
+        let mut mixed = v.clone();
+        mixed[0].counterparty = "Wertpapierkauf".into();
+        mixed[0].merchant = MerchantResolver::resolve("Wertpapierkauf", &mixed[0].purpose);
+        assert_eq!(series_key(&mixed[0]), "-s:alpha fonds");
+        let mut stored = HashMap::new();
+        stored.insert("-m:x:kauf".to_string(), stored_entry(true, false));
+        let keys: Vec<_> = build_series(&mixed, &stored, today())
+            .into_iter()
+            .map(|x| x.series_key)
+            .collect();
+        assert!(
+            keys.iter().any(|k| k.starts_with("-s:alpha fonds")),
+            "{keys:?}"
+        );
+        assert!(
+            !keys.iter().any(|k| k.starts_with("-s:beta ag")),
+            "{keys:?}"
+        );
+
+        // two amounts of one security each month: an old amount decision hides one of
+        // them, until the security goes back to automatic detection
+        let mut both = Vec::new();
+        for (n, d) in ["2026-08-03", "2026-09-03", "2026-10-03", "2026-11-03"]
+            .iter()
+            .enumerate()
+        {
+            for (i, cents) in [-50_00, -80_00].into_iter().enumerate() {
+                let mut b = bk((n * 2 + i) as i64 + 1, d, cents, "", "Kauf");
+                b.purpose = "Alpha Fonds 1,5 Stk.".into();
+                b.flow = FlowKind::Investment;
+                b.merchant = MerchantResolver::resolve("Kauf", &b.purpose);
+                both.push(b);
+            }
+        }
+        let mut stored = HashMap::new();
+        stored.insert("-m:x:kauf#5000".to_string(), stored_entry(true, false));
+        let keys = |stored: &HashMap<String, Stored>| -> Vec<String> {
+            let mut k: Vec<_> = build_series(&both, stored, today())
+                .into_iter()
+                .map(|x| x.series_key)
+                .collect();
+            k.sort();
+            k
+        };
+        assert_eq!(keys(&stored), ["-s:alpha fonds#8000"]);
+        stored.insert("-s:alpha fonds".to_string(), stored_entry(false, true));
+        assert_eq!(
+            keys(&stored),
+            ["-s:alpha fonds#5000", "-s:alpha fonds#8000"]
         );
     }
 
