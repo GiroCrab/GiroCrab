@@ -3364,6 +3364,24 @@ fn product_words_and_namesakes_get_no_own_login() {
     }
 }
 
+/// Punctuation in the login name does not count: brackets, commas and `&`
+/// neither hide a brand nor make one up (#2834).
+#[test]
+fn own_login_names_with_punctuation_find_their_bank() {
+    for (name, kind) in [
+        ("BHW (Bausparen)", ConnectorKind::Bhw),
+        ("Alte Leipziger, Bausparen", ConnectorKind::AlteLeipziger),
+        ("Ford Money,", ConnectorKind::FordMoney),
+        ("FFB (FIL Fondsbank)", ConnectorKind::Ffb),
+        ("Bondora (Go & Grow)", ConnectorKind::GoAndGrow),
+    ] {
+        assert_eq!(connector_for("", name), Some(kind), "{name}");
+    }
+    for name in ["(Bausparen)", " & "] {
+        assert_eq!(connector_for("", name), None, "{name}");
+    }
+}
+
 /// The preview offers such a login instead of "Nicht verfügbar" (#2695);
 /// PSD2 stays the alternative where the catalogue has the bank.
 #[test]
