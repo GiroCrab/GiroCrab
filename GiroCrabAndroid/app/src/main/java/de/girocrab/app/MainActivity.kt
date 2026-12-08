@@ -242,6 +242,9 @@ fun GiroCrabRoot(
     var unlockMessage by remember { mutableStateOf<String?>(null) }
     // Only offered after a vault really opened: a labelled way out, not a silent demo fallback.
     var demoEscape by remember { mutableStateOf(false) }
+    // Tresor anlegen (#1428): angeboten, sobald der Entsperren-Versuch „nichts eingerichtet“
+    // meldete. Vorher nicht — auf einem Gerät mit Tresor ist der Punkt nur Verwirrung.
+    var offerSetup by remember { mutableStateOf(false) }
 
     // Import path from #1428 (2.6): Android never creates a vault, so this is the only way in.
     val importer = remember(context) {
@@ -336,6 +339,8 @@ fun GiroCrabRoot(
                                 describe(result)
                             }
                             demoEscape = false
+                            // Nichts eingerichtet: der Anlege-Weg erscheint, wie im Apple-Client.
+                            offerSetup = result is UnlockResult.NoVaultOnDevice
                         }
                     }
                 }
@@ -344,6 +349,22 @@ fun GiroCrabRoot(
             demoEscape = demoEscape,
             onImportRequest = if (lockPreview || state.backgroundLocked) null else {{
                 pickBackup.launch(arrayOf("*/*"))
+            }},
+            onSetupRequest = if (lockPreview || state.backgroundLocked || !offerSetup) null else {{
+                val request = unlocker
+                if (request == null) {
+                    unlockMessage = "Einrichten ist auf diesem Gerät nicht verfügbar."
+                } else {
+                    unlockMessage = null
+                    request.setup { result ->
+                        unlockMessage = if (result is UnlockResult.Opened) {
+                            offerSetup = false
+                            adoptOwnSnapshot(vm, result.vault, "Tresor angelegt, Inhalt aber nicht lesbar")
+                        } else {
+                            describe(result)
+                        }
+                    }
+                }
             }},
         )
         pendingBackup?.let { file ->
@@ -711,7 +732,7 @@ private fun describe(result: UnlockResult): String? = when (result) {
         }
     }
     UnlockResult.NoVaultOnDevice ->
-        "Auf diesem Gerät liegt noch kein Tresor. Spiele eine Sicherung vom Desktop ein — dort über „Tresor sichern“ erzeugt."
+        "Auf diesem Gerät liegt noch kein Tresor. Lege ihn hier an — oder spiele eine Sicherung vom Desktop ein (dort über „Tresor sichern“ erzeugt)."
     UnlockResult.KeyInvalidated ->
         "Der Geräteschlüssel ist ungültig: neue Biometrie oder zurückgesetzte Gerätesperre. " +
             "Ohne ihn sind die Daten nicht lesbar — spiele eine Sicherung vom Desktop ein."

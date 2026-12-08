@@ -214,6 +214,12 @@ class AppViewModelWriteTest {
             return banks.toList()
         }
 
+        override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Stillabgleich läuft hier nicht über den Kern")
+
+        override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
+
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
             write("beginSync($connectionId, $secret, $demo)")
             return object : SyncRun {

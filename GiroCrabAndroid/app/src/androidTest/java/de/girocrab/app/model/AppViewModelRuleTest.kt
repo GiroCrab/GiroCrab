@@ -58,6 +58,12 @@ class AppViewModelRuleTest {
             throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
             throw UnsupportedOperationException("Abrufe laufen hier nicht über den Kern")
+        override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Stillabgleich läuft hier nicht über den Kern")
+
+        override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
+
 
         override fun checkpoint() = Unit
 

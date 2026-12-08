@@ -212,6 +212,23 @@ interface OwnVault : AutoCloseable {
      */
     fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun
 
+    /**
+     * Same fetch as [beginSync] for the background (Stufe 3, `Vault::begin_quiet_sync`): nothing in
+     * it may ask the user — the PostBox fetch stays out and the fetch itself asks for no TAN. A bank
+     * that still wants a code makes the session fail; the caller then says "manually fetch instead".
+     * Same [secret] rule as [beginSync]: empty means the PIN stored in the vault.
+     */
+    fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun
+
+    /**
+     * Same fetch as [beginSync] for a single account of its login (Stufe 3, `Vault::begin_account_sync`,
+     * the Apple client's „<Konto> abrufen"): only this account's balance and bookings are fetched and
+     * stored, the login's other accounts stay as they are. An account the bank does not know under
+     * its own ref (imported, not yet taken over) gets a full sync of the login instead — the core
+     * decides that, not the app.
+     */
+    fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun
+
     /** Löscht eine Kategorie samt Unterkategorien; ihre Buchungen werden unkategorisiert. */
     fun deleteCategory(categoryId: Long)
 
@@ -275,6 +292,30 @@ class NativeVaultOpener {
     /** Path the app keeps its own vault at; `vaults/` is runtime data, never in the repository. */
     fun defaultVaultPath(filesDir: File): String =
         File(File(filesDir, "vaults"), "girocrab.sqlcipher").path
+
+    /**
+     * Frischer 32-Byte-Master-Schlüssel aus dem Kern (`generate_master_key`, FFI-exportiert) —
+     * der Weg, mit dem auch der Apple-Client seinen ersten Tresor anlegt: erster Unlock mit
+     * leerer Datei erzeugt Schlüssel und Tresor, ohne den Tresor-Manager.
+     *
+     * Es wird nichts gespeichert und nichts geöffnet: [VaultUnlocker] umwickelt den Schlüssel
+     * mit dem Cipher, den der biometrische Prompt authentifiziert hat ([VaultKeyStore.storeWrapped]),
+     * und öffnet dann die noch fehlende Datei.
+     */
+    fun generateMasterKey(): ByteArray {
+        val key = try {
+            uniffi.girocrab_core.generateMasterKey()
+        } catch (e: Throwable) {
+            throw IllegalStateException(
+                "Schlüsselerzeugung nicht möglich (${e.javaClass.simpleName}: ${e.message})",
+                e,
+            )
+        }
+        require(key.size == MASTER_KEY_BYTES) {
+            "master key must be $MASTER_KEY_BYTES bytes, was ${key.size}"
+        }
+        return key
+    }
 
     // --- reflection plumbing -------------------------------------------------------------
 
@@ -603,6 +644,18 @@ class NativeVaultOpener {
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
             val session = callWith("beginSync", connectionId, secret, demo)
                 ?: throw IllegalStateException("beginSync did not return a session")
+            return CoreSyncRun(session as CoreSyncSession)
+        }
+
+        override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
+            val session = callWith("beginQuietSync", connectionId, secret, demo)
+                ?: throw IllegalStateException("beginQuietSync did not return a session")
+            return CoreSyncRun(session as CoreSyncSession)
+        }
+
+        override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun {
+            val session = callWith("beginAccountSync", accountId, secret, demo)
+                ?: throw IllegalStateException("beginAccountSync did not return a session")
             return CoreSyncRun(session as CoreSyncSession)
         }
 
