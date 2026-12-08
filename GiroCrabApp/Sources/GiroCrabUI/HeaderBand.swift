@@ -192,6 +192,38 @@ struct OffBandCard: ViewModifier {
     }
 }
 
+/// Surface of a card or tile: the opaque card with its hairline off the band; on the header band a
+/// soft veil of the band's own tone, so the band's colour shows through (an opaque card turns into a
+/// hard dark box on a dark band).
+struct BandCardSurface: ViewModifier {
+    @Environment(\.headerBandTone) private var tone
+    var cornerRadius: CGFloat = 12
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        switch tone {
+        case .dark:
+            content
+                .background(shape.fill(Color.white.opacity(0.07)))
+                .overlay(shape.strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+        case .light:
+            content
+                .background(shape.fill(Color.white.opacity(0.45)))
+                .overlay(shape.strokeBorder(Color.black.opacity(0.07), lineWidth: 1))
+        case nil:
+            content
+                .background(shape.fill(Theme.card))
+                .overlay(shape.strokeBorder(Theme.border, lineWidth: 1))
+        }
+    }
+}
+
+extension View {
+    func bandCardSurface(cornerRadius: CGFloat = 12) -> some View {
+        modifier(BandCardSurface(cornerRadius: cornerRadius))
+    }
+}
+
 #if os(macOS)
 /// A pop-up or context menu opened over the header band takes the appearance of its window;
 /// it would otherwise be drawn in the band's scheme (near black over a light window). Menus
