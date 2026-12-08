@@ -16,10 +16,18 @@ impl Drop for Dir {
 
 thread_local! {
     static DIR: Dir = {
-        let dir = std::env::temp_dir()
-            .join("girocrab-win-tests")
-            .join(format!("{}-{:?}", std::process::id(), std::thread::current().id()));
-        std::fs::create_dir_all(&dir).expect("create test temp dir");
+        let root = std::env::temp_dir().join("girocrab-win-tests");
+        std::fs::create_dir_all(&root).expect("create test temp root");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = root.join(format!(
+            "{}-{:?}-{nanos}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        // Exclusive: a leftover of an interrupted run is never reused.
+        std::fs::create_dir(&dir).expect("create test temp dir");
         Dir(dir)
     };
 }
