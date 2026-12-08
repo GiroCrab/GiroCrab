@@ -128,7 +128,11 @@ pub fn psd2_catalog() -> Vec<Psd2Bank> {
 }
 
 /// Banks with their own API: (connector, display name, extra search words).
-fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str)> {
+/// The own-API connectors with the keywords the bank search matches them by.
+/// `pub(crate)`: the MoneyMoney-Import maps logins to the same connectors over
+/// these keywords, so web-app banks without a FinTS entry are not shown as
+/// „not available" (#2695).
+pub(crate) fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str)> {
     vec![
         (ConnectorKind::Bunq, "bunq", "bunq niederlande"),
         (
