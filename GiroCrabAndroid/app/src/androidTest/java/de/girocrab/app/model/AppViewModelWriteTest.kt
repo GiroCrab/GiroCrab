@@ -281,8 +281,14 @@ class AppViewModelWriteTest {
         override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
             if (failOn != null && failOn.startsWith("beginQuietSync")) throw IllegalStateException("Schreibfehler im Test")
             quietSecrets += secret
+            // Der Test kann den Kernaufruf hier anhalten: der Zeitraum, in dem ein Abbruch
+            // (Sperre, Abriss) zwischen Kernaufruf und Übergabe an [activeSync] liegt.
+            beginQuietSyncGate?.await()
             return quietRun()
         }
+
+        /** Blockiert [beginQuietSync], bis der Test die Sperre öffnet — für den Abbruch-Wettlauf. */
+        var beginQuietSyncGate: java.util.concurrent.CountDownLatch? = null
 
         override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun {
             accountCalls += "beginAccountSync($accountId, $secret, $demo)"
@@ -1232,5 +1238,74 @@ class AppViewModelWriteTest {
             "die Meldung sagt, warum: " + vm.state.value.error.orEmpty(),
             vm.state.value.error.orEmpty().contains("bereits ein Abruf"),
         )
+    }
+
+    /**
+     * Der Abbruch-Wettlauf (Review #2809): der Tresor geht verloren, während `beginQuietSync`
+     * noch läuft — also zwischen Kernaufruf und Übergabe an den offenen Lauf. Egal, ob die
+     * Coroutine dann über die Abbruch-Marke oder die Generitätsprüfung läuft: die Bank-Sitzung
+     * muss geschlossen werden, nicht am Garbage Collector hängen.
+     */
+    @Test
+    fun aVaultGoneWhileBeginQuietSyncRunsStillClosesTheSession() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(5, "demo", "Testbank"))
+            beginQuietSyncGate = java.util.concurrent.CountDownLatch(1)
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.startQuietSyncAll()
+        val deadline = System.currentTimeMillis() + 5_000
+        while (vault.quietSecrets.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertTrue("der Kernaufruf ist angekommen", vault.quietSecrets.isNotEmpty())
+
+        // Der Tresor geht verloren (Sperre), während der Kernaufruf noch nicht zurück ist.
+        // `lock()` ersetzt [lastSync] durch null (retireSync), also nicht darauf warten —
+        // das Ende sieht man am Schließen der Sitzung.
+        vm.lock()
+        vault.beginQuietSyncGate!!.countDown()
+        val closedDeadline = System.currentTimeMillis() + 5_000
+        while (!vault.syncClosed && System.currentTimeMillis() < closedDeadline) Thread.sleep(10)
+
+        assertTrue("die Bank-Sitzung ist geschlossen", vault.syncClosed)
+        assertFalse("kein Abruf hängt mehr", vm.state.value.syncBusy)
+        assertNull("keine Frage des verlorenen Laufs", vm.state.value.syncChallenge)
+    }
+
+    /**
+     * Der Konto-Abruf fährt dieselbe Code-Frage wie der Zugang-Abruf (Review #2809): die Bank
+     * fragt, die Oberfläche wartet auf den Nutzer, der Code geht an denselben Lauf zurück und
+     * die Zahlen des Kerns sind die Meldung.
+     */
+    @Test
+    fun anAccountFetchAnswersItsCodeChallengeAndShowsTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            accountSteps += SyncStep.NeedsChallenge(syncChallenge(ChallengeKind.CODE))
+            accountSteps += SyncStep.Finished(SyncSummary(accountsUpdated = 1, transactionsImported = 9))
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.startAccountSync("5")
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals("die Bank fragt nach dem Code", ChallengeKind.CODE, vm.state.value.syncChallenge?.kind)
+        assertFalse("auf den Nutzer wartet die App, sie arbeitet nicht", vm.state.value.syncBusy)
+        assertNull("ohne Code noch keine Meldung", vm.state.value.syncNotice)
+
+        vm.submitSyncCode("112233")
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals(listOf("112233"), vault.syncCodes)
+        assertNull("die Frage ist beantwortet", vm.state.value.syncChallenge)
+        assertEquals(
+            "die Meldung sind die Zahlen des Kerns",
+            "1 Konto aktualisiert, 9 neue Buchungen",
+            vm.state.value.syncNotice,
+        )
+        assertTrue("der Lauf ist geschlossen", vault.syncClosed)
+        assertNull(vm.state.value.error)
     }
 }
