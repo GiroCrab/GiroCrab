@@ -45,7 +45,7 @@ final class AdvanziaWebKitTests: XCTestCase {
                 arguments: ["location": origin, "origin": "https://id.advanzia.com"], in: nil, contentWorld: .page) as? String
             XCTAssertEqual(state, "method")
             let selected = try await web.callAsyncJavaScript(AdvanziaLoginScripts.method,
-                arguments: ["method": method, "location": origin], in: nil, contentWorld: .page) as? Bool
+                arguments: ["method": method, "origin": "https://id.advanzia.com", "location": origin], in: nil, contentWorld: .page) as? Bool
             XCTAssertEqual(selected, true)
             let appClicks = try await web.evaluateJavaScript("window.appClicks") as? Int
             let smsClicks = try await web.evaluateJavaScript("window.smsClicks") as? Int
