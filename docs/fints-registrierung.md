@@ -40,20 +40,21 @@ denselben Einbettungsmechanismus in `girocrab-core/build.rs`:
 
 1. Der Maintainer hinterlegt die 25-stellige Produkt-ID einmalig als GitHub-Actions-Secret
    `GIROCRAB_FINTS_PRODUCT_ID` im Repository.
-2. Beide Jobs (`linux-debian-package` und `linux-flatpak-package`) prüfen vor dem Build mit
-   `scripts/fints-registrierung.sh require`, ob das Secret gesetzt und 25 Zeichen lang ist.
-   Fehlt es, schlägt der offizielle Release-Build fehl.
-3. `linux-debian-package` übergibt `GIROCRAB_FINTS_PRODUCT_ID` als Umgebungsvariable an
-   `GiroCrabLinux/packaging/build-deb.sh` und prüft das fertige `.deb` anschließend mit
-   `scripts/fints-registrierung.sh check-deb`.
-4. `linux-flatpak-package` übergibt `GIROCRAB_FINTS_PRODUCT_ID` an `flatpak-builder`. Das
-   Manifest `GiroCrabLinux/packaging/flatpak/de.girocrab.GiroCrab.yml` reicht die Variable
-   über `build-options.secret-env` in die Build-Sandbox weiter, ohne den Wert in Logs
-   auszugeben, und verwendet einen separaten Release-Cache-Key. Danach prüft
-   `scripts/fints-registrierung.sh check-flatpak` das fertige `.flatpak`-Bundle.
+2. Bei Tag-Pushes und manuellen Releases in `GiroCrab/GiroCrab` prüft
+   `linux-release-preflight`, ob das Flatpak-Manifest des gewählten Tags die ID
+   weiterreicht und ob `scripts/fints-registrierung.sh require` eine 25-stellige ID findet.
+   Erst danach starten die beiden Paket-Builds. Für einen manuellen Neubau muss der Tag
+   die Linux-Registrierung bereits unterstützen.
+3. `linux-debian-package` übergibt die ID an `GiroCrabLinux/packaging/build-deb.sh`
+   und prüft das fertige Paket mit `check-deb`. Das Cargo-Target-Verzeichnis bleibt
+   vom Cache ausgeschlossen, da Cargo den Wert im Build-Fingerprint speichert.
+4. `linux-flatpak-package` reicht die ID über `build-options.secret-env` des
+   `girocrab`-Moduls an die Build-Sandbox weiter und prüft das Bundle mit
+   `check-flatpak`. Der Job verwendet einen separaten Release-Cache.
 
-Normale CI-Builds (`.github/workflows/ci.yml`), Pull Requests und Forks laufen weiterhin
-ohne Secret und ohne eingebaute Produkt-ID.
+Normale CI- und Pull-Request-Builds laufen ohne Produkt-ID. Auch Tag-Pushes und manuelle
+Releases in Forks bauen beide Pakete ohne eingebettete ID. Die Prüfung auf die
+GiroCrab-Registrierung läuft ausschließlich bei Releases im Hauptrepository.
 
 Die ID in Logs ausgeben (`set -x`, `echo`) ist tabu. `fints-registrierung.sh scan` (Hook
 `pre-push` und CI) schlägt an, wenn eine ID-förmige Zuweisung eingecheckt wird.
