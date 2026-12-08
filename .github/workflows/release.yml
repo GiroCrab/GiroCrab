@@ -300,6 +300,11 @@ jobs:
           cp -a /var/lib/flatpak /var/lib/flatpak.rw
           rm -rf /var/lib/flatpak
           mv /var/lib/flatpak.rw /var/lib/flatpak
+      # The builder action falls back to ordinary CI keys on a cache miss.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .flatpak-builder
+          key: flatpak-builder-release-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
       - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
         env:
           GIROCRAB_FINTS_PRODUCT_ID: ${{ github.repository == 'GiroCrab/GiroCrab' && secrets.GIROCRAB_FINTS_PRODUCT_ID || '' }}
@@ -308,7 +313,8 @@ jobs:
           bundle: girocrab-linux-${{ matrix.arch }}.flatpak
           arch: ${{ matrix.arch }}
           cache: true
-          cache-key: flatpak-builder-release-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
+          restore-cache: false
+          save-cache: false
           upload-artifact: false
       - name: Verify FinTS product registration in Flatpak
         if: github.repository == 'GiroCrab/GiroCrab'
