@@ -244,6 +244,30 @@ pub(crate) fn same_file(conn: &Connection, bytes: &[u8]) -> CoreResult<Option<i6
     Ok(None)
 }
 
+/// Dieselbe Suche wie [`same_file`], aber nur innerhalb einer Buchung (#2803): dieselben
+/// Bytes an derselben Buchung sind eine Kopie — dieselben Bytes an einer anderen Buchung
+/// nicht (ein Beleg kann zu zwei Buchungen gehören, siehe `document_links`).
+pub(crate) fn same_file_on_booking(
+    conn: &Connection,
+    booking_id: i64,
+    bytes: &[u8],
+) -> CoreResult<Option<i64>> {
+    let candidates: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM booking_documents INDEXED BY booking_documents_info
+              WHERE length(pdf_bytes) = ?1 AND booking_id = ?2",
+        )?
+        .query_map(params![bytes.len() as i64, booking_id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut same = conn.prepare("SELECT pdf_bytes = ?2 FROM booking_documents WHERE id = ?1")?;
+    for id in candidates {
+        if same.query_row(params![id, bytes], |r| r.get::<_, bool>(0))? {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
 /// "Already stored", naming the stored copy and its account: after deleting one copy the user
 /// must find the other one (#2714).
 fn already_stored(conn: &Connection, id: i64) -> CoreError {
@@ -1061,6 +1085,13 @@ impl Vault {
             .ok_or_else(|| CoreError::NotFound {
                 what: trf("Buchung {0}", &[&booking_id]),
             })?;
+        // Dasselbe Blatt gehört nicht zweimal an dieselbe Buchung: auch ohne `source_url`
+        // (von Hand abgelegter Beleg) erkannte die Zweitkopie sonst nicht (#2803) —
+        // `INSERT OR IGNORE` allein hilft nur, wenn eine `source_url` gesetzt ist.
+        // Nur dieselbe Buchung zählt: dasselbe Blatt darf ruhig zu einer zweiten Buchung.
+        if let Some(id) = same_file_on_booking(&db, booking_id, &bytes)? {
+            return Err(already_stored(&db, id));
+        }
         let mime = sniff_mime(&bytes, &file_name);
         let id = insert_doc(
             &db,
@@ -2543,6 +2574,42 @@ mod tests {
         // another file of the same length is no duplicate
         let other = simple_pdf(&["Information Einlagensicherunh".into()]);
         v.auto_match_document_for_account("other.pdf".into(), other, None, None)
+            .unwrap();
+        assert_eq!(count(), before + 1);
+    }
+
+    /// #2803: auch auf eine Buchung gezogen wird dasselbe Blatt nur einmal gespeichert.
+    #[test]
+    fn a_booking_attachment_is_stored_once() {
+        let (_dir, v) = demo_vault();
+        let booking: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM transactions WHERE deleted_ms IS NULL LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let pdf = simple_pdf(&["Quittung Werksverkauf".into()]);
+        v.attach_document_to_booking(booking, "quittung.pdf".into(), pdf.clone())
+            .unwrap();
+        let count = || -> i64 {
+            v.db()
+                .unwrap()
+                .query_row("SELECT count(*) FROM booking_documents", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = count();
+        let again = v.attach_document_to_booking(booking, "quittung.pdf".into(), pdf);
+        assert!(
+            matches!(again, Err(CoreError::InvalidInput { .. })),
+            "{again:?}"
+        );
+        assert_eq!(count(), before);
+        // ein anderes Blatt gleicher Länge ist keine Kopie
+        let other = simple_pdf(&["Quittung Werksverkal".into()]);
+        v.attach_document_to_booking(booking, "andere.pdf".into(), other)
             .unwrap();
         assert_eq!(count(), before + 1);
     }
