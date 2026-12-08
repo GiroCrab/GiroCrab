@@ -3695,6 +3695,18 @@ fn preview(
     let mut first: Option<String> = None;
     let mut last: Option<String> = None;
     let (mut existing_accounts, ambiguous) = find_existing_accounts(conn, src)?;
+    // Accounts a fetch took over, deleted since (`taken_over_deleted`): the
+    // import revives them, so it owns them like its `moneymoney-db:` ones —
+    // the preview's clients may link their login (they would send an empty
+    // choice otherwise and the revived account would stay in the archive).
+    let mut recovered: Vec<i64> = Vec::new();
+    for a in &src.accounts {
+        if let Some((id, _)) = existing_accounts.get(&a.id)
+            && taken_over_deleted(conn, src, a)? == Some(*id)
+        {
+            recovered.push(*id);
+        }
+    }
     let replaces = replaces_starter_categories(conn, src)?;
     let transfers = ambiguous_transfer_path(conn, src, !replaces)?;
     for a in &src.accounts {
@@ -3838,11 +3850,16 @@ fn preview(
         categories: category_items(src),
         category_group_paths: src.categories.group_paths.clone(),
         transfer_template_count: templates::usable_count(&src.templates),
-        // the rule of `import_account`; soft-deleted ones too, the import revives them
-        owned_account_ids: conn
-            .prepare("SELECT id FROM accounts WHERE external_ref LIKE 'moneymoney-db:%'")?
-            .query_map([], |r| r.get(0))?
-            .collect::<Result<_, _>>()?,
+        // the rule of `import_account`; soft-deleted ones too, the import revives them —
+        // also a deleted one a fetch renamed, revived for this import (`recovered`)
+        owned_account_ids: {
+            let mut owned: Vec<i64> = conn
+                .prepare("SELECT id FROM accounts WHERE external_ref LIKE 'moneymoney-db:%'")?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            owned.extend(recovered.iter().copied());
+            owned
+        },
         connected_account_ids: conn
             .prepare(
                 "SELECT id FROM accounts
@@ -4206,9 +4223,10 @@ struct ImportCtx<'a> {
     files: Option<StatementFiles>,
     cat_cache: HashMap<String, i64>,
     res: MoneyMoneyDbImportResult,
-    /// (account id, MoneyMoney bank rowid, closed there, may move it to that login) of
-    /// the importer's own accounts, linked to the bank's login once the connections exist
-    to_link: Vec<(i64, i64, bool, bool)>,
+    /// (account id, MoneyMoney bank rowid, closed there, may move it to that login,
+    /// the reference the import gives the account) of the importer's own accounts,
+    /// linked to the bank's login once the connections exist
+    to_link: Vec<(i64, i64, bool, bool, String)>,
     /// (MoneyMoney group rowid, uuid) of the groups this import creates
     created_groups: Vec<(i64, String)>,
 }
@@ -4268,10 +4286,11 @@ impl ImportCtx<'_> {
         // One already under a login keeps it when another MoneyMoney account's bookings
         // go into it (a fetch of the wrong login could take it over); only its own
         // MoneyMoney account moves it to the way chosen now.
+        let ext = own_ref(conn, a)?;
         let (mut owned, mut linkable): (bool, bool) = conn.query_row(
             "SELECT external_ref LIKE 'moneymoney-db:%', connection_id IS NULL OR external_ref = ?2
                FROM accounts WHERE id = ?1",
-            params![account_id, own_ref(conn, a)?],
+            params![account_id, ext],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         if taken_over {
@@ -4335,7 +4354,8 @@ impl ImportCtx<'_> {
             !owned,
         )?);
         if let (true, Some(bank)) = (owned, a.bank_key) {
-            self.to_link.push((account_id, bank, a.closed, linkable));
+            self.to_link
+                .push((account_id, bank, a.closed, linkable, ext));
         }
         Ok(())
     }
@@ -4661,13 +4681,13 @@ impl ImportCtx<'_> {
         // sources of that login all count, moving it or not (one of them open: the login
         // is not all closed)
         let mut login_of = HashMap::new();
-        for (account, bank, _, moves) in &self.to_link {
+        for (account, bank, _, moves, _) in &self.to_link {
             if *moves {
                 login_of.entry(*account).or_insert(*bank);
             }
         }
         self.to_link
-            .retain(|(account, bank, _, _)| login_of.get(account) == Some(bank));
+            .retain(|(account, bank, _, _, _)| login_of.get(account) == Some(bank));
         let (conn, src, options) = (self.conn, self.src, self.options);
         // MoneyMoney bank rowid -> connection id
         let mut bank_connection: HashMap<i64, i64> = HashMap::new();
@@ -4676,7 +4696,7 @@ impl ImportCtx<'_> {
         // Only logins this import links an account to, or they would stay empty;
         // `true`: all of those accounts are closed in MoneyMoney (#1437)
         let mut logins: HashMap<i64, bool> = HashMap::new();
-        for (_, bank, closed, _) in &self.to_link {
+        for (_, bank, closed, _, _) in &self.to_link {
             *logins.entry(*bank).or_insert(true) &= *closed;
         }
         for b in src.banks.iter().filter(|b| logins.contains_key(&b.id)) {
@@ -4781,18 +4801,25 @@ impl ImportCtx<'_> {
     /// Shows imported accounts under their bank login right away; the first
     /// sync then takes them over (adopt_account) instead of adding new ones.
     fn link_accounts(&self, bank_connection: &HashMap<i64, i64>) -> CoreResult<()> {
-        for (account_id, bank, _, moves) in &self.to_link {
+        for (account_id, bank, _, moves, ext) in &self.to_link {
             if let (true, Some(cid)) = (*moves, bank_connection.get(bank)) {
                 // an account still under the import's reference was never taken over by a
                 // fetch: it follows the way chosen now (a re-import may switch it), so a
                 // connection set up here never stays empty. One a fetch took over (another
                 // reference) follows too when its login is gone: it was revived for this
-                // import, not to stay under a deleted connection.
+                // import, not to stay under a deleted connection. Its old reference names
+                // the deleted login's connector, the chosen one may report the account
+                // under another one: it gets the import's own reference back, the next
+                // fetch then takes it over (by IBAN or as the only card of its kind) and
+                // renames it again. One under the import's reference keeps it, also when
+                // another source went into it: its reference names that one's account.
                 self.conn.execute(
-                    "UPDATE accounts SET connection_id = ?1
+                    "UPDATE accounts SET connection_id = ?1,
+                            external_ref = CASE WHEN external_ref LIKE 'moneymoney-db:%'
+                                                THEN external_ref ELSE ?3 END
                       WHERE id = ?2 AND (connection_id IS NULL OR external_ref LIKE 'moneymoney-db:%'
                             OR connection_id IN (SELECT id FROM bank_connections WHERE deleted_ms IS NOT NULL))",
-                    params![cid, account_id],
+                    params![cid, account_id, ext],
                 )?;
             }
         }

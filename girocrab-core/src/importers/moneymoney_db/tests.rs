@@ -2997,6 +2997,113 @@ fn an_account_girocrab_set_up_itself_is_not_revived_by_the_import() {
 }
 
 #[test]
+fn preview_offers_the_revived_card_for_its_login() {
+    // The clients link a login only for accounts the import owns (the preview's
+    // owned_account_ids): a revived card whose reference a fetch renamed counts
+    // as owned, so its bank gets a connection choice — otherwise the client
+    // sends an empty one and the card stays under its deleted login.
+    let v = vault();
+    let deleted = deleted_taken_over_card(&v, true);
+    let path = fake_db_with(false, AMAZON_VISA_DB);
+    let p = v
+        .preview_moneymoney_database(path, PW.into(), None)
+        .unwrap();
+    let target = p
+        .accounts
+        .iter()
+        .find(|a| a.name == "Amazon Visa")
+        .unwrap()
+        .existing_account_id;
+    assert_eq!(target, Some(deleted), "the deleted card is the target");
+    assert!(
+        p.owned_account_ids.contains(&deleted),
+        "the revived card is owned"
+    );
+    assert!(
+        !p.connected_account_ids.contains(&deleted),
+        "it is under no live login, its login may be chosen"
+    );
+}
+
+#[test]
+fn revived_card_follows_a_login_with_another_reference() {
+    // The re-import links the revived card to a login the card's old reference
+    // does not name (another connector): the import gives the card its own
+    // reference back, so the next fetch takes it over instead of adding a twin.
+    let v = vault();
+    let path = fake_db_with(false, AMAZON_VISA_DB);
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    v.import_moneymoney_database(path.clone(), PW.into(), options_from(&p, true))
+        .unwrap();
+    let conn = v
+        .list_bank_connections()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.connector == ConnectorKind::AmazonVisa)
+        .unwrap();
+    let card = account_by_name(&v, "Amazon Visa");
+
+    // the portal takes the card over: its reference becomes the portal's
+    crate::connectors::store_fetch(
+        &v,
+        ConnectorKind::AmazonVisa,
+        conn.id,
+        amazon_visa_fetch(conn.id),
+    )
+    .unwrap();
+    v.set_account_archived(card.id, true).unwrap();
+    v.delete_account(card.id).unwrap();
+
+    // re-import, but the login is set up under another connector key than the
+    // card's old reference names: a new connection, the fetch reports the card
+    // under its ref for that one
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    let mut options = options_from(&p, true);
+    options.bank_choices = vec![MoneyMoneyDbBankChoice {
+        mm_bank_id: 20,
+        connection: Some(MoneyMoneyDbConnectionOption::direct(
+            ConnectorKind::AmazonVisa,
+            "enablebanking:openbank".into(),
+        )),
+    }];
+    v.import_moneymoney_database(path, PW.into(), options)
+        .unwrap();
+    let new_conn_id: i64 = {
+        let db = v.db().unwrap();
+        db.query_row(
+            "SELECT id FROM bank_connections
+              WHERE connector = 'enablebanking:openbank' AND deleted_ms IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .expect("another login was set up")
+    };
+    let revived = account_by_name(&v, "Amazon Visa");
+    assert_eq!(bookings(&v, revived.id).len(), 1, "bookings back");
+
+    // the fetch on the new login: the card must not end up twice
+    crate::connectors::store_fetch(
+        &v,
+        ConnectorKind::AmazonVisa,
+        new_conn_id,
+        amazon_visa_fetch(new_conn_id),
+    )
+    .unwrap();
+    let cards: Vec<crate::models::Account> = v
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.kind == AccountKind::CreditCard && a.connection_id == Some(new_conn_id))
+        .collect();
+    assert_eq!(cards.len(), 1, "one card, not a twin");
+    assert_eq!(bookings(&v, cards[0].id).len(), 1, "one booking, not two");
+}
+
+#[test]
 fn amazon_visa_filed_as_openbank_gets_its_connector_and_is_adopted() {
     // MoneyMoney files the Amazon Visa as "Openbank" (bank code 50034200) and
     // stores an IBAN for the card; an Open Bank current account stays unsupported.
