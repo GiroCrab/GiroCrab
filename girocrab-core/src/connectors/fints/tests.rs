@@ -3572,6 +3572,53 @@ async fn the_closing_balance_of_the_bookings_is_the_balance_with_its_date() {
     assert!(r.balances_unknown.is_empty(), "{:?}", r.balances_unknown);
 }
 
+#[tokio::test]
+async fn mt940_fallback_does_not_store_a_booking_the_camt_fetch_stored_again() {
+    // #2549: camt first, MT940 later (fallback): the camt row stays the only one
+    let mt940 = ":20:STARTUMSE\r\n:25:52090000/0012345678\r\n:28C:00000/001\r\n:60F:C250101EUR1000,00\r\n\
+        :61:2501020102DR23,45NDDTNONREF\r\n:86:105?00FOLGELASTSCHRIFT?20OTHR Rechnung 42?32REWE Markt GmbH\r\n\
+        :62F:C250103EUR976,55\r\n";
+    let (url, _) = mock_bank(vec![reply_with_binary("HIKAZ:3:7:3+", mt940)]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKKAZ": [7]}, "tan_required": {}});
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Girokonto", &["HKKAZ"])];
+    let r = c.fetch(&test_ctx()).await.unwrap();
+    assert_eq!(r.transactions.len(), 1);
+    // the same booking as camt delivered it before
+    let mut camt = r.clone();
+    let t = &mut camt.transactions[0];
+    t.external_id = "camt:REF1".into();
+    t.purpose = "EREF+Beleg 7 SVWZ+Rechnung 42".into();
+    t.purpose_code = "OTHR".into();
+    let dir = crate::test_support::TempDir::new("girocrab-2549");
+    let v = crate::vault::Vault::open(
+        dir.join("v.db").to_string_lossy().to_string(),
+        vec![5u8; 32],
+    )
+    .unwrap();
+    let conn = v
+        .add_bank_connection(
+            crate::models::ConnectorKind::FinTsGeneric,
+            String::new(),
+            "login".into(),
+        )
+        .unwrap();
+    let kind = crate::models::ConnectorKind::FinTsGeneric;
+    crate::connectors::store_fetch(&v, kind, conn, camt).unwrap();
+    let s = crate::connectors::store_fetch(&v, kind, conn, r).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    let ids: Vec<String> = v
+        .db()
+        .unwrap()
+        .prepare("SELECT external_id FROM transactions")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(ids, ["camt:REF1"]);
+}
+
 /// An HKWPD answer that carries no holdings statement and no error (#1743).
 const WPD_WITHOUT_DATA: &str = "HNHBK:1:3+000000000000+300+0+1'HIRMG:2:2+0010::Nachricht entgegengenommen.'HIRMS:3:2:3+3050::UPD nicht mehr aktuell.'";
 const WPD_WITH_DATA: &str = "HNHBK:1:3+000000000000+300+0+1'HIRMG:2:2+0010::Nachricht entgegengenommen.'HIRMS:3:2:3+0020::Auftrag ausgefuehrt.'HIWPD:4:6:3+@10@:16R:GENL-'";
