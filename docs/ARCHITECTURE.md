@@ -66,7 +66,8 @@ and `migrate` runs the missing ones in a single transaction.
 | 59 | `loan_conditions`: terms per loan account (rate, repayment rate or monthly payment, end of the fixed-rate period), stamped by `updated_ms`; on merge the newer stamp wins per account (#2247) |
 | 60 | `accounts.available_credit_cents`: amount the bank reports as still available on a card, device-local (#2626) |
 | 61 | `accounts.iban_ms`: sync stamp of an IBAN the user entered because the bank delivers none (#2607); 0 = from the bank or import |
-| 62+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 62 | Last bank-reported balance with retrieval time, date and currency for vault sync (#2602). Imports and derived balances do not create an observation. |
+| 63+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 
