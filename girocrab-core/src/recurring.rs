@@ -190,6 +190,19 @@ pub fn series_key(b: &Booking) -> String {
 /// table's key, so the user's merchant changes (#1373) rename a series but never
 /// split or join one, and decisions stored under its key keep applying.
 pub(crate) fn series_key_with(b: &Booking, merchant_key: &str) -> String {
+    key_for(b, merchant_key, true)
+}
+
+/// The key a buy of an unknown security had before #2762: one series for all such buys
+/// of a payee (`-m:x:kauf`). Decisions stored under it keep applying to the series of
+/// each security (#2815). Built from the booking's merchant, which is the bundled one
+/// unless the user set up a merchant of their own for the payee.
+fn shared_security_key(b: &Booking) -> Option<String> {
+    unknown_security(b, &b.merchant.key)?;
+    Some(key_for(b, &b.merchant.key, false))
+}
+
+fn key_for(b: &Booking, merchant_key: &str, per_security: bool) -> String {
     let dir = if b.amount_cents < 0 { '-' } else { '+' };
     let base = if !b.counterparty_iban.trim().is_empty() {
         let iban = normalize_iban(&b.counterparty_iban);
@@ -199,7 +212,7 @@ pub(crate) fn series_key_with(b: &Booking, merchant_key: &str) -> String {
         } else {
             format!("{dir}iban:{iban}")
         }
-    } else if let Some(name) = unknown_security(b, merchant_key) {
+    } else if let Some(name) = unknown_security(b, merchant_key).filter(|_| per_security) {
         format!("{dir}s:{}", name.to_lowercase())
     } else if !merchant_key.is_empty() {
         format!("{dir}m:{merchant_key}")
@@ -258,12 +271,18 @@ fn legacy_key(key: &str) -> Option<String> {
 }
 
 /// The user's decision for a series: its own entry, else one stored for the whole
-/// IBAN before #615. `auto` ("Automatisch erkennen" over such an old entry) means
-/// none, so the old entry no longer applies.
-fn decision<'a>(stored: &'a HashMap<String, Stored>, key: &str) -> Option<&'a Stored> {
+/// IBAN before #615, else one stored under `shared` (the key of all buys of unknown
+/// securities before #2762, [`shared_security_key`]). `auto` ("Automatisch erkennen"
+/// over such an old entry) means none, so the old entry no longer applies.
+fn decision<'a>(
+    stored: &'a HashMap<String, Stored>,
+    key: &str,
+    shared: Option<&str>,
+) -> Option<&'a Stored> {
     let s = stored
         .get(key)
-        .or_else(|| legacy_key(key).and_then(|k| stored.get(&k)))?;
+        .or_else(|| legacy_key(key).and_then(|k| stored.get(&k)))
+        .or_else(|| shared.and_then(|k| stored.get(k)))?;
     (!s.auto).then_some(s)
 }
 
@@ -533,7 +552,23 @@ fn build_series(
     let mut out = Vec::new();
     for (key, mut list) in groups {
         list.sort_by(|a, b| (&a.booking_date, a.id).cmp(&(&b.booking_date, b.id)));
-        match decision(stored, &key) {
+        // The old shared key applies only when all bookings had it (buys of one security
+        // under two payees were two series before #2762), and not over the security's own
+        // `auto` ("Automatisch erkennen").
+        let shared = list
+            .first()
+            .and_then(|b| shared_security_key(b))
+            .filter(|k| {
+                list.iter()
+                    .all(|b| shared_security_key(b).as_ref() == Some(k))
+            })
+            .filter(|_| !stored.get(&key).is_some_and(|s| s.auto));
+        // An old decision for one amount of the shared series (`-m:x:kauf#5000`).
+        let shared_sub = |sub: &str| {
+            let (_, med) = sub.rsplit_once('#')?;
+            Some(format!("{}#{med}", shared.as_ref()?))
+        };
+        match decision(stored, &key, shared.as_deref()) {
             Some(s) if s.ignored => {}
             Some(s) => out.extend(make_series(
                 key.clone(),
@@ -574,6 +609,12 @@ fn build_series(
                     detect_group(&list)
                 };
                 if let Some(i) = whole {
+                    // the old amount series may be this security's whole series now
+                    let med = median(list.iter().map(|b| b.amount_cents.abs()).collect());
+                    let old = shared_sub(&format!("{key}#{med}"));
+                    if old.and_then(|k| stored.get(&k)).is_some_and(|s| s.ignored) {
+                        continue;
+                    }
                     out.extend(make_series(
                         key.clone(),
                         &key,
@@ -586,7 +627,9 @@ fn build_series(
                     continue;
                 }
                 for (sub, cluster, i) in found {
-                    if decision(stored, &sub).is_some_and(|s| s.ignored) {
+                    if decision(stored, &sub, shared_sub(&sub).as_deref())
+                        .is_some_and(|s| s.ignored)
+                    {
                         continue;
                     }
                     out.extend(make_series(
@@ -616,7 +659,9 @@ fn ignored_series(bookings: &[Booking], stored: &HashMap<String, Stored>) -> Vec
             // that is itself a series key wins, otherwise only a numeric suffix
             // after the *last* '#' is the amount of a sub-series ("{key}#{cents}").
             let whole = bookings.iter().any(|b| {
-                series_key(b) == *key || legacy_key(&series_key(b)).as_deref() == Some(key)
+                series_key(b) == *key
+                    || legacy_key(&series_key(b)).as_deref() == Some(key)
+                    || shared_security_key(b).as_deref() == Some(key)
             });
             let (base, amount) = match key.rsplit_once('#') {
                 Some((b, a)) if !whole => match a.parse::<i64>() {
@@ -626,11 +671,13 @@ fn ignored_series(bookings: &[Booking], stored: &HashMap<String, Stored>) -> Vec
                 _ => (key.as_str(), None),
             };
             // An entry for the whole IBAN (before #615) covers the merchants behind it
-            // that have no decision of their own.
+            // that have no decision of their own, one for all buys of unknown securities
+            // (before #2762) the securities without one.
             let in_base = |b: &&Booking| {
                 let k = series_key(b);
                 k == base
-                    || (legacy_key(&k).as_deref() == Some(base)
+                    || ((legacy_key(&k).as_deref() == Some(base)
+                        || shared_security_key(b).as_deref() == Some(base))
                         && !stored.contains_key(&k)
                         && amount.is_none_or(|a| !stored.contains_key(&format!("{k}#{a}"))))
             };
@@ -871,21 +918,26 @@ impl Vault {
     }
 
     /// Forgets the user's decision; automatic detection applies again. A merchant
-    /// behind an IBAN that still has a decision from before #615 is marked `auto`
-    /// instead, so that old decision doesn't take over again (and the other
-    /// merchants keep it).
+    /// behind an IBAN that still has a decision from before #615, or a security while
+    /// a decision for all buys of unknown securities from before #2762 may apply to it,
+    /// is marked `auto` instead, so that old decision doesn't take over again (and the
+    /// others keep it).
     pub fn reset_recurring(&self, series_key: String) -> Result<(), CoreError> {
         let db = self.db()?;
+        let exists = |sql: &str, arg: String| {
+            db.query_row(sql, [arg], |_| Ok(()))
+                .optional()
+                .map(|r| r.is_some())
+        };
         let legacy_exists = match legacy_key(&series_key) {
-            Some(k) => db
-                .query_row(
-                    "SELECT 1 FROM recurring_series WHERE series_key = ?1",
-                    [k],
-                    |_| Ok(()),
-                )
-                .optional()?
-                .is_some(),
-            None => false,
+            Some(k) => exists("SELECT 1 FROM recurring_series WHERE series_key = ?1", k)?,
+            None => match series_key.split_at_checked(1) {
+                Some((dir, rest)) if rest.starts_with("s:") => exists(
+                    "SELECT 1 FROM recurring_series WHERE series_key LIKE ?1 AND status <> 'auto'",
+                    format!("{dir}m:x:%"),
+                )?,
+                _ => false,
+            },
         };
         if legacy_exists {
             db.execute(
@@ -1524,6 +1576,130 @@ mod tests {
         );
     }
 
+    /// Monthly buys of two securities the merchant table does not know, written by the
+    /// broker as counterparty "Kauf" with the security in the purpose (#2762).
+    fn buys_of_unknown_securities() -> Vec<Booking> {
+        let mut v = Vec::new();
+        for (n, d) in ["2026-08-03", "2026-09-03", "2026-10-03", "2026-11-03"]
+            .iter()
+            .enumerate()
+        {
+            for (i, (purpose, cents)) in
+                [("Alpha Fonds 1,5 Stk.", -50_00), ("Beta AG 2 Stk.", -80_00)]
+                    .iter()
+                    .enumerate()
+            {
+                let mut b = bk((n * 2 + i) as i64 + 1, d, *cents, "", "Kauf");
+                b.purpose = (*purpose).into();
+                b.flow = FlowKind::Investment;
+                b.merchant = MerchantResolver::resolve("Kauf", purpose);
+                v.push(b);
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn decisions_for_all_buys_of_unknown_securities_from_before_still_apply() {
+        let v = buys_of_unknown_securities();
+        assert_eq!(series_key(&v[0]), "-s:alpha fonds");
+        let old = "-m:x:kauf".to_string(); // the key of all these buys before #2762
+        assert_eq!(build_series(&v, &HashMap::new(), today()).len(), 2);
+
+        // hidden before #2762 under the shared key: both securities stay hidden, and the
+        // list of hidden series offers the old entry to bring them back
+        let mut stored = HashMap::new();
+        stored.insert(old.clone(), stored_entry(true, false));
+        assert!(build_series(&v, &stored, today()).is_empty());
+        let hidden = ignored_series(&v, &stored);
+        assert_eq!(hidden.len(), 1, "{hidden:?}");
+        assert_eq!(hidden[0].series_key, old);
+
+        // marked as monthly before #2762: each security is a marked series
+        stored.insert(old.clone(), stored_entry(false, false));
+        let s = build_series(&v, &stored, today());
+        assert_eq!(s.len(), 2, "{s:?}");
+        assert!(s.iter().all(|x| x.source == RecurringSource::Manual));
+
+        // a security's own decision wins
+        stored.insert("-s:beta ag".into(), stored_entry(false, true));
+        let s = build_series(&v, &stored, today());
+        let source = |k: &str| s.iter().find(|x| x.series_key == k).map(|x| x.source);
+        assert_eq!(
+            source("-s:alpha fonds"),
+            Some(RecurringSource::Manual),
+            "{s:?}"
+        );
+        assert_eq!(
+            source("-s:beta ag"),
+            Some(RecurringSource::Detected),
+            "{s:?}"
+        );
+    }
+
+    #[test]
+    fn old_amount_decisions_and_other_payees_of_unknown_securities() {
+        let v = buys_of_unknown_securities();
+        // hidden before #2762 for one amount: that security is the amount series now
+        let mut stored = HashMap::new();
+        stored.insert("-m:x:kauf#5000".to_string(), stored_entry(true, false));
+        let s = build_series(&v, &stored, today());
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert_eq!(s[0].series_key, "-s:beta ag");
+
+        // the same security bought under another payee was a series of its own before
+        let mut mixed = v.clone();
+        mixed[0].counterparty = "Wertpapierkauf".into();
+        mixed[0].merchant = MerchantResolver::resolve("Wertpapierkauf", &mixed[0].purpose);
+        assert_eq!(series_key(&mixed[0]), "-s:alpha fonds");
+        let mut stored = HashMap::new();
+        stored.insert("-m:x:kauf".to_string(), stored_entry(true, false));
+        let keys: Vec<_> = build_series(&mixed, &stored, today())
+            .into_iter()
+            .map(|x| x.series_key)
+            .collect();
+        assert!(
+            keys.iter().any(|k| k.starts_with("-s:alpha fonds")),
+            "{keys:?}"
+        );
+        assert!(
+            !keys.iter().any(|k| k.starts_with("-s:beta ag")),
+            "{keys:?}"
+        );
+
+        // two amounts of one security each month: an old amount decision hides one of
+        // them, until the security goes back to automatic detection
+        let mut both = Vec::new();
+        for (n, d) in ["2026-08-03", "2026-09-03", "2026-10-03", "2026-11-03"]
+            .iter()
+            .enumerate()
+        {
+            for (i, cents) in [-50_00, -80_00].into_iter().enumerate() {
+                let mut b = bk((n * 2 + i) as i64 + 1, d, cents, "", "Kauf");
+                b.purpose = "Alpha Fonds 1,5 Stk.".into();
+                b.flow = FlowKind::Investment;
+                b.merchant = MerchantResolver::resolve("Kauf", &b.purpose);
+                both.push(b);
+            }
+        }
+        let mut stored = HashMap::new();
+        stored.insert("-m:x:kauf#5000".to_string(), stored_entry(true, false));
+        let keys = |stored: &HashMap<String, Stored>| -> Vec<String> {
+            let mut k: Vec<_> = build_series(&both, stored, today())
+                .into_iter()
+                .map(|x| x.series_key)
+                .collect();
+            k.sort();
+            k
+        };
+        assert_eq!(keys(&stored), ["-s:alpha fonds#8000"]);
+        stored.insert("-s:alpha fonds".to_string(), stored_entry(false, true));
+        assert_eq!(
+            keys(&stored),
+            ["-s:alpha fonds#5000", "-s:alpha fonds#8000"]
+        );
+    }
+
     #[test]
     fn manual_custom_dates_and_ignore() {
         let v = vec![bk(1, "2026-08-15", -12_000, "DE55", "Grundsteuer")];
@@ -1729,6 +1905,87 @@ mod vault_tests {
         assert!(v.list_ignored_recurring(vec![]).unwrap().is_empty());
         drop(v);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #2815: a decision for all buys of unknown securities from before #2762 keeps
+    /// hiding them, and a security that goes back to automatic detection leaves it
+    /// to the others.
+    #[test]
+    fn decision_for_all_buys_of_unknown_securities_survives_the_split() {
+        let dir = crate::test_support::TempDir::new("girocrab-recurring-2815");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        let category = v
+            .create_category("Depot".into(), None, "tag".into(), "".into())
+            .unwrap();
+        v.set_category_role(category, Some(crate::models::CategoryRole::Investment))
+            .unwrap();
+        let today = crate::dates::today();
+        let mut alpha = 0;
+        for days in [10, 40, 70, 100] {
+            for (purpose, cents) in [("Alpha Fonds 1,5 Stk.", -50_00), ("Beta AG 2 Stk.", -80_00)] {
+                let id = {
+                    let c = v.db().unwrap();
+                    c.execute(
+                        "INSERT OR IGNORE INTO account_groups(name) VALUES ('G')",
+                        [],
+                    )
+                    .unwrap();
+                    c.execute(
+                        "INSERT INTO accounts(group_id, external_ref, name) \
+                         SELECT (SELECT id FROM account_groups), 'broker', 'Broker' \
+                          WHERE NOT EXISTS (SELECT 1 FROM accounts)",
+                        [],
+                    )
+                    .unwrap();
+                    c.execute(
+                        "INSERT INTO transactions(account_id, external_id, booking_date, \
+                         amount_cents, counterparty, purpose) \
+                         VALUES ((SELECT id FROM accounts), lower(hex(randomblob(8))), ?1, ?2, 'Kauf', ?3)",
+                        rusqlite::params![
+                            (today - crate::dates::days(days)).to_string(),
+                            cents,
+                            purpose
+                        ],
+                    )
+                    .unwrap();
+                    c.last_insert_rowid()
+                };
+                v.set_transaction_category(id, Some(category)).unwrap();
+                if purpose.starts_with("Alpha") {
+                    alpha = id;
+                }
+            }
+        }
+        assert_eq!(v.list_recurring(vec![]).unwrap().len(), 2);
+
+        v.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO recurring_series(series_key, status) VALUES ('-m:x:kauf', 'ignored')",
+                [],
+            )
+            .unwrap();
+        assert!(
+            v.list_recurring(vec![]).unwrap().is_empty(),
+            "old entry hides both"
+        );
+        let hidden = v.list_ignored_recurring(vec![]).unwrap();
+        assert_eq!(hidden.len(), 1, "{hidden:?}");
+        assert_eq!(hidden[0].series_key, "-m:x:kauf");
+
+        v.mark_booking_recurring(alpha, RecurrenceInterval::Monthly, vec![])
+            .unwrap();
+        let s = v.list_recurring(vec![]).unwrap();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].series_key, "-s:alpha fonds");
+        v.reset_recurring(s[0].series_key.clone()).unwrap();
+        // detection again for Alpha, Beta stays hidden by the old entry
+        let s = v.list_recurring(vec![]).unwrap();
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert_eq!(
+            (s[0].series_key.as_str(), s[0].source),
+            ("-s:alpha fonds", RecurringSource::Detected)
+        );
     }
 
     /// #615: an entry for the whole IBAN from before stays for the other
