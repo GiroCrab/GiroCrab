@@ -85,6 +85,16 @@ interface OwnVault : AutoCloseable {
      */
     fun addBankConnection(connector: String, displayName: String, loginName: String, bankCode: String): Long =
         addBankConnection(connector, displayName, loginName)
+    /**
+     * Legt einen PSD2-Zugang über Enable Banking an (`add_enable_banking_connection`). [aspsp]
+     * ist der Enable-Banking-Bankname, [country] der ISO-Ländercode — beides kommt aus dem
+     * Kern-Verzeichnis (`search_banks`). Der Schlüssel lautet `enablebanking:<land>:<aspsp>`;
+     * ohne die beiden Angaben wäre der Zugang anonym und der Abruf wüsste nicht, welche Bank
+     * gemeint ist (#2848 Review).
+     */
+    fun addEnableBankingConnection(aspsp: String, country: String, displayName: String, loginName: String): Long =
+        throw UnsupportedOperationException("addEnableBankingConnection läuft hier nicht über den Kern")
+
 
     /** Entfernt einen Bankzugang samt seiner Konten (`delete_bank_connection`). */
     fun deleteBankConnection(connectionId: Long): Unit =
@@ -554,6 +564,10 @@ class NativeVaultOpener {
             displayName,
             loginName,
         ) as? Long ?: throw IllegalStateException("addBankConnectionWithBankCode did not return an id")
+        override fun addEnableBankingConnection(aspsp: String, country: String, displayName: String, loginName: String): Long =
+            callWith("addEnableBankingConnection", aspsp, country, displayName, loginName) as? Long
+                ?: throw IllegalStateException("addEnableBankingConnection did not return an id")
+
 
         override fun deleteBankConnection(connectionId: Long) {
             callWith("deleteBankConnection", connectionId)
