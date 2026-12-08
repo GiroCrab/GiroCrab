@@ -1491,14 +1491,54 @@ class AppViewModel(
             null
         }
         lastWrite = viewModelScope.launch {
-            runBankWrite("Bankzugang anlegen", vault, guard) {
+            // iOS startet nach dem Anlegen den ersten Abruf (`AppModel+Connections.swift`,
+            // `addConnectionStored`: toast + requestSync). Die neue Id liefert der Kern hier;
+            // die PIN wird wie bei jedem Abruf frisch gefragt, nie gespeichert.
+            var newId: Long? = null
+            val outcome = runBankWrite("Bankzugang anlegen", vault, guard) {
                 // Mit Bankleitzahl, wenn die Oberfläche eine kennt: der Kern schlüsselt den Zugang
                 // dann als `fints:<blz>` und findet die FinTS-URL des richtigen Instituts
                 // (#2660 review).
-                if (bankCode.isBlank()) {
+                newId = if (bankCode.isBlank()) {
                     it.addBankConnection(connector.name, name, login)
                 } else {
                     it.addBankConnection(connector.name, name, login, bankCode.trim())
+                }
+            }
+            if (outcome == WriteOutcome.Written && isCurrent(vault)) {
+                newId?.let { id ->
+                    requestSync(
+                        _state.value.bankConnections.firstOrNull { it.id == id } ?: return@launch,
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * PSD2-Zugang über Enable Banking anlegen. Land und ASPSP kommen aus dem
+     * Kern-Verzeichnis (`search_banks`); der Kern schlüsselt den Zugang als
+     * `enablebanking:<land>:<aspsp>` — ohne sie wäre der Zugang anonym (#2848 Review).
+     * Der Anmeldename ist nur ein Etikett: der Kern nutzt die Bank, wenn er leer bleibt.
+     */
+    fun addEnableBankingConnection(aspsp: String, country: String, displayName: String, loginName: String) {
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        val name = displayName.trim()
+        lastWrite = viewModelScope.launch {
+            // Wie FinTS: nach dem Anlegen den ersten Abruf anstoßen (iOS-Parität).
+            var newId: Long? = null
+            val outcome = runBankWrite("PSD2-Zugang anlegen", vault, null) {
+                newId = it.addEnableBankingConnection(aspsp.trim(), country.trim(), name, loginName.trim())
+            }
+            if (outcome == WriteOutcome.Written && isCurrent(vault)) {
+                newId?.let { id ->
+                    requestSync(
+                        _state.value.bankConnections.firstOrNull { it.id == id } ?: return@launch,
+                    )
                 }
             }
         }
