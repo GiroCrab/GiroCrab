@@ -154,8 +154,11 @@ FFI-Rand, kein eigener Android-Code (der Kern kann es bereits, `girocrab-core/sr
 4. **Sonder-Konnektoren.** Enable Banking (Verbindungs-App-Auswahl, Login-Liste, Application-Check:
    `add_enable_banking_connection`, `list_enable_banking_aspsps`, `list_enable_banking_logins`,
    `check_enable_banking_application`), comdirect Postbox und Zugangswechsel, Trade Republic
-   Historie-Reset, Advanzia, BHW-Dokumente, PayPal — die Apple-App deckt die ab, Android zeigt die
-   Konnektoren noch gar nicht in der Anlage.
+   Historie-Reset, Advanzia, BHW-Dokumente, PayPal — die Apple-App deckt die ab. Vom Anlegen
+   her bietet Android Trade Republic und PSD2 (Enable Banking) bereits an, und der Dialog bildet
+   seine Auswahl auf Connector-Arten ab (Trade Republic/comdirect nach Name, PSD2 auf Enable
+   Banking, sonst FinTS — `BankConnectRequest.connector()`); was fehlt, sind die
+   konnektorspezifischen Abläufe dahinter, nicht die Einträge in der Anlage.
 
 **Stufe 4 — Rest.** Import/Export, Dokumente, Depot, und die Pflegefunktionen, die iOS rund um die
 Listen hat. Unten unter „Funktionelle Lücken gegen iOS" als Blöcke 4.1 bis 4.8 aufgeschlüsselt.
@@ -321,11 +324,16 @@ vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen,
 3. **Zugang ändern (Stufe 3).** `update_bank_connection`, PIN-/Session-Hinterlegung — bescheidener
    Umfang, aber erst damit ist „Zugänge verwalten" nicht mehr nur „anlegen und löschen".
 4. **Cursor-Paging (3.3).** Der Kern liefert `list_transactions(filter) -> BookingPage`
-   (`girocrab-core/src/vault/bookings.rs:1456`); die App liest den Snapshot in Seiten à 1.000 ab
-   Offset 0, bis die `totalCount` des Kerns gedeckt ist (`BookingsPaging.readAll`, Deckel
-   `MAX_PAGES = 100` ⇒ 100.000 Buchungen; darüber meldet die Liste den Rest als fehlend). Der
-   Wechsel auf die Cursor-Seite des Kerns macht den Deckel überflüssig und den Speicherbedarf
-   planbar.
+   (`girocrab-core/src/vault/bookings.rs:1456`), und die App liest dort schon seitenweise über
+   `offset` und `limit` **als Felder des Filters** in Blöcken à 1.000 ab Offset 0, bis die
+   `totalCount` des Kerns gedeckt ist (`BookingsPaging.readAll`, Deckel
+   `MAX_PAGES = 100` ⇒ 100.000 Buchungen; darüber meldet die Liste den Rest als fehlend).
+   Wichtig: `BookingPage` trägt **keinen Cursor** (nur `transactions`, Summen und `totalCount`),
+   der aktuelle Weg ist also kein Cursor-Paging und der Wechsel auf dieselbe API kann den Deckel
+   auch nicht aufheben. Der Plan braucht zuerst eine echte Cursor-API im Kern (z. B. ein
+   `cursor`-Feld oder ein `list_transactions_page`, das die nächste Seite samt Cursor liefert)
+   und in der App das blattweise Weiterlesen bis zur leeren Seite; erst dann entfällt der
+   `MAX_PAGES`-Deckel und der Speicherbedarf wird planbar.
 5. **Snapshot-Lesen aus dem Hintergrund (technische Lücke).** `snapshot()` läuft noch im
    Main-Thread; der eigene Schritt muss die Zustellung mitbauen (Dispatcher-Wechsel, kein
    Feature).
