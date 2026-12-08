@@ -2884,8 +2884,9 @@ export component MainWindow inherits Window {
         }
     }
 
-    // ---- account groups and account settings (groups_ui.rs; panel in groups_dialog.slint)
-    if GroupsState.open: Dialog {
+    // ---- account groups and account settings (groups_ui.rs; panel in groups_dialog.slint);
+    // hidden while privacy mode is on, also when it starts with the dialog open (owners, IBAN)
+    if GroupsState.open && !root.privacy: Dialog {
         dialog-width: 860px;
         GroupsPanel {
             ink: Theme.text; muted: Theme.muted; line: Theme.border; accent: #2563eb; negative: Theme.negative;
