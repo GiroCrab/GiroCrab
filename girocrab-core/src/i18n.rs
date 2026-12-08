@@ -1882,6 +1882,9 @@ fn english(de: &str) -> Option<&'static str> {
             "Opel Direktbank: instant-access and fixed-term savings accounts with balance and transactions. The login is approved in the TwoVerify app. Statements and other Postbox documents can be fetched; unread documents then count as read at the bank. Unofficial: reads the pages of the online banking, changes are possible."
         }
         "Opel Direktbank: Postbox wird geladen" => "Opel Direktbank: loading the Postbox",
+        "Opel Direktbank: Die Umsätze von Konto {0} konnten nicht gelesen werden, übernommen wurde nur der Kontostand." => {
+            "Opel Direktbank: The transactions of account {0} could not be read, only the balance was imported."
+        }
         "Opel Direktbank: Seite nicht erkannt (Online-Banking geändert?)." => {
             "Opel Direktbank: page not recognised (online banking changed?)."
         }

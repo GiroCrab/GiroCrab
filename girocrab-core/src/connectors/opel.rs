@@ -1159,8 +1159,19 @@ impl BankConnector for OpelDirektbankConnector {
         for account in &accounts {
             let account_ref = account.external_ref();
             let since = ctx.since_for(&account_ref).to_string();
-            out.transactions
-                .extend(self.bookings(account, &since, &today).await?);
+            // A refused bookings page of one account (an `<error>` from the bank) costs only
+            // that account's bookings: its balance and the other accounts are kept, and the
+            // next sync asks again from its newest stored booking.
+            match self.bookings(account, &since, &today).await {
+                Ok(bookings) => out.transactions.extend(bookings),
+                Err(e @ (CoreError::SessionClosed | CoreError::Authentication { .. })) => {
+                    return Err(e);
+                }
+                Err(_) => out.warnings.push(trf(
+                    "Opel Direktbank: Die Umsätze von Konto {0} konnten nicht gelesen werden, übernommen wurde nur der Kontostand.",
+                    &[&account_ref],
+                )),
+            }
             out.accounts.push(RemoteAccount {
                 external_ref: account_ref,
                 name: format!("Opel Direktbank {}", account.product),
