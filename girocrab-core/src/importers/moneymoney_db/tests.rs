@@ -9421,3 +9421,82 @@ fn category_edits_that_stay_ambiguous_or_are_empty_stop_the_import() {
         assert!(v.list_accounts().unwrap().is_empty(), "nothing is stored");
     }
 }
+
+#[test]
+fn revived_card_keeps_its_reference_even_without_connections() {
+    // The re-import may set up no connections: the revival must still give the
+    // card its import reference back, or a later import (with connections) does
+    // not recognize the live card and the fetch adds a twin to it.
+    let v = vault();
+    let path = fake_db_with(false, AMAZON_VISA_DB);
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    v.import_moneymoney_database(path.clone(), PW.into(), options_from(&p, true))
+        .unwrap();
+    let conn = v
+        .list_bank_connections()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.connector == ConnectorKind::AmazonVisa)
+        .unwrap();
+    let card = account_by_name(&v, "Amazon Visa");
+    crate::connectors::store_fetch(
+        &v,
+        ConnectorKind::AmazonVisa,
+        conn.id,
+        amazon_visa_fetch(conn.id),
+    )
+    .unwrap();
+    v.set_account_archived(card.id, true).unwrap();
+    v.delete_account(card.id).unwrap();
+
+    // re-import without a connection: the card comes back live, its reference
+    // is the import's again
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    v.import_moneymoney_database(path.clone(), PW.into(), options_from(&p, false))
+        .unwrap();
+    let revived = account_by_name(&v, "Amazon Visa");
+    let own_ref: String = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT external_ref FROM accounts WHERE id = ?1",
+            [revived.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        own_ref.starts_with("moneymoney-db:"),
+        "the import reference is back, not {own_ref}"
+    );
+
+    // a later import (with connections) links the card to its login
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    v.import_moneymoney_database(path, PW.into(), options_from(&p, true))
+        .unwrap();
+    let linked = account_by_name(&v, "Amazon Visa");
+    assert!(linked.connection_id.is_some(), "the card follows its login");
+
+    // the fetch takes it over, nothing twice
+    let conn_id = linked.connection_id.unwrap();
+    crate::connectors::store_fetch(
+        &v,
+        ConnectorKind::AmazonVisa,
+        conn_id,
+        amazon_visa_fetch(conn_id),
+    )
+    .unwrap();
+    let cards: Vec<crate::models::Account> = v
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.kind == AccountKind::CreditCard && a.connection_id == Some(conn_id))
+        .collect();
+    assert_eq!(cards.len(), 1, "one card, not a twin");
+    assert_eq!(bookings(&v, cards[0].id).len(), 1, "one booking, not two");
+}

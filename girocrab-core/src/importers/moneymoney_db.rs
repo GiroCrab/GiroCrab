@@ -4406,6 +4406,17 @@ impl ImportCtx<'_> {
                 });
             }
             let revived = crate::sync_merge::revive_account_if_deleted(conn, id)?;
+            if taken_over {
+                // revived: its import reference goes back right away, also when this
+                // import sets up no connections (`create_connections = false`) — a
+                // later import recognizes it by its reference, and the fetch of the
+                // chosen login takes it over whatever reference it reports
+                conn.execute(
+                    "UPDATE accounts SET external_ref = ?1
+                      WHERE id = ?2 AND external_ref NOT LIKE 'moneymoney-db:%'",
+                    params![ext, id],
+                )?;
+            }
             // Nobody chose the archive state of a revived account (it comes back
             // active) or of one the #998 repair reactivated: MoneyMoney's applies –
             // for the latter only from the MoneyMoney account it came from (its
