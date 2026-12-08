@@ -83,6 +83,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import uniffi.girocrab_core.BankAccessMode
+import uniffi.girocrab_core.ConnectorKind as CoreConnectorKind
 import uniffi.girocrab_core.BankSearchResult
 import uniffi.girocrab_core.searchBanks
 import java.time.format.DateTimeFormatter
@@ -111,6 +112,28 @@ val popularBanks = listOf(
     BankEntry("Trade Republic", "", setOf(BankAccess.Psd2)),
 )
 
+/**
+ * Welche Zugangsarten kann der Anlegen-Dialog für einen Treffer aus dem Kern-Verzeichnis
+ * anbieten? FinTS- und eigene-Anbindung-Treffer laufen über FinTS bzw. den Namensschluss,
+ * PSD2-Treffer über Enable Banking mit Land und ASPSP aus dem Verzeichnis.
+ */
+fun directoryRowWays(mode: BankAccessMode): Set<BankAccess> = when (mode) {
+    BankAccessMode.FIN_TS -> setOf(BankAccess.FinTS)
+    BankAccessMode.OWN_API -> setOf(BankAccess.FinTS)
+    BankAccessMode.PSD2 -> setOf(BankAccess.Psd2)
+}
+
+/** Nimmt der Anlegen-Dialog diesen Treffer an? Eigene Anbindungen, die die App nicht
+ *  bedienen kann (PayPal, bunq, …), fliegen heraus statt beim Anlegen zu scheitern. */
+fun pickerAdmits(result: BankSearchResult): Boolean = when (result.mode) {
+    BankAccessMode.FIN_TS -> true
+    BankAccessMode.PSD2 -> true
+    BankAccessMode.OWN_API -> result.connector in setOf(
+        CoreConnectorKind.COMDIRECT,
+        CoreConnectorKind.TRADE_REPUBLIC,
+    )
+}
+
 data class BankConnectRequest(
     val bank: BankEntry,
     val access: BankAccess,
@@ -118,6 +141,10 @@ data class BankConnectRequest(
     val pin: String,
     /** Null whenever the built-in registration is active (#789). */
     val fintsProductId: String?,
+    /** Enable-Banking-Angaben aus dem Verzeichnis: ohne Land und ASPSP wäre der
+     *  Zugang anonym und der Abruf wüsste nicht, welche Bank gemeint ist (#2848 Review). */
+    val aspsp: String = "",
+    val country: String = "",
 )
 
 /** Der Kern-Connector zu einer Auswahl im Dialog; Sonderfälle vor der Zugangsart. */
@@ -145,6 +172,12 @@ fun AddBankDialog(
     // Mit Bankleitzahl aus dem Kern-Verzeichnis: ohne sie würde ein Anmeldename, der bei zwei
     // Sparkassen gleich lautet, nur einen Zugang erzeugen. Leer für Einträge ohne BLZ.
     var bankBlz by rememberSaveable { mutableStateOf("") }
+    // Kennzeichnet, wie der Eintrag zustande kam: "" = populäre Liste, sonst der Name des
+    // BankAccessMode aus dem Verzeichnis. So schlägt ein Verzeichnis-Treffer ("Deutsche Bank",
+    // BLZ 13070000) nicht versehentlich die populäre gleichnamige Bank (BLZ 10070024) nach (#2848 Review).
+    var bankMode by rememberSaveable { mutableStateOf("") }
+    var bankAspsp by rememberSaveable { mutableStateOf("") }
+    var bankCountry by rememberSaveable { mutableStateOf("") }
     var access by rememberSaveable { mutableStateOf(BankAccess.FinTS) }
     var userId by rememberSaveable { mutableStateOf("") }
     // PIN bewusst ohne `rememberSaveable` (#2660 review): der gespeicherte Instance-State landet
@@ -166,25 +199,22 @@ fun AddBankDialog(
         val rows = withContext(Dispatchers.IO) {
             runCatching { searchBanks(q, emptyList(), 8u) }.getOrElse { emptyList() }
         }
-        coreHits = rows.filter { result ->
-            // Der Anlagen-Dialog kann nur die Zugangsarten bedienen, die die App kennt:
-            // FinTS (direkt), PSD2 über Enable Banking und die eigenen Anbindungen, die
-            // `BankConnectRequest.connector()` aus dem Namen ableiten kann.
-            when (result.mode) {
-                BankAccessMode.FIN_TS -> true
-                BankAccessMode.PSD2 -> true
-                BankAccessMode.OWN_API -> result.connector?.name in setOf("Comdirect", "TradeRepublic")
-            }
-        }
+        // Der Anlagen-Dialog kann nur die Zugangsarten bedienen, die die App kennt:
+        // FinTS (direkt), PSD2 über Enable Banking und die eigenen Anbindungen, die
+        // `BankConnectRequest.connector()` aus dem Namen ableiten kann.
+        coreHits = rows.filter(::pickerAdmits)
     }
 
-    val bank = popularBanks.firstOrNull { it.name == bankName }
-        ?: bankName?.let { name ->
-            // Aus dem Kern-Verzeichnis gewählt: die BLZ aus dem Verzeichnis, beide Wege
-            // angeboten — die Zugangsart entscheidet der nächste Schritt.
-            if (bankBlz.isBlank()) null
-            else BankEntry(name, bankBlz, setOf(BankAccess.FinTS, BankAccess.Psd2))
+    val bank = bankName?.let { name ->
+        when (bankMode) {
+            // Aus dem Kern-Verzeichnis gewählt: BLZ und Weg kommen aus dem Treffer selbst,
+            // nicht aus der populären Liste (#2848 Review — sonst erhielt "Deutsche Bank"
+            // aus dem Verzeichnis die BLZ der populären Eintrags).
+            "FIN_TS", "OWN_API" -> BankEntry(name, bankBlz, setOf(BankAccess.FinTS))
+            "PSD2" -> BankEntry(name, "", setOf(BankAccess.Psd2))
+            else -> popularBanks.firstOrNull { it.name == name }
         }
+    }
     val needsProductId = access == BankAccess.FinTS && state.useOwnFintsId
     val canNext = when (step) {
         0 -> bank != null
@@ -216,6 +246,9 @@ fun AddBankDialog(
                                     modifier = Modifier.clickable {
                                         bankName = b.name
                                         bankBlz = b.blz
+                                        bankMode = ""
+                                        bankAspsp = ""
+                                        bankCountry = ""
                                     },
                                     colors = androidx.compose.material3.ListItemDefaults.colors(
                                         containerColor = if (b.name == bankName) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
@@ -232,18 +265,28 @@ fun AddBankDialog(
                                 )
                             }
                             coreHits.forEach { hit ->
-                                val ways = when (hit.mode) {
-                                    BankAccessMode.FIN_TS -> "FinTS"
-                                    BankAccessMode.PSD2 -> "PSD2 (Enable Banking)"
-                                    BankAccessMode.OWN_API -> "Eigene Schnittstelle"
-                                }
                                 ListItem(
                                     headlineContent = { Text(hit.name, style = MaterialTheme.typography.bodyMedium) },
-                                    supportingContent = { Text(ways + (if (hit.blz.isNotBlank()) " · BLZ ${hit.blz}" else ""), style = MaterialTheme.typography.bodySmall) },
+                                    supportingContent = {
+                                        val label = if (hit.mode == BankAccessMode.OWN_API) {
+                                            // FinTS wäre hier die falsche Bezeichnung: comdirect und
+                                            // Trade Republic laufen über die eigene Anbindung.
+                                            "Eigene Schnittstelle"
+                                        } else {
+                                            directoryRowWays(hit.mode).joinToString(" · ") { it.label }
+                                        }
+                                        Text(
+                                            label + (if (hit.blz.isNotBlank()) " · BLZ ${hit.blz}" else ""),
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    },
                                     modifier = Modifier.clickable {
                                         bankName = hit.name
                                         bankBlz = hit.blz
-                                        access = BankAccess.FinTS
+                                        bankMode = hit.mode.name
+                                        bankAspsp = hit.aspsp
+                                        bankCountry = hit.country
+                                        access = if (hit.mode == BankAccessMode.PSD2) BankAccess.Psd2 else BankAccess.FinTS
                                     },
                                     colors = androidx.compose.material3.ListItemDefaults.colors(
                                         containerColor = if (hit.name == bankName) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
@@ -303,7 +346,17 @@ fun AddBankDialog(
                 } else {
                     // Der Zugang wird jetzt wirklich im Tresor angelegt. Konten und Buchungen
                     // kommen mit dem Abruf (Stufe 3, Schritt 2) — bis dahin bleibt die Liste leer.
-                    onConnect(BankConnectRequest(bank!!, access, userId.trim(), pin, if (needsProductId) productId.trim() else null))
+                    onConnect(
+                        BankConnectRequest(
+                            bank!!,
+                            access,
+                            userId.trim(),
+                            pin,
+                            if (needsProductId) productId.trim() else null,
+                            bankAspsp,
+                            bankCountry,
+                        ),
+                    )
                     onDismiss()
                 }
             }) { Text(if (step < 2) "Weiter" else "Zugang anlegen") }

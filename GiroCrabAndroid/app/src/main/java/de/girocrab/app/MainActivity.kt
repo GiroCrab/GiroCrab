@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import de.girocrab.app.model.BankAccess
 import de.girocrab.app.model.Booking
 import de.girocrab.app.ui.screens.AccountsAndWealthScreen
 import de.girocrab.app.ui.screens.AccountsBadges
@@ -537,7 +538,13 @@ fun GiroCrabRoot(
             // Die Bankleitzahl geht mit: der Kern legt den FinTS-Zugang dann als `fints:<blz>` an
             // und findet die FinTS-URL dieses Instituts (#2660 review).
             onConnect = { req ->
-                vm.addBankConnection(req.connector(), req.bank.name, req.userId, req.bank.blz)
+                when {
+                    // PSD2 mit Verzeichnis-Eintrag: der Zugang braucht Land und ASPSP, sonst ist
+                    // er anonym und der Abruf wüsste nicht, welche Bank gemeint ist (#2848 Review).
+                    req.access == BankAccess.Psd2 && req.aspsp.isNotBlank() ->
+                        vm.addEnableBankingConnection(req.aspsp, req.country, req.bank.name, req.userId)
+                    else -> vm.addBankConnection(req.connector(), req.bank.name, req.userId, req.bank.blz)
+                }
             },
             onTryDemo = { vm.showDemo(); dialog = null },
         )

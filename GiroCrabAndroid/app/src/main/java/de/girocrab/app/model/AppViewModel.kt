@@ -1504,6 +1504,26 @@ class AppViewModel(
         }
     }
 
+    /**
+     * PSD2-Zugang über Enable Banking anlegen. Land und ASPSP kommen aus dem
+     * Kern-Verzeichnis (`search_banks`); der Kern schlüsselt den Zugang als
+     * `enablebanking:<land>:<aspsp>` — ohne sie wäre der Zugang anonym (#2848 Review).
+     * Der Anmeldename ist nur ein Etikett: der Kern nutzt die Bank, wenn er leer bleibt.
+     */
+    fun addEnableBankingConnection(aspsp: String, country: String, displayName: String, loginName: String) {
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        val name = displayName.trim()
+        lastWrite = viewModelScope.launch {
+            runBankWrite("PSD2-Zugang anlegen", vault, null) {
+                it.addEnableBankingConnection(aspsp.trim(), country.trim(), name, loginName.trim())
+            }
+        }
+    }
+
     /** Entfernt einen Bankzugang samt seiner Konten und Buchungen (`delete_bank_connection`). */
     fun deleteBankConnection(connectionId: Long) {
         val vault = bankVault()
