@@ -67,6 +67,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -408,7 +409,9 @@ fun GiroCrabRoot(
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(state.error) {
         val message = state.error ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(message, withDismissAction = true)
+        // Fehler bleiben stehen, bis man sie schließt: ein Abruf, der beim PIN-Eintrag scheitert,
+        // verschwand sonst nach Sekunden — der Nutzer sah „keine Fehlermeldung" (#2848).
+        snackbarHostState.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Indefinite)
         vm.clearError()
     }
     Scaffold(
