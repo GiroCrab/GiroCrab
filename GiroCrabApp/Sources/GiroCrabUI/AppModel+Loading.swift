@@ -752,7 +752,11 @@ extension AppModel {
         // the selection change that follows reloads with the period of the set
         suspendsPeriodReload = true
         if let from = next.customFrom, let to = next.customTo { customPeriodFrom = from; customPeriodTo = to }
-        period = next.period
+        // A caller that keeps the period (the natural reading without a date, the
+        // budget drilldown) must not get the set's period instead.
+        if !keepsPeriodOnCategorySelection {
+            period = next.period
+        }
         suspendsPeriodReload = false
     }
 
