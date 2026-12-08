@@ -1491,14 +1491,25 @@ class AppViewModel(
             null
         }
         lastWrite = viewModelScope.launch {
-            runBankWrite("Bankzugang anlegen", vault, guard) {
+            // iOS startet nach dem Anlegen den ersten Abruf (`AppModel+Connections.swift`,
+            // `addConnectionStored`: toast + requestSync). Die neue Id liefert der Kern hier;
+            // die PIN wird wie bei jedem Abruf frisch gefragt, nie gespeichert.
+            var newId: Long? = null
+            val outcome = runBankWrite("Bankzugang anlegen", vault, guard) {
                 // Mit Bankleitzahl, wenn die Oberfläche eine kennt: der Kern schlüsselt den Zugang
                 // dann als `fints:<blz>` und findet die FinTS-URL des richtigen Instituts
                 // (#2660 review).
-                if (bankCode.isBlank()) {
+                newId = if (bankCode.isBlank()) {
                     it.addBankConnection(connector.name, name, login)
                 } else {
                     it.addBankConnection(connector.name, name, login, bankCode.trim())
+                }
+            }
+            if (outcome == WriteOutcome.Written && isCurrent(vault)) {
+                newId?.let { id ->
+                    requestSync(
+                        _state.value.bankConnections.firstOrNull { it.id == id } ?: return@launch,
+                    )
                 }
             }
         }
@@ -1518,8 +1529,17 @@ class AppViewModel(
         }
         val name = displayName.trim()
         lastWrite = viewModelScope.launch {
-            runBankWrite("PSD2-Zugang anlegen", vault, null) {
-                it.addEnableBankingConnection(aspsp.trim(), country.trim(), name, loginName.trim())
+            // Wie FinTS: nach dem Anlegen den ersten Abruf anstoßen (iOS-Parität).
+            var newId: Long? = null
+            val outcome = runBankWrite("PSD2-Zugang anlegen", vault, null) {
+                newId = it.addEnableBankingConnection(aspsp.trim(), country.trim(), name, loginName.trim())
+            }
+            if (outcome == WriteOutcome.Written && isCurrent(vault)) {
+                newId?.let { id ->
+                    requestSync(
+                        _state.value.bankConnections.firstOrNull { it.id == id } ?: return@launch,
+                    )
+                }
             }
         }
     }
