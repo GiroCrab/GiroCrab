@@ -79,6 +79,12 @@ import de.girocrab.app.model.MatchKind
 import de.girocrab.app.model.Rule
 import de.girocrab.app.model.RuleField
 import de.girocrab.app.model.VaultState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import uniffi.girocrab_core.BankAccessMode
+import uniffi.girocrab_core.BankSearchResult
+import uniffi.girocrab_core.searchBanks
 import java.time.format.DateTimeFormatter
 
 // ---------------------------------------------------------------------------------------------
@@ -136,14 +142,49 @@ fun AddBankDialog(
     var step by rememberSaveable { mutableStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     var bankName by rememberSaveable { mutableStateOf<String?>(null) }
+    // Mit Bankleitzahl aus dem Kern-Verzeichnis: ohne sie würde ein Anmeldename, der bei zwei
+    // Sparkassen gleich lautet, nur einen Zugang erzeugen. Leer für Einträge ohne BLZ.
+    var bankBlz by rememberSaveable { mutableStateOf("") }
     var access by rememberSaveable { mutableStateOf(BankAccess.FinTS) }
     var userId by rememberSaveable { mutableStateOf("") }
     // PIN bewusst ohne `rememberSaveable` (#2660 review): der gespeicherte Instance-State landet
     // im Bundle des Systems — eine Bank-PIN gehört dort nicht hin.
     var pin by remember { mutableStateOf("") }
     var productId by rememberSaveable { mutableStateOf(state.fintsProductId) }
+    // Treffer aus dem Kern-Verzeichnis (FinTS 2021 Banken + PSD2-Katalog). Nicht saveable:
+    // die Suche läuft neu, wenn der Dialog wieder erscheint — ein Bund mit 2000 Banken
+    // wäre zu groß.
+    var coreHits by remember { mutableStateOf<List<BankSearchResult>>(emptyList()) }
+
+    LaunchedEffect(query) {
+        val q = query.trim()
+        if (q.isBlank()) {
+            coreHits = emptyList()
+            return@LaunchedEffect
+        }
+        delay(150)
+        val rows = withContext(Dispatchers.IO) {
+            runCatching { searchBanks(q, emptyList(), 8u) }.getOrElse { emptyList() }
+        }
+        coreHits = rows.filter { result ->
+            // Der Anlagen-Dialog kann nur die Zugangsarten bedienen, die die App kennt:
+            // FinTS (direkt), PSD2 über Enable Banking und die eigenen Anbindungen, die
+            // `BankConnectRequest.connector()` aus dem Namen ableiten kann.
+            when (result.mode) {
+                BankAccessMode.FIN_TS -> true
+                BankAccessMode.PSD2 -> true
+                BankAccessMode.OWN_API -> result.connector?.name in setOf("Comdirect", "TradeRepublic")
+            }
+        }
+    }
 
     val bank = popularBanks.firstOrNull { it.name == bankName }
+        ?: bankName?.let { name ->
+            // Aus dem Kern-Verzeichnis gewählt: die BLZ aus dem Verzeichnis, beide Wege
+            // angeboten — die Zugangsart entscheidet der nächste Schritt.
+            if (bankBlz.isBlank()) null
+            else BankEntry(name, bankBlz, setOf(BankAccess.FinTS, BankAccess.Psd2))
+        }
     val needsProductId = access == BankAccess.FinTS && state.useOwnFintsId
     val canNext = when (step) {
         0 -> bank != null
@@ -167,18 +208,48 @@ fun AddBankDialog(
                             label = { Text("Bank, BLZ oder IBAN suchen …") },
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        val hits = popularBanks.filter {
-                            query.isBlank() || it.name.contains(query, true) || (it.blz.isNotEmpty() && query.startsWith(it.blz.take(4)))
-                        }
-                        hits.forEach { b ->
-                            ListItem(
-                                headlineContent = { Text(b.name) },
-                                supportingContent = { Text(b.ways.joinToString(" · ") { it.label }) },
-                                modifier = Modifier.clickable { bankName = b.name },
-                                colors = androidx.compose.material3.ListItemDefaults.colors(
-                                    containerColor = if (b.name == bankName) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-                                ),
-                            )
+                        if (query.isBlank()) {
+                            popularBanks.forEach { b ->
+                                ListItem(
+                                    headlineContent = { Text(b.name) },
+                                    supportingContent = { Text(b.ways.joinToString(" · ") { it.label }) },
+                                    modifier = Modifier.clickable {
+                                        bankName = b.name
+                                        bankBlz = b.blz
+                                    },
+                                    colors = androidx.compose.material3.ListItemDefaults.colors(
+                                        containerColor = if (b.name == bankName) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                                    ),
+                                )
+                            }
+                        } else {
+                            // Echte Suche aus dem Kern: das FinTS-Verzeichnis umfasst jede
+                            // Sparkasse und Volksbank einzeln — der Name braucht den Ort.
+                            if (coreHits.isEmpty()) {
+                                Text(
+                                    "Kein Treffer. Suche mit dem vollen Namen („Stadtsparkasse München“) oder der Bankleitzahl.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            coreHits.forEach { hit ->
+                                val ways = when (hit.mode) {
+                                    BankAccessMode.FIN_TS -> "FinTS"
+                                    BankAccessMode.PSD2 -> "PSD2 (Enable Banking)"
+                                    BankAccessMode.OWN_API -> "Eigene Schnittstelle"
+                                }
+                                ListItem(
+                                    headlineContent = { Text(hit.name) },
+                                    supportingContent = { Text(ways + (if (hit.blz.isNotBlank()) " · BLZ ${hit.blz}" else "")) },
+                                    modifier = Modifier.clickable {
+                                        bankName = hit.name
+                                        bankBlz = hit.blz
+                                        access = BankAccess.FinTS
+                                    },
+                                    colors = androidx.compose.material3.ListItemDefaults.colors(
+                                        containerColor = if (hit.name == bankName) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                                    ),
+                                )
+                            }
                         }
                         Text(
                             "Jede Sparkasse und Volksbank ist eine eigene Bank – suche sie über ihren Namen (meist mit Ort).",
