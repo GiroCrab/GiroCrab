@@ -428,8 +428,7 @@ class AppViewModelWriteTest {
         vm.addBankConnection(ConnectorKind.FinTS, "Testbank", "demo")
         await(vm)
 
-        val askedFor = vm.state.value.syncPinFor
-        assertNotNull("nach dem Anlegen wartet die PIN-Abfrage", askedFor)
+        val askedFor = assertNotNull("nach dem Anlegen wartet die PIN-Abfrage", vm.state.value.syncPinFor)
         assertEquals("Testbank", askedFor.displayName)
         assertNull(vm.state.value.error)
     }
