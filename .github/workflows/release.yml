@@ -182,10 +182,34 @@ jobs:
           TARGET_TAG="${INPUT_TAG:-$REF_NAME}"
           gh release upload "$TARGET_TAG" dist/GiroCrab-Android-alpha.apk --clobber --repo "$REPO"
 
+  linux-release-preflight:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - name: Check that the selected source supports registered Linux packages
+        shell: ruby {0}
+        run: |
+          require "yaml"
+          manifest = YAML.load_file("GiroCrabLinux/packaging/flatpak/de.girocrab.GiroCrab.yml")
+          app = manifest.fetch("modules").find { |m| m.is_a?(Hash) && m["name"] == "girocrab" }
+          unless Array(app&.dig("build-options", "secret-env")).include?("GIROCRAB_FINTS_PRODUCT_ID")
+            abort "Selected tag predates FinTS registration in Linux packages. Select a newer tag."
+          end
+      - name: Verify FinTS product registration secret
+        env:
+          GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.GIROCRAB_FINTS_PRODUCT_ID }}
+        run: scripts/fints-registrierung.sh require
+
   linux-debian-package:
     name: Linux .deb (Debian 13 ${{ matrix.arch }})
-    needs: draft-release
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !cancelled())
+    needs: [draft-release, linux-release-preflight]
+    if: >-
+      !cancelled() && needs.linux-release-preflight.result == 'success' &&
+      (needs.draft-release.result == 'success' || github.event_name == 'workflow_dispatch')
     strategy:
       fail-fast: false
       matrix:
@@ -210,20 +234,6 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          path: .release-tools
-          sparse-checkout: scripts/fints-registrierung.sh
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - name: Verify FinTS product registration secret
-        env:
-          GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.GIROCRAB_FINTS_PRODUCT_ID }}
-        run: |
-          install -m 0755 .release-tools/scripts/fints-registrierung.sh "$RUNNER_TEMP/fints-registrierung.sh"
-          rm -rf .release-tools
-          "$RUNNER_TEMP/fints-registrierung.sh" require
       - name: Rust toolchain
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
@@ -251,7 +261,7 @@ jobs:
           GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.GIROCRAB_FINTS_PRODUCT_ID }}
         run: |
           deb="$(ls GiroCrabLinux/target/debian/*.deb | head -n 1)"
-          "$RUNNER_TEMP/fints-registrierung.sh" check-deb "$deb"
+          scripts/fints-registrierung.sh check-deb "$deb"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: girocrab-linux-deb-${{ matrix.arch }}
@@ -260,8 +270,10 @@ jobs:
 
   linux-flatpak-package:
     name: Linux Flatpak (${{ matrix.arch }})
-    needs: draft-release
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !cancelled())
+    needs: [draft-release, linux-release-preflight]
+    if: >-
+      !cancelled() && needs.linux-release-preflight.result == 'success' &&
+      (needs.draft-release.result == 'success' || github.event_name == 'workflow_dispatch')
     strategy:
       fail-fast: false
       matrix:
@@ -280,20 +292,6 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          path: .release-tools
-          sparse-checkout: scripts/fints-registrierung.sh
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - name: Verify FinTS product registration secret
-        env:
-          GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.GIROCRAB_FINTS_PRODUCT_ID }}
-        run: |
-          install -m 0755 .release-tools/scripts/fints-registrierung.sh "$RUNNER_TEMP/fints-registrierung.sh"
-          rm -rf .release-tools
-          "$RUNNER_TEMP/fints-registrierung.sh" require
       - name: Flatpak-Installation in die beschreibbare Schicht kopieren
         run: |
           cp -a /var/lib/flatpak /var/lib/flatpak.rw
@@ -313,7 +311,7 @@ jobs:
         env:
           GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.GIROCRAB_FINTS_PRODUCT_ID }}
         run: |
-          "$RUNNER_TEMP/fints-registrierung.sh" check-flatpak "girocrab-linux-${{ matrix.arch }}.flatpak"
+          scripts/fints-registrierung.sh check-flatpak "girocrab-linux-${{ matrix.arch }}.flatpak"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: girocrab-linux-flatpak-${{ matrix.arch }}
