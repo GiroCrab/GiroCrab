@@ -7,10 +7,10 @@ fail=0
 for f in $(grep -rlE 'UserDefaults\.standard|UserDefaults\(\)' GiroCrabApp/Tests || true); do
   grep -q '^// test: serial-defaults' "$f" || { echo "$f: uses UserDefaults.standard without '// test: serial-defaults'"; fail=1; }
 done
-if grep -rnE 'suiteName: *"[^"\\]*"' GiroCrabApp/Tests; then
-  echo "fixed suiteName above: use testDefaultsSuite(\"<label>\")"; fail=1
+if grep -rnE 'suiteName: *"[^"]' GiroCrabApp/Tests; then
+  echo "suite literal above: use testDefaultsSuite(\"<label>\")"; fail=1
 fi
-if grep -rnE '(suite|suiteName|domain) = "[^"]' GiroCrabApp/Tests; then
+if grep -rnE '(suite|suiteName|domain)(: *String)? = "[^"]' GiroCrabApp/Tests; then
   echo "suite name above leaves a plist behind: use testDefaultsSuite(\"<label>\")"; fail=1
 fi
 exit $fail
