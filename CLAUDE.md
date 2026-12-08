@@ -116,7 +116,7 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
 - Swift: `cd GiroCrabApp && swift test -q --filter <Suite>`; whole suite ~30 s. `AppModel` tests
   run against a demo vault: `AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))`,
   pattern in `Tests/GiroCrabUITests/SelectionLoadTests.swift`. Run them before pushing.
-- Tests, die `UserDefaults.standard` nutzen, tragen `// test: serial-defaults` (läuft seriell nach der parallelen Phase, `scripts/swift-test-split.sh`). Eigene Suites immer mit `\(UUID().uuidString)` (`scripts/lint-test-defaults.sh`).
+- Tests, die `UserDefaults.standard` nutzen, tragen `// test: serial-defaults` (läuft seriell nach der parallelen Phase, `scripts/swift-test-split.sh`). Eigene Suites immer über `testDefaultsSuite("<Label>")` (`scripts/lint-test-defaults.sh`).
 - **Fix-Proof** (CI job `fix-proof`, `tools/fix_proof.py`, `docs/fix-proof.md`): a `fix:` PR that changes Rust production
   code of the root workspace needs a Rust test that FAILS on the base without the fix and passes with it (Swift and port
   fixes are not checked yet). Before pushing: `python3 -I tools/fix_proof.py check --base upstream/main`.
@@ -194,7 +194,7 @@ Other windows (Hilfe, Abruf-Protokoll), alerts and print output are never captur
   a recipient's bank looked up from the IBAN is personal (it narrows down the IBAN).
 - The modifier does not draw the content (opacity 0) and puts a soft, fixed smudge in its place (gradients, no `.blur`),
   so it also covers AppKit/UIKit-backed views (TextEditor, PDFView). Never use `.redacted(reason:)`, `.blur` or a plain
-  overlay for this. In a parameter string use `redaction.masking(text, .amounts)` for an amount.
+  overlay for this. In privacy mode it also disables the content (a hidden field gives up the focus, #2717), not during a capture. In a parameter string use `redaction.masking(text, .amounts)` for an amount.
 - Text that is a parameter (`navigationTitle`, `ContentUnavailableView(description:)`, `.help`, title bars) cannot
   carry the modifier: read `@Environment(\.reportRedaction)` and substitute (see `WindowTitle`, the empty state in
   `BookingStreamView`). AppKit/UIKit-drawn search fields are handled in `BugReport` – new platform text controls

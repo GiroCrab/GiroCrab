@@ -32,6 +32,8 @@ public final class AppModel {
             advanziaWorkflow?.cancel()
             // connection ids belong to one vault: the demo must not show the own vault's progress
             historyIncomplete = [:]
+            // account ids of another vault: an archived account of this one must not stay in the menu
+            if vault !== oldValue { documentAccountIDs = [] }
             if vault != nil { refreshSidebarCounts() }
         }
     }
@@ -722,6 +724,9 @@ public final class AppModel {
     var mandateCount = 0
     /// Unread documents (badge of „Belege & Postbox“), a partial-index COUNT.
     var unseenDocumentCount = 0
+    /// Accounts with at least one document, archived ones included: the account menu of
+    /// „Belege & Postbox“ keeps an archived account only when it is in here (#2015, #2714).
+    var documentAccountIDs: Set<Int64> = []
     /// Counts the sidebar badge reads: an older read that finishes late must not overwrite a newer one.
     @ObservationIgnored var sidebarCountsGeneration = 0
     var selectedPlannedID: String?
@@ -1717,9 +1722,16 @@ public final class AppModel {
         ProcessInfo.processInfo.environment["GIROCRAB_DEPOT_DEBUG"]?
             .trimmingCharacters(in: .whitespaces) == "1"
 
+    /// One line of the debug log, stamped in local time with its offset. `Date()` alone
+    /// prints UTC, which read as an hour off next to the clock in Germany (#2778).
+    nonisolated static func debugLogLine(_ msg: String, at date: Date = Date(), timeZone: TimeZone = .current) -> String {
+        let stamp = date.formatted(Date.ISO8601FormatStyle(dateTimeSeparator: .space, timeZone: timeZone))
+        return "\(stamp) \(msg)\n"
+    }
+
     static func debugLog(_ msg: String) {
         guard debugLogEnabled else { return }
-        let line = "\(Date()) \(msg)\n"
+        let line = debugLogLine(msg)
         guard let data = line.data(using: .utf8) else { return }
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("girocrab-depot-debug.log").path

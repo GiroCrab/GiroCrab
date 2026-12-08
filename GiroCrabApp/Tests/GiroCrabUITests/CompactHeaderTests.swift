@@ -5,7 +5,7 @@ import XCTest
 /// The header card can be minimised (Ansicht › Kopfbereich minimieren, GitHub #358).
 final class CompactHeaderTests: XCTestCase {
     func testHeaderShowsInFullUntilMinimised() throws {
-        let suite = "CompactHeaderTests.\(UUID().uuidString)"
+        let suite = testDefaultsSuite("CompactHeaderTests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.removePersistentDomain(forName: suite)
         XCTAssertFalse(ViewLayout.compactHeader(defaults))

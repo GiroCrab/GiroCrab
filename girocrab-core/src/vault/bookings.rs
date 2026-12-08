@@ -697,6 +697,9 @@ impl Vault {
             let mut clause = format!("t.account_id IN ({})", ph.join(","));
             // Loan view: also surface bookings of other accounts (e.g. the Girokonto's
             // monthly "Zins / Tilgung" debits) that reference the loan's IBAN / account number.
+            // Only for loans without bookings of their own (#1783): a loan whose bank delivers
+            // its own bookings already shows the payment as a credit, and the debit from the
+            // other account would list (and sum) the same payment twice.
             let loans: Vec<(i64, String, String)> = {
                 let mut q = db
                     .prepare("SELECT id, iban, account_number FROM accounts WHERE kind = 'loan' AND deleted_ms IS NULL")?;
@@ -706,6 +709,14 @@ impl Vault {
             let loan_ids: Vec<i64> = loans.iter().map(|l| l.0).collect();
             for (id, iban, number) in loans.iter().filter(|l| filter.account_ids.contains(&l.0)) {
                 loan_filter_ids.push(*id);
+                let has_own: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL)",
+                    [id],
+                    |r| r.get(0),
+                )?;
+                if has_own {
+                    continue;
+                }
                 let digits: String = number.chars().filter(|c| c.is_ascii_digit()).collect();
                 let trimmed = digits.trim_start_matches('0').to_string();
                 let mut ors: Vec<String> = Vec::new();
@@ -730,7 +741,6 @@ impl Vault {
                         ors.join(" OR ")
                     ));
                 }
-                let _ = id;
             }
             // manual loans (#36, #2345): bookings or split parts linked by hand or by expression
             clause.push_str(&format!(
@@ -1189,16 +1199,17 @@ impl Vault {
         Ok(())
     }
 
-    /// The parts of the split bookings among `ids`, each with its own flow and stored
-    /// amount, by booking (#1662); other ids have no entry. For callers that sum finished
-    /// bookings themselves (local interface `summary`): from the class cache when it is
-    /// filled, else only these bookings are read again and their parts classified.
+    /// The parts of the split bookings among `ids`, each with its uuid, own flow and stored
+    /// amount, by booking (#1662); other ids have no entry. For callers that read finished
+    /// bookings themselves (local interface `transactions` and `summary`): from the class
+    /// cache when it is filled, else only these bookings are read again and their parts
+    /// classified.
     pub(crate) fn split_part_flows(
         &self,
         db: &rusqlite::Connection,
         ids: &[i64],
         visible: Option<&[i64]>,
-    ) -> Result<HashMap<i64, Vec<(FlowKind, i64)>>, CoreError> {
+    ) -> Result<HashMap<i64, Vec<(String, FlowKind, i64)>>, CoreError> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -1219,7 +1230,11 @@ impl Vault {
                 .iter()
                 .filter_map(|id| {
                     let class = classes.get(id).filter(|c| !c.parts.is_empty())?;
-                    Some((*id, class.part_shares(None)?))
+                    let parts = class.parts.iter();
+                    Some((
+                        *id,
+                        parts.map(|(u, f, c)| (u.to_string(), *f, *c)).collect(),
+                    ))
                 })
                 .collect());
         }
@@ -1262,7 +1277,10 @@ impl Vault {
             };
             let flows = parts
                 .iter()
-                .map(|p| (finisher.part_flow(&t, p, visible), p.amount_cents))
+                .map(|p| {
+                    let flow = finisher.part_flow(&t, p, visible);
+                    (p.uuid.clone(), flow, p.amount_cents)
+                })
                 .collect();
             out.insert(t.id, flows);
         }
@@ -2748,6 +2766,37 @@ mod paging_tests {
             let listed = v.list_transactions(f.clone()).unwrap().total_count;
             assert_eq!(v.count_transactions(f.clone()).unwrap(), listed, "{f:?}");
         }
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn loan_view_skips_referencing_bookings_when_the_loan_has_its_own() {
+        // #1783: a loan whose bank delivers its own bookings must not also list the
+        // other account's debit of the same payment
+        let (v, p) = demo();
+        let accounts = v.list_accounts().unwrap();
+        let id = |name: &str| accounts.iter().find(|a| a.name == name).unwrap().id;
+        let (checking, loan) = (id("Musterbank Girokonto"), id("Immobilien-Darlehen"));
+        let filter = BookingFilter {
+            account_ids: vec![loan],
+            ..Default::default()
+        };
+        // without own bookings the loan shows the Girokonto's instalments
+        let before = v.list_transactions(filter.clone()).unwrap();
+        assert!(before.transactions.iter().any(|b| b.account_id == checking));
+
+        v.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                 VALUES (?1, 'own-1', '2024-03-01', 1200_00, 'Musterbank', 'Rate')",
+                [loan],
+            )
+            .unwrap();
+        let after = v.list_transactions(filter.clone()).unwrap();
+        assert_eq!(after.total_count, 1);
+        assert!(after.transactions.iter().all(|b| b.account_id == loan));
+        assert_eq!(v.count_transactions(filter).unwrap(), after.total_count);
         let _ = std::fs::remove_file(p);
     }
 

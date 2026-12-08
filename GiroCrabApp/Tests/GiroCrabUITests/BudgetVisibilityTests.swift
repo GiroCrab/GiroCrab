@@ -5,7 +5,7 @@ import XCTest
 /// Budgets can be hidden completely (Ansicht › Budgets anzeigen).
 final class BudgetVisibilityTests: XCTestCase {
     func testBudgetsShowUntilSwitchedOff() throws {
-        let suite = "BudgetVisibilityTests.\(UUID().uuidString)"
+        let suite = testDefaultsSuite("BudgetVisibilityTests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.removePersistentDomain(forName: suite)
         XCTAssertTrue(ViewLayout.showsBudgets(defaults))

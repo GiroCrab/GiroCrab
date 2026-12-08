@@ -304,7 +304,8 @@ pub(crate) fn list_for_booking(
 }
 
 /// The live references matching `filter`, in no particular order. `search`
-/// is the prepared `LIKE` pattern; it looks at title, URL and counterparty.
+/// is the prepared `LIKE` pattern; it looks at title, URL, counterparty and the
+/// account's name and bank (#2714).
 pub(crate) fn list_all(
     conn: &Connection,
     merchants: &crate::merchants::MerchantRules,
@@ -318,9 +319,11 @@ pub(crate) fn list_all(
     let mut st = conn.prepare(&format!(
         "{SELECT_INFO} WHERE l.deleted_ms IS NULL
             AND (?1 IS NULL OR COALESCE(la.id, t.account_id) = ?1)
-            AND (?2 IS NULL OR l.title LIKE ?2 OR l.url LIKE ?2 OR t.counterparty LIKE ?2)
+            AND (?2 IS NULL OR l.title LIKE ?2 OR l.url LIKE ?2 OR t.counterparty LIKE ?2
+                 OR a.name LIKE ?2 OR a.bank_name LIKE ?2)
             AND (?3 = 0 OR t.id IS NULL)
-            AND (?4 IS NULL OR a.connection_id = ?4)"
+            AND (?4 IS NULL OR a.id IN ({connected}))",
+        connected = crate::documents::connection_accounts_sql("?4")
     ))?;
     let rows = st
         .query_map(

@@ -1,10 +1,11 @@
 //! „Duplizieren“ im Kategorien-Dialog, Vorbild `AppModel+CategoryDuplicate.swift` (macOS):
-//! copies name, symbol and colour of a category and its sub-categories. Bookings, rules and
-//! budgets stay with the original: the copy is written only through `CategoryWriter`
-//! (`create_category`).
+//! copies name, symbol, colour and the role set on a category (#931; one that inherits keeps
+//! inheriting) and its sub-categories. Bookings, rules and budgets stay with the original: the
+//! copy is written only through `CategoryWriter` (`create_category`, `set_category_role`).
 
 use std::sync::Arc;
 
+use girocrab_core::CategoryRole;
 use slint::{ComponentHandle, SharedString};
 
 use super::{
@@ -19,6 +20,7 @@ pub(super) struct Node<'a> {
     pub name: &'a str,
     pub symbol: &'a str,
     pub color: &'a str,
+    pub role: Option<CategoryRole>,
 }
 
 impl<'a> From<&'a Category> for Node<'a> {
@@ -29,6 +31,7 @@ impl<'a> From<&'a Category> for Node<'a> {
             name: &c.edit_name,
             symbol: &c.sf_symbol,
             color: &c.color_hex,
+            role: c.role,
         }
     }
 }
@@ -40,6 +43,7 @@ pub(super) struct CopyStep {
     pub name: String,
     pub sf_symbol: String,
     pub color_hex: String,
+    pub role: Option<CategoryRole>,
 }
 
 /// „<Name> Kopie“, like macOS (no collision check: a clash with a sibling is allowed there too).
@@ -56,6 +60,7 @@ pub(super) fn copy_plan(nodes: &[Node], id: i64) -> Option<Vec<CopyStep>> {
         name,
         sf_symbol: n.symbol.to_string(),
         color_hex: n.color.to_string(),
+        role: n.role,
     };
     let mut steps = vec![step(&root, None, copy_name(root.name))];
     let mut ids = vec![root.id];
@@ -79,6 +84,7 @@ pub(super) trait CategoryWriter {
         parent: Option<i64>,
         sf_symbol: String,
         color_hex: String,
+        role: Option<CategoryRole>,
     ) -> Result<i64, String>;
 }
 
@@ -89,9 +95,16 @@ impl CategoryWriter for Vault {
         parent: Option<i64>,
         sf_symbol: String,
         color_hex: String,
+        role: Option<CategoryRole>,
     ) -> Result<i64, String> {
-        self.create_category(name, parent, sf_symbol, color_hex)
-            .map_err(|e| e.to_string())
+        let id = self
+            .create_category(name, parent, sf_symbol, color_hex)
+            .map_err(|e| e.to_string())?;
+        if role.is_some() {
+            self.set_category_role(id, role)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(id)
     }
 }
 
@@ -103,7 +116,7 @@ pub(super) fn duplicate(w: &impl CategoryWriter, nodes: &[Node], id: i64) -> Res
     let mut created: Vec<i64> = Vec::with_capacity(steps.len());
     for s in steps {
         let parent = s.parent.map_or(root_parent, |i| Some(created[i]));
-        created.push(w.create(s.name, parent, s.sf_symbol, s.color_hex)?);
+        created.push(w.create(s.name, parent, s.sf_symbol, s.color_hex, s.role)?);
     }
     Ok(created[0])
 }
@@ -181,6 +194,7 @@ mod tests {
             name,
             symbol: "tag",
             color: "#112233",
+            role: None,
         }
     }
 
@@ -233,12 +247,13 @@ mod tests {
             parent: Option<i64>,
             sf_symbol: String,
             color_hex: String,
+            role: Option<CategoryRole>,
         ) -> Result<i64, String> {
             let id = 100 + self.next.get();
             self.next.set(self.next.get() + 1);
-            self.calls
-                .borrow_mut()
-                .push(format!("create {name} {parent:?} {sf_symbol} {color_hex}"));
+            self.calls.borrow_mut().push(format!(
+                "create {name} {parent:?} {sf_symbol} {color_hex} {role:?}"
+            ));
             Ok(id)
         }
     }
@@ -246,17 +261,21 @@ mod tests {
     #[test]
     fn duplicate_writes_only_categories_no_rules_or_bookings() {
         let nodes = [
-            node(1, None, "Essen"),
+            Node {
+                role: Some(CategoryRole::Neutral),
+                ..node(1, None, "Essen")
+            },
             node(2, Some(1), "Restaurant"),
             node(3, None, "Haushalt"),
         ];
         let rec = Recorder::default();
         assert_eq!(duplicate(&rec, &nodes, 1), Ok(100));
+        // The role set on the original is copied; the inheriting sub-category keeps inheriting.
         assert_eq!(
             *rec.calls.borrow(),
             [
-                "create Essen Kopie None tag #112233",
-                "create Restaurant Some(100) tag #112233",
+                "create Essen Kopie None tag #112233 Some(Neutral)",
+                "create Restaurant Some(100) tag #112233 None",
             ]
         );
         // A vanished category writes nothing.
@@ -277,11 +296,12 @@ mod tests {
             parent: Option<i64>,
             sf_symbol: String,
             color_hex: String,
+            role: Option<CategoryRole>,
         ) -> Result<i64, String> {
             if self.inner.calls.borrow().len() == self.fail_at {
                 return Err("Anlegen fehlgeschlagen".to_string());
             }
-            self.inner.create(name, parent, sf_symbol, color_hex)
+            self.inner.create(name, parent, sf_symbol, color_hex, role)
         }
     }
 
