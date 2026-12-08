@@ -1789,15 +1789,27 @@ class AppViewModel(
                 for (connection in connections) {
                     if (generation != syncGeneration || cleared) break
                     try {
-                        val run = withContext(Dispatchers.IO) {
-                            vault.beginQuietSync(connection.id, "", demo = false)
+                        // Das Handle schon im IO-Block festhalten: bricht die Coroutine
+                        // dazwischen ab (Tresor sperrt, retireSync()), wird die Übergabe
+                        // an activeSync nie erreicht und die Sitzung bliebe am Garbage
+                        // Collector hängen — deshalb hier schließen und weiterwerfen.
+                        var run: SyncRun? = null
+                        try {
+                            run = withContext(Dispatchers.IO) {
+                                vault.beginQuietSync(connection.id, "", demo = false)
+                            }
+                            if (generation != syncGeneration) {
+                                runCatching { run.close() }
+                                break
+                            }
+                            activeSync = run
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            run?.let { runCatching { it.close() } }
+                            throw e
                         }
-                        if (generation != syncGeneration) {
-                            runCatching { run.close() }
-                            break
-                        }
-                        activeSync = run
-                        val summary = finishQuietRun(run, run.start(), generation)
+                        // Nach dem try/catch ist run gesetzt (Abbruch wirft oben).
+                        val started = run ?: error("Sync-Handle nach dem Start verloren")
+                        val summary = finishQuietRun(started, started.start(), generation)
                         if (generation != syncGeneration) break
                         summary.describe()?.let { lines += "${connection.displayName}: $it" }
                         // Teilausfälle des Kerns (nicht geladene Konten, ungeöffnete Postfächer)

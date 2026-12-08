@@ -876,20 +876,25 @@ fun SettingsScreen(
 
         // Abruf: Fortschritt, Ergebnis und was nicht gelaufen ist. Alle Zahlen kommen aus dem Kern.
         if (state.syncBusy || state.syncNotice != null || state.syncWarnings.isNotEmpty()) {
-            SettingsSection("Letzter Abruf") {
-                if (state.syncBusy) {
-                    Text("Abruf läuft …", style = MaterialTheme.typography.bodySmall)
-                }
-                state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                state.syncWarnings.forEach { warning ->
-                    Text(
-                        warning,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
+            // Privater Modus blendet diese Zeilen ganz aus (#2809 review): Kern-Warnungen können
+            // Kontonamen tragen (persist.rs nennt die betroffenen Konten beim Namen), und der
+            // Umschalter wirkt nachträglich — maskiert wird beim Zeichnen, nicht beim Speichern.
+            if (!state.privacyMode) {
+                SettingsSection("Letzter Abruf") {
+                    if (state.syncBusy) {
+                        Text("Abruf läuft …", style = MaterialTheme.typography.bodySmall)
+                    }
+                    state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    state.syncWarnings.forEach { warning ->
+                        Text(
+                            warning,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 if (!state.syncBusy) {
                     TextButton(onClick = onDismissSync) { Text("Meldung schließen") }
+                }
                 }
             }
         }
