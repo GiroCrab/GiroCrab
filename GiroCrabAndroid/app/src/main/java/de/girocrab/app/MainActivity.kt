@@ -584,10 +584,6 @@ fun GiroCrabRoot(
                         }
                     }
                 }
-                ,
-                )
-                    ,
-                    )
 
             },
             onBackToDemo = { if (lockPreview) lockPreview = false else vm.showDemo() },
