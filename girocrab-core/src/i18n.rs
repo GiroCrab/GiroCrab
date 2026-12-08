@@ -2172,6 +2172,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Buchung {0}" => "transaction {0}",
         "Beleg bereits vorhanden" => "Receipt already exists",
         "Dokument bereits vorhanden" => "Document already exists",
+        "Dokument bereits vorhanden: „{0}“ bei {1}" => "Document already exists: “{0}” in {1}",
         "Für diese Bank können keine Kontoauszüge abgerufen werden." => {
             "Statements cannot be fetched for this bank."
         }

@@ -1,6 +1,8 @@
 package de.girocrab.app.security
 
 import de.girocrab.app.model.BookingsPaging
+import de.girocrab.app.model.CategoryRole
+import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.VaultSnapshot
 import de.girocrab.app.model.VaultSnapshotMapper
 import java.io.File
@@ -34,6 +36,9 @@ import uniffi.girocrab_core.SepaTransferRequest as CoreTransferRequest
 import uniffi.girocrab_core.TransferOutcome as CoreTransferOutcome
 import uniffi.girocrab_core.TransferSession as CoreTransferSession
 import uniffi.girocrab_core.TransferStep as CoreTransferStep
+import uniffi.girocrab_core.SyncSession as CoreSyncSession
+import uniffi.girocrab_core.SyncStep as CoreSyncStep
+import uniffi.girocrab_core.SyncSummary as CoreSyncSummary
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -71,6 +76,15 @@ interface OwnVault : AutoCloseable {
      */
     fun addBankConnection(connector: String, displayName: String, loginName: String): Long =
         throw UnsupportedOperationException("addBankConnection läuft hier nicht über den Kern")
+
+    /**
+     * Legt einen Zugang mit Bankleitzahl an. Der Kern schlüsselt FinTS-Zugänge dann als
+     * `fints:<blz>` — zwei Banken mit demselben Anmeldenamen bleiben zwei Zugänge, und
+     * `begin_sync` findet über `ConnectorKind::fints_blz` die FinTS-URL des Instituts
+     * (#2660 review). Wer die Bankleitzahl nicht kennt, bleibt bei der Methode ohne sie.
+     */
+    fun addBankConnection(connector: String, displayName: String, loginName: String, bankCode: String): Long =
+        addBankConnection(connector, displayName, loginName)
 
     /** Entfernt einen Bankzugang samt seiner Konten (`delete_bank_connection`). */
     fun deleteBankConnection(connectionId: Long): Unit =
@@ -190,8 +204,54 @@ interface OwnVault : AutoCloseable {
      */
     fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun
 
+    /**
+     * Starts the bank fetch for one connection (`Vault::begin_sync`); [SyncRun] is the state machine
+     * that follows. `secret` is the banking PIN — an empty string means the PIN stored in the vault —
+     * and the core simulates the bank for a connection whose login is the magic `demo`, so the whole
+     * path is testable without a bank or a network.
+     */
+    fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun
+
+    /**
+     * Same fetch as [beginSync] for the background (Stufe 3, `Vault::begin_quiet_sync`): nothing in
+     * it may ask the user — the PostBox fetch stays out and the fetch itself asks for no TAN. A bank
+     * that still wants a code makes the session fail; the caller then says "manually fetch instead".
+     * Same [secret] rule as [beginSync]: empty means the PIN stored in the vault.
+     */
+    fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun
+
+    /**
+     * Same fetch as [beginSync] for a single account of its login (Stufe 3, `Vault::begin_account_sync`,
+     * the Apple client's „<Konto> abrufen"): only this account's balance and bookings are fetched and
+     * stored, the login's other accounts stay as they are. An account the bank does not know under
+     * its own ref (imported, not yet taken over) gets a full sync of the login instead — the core
+     * decides that, not the app.
+     */
+    fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun
+
     /** Löscht eine Kategorie samt Unterkategorien; ihre Buchungen werden unkategorisiert. */
     fun deleteCategory(categoryId: Long)
+
+    /**
+     * Die Einträge der Rollenauswahl einer Kategorie (#931), fertig beschriftet vom Kern
+     * (`category_role_choices`): „Wie übergeordnete Kategorie (aktuell: …)" bzw. „Standard (…)"
+     * zuerst, dann die sechs Rollen. Die Liste wird unverändert angezeigt.
+     */
+    fun categoryRoleChoices(
+        role: CategoryRole?,
+        inheritedRole: CategoryRole,
+        hasParent: Boolean,
+    ): List<CategoryRoleChoice> =
+        throw UnsupportedOperationException("categoryRoleChoices läuft hier nicht über den Kern")
+
+    /**
+     * Setzt die Rolle einer Kategorie (`Vault::set_category_role`); `null` heißt „von der
+     * übergeordneten Kategorie erben". Wer dieselbe Wahl erneut schickt, schreibt nichts — ein
+     * neuer Stempel machte eine nie gewählte Rolle zur Wahl (ADR 0003), deshalb prüft der Aufrufer
+     * gegen den gespeicherten Wert.
+     */
+    fun setCategoryRole(categoryId: Long, role: CategoryRole?): Unit =
+        throw UnsupportedOperationException("setCategoryRole läuft hier nicht über den Kern")
 }
 
 /**
@@ -232,6 +292,30 @@ class NativeVaultOpener {
     /** Path the app keeps its own vault at; `vaults/` is runtime data, never in the repository. */
     fun defaultVaultPath(filesDir: File): String =
         File(File(filesDir, "vaults"), "girocrab.sqlcipher").path
+
+    /**
+     * Frischer 32-Byte-Master-Schlüssel aus dem Kern (`generate_master_key`, FFI-exportiert) —
+     * der Weg, mit dem auch der Apple-Client seinen ersten Tresor anlegt: erster Unlock mit
+     * leerer Datei erzeugt Schlüssel und Tresor, ohne den Tresor-Manager.
+     *
+     * Es wird nichts gespeichert und nichts geöffnet: [VaultUnlocker] umwickelt den Schlüssel
+     * mit dem Cipher, den der biometrische Prompt authentifiziert hat ([VaultKeyStore.storeWrapped]),
+     * und öffnet dann die noch fehlende Datei.
+     */
+    fun generateMasterKey(): ByteArray {
+        val key = try {
+            uniffi.girocrab_core.generateMasterKey()
+        } catch (e: Throwable) {
+            throw IllegalStateException(
+                "Schlüsselerzeugung nicht möglich (${e.javaClass.simpleName}: ${e.message})",
+                e,
+            )
+        }
+        require(key.size == MASTER_KEY_BYTES) {
+            "master key must be $MASTER_KEY_BYTES bytes, was ${key.size}"
+        }
+        return key
+    }
 
     // --- reflection plumbing -------------------------------------------------------------
 
@@ -458,6 +542,19 @@ class NativeVaultOpener {
             callWith("addBankConnection", coreConnector(connector), displayName, loginName) as? Long
                 ?: throw IllegalStateException("addBankConnection did not return an id")
 
+        override fun addBankConnection(
+            connector: String,
+            displayName: String,
+            loginName: String,
+            bankCode: String,
+        ): Long = callWith(
+            "addBankConnectionWithBankCode",
+            coreConnector(connector),
+            bankCode,
+            displayName,
+            loginName,
+        ) as? Long ?: throw IllegalStateException("addBankConnectionWithBankCode did not return an id")
+
         override fun deleteBankConnection(connectionId: Long) {
             callWith("deleteBankConnection", connectionId)
         }
@@ -501,6 +598,26 @@ class NativeVaultOpener {
             callWith("deleteCategory", categoryId)
         }
 
+        override fun categoryRoleChoices(
+            role: CategoryRole?,
+            inheritedRole: CategoryRole,
+            hasParent: Boolean,
+        ): List<CategoryRoleChoice> = uniffi.girocrab_core.categoryRoleChoices(
+            role?.let { VaultSnapshotMapper.coreRole(it) },
+            VaultSnapshotMapper.coreRole(inheritedRole),
+            hasParent,
+        ).map { choice ->
+            CategoryRoleChoice(
+                role = choice.role?.let { VaultSnapshotMapper.role(it) },
+                label = choice.label,
+                selected = choice.selected,
+            )
+        }
+
+        override fun setCategoryRole(categoryId: Long, role: CategoryRole?) {
+            callWith("setCategoryRole", categoryId, role?.let { VaultSnapshotMapper.coreRole(it) })
+        }
+
         override fun beginTransfer(
             request: TransferRequest,
             secret: String,
@@ -522,6 +639,24 @@ class NativeVaultOpener {
             val session = callWith("beginTransfer", coreRequest, secret, demo)
                 ?: throw IllegalStateException("beginTransfer did not return a session")
             return CoreTransferRun(session as CoreTransferSession)
+        }
+
+        override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
+            val session = callWith("beginSync", connectionId, secret, demo)
+                ?: throw IllegalStateException("beginSync did not return a session")
+            return CoreSyncRun(session as CoreSyncSession)
+        }
+
+        override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
+            val session = callWith("beginQuietSync", connectionId, secret, demo)
+                ?: throw IllegalStateException("beginQuietSync did not return a session")
+            return CoreSyncRun(session as CoreSyncSession)
+        }
+
+        override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun {
+            val session = callWith("beginAccountSync", accountId, secret, demo)
+                ?: throw IllegalStateException("beginAccountSync did not return a session")
+            return CoreSyncRun(session as CoreSyncSession)
         }
 
         private fun callNoArgs(name: String): Any? = callWith(name)
@@ -563,6 +698,38 @@ class NativeVaultOpener {
         override suspend fun confirmPayee(): TransferStep = session.confirmPayee().toApp()
 
         override suspend fun cancel(): TransferCancel = session.cancel().toApp()
+
+        override fun close() {
+            // UniFFI objects implement AutoCloseable; older bindings only had `destroy`.
+            val close = runCatching { session.javaClass.getMethod("close") }.getOrNull()
+            if (close != null) {
+                invoke(close, session)
+            } else {
+                runCatching { session.javaClass.getMethod("destroy").invoke(session) }
+                    .getOrElse { throw it.cause ?: it }
+            }
+        }
+    }
+
+    /**
+     * The generated session behind [SyncRun]. Same split as [CoreTransferRun]: the step methods are
+     * `suspend` and run on the typed session, only the vault itself is reached by reflection.
+     */
+    private class CoreSyncRun(private val session: CoreSyncSession) : SyncRun {
+
+        override fun isFetching(): Boolean = session.isFetching()
+
+        override suspend fun start(): SyncStep = session.start().toApp()
+
+        override suspend fun submitCode(code: String): SyncStep = session.submitCode(code).toApp()
+
+        override suspend fun poll(): SyncStep = session.poll().toApp()
+
+        override suspend fun skip(): SyncStep = session.skip().toApp()
+
+        override suspend fun cancel() {
+            session.cancel()
+        }
 
         override fun close() {
             // UniFFI objects implement AutoCloseable; older bindings only had `destroy`.
@@ -651,3 +818,27 @@ private fun CoreCancelOutcome.toApp(): TransferCancel = when (this) {
     is CoreCancelOutcome.CancellationUnknown -> TransferCancel.Unknown(reason)
     is CoreCancelOutcome.CancellationFailed -> TransferCancel.Failed(reason)
 }
+
+// --- core sync types → app types ------------------------------------------------------------
+
+private fun CoreSyncStep.toApp(): SyncStep = when (this) {
+    is CoreSyncStep.NeedsChallenge -> SyncStep.NeedsChallenge(challenge.toApp())
+    is CoreSyncStep.StillWaiting -> SyncStep.StillWaiting(challenge.toApp())
+    is CoreSyncStep.Finished -> SyncStep.Finished(summary.toApp())
+}
+
+private fun CoreSyncSummary.toApp(): SyncSummary = SyncSummary(
+    accountsUpdated = accountsUpdated.toInt(),
+    transactionsImported = transactionsImported.toInt(),
+    transactionsCategorized = transactionsCategorized.toInt(),
+    transactionsSkippedArchived = transactionsSkippedArchived.toInt(),
+    documentsImported = documentsImported.toInt(),
+    securityTransactions = securityTransactions.toInt(),
+    holdings = holdings.toInt(),
+    newAccounts = newAccounts,
+    revokedAccounts = revokedAccounts,
+    postboxDocuments = postboxDocuments?.toInt(),
+    warnings = warnings,
+    hints = hints,
+    historyIncomplete = historyIncomplete,
+)

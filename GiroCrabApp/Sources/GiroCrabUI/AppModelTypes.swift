@@ -728,14 +728,34 @@ struct CategoryNode: Identifiable, Hashable {
     let category: GiroCrabCore.Category
     var children: [CategoryNode]?
     var id: Int64 { category.id }
+
+    /// This node and every descendant that has sub-categories (ids that can expand).
+    var branchIDs: [Int64] {
+        guard let children, !children.isEmpty else { return [] }
+        return [id] + children.flatMap(\.branchIDs)
+    }
 }
 
 extension Array where Element == CategoryNode {
+    /// Every node in the tree that has sub-categories (ids that can expand).
+    var allBranchIDs: [Int64] {
+        flatMap(\.branchIDs)
+    }
+
     /// Depth-first lookup of a node anywhere in the tree.
     func node(_ id: Int64) -> CategoryNode? {
         for n in self {
             if n.id == id { return n }
             if let hit = n.children?.node(id) { return hit }
+        }
+        return nil
+    }
+
+    /// Tree depth (0 = top-level) of `id`, or `nil` if absent.
+    func depth(of id: Int64, current: Int = 0) -> Int? {
+        for n in self {
+            if n.id == id { return current }
+            if let hit = n.children?.depth(of: id, current: current + 1) { return hit }
         }
         return nil
     }

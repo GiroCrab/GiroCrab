@@ -6,6 +6,7 @@ const vm = require('node:vm');
 const source = readFileSync(new URL('../GiroCrabApp/Sources/GiroCrabUI/UnionInvestmentUI.swift', `file://${__filename}`), 'utf8');
 const hook = source.match(/static let hook = #"""\n([\s\S]*?)\n    """#/)[1];
 const api = 'https://service.meindepot.union-investment.de';
+const postboxApi = 'https://service-prod-cluster.meindepot.union-investment.de';
 const pageOrigin = 'https://anlegen.meindepot.union-investment.de';
 const response = (data, status=200) => ({ok: status >= 200 && status < 300, status, json: async () => data,
   arrayBuffer: async () => Uint8Array.from(Buffer.from(data)).buffer});
@@ -29,21 +30,23 @@ function server(calls, masters=1) {
   return async (url, options={}) => {
     calls.push({url, options});
     const u = new URL(url), path = u.pathname;
+    // the mailbox answers only on its own host
+    if (path.startsWith('/postbox') !== (u.origin === postboxApi)) throw new TypeError('Load failed');
     if (path.endsWith('/depot/list/master-deposits')) return response({masterDeposits:Array.from({length:masters}, () => ({
       daskaStammdepotNr:'123456789', depotOwnerDisplayName:'Test Owner', depotTypeDisplayName:'UnionDepot',
       depotValue:{currency:'EUR', value:250}, links:{baseUrl:'DO NOT EXPORT'}}))});
     if (path.endsWith('/depot/anlageziel')) return response([
       goal('DE0000000001', 'Test Fonds A', 2.5, 40, 100, 10), goal('DE0000000002', 'Test Fonds B', 10, 15, 150, -3)]);
-    if (path === '/postbox/depots') return response([{daskaStammdepotNr:'123456789', depotIndex:0, anzeigeName:'DO NOT EXPORT'}]);
-    if (path === '/postbox') {
+    if (path === '/postbox-functional-service/depots') return response([{daskaStammdepotNr:'123456789', depotIndex:0, anzeigeName:'DO NOT EXPORT'}]);
+    if (path === '/postbox-functional-service') {
       const offset = Number(u.searchParams.get('offset'));
       const message = n => ({id:String(1000000000 + n), depotIndex:0, attachmentId:'1', downloadable:true, customerUpload:false, seen:true,
-        sentDate:'2026-10-01T08:30:00', subject:'Test statement ' + n, attachmentHref:'/postbox/depot/0/message/' + (1000000000 + n) + '/attachment/1', href:'DO NOT EXPORT'});
+        sentDate:'2026-10-01T08:30:00', subject:'Test statement ' + n, attachmentHref:'/postbox-functional-service/depot/0/message/' + (1000000000 + n) + '/attachment/1', href:'DO NOT EXPORT'});
       const all = Array.from({length:45}, (_, n) => message(n));
       all[3].customerUpload = true; all[4].downloadable = false;
       return response({folder:'INBOX', offset, total:all.length, status:'OK', messages:all.slice(offset, offset + 20)});
     }
-    if (/^\/postbox\/depot\/0\/message\/\d+\/attachment\/1$/.test(path)) return response(path.endsWith('9/attachment/1') ? '<html>login</html>' : '%PDF-1.7 synthetic');
+    if (/^\/postbox-functional-service\/depot\/0\/message\/\d+\/attachment\/1$/.test(path)) return response(path.endsWith('9/attachment/1') ? '<html>login</html>' : '%PDF-1.7 synthetic');
     if (path.endsWith('/customer')) return response({email:'DO NOT EXPORT'});
     throw new Error('Unexpected request ' + url);
   };
@@ -114,26 +117,26 @@ test('mailbox: pages through the inbox, skips uploads, and only returns real PDF
   assert.equal(docs.length, 43); // 45 messages, one own upload and one not downloadable
   assert.deepEqual(Object.keys(docs[0]).sort(), ['attachmentId', 'depotNumber', 'id', 'path', 'sentDate', 'subject']);
   assert.equal(docs[0].depotNumber, '123456789');
-  const pages = calls.filter(c => new URL(c.url).pathname === '/postbox').map(c => new URL(c.url).searchParams);
+  const pages = calls.filter(c => new URL(c.url).pathname === '/postbox-functional-service').map(c => new URL(c.url).searchParams);
   assert.deepEqual(pages.map(p => [p.get('offset'), p.get('refresh'), p.get('folder'), p.get('maxResults')]),
     [['0','true','INBOX','20'], ['20','false','INBOX','20'], ['40','false','INBOX','20']]);
   assert(!JSON.stringify(docs).includes('DO NOT EXPORT'));
   const pdf = await w.__gcUnion.pdf(docs[0].path);
   assert(Buffer.from(pdf, 'base64').toString().startsWith('%PDF-'));
-  await assert.rejects(w.__gcUnion.pdf('/postbox/depot/0/message/1000000009/attachment/1'), /kein PDF/);
+  await assert.rejects(w.__gcUnion.pdf('/postbox-functional-service/depot/0/message/1000000009/attachment/1'), /kein PDF/);
   await assert.rejects(w.__gcUnion.pdf('/customer-functional-service/customer'), /Ungültiger Dokumentpfad/);
-  await assert.rejects(w.__gcUnion.pdf('/postbox/depot/0/message/1/attachment/1/../../x'), /Ungültiger Dokumentpfad/);
+  await assert.rejects(w.__gcUnion.pdf('/postbox-functional-service/depot/0/message/1/attachment/1/../../x'), /Ungültiger Dokumentpfad/);
 });
 
 test('mailbox: unexpected messages are summarized by shape, without ids or depot numbers', async () => {
   const base = server([]);
   const odd = (n, extra) => ({id:String(2000000000 + n), depotIndex:0, attachmentId:'1', downloadable:true, customerUpload:false,
-    sentDate:'2026-01-01T00:00:00', subject:'DO NOT EXPORT', attachmentHref:'/postbox/depot/0/message/' + (2000000000 + n) + '/attachment/1', ...extra});
+    sentDate:'2026-01-01T00:00:00', subject:'DO NOT EXPORT', attachmentHref:'/postbox-functional-service/depot/0/message/' + (2000000000 + n) + '/attachment/1', ...extra});
   const w = page(async (url, options) => {
     const u = new URL(url);
-    if (u.pathname === '/postbox')
+    if (u.pathname === '/postbox-functional-service')
       return response({folder:'INBOX', offset:0, total:4, status:'OK', messages:[odd(1, {attachmentHref:undefined}), odd(2, {depotIndex:7,
-        attachmentHref:'/postbox/depot/7/message/2000000002/attachment/1'}), odd(3, {attachmentHref:'/postbox/archive/2000000003/pdf'}), odd(4)]});
+        attachmentHref:'/postbox-functional-service/depot/7/message/2000000002/attachment/1'}), odd(3, {attachmentHref:'/postbox-functional-service/archive/2000000003/pdf'}), odd(4)]});
     return base(url, options);
   });
   await authenticate(w);
@@ -141,7 +144,7 @@ test('mailbox: unexpected messages are summarized by shape, without ids or depot
     assert.match(e.message, /Unbekanntes Postbox-Format/);
     assert.match(e.message, /1× ohne Anhangspfad/);
     assert.match(e.message, /1× Depotindex 7 unbekannt/);
-    assert.match(e.message, /1× Pfad \/postbox\/archive\/#\/pdf/);
+    assert.match(e.message, /1× Pfad \/postbox-functional-service\/archive\/#\/pdf/);
     assert(!/\d{6,}|DO NOT EXPORT/.test(e.message));
     return true;
   });
@@ -149,10 +152,10 @@ test('mailbox: unexpected messages are summarized by shape, without ids or depot
 
 test('mailbox: letters to the depot owner are listed with their own scope and can be downloaded', async () => {
   const base = server([]);
-  const path = '/postbox/user/depotowner/1/message/2000000001/attachment/1';
+  const path = '/postbox-functional-service/user/depotowner/1/message/2000000001/attachment/1';
   const w = page(async (url, options) => {
     const u = new URL(url);
-    if (u.pathname === '/postbox')
+    if (u.pathname === '/postbox-functional-service')
       return response({folder:'INBOX', offset:0, total:1, status:'OK', messages:[{id:'2000000001', depotIndex:0, attachmentId:'1', downloadable:true,
         customerUpload:false, sentDate:'2026-01-01T00:00:00', subject:'Test letter', attachmentHref:path}]});
     if (u.pathname === path) return response('%PDF-1.7 synthetic');
@@ -167,8 +170,8 @@ test('mailbox: letters to the depot owner are listed with their own scope and ca
 test('mailbox: messages without subject are kept; messages without a valid date are reported', async () => {
   const base = server([]);
   const msg = (n, extra) => ({id:String(3000000000 + n), depotIndex:0, attachmentId:'1', downloadable:true, customerUpload:false,
-    sentDate:'2026-01-01T00:00:00', subject:'x', attachmentHref:'/postbox/depot/0/message/' + (3000000000 + n) + '/attachment/1', ...extra});
-  const make = messages => page(async (url, options) => new URL(url).pathname === '/postbox'
+    sentDate:'2026-01-01T00:00:00', subject:'x', attachmentHref:'/postbox-functional-service/depot/0/message/' + (3000000000 + n) + '/attachment/1', ...extra});
+  const make = messages => page(async (url, options) => new URL(url).pathname === '/postbox-functional-service'
     ? response({folder:'INBOX', offset:0, total:messages.length, status:'OK', messages}) : base(url, options));
   const w = make([msg(1, {subject:null}), msg(2, {subject:undefined}), msg(3, {subject:''})]);
   await authenticate(w);
@@ -182,14 +185,24 @@ test('mailbox: messages without subject are kept; messages without a valid date 
 test('mailbox: a list that stops before the announced total is an error, not a silent cut-off', async () => {
   const base = server([]);
   const msg = n => ({id:String(4000000000 + n), depotIndex:0, attachmentId:'1', downloadable:true, customerUpload:false, sentDate:'2026-01-01T00:00:00',
-    subject:'x', attachmentHref:'/postbox/depot/0/message/' + (4000000000 + n) + '/attachment/1'});
+    subject:'x', attachmentHref:'/postbox-functional-service/depot/0/message/' + (4000000000 + n) + '/attachment/1'});
   const w = page(async (url, options) => {
     const u = new URL(url);
-    if (u.pathname !== '/postbox') return base(url, options);
+    if (u.pathname !== '/postbox-functional-service') return base(url, options);
     const offset = Number(u.searchParams.get('offset'));
     // announces 150 messages but never serves more than 100
     return response({folder:'INBOX', offset, total:150, status:'OK', messages:offset < 100 ? Array.from({length:20}, (_, i) => msg(offset + i)) : []});
   });
   await authenticate(w);
   await assert.rejects(w.__gcUnion.documents(), /Postbox unvollständig \(100 von 150 Nachrichten\)/);
+});
+
+test('a request WebKit cannot load names its path, without ids or query', async () => {
+  const base = server([]);
+  const w = page(async (url, options) => {
+    if (new URL(url).origin === postboxApi) throw new TypeError('Load failed');
+    return base(url, options);
+  });
+  await authenticate(w);
+  await assert.rejects(w.__gcUnion.documents(), /Anfrage \/postbox-functional-service\/depots gescheitert \(TypeError\)/);
 });

@@ -117,6 +117,8 @@
 //! - 61: sync stamp for an IBAN the user entered (#2607): `accounts.iban_ms`; 0 = the IBAN
 //!   came from the bank or import (or there is none), so only a typed one travels.
 //!
+//! - 62: last bank-reported account balance and its retrieval time (#2602).
+//!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
 //! `cargo run -p girocrab-core --example make_fixture_vault` and commit the
@@ -193,6 +195,7 @@ const STEPS: &[Step] = &[
     Step::Sql(crate::loans::conditions::SCHEMA), // 59 (#2247)
     Step::Hook(account_available_credit), // 60 (#2626)
     Step::Hook(account_iban_stamp), // 61 (#2607)
+    Step::Sql(crate::bank_balance::SCHEMA), // 62 (#2602)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1477,7 +1480,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 61);
+        assert_eq!(SCHEMA_VERSION, 62);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
