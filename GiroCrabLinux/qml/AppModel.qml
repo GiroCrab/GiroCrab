@@ -2008,7 +2008,7 @@ QtObject {
             if (n !== null) { const ids = {}; ids[n] = true; selectedBookingIDs = ids; selectedBookingID = n }
             return
         }
-        const list = sidebarSelection === "newBookings" ? newBookingSections().flatMap(s => s.bookings) : bookings
+        const list = sidebarSelection === "newBookings" ? [].concat(...newBookingSections().map(s => s.bookings)) : bookings
         if (!list.length) return
         const i = list.findIndex(b => b.id === selectedBookingID)
         const j = Math.max(0, Math.min(list.length - 1, i + delta))
@@ -4708,7 +4708,7 @@ QtObject {
             if (prefix[prefix.length - 1] !== " ") remaining--
             prefix = prefix.slice(0, -1)
         }
-        return { iban: grouped, ibanPrefix: prefix.trimEnd(), endCharacters: compact.slice(-4), amount: Fmt.money(cents) }
+        return { iban: grouped, ibanPrefix: prefix.replace(/\s+$/, ""), endCharacters: compact.slice(-4), amount: Fmt.money(cents) }
     }
     /// Name check (Verification of Payee) awaiting the user's decision: { connection, check, busy }.
     property var payeeCheck: null
