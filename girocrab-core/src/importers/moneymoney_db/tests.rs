@@ -2644,16 +2644,8 @@ fn amazon_visa_deleted_then_reimported_is_adopted_by_the_fetch() {
     // the MoneyMoney database is imported again and the card is fetched. The
     // import revives the soft-deleted account (its bookings with their tags
     // come back); the fetch must take it over, not add a second card.
-    let extra = "
-INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, systemid, local_storage) VALUES
-  (20, 'DE', '50034200', 'card-login', '', 'GEHEIM-20', 'Openbank', 'SYS', 'LS');
-INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) VALUES
-  (20, 20, '', '50034200', 0, 'DE12 5003 4200 0000 0000 01', 'EUR', 'Amazon Visa', 'Max Mustermann', 0, 3, 20, 0, 1, 'GEHEIM');
-INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, pn, eref, mref, cred, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
-  (50, 20, '', '50034200', -42.5, 'EUR', 1772884800, 1772884800, '', '', '', '', '', 1, 'KARTENZAHLUNG', 'Einkauf Lampe', 'Kaufhaus Muster', 0, 0, 0, 4);
-";
     let v = vault();
-    let path = fake_db_with(false, extra);
+    let path = fake_db_with(false, AMAZON_VISA_DB);
     let p = v
         .preview_moneymoney_database(path.clone(), PW.into(), None)
         .unwrap();
@@ -2735,32 +2727,8 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
 
     // the real store_fetch path: the portal fetch reports the account under its
     // own ref without IBAN and number — the card must not end up twice
-    let fetch = crate::connectors::FetchResult {
-        accounts: vec![crate::connectors::RemoteAccount {
-            external_ref: "portal-amazon-visa-1".into(),
-            name: "Amazon Visa".into(),
-            owner: String::new(),
-            iban: String::new(),
-            account_number: String::new(),
-            currency: "EUR".into(),
-            kind: AccountKind::CreditCard,
-            balance_cents: -4250,
-            balance_date: "2026-07-04".into(),
-        }],
-        transactions: vec![crate::connectors::RemoteTransaction {
-            account_ref: "portal-amazon-visa-1".into(),
-            external_id: String::new(),
-            booking_date: "2026-03-07".into(),
-            value_date: "2026-03-07".into(),
-            amount_cents: -4250,
-            currency: "EUR".into(),
-            counterparty: "Kaufhaus Muster".into(),
-            booking_text: "KARTENZAHLUNG Einkauf Lampe".into(),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    crate::connectors::store_fetch(&v, ConnectorKind::AmazonVisa, conn.id, fetch).unwrap();
+    crate::connectors::store_fetch(&v, ConnectorKind::AmazonVisa, conn.id, amazon_visa_fetch(1))
+        .unwrap();
     let cards: Vec<crate::models::Account> = v
         .list_accounts()
         .unwrap()
@@ -2777,14 +2745,9 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
     );
 }
 
-#[test]
-fn amazon_visa_adopted_then_deleted_then_reimported_is_not_duplicated() {
-    // The user flow one step earlier: the card was already fetched once (the
-    // fetch took it over, its reference is the portal's), then archived and
-    // deleted (the connection goes with it), then the MoneyMoney database is
-    // imported again and the card is fetched. Neither the import nor the fetch
-    // may end up with a second card.
-    let extra = "
+/// The MoneyMoney rows of the Amazon-Visa card (Openbank, BIC 50034200): the
+/// account with its IBAN and one booking.
+const AMAZON_VISA_DB: &str = "
 INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, systemid, local_storage) VALUES
   (20, 'DE', '50034200', 'card-login', '', 'GEHEIM-20', 'Openbank', 'SYS', 'LS');
 INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) VALUES
@@ -2792,24 +2755,11 @@ INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, curre
 INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, pn, eref, mref, cred, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
   (50, 20, '', '50034200', -42.5, 'EUR', 1772884800, 1772884800, '', '', '', '', '', 1, 'KARTENZAHLUNG', 'Einkauf Lampe', 'Kaufhaus Muster', 0, 0, 0, 4);
 ";
-    let v = vault();
-    let path = fake_db_with(false, extra);
-    let p = v
-        .preview_moneymoney_database(path.clone(), PW.into(), None)
-        .unwrap();
-    v.import_moneymoney_database(path.clone(), PW.into(), options_from(&p, true))
-        .unwrap();
-    let conn = v
-        .list_bank_connections()
-        .unwrap()
-        .into_iter()
-        .find(|c| c.connector == ConnectorKind::AmazonVisa)
-        .unwrap();
-    let card = account_by_name(&v, "Amazon Visa");
 
-    // first fetch: the portal takes the imported card over (its reference
-    // becomes the portal's, like after the user's successful fetch)
-    let fetch = |ref_id: i64| crate::connectors::FetchResult {
+/// The portal fetch of the test card: one credit card without IBAN or number,
+/// one booking matching the imported one (same day, amount, counterparty).
+fn amazon_visa_fetch(ref_id: i64) -> crate::connectors::FetchResult {
+    crate::connectors::FetchResult {
         accounts: vec![crate::connectors::RemoteAccount {
             external_ref: format!("portal-amazon-visa-{ref_id}"),
             name: "Amazon Visa".into(),
@@ -2832,8 +2782,71 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
             ..Default::default()
         }],
         ..Default::default()
-    };
-    crate::connectors::store_fetch(&v, ConnectorKind::AmazonVisa, conn.id, fetch(conn.id)).unwrap();
+    }
+}
+
+/// A vault in the state after the user deleted a fetched card as the last
+/// account of its login: the login is soft-deleted with it, the card carries
+/// the connector's reference. `with_import_fp`: its booking keeps the import
+/// fingerprint (proof it was once an imported account) or not (a card GiroCrab
+/// set up and fetched itself). Returns the deleted account's id.
+fn deleted_taken_over_card(v: &Vault, with_import_fp: bool) -> i64 {
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO bank_connections(connector, display_name, login_name, deleted_ms)
+         VALUES ('enablebanking:amazonvisa', 'Openbank', 'card-login', 1)",
+        [],
+    )
+    .unwrap();
+    let login = db.last_insert_rowid();
+    let gid = Vault::ensure_group(&db, "Kreditkarten", "creditcard", 2).unwrap();
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, iban, currency, kind, balance_cents, deleted_ms, include_in_total)
+         VALUES (?1, ?2, 'portal-amazon-visa-9', 'Amazon Visa', 'Openbank', 'DE12 5003 4200 0000 0000 01', 'EUR', 'creditcard', -4250, 1, 1)",
+        rusqlite::params![login, gid],
+    )
+    .unwrap();
+    let id = db.last_insert_rowid();
+    db.execute(
+        "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose, import_fp)
+         VALUES (?1, 'c2a902142c1edb81a', '2026-03-07', -4250, 'Kaufhaus Muster', 'Einkauf Lampe', ?2)",
+        rusqlite::params![id, if with_import_fp { "1f2e3d4c" } else { "" }],
+    )
+    .unwrap();
+    id
+}
+
+#[test]
+fn amazon_visa_adopted_then_deleted_then_reimported_is_not_duplicated() {
+    // The user flow one step earlier: the card was already fetched once (the
+    // fetch took it over, its reference is the portal's), then archived and
+    // deleted (the connection goes with it), then the MoneyMoney database is
+    // imported again and the card is fetched. Neither the import nor the fetch
+    // may end up with a second card.
+    let v = vault();
+    let path = fake_db_with(false, AMAZON_VISA_DB);
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    v.import_moneymoney_database(path.clone(), PW.into(), options_from(&p, true))
+        .unwrap();
+    let conn = v
+        .list_bank_connections()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.connector == ConnectorKind::AmazonVisa)
+        .unwrap();
+    let card = account_by_name(&v, "Amazon Visa");
+
+    // first fetch: the portal takes the imported card over (its reference
+    // becomes the portal's, like after the user's successful fetch)
+    crate::connectors::store_fetch(
+        &v,
+        ConnectorKind::AmazonVisa,
+        conn.id,
+        amazon_visa_fetch(conn.id),
+    )
+    .unwrap();
     assert_eq!(bookings(&v, card.id).len(), 1, "fetch adopted the booking");
 
     // archived, then deleted: as the last account, the connection goes too
@@ -2857,7 +2870,13 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
     assert_eq!(bookings(&v, revived.id).len(), 1, "bookings back");
 
     // the fetch again: the card must not end up twice
-    crate::connectors::store_fetch(&v, ConnectorKind::AmazonVisa, conn.id, fetch(conn.id)).unwrap();
+    crate::connectors::store_fetch(
+        &v,
+        ConnectorKind::AmazonVisa,
+        conn.id,
+        amazon_visa_fetch(conn.id),
+    )
+    .unwrap();
     let cards: Vec<crate::models::Account> = v
         .list_accounts()
         .unwrap()
@@ -2866,6 +2885,115 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
         .collect();
     assert_eq!(cards.len(), 1, "one card, not a twin");
     assert_eq!(bookings(&v, cards[0].id).len(), 1, "one booking, not two");
+}
+
+#[test]
+fn a_live_account_with_the_same_iban_beats_the_deleted_twin() {
+    // The deleted card is only revived when no live account carries the IBAN:
+    // the IBAN matching keeps deciding for the live one, as before.
+    let v = vault();
+    let path = fake_db_with(false, AMAZON_VISA_DB);
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    v.import_moneymoney_database(path.clone(), PW.into(), options_from(&p, true))
+        .unwrap();
+    let conn = v
+        .list_bank_connections()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.connector == ConnectorKind::AmazonVisa)
+        .unwrap();
+    let card = account_by_name(&v, "Amazon Visa");
+    crate::connectors::store_fetch(
+        &v,
+        ConnectorKind::AmazonVisa,
+        conn.id,
+        amazon_visa_fetch(conn.id),
+    )
+    .unwrap();
+    v.set_account_archived(card.id, true).unwrap();
+    v.delete_account(card.id).unwrap();
+    // a live account with the same IBAN (imported since, never deleted)
+    let live = {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, owner, iban, account_number, currency, kind, balance_cents, balance_date, sf_symbol, sort_order, created_ms, include_in_total)
+             SELECT NULL, group_id, 'moneymoney-db:99:abc', name, bank_name, owner, iban, account_number, currency, kind, 0, '', sf_symbol, sort_order + 1, created_ms, 1
+               FROM accounts WHERE id = ?1",
+            [card.id],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    let p = v
+        .preview_moneymoney_database(path, PW.into(), None)
+        .unwrap();
+    let target = p
+        .accounts
+        .iter()
+        .find(|a| a.name == "Amazon Visa")
+        .unwrap()
+        .existing_account_id;
+    assert_eq!(target, Some(live), "the live account is the target");
+}
+
+#[test]
+fn two_moneymoney_accounts_with_one_iban_do_not_share_the_deleted_account() {
+    // #94: two MoneyMoney accounts with one IBAN (a closed and an open card)
+    // cannot be told apart: neither revives the deleted account, the user
+    // decides where each one goes.
+    let v = vault();
+    let deleted = deleted_taken_over_card(&v, true);
+    let second = "
+INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) VALUES
+  (21, 20, '', '50034200', 0, 'DE12 5003 4200 0000 0000 01', 'EUR', 'Amazon Visa Alt', 'Max Mustermann', 0, 3, 21, 0, 1, 'GEHEIM');
+";
+    let path = fake_db_with(false, &format!("{AMAZON_VISA_DB}{second}"));
+    let p = v
+        .preview_moneymoney_database(path, PW.into(), None)
+        .unwrap();
+    for a in p.accounts.iter().filter(|a| a.name.contains("Amazon")) {
+        assert_ne!(
+            a.existing_account_id,
+            Some(deleted),
+            "the deleted account is not auto-assigned"
+        );
+    }
+}
+
+#[test]
+fn an_account_girocrab_set_up_itself_is_not_revived_by_the_import() {
+    // A card set up and fetched in GiroCrab (no imported bookings) that the
+    // user deleted stays deleted: the import adds a fresh account instead of
+    // bringing the deleted one back with its old bookings.
+    let v = vault();
+    let deleted = deleted_taken_over_card(&v, false);
+    let path = fake_db_with(false, AMAZON_VISA_DB);
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    let target = p
+        .accounts
+        .iter()
+        .find(|a| a.name == "Amazon Visa")
+        .unwrap()
+        .existing_account_id;
+    assert_ne!(target, Some(deleted), "no revival without provenance");
+    v.import_moneymoney_database(path, PW.into(), options_from(&p, true))
+        .unwrap();
+    let fresh = account_by_name(&v, "Amazon Visa");
+    assert_ne!(fresh.id, deleted, "a fresh account, not the deleted one");
+    let still_deleted: bool = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT deleted_ms IS NOT NULL FROM accounts WHERE id = ?1",
+            [deleted],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(still_deleted, "the deleted card stays deleted");
 }
 
 #[test]

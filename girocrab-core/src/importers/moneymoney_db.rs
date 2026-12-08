@@ -2567,35 +2567,66 @@ fn into_split(row: &mut MmRow, parts: Vec<MmRow>) -> Result<(), Vec<MmRow>> {
 /// The account an earlier import of `a` created (soft-deleted ones too: the import revives
 /// them), or the bank account a twin of it was folded into: where a target of `None` goes.
 fn reused_account(conn: &Connection, a: &SrcAccount) -> CoreResult<Option<i64>> {
-    let ext = own_ref(conn, a)?;
-    if let Some(id) = reused_by_ref(conn, &ext)? {
-        return Ok(Some(id));
-    }
-    taken_over_deleted(conn, a)
+    reused_by_ref(conn, &own_ref(conn, a)?)
 }
 
 /// The account a fetch took the earlier import's `a` over into, deleted since:
 /// the fetch renamed it (the connector's reference no longer names it), so the
 /// reference does not find it and the import would add a second account — one
 /// the next fetch then revives next to it (its twin with the old bookings).
-/// Its login is gone too (the account was deleted as the last one of it): that
-/// is what makes the next fetch revive it, and what keeps an unrelated deleted
-/// account from being found by its IBAN alone (#1993). Several fits no guess.
-/// Without an IBAN (a card MoneyMoney has no IBAN for) the takeover stays
-/// unrecognized: `card_taken_over_from` finds those while they are live, by the
-/// number the import stored.
-fn taken_over_deleted(conn: &Connection, a: &SrcAccount) -> CoreResult<Option<i64>> {
+/// Narrow on purpose:
+/// - its login is gone too (deleted as the last account of it): that is what
+///   makes the next fetch revive it, and what keeps an unrelated deleted
+///   account from being found by its IBAN alone (#1993);
+/// - the bookings it kept carry an import fingerprint (`import_fp`): only
+///   proof that this was once the import's account — a login set up in
+///   GiroCrab and fetched there never was (it survives a fetch adopting a
+///   booking, which renames its external id; an account without imported
+///   bookings stays unrecognized);
+/// - no live account shares the IBAN: that one stays the target of the IBAN
+///   matching, as before this fallback existed;
+/// - one MoneyMoney account only carries the IBAN: several (a closed and an
+///   open one, #94) cannot be told apart, none of them revives it.
+///
+/// Several vault accounts still fit no guess. Without an IBAN (a card
+/// MoneyMoney has no IBAN for) the takeover stays unrecognized:
+/// `card_taken_over_from` finds those while they are live, by the number the
+/// import stored.
+fn taken_over_deleted(conn: &Connection, src: &Source, a: &SrcAccount) -> CoreResult<Option<i64>> {
     let iban = normalize_iban(&a.iban);
     if iban.is_empty() {
         return Ok(None);
     }
     let currency = a.currency.trim().to_uppercase();
+    let competitors = src
+        .accounts
+        .iter()
+        .filter(|x| {
+            normalize_iban(&x.iban) == iban
+                && (x.currency.trim().to_uppercase() == currency || currency.is_empty())
+        })
+        .count();
+    if competitors != 1 {
+        return Ok(None);
+    }
+    let live: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE deleted_ms IS NULL
+            AND upper(replace(IFNULL(iban, ''), ' ', '')) = ?1
+            AND upper(IFNULL(currency, '')) IN ('', ?2))",
+        params![iban, currency],
+        |r| r.get(0),
+    )?;
+    if live {
+        return Ok(None);
+    }
     let mut st = conn.prepare(
         "SELECT id FROM accounts
           WHERE deleted_ms IS NOT NULL AND external_ref NOT LIKE 'moneymoney-db:%'
             AND upper(replace(IFNULL(iban, ''), ' ', '')) = ?1
             AND upper(IFNULL(currency, '')) IN ('', ?2)
             AND connection_id IN (SELECT id FROM bank_connections WHERE deleted_ms IS NOT NULL)
+            AND EXISTS (SELECT 1 FROM transactions t WHERE t.account_id = accounts.id
+                        AND t.import_fp != '')
           ORDER BY id LIMIT 2",
     )?;
     let ids: Vec<i64> = st
@@ -2663,6 +2694,22 @@ fn find_existing_accounts(
                 r.get(0)
             })?;
             claimed.insert(id);
+            out.insert(a.id, (id, name));
+        }
+    }
+    // The account a fetch took over, deleted since (`taken_over_deleted`): a
+    // claim like a reference match, so two MoneyMoney accounts never share it
+    // and the IBAN matching below still sees what is left.
+    for a in accounts {
+        if out.contains_key(&a.id) {
+            continue;
+        }
+        if let Some(id) = taken_over_deleted(conn, src, a)?
+            && claimed.insert(id)
+        {
+            let name = conn.query_row("SELECT name FROM accounts WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })?;
             out.insert(a.id, (id, name));
         }
     }
@@ -4311,10 +4358,10 @@ impl ImportCtx<'_> {
         let target = match choice.target_account_id {
             Some(id) => Some(id),
             // revived below when it was deleted
-            None => reused_account(conn, a)?,
+            None => reused_account(conn, a)?.or(taken_over_deleted(conn, src, a)?),
         };
         let taken_over = match target {
-            Some(id) => taken_over_deleted(conn, a)? == Some(id),
+            Some(id) => taken_over_deleted(conn, src, a)? == Some(id),
             None => false,
         };
         if let Some(id) = target {
