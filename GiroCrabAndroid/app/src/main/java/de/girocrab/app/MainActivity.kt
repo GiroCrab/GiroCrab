@@ -23,7 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import de.girocrab.app.model.BankAccess
+import de.girocrab.app.ui.screens.BankAccess
 import de.girocrab.app.model.Booking
 import de.girocrab.app.ui.screens.AccountsAndWealthScreen
 import de.girocrab.app.ui.screens.AccountsBadges

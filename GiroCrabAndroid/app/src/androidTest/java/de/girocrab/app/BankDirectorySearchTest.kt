@@ -1,6 +1,6 @@
 package de.girocrab.app
 
-import de.girocrab.app.model.BankAccess
+import de.girocrab.app.ui.screens.BankAccess
 import de.girocrab.app.ui.screens.directoryRowWays
 import de.girocrab.app.ui.screens.pickerAdmits
 import org.junit.Assert.assertEquals
