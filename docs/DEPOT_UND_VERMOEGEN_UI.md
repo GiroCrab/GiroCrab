@@ -145,6 +145,18 @@ Regel für plattformübergreifende Änderungen: iOS-Anpassungen dürfen auf macO
 Funktionen verstecken noch Touch-Abstände einführen. Entscheidungen laufen über die **verfügbare Breite**
 (`wide`-Schwellen mal `textScale`), nur Interaktionen (Hover vs. Tippen, Menü vs. Segment) über `#if os(...)`.
 
+## Datenlage (`DepotHistoryCoverageSheet`)
+
+Sheet „Datenlage …“ (nur macOS, ein Diagnosewerkzeug für den Desktop; `.capturableSheet`), erreichbar über die Aktionszeile des Depotkopfs (`DepotDetailView`) und über den
+Titelbereich von Vermögen › Wertpapiere (`WealthView`, alle Depots). Es zeigt je Depot (aufklappbar, bei einem Depot
+offen): den Depotwert je Quelle (Abruf, Import, zusammen) als Mini-Zeitstrahl, Lücken als Liste, die Positionen im
+Bestand, „Im Bestand ohne Verlauf“ und „Verlauf ohne Bestand“ (verkauft oder nicht mehr gemeldet). Alle Zeitstrahlen
+teilen eine Achse (frühester erster Tag bis heute, `CoverageAxis`), Segmente sind die Abschnitte, Marken die Lücken;
+Positionen in anderer Währung haben eine eigene Farbe. Die Lückenregel steht nur im Kern (`docs/DEPOT_DATENMODELL.md`),
+die Ansicht rechnet nichts nach. Depot- und Positionsnamen sind `.sensitive()`. Der Core-Aufruf läuft über
+`model.vaultOffMain` (`DepotHistoryCoverageModel`). Prüfen: `--demo-seed --select "Krypto-Depot" --demo-sheet datenlage` bzw.
+`--view vermoegen-wertpapiere --demo-sheet datenlage-vermoegen`.
+
 ## Regeln für Änderungen
 
 - **Schrift**: `.appFont(...)` statt `.font(...)` (`scripts/lint-fonts.sh`). Feste Breiten/Höhen mit Text mit

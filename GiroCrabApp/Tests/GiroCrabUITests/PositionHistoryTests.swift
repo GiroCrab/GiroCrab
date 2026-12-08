@@ -32,13 +32,14 @@ final class PositionHistoryTests: XCTestCase {
         for p in held {
             XCTAssertEqual(data.valuePosition(p)?.position, p.holding.isin, "history of \(p.holding.isin)")
         }
-        XCTAssertEqual(data.soldPositions.map(\.position), ["IE00BKM4GZ66"])
-        XCTAssertEqual(data.soldPositions.first?.lastValueCents, 0)
+        // the sold ETF and the demo's imported USD series of a security no longer held
+        XCTAssertEqual(Set(data.soldPositions.map(\.position)), ["IE00BKM4GZ66", "US0378331005"])
+        XCTAssertEqual(data.soldPositions.first { $0.position == "IE00BKM4GZ66" }?.lastValueCents, 0)
     }
 
     func testASoldPositionsHistoryEndsWithItsSale() async throws {
         let data = try await depotData("Welt-Depot ETF")
-        let sold = try XCTUnwrap(data.soldPositions.first)
+        let sold = try XCTUnwrap(data.soldPositions.first { $0.lastValueCents == 0 })
         let id = data.accountId, key = sold.position
         let loaded = try await model.vaultOffMain { try $0.positionValueHistory(accountId: id, position: key) }
         let points = try XCTUnwrap(loaded)
