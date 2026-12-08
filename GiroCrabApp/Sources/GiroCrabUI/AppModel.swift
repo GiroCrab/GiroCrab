@@ -1722,9 +1722,16 @@ public final class AppModel {
         ProcessInfo.processInfo.environment["GIROCRAB_DEPOT_DEBUG"]?
             .trimmingCharacters(in: .whitespaces) == "1"
 
+    /// One line of the debug log, stamped in local time with its offset. `Date()` alone
+    /// prints UTC, which read as an hour off next to the clock in Germany (#2778).
+    nonisolated static func debugLogLine(_ msg: String, at date: Date = Date(), timeZone: TimeZone = .current) -> String {
+        let stamp = date.formatted(Date.ISO8601FormatStyle(dateTimeSeparator: .space, timeZone: timeZone))
+        return "\(stamp) \(msg)\n"
+    }
+
     static func debugLog(_ msg: String) {
         guard debugLogEnabled else { return }
-        let line = "\(Date()) \(msg)\n"
+        let line = debugLogLine(msg)
         guard let data = line.data(using: .utf8) else { return }
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("girocrab-depot-debug.log").path
