@@ -3769,6 +3769,43 @@ async fn a_depotkonto_without_hkwpd_in_its_upd_stays_a_cash_account() {
     assert!(!sent.iter().flatten().any(|id| id == "HKWPD"), "{sent:?}");
 }
 
+/// A Sparkasse's answer to HKWPD for a depot whose HIUPD leaves it out (#2778).
+const WPD_ACCOUNT_NOT_ASSIGNED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Die Nachricht enthält Fehler.'HIRMS:3:2:3+9010::Der Auftrag wurde nicht ausgeführt.+9010::Konto nicht zugeordnet. (MOB90000000071)'";
+
+#[tokio::test]
+async fn a_deka_depot_whose_upd_leaves_out_hkwpd_is_not_asked_for_its_holdings() {
+    // #2778: the Sparkasse offers HKWPD (HIWPDS v5) but lists a Deka depot (Kontoart 60)
+    // with HKSAL and its own DK jobs only. HKWPD came back as 9010 "Konto nicht zugeordnet"
+    // on every sync; the depot is one the bank does not serve, not a failed fetch.
+    let (url, seen) = mock_bank(vec![SAL_A, WPD_ACCOUNT_NOT_ASSIGNED]);
+    let mut c = depot_connector(&url, true);
+    c.st.versions.insert("HKWPD".into(), vec![5]);
+    c.st.versions.insert("HKSAL".into(), vec![8]);
+    let mut deka = upd_acc(
+        "1234567890",
+        "",
+        "",
+        "Deka-Depot",
+        &["DKFDA", "DKPSA", "HKPAE", "HKSAL", "HKTAN"],
+    );
+    deka.kind_code = 60;
+    c.upd = vec![deka];
+    let r = c.fetch(&test_ctx()).await.unwrap();
+    let sent = seen.lock().unwrap();
+    assert!(!sent.iter().flatten().any(|id| id == "HKWPD"), "{sent:?}");
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(
+        r.hints
+            .iter()
+            .any(|h| h.contains("von der Bank nicht angeboten")),
+        "{:?}",
+        r.hints
+    );
+    assert_eq!(r.accounts[0].kind, AccountKind::Brokerage);
+    // the HKSAL figure still does not stand in for the depot's value (#1743)
+    assert_eq!(r.balances_unknown.len(), 1, "{:?}", r.balances_unknown);
+}
+
 #[tokio::test]
 async fn an_empty_depot_statement_is_a_finished_fetch_with_value_0() {
     let (url, _) = mock_bank(vec![WPD_WITH_DATA]);
