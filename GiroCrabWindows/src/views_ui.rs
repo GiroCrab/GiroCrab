@@ -1562,11 +1562,7 @@ mod tests {
     use super::*;
 
     fn demo_vault() -> (Arc<Vault>, PathBuf) {
-        let path = std::env::temp_dir().join(format!(
-            "girocrab-win-views-{}-{:?}.sqlite",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let path = crate::test_tmp::path("views.sqlite");
         let vault = Vault::open(path.display().to_string(), vec![7; 32]).unwrap();
         vault.seed_demo_data().unwrap();
         (vault, path)

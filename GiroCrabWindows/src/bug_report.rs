@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn demo_vault_names_ibans_and_amounts_leave_the_log() {
-        let path = std::env::temp_dir().join(format!("gc-bugreport-{}.db", std::process::id()));
+        let path = crate::test_tmp::path("bugreport.db");
         let v = demo_vault(&path);
         let names = v.counterparty_names(5000).expect("names");
         let terms = known_terms(&v, &names, &girocrab_core::bank_catalog()).expect("terms");
@@ -529,7 +529,7 @@ mod tests {
     #[test]
     fn custom_connection_label_in_bank_name_stays_a_term() {
         let path =
-            std::env::temp_dir().join(format!("gc-bugreport-label-{}.db", std::process::id()));
+            crate::test_tmp::path("bugreport-label.db");
         let v = demo_vault(&path);
         let connection = v
             .list_bank_connections()
