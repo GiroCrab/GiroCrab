@@ -2015,6 +2015,12 @@ fn english(de: &str) -> Option<&'static str> {
         "easybank: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "easybank: Incomplete or invalid portal response. No data was imported."
         }
+        "easybank: Ein Konto vom Typ „{0}“ wurde nicht übernommen, weil die Portalantwort unvollständig oder ungültig ist (Feld {1})." => {
+            "easybank: An account of type “{0}” was not imported because the portal response is incomplete or invalid (field {1})."
+        }
+        "easybank: Ratenkredite ruft GiroCrab noch nicht ab, nur die Kreditkarten." => {
+            "easybank: GiroCrab does not fetch installment loans yet, only the credit cards."
+        }
         "Demo: Es wird keine echte Seite geöffnet. Beliebigen Text einfügen (z. B. https://localhost/cb?code=demo)." => {
             "Demo: no real page is opened. Paste any text (e.g. https://localhost/cb?code=demo)."
         }
