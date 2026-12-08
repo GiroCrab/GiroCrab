@@ -211,8 +211,8 @@ fun AddBankDialog(
                         if (query.isBlank()) {
                             popularBanks.forEach { b ->
                                 ListItem(
-                                    headlineContent = { Text(b.name) },
-                                    supportingContent = { Text(b.ways.joinToString(" · ") { it.label }) },
+                                    headlineContent = { Text(b.name, style = MaterialTheme.typography.bodyMedium) },
+                                    supportingContent = { Text(b.ways.joinToString(" · ") { it.label }, style = MaterialTheme.typography.bodySmall) },
                                     modifier = Modifier.clickable {
                                         bankName = b.name
                                         bankBlz = b.blz
@@ -238,8 +238,8 @@ fun AddBankDialog(
                                     BankAccessMode.OWN_API -> "Eigene Schnittstelle"
                                 }
                                 ListItem(
-                                    headlineContent = { Text(hit.name) },
-                                    supportingContent = { Text(ways + (if (hit.blz.isNotBlank()) " · BLZ ${hit.blz}" else "")) },
+                                    headlineContent = { Text(hit.name, style = MaterialTheme.typography.bodyMedium) },
+                                    supportingContent = { Text(ways + (if (hit.blz.isNotBlank()) " · BLZ ${hit.blz}" else ""), style = MaterialTheme.typography.bodySmall) },
                                     modifier = Modifier.clickable {
                                         bankName = hit.name
                                         bankBlz = hit.blz
