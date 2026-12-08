@@ -181,6 +181,8 @@ jobs:
         with:
           node-version: '24'
       - run: cargo fmt --all -- --check
+      - name: Test FinTS release guards and Debian package verification
+        run: python3 -m unittest scripts.test_fints_registrierung.GuardTests scripts.test_fints_registrierung.DebianTests
       - name: No FinTS product ID in the repo
         run: scripts/fints-registrierung.sh scan
       - name: THIRD_PARTY_NOTICES.md covers all direct dependencies
@@ -534,6 +536,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Test FinTS Flatpak bundle verification
+        run: python3 -m unittest scripts.test_fints_registrierung.FlatpakTests
       # The image ships the KDE runtimes preinstalled; updating them renames directories of
       # the image's lower overlayfs layer, which fails with "Invalid cross-device link"
       # (seen on the x86_64 runners). A full copy lives in the writable layer.
