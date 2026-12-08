@@ -1486,10 +1486,39 @@ QtObject {
         }
         return true
     }
-    function toggleCollapsedUserGroup(uuid) {
+    function toggleCollapsedUserGroup(uuid, recursive) {
         const c = Object.assign({}, collapsedUserGroups)
-        if (c[uuid]) delete c[uuid]; else c[uuid] = true
+        const shouldCollapse = !c[uuid]
+        if (recursive) {
+            for (const g of userGroupSubtree(uuid)) {
+                if (shouldCollapse) c[g.uuid] = true; else delete c[g.uuid]
+            }
+        } else if (shouldCollapse) {
+            c[uuid] = true
+        } else {
+            delete c[uuid]
+        }
         collapsedUserGroups = c
+    }
+    function setAllCurrentAccountGroupsCollapsed(collapse) {
+        if (accountView === "byGroup") {
+            const c = Object.assign({}, collapsedUserGroups)
+            for (const g of userGroups) { if (collapse) c[g.uuid] = true; else delete c[g.uuid] }
+            collapsedUserGroups = c
+        } else if (accountView === "byBank") {
+            const c = Object.assign({}, collapsedBankGroups)
+            for (const g of bankGroups) { if (collapse) c[g.id] = true; else delete c[g.id] }
+            collapsedBankGroups = c
+        } else {
+            const c = Object.assign({}, collapsedGroups)
+            for (const g of groups) { if (collapse) c[g.id] = true; else delete c[g.id] }
+            collapsedGroups = c
+        }
+    }
+    function toggleAllAccountsCollapsed(recursive) {
+        const shouldCollapse = !allAccountsCollapsed
+        allAccountsCollapsed = shouldCollapse
+        if (recursive) setAllCurrentAccountGroupsCollapsed(shouldCollapse)
     }
     // MARK: sidebar search and „Nach Bank“ (AccountGroupsModel.swift)
     readonly property bool isSidebarAccountSearching: sidebarAccountSearch.trim() !== ""
@@ -1654,10 +1683,51 @@ QtObject {
         if (c[id]) delete c[id]; else c[id] = true
         collapsedGroups = c
     }
-    function toggleExpandedCategory(id) {
+    function _findCategoryNode(nodes, id) {
+        for (const n of nodes) {
+            if (n.category.id === id) return n
+            if (n.children) { const hit = _findCategoryNode(n.children, id); if (hit) return hit }
+        }
+        return null
+    }
+    function _collectCategoryBranchIDs(nodes, out) {
+        for (const n of nodes) {
+            if (n.children && n.children.length > 0) {
+                out.push(n.category.id)
+                _collectCategoryBranchIDs(n.children, out)
+            }
+        }
+    }
+    function toggleExpandedCategory(id, recursive) {
         const c = Object.assign({}, expandedCategories)
-        if (c[id]) delete c[id]; else c[id] = true
+        const shouldExpand = !c[id]
+        if (recursive) {
+            const node = _findCategoryNode(categoryTree, id)
+            const ids = []
+            if (node) _collectCategoryBranchIDs([node], ids)
+            else ids.push(id)
+            for (const cid of ids) { if (shouldExpand) c[cid] = true; else delete c[cid] }
+        } else if (shouldExpand) {
+            c[id] = true
+        } else {
+            delete c[id]
+        }
         expandedCategories = c
+    }
+    function toggleCategoriesCollapsed(recursive) {
+        const shouldCollapse = !categoriesCollapsed
+        categoriesCollapsed = shouldCollapse
+        if (recursive) {
+            if (shouldCollapse) {
+                expandedCategories = ({})
+            } else {
+                const c = Object.assign({}, expandedCategories)
+                const ids = []
+                _collectCategoryBranchIDs(categoryTree, ids)
+                for (const cid of ids) c[cid] = true
+                expandedCategories = c
+            }
+        }
     }
 
     // MARK: computed (AppModel.swift › MARK: derived values)

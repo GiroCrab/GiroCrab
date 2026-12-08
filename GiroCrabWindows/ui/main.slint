@@ -146,9 +146,12 @@ component PillToggle inherits Rectangle {
 component SideLine inherits Rectangle {
     in property <SideRow> r;
     in property <bool> active;
-    callback clicked();
-    callback fold();
+    callback clicked(bool);
+    callback double-clicked(bool);
+    callback fold(bool);
     callback add();
+    property <bool> alt-down: false;
+    property <bool> chevron-alt: false;
     property <bool> all-card: r.key == "all";
     property <bool> subtitle: r.kind == 3 && r.progress < 0 && r.detail != "";
     height: r.kind == 1 ? 26px : r.kind == 2 ? 22px : all-card ? 34px : r.progress >= 0 ? 40px : subtitle ? 40px : 30px;
@@ -156,7 +159,13 @@ component SideLine inherits Rectangle {
     border-width: all-card ? 1px : 0px;
     border-color: Theme.border;
     background: active ? Theme.selected : all-card ? Theme.surface : (ta.has-hover && !ta.pressed && ta.mouse-x >= 0px && ta.mouse-x <= root.width && ta.mouse-y >= 0px && ta.mouse-y <= root.height && r.kind != 1 && r.kind != 2) ? Theme.text.with-alpha(0.05) : transparent;
-    ta := TouchArea { clicked => { root.clicked(); } }
+    ta := TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { root.alt-down = e.modifiers.alt; }
+        }
+        clicked => { root.clicked(root.alt-down); }
+        double-clicked => { root.double-clicked(root.alt-down); }
+    }
     if active && r.kind != 1 && r.kind != 2: Rectangle { x: 0px; y: (parent.height - 16px) / 2; width: 3px; height: 16px; border-radius: 1.5px; background: #2563eb; }
     HorizontalLayout {
         padding-left: all-card ? 10px : 6px + max(r.depth - 1, 0) * 22px;
@@ -167,7 +176,12 @@ component SideLine inherits Rectangle {
         if r.fold != 0: Rectangle {
             width: 16px;
             Chevron { expanded: r.fold != 2; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
-            if r.kind == 4: TouchArea { clicked => { root.fold(); } }
+            if r.kind == 2 || r.kind == 4: TouchArea {
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.down { root.chevron-alt = e.modifiers.alt; }
+                }
+                clicked => { root.fold(root.chevron-alt); }
+            }
         }
         if r.fold == 0 && (r.kind == 4 || (r.kind == 3 && r.depth <= 1)): Rectangle {
             width: 16px;
@@ -968,7 +982,7 @@ export component MainWindow inherits Window {
     in-out property <int> group-mode: 0;
     in-out property <string> side-query;
     callback side-click(string);
-    callback side-fold(string);
+    callback side-fold(string, bool);
     callback side-controls-changed();
     // 0 = bookings, 1 = depot / Sachwerte, 2 = Vermögen, 3 = Geplant, 4 = Lastschriften, 5 = Belege
     in property <int> view-mode: 0;
@@ -1588,8 +1602,19 @@ export component MainWindow inherits Window {
                         if r.kind != 5: SideLine {
                             r: r;
                             active: root.side-selected == r.key;
-                            clicked => { root.side-click(r.key); }
-                            fold => { root.side-fold(r.key); }
+                            clicked(alt) => {
+                                if r.kind == 1 {
+                                    root.side-fold(r.key, alt);
+                                } else if r.kind != 2 {
+                                    root.side-click(r.key);
+                                }
+                            }
+                            double-clicked(alt) => {
+                                if r.kind == 2 || (r.kind == 4 && r.fold != 0) {
+                                    root.side-fold(r.key, alt);
+                                }
+                            }
+                            fold(alt) => { root.side-fold(r.key, alt); }
                             add => {
                                 root.add-status = "";
                                 root.bank-search("");
