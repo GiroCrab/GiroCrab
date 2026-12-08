@@ -3731,6 +3731,17 @@
         }
       }
     },
+    "Advanzia Bank (Kreditkarte oder Tagesgeld)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanzia Bank (credit card or overnight savings)"
+          }
+        }
+      }
+    },
     "Advanzia Bank (Zugang mein.advanzia.com)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3786,6 +3797,17 @@
         }
       }
     },
+    "Advanzia konnte nicht sicher abgerufen werden. Bitte die Kontoseite öffnen und erneut versuchen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanzia could not be accessed securely. Please open the account page and try again."
+          }
+        }
+      }
+    },
     "Advanzia konnte nicht sicher abgerufen werden. Bitte die Umsatzübersicht öffnen und erneut versuchen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3815,6 +3837,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Could not prepare Advanzia. Start retrieval again."
+          }
+        }
+      }
+    },
+    "Advanzia meldet ein anderes Konto. Der Import wurde gestoppt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanzia reports a different account. The import was stopped."
           }
         }
       }
@@ -3947,6 +3980,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Advanzia password"
+          }
+        }
+      }
+    },
+    "Advanzia-Portal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanzia portal"
           }
         }
       }
@@ -11034,6 +11078,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The Advanzia password could not be saved locally."
+          }
+        }
+      }
+    },
+    "Das Advanzia-Tagesgeldkonto wurde noch nicht erkannt. Öffnen Sie im Bankfenster die Kontoseite; GiroCrab übernimmt die Daten anschließend automatisch." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Advanzia overnight savings account has not been recognized yet. Open the account page in the bank window; GiroCrab will then import the data automatically."
           }
         }
       }
@@ -24850,6 +24905,17 @@
         }
       }
     },
+    "Kreditkarten laufen über mein.advanzia.com, Tagesgeldkonten über mein.advanziakonto.com. Nach dem Hinzufügen läuft die Anmeldung im Hintergrund; nur eine erforderliche Freigabe wird angezeigt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credit cards use mein.advanzia.com, overnight savings accounts use mein.advanziakonto.com. After adding, sign-in runs in the background; only a required approval is shown."
+          }
+        }
+      }
+    },
     "Kreditkartenkonto zuordnen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30933,6 +30999,17 @@
         }
       }
     },
+    "Portal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Portal"
+          }
+        }
+      }
+    },
     "Portal-Struktur prüfen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35584,6 +35661,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Days of the year the payment is due, e.g. “15.03., 15.08.”."
+          }
+        }
+      }
+    },
+    "Tagesgeld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Overnight savings"
           }
         }
       }
