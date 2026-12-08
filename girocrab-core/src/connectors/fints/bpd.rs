@@ -373,6 +373,12 @@ impl FinTsConnector {
             }
             trace_tan_parameters(reply);
         }
+        // A new BPD version replaces the HKEKA formats like the pain formats below; cleared
+        // before this reply's HIEKAS segments fill them in again.
+        let bpd_version = reply.first("HIBPA").map(|bpa| bpa.get(1, 0));
+        if bpd_version.is_some_and(|v| !v.is_empty() && v != self.st.bpd_version) {
+            self.st.hkeka_formats.clear();
+        }
         for s in &reply.segments {
             let id = s.id();
             // Bank-specific parameter segments (DI…S) announce DK… business
@@ -431,6 +437,13 @@ impl FinTsConnector {
                         s.version(),
                         params.join("+")
                     ));
+                    // ParKontoauszug: index allowed, receipt needed, max entries allowed (J/N),
+                    // then the formats offered
+                    if let Some(par) = s.elements.get(4) {
+                        let formats = par.iter().skip(3).map(|v| v.text().to_string());
+                        let formats = formats.filter(|f| !f.is_empty()).collect();
+                        self.st.hkeka_formats.insert(s.version(), formats);
+                    }
                 }
             }
             if id == "HIPINS" {

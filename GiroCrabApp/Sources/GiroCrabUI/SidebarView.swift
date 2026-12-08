@@ -4,6 +4,114 @@ import GiroCrabCore
 import AppKit
 #endif
 
+/// Modifier inspection shared by sidebar disclosure controls.
+enum SidebarInput {
+    /// Option-click (macOS) collapses/expands a node together with every descendant.
+    static var isOptionPressed: Bool {
+        #if os(macOS)
+        NSEvent.modifierFlags.contains(.option)
+        #else
+        false
+        #endif
+    }
+}
+
+#if os(macOS)
+/// Handles double-clicks on collapsible sidebar rows via AppKit instead of a
+/// SwiftUI `TapGesture` on `List` rows, so single-click selection, `DropSlot`
+/// overlays and `.draggable` remain completely untouched (#2631).
+private struct SidebarDoubleClickMonitor: NSViewRepresentable {
+    let chevronIndent: () -> CGFloat?
+    let onDoubleClick: (Bool) -> Void
+
+    final class Coordinator {
+        var chevronIndent: () -> CGFloat?
+        var onDoubleClick: (Bool) -> Void
+        weak var hostView: NSView?
+        private var monitor: Any?
+
+        init(chevronIndent: @escaping () -> CGFloat?, onDoubleClick: @escaping (Bool) -> Void) {
+            self.chevronIndent = chevronIndent
+            self.onDoubleClick = onDoubleClick
+        }
+
+        func install() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                self?.handle(event)
+                return event
+            }
+        }
+
+        func remove() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        deinit { remove() }
+
+        private func handle(_ event: NSEvent) {
+            guard event.clickCount == 2,
+                  let host = hostView,
+                  let window = host.window,
+                  event.window === window,
+                  window.attachedSheet == nil,
+                  window.contentLayoutRect.contains(event.locationInWindow) else { return }
+            let localPt = host.convert(event.locationInWindow, from: nil)
+            guard host.bounds.contains(localPt) else { return }
+            guard let table = enclosingTableView(from: host, windowPoint: event.locationInWindow) else { return }
+            let tablePt = table.convert(event.locationInWindow, from: nil)
+            let row = table.row(at: tablePt)
+            guard row >= 0, table.isRowSelected(row) else { return }
+            guard let indent = chevronIndent() else { return }
+            // Leave double-clicks on the disclosure chevron itself to the chevron button.
+            if let rowView = table.rowView(atRow: row, makeIfNecessary: false),
+               let cellView = rowView.view(atColumn: 0) as? NSView {
+                let cellPt = cellView.convert(event.locationInWindow, from: nil)
+                if cellPt.x < SidebarView.captionInsets.leading + indent + DisclosureChevron.width + 4 {
+                    return
+                }
+            }
+            let recursive = event.modifierFlags.contains(.option)
+            DispatchQueue.main.async { [weak self] in
+                self?.onDoubleClick(recursive)
+            }
+        }
+
+        private func enclosingTableView(from host: NSView, windowPoint: NSPoint) -> NSTableView? {
+            var v = host.window?.contentView?.hitTest(windowPoint)
+            while let cur = v {
+                if cur is NSTextView || cur is NSTextField { return nil }
+                if let table = cur as? NSTableView { return table }
+                v = cur.superview
+            }
+            return nil
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(chevronIndent: chevronIndent, onDoubleClick: onDoubleClick)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        context.coordinator.hostView = view
+        context.coordinator.install()
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.hostView = nsView
+        context.coordinator.chevronIndent = chevronIndent
+        context.coordinator.onDoubleClick = onDoubleClick
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.remove()
+    }
+}
+#endif
+
 /// Column 1: collapsible account sections with subtotals, then categories.
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
@@ -69,10 +177,19 @@ struct SidebarView: View {
             .tag(SidebarItem.wealth)
             .listRowInsets(Self.rowInsets)
             if !model.allAccounts.isEmpty {
-                AccountsSectionHeader(open: !accountsCollapsed, toggle: toggler($accountsCollapsed))
-                    .listRowInsets(Self.rowInsets)
+                AccountsSectionHeader(open: !accountsCollapsed) {
+                    let recursive = SidebarInput.isOptionPressed
+                    withAnimation(Motion.animation(.easeInOut(duration: 0.15))) {
+                        accountsCollapsed.toggle()
+                        if recursive {
+                            model.allAccountsCollapsed = accountsCollapsed
+                            model.setAllCurrentAccountGroupsCollapsed(accountsCollapsed)
+                        }
+                    }
+                }
+                .listRowInsets(Self.rowInsets)
             }
-            if !accountsCollapsed || model.allAccounts.isEmpty {
+            if !accountsCollapsed || model.isSidebarAccountSearching || model.allAccounts.isEmpty {
             // the root of the account tree
             // no system badge here: it took the room of the name („All…“); „Neue Umsätze“ and the accounts show the count
             AllAccountsRow()
@@ -397,7 +514,12 @@ struct SidebarView: View {
         // a flattened tree: subgroups follow their group, indented by depth
         ForEach(model.userGroups.filter(model.isUserGroupListed)) { group in
             let open = model.isUserGroupOpen(group)
-            let toggle = { withAnimation(Motion.animation(.easeInOut(duration: 0.15))) { model.toggleCollapsed(group) } }
+            let toggle = {
+                let recursive = SidebarInput.isOptionPressed
+                withAnimation(Motion.animation(.easeInOut(duration: 0.15))) {
+                    model.toggleCollapsed(group, recursive: recursive)
+                }
+            }
             let indent = CGFloat(group.depth) * DisclosureChevron.indentStep
             UserGroupHeader(group: group, open: open, toggle: toggle)
                 // The same room above and below, so the selection pill sits around the text, and a taller
@@ -578,12 +700,14 @@ struct SidebarView: View {
         return AnyView(ForEach(nodes) { node in
             if let kids = node.children {
                 let open = model.expandedCategories.contains(node.id)
+                let toggle = {
+                    let recursive = SidebarInput.isOptionPressed
+                    withAnimation(Motion.animation(.easeInOut(duration: 0.15))) {
+                        model.toggleExpandedCategory(node.id, recursive: recursive)
+                    }
+                }
                 HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
-                    Button {
-                        withAnimation(Motion.animation(.easeInOut(duration: 0.15))) {
-                            if open { model.expandedCategories.remove(node.id) } else { model.expandedCategories.insert(node.id) }
-                        }
-                    } label: {
+                    Button(action: toggle) {
                         DisclosureChevron(open: open)
                     }
                     .buttonStyle(.plain)
@@ -782,7 +906,16 @@ private struct SidebarSelectionList<Content: View>: View {
         // One list style for both densities (#2616): `.sidebar` has its own top and side insets,
         // so switching between it and `.inset` moved the whole list up and to the side.
         // Compact only lowers the minimum row height, which `.sidebar` would not allow.
-        let styled = list.listStyle(.inset)
+        let styled = list
+            .listStyle(.inset)
+            .background(SidebarDoubleClickMonitor(
+                chevronIndent: { model.selectedSidebarChevronIndent() },
+                onDoubleClick: { recursive in
+                    withAnimation(Motion.animation(.easeInOut(duration: 0.15))) {
+                        model.toggleSelectedSidebarNode(recursive: recursive)
+                    }
+                }
+            ))
         if density.usesTighterAccountSpacing {
             styled.environment(\.defaultMinListRowHeight, 27 * textScale)
         } else {
@@ -1682,7 +1815,12 @@ private struct CategoriesHeader: View {
 
     var body: some View {
         let open = !model.categoriesCollapsed
-        let toggle = { withAnimation(Motion.animation(.easeInOut(duration: 0.15))) { model.categoriesCollapsed.toggle() } }
+        let toggle = {
+            let recursive = SidebarInput.isOptionPressed
+            withAnimation(Motion.animation(.easeInOut(duration: 0.15))) {
+                model.toggleCategoriesCollapsed(recursive: recursive)
+            }
+        }
         HStack(spacing: DisclosureChevron.gap) {
             // folds the category tree away (rarely used, takes room)
             Button(action: toggle) {

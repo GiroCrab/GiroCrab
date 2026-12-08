@@ -9,13 +9,12 @@ final class LanguagePreferenceTests: XCTestCase {
     private var system: [String] = ["de-DE"]
 
     override func setUp() {
-        suiteName = "LanguagePreferenceTests.\(UUID().uuidString)"
+        suiteName = testDefaultsSuite("LanguagePreferenceTests")
         defaults = UserDefaults(suiteName: suiteName)
         system = ["de-DE"]
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
     }
 
     private var pref: LanguagePreference {

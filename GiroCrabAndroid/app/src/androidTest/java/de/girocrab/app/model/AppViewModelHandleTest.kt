@@ -1,11 +1,16 @@
 package de.girocrab.app.model
 
+import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import kotlinx.coroutines.runBlocking
+import androidx.test.platform.app.InstrumentationRegistry
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -52,6 +57,12 @@ class AppViewModelHandleTest {
 
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
             throw UnsupportedOperationException("Abrufe laufen hier nicht über den Kern")
+        override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Stillabgleich läuft hier nicht über den Kern")
+
+        override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
+
 
         override fun checkpoint() {
             checkpoints++
@@ -163,15 +174,12 @@ class AppViewModelHandleTest {
     fun failedRestoreStillLocksTheVault() {
         val vm = AppViewModel()
         val vault = FakeVault(failOn = setOf("restoreBackup"))
-        vm.adoptOwnVault(VaultSnapshot(), vault)
-
-        var problem: String? = null
-        runBlocking { vm.restoreBackup("/tmp/girocrab-backup", "geheim1234") { problem = it }?.join() }
+        val problem = restore(vm, vault)
 
         assertNotNull("ein gescheitertes Einspielen muss gemeldet werden", problem)
         assertTrue(
             "der Grund des Kerns gehört in die Meldung: $problem",
-            problem!!.contains("ließ sich nicht einspielen"),
+            problem!!.contains("kein Speicherplatz"),
         )
         assertTrue("nach einem Fehlschlag darf kein Handle offen bleiben", vault.closed)
         assertEquals(VaultState.Locked, vm.state.value.vaultState)
@@ -182,14 +190,30 @@ class AppViewModelHandleTest {
     fun successfulRestoreLocksTheVault() {
         val vm = AppViewModel()
         val vault = FakeVault()
-        vm.adoptOwnVault(VaultSnapshot(), vault)
-
-        var problem: String? = null
-        runBlocking { vm.restoreBackup("/tmp/girocrab-backup", "geheim1234") { problem = it }?.join() }
+        val problem = restore(vm, vault)
 
         assertNull("ein sauberes Einspielen meldet nichts: $problem", problem)
         assertTrue("der neue Inhalt wird erst beim nächsten Entsperren gelesen", vault.closed)
         assertEquals(VaultState.Locked, vm.state.value.vaultState)
+    }
+
+    private fun restore(vm: AppViewModel, vault: FakeVault): String? = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val source = File.createTempFile("test-restore-", ".girocrab-backup", app.cacheDir)
+        try {
+            source.writeText("Test-Sicherung")
+            withContext(Dispatchers.Main) {
+                vm.adoptOwnVault(VaultSnapshot(), vault)
+                assertTrue(vm.prepareBackupRestore())
+                checkNotNull(vm.stageBackupRestore(Uri.fromFile(source), app))
+            }.join()
+            withContext(Dispatchers.Main) {
+                checkNotNull(vm.restoreBackup("geheim1234"))
+            }.join()
+            vm.backup.value.problem
+        } finally {
+            source.delete()
+        }
     }
 
     /** Without a handle there is nothing to flush, and no copy may be presented as a backup. */

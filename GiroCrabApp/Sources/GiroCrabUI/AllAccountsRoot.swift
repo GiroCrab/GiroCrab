@@ -59,11 +59,15 @@ struct AllAccountsRow: View {
     var body: some View {
         let hasAccounts = !model.allAccounts.isEmpty
         let open = model.showsAccountTree
+        let toggle = {
+            let recursive = SidebarInput.isOptionPressed
+            withAnimation(Motion.animation(.easeInOut(duration: 0.15))) {
+                model.toggleAllAccountsCollapsed(recursive: recursive)
+            }
+        }
         HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
             if hasAccounts {
-                Button {
-                    withAnimation(Motion.animation(.easeInOut(duration: 0.15))) { model.allAccountsCollapsed.toggle() }
-                } label: {
+                Button(action: toggle) {
                     DisclosureChevron(open: open)
                 }
                 .buttonStyle(.plain)

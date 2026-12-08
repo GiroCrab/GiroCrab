@@ -13,12 +13,11 @@ final class AnnouncementsTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        suite = "announcements-test-\(UUID().uuidString)"
+        suite = testDefaultsSuite("announcements-test")
         defaults = UserDefaults(suiteName: suite)
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suite)
         super.tearDown()
     }
 

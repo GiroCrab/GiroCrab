@@ -10,13 +10,12 @@ final class DockBadgeTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        suite = "DockBadgeTests.\(UUID().uuidString)"
+        suite = testDefaultsSuite("DockBadgeTests")
         defaults = UserDefaults(suiteName: suite)
         defaults.removePersistentDomain(forName: suite)
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suite)
         defaults = nil
     }
 

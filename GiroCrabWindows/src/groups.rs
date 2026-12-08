@@ -3,7 +3,7 @@
 //! No Slint and no vault access here, so everything is unit-tested on every platform.
 
 use girocrab_core::opening_balance::OpeningBalancePreview;
-use girocrab_core::{AccountGroup, AccountKind, DailyBalance, UserGroup};
+use girocrab_core::{Account, AccountGroup, AccountKind, DailyBalance, UserGroup};
 
 use crate::planning::euro;
 
@@ -42,6 +42,43 @@ pub fn kind_at(index: i32) -> Option<AccountKind> {
         .ok()
         .and_then(|i| KINDS.get(i))
         .map(|k| k.0)
+}
+
+/// Whether money can be transferred to an account of this kind (#2607).
+fn takes_iban(kind: AccountKind) -> bool {
+    !matches!(
+        kind,
+        AccountKind::Brokerage
+            | AccountKind::Cash
+            | AccountKind::Order
+            | AccountKind::PaymentService
+    )
+}
+
+/// [`takes_iban`] for each entry of the picker, in its order.
+pub fn kinds_taking_iban() -> Vec<bool> {
+    KINDS.iter().map(|k| takes_iban(k.0)).collect()
+}
+
+/// AccountSettingsView.swift › offersIBAN (#2607): the form offers an IBAN field when the bank
+/// delivers none (`iban_editable`) and money can be transferred to the picked kind (`None`: the
+/// stored one). A typed IBAN stays editable under any kind, so it can be removed again.
+pub fn offers_iban(account: &Account, picked: Option<AccountKind>) -> bool {
+    account.iban_editable
+        && (!account.iban.is_empty() || takes_iban(picked.unwrap_or(account.kind)))
+}
+
+/// The IBAN to store when the field differs from the stored one (spaces and case ignored):
+/// without spaces, upper case; empty clears it.
+pub fn changed_iban(field: &str, stored: &str) -> Option<String> {
+    let plain = |s: &str| -> String {
+        s.chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_uppercase()
+    };
+    let new = plain(field);
+    (new != plain(stored)).then_some(new)
 }
 
 /// Symbol text of the form: trimmed, a single token, empty = default.
@@ -264,6 +301,44 @@ mod tests {
         assert_eq!(kind_at(-1), None);
         assert_eq!(kind_at(KINDS.len() as i32), None);
         assert_eq!(kind_labels().len(), KINDS.len());
+    }
+
+    /// #2607: the IBAN field shows for a card the bank sent without IBAN, not for a depot (also
+    /// one just picked) or an account with the bank's IBAN; only a real change is written.
+    #[test]
+    fn iban_field_only_where_the_bank_sends_none() {
+        let mut card = crate::nav::testing::account(1, "Visa", "Bank", AccountKind::CreditCard, 0);
+        card.iban = String::new();
+        card.iban_editable = true;
+        assert!(offers_iban(&card, None));
+        assert!(
+            !offers_iban(&card, Some(AccountKind::Cash)),
+            "Bargeld picked"
+        );
+        let mut depot = card.clone();
+        depot.kind = AccountKind::Brokerage;
+        assert!(!offers_iban(&depot, None));
+        assert!(offers_iban(&depot, Some(AccountKind::Checking)));
+        depot.iban = "DE02120300000000202051".into();
+        assert!(offers_iban(&depot, None), "a typed IBAN can be removed");
+        let giro = crate::nav::testing::account(2, "Giro", "Bank", AccountKind::Checking, 0);
+        assert!(!offers_iban(&giro, None), "the bank's IBAN stays");
+        assert_eq!(kinds_taking_iban().len(), KINDS.len());
+        assert!(!kinds_taking_iban()[kind_index(&AccountKind::Cash) as usize]);
+
+        assert_eq!(
+            changed_iban(" de02 1203 0000 0000 2020 51", ""),
+            Some("DE02120300000000202051".into())
+        );
+        assert_eq!(
+            changed_iban("DE02 1203 0000 0000 2020 51", "DE02120300000000202051"),
+            None
+        );
+        assert_eq!(
+            changed_iban("", "DE02120300000000202051"),
+            Some(String::new())
+        );
+        assert_eq!(changed_iban("", ""), None);
     }
 
     #[test]

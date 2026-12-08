@@ -215,3 +215,173 @@ fn clearing_keeps_a_newer_stamp_and_equal_values_write_nothing() {
     v.set_loan_conditions(id, empty).unwrap();
     assert_eq!(stamp(&v, id), s2);
 }
+
+fn set_stamp(v: &Vault, id: i64, ms: i64) {
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE loan_conditions SET updated_ms = ?2 WHERE account_id = ?1",
+            params![id, ms],
+        )
+        .unwrap();
+}
+
+fn merge(into: &Vault, from: &crate::test_support::TempDir) {
+    let p = from.join("loans.db").to_string_lossy().to_string();
+    into.merge_other_vault(p, vec![7u8; 32]).unwrap();
+}
+
+fn id_of(v: &Vault, name: &str) -> i64 {
+    v.db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM accounts WHERE name = ?1 AND deleted_ms IS NULL",
+            [name],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn other_terms() -> LoanConditions {
+    LoanConditions {
+        interest_rate_ppm: Some(20_000),
+        repayment_rate_ppm: Some(30_000),
+        payment_cents: None,
+        fixed_until: None,
+    }
+}
+
+#[test]
+fn merge_takes_over_terms_for_new_and_existing_accounts() {
+    let (a, pa) = temp_vault();
+    let bank_a = bank_loan(&a);
+    a.set_loan_conditions(bank_a, terms()).unwrap();
+    let offline = a
+        .create_offline_loan("Hausdarlehen".into(), "EUR".into(), 200_000_00, 150_000_00)
+        .unwrap();
+    a.set_loan_conditions(offline, other_terms()).unwrap();
+    let (stamp_bank, stamp_off) = (stamp(&a, bank_a), stamp(&a, offline));
+    let (b, _pb) = temp_vault();
+    let bank_b = bank_loan(&b);
+
+    merge(&b, &pa);
+    let offline_b = id_of(&b, "Hausdarlehen");
+    assert_eq!(b.loan_conditions(bank_b).unwrap(), terms());
+    assert_eq!(b.loan_conditions(offline_b).unwrap(), other_terms());
+    assert_eq!(stamp(&b, bank_b), stamp_bank);
+    assert_eq!(stamp(&b, offline_b), stamp_off);
+
+    merge(&b, &pa);
+    assert_eq!(b.loan_conditions(bank_b).unwrap(), terms());
+    assert_eq!(stamp(&b, bank_b), stamp_bank);
+}
+
+#[test]
+fn newer_terms_win_in_both_directions() {
+    let (a, pa) = temp_vault();
+    let (b, pb) = temp_vault();
+    let (ida, idb) = (bank_loan(&a), bank_loan(&b));
+    a.set_loan_conditions(ida, terms()).unwrap();
+    b.set_loan_conditions(idb, other_terms()).unwrap();
+    set_stamp(&a, ida, 100);
+    set_stamp(&b, idb, 200);
+
+    merge(&a, &pb);
+    assert_eq!(a.loan_conditions(ida).unwrap(), other_terms());
+    assert_eq!(stamp(&a, ida), 200);
+
+    // B <- A: B keeps its newer row, so both sides are equal afterwards
+    merge(&b, &pa);
+    assert_eq!(
+        b.loan_conditions(idb).unwrap(),
+        a.loan_conditions(ida).unwrap()
+    );
+    assert_eq!(stamp(&b, idb), stamp(&a, ida));
+
+    // B keeps its newer row when it merges a third vault's older one
+    let (c, pc) = temp_vault();
+    let idc = bank_loan(&c);
+    c.set_loan_conditions(idc, terms()).unwrap();
+    set_stamp(&c, idc, 100);
+    merge(&b, &pc);
+    assert_eq!(b.loan_conditions(idb).unwrap(), other_terms());
+    assert_eq!(stamp(&b, idb), 200);
+}
+
+#[test]
+fn same_stamp_with_different_values_keeps_each_sides_own_row() {
+    let (a, pa) = temp_vault();
+    let (b, pb) = temp_vault();
+    let (ida, idb) = (bank_loan(&a), bank_loan(&b));
+    a.set_loan_conditions(ida, terms()).unwrap();
+    b.set_loan_conditions(idb, other_terms()).unwrap();
+    set_stamp(&a, ida, 100);
+    set_stamp(&b, idb, 100);
+
+    merge(&a, &pb);
+    merge(&b, &pa);
+    assert_eq!(a.loan_conditions(ida).unwrap(), terms());
+    assert_eq!(b.loan_conditions(idb).unwrap(), other_terms());
+    assert_eq!((stamp(&a, ida), stamp(&b, idb)), (100, 100));
+}
+
+#[test]
+fn clearing_travels_and_an_older_row_does_not_bring_values_back() {
+    let (a, pa) = temp_vault();
+    let ida = bank_loan(&a);
+    a.set_loan_conditions(ida, terms()).unwrap();
+    set_stamp(&a, ida, 100);
+    let (b, _pb) = temp_vault();
+    let idb = bank_loan(&b);
+    merge(&b, &pa);
+    assert_eq!(b.loan_conditions(idb).unwrap(), terms());
+
+    a.set_loan_conditions(ida, LoanConditions::default())
+        .unwrap();
+    assert!(stamp(&a, ida) > 100);
+    merge(&b, &pa);
+    assert_eq!(b.loan_conditions(idb).unwrap(), LoanConditions::default());
+
+    // an older filled row (A before clearing) does not win over the cleared one
+    let (c, pc) = temp_vault();
+    let idc = bank_loan(&c);
+    c.set_loan_conditions(idc, terms()).unwrap();
+    set_stamp(&c, idc, 100);
+    merge(&b, &pc);
+    assert_eq!(b.loan_conditions(idb).unwrap(), LoanConditions::default());
+}
+
+#[test]
+fn manual_loan_keeps_its_rate_from_the_setup_after_merge() {
+    let (a, pa) = temp_vault();
+    let ida = manual(&a, Some(49_900));
+    a.set_loan_conditions(
+        ida,
+        LoanConditions {
+            interest_rate_ppm: Some(49_900),
+            repayment_rate_ppm: None,
+            payment_cents: Some(400_00),
+            fixed_until: Some("2030-01-31".into()),
+        },
+    )
+    .unwrap();
+    let status = a.list_manual_loans().unwrap()[0].status.clone();
+    let (b, _pb) = temp_vault();
+    merge(&b, &pa);
+    let idb = b.list_manual_loans().unwrap()[0].account_id;
+    let c = b.loan_conditions(idb).unwrap();
+    assert_eq!(c.interest_rate_ppm, Some(49_900));
+    assert_eq!(c.payment_cents, Some(400_00));
+    assert_eq!(c.fixed_until.as_deref(), Some("2030-01-31"));
+    let stored_rate: Option<i64> = b
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT interest_rate_ppm FROM loan_conditions WHERE account_id = ?1",
+            [idb],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_rate, None);
+    assert_eq!(b.list_manual_loans().unwrap()[0].status, status);
+}

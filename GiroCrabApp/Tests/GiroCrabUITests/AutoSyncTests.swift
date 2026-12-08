@@ -55,7 +55,7 @@ final class AutoSyncTests: XCTestCase {
     /// fetched quietly: the next attempt waits a day instead of logging in at
     /// every interval.
     func testScaBackOffWaitsADayAfterABlockedScheduledFetch() {
-        let suite = "AutoSyncTests.sca.\(UUID().uuidString)"
+        let suite = testDefaultsSuite("AutoSyncTests.sca")
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertFalse(AutoSync.scaBackOffActive(connectionID: 7, defaults: defaults, now: now), "nothing blocked yet")
@@ -77,7 +77,7 @@ final class AutoSyncTests: XCTestCase {
 
     func testTheIntervalSurvivesARelaunch() {
         // one name for both instances: the second one is "the next app start"
-        let suite = "AutoSyncTests.relaunch.\(UUID().uuidString)"
+        let suite = testDefaultsSuite("AutoSyncTests.relaunch")
         UserDefaults(suiteName: suite)!.removePersistentDomain(forName: suite)
         defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         UserDefaults(suiteName: suite)!.set(12, forKey: AutoSync.hoursKey)

@@ -1041,6 +1041,130 @@ fn remote_account(ext: &str) -> crate::connectors::RemoteAccount {
     }
 }
 
+fn bank_balance_fetch(v: &Vault, cents: i64, reported: bool) {
+    let c = n(v, "SELECT id FROM bank_connections");
+    let mut account = remote_account("card");
+    account.kind = crate::models::AccountKind::CreditCard;
+    account.balance_cents = cents;
+    crate::connectors::store_fetch(
+        v,
+        ConnectorKind::Comdirect,
+        c,
+        crate::connectors::FetchResult {
+            accounts: vec![account],
+            transactions: vec![remote_tx("card", "example")],
+            balances_reported: if reported {
+                vec!["card".into()]
+            } else {
+                vec![]
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn bank_balance_sync_same_day_both_orders() {
+    for newer_first in [false, true] {
+        let dir = temp_dir(if newer_first {
+            "new-first"
+        } else {
+            "old-first"
+        });
+        let (old, new) = (open(&dir, "old.db"), open(&dir, "new.db"));
+        for v in [&old, &new] {
+            v.add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+                .unwrap();
+        }
+        bank_balance_fetch(&old, -1500, true);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        bank_balance_fetch(&new, -3200, true);
+        // A placeholder zero must not re-stamp the old device's remembered balance.
+        bank_balance_fetch(&old, 0, false);
+        let (source, target) = if newer_first {
+            (&new, &old)
+        } else {
+            (&old, &new)
+        };
+        merge(target, source);
+        merge(source, target);
+        for v in [&old, &new] {
+            assert_eq!(n(v, "SELECT balance_cents FROM accounts"), -3200);
+            assert_eq!(text(v, "SELECT balance_date FROM accounts"), "2026-11-10");
+            let page = v
+                .list_transactions(crate::models::BookingFilter {
+                    account_ids: vec![n(v, "SELECT id FROM accounts")],
+                    with_balances: true,
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(page.running_balances.len(), 1);
+            assert_eq!(page.running_balances[0].balance_cents, -3200);
+        }
+        // An explicitly reported zero is a genuine new balance.
+        bank_balance_fetch(&old, 0, true);
+        merge(&new, &old);
+        assert_eq!(n(&new, "SELECT balance_cents FROM accounts"), 0);
+        merge(&old, &new);
+        assert_eq!(n(&old, "SELECT balance_cents FROM accounts"), 0);
+    }
+}
+
+#[test]
+fn bank_balance_sync_ignores_imports_and_protects_derived_accounts() {
+    let dir = temp_dir("bank-balance-provenance");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    a.add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+        .unwrap();
+    bank_balance_fetch(&a, 1500, true);
+    merge(&b, &a); // a newly added account carries the observation, too
+    assert_eq!(
+        n(&b, "SELECT balance_cents FROM bank_balance_observations"),
+        1500
+    );
+    // Stand in for a subsequent import on A: it has no bank fetch stamp.
+    a.db()
+        .unwrap()
+        .execute("UPDATE accounts SET balance_cents = 4000", [])
+        .unwrap();
+    merge(&b, &a);
+    assert_eq!(n(&b, "SELECT balance_cents FROM accounts"), 1500);
+    merge(&a, &b);
+    assert_eq!(n(&a, "SELECT balance_cents FROM accounts"), 4000);
+
+    a.db()
+        .unwrap()
+        .execute("UPDATE accounts SET balance_derived = 1", [])
+        .unwrap();
+    bank_balance_fetch(&b, 500, true);
+    merge(&a, &b);
+    assert_eq!(n(&a, "SELECT balance_cents FROM accounts"), 4000);
+}
+
+#[test]
+fn bank_balance_sync_equal_fetch_times_converge() {
+    for newer_first in [false, true] {
+        let dir = temp_dir(if newer_first { "tie-a" } else { "tie-b" });
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        for (v, cents) in [(&a, 900), (&b, 500)] {
+            v.add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+                .unwrap();
+            bank_balance_fetch(v, cents, true);
+            v.db()
+                .unwrap()
+                .execute("UPDATE bank_balance_observations SET fetched_ms = 42", [])
+                .unwrap();
+        }
+        let (source, target) = if newer_first { (&a, &b) } else { (&b, &a) };
+        merge(target, source);
+        merge(source, target);
+        assert_eq!(n(&a, "SELECT balance_cents FROM accounts"), 900);
+        assert_eq!(n(&b, "SELECT balance_cents FROM accounts"), 900);
+        assert_eq!(merge(&a, &b).groups_updated, 0);
+    }
+}
+
 fn remote_tx(ext: &str, id: &str) -> crate::connectors::RemoteTransaction {
     crate::connectors::RemoteTransaction {
         account_ref: ext.into(),
