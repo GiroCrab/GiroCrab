@@ -111,7 +111,7 @@ final class PrintReportTests: XCTestCase {
     }
 
     func testOptionsSavedBeforeTheLogoOptionStillLoad() throws {
-        let suite = "PrintReportTestsLegacy.\(UUID().uuidString)"
+        let suite = testDefaultsSuite("PrintReportTestsLegacy")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -162,7 +162,7 @@ final class PrintReportTests: XCTestCase {
     }
 
     func testOptionsRoundTrip() throws {
-        let suite = "PrintReportTests.\(UUID().uuidString)"
+        let suite = testDefaultsSuite("PrintReportTests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }

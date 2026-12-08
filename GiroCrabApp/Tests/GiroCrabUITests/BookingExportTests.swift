@@ -284,7 +284,7 @@ final class BookingExportTests: XCTestCase {
         o.showCategory = false
         o.showNote = true
         o.showDailyBalance = false
-        let suite = "BookingExportTests.\(UUID().uuidString)"
+        let suite = testDefaultsSuite("BookingExportTests")
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
