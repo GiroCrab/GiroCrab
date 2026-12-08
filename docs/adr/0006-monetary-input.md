@@ -1,4 +1,4 @@
-# 0006 – Localized monetary input and exact amounts
+# 0006 – Amount input and exact amounts
 
 **Status** · Proposed\
 **Date** · 2026-11-25\
@@ -6,158 +6,215 @@
 
 ## Context
 
-Monetary input crosses a boundary between text and exact amounts in every
-frontend. Each frontend reads amount text with rules of its own, so the same
-input can give different amounts, and the difference passes validation because
-every result is a valid integer. An amount the app already knows can also change
-when a form formats it and reads it back. [#1937](https://github.com/GiroCrab/GiroCrab/issues/1937) · [#1761](https://github.com/GiroCrab/GiroCrab/pull/1761#discussion_r4697292648)
+Every frontend turns the text of an amount field into integer cents with rules
+of its own. The same text can therefore give different amounts on different
+platforms, and nothing catches the difference, because every result is a valid
+number: on Android, `12.50` became 1.250,00 € ([#1937](https://github.com/GiroCrab/GiroCrab/issues/1937)).
+An amount the app already knows can also change on its way through a form: the
+form writes it as text and reads the text back, which fails for some regional
+formats ([#1761](https://github.com/GiroCrab/GiroCrab/pull/1761#discussion_r4697292648)).
 
-In free text, `.` and `,` can each be a decimal or a grouping separator.
-Guessing from the digits misreads a three-digit fraction by a factor of 1000.
-The regional settings do not settle which key the user presses either. The iOS
-decimal pad shows the separator of the active keyboard, not of the region, and
-Android's on-screen keyboards are not bound by a field's key filter. A field
-that accepts only the region's separator can leave a user without a decimal
-key; a field that treats the other one as grouping turns `15.56` into
-1556,00 €. [iOS decimal pad](https://developer.apple.com/forums/thread/107269) · [Android key filter](https://developer.android.com/reference/android/text/method/DigitsKeyListener)
+Two facts make amount text hard to read:
+
+- `.` and `,` can each be a decimal or a grouping separator. Guessing from the
+  digits ("a separator followed by three digits is grouping") turns a
+  three-decimal amount into one 1000 times larger, and pasted text can come
+  from a source in any format.
+- The regional format does not say which key the user presses. The iOS decimal
+  pad shows the separator of the active keyboard, not of the region, and
+  Android's on-screen keyboards ignore a field's key filter. A field that
+  accepts only the region's separator can leave the user without a decimal
+  key; a field that treats the other one as grouping turns `15.56` into
+  1556,00 €. [iOS decimal pad](https://developer.apple.com/forums/thread/107269) · [Android key filter](https://developer.android.com/reference/android/text/method/DigitsKeyListener)
 
 ## Decision drivers
 
-1. A monetary edit has the same meaning across frontends using the same field
-   rules. The amount a user approves is the amount submitted.
-2. An amount from storage, an import or a calculation keeps its exact value when
-   it is shown in a form.
-3. Users can enter an amount with the decimal key their keyboard offers and read
-   it in their regional format. Typed input the field cannot read is shown as an
-   error, never dropped or silently reinterpreted. Pasted text is read as the
-   user's own format reads it. An empty field, explicit zero and invalid input
-   have distinct meanings.
-4. Each form can adopt the contract independently. File and bank formats follow
-   the rules of their own input sources.
+1. The amount the user sees and approves is the amount that is saved or sent,
+   on every frontend.
+2. An amount from storage, an import or a calculation keeps its exact value
+   when a form shows it and the user does not edit it.
+3. Text the field cannot read with certainty is an error the user sees, never
+   guessed, dropped or silently reinterpreted. Rejecting an amount is better
+   than reading it wrong. An empty field, `0` and invalid text mean three
+   different things.
+4. Users can type with whichever decimal key their keyboard offers and read
+   amounts in their regional format.
+5. Forms can switch to these rules one at a time. Bank responses and files keep
+   the rules of their own formats.
 
 ## Decision
 
-1. **Presentation.** A field shows its amount in the user's regional format,
-   with grouping, while it does not have focus. While the user edits it, the
-   field shows the amount without grouping (`1234,56`) and keeps the text the
-   user typed. Grouping returns when focus leaves the field. A prefill from a
-   saved value, a preset, an import or a calculation carries its exact amount in
-   form state. The field submits that amount as long as its editing text equals
-   the text formatted from it; once the text differs, the text is parsed.
-2. **Typing.** The user never types grouping. A field accepts digits, `.` and
-   `,`; the frontend refuses other keystrokes. Both `.` and `,` are the decimal
-   separator, and it may stand at either end: `,5` is `50` cents and `5,` is
-   `500` cents. A second separator or more decimals than the field's scale
-   shows an error and blocks the write. The field never drops or moves a digit
-   or separator it accepted. Where the field rules allow negative amounts, a
-   sign `-` or `−` (U+2212, which the display formatters write) may precede
-   the number. A percentage field also accepts a trailing `%`, with or without
-   a space before it; its decimals are not limited, and the split calculation
-   rounds the share. This rule does not depend on the regional settings:
-   `12.50` and `12,50` are `1250` cents everywhere, and a German `1.500` is an
-   error with too many decimals.
-3. **Pasting.** Pasted text loses Unicode whitespace, including no-break
-   spaces, and the symbol or ISO code of the field's currency. The rest takes
-   the sign rule of typing and is first read strictly in the field's own
-   format: the first group has one to three digits, later groups two or three,
-   the last group before the decimal separator exactly three, and the decimals
-   stay within the field's scale. `1.234,56` under `de-DE` is `123456` cents,
-   and `1,00,000.00` under `en-IN` is read. A three-digit group is thousands as
-   the own format reads it, so `12.500` under `de-DE` is `1250000` cents. Text
-   the own format cannot read gets the typing rule, so `12.50` under `de-DE` is
-   `1250` cents. Anything else is rejected with a message and leaves the field
-   unchanged. A pasted amount appears in the field's editing form, so a pasted
-   `12.500` shows as `12500` before anything is saved.
-4. **Shared parser.** One pure Rust function implements rules 2 and 3 for every
-   frontend, so an editor can validate text without accessing the vault. The
-   frontend passes the decimal and grouping separator of the formatter it
-   displays amounts with, so the core carries no locale data. The field rules
-   specify sign, scale, percentages and any rounding. The function returns an
-   exact value, an empty result or a validation error naming the problem.
-   Invalid input blocks the write. Clearing an optional value requires the user
-   to empty the field or use a dedicated clear action.
-5. **Calculations and writes.** Business operations consume exact,
-   locale-independent integer cents; the currency comes from the surrounding
-   record or operation. A bridge that cannot carry the full integer range uses
-   a lossless representation, such as an ASCII integer string. A payment review
-   and submission use the same exact draft value, and an edit requires a fresh
-   review. The core enforces its business rules at acceptance or save time.
+### In short
 
-The decision covers every monetary input field on macOS, iOS, Linux, Windows
-and Android. Percentage shares carry an exact decimal or ratio into the split
-calculation, which applies the rounding rule. Bank responses, file imports,
-GiroCodes and other structured inputs are interpreted according to their source
-format and hand exact values to the form or operation.
+| Situation | Rule | Example |
+| --- | --- | --- |
+| Typing and pasting | `.` and `,` are both the decimal separator; no grouping, at most two decimals | `12.50` and `12,50` are 12,50 €; `1.500` and `1.234,56` are errors |
+| Showing | grouped without focus, ungrouped while editing | `1.234,56`, while editing `1234,56` |
+| Prefilling | the exact amount counts until the user changes the text | |
+| Reading | one function in the core for every frontend, the same in every regional format | |
+
+### 1. Reading the field's text
+
+One rule reads an amount field's text, whether the user typed or pasted it, in
+every regional format:
+
+- `.` and `,` are both the decimal separator: `12.50` and `12,50` are `1250`
+  cents. The separator may stand at either end: `,5` is `50` cents and `5,` is
+  `500`.
+- Text has no grouping. A second separator (`1.234,56`) or more than two
+  decimals (`1.500`, `12,500`) is an error and blocks saving.
+- Where the field allows negative amounts, `-` or `−` (U+2212, which the
+  display formatters write) may precede the number. Elsewhere a sign is an
+  error.
+- In a field that takes a percentage, a trailing `%` follows rule 3.
+
+A field accepts only the characters this rule allows and refuses every other
+keystroke; where the platform cannot refuse a keystroke, the field shows an
+error. It never drops or moves a character it accepted. From pasted text it
+removes whitespace at either end and the symbol or ISO code of the field's
+currency, which cannot change the number, and then reads the text by the same
+rule.
+
+The rule never decides between grouping and decimals: a single separator with
+at most two digits after it can only be a decimal separator, whatever format
+the text comes from. Everything else is rejected.
+
+### 2. Showing and prefilling
+
+While the field has no focus, it shows its amount in the user's regional
+format, with grouping (`1.234,56`). While the user edits it, it shows the
+amount without grouping (`1234,56`) and keeps exactly the text the user typed.
+Grouping returns when the focus leaves the field.
+
+A prefilled amount (a saved value, a preset, an import, a calculation) stays in
+the form as exact cents. As long as the field's text equals the text formatted
+from those cents, the form saves the cents and does not read the text. Once
+the text differs, rule 1 reads it.
+
+### 3. Percentages
+
+A field that also takes a share of a total (the split editor) accepts a
+trailing `%`, with or without a space before it. With `%`, the number is a
+percentage: its decimals are not limited, and it may be negative where the
+field allows negative amounts. The split calculation turns the percentage
+into cents and rounds.
+
+### 4. One parser in the core
+
+One pure Rust function implements rules 1 and 3 for every frontend, so an
+editor can check text without opening the vault. The frontend passes the text
+and the field's rules: whether it allows negative amounts and percentages.
+Reading does not depend on the regional format, so the core needs no locale
+data.
+
+The function returns cents, a percentage, "empty" or an error that names the
+problem. For a second separator, the error message says to leave out
+thousands separators. An error blocks saving. Only an empty field or a
+dedicated clear action removes an optional value; invalid text never clears or
+zeroes an amount.
+
+The function is new. The existing text parser, used by connectors, file
+importers and search, stays as it is.
+
+### 5. Exact amounts behind the field
+
+Everything behind the field works with integer cents; the currency comes from
+the surrounding record or operation. A bridge that cannot carry the full
+integer range, such as JavaScript numbers, passes the amount losslessly, for
+example as an ASCII string of digits. A payment's review and its submission use
+the same cents, and any edit requires a new review. The core still enforces its
+business rules when it accepts or saves.
+
+### Scope
+
+Every amount input field on macOS, iOS, Linux, Windows and Android. Bank
+responses, file imports, GiroCodes and other structured inputs are read by the
+rules of their own format and hand exact cents to the form or operation.
 
 ## Not covered
 
-- Currencies whose minor unit is not a hundredth. Amount fields have a scale of
-  two decimals, as for every amount the core stores in cents.
+- Currencies whose minor unit is not a hundredth. The core stores amounts in
+  cents, so amount fields allow two decimals.
 - Calculator expressions in amount fields.
+- The order in which forms switch to these rules ([#1965](https://github.com/GiroCrab/GiroCrab/issues/1965)).
 
 ## Alternatives considered
 
-- **Guess grouping from the digits.** The core's text parser reads a separator
-  followed by three digits as thousands; a variant could do so only for the
-  field's own grouping separator. A German `1.500` would stay 1.500 €, but a
-  `12.500` typed by habit from another format becomes `1250000` cents without
-  notice (drivers 1 and 3). Asking the user in that case needs a choice in each
-  frontend's field, and a German user who types thousands separators is better
-  served by a visible error.
-- **Accept only the region's decimal separator.** The platform keyboard may not
-  offer it, which leaves the user without a decimal key (driver 3).
-- **Fixed-decimal entry.** Digits shift in from the right, and no separator is
-  typed. This needs a separate rule for pasted amounts and does not fit
-  percentages in the split field. Editing inside the number and screen reader
-  output become harder.
+- **Guess grouping from the digits.** The core's existing text parser reads a
+  separator followed by three digits as grouping. A German `1.500` would stay
+  1.500 €, but a `12.500` typed by habit from another format would become
+  `1250000` cents without notice (drivers 1 and 3).
+- **Read pasted text in the field's own format, with grouping.** Pasted
+  `1.234,56` would work under `de-DE`. But a pasted `1.500` from a source with
+  three decimals would become 1.500 € instead of 1,50 €, and only the user's
+  attention would catch it (drivers 1 and 3). It also adds a second rule that
+  every frontend has to explain.
+- **Infer the format from the pasted text.** Most texts decide themselves
+  (`1,234.56`, `1.234.567`), but a single separator with three digits after it
+  (`1.500`) does not, so this still needs a guess or the field's format for that
+  case (driver 3), on top of a set of pattern rules.
+- **Accept only the region's decimal separator.** The keyboard may not offer
+  it, which leaves the user without a decimal key (driver 4).
+- **Fixed-decimal entry.** Digits shift in from the right, and nobody types a
+  separator. Pasting needs a rule of its own, percentages in the split editor
+  do not fit, and editing inside the number and screen reader output get
+  harder.
 - **Group digits while typing.** Each toolkit would need exact cursor mapping
   as text is inserted and removed, and screen readers announce characters that
-  the formatting then moves. Grouping on focus loss avoids both.
-- **Pass a locale identifier and resolve it in the core.** The core would need
-  locale data, such as CLDR through a new crate, with its license notice and
-  binary size on every platform. Its separators could also disagree with the
-  frontend formatter that wrote the prefill (driver 2).
-- **Repair each form separately.** A form can emit text its current parser
-  accepts. Applying that approach across the app leaves duplicated parsing rules
-  and keeps the possibility of changing an already exact amount during prefill.
-- **Parse with native locale APIs in each frontend.** The same rules would be
-  implemented and tested on each platform (driver 1). Locale parsers reject or
-  regroup the other separator, as Qt does for `12.50` under `de-DE`.
-- **Change the existing Rust text parser in place.** Connectors, file importers
-  and search also read amounts with it. A new interpretation of an accepted
-  string could change imported amounts or search results (driver 4). A separate
-  form parser lets each migration verify its own accepted inputs.
+  the formatting then moves. Grouping when the focus leaves avoids both.
+- **Resolve a locale in the core.** The core would need locale data, such as
+  CLDR through a new crate, with its license notice and binary size on every
+  platform. Its separators could also disagree with the frontend formatter
+  that wrote a prefill (driver 2).
+- **Repair each form separately.** A form can write text its current parser
+  accepts. Done across the app, this keeps duplicated parsing rules and the
+  risk of changing an exact amount during prefill (drivers 1 and 2).
+- **Parse with each platform's locale API.** The same rules would be
+  implemented and tested on each platform (driver 1). Locale parsers also
+  reject or regroup the other separator, as Qt does for `12.50` under `de-DE`
+  (driver 4).
+- **Change the existing text parser in place.** Connectors, file importers and
+  search read amounts with it. A new reading of a string it accepts today could
+  change imported amounts or search results (driver 5). A separate parser lets
+  each form's switch-over check the inputs it accepted before.
 
 ## Consequences
 
-Forms migrate one at a time; the order is planned in the discussion issue. The
-end state is one input contract for all monetary forms. Each migration costs a
-field-level compatibility review, especially for previously accepted input and
-fields that intentionally round.
-
-Each frontend filters keystrokes, switches between editing and display text on
-focus, and passes its two separators to the parser. Typed thousands separators
-stop working: a typed `1.500` is an error instead of 1.500 €. Pasted text in
-another format with a three-digit fraction, such as an English `12.500` under
-`de-DE`, is read in the field's own format; the field shows the result before
-anything is saved. Revisit the typing rule if users report the `1.500` error
-often.
+- One input contract for every amount field once all forms have switched. Forms
+  switch one at a time, and each switch needs a review of the inputs the field
+  accepted before, especially in fields that round on purpose.
+- Each frontend filters keystrokes and switches between editing and display
+  text on focus. It no longer parses amounts itself.
+- Grouping stops working, typed or pasted: `1.500` is an error instead of
+  1.500 €, and a pasted `1.234,56` is rejected, also when it was copied from
+  the app's own display. The user removes the separators and tries again.
+- Revisit this if users report these errors often. Accepting the field's own
+  display format with exactly two decimals (`1.234,56`) would be safe, because
+  it cannot be misread, but it is a second rule.
 
 ## Confirmation
 
-- A core test matrix pins the cents or the error for each case.
-  - Typed, under any format: `12,50` and `12.50` are `1250`; `,5` is `50` and
-    `5,` is `500`; `−12,50` and `-12.50` are `-1250` where negatives are
-    allowed and an error elsewhere; `1.500` and `12,500` have too many
-    decimals; `1.234,56` has a second separator. In a percentage field,
-    `33,3 %` and `33.3%` are 33.3 percent and `−10 %` is minus ten percent.
-  - Pasted under `de-DE`: `1.234,56` is `123456`, `12.50` is `1250`, `1.500`
-    is `150000`, `12.500` is `1250000`; `12,500` and `1,234.56` are rejected.
-  - Pasted under `en-US`: `1,234.56` is `123456`, `1,500` is `150000`; `1.500`
-    is rejected. Under `en-IN`: `1,00,000.00` is `10000000`. Under `fr-FR`,
-    `1 234,56` with a narrow no-break space is `123456`.
-- For each migrated form, verify that prefills and unrelated edits preserve
-  exact values, including an `en-IN` prefill of `10000000` cents through focus
-  and blur. Invalid input cannot clear or zero an amount, and reviewed payments
-  submit the same cents. Test the signed range where supported and bridge
-  precision where the frontend uses JavaScript numbers.
+A core test matrix pins the cents or the error for each case. Every case gives
+the same result in every regional format and for typed and pasted text.
+
+| Input | Result |
+| --- | --- |
+| `12,50`, `12.50` | `1250` |
+| `,5` / `5,` | `50` / `500` |
+| `1500` | `150000` |
+| ` 12,50 € ` (pasted, EUR field) | `1250` |
+| `−12,50`, `-12.50` | `-1250` where negatives are allowed, else an error |
+| `1.500`, `12,500`, `1,234` | error: more than two decimals |
+| `1.234,56`, `1,234.56`, `1.234.567` | error: second separator |
+| `33,3 %`, `33.3%` (split editor) | 33.3 percent |
+| `−10 %` (split editor) | minus 10 percent |
+
+For each form that switches, tests show that:
+
+- a prefill and edits to other fields keep the exact amount, including an
+  `en-IN` prefill of `10000000` cents (shown as `1,00,000.00`) through focus
+  and blur;
+- invalid text, typed or pasted, cannot clear or zero an amount;
+- a reviewed payment submits the same cents;
+- the signed range works where negatives are allowed, and no precision is lost
+  where the frontend uses JavaScript numbers.
