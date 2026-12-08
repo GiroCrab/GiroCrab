@@ -176,10 +176,7 @@ mod tests {
 
     #[test]
     fn created_account_is_listed_as_offline() {
-        let path = std::env::temp_dir().join(format!(
-            "girocrab-win-offline-{}.sqlite",
-            std::process::id()
-        ));
+        let path = crate::test_tmp::path("offline.sqlite");
         let _ = std::fs::remove_file(&path);
         let v = Vault::open(path.display().to_string(), vec![9; 32]).unwrap();
         let form = offline::validate("Haushaltskasse", "eur", "1.234,56").unwrap();

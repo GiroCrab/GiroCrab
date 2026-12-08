@@ -650,10 +650,7 @@ mod tests {
     use super::*;
 
     fn demo_vault(tag: &str) -> (Arc<Vault>, std::path::PathBuf) {
-        let path = std::env::temp_dir().join(format!(
-            "girocrab-win-manage-{tag}-{}.sqlite",
-            std::process::id()
-        ));
+        let path = crate::test_tmp::path(&format!("manage-{tag}.sqlite"));
         let _ = std::fs::remove_file(&path);
         let vault = Vault::open(path.display().to_string(), vec![9; 32]).unwrap();
         (vault, path)
