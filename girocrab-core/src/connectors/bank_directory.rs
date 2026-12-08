@@ -223,174 +223,242 @@ fn psd2_country_readings<'a>(words: &[&'a str]) -> Vec<(&'static str, Vec<&'a st
     out
 }
 
-/// Banks with their own API: (connector, display name, extra search words).
-fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str)> {
+/// Banks with their own API: (connector, display name, brand names, more
+/// search words). Brand names are the bank's or service's own names, `fold`ed
+/// and comma-separated, never products: a bank login named elsewhere belongs
+/// to the bank when its name contains one as whole words (`own_login_for_name`,
+/// MoneyMoney import #2695). Empty where a name is not enough.
+fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
     vec![
-        (ConnectorKind::Bunq, "bunq", "bunq niederlande"),
+        (ConnectorKind::Bunq, "bunq", "bunq", "niederlande"),
         (
             ConnectorKind::Advanzia,
             "Advanzia Bank",
-            "advanzia mein.advanzia.com mastercard kreditkarte",
+            "advanzia",
+            "mein.advanzia.com mastercard kreditkarte",
         ),
-        (ConnectorKind::Comdirect, "comdirect", "comdirect"),
+        (ConnectorKind::Comdirect, "comdirect", "comdirect", ""),
         (
             ConnectorKind::Edenred,
             "Edenred",
-            "edenred ticket plus city card benefits essenszuschuss sachbezug gutschein",
+            "edenred",
+            "ticket plus city card benefits essenszuschuss sachbezug gutschein",
         ),
         (
             ConnectorKind::TradeRepublic,
             "Trade Republic",
-            "trade republic depot broker",
+            "trade republic",
+            "depot broker",
         ),
-        (ConnectorKind::PayPal, "PayPal", "paypal"),
+        (ConnectorKind::PayPal, "PayPal", "paypal", ""),
+        // the Austrian easybank is another bank: bank code, BIC or IBAN decide (#2256)
         (
             ConnectorKind::Easybank,
             "easybank",
+            "",
             "easybank barclays kreditkarte bawag",
         ),
         (
             ConnectorKind::VolkswagenBank,
             "Volkswagen Bank",
-            "volkswagen bank vw vwfs autobank tagesgeld girokonto",
+            "volkswagen bank, vwfs",
+            "vw autobank tagesgeld girokonto",
         ),
         (
             ConnectorKind::Ibkr,
             "Interactive Brokers (IBKR)",
-            "interactive brokers ibkr depot broker",
+            "interactive brokers, ibkr",
+            "depot broker",
         ),
-        (ConnectorKind::Fnz, "FNZ Bank", "fnz bank ebase finvesto"),
+        (
+            ConnectorKind::Fnz,
+            "FNZ Bank",
+            "fnz, ebase, finvesto",
+            "bank",
+        ),
         (
             ConnectorKind::FordMoney,
             "Ford Money",
-            "ford money fordmoney fordbank tagesgeld festgeld",
+            "ford, fordmoney, fordbank",
+            "money tagesgeld festgeld",
         ),
         (
             ConnectorKind::AirPlus,
             "AirPlus Corporate Card",
-            "airplus air plus corporate card firmenkreditkarte kreditkarte business travel",
+            "airplus, air plus",
+            "corporate card firmenkreditkarte kreditkarte business travel",
         ),
         (
             ConnectorKind::HanseaticBank,
             "Hanseatic Bank",
-            "hanseatic hanseaticbank hanseatic bank genialcard goldcard kreditkarte sparbrief tagesgeld festgeld",
+            "hanseatic, hanseaticbank, genialcard",
+            "bank goldcard kreditkarte sparbrief tagesgeld festgeld",
         ),
         (
             ConnectorKind::Bhw,
             "BHW (Bausparen)",
-            "bhw mybhw bausparvertrag bausparen baufinanzierung darlehen",
+            "bhw, mybhw",
+            "bausparvertrag bausparen baufinanzierung darlehen",
         ),
         (
             ConnectorKind::Kontist,
             "Kontist",
-            "kontist geschäftskonto selbstständige freelancer solaris",
+            "kontist",
+            "geschäftskonto selbstständige freelancer solaris",
         ),
         (
             ConnectorKind::OpelDirektbank,
             "Opel Direktbank",
-            "opel direktbank opelbank opel-direktbank stellantis tagesgeld festgeld",
+            "opel, opelbank, stellantis",
+            "direktbank opel-direktbank tagesgeld festgeld",
         ),
+        // a wallet, not a login
         (
             ConnectorKind::Bitcoin,
             "Bitcoin-Wallet (xpub)",
+            "",
             "bitcoin btc krypto crypto kryptowährung wallet xpub ypub zpub hardware wallet mempool",
         ),
         (
             ConnectorKind::Finpension,
             "Finpension",
-            "finpension saeule 3a säule 3a freizuegigkeit freizügigkeit 1e schweiz vorsorge",
+            "finpension",
+            "saeule 3a säule 3a freizuegigkeit freizügigkeit 1e schweiz vorsorge",
         ),
         (
             ConnectorKind::Ffb,
             "FFB (FIL Fondsbank)",
-            "ffb fil fondsbank fidelity fondsdepot fonds vl sparplan",
+            "ffb, fil fondsbank",
+            "fidelity fondsdepot fonds vl sparplan",
         ),
         (
             ConnectorKind::BitcoinCore,
             "Bitcoin Core",
+            "",
             "bitcoin btc bitcoin core knoten node wallet krypto crypto",
         ),
         (
             ConnectorKind::Monefit,
             "Monefit SmartSaver",
-            "monefit smartsaver creditstar sparkonto tagesgeld",
+            "monefit",
+            "smartsaver creditstar sparkonto tagesgeld",
         ),
+        // the bank's current accounts have FinTS (bank code), which comes first
         (
             ConnectorKind::BwBankCard,
             "BW-Bank Kreditkarte (Kartenservice online)",
-            "bw-bank bw bank bwbank baden-württembergische bank kreditkarte kartenservice kso",
+            "bw bank, bwbank",
+            "bw-bank baden-württembergische bank kreditkarte kartenservice kso",
         ),
         (
             ConnectorKind::AyvensBank,
             "Ayvens Bank",
-            "ayvens bank leaseplan lease plan sparkonto tagesgeld",
+            "ayvens, leaseplan, lease plan",
+            "bank sparkonto tagesgeld",
         ),
         (
             ConnectorKind::GoAndGrow,
             "Go & Grow",
-            "go and grow goandgrow bondora sparkonto tagesgeld",
+            "go and grow, go grow, goandgrow, bondora",
+            "sparkonto tagesgeld",
         ),
         (
             ConnectorKind::Uberspace,
             "Uberspace",
-            "uberspace hosting asteroid webhosting",
+            "uberspace",
+            "hosting asteroid webhosting",
         ),
         (
             ConnectorKind::AlteLeipziger,
             "Alte Leipziger",
-            "alte leipziger alh bausparvertrag bauspar fin4u",
+            "alte leipziger, fin4u",
+            "alh bausparvertrag bauspar",
         ),
         (
             ConnectorKind::EquatePlus,
             "EquatePlus",
-            "equateplus equate plus equatex mitarbeiteraktien aktienprogramme rsu sap",
+            "equateplus, equate plus, equatex",
+            "mitarbeiteraktien aktienprogramme rsu sap",
         ),
         (
             ConnectorKind::Quirion,
             "quirion",
-            "quirion quirin privatbank depot",
+            "quirion",
+            "quirin privatbank depot",
         ),
         (
             ConnectorKind::Sharinbox,
             "Sharinbox (Société Générale)",
-            "sharinbox societe generale société générale sgmarkets mitarbeiteraktien employee shares aktien arbeitgeber",
+            "sharinbox",
+            "societe generale société générale sgmarkets mitarbeiteraktien employee shares aktien arbeitgeber",
         ),
         (
             ConnectorKind::AxaShareplan,
             "AXA Mitarbeiter Shareplan",
-            "axa shareplan mitarbeiter mitarbeiteraktien peeg employee savings plan",
+            "axa shareplan, axa mitarbeiter shareplan",
+            "mitarbeiteraktien peeg employee savings plan",
         ),
         (
             ConnectorKind::UnionInvestment,
             "Union Investment",
-            "union investment unioninvest uniondepot union depot fonds meindepot genossenschaftliche",
+            "union investment, unioninvest, uniondepot, union depot",
+            "fonds meindepot genossenschaftliche",
         ),
         (
             ConnectorKind::BerghausCie,
             "Berghaus & Cie (Weindepot)",
-            "berghaus berghauscie cie wein weine weindepot weininvestment wine fine wine",
+            "berghaus cie, berghauscie",
+            "wein weine weindepot weininvestment wine fine wine",
         ),
         (
             ConnectorKind::Raisin,
             "Raisin / WeltSparen",
-            "raisin weltsparen raisin bank tagesgeld festgeld kuendigungsgeld sparen etf anlage",
+            "raisin, weltsparen",
+            "raisin bank tagesgeld festgeld kuendigungsgeld sparen etf anlage",
         ),
+        // the bank code decides: the city's other banks carry its name too
         (
             ConnectorKind::SchwaebischHall,
             "Schwäbisch Hall",
+            "",
             "schwaebisch bsh bausparvertrag bauspar",
         ),
         (
             ConnectorKind::ScalableCapital,
             "Scalable Capital",
-            "scalable capital depot broker overnight festgeld",
+            "scalable",
+            "capital depot broker overnight festgeld",
         ),
+        // MoneyMoney's Amazon login is the card (`AmazonVisa`)
         (
             ConnectorKind::AmazonOrders,
             "Amazon Bestellungen",
+            "",
             "amazon kundenkonto bestellungen einkäufe shop",
         ),
     ]
+}
+
+/// Display name of a bank with its own API.
+fn own_name(kind: ConnectorKind) -> &'static str {
+    own_api()
+        .into_iter()
+        .find(|e| e.0 == kind)
+        .map_or("", |e| e.1)
+}
+
+/// The bank with its own login that a bank login named `name` elsewhere
+/// belongs to: the name contains one of the bank's brand names as whole words.
+pub(crate) fn own_login_for_name(name: &str) -> Option<ConnectorKind> {
+    let name = format!(" {} ", fold(name));
+    own_api()
+        .into_iter()
+        .find(|(_, _, brands, _)| {
+            brands
+                .split(", ")
+                .any(|b| !b.is_empty() && name.contains(&format!(" {b} ")))
+        })
+        .map(|(kind, ..)| kind)
 }
 
 /// comdirect via FinTS for a name search: the bank code depends on the
@@ -456,6 +524,24 @@ const SCHWAEBISCH_HALL_BLZ: &str = "62220000";
 const BHW_BLZ: &str = "25410200";
 /// German easybank cards (formerly Barclays), no FinTS: served by its own connector.
 const EASYBANK_DE_BLZ: &str = "20130600";
+
+/// The bank with its own login behind a German bank code that has no (usable)
+/// FinTS: the bank search offers that login, the MoneyMoney import sets it up.
+pub(crate) fn own_login_for_blz(blz: &str) -> Option<ConnectorKind> {
+    Some(match blz {
+        "10110600" => ConnectorKind::Quirion,
+        "70013000" => ConnectorKind::Fnz,
+        EASYBANK_DE_BLZ => ConnectorKind::Easybank,
+        BHW_BLZ => ConnectorKind::Bhw,
+        OPEL_DIREKTBANK_BLZ => ConnectorKind::OpelDirektbank,
+        HANSEATIC_BLZ => ConnectorKind::HanseaticBank,
+        FORD_BANK_BLZ => ConnectorKind::FordMoney,
+        FFB_BLZ => ConnectorKind::Ffb,
+        ALTE_LEIPZIGER_BLZ => ConnectorKind::AlteLeipziger,
+        SCHWAEBISCH_HALL_BLZ => ConnectorKind::SchwaebischHall,
+        _ => return None,
+    })
+}
 
 fn own_result(kind: ConnectorKind, name: &str) -> BankSearchResult {
     BankSearchResult {
@@ -526,31 +612,11 @@ pub fn search(
             // two ways: FinTS (PIN/TAN only) and comdirect's own API
             out.extend(fints_directory::lookup(&blz).map(fints_result));
             out.push(own_result(ConnectorKind::Comdirect, "comdirect"));
-        } else if blz == "10110600" {
-            out.push(own_result(ConnectorKind::Quirion, "quirion"));
+        } else if let Some(kind) = own_login_for_blz(&blz) {
+            // ahead of the FinTS directory: the login that delivers statements
+            out.push(own_result(kind, own_name(kind)));
         } else if let Some(b) = fints_directory::lookup(&blz) {
             out.push(fints_result(b));
-        } else if blz == "70013000" {
-            out.push(own_result(ConnectorKind::Fnz, "FNZ Bank"));
-        } else if blz == EASYBANK_DE_BLZ {
-            out.push(own_result(ConnectorKind::Easybank, "easybank"));
-        } else if blz == BHW_BLZ {
-            out.push(own_result(ConnectorKind::Bhw, "BHW (Bausparen)"));
-        } else if blz == OPEL_DIREKTBANK_BLZ {
-            out.push(own_result(ConnectorKind::OpelDirektbank, "Opel Direktbank"));
-        } else if blz == HANSEATIC_BLZ {
-            out.push(own_result(ConnectorKind::HanseaticBank, "Hanseatic Bank"));
-        } else if blz == FORD_BANK_BLZ {
-            out.push(own_result(ConnectorKind::FordMoney, "Ford Money"));
-        } else if blz == FFB_BLZ {
-            out.push(own_result(ConnectorKind::Ffb, "FFB (FIL Fondsbank)"));
-        } else if blz == ALTE_LEIPZIGER_BLZ {
-            out.push(own_result(ConnectorKind::AlteLeipziger, "Alte Leipziger"));
-        } else if blz == SCHWAEBISCH_HALL_BLZ {
-            out.push(own_result(
-                ConnectorKind::SchwaebischHall,
-                "Schwäbisch Hall",
-            ));
         }
         return out;
     }
@@ -584,8 +650,8 @@ pub fn search(
     // group past its limit: keep the directory matches, drop the appended rows.
     fints.truncate(per_group_limit);
     out.extend(fints);
-    for (kind, name, extra) in own_api() {
-        if matches_all(&format!("{} {}", fold(name), extra), &words) {
+    for (kind, name, brands, extra) in own_api() {
+        if matches_all(&format!("{} {brands} {extra}", fold(name)), &words) {
             out.push(own_result(kind, name));
         }
     }
@@ -1004,6 +1070,33 @@ mod tests {
             let r = search(q, vec![], 12);
             let c = r.iter().find(|b| b.blz == "76030080");
             assert!(c.is_some(), "{q}");
+        }
+    }
+
+    #[test]
+    fn bank_codes_without_fints_offer_their_own_login() {
+        for (blz, kind) in [
+            ("20120700", ConnectorKind::HanseaticBank),
+            ("50025000", ConnectorKind::OpelDirektbank),
+            ("37021548", ConnectorKind::FordMoney),
+            ("25410200", ConnectorKind::Bhw),
+            ("50021120", ConnectorKind::Ffb),
+        ] {
+            assert_eq!(own_login_for_blz(blz), Some(kind), "{blz}");
+            let r = search(blz, vec![], 10);
+            assert_eq!(ids(&r), [format!("api:{}", kind.as_str())], "{blz}");
+            assert_eq!(r[0].name, own_name(kind), "{blz}");
+        }
+    }
+
+    /// Brand names are `fold`ed, and none is shared: each finds its own bank.
+    #[test]
+    fn brand_names_find_their_own_bank() {
+        for (kind, _, brands, _) in own_api() {
+            for b in brands.split(", ").filter(|b| !b.is_empty()) {
+                assert_eq!(fold(b), b);
+                assert_eq!(own_login_for_name(b), Some(kind), "{b}");
+            }
         }
     }
 

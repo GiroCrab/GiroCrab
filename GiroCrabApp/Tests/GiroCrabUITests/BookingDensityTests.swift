@@ -9,7 +9,7 @@ import AppKit
 @MainActor
 final class BookingDensityTests: XCTestCase {
     func testPreferenceDefaultsAndPersistsAcrossReaders() throws {
-        let domain = "BookingDensityTests.\(UUID().uuidString)"
+        let domain = testDefaultsSuite("BookingDensityTests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         let preference = AppStorage(wrappedValue: BookingDensity.standard, BookingDensity.defaultsKey, store: defaults)
@@ -82,7 +82,7 @@ final class BookingDensityTests: XCTestCase {
     }
 
     func testCompactBalanceFallbackLeavesTheBookedAmountVisible() throws {
-        let domain = "CompactBookingBalance.\(UUID().uuidString)"
+        let domain = testDefaultsSuite("CompactBookingBalance")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(BookingDensity.compact.rawValue, forKey: BookingDensity.defaultsKey)
@@ -220,7 +220,7 @@ final class BookingDensityTests: XCTestCase {
     /// Exercises real SwiftUI layout with narrow widths, long text and large type.
     /// Optional local QA images contain only the fictional fixture below.
     func testNarrowRowsGrowForDetailsAndLargeText() throws {
-        let domain = "BookingDensityRendering.\(UUID().uuidString)"
+        let domain = testDefaultsSuite("BookingDensityRendering")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))

@@ -2,6 +2,7 @@ package de.girocrab.app.model
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
 import org.junit.Assert.assertEquals
@@ -55,8 +56,19 @@ class AppViewModelRuleTest {
 
         override fun listTransactionSplits(bookingId: Long): List<uniffi.girocrab_core.TransactionSplit> =
             throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
+        override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Abrufe laufen hier nicht über den Kern")
+        override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Stillabgleich läuft hier nicht über den Kern")
+
+        override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
+
 
         override fun checkpoint() = Unit
+
+        // Bankzugänge führt der Kern; hier ist die Liste leer, damit das Öffnen keinen Fehler setzt.
+        override fun listBankConnections(): List<uniffi.girocrab_core.BankConnection> = emptyList()
         override fun close() = Unit
         override fun seedDemoData(): Int = 0
 

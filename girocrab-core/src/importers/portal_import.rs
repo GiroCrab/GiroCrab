@@ -1557,8 +1557,7 @@ pub(crate) fn merge_imported_split_parts(
     account_id: i64,
 ) -> Result<u32, CoreError> {
     // (id, amount, category, note, checked) of imported parts, by reference
-    type Part = (i64, i64, Option<i64>, String, bool);
-    let mut by_ref: std::collections::BTreeMap<String, Vec<Part>> = Default::default();
+    let mut by_ref: std::collections::BTreeMap<String, Vec<ImportedPart>> = Default::default();
     // asked on its own: a part left out below still protects its group
     let receipted: std::collections::HashSet<String> = db
         .prepare(
@@ -1600,7 +1599,6 @@ pub(crate) fn merge_imported_split_parts(
             }
         }
     }
-    let now = crate::dates::now_ms();
     let mut merged = 0u32;
     for (reference, parts) in by_ref {
         if receipted.contains(&reference) || parts.len() < 2 || parts.iter().any(|p| p.1 == 0) {
@@ -1625,115 +1623,136 @@ pub(crate) fn merge_imported_split_parts(
         if parts.iter().map(|p| p.1).sum::<i64>() != bank_cents {
             continue;
         }
-        let lines: Vec<_> = parts
-            .iter()
-            .map(
-                |(_, cents, cat, note, _)| crate::models::TransactionSplitInput {
-                    uuid: None,
-                    category_id: *cat,
-                    amount_cents: *cents,
-                    note: note.clone(),
-                },
-            )
-            .collect();
-        crate::planning::store_splits(db, bank_id, &lines)?;
-        // Same import on two devices -> same part UUIDs (CodeRabbit #1853): derive each part's
-        // identity from the portal booking and the imported part it came from. A UUID already
-        // taken keeps the random one.
-        let bank_key = crate::sync_merge::booking_key(db, bank_id)?;
-        let stored: Vec<String> = db
-            .prepare_cached(
-                "SELECT uuid FROM transaction_splits WHERE transaction_id=?1 ORDER BY position,id",
-            )?
-            .query_map([bank_id], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        for (part, uuid) in parts.iter().zip(&stored) {
-            let source = crate::sync_merge::booking_key(db, part.0)?;
-            let identity = serde_json::to_vec(&("girocrab.import-part.v1", &bank_key, source))
-                .expect("import part identity");
-            let stable = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, &identity).to_string();
-            db.execute(
-                "UPDATE OR IGNORE transaction_splits SET uuid=?2 WHERE transaction_id=?1 AND uuid=?3",
-                params![bank_id, stable, uuid],
-            )?;
-        }
-        let uuids = db
-            .prepare_cached(
-                "SELECT uuid FROM transaction_splits WHERE transaction_id=?1 ORDER BY position,id",
-            )?
-            .query_map([bank_id], |r| r.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut endpoints: std::collections::HashMap<_, _> = parts
-            .iter()
-            .zip(uuids.iter())
-            .map(|(part, uuid)| {
-                (
-                    crate::refunds::Endpoint(part.0, String::new()),
-                    crate::refunds::Endpoint(bank_id, uuid.clone()),
-                )
-            })
-            .collect();
-        let matching: Vec<_> = lines
-            .iter()
-            .zip(uuids)
-            .filter(|(line, _)| line.amount_cents == bank_cents)
-            .map(|(_, uuid)| uuid)
-            .collect();
-        if let [uuid] = matching.as_slice() {
-            endpoints.insert(
-                crate::refunds::Endpoint(bank_id, String::new()),
-                crate::refunds::Endpoint(bank_id, uuid.clone()),
-            );
-        }
-        // only when a link names one of these bookings (no link-table scan otherwise)
-        let touched = parts
-            .iter()
-            .map(|p| p.0)
-            .chain([bank_id])
-            .map(|id| id.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-        let linked: bool = db.query_row(
-            &format!("SELECT EXISTS(SELECT 1 FROM refund_links WHERE refund_id IN ({touched}) OR original_id IN ({touched}))"),
-            [],
-            |r| r.get(0),
-        )?;
-        if linked {
-            crate::refunds::move_endpoints(db, &endpoints)?;
-        }
-        // the parts carry the categories: no category or loan link of its own, also one set by hand (#1662)
-        crate::planning::enforce_split_rules_for(db, bank_id)?;
-        if !bank_checked && parts.iter().all(|p| p.4) {
-            db.execute(
-                "UPDATE transactions SET checked = 1, checked_ms = ?2 WHERE id = ?1",
-                params![bank_id, now],
-            )?;
-        }
-        let ids = parts
-            .iter()
-            .map(|p| p.0.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-        let tagged = db.execute(
-            &format!(
-                "INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_id)
-                 SELECT ?1, tag_id FROM transaction_tags WHERE transaction_id IN ({ids})"
-            ),
-            [bank_id],
-        )?;
-        if tagged > 0 {
-            db.execute(
-                "UPDATE transactions SET tags_ms = ?2 WHERE id = ?1",
-                params![bank_id, now],
-            )?;
-        }
-        for (id, ..) in &parts {
-            crate::document_links::hand_over(db, *id, bank_id)?;
-            crate::sync_merge::soft_delete_booking(db, *id)?;
-        }
+        fold_imported_parts(db, bank_id, bank_cents, bank_checked, &parts)?;
         merged += 1;
     }
     Ok(merged)
+}
+
+/// An imported booking that was a part of a split booking: (id, amount, category, note,
+/// checked).
+pub(crate) type ImportedPart = (i64, i64, Option<i64>, String, bool);
+
+/// Turns `parts`, imported bookings that add up to `bank_cents`, into the splits of the
+/// booking `bank_id` (#871, #877): the parts' categories, amounts and notes, tags, refund
+/// links and receipts carried over, checked when all parts were. The parts are deleted
+/// (tombstones, iCloud-safe). The booking's own category and loan link go: a split booking
+/// is shown by its parts (#1662). The caller checks that the parts add up.
+pub(crate) fn fold_imported_parts(
+    db: &rusqlite::Connection,
+    bank_id: i64,
+    bank_cents: i64,
+    bank_checked: bool,
+    parts: &[ImportedPart],
+) -> Result<(), CoreError> {
+    let now = crate::dates::now_ms();
+    let lines: Vec<_> = parts
+        .iter()
+        .map(
+            |(_, cents, cat, note, _)| crate::models::TransactionSplitInput {
+                uuid: None,
+                category_id: *cat,
+                amount_cents: *cents,
+                note: note.clone(),
+            },
+        )
+        .collect();
+    crate::planning::store_splits(db, bank_id, &lines)?;
+    // Same import on two devices -> same part UUIDs (CodeRabbit #1853): derive each part's
+    // identity from the portal booking and the imported part it came from. A UUID already
+    // taken keeps the random one.
+    let bank_key = crate::sync_merge::booking_key(db, bank_id)?;
+    let stored: Vec<String> = db
+        .prepare_cached(
+            "SELECT uuid FROM transaction_splits WHERE transaction_id=?1 ORDER BY position,id",
+        )?
+        .query_map([bank_id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for (part, uuid) in parts.iter().zip(&stored) {
+        let source = crate::sync_merge::booking_key(db, part.0)?;
+        let identity = serde_json::to_vec(&("girocrab.import-part.v1", &bank_key, source))
+            .expect("import part identity");
+        let stable = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, &identity).to_string();
+        db.execute(
+            "UPDATE OR IGNORE transaction_splits SET uuid=?2 WHERE transaction_id=?1 AND uuid=?3",
+            params![bank_id, stable, uuid],
+        )?;
+    }
+    let uuids = db
+        .prepare_cached(
+            "SELECT uuid FROM transaction_splits WHERE transaction_id=?1 ORDER BY position,id",
+        )?
+        .query_map([bank_id], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut endpoints: std::collections::HashMap<_, _> = parts
+        .iter()
+        .zip(uuids.iter())
+        .map(|(part, uuid)| {
+            (
+                crate::refunds::Endpoint(part.0, String::new()),
+                crate::refunds::Endpoint(bank_id, uuid.clone()),
+            )
+        })
+        .collect();
+    let matching: Vec<_> = lines
+        .iter()
+        .zip(uuids)
+        .filter(|(line, _)| line.amount_cents == bank_cents)
+        .map(|(_, uuid)| uuid)
+        .collect();
+    if let [uuid] = matching.as_slice() {
+        endpoints.insert(
+            crate::refunds::Endpoint(bank_id, String::new()),
+            crate::refunds::Endpoint(bank_id, uuid.clone()),
+        );
+    }
+    // only when a link names one of these bookings (no link-table scan otherwise)
+    let touched = parts
+        .iter()
+        .map(|p| p.0)
+        .chain([bank_id])
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let linked: bool = db.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM refund_links WHERE refund_id IN ({touched}) OR original_id IN ({touched}))"),
+        [],
+        |r| r.get(0),
+    )?;
+    if linked {
+        crate::refunds::move_endpoints(db, &endpoints)?;
+    }
+    // the parts carry the categories: no category or loan link of its own, also one set by hand (#1662)
+    crate::planning::enforce_split_rules_for(db, bank_id)?;
+    if !bank_checked && parts.iter().all(|p| p.4) {
+        db.execute(
+            "UPDATE transactions SET checked = 1, checked_ms = ?2 WHERE id = ?1",
+            params![bank_id, now],
+        )?;
+    }
+    let ids = parts
+        .iter()
+        .map(|p| p.0.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let tagged = db.execute(
+        &format!(
+            "INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_id)
+             SELECT ?1, tag_id FROM transaction_tags WHERE transaction_id IN ({ids})"
+        ),
+        [bank_id],
+    )?;
+    if tagged > 0 {
+        db.execute(
+            "UPDATE transactions SET tags_ms = ?2 WHERE id = ?1",
+            params![bank_id, now],
+        )?;
+    }
+    for (id, ..) in parts {
+        crate::document_links::hand_over(db, *id, bank_id)?;
+        crate::sync_merge::soft_delete_booking(db, *id)?;
+    }
+    Ok(())
 }
 
 /// Moves category, note and check mark from `from` to `to` where `to` has none,

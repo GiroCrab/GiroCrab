@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material3.AlertDialog
@@ -82,6 +83,7 @@ fun BiometricLockScreen(
     autoPrompt: Boolean = true,
     demoEscape: Boolean = false,
     onImportRequest: (() -> Unit)? = null,
+    onSetupRequest: (() -> Unit)? = null,
 ) {
     var previewHint by remember { mutableStateOf<String?>(null) }
 
@@ -128,7 +130,17 @@ fun BiometricLockScreen(
                 Spacer(Modifier.width(8.dp))
                 Text("Entsperren")
             }
-            // The only way onto real data: Android never creates a vault, it imports one (#1428).
+            // Tresor anlegen wie im Apple-Client: erster Unlock mit leerer Datei erzeugt Schlüssel
+            // und Tresor. Nur angeboten, wenn der Entsperren-Versuch „nichts eingerichtet“ meldete —
+            // auf einem Gerät mit bestehendem Tresor darf der Punkt nicht stehen (#1428).
+            if (!previewMode && onSetupRequest != null) {
+                Spacer(Modifier.height(4.dp))
+                OutlinedButton(onClick = onSetupRequest) {
+                    Icon(Icons.Default.Shield, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Tresor anlegen")
+                }
+            }
             if (!previewMode && onImportRequest != null) {
                 Spacer(Modifier.height(4.dp))
                 OutlinedButton(onClick = onImportRequest) {
