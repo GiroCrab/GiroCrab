@@ -209,7 +209,8 @@ QtObject {
     /// a new key and the entry would drop out with its contract fields. An entry whose key is gone moves to the
     /// series with the same base key when that is unambiguous: one unmarked candidate within half of the last
     /// known amount, no marked series in that window, claimed by no other entry. Keeps the identity of the live
-    /// entries current. Only what is visible now: `recurring` covers the selected accounts.
+    /// entries current. Only what is visible now: `recurring` covers the selected accounts. The bookings are not
+    /// reloaded here: both callers reload every account right after (the Mac schedules one coalesced reload).
     function reconcile() {
         const recurring = AppModel.recurring
         if (!loaded || !recurring.length) return
@@ -257,12 +258,10 @@ QtObject {
             v.entries[s.series_key] = d
         }
         if (encode(v) === encode(data)) return
-        const accounts = [...new Set(recurring.filter(s => v.entries[s.series_key] !== undefined).map(s => s.account_id))]
         if (!store(v)) return
         // only once stored: a failed write keeps the old keys, so the selection stays on them too
         movedKeys = Object.assign({}, movedKeys, moves)
         if (selectedID !== null && moves[selectedID] !== undefined) selectedID = moves[selectedID]
-        reloadBookings(accounts)
     }
     /// currentSubscriptionKey: where an entry is stored now (a text edit is saved after a pause).
     function currentKey(key, value) {
