@@ -476,14 +476,16 @@ class AppViewModelWriteTest {
         vm.adoptOwnVault(VaultSnapshot(), vault)
 
         vm.startSync(6, "")
-        await(vm)
+        // The sync runs on lastSync, not lastWrite: `await` would return at once and read the
+        // state before failSync set the message (found by the first instrumented CI run).
+        runBlocking { vm.lastSync?.join() }
         val before = vm.state.value.error
         assertNotNull("der Abruf ist mit einer Meldung gescheitert", before)
 
         vm.requestSync(
             BankConnection(id = 6, connector = ConnectorKind.FinTS, connectorLabel = "FinTS", displayName = "Testbank", loginName = "demo"),
         )
-        await(vm)
+        runBlocking { vm.lastSync?.join() }
 
         assertEquals("ein neuer Abruf löscht die alte Meldung nicht", before, vm.state.value.error)
     }
