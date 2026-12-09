@@ -45,7 +45,8 @@ struct Plan {
 }
 
 /// Tickers and quantities of a crypto depot: its crypto positions, else (a depot of fetched
-/// holdings that are confirmed direct crypto) the holdings with a ticker.
+/// holdings) the holdings, each confirmed direct crypto with a ticker. A holding without one
+/// (e.g. only an ISIN) is an error: a total without it would be too low.
 fn held(conn: &Connection, account_id: i64) -> CoreResult<Vec<(String, f64)>> {
     let mut q = conn.prepare(&format!(
         "SELECT symbol, quantity FROM crypto_positions p
@@ -58,13 +59,23 @@ fn held(conn: &Connection, account_id: i64) -> CoreResult<Vec<(String, f64)>> {
         return Ok(own);
     }
     let mut q = conn.prepare(
-        "SELECT upper(trim(h.wkn)), h.quantity FROM holdings h
-           JOIN holding_classifications c ON c.holding_id = h.id
-          WHERE h.account_id = ?1 AND c.direct_crypto = 1 AND trim(h.wkn) <> '' AND h.quantity > 0
+        "SELECT upper(trim(COALESCE(h.wkn, ''))), h.quantity, COALESCE(c.direct_crypto, 0) FROM holdings h
+           LEFT JOIN holding_classifications c ON c.holding_id = h.id
+          WHERE h.account_id = ?1 AND h.quantity > 0
           ORDER BY 1",
     )?;
-    Ok(q.query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<_, _>>()?)
+    let rows: Vec<(String, f64, bool)> = q
+        .query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    if rows
+        .iter()
+        .any(|(ticker, _, direct)| ticker.is_empty() || !direct)
+    {
+        return Err(CoreError::invalid(tr(
+            "Nicht jede Position des Depots hat ein Kürzel mit Tageskurs; fehlende Kurse lassen sich nicht nachladen.",
+        )));
+    }
+    Ok(rows.into_iter().map(|(t, q, _)| (t, q)).collect())
 }
 
 fn plan(conn: &Connection, account_id: i64) -> CoreResult<Plan> {
@@ -129,15 +140,19 @@ fn apply(
 ) -> CoreResult<u32> {
     let mut rows = Vec::new();
     for day in &plan.days {
-        let mut eur = 0.0;
+        let mut cents: i64 = 0;
         let mut complete = true;
         for (symbol, quantity) in &plan.holdings {
             match prices.get(&(symbol.clone(), day.clone())) {
-                Some(p) => eur += quantity * p,
+                Some(p) => {
+                    cents = super::value_cents(*quantity, *p)?
+                        .checked_add(cents)
+                        .filter(|c| c.abs() <= super::MAX_VALUE_CENTS)
+                        .ok_or_else(super::too_large)?;
+                }
                 None => complete = false,
             }
         }
-        let cents = (eur * 100.0).round() as i64;
         if complete && cents > 0 {
             rows.push(ObservedValue {
                 kind: KIND_TOTAL,
@@ -216,7 +231,12 @@ impl Vault {
                 self.log_price_fetch(outcome, message, n);
                 Ok(out)
             }
-            Err(e) => Err(e),
+            Err(e) => {
+                // logged once the transaction is done and the vault free again
+                let message = trf("Crypto-Verlauf: {0}", &[&e.to_string()]);
+                self.log_price_fetch(SyncLogOutcome::Error, message, 0);
+                Err(e)
+            }
         }
     }
 }

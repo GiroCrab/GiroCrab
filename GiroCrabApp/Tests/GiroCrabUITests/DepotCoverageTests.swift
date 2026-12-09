@@ -45,6 +45,19 @@ final class DepotCoverageTests: XCTestCase {
         XCTAssertTrue(DepotCoverageText.gap(gap).hasSuffix(String(localized: "1 Tag fehlt")))
     }
 
+    func testCalculatedSourceExplainsTheCalculationNotOverlaps() {
+        let s = SourceCoverage(source: "prices", firstDate: "2026-09-01", lastDate: "2026-09-13", days: 13,
+                               assumedDays: 2, overlapDays: 4, spans: [], gaps: [])
+        let detail = DepotCoverageText.sourceDetail(s)
+        XCTAssertEqual(detail, String(localized: "\(13) Tage · Tageskurs × heutige Menge"))
+        XCTAssertFalse(detail.contains(String(localized: "\(4) auch im Abruf")))
+        XCTAssertFalse(detail.contains(String(localized: "\(2) mit dem Abruftag als Datum angenommen")))
+        // the same counts on a fetched source do name them
+        var fetched = s
+        fetched.source = "fetch"
+        XCTAssertTrue(DepotCoverageText.sourceDetail(fetched).contains(String(localized: "\(4) auch im Import")))
+    }
+
     func testAxisStartsAtAPositionThatBeginsBeforeTheFirstTotal() throws {
         var d = depot(first: "2026-07-01", last: "2026-12-06", today: "2026-12-06")
         d.positions = [PositionCoverage(position: "X", name: "X", currency: "EUR", foreignCurrency: false, held: true,

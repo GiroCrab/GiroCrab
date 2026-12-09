@@ -141,6 +141,52 @@ fn only_euro_depots_and_no_holdings_means_nothing_to_do() {
     assert!(plan(&v.db().unwrap(), id).is_err());
 }
 
+#[test]
+fn a_holding_without_a_ticker_keeps_the_days_open() {
+    let (_d, v) = open();
+    let id = v.create_crypto_account("Depot".into()).unwrap();
+    let db = v.db().unwrap();
+    for (isin, wkn) in [("", "BTC"), ("XF000ETH0019", "")] {
+        db.execute(
+            "INSERT INTO holdings(account_id, isin, wkn, name, quantity, value_cents) VALUES (?1, ?2, ?3, 'Krypto', 1, 100000)",
+            rusqlite::params![id, isin, wkn],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO holding_classifications(holding_id, direct_crypto) VALUES (?1, 1)",
+            [db.last_insert_rowid()],
+        )
+        .unwrap();
+    }
+    // a total of the BTC holding alone would be too low
+    assert!(plan(&db, id).is_err());
+}
+
+#[test]
+fn an_oversized_historical_value_is_an_error_not_a_clamp() {
+    let (_d, v) = open();
+    let id = crypto_depot(&v);
+    observe(&v, id, &["2026-11-02", "2026-11-04"]);
+    let db = v.db().unwrap();
+    db.execute(
+        "UPDATE crypto_positions SET quantity = 1e12 WHERE account_id = ?1",
+        [id],
+    )
+    .unwrap();
+    let p = plan(&db, id).unwrap();
+    let mut huge = prices(&["2026-11-03"]);
+    huge.insert(("BTC".into(), "2026-11-03".into()), 100_000.0);
+    assert!(apply(&db, id, &p, &huge).is_err());
+    let stored: i64 = db
+        .query_row(
+            "SELECT count(*) FROM depot_observations WHERE account_id = ?1 AND source = 'prices'",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, 0);
+}
+
 /// Against the real price API: `cargo test -p girocrab-core --lib backfill_live -- --ignored`.
 #[tokio::test]
 #[ignore = "network"]

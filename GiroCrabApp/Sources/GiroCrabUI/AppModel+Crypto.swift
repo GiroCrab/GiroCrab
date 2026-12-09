@@ -74,6 +74,7 @@ extension AppModel {
             toast = parts.joined(separator: " · ")
             return r
         } catch {
+            cryptoPricesLogged()
             if isCurrent(pin) { toast = describe(error) }
             return nil
         }
