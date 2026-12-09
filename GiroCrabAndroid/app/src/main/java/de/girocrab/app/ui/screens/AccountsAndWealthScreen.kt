@@ -22,7 +22,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import de.girocrab.app.ui.theme.GiroColors
 import androidx.compose.material.icons.filled.AccountBalance
-import de.girocrab.app.ui.theme.GiroColors
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.CreditCard
