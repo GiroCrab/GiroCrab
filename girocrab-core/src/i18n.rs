@@ -257,8 +257,8 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Web-Login mit SMS- oder App-Freigabe" => "Web login with SMS or app approval",
         "Advanzia-Benutzername" => "Advanzia username",
-        "Inoffizielle Web-Schnittstelle: Kontostand und Kartenumsätze. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Eine Karte je Zugang; getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen." => {
-            "Unofficial web interface: balance and card transactions. Enter the SMS code in the bank window or approve in the Advanzia app. One card per connection; separate sessions for different logins. Use may violate terms of service."
+        "Inoffizielle Web-Schnittstelle: Kreditkartenumsätze (mein.advanzia.com) oder Tagesgeldkonto (mein.advanziakonto.com). Beim Hinzufügen das Portal wählen. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen." => {
+            "Unofficial web interface: card transactions (mein.advanzia.com) or overnight savings account (mein.advanziakonto.com). Choose the portal when adding. Enter the SMS code in the bank window or approve in the Advanzia app. Separate sessions for different logins. Use may violate terms of service."
         }
         "Bitte bei Advanzia im Bankfenster anmelden und die gewählte Freigabe bestätigen." => {
             "Please sign in to Advanzia in the bank window and confirm the chosen approval method."
@@ -301,6 +301,21 @@ fn english(de: &str) -> Option<&'static str> {
         "Nur ein unverbundenes aktives EUR-Kreditkartenkonto darf zugeordnet werden." => {
             "Only an unconnected active EUR credit card account can be linked."
         }
+        "Ungültiges Portal." => "Invalid portal.",
+        "Das Portal lässt sich nicht mehr ändern, solange ein Konto zugeordnet ist." => {
+            "The portal cannot be changed while an account is linked."
+        }
+        "Nur ein unverbundenes aktives EUR-Tagesgeldkonto darf zugeordnet werden." => {
+            "Only an unconnected active EUR overnight savings account can be linked."
+        }
+        "Das Advanzia-Tagesgeldkonto ist einem anderen Bankkonto zugeordnet. Bitte die Kontozuordnung prüfen; es wurden keine Daten verändert." => {
+            "The Advanzia overnight savings account is linked to another bank account. Please check the account mapping; no data was changed."
+        }
+        "Ungültige IBAN." => "Invalid IBAN.",
+        "Ungültige Tagesgeld-Buchung." => "Invalid overnight savings transaction.",
+        "Ungültige Tagesgeld-Kontodaten." => "Invalid overnight savings account data.",
+        "Ungültiger Tagesgeld-Kontostand." => "Invalid overnight savings balance.",
+        "Ungültige Tagesgeld-Umsatzdaten." => "Invalid overnight savings transaction data.",
         "Dieser Zugang ist bereits einer anderen Karte zugeordnet." => {
             "This connection is already linked to another card."
         }
@@ -1880,6 +1895,10 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Opel Direktbank: Tagesgeld- und Festgeldkonten mit Saldo und Umsätzen. Die Anmeldung wird in der TwoVerify-App bestätigt. Kontoauszüge und weitere Dokumente aus der Postbox lassen sich abrufen; ungelesene Dokumente gelten danach bei der Bank als gelesen. Inoffiziell: liest die Seiten des Online-Bankings, Änderungen sind möglich." => {
             "Opel Direktbank: instant-access and fixed-term savings accounts with balance and transactions. The login is approved in the TwoVerify app. Statements and other Postbox documents can be fetched; unread documents then count as read at the bank. Unofficial: reads the pages of the online banking, changes are possible."
+        }
+        "Opel Direktbank: Postbox wird geladen" => "Opel Direktbank: loading the Postbox",
+        "Opel Direktbank: Die Umsätze von Konto {0} konnten nicht gelesen werden, übernommen wurde nur der Kontostand." => {
+            "Opel Direktbank: The transactions of account {0} could not be read, only the balance was imported."
         }
         "Opel Direktbank: Seite nicht erkannt (Online-Banking geändert?)." => {
             "Opel Direktbank: page not recognised (online banking changed?)."
