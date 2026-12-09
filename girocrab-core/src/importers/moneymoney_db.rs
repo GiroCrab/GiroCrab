@@ -2473,7 +2473,7 @@ impl Source {
                     } else if sum != Some(row.amount_cents) {
                         Some(MoneyMoneyDbIssueKind::SplitSumDiffers)
                     } else {
-                        None // only parts of 0.00
+                        None // every part 0.00, as is the booking: nothing is lost
                     };
                     out.issues
                         .extend(kind.map(|k| row_issue(&row, Some(row.amount_cents), k)));
@@ -5027,7 +5027,8 @@ const LOGGED_NAME: usize = 40;
 
 /// `issues` for the Abrufprotokoll, each with what finds it in the booking list:
 /// account, date, amount, name (counterparty or purpose) and reason. Account and name
-/// stand in «…», which a bug report always masks (`report_sanitizer`): neither need be
+/// stand in «…», which a bug report masks from the note's lead-in on (the wording of
+/// both lead-ins: `ISSUE_NOTE_LEAD` in `report_sanitizer`): neither need be
 /// among the vault's known names (a purpose, a booking never imported, an account
 /// merged into one named otherwise). `None` without issues.
 fn issues_note(issues: &[MoneyMoneyDbBookingIssue]) -> Option<String> {

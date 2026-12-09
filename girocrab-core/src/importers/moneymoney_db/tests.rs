@@ -1539,6 +1539,84 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
     );
 }
 
+/// A booked split booking whose parts are all pending comes over as it is. Once
+/// MoneyMoney has booked the parts, the next import turns that booking into the split
+/// booking: there is exactly one of it, never the whole next to its parts, and the
+/// account's balance does not move.
+#[test]
+fn reimport_splits_the_booking_whose_parts_were_pending() {
+    let extra = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (90, 1, '', '', -24.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Einkauf', 'Markt Q', 0, 1, 90, 1),
+  (91, 1, '', '', -14.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Obst', 'Markt Q', 0, 0, 90, 2),
+  (92, 1, '', '', -10.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Brot', 'Markt Q', 0, 0, 90, 4);
+"#;
+    let path = fake_db_with(false, extra);
+    let v = vault();
+    let first = import_with(&v, &path, |_| {});
+    let giro = account_by_name(&v, "Girokonto").id;
+    // the pending parts stay out: the booking as it is, no split, nothing to report
+    let whole = one_booking(&v, giro, -2400);
+    assert!(split_lines(&v, whole.id).is_empty());
+    assert!(
+        first.booking_issues.is_empty(),
+        "{:?}",
+        first.booking_issues
+    );
+    let balance = 10_000 - 4567 - 1230 - 10_000 - 2400;
+    assert_eq!(account_by_id(&v, giro).balance_cents, balance);
+
+    // MoneyMoney books the parts
+    let mm = Connection::open(&path).unwrap();
+    mm.execute_batch(&format!("PRAGMA key = '{}';", PW.replace('\'', "''")))
+        .unwrap();
+    mm.execute_batch("UPDATE transactions SET booked = 1 WHERE rowid IN (91, 92)")
+        .unwrap();
+    drop(mm);
+
+    let second = import_with(&v, &path, |_| {});
+    assert_eq!(second.bookings_new, 0, "not the parts next to the whole");
+    assert!(
+        second.booking_issues.is_empty(),
+        "{:?}",
+        second.booking_issues
+    );
+    // the same booking, now as the split booking
+    let after = one_booking(&v, giro, -2400);
+    assert_eq!(after.id, whole.id);
+    assert_eq!(
+        split_lines(&v, after.id),
+        vec![
+            (-1400, "Supermarkt".into(), "Obst".into()),
+            (-1000, "Strom".into(), "Brot".into()),
+        ]
+    );
+    assert!(
+        !bookings(&v, giro)
+            .iter()
+            .any(|b| [-1400, -1000].contains(&b.amount_cents))
+    );
+    assert_eq!(account_by_id(&v, giro).balance_cents, balance);
+    let check = |r: &MoneyMoneyDbImportResult| {
+        r.account_checks
+            .iter()
+            .find(|c| c.name == "Girokonto")
+            .unwrap()
+            .clone()
+    };
+    assert!(
+        check(&first).ok && check(&second).ok,
+        "{:?} {:?}",
+        check(&first),
+        check(&second)
+    );
+    // a further import changes nothing
+    let n = bookings(&v, giro).len();
+    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 0);
+    assert_eq!(bookings(&v, giro).len(), n);
+    assert_eq!(split_lines(&v, whole.id).len(), 2);
+}
+
 #[test]
 fn split_bookings_that_cannot_be_splits() {
     let extra = r#"
@@ -5762,6 +5840,55 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
         !public.contains("MUSTER") && !public.contains("RG-NR"),
         "{public}"
     );
+}
+
+/// A bug report masks the account and the names of the logged issues in English too: the
+/// sanitizer knows the note's lead-in in both languages, of one booking and of several.
+#[test]
+fn the_logged_issues_are_masked_in_english_too() {
+    use crate::i18n::{Lang, with_language};
+    // a split booking whose parts do not add up: one issue
+    let one = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (20, 1, '', '', -50.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Rest offen', 'Markt A', 0, 1, 20, 1),
+  (21, 1, '', '', -30.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Rest offen', 'Markt A', 0, 0, 20, 2),
+  (22, 1, '', '', -10.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Rest offen', 'Markt A', 0, 0, 20, 4);
+"#;
+    // … and a booking without a date: two issues
+    let two = format!(
+        "{one} INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES (23, 1, '', '', -5.0, 'EUR', NULL, 0, '', 1, 'KARTENZAHLUNG', 'Ohne Datum', 'Kiosk', 0, 0, 0, 1);"
+    );
+    for lang in [Lang::De, Lang::En] {
+        for (extra, names) in [
+            (one, vec!["Markt A"]),
+            (two.as_str(), vec!["Markt A", "Kiosk"]),
+        ] {
+            let v = vault();
+            with_language(lang, || {
+                import_with(&v, &fake_db_with(false, extra), |_| {})
+            });
+            let m = v
+                .list_sync_log(crate::sync_log::SyncLogFilter::default())
+                .unwrap()[0]
+                .message
+                .clone();
+            assert!(m.contains("«Girokonto»"), "{m}");
+            for name in &names {
+                assert!(m.contains(&format!("«{name}»")), "{m}");
+            }
+            // names and amounts go, the lead-in and the reasons stay
+            let expected = names
+                .iter()
+                .fold(m.clone(), |m, name| {
+                    m.replace(&format!("«{name}»"), "[REDACTED]")
+                })
+                .replace("«Girokonto»", "[REDACTED]")
+                .replace("-50,00 EUR", "[Betrag] EUR")
+                .replace("-5,00 EUR", "[Betrag] EUR");
+            let public = crate::report_sanitizer::sanitize_report_text(m, vec![]);
+            assert_eq!(public, expected, "{lang:?}");
+        }
+    }
 }
 
 #[test]
