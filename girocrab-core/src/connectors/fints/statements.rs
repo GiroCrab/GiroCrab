@@ -517,7 +517,9 @@ impl FinTsConnector {
         let mut touchdown: Option<String> = None;
         // a failing page drops the PDFs read so far: their receipt codes go with them
         let receipts_before = self.st.pending_receipts.len();
-        for _page in 0..12 {
+        let kti = (pdf_only && v >= 2) || (!pdf_only && v >= 5);
+        for page in 0..12 {
+            super::statements_diagnostic::request(label, tx, v, kti, page);
             // HKEKA: account, format 3 (PDF), number, year, max entries.
             // HKEKP: account, number, year, max entries (always PDF).
             let mut b = SegmentBuilder::new(tx, 3, v).raw(&acct);
@@ -531,10 +533,12 @@ impl FinTsConnector {
             let r = match self.request(ctx, tx, b.build()).await {
                 Ok(r) => r,
                 Err(e) => {
+                    super::statements_diagnostic::failed(label, tx, &e);
                     self.st.pending_receipts.truncate(receipts_before);
                     return Err(e);
                 }
             };
+            let pdfs_before = docs.len();
             for s in r.all(&reply_id) {
                 crate::depot_debug::log(&format!(
                     "statements: {reply_id} v{} layout: {}",
@@ -589,6 +593,7 @@ impl FinTsConnector {
                     }
                 }
             }
+            super::statements_diagnostic::reply(label, tx, &r, &reply_id, docs.len() - pdfs_before);
             touchdown = r.code("3040").and_then(|c| c.3.first().cloned());
             if touchdown.is_none() {
                 break;
@@ -598,6 +603,7 @@ impl FinTsConnector {
             "statements: {tx} v{v} delivered {} PDF(s)",
             docs.len()
         ));
+        self.diagnose_statement_overview(ctx, acc, label).await;
         Ok(docs)
     }
 

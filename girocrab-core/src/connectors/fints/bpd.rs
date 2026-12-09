@@ -33,6 +33,8 @@ const IMPLEMENTED: &[(&str, &[u32])] = &[
     ("HKSPA", &[1, 2, 3]),
     ("HKTAB", &[4, 5]),
     ("HKEKA", &[3, 4, 5]),
+    // only sent by the opt-in statement diagnostics (statements_diagnostic.rs, #2378)
+    ("HKKAU", &[2]),
     ("HKEKP", &[1, 2]),
     ("HKQTG", &[1]),
     ("HKWPD", &[5, 6]),

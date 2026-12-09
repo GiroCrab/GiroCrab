@@ -58,6 +58,7 @@ pub(crate) mod rah10;
 pub mod sepa;
 mod standing;
 mod standing_order;
+mod statements_diagnostic;
 pub(crate) use standing_order::limits_from_state as standing_limits_from_state;
 mod statements;
 pub mod syntax;
