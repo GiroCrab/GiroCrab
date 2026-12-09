@@ -75,7 +75,7 @@ public struct GiroCrabScenes: Scene {
             BookingCommands(model: model)
             AppCommands(model: model, openWindow: openWindow)
             SidebarCommands()
-            MainToolbarCommands(model: model)
+            MainToolbarCommands(model: model, openWindow: openWindow)
             ViewCommands(model: model)
         }
         #endif
@@ -89,6 +89,16 @@ public struct GiroCrabScenes: Scene {
         }
         .defaultSize(width: 920, height: 660)
         .windowResizability(.contentMinSize)
+        .commandsRemoved()
+
+        Window("Kopfleiste anpassen", id: BookingHeaderCustomizeWindow.id) {
+            BookingHeaderCustomizeWindow()
+                .environment(model)
+                .appTextSize(textSize.effective)
+                .preferredColorScheme(appearance.colorScheme)
+        }
+        .windowResizability(.contentSize)
+        .restorationBehavior(.disabled)
         .commandsRemoved()
 
         Window("Mitteilungen", id: "announcements") {

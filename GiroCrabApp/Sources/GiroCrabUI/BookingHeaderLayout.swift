@@ -1,0 +1,111 @@
+import Foundation
+import Observation
+
+/// The order of the controls in the booking-list header. Hidden controls retain their position.
+struct BookingHeaderLayout: Equatable, Codable {
+    enum Item: String, CaseIterable {
+        case categorySums, period, filters, tags, accounts, amount, uncategorized, unchecked
+        #if os(iOS)
+        case search, reset
+        #endif
+        case documents, analytics
+    }
+
+    enum Row: Hashable {
+        case item(Item)
+        case separator(String)
+
+        private static let separatorPrefix = "separator:"
+
+        init?(_ id: String) {
+            if let item = Item(rawValue: id) { self = .item(item) }
+            else if id.hasPrefix(Self.separatorPrefix) { self = .separator(String(id.dropFirst(Self.separatorPrefix.count))) }
+            else { return nil }
+        }
+
+        var id: String {
+            switch self {
+            case .item(let item): item.rawValue
+            case .separator(let id): Self.separatorPrefix + id
+            }
+        }
+    }
+
+    private var order = [Item.categorySums.rawValue, Row.separator("standard").id]
+        + Item.allCases.dropFirst().map(\.rawValue)
+    private var hidden: Set<String> = []
+
+    // Older layouts drew the first separator as part of the category control.
+    // Once migrated, an explicitly empty set of separators must stay empty.
+    private var hasSeparateDividers = true
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let saved = try decoder.container(keyedBy: CodingKeys.self)
+        order = try saved.decode([String].self, forKey: .order)
+        hidden = try saved.decode(Set<String>.self, forKey: .hidden)
+        let category = Item.categorySums
+        if !saved.contains(.hasSeparateDividers), isShown(category), let index = order.firstIndex(of: category.rawValue) {
+            order.insert(Row.separator("standard").id, at: index + 1)
+        }
+    }
+
+    var rows: [Row] {
+        var seen = Set<Row>()
+        return (order.compactMap(Row.init) + Item.allCases.map(Row.item)).filter { seen.insert($0).inserted }
+    }
+
+    var visibleRows: [Row] {
+        rows.filter { !hidden.contains($0.id) }
+    }
+
+    func isShown(_ item: Item) -> Bool { !hidden.contains(item.rawValue) }
+
+    mutating func setShown(_ shown: Bool, for item: Item) {
+        if shown { hidden.remove(item.rawValue) }
+        else { hidden.insert(item.rawValue) }
+    }
+
+    mutating func addSeparator() {
+        order = [Row.separator(UUID().uuidString).id] + rows.map(\.id)
+    }
+
+    mutating func removeSeparator(_ row: Row) {
+        guard case .separator = row else { return }
+        order = rows.filter { $0 != row }.map(\.id)
+    }
+
+    func canMove(_ row: Row, by step: Int) -> Bool {
+        guard let index = rows.firstIndex(of: row) else { return false }
+        return rows.indices.contains(index + step)
+    }
+
+    mutating func move(_ row: Row, by step: Int) {
+        var rows = self.rows
+        guard let index = rows.firstIndex(of: row), rows.indices.contains(index + step) else { return }
+        rows.swapAt(index, index + step)
+        order = rows.map(\.id)
+    }
+}
+
+#if os(macOS)
+@MainActor @Observable
+final class BookingHeaderLayoutStore {
+    static let shared = BookingHeaderLayoutStore(defaults: AppDefaults.store)
+    static let defaultsKey = "booking.header.layout"
+
+    @ObservationIgnored private let defaults: UserDefaults
+    var layout: BookingHeaderLayout {
+        didSet {
+            if let data = try? JSONEncoder().encode(layout) { defaults.set(data, forKey: Self.defaultsKey) }
+        }
+    }
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        layout = defaults.data(forKey: Self.defaultsKey)
+            .flatMap { try? JSONDecoder().decode(BookingHeaderLayout.self, from: $0) } ?? BookingHeaderLayout()
+    }
+}
+#endif

@@ -1,0 +1,72 @@
+#if os(macOS)
+import XCTest
+@testable import GiroCrabUI
+
+@MainActor
+final class BookingHeaderLayoutTests: XCTestCase {
+    func testDocumentsCanMoveToFrontAndHiddenControlsStayInPlaceAfterReopening() {
+        let defaults = InMemoryDefaults()
+        let store = BookingHeaderLayoutStore(defaults: defaults)
+
+        let documents = BookingHeaderLayout.Row.item(.documents)
+        let filters = BookingHeaderLayout.Row.item(.filters)
+        XCTAssertEqual(store.layout.rows.first, .item(.categorySums))
+        while store.layout.canMove(documents, by: -1) { store.layout.move(documents, by: -1) }
+        store.layout.setShown(false, for: .filters)
+
+        let reopened = BookingHeaderLayoutStore(defaults: defaults)
+        XCTAssertEqual(reopened.layout.visibleRows.first, documents)
+        XCTAssertFalse(reopened.layout.visibleRows.contains(filters))
+        let previousPosition = reopened.layout.rows.firstIndex(of: filters)
+        reopened.layout.setShown(true, for: .filters)
+        XCTAssertEqual(reopened.layout.visibleRows.firstIndex(of: filters), previousPosition)
+        reopened.layout = BookingHeaderLayout()
+        XCTAssertEqual(BookingHeaderLayoutStore(defaults: defaults).layout, BookingHeaderLayout())
+    }
+
+    func testSeparatorsCanMoveAndBeRemovedIndependentlyAndKeepTheirOrder() throws {
+        let defaults = InMemoryDefaults()
+        let store = BookingHeaderLayoutStore(defaults: defaults)
+        let standard = BookingHeaderLayout.Row.separator("standard")
+        XCTAssertEqual(store.layout.rows[1], standard)
+
+        store.layout.addSeparator()
+        let first = try XCTUnwrap(store.layout.rows.first)
+        store.layout.addSeparator()
+        let second = try XCTUnwrap(store.layout.rows.first)
+        XCTAssertNotEqual(first, second)
+        store.layout.move(second, by: 1)
+        XCTAssertEqual(Array(store.layout.visibleRows.prefix(2)), [first, second])
+
+        let reopened = BookingHeaderLayoutStore(defaults: defaults)
+        XCTAssertEqual(reopened.layout.visibleRows, store.layout.visibleRows)
+        reopened.layout.removeSeparator(first)
+        XCTAssertFalse(reopened.layout.visibleRows.contains(first))
+        XCTAssertTrue(reopened.layout.visibleRows.contains(second))
+        reopened.layout.removeSeparator(second)
+        reopened.layout.removeSeparator(standard)
+        XCTAssertEqual(
+            BookingHeaderLayoutStore(defaults: defaults).layout.visibleRows,
+            BookingHeaderLayout.Item.allCases.map(BookingHeaderLayout.Row.item)
+        )
+    }
+
+    func testPreviousLayoutMovesTheCategorySeparatorIntoTheSavedOrder() throws {
+        let data = Data(#"{"order":["documents","categorySums","filters"],"hidden":[]}"#.utf8)
+        let layout = try JSONDecoder().decode(BookingHeaderLayout.self, from: data)
+        XCTAssertEqual(
+            Array(layout.rows.prefix(4)),
+            [.item(.documents), .item(.categorySums), .separator("standard"), .item(.filters)]
+        )
+    }
+
+    func testSavedLayoutIgnoresUnknownAndDuplicateControlsAndAddsMissingControls() throws {
+        let data = Data(#"{"order":["documents","search","reset","lastFetch","notAnItem","documents"],"hidden":["analytics"]}"#.utf8)
+        let layout = try JSONDecoder().decode(BookingHeaderLayout.self, from: data)
+        XCTAssertEqual(layout.rows.first, .item(.documents))
+        XCTAssertEqual(layout.rows.count, BookingHeaderLayout.Item.allCases.count)
+        XCTAssertFalse(layout.visibleRows.contains(.item(.analytics)))
+        XCTAssertTrue(layout.visibleRows.contains(.item(.period)))
+    }
+}
+#endif

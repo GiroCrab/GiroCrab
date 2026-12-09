@@ -58,17 +58,6 @@ enum CompactAccountLine {
     }
 }
 
-/// The IBAN the header's copy button puts on the pasteboard: only for one shown account
-/// with an IBAN (`account` is nil for „Alle Konten“, groups and categories), never while the
-/// vault is locked or anything is hidden on screen (privacy mode, bug report capture).
-enum HeaderIBANCopy {
-    static func iban(account: Account?, redaction: ReportRedaction, unlocked: Bool) -> String? {
-        guard unlocked, redaction.isEmpty, let account else { return nil }
-        let iban = account.iban.filter { !$0.isWhitespace }
-        return iban.isEmpty ? nil : iban
-    }
-}
-
 struct StreamHeaderCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
@@ -78,6 +67,9 @@ struct StreamHeaderCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption2) private var accessibleBalanceChartHeight: CGFloat = 66
     #endif
+    #if os(macOS)
+    @State private var hoveredHeaderButton: HeaderHoverHint?
+    #endif
     @State private var showDocuments = false
     @AppStorage("showAccountAnalytics") private var showAnalytics: Bool = false
     /// Where the tag button sits in the filter row: the tag popover points at it (#228).
@@ -86,6 +78,12 @@ struct StreamHeaderCard: View {
     @AppStorage(ViewLayout.statisticsKey) private var showStatistics: Bool = true
     @AppStorage(ViewLayout.compactHeaderKey) private var compactHeader: Bool = false
     @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch: Bool = false
+    #if os(macOS)
+    @AppStorage(ViewLayout.headerBankNameKey) private var showBankName = true
+    @AppStorage(ViewLayout.headerAccountIdentifierKey) private var showAccountIdentifier = true
+    @AppStorage(ViewLayout.headerAccountHolderKey) private var showAccountHolder = true
+    @AppStorage(ViewLayout.headerAccountNoteKey) private var showAccountNote = true
+    #endif
     @AppStorage(BalanceChartStyle.defaultsKey) private var chartStyle: BalanceChartStyle = .line
     @AppStorage(ViewLayout.headerChartCollapsedKey) private var chartCollapsed: Bool = false
     @AppStorage(BalanceBarUnit.defaultsKey) private var barUnit: BalanceBarUnit = .automatic
@@ -95,9 +93,18 @@ struct StreamHeaderCard: View {
         return nil
     }
 
-    /// "Offline note · bank · IBAN" under the account name (also in the folded title row, #1621).
+    private func accountIdentifier(_ account: Account) -> String {
+        if !account.iban.isEmpty { return formatIBAN(account.iban) }
+        #if os(macOS)
+        return account.accountNumber
+        #else
+        return ""
+        #endif
+    }
+
+    /// "Offline note · bank · IBAN or account number" under the account name.
     private func accountSubtitle(_ a: Account) -> String {
-        ([model.isOffline(a.id) ? OfflineAccountOptions.subtitle(a) : ""] + [a.bankName, a.iban.isEmpty ? "" : formatIBAN(a.iban)])
+        ([model.isOffline(a.id) ? OfflineAccountOptions.subtitle(a) : ""] + [a.bankName, accountIdentifier(a)])
             .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
@@ -106,19 +113,121 @@ struct StreamHeaderCard: View {
         CompactAccountLine.text(subtitle: accountSubtitle(a), note: model.accountNote(for: a.id))
     }
 
-    /// Copies the shown account's IBAN in one click (macOS; iOS has the copy menu next to the title).
-    @ViewBuilder
-    private var ibanCopyButton: some View {
-        #if os(macOS)
-        if let iban = HeaderIBANCopy.iban(account: account, redaction: redaction, unlocked: model.isUnlocked) {
-            Button { copyToPasteboard(iban) } label: {
-                Image(systemName: "doc.on.doc").appFont(.caption).foregroundStyle(BandText.secondary)
+    #if os(macOS)
+    private enum AccountDetail: Hashable {
+        case bank, identifier, holder, fetch, offline, note
+    }
+
+    private func accountIdentityLine(_ account: Account) -> some View {
+        let fetch = showLastFetch && !redaction.contains(.personal)
+            ? model.lastFetchText(for: account, absolute: true) : nil
+        let details: [(id: AccountDetail, text: String)] = [
+            (.bank, showBankName ? account.bankName : ""),
+            (.identifier, showAccountIdentifier ? accountIdentifier(account) : ""),
+            (.holder, compactHeader && showAccountHolder ? accountHolderLine(account) ?? "" : ""),
+            (.fetch, fetch?.text ?? ""),
+            (.offline, model.isOffline(account.id) ? OfflineAccountOptions.subtitle(account) : ""),
+            (.note, compactHeader && showAccountNote
+                ? CompactAccountLine.text(subtitle: "", note: model.accountNote(for: account.id)) : ""),
+        ].filter { !$0.text.isEmpty }
+
+        return BookingHeaderDetailsLayout(spacing: 8) {
+            ForEach(details, id: \.id) { detail in
+                HStack(spacing: 8) {
+                    if detail.id != details.first?.id { accountInfoDivider }
+                    switch detail.id {
+                    case .bank, .identifier:
+                        accountCopyTarget(account) { accountInfoText(detail.text) }
+                    case .fetch:
+                        Label {
+                            Text(detail.text)
+                        } icon: {
+                            Image(systemName: "clock")
+                        }
+                        .appFont(.caption, monospacedDigit: true)
+                        .accessibilityLabel("Letzter Abruf")
+                        .accessibilityValue(Text(detail.text))
+                        .help(fetch?.help ?? String(localized: "Noch nie abgerufen"))
+                    case .holder, .offline, .note:
+                        accountInfoText(detail.text)
+                    }
+                }
             }
-            .buttonStyle(.plain)
-            .help("IBAN kopieren")
-            .accessibilityLabel("IBAN kopieren")
         }
+        .appFont(.caption)
+        .foregroundStyle(BandText.secondary)
+        .lineLimit(1)
+        .clipped()
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func accountCopyTarget<Content: View>(_ account: Account?, @ViewBuilder content: () -> Content) -> some View {
+        if let account, model.isUnlocked, redaction.isEmpty {
+            content().contextMenu { AccountCopyMenu(account: account) }
+        } else {
+            content()
+        }
+    }
+
+    private var accountInfoDivider: some View {
+        Divider().frame(height: 12 * textScale).accessibilityHidden(true)
+    }
+
+    private var headerSeparator: some View {
+        Divider().frame(height: 20 * textScale).accessibilityHidden(true)
+    }
+    #endif
+
+    private func accountInfoText(_ text: String) -> some View {
+        Text(text)
+            .sensitive()
+            .appFont(.caption)
+            .foregroundStyle(BandText.secondary)
+            .lineLimit(1)
+            .help(redaction.masking(text))
+    }
+
+    @ViewBuilder
+    private var accountTitle: some View {
+        let title = Text(model.title)
+            .sensitive(account == nil ? .labels : .personal)
+            .appFont(compactHeader ? .subheadline : .title2, weight: .semibold)
+            .foregroundStyle(Theme.text)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .contentShape(Rectangle())
+        #if os(macOS)
+        accountCopyTarget(account) { title }
+        #else
+        title
         #endif
+    }
+
+    private func accountHolder(_ account: Account) -> some View {
+        // Keep the row height when the account has no holder (#2612).
+        let holder = accountHolderLine(account)
+        return Text(holderLineText(holder))
+            .sensitive()
+            .appFont(.caption)
+            .foregroundStyle(BandText.secondary)
+            .lineLimit(1)
+            .help(holder.map { redaction.masking($0) } ?? "")
+            .opacity(holder == nil ? 0 : 1)
+            .accessibilityHidden(holder == nil)
+    }
+
+    @ViewBuilder
+    private func accountNote(_ account: Account) -> some View {
+        let note = model.accountNote(for: account.id)
+        if !note.isEmpty {
+            Text(note)
+                .sensitive()
+                .appFont(.caption)
+                .foregroundStyle(BandText.secondary)
+                .lineLimit(2)
+                .help(redaction.masking(note))
+        }
     }
 
     private var compactHeaderTitle: LocalizedStringKey {
@@ -158,6 +267,7 @@ struct StreamHeaderCard: View {
                         .lineLimit(stacked ? nil : 1)
                         .fixedSize(horizontal: false, vertical: stacked)
                 }
+                #if os(iOS)
                 if showLastFetch, let a = account, let fetch = model.lastFetchText(for: a) {
                     Text(fetch.text)
                         .sensitive()
@@ -166,6 +276,7 @@ struct StreamHeaderCard: View {
                         .lineLimit(1)
                         .help(fetch.help ?? "")
                 }
+                #endif
             }
             if case .category = model.shownSelection, !model.categoryOtherCurrencies.isEmpty {
                 Text("Zusätzlich: \(model.categoryOtherCurrencies.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
@@ -218,47 +329,31 @@ struct StreamHeaderCard: View {
                         // Folded: name and bank · IBAN side by side; the filters sit in the row
                         // below, once (GitHub #1621).
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(model.title).sensitive(.personal).appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
-                                .layoutPriority(1)
-                            ibanCopyButton
-                            let line = compactAccountLine(a)
-                            Text(line)
-                                .sensitive()
-                                .appFont(.caption)
-                                .foregroundStyle(BandText.secondary)
-                                .lineLimit(1)
-                                .help(redaction.masking(line))
+                            accountTitle.layoutPriority(1)
+                            #if os(macOS)
+                            accountIdentityLine(a)
+                            #else
+                            accountInfoText(compactAccountLine(a))
+                            #endif
                         }
                     } else {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(model.title).sensitive(account == nil ? .labels : .personal).appFont(compactHeader ? .subheadline : .title2, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
-                            ibanCopyButton
-                        }
+                        accountTitle
                     }
                     if !compactHeader {
                     Group {
                         if let a = account {
-                            Text(accountSubtitle(a))
-                                .sensitive()
-                            // Zeile immer rendern: ohne Inhaber bleibt die Höhe erhalten (#2612)
-                            let holder = accountHolderLine(a)
-                            Text(holderLineText(holder))
-                                .sensitive()
-                                .appFont(.caption)
-                                .foregroundStyle(BandText.secondary)
-                                .lineLimit(1)
-                                .help(holder.map { redaction.masking($0) } ?? "")
-                                .opacity(holder == nil ? 0 : 1)
-                                .accessibilityHidden(holder == nil)
-                            let note = model.accountNote(for: a.id)
-                            if !note.isEmpty {
-                                Text(note)
-                                    .sensitive()
-                                    .appFont(.caption)
-                                    .foregroundStyle(BandText.secondary)
-                                    .lineLimit(2)
-                                    .help(redaction.masking(note))
-                            }
+                            #if os(macOS)
+                            accountIdentityLine(a)
+                            #else
+                            Text(accountSubtitle(a)).sensitive()
+                            #endif
+                            #if os(macOS)
+                            if showAccountHolder { accountHolder(a) }
+                            if showAccountNote { accountNote(a) }
+                            #else
+                            accountHolder(a)
+                            accountNote(a)
+                            #endif
                         } else {
                             Text(model.lastSyncText)
                         }
@@ -267,9 +362,11 @@ struct StreamHeaderCard: View {
                     .foregroundStyle(BandText.secondary)
                     }
                 }
+                #if os(iOS)
                 .contextMenu {
                     if let a = account { AccountCopyMenu(account: a) }
                 }
+                #endif
                 #if os(iOS)
                 // long-press is invisible on iPhone/iPad: show an explicit entry too
                 if let a = account {
@@ -315,7 +412,14 @@ struct StreamHeaderCard: View {
                 kpis
             }
 
+            #if os(macOS)
+            VStack(spacing: 6) {
+                Divider()
+                filterRow
+            }
+            #else
             filterRow
+            #endif
         }
         .flatSection(vertical: compactHeader ? 5 : ViewLayout.sectionPadding)
     }
@@ -523,6 +627,14 @@ struct StreamHeaderCard: View {
                 filterControls.fixedSize(horizontal: true, vertical: false)
             }
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            #if os(macOS)
+            .coordinateSpace(.named(HeaderHoverHint.space))
+            .overlay(alignment: .topLeading) {
+                if let hoveredHeaderButton {
+                    headerHoverHint(hoveredHeaderButton)
+                }
+            }
+            #endif
             bookingCount
         }
         .appFont(.caption)
@@ -540,6 +652,28 @@ struct StreamHeaderCard: View {
         }
         #endif
     }
+
+    #if os(macOS)
+    private func headerHoverHint(_ hint: HeaderHoverHint) -> some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let inset = min(66 * textScale, width / 2)
+            if hint.x >= 0, hint.x <= width, width > 0 {
+                Text(verbatim: hint.title)
+                    .appFont(.caption)
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .foregroundStyle(Theme.text)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 5))
+                    .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.border) }
+                    .position(x: min(max(hint.x, inset), width - inset), y: -14 * textScale)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+    #endif
 
     /// The period menu (also above Sachwerte charts).
     private var periodMenu: some View { PeriodMenuButton().filterPill(active: model.period == .custom) }
@@ -611,7 +745,7 @@ struct StreamHeaderCard: View {
         }
     }
 
-    /// The button at the size of the filter labels, set off from the filters by a straight line.
+    /// The button at the size of the filter labels.
     private func sumsToggle(isOn: Bool, symbol: String, filledSymbol: String, label: LocalizedStringKey,
                             help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         HStack(spacing: 12) {
@@ -623,8 +757,15 @@ struct StreamHeaderCard: View {
             .foregroundStyle(isOn ? Color.accentColor : Theme.secondary)
             .accessibilityLabel(label)
             .accessibilityAddTraits(isOn ? .isSelected : [])
+            #if os(macOS)
+            .accessibilityHint(Text(help))
+            .modifier(HeaderHoverHelp(title: String(localized: "Kategoriesummen"), hint: $hoveredHeaderButton))
+            #else
             .help(help)
+            #endif
+            #if os(iOS)
             Divider().frame(height: 20)
+            #endif
         }
     }
 
@@ -669,6 +810,7 @@ struct StreamHeaderCard: View {
         .filterPill(active: filter.isActive)
     }
 
+    #if os(iOS)
     /// The natural-language reading of the typed search phrase (`AppModel.naturalSearch`): what the
     /// list really searches, so the field itself keeps what the user typed. × searches literally.
     @ViewBuilder
@@ -695,10 +837,11 @@ struct StreamHeaderCard: View {
             .fixedSize()
         }
     }
+    #endif
 
     /// One-click filters (Golden Gate, #1866): the „Ohne Kategorie“ list and the status filter „Neu“.
     @ViewBuilder
-    private var quickFilterPills: some View {
+    private var uncategorizedPill: some View {
         // like the sidebar: with a booking filter on there is no „Ohne Kategorie“ list
         if model.scope == .all {
             let active = model.sidebarSelection == .uncategorized
@@ -715,9 +858,17 @@ struct StreamHeaderCard: View {
             .filterPill(active: active, amber: true)
             .help(active ? "Zurück zur vorherigen Ansicht" : "Nur Buchungen ohne Kategorie zeigen")
         }
+    }
+
+    private var uncheckedPill: some View {
         let unchecked = model.statusFilter == .new
-        Button { model.toggleUncheckedPill() } label: {
-            Text("Nur ungeprüfte")
+        return Button { model.toggleUncheckedPill() } label: {
+            #if os(macOS)
+            let title: LocalizedStringKey = "Ungeprüft"
+            #else
+            let title: LocalizedStringKey = "Nur ungeprüfte"
+            #endif
+            Text(title)
                 .font(.app(.body).weight(unchecked ? .semibold : .medium))
                 .lineLimit(1).fixedSize()
         }
@@ -726,110 +877,173 @@ struct StreamHeaderCard: View {
         .help("Nur ungeprüfte Buchungen zeigen")
     }
 
-    @ViewBuilder
     private var filterControls: some View {
-        @Bindable var model = model
-        let account = self.account
         HStack(spacing: 12) {
-                categorySumsControl
-                periodMenu
-                // One filter menu keeps the row narrow.
-                Menu {
-                    // Inline pickers show no title in a menu: name each group with a section header.
-                    Section("Status") {
-                        Picker("Status", selection: $model.interactiveStatusFilter) {
-                            ForEach(StatusFilter.allCases) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.inline)
-                        .labelsHidden()
-                    }
-                    Section("Buchungsart") {
-                        Picker("Buchungsart", selection: $model.interactiveDirectionFilter) {
-                            ForEach(BookingDirection.ordered) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.inline)
-                        .labelsHidden()
-                    }
-                    if model.showsSubcategoryFilter {
-                        Section {
-                            Toggle("Unterkategorien einbeziehen", isOn: $model.interactiveIncludeSubcategories)
-                        }
-                    }
-                } label: {
-                    #if os(iOS)
-                    if sizeClass == .compact {
-                        // icon only: the period menu label takes most of the width
-                        Image(systemName: model.filterSymbol)
-                            .accessibilityLabel(model.filterTitle)
-                    } else {
-                        Label(model.filterTitle, systemImage: model.filterSymbol)
-                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                    }
-                    #else
-                    Label(model.filterTitle, systemImage: model.filterSymbol)
-                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                    #endif
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .filterPill(active: model.statusFilter != .all || model.directionFilter != .all || (model.showsSubcategoryFilter && !model.includeSubcategories))
-                .help("Buchungen filtern")
-                #if os(macOS)
-                // tag filter (#228); the iOS layout follows later
-                if model.showsTagFilter {
-                    TagFilterButton { tagButtonFrame = $0 }
-                        .filterPill(active: model.tagFilter.isActive)
-                }
-                #endif
-                if model.showsAccountFilter && model.accountFilterCandidates.count > 1 {
-                    categoryAccountMenu
-                }
-                amountFilterPill
-                quickFilterPills
-                naturalSearchChip
-                if model.hasActiveListFilters {
-                    // all list filters at once (#840); the period is a view choice and stays
-                    Button { model.resetListFilters(inBackground: true) } label: {
-                        #if os(iOS)
-                        Label("Filter zurücksetzen", systemImage: "xmark.circle")
-                            .labelStyle(.iconOnly)
-                        #else
-                        // Golden Gate: a quiet underlined text link at the end of the pills
-                        Text("Filter zurücksetzen")
-                            .underline()
-                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                            .opacity(0.8)
-                        #endif
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Alle Buchungsfilter zurücksetzen")
-                }
-                if let a = account {
-                    Button { showDocuments = true } label: {
-                        Label("Dokumente", systemImage: "doc.text")
-                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                            #if os(iOS)
-                            .labelStyle(.iconOnly)
-                            #endif
-                    }
-                    .buttonStyle(.borderless)
-                    .capturableSheet(isPresented: $showDocuments) { AccountDocumentsSheet(account: a) }
-                }
-                if showStatistics, !model.showsOverview, !model.isOrderSelection, model.scope != .investments, !model.allAccounts.isEmpty {
-                    Button {
-                        withAnimation(Motion.animation(.easeInOut(duration: 0.25))) { showAnalytics.toggle() }
-                    } label: {
-                        Label("Analysen", systemImage: "chart.bar.xaxis")
-                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                            #if os(iOS)
-                            .labelStyle(.iconOnly)
-                            #endif
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(showAnalytics ? Color.accentColor : Theme.secondary)
-                    .help("Cashflow und Budgets für dieses Konto ein-/ausblenden")
+            #if os(macOS)
+            ForEach(BookingHeaderLayoutStore.shared.layout.visibleRows, id: \.self) { row in
+                switch row {
+                case .item(let item): filterControl(item)
+                case .separator: headerSeparator
                 }
             }
+            #else
+            ForEach(BookingHeaderLayout.Item.allCases, id: \.self) { filterControl($0) }
+            #endif
+        }
+    }
+
+    @ViewBuilder
+    private func filterControl(_ item: BookingHeaderLayout.Item) -> some View {
+        switch item {
+        case .categorySums: categorySumsControl
+        case .period: periodMenu
+        case .filters: bookingFilterMenu
+        case .tags:
+            #if os(macOS)
+            if model.showsTagFilter {
+                TagFilterButton { tagButtonFrame = $0 }
+                    .filterPill(active: model.tagFilter.isActive)
+            }
+            #endif
+        case .accounts:
+            if model.showsAccountFilter && model.accountFilterCandidates.count > 1 { categoryAccountMenu }
+        case .amount: amountFilterPill
+        case .uncategorized: uncategorizedPill
+        case .unchecked: uncheckedPill
+        #if os(iOS)
+        case .search: naturalSearchChip
+        case .reset: resetFiltersButton
+        #endif
+        case .documents: documentsButton
+        case .analytics: analyticsButton
+        }
+    }
+
+    @ViewBuilder
+    private var bookingFilterMenu: some View {
+        @Bindable var model = model
+        // One filter menu keeps the row narrow.
+        Menu {
+            // Inline pickers show no title in a menu: name each group with a section header.
+            Section("Status") {
+                Picker("Status", selection: $model.interactiveStatusFilter) {
+                    ForEach(StatusFilter.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+            Section("Buchungsart") {
+                Picker("Buchungsart", selection: $model.interactiveDirectionFilter) {
+                    ForEach(BookingDirection.ordered) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+            if model.showsSubcategoryFilter {
+                Section {
+                    Toggle("Unterkategorien einbeziehen", isOn: $model.interactiveIncludeSubcategories)
+                }
+            }
+        } label: {
+            #if os(iOS)
+            if sizeClass == .compact {
+                // icon only: the period menu label takes most of the width
+                Image(systemName: model.filterSymbol)
+                    .accessibilityLabel(model.filterTitle)
+            } else {
+                Label(model.filterTitle, systemImage: model.filterSymbol)
+                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+            }
+            #else
+            Label {
+                if model.statusFilter == .all && model.directionFilter == .all {
+                    Text("Filter")
+                } else {
+                    Text(model.filterTitle)
+                }
+            } icon: {
+                Image(systemName: model.filterSymbol)
+            }
+            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+            #endif
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .filterPill(active: model.statusFilter != .all || model.directionFilter != .all || (model.showsSubcategoryFilter && !model.includeSubcategories))
+        .help("Buchungen filtern")
+    }
+
+    #if os(iOS)
+    @ViewBuilder
+    private var resetFiltersButton: some View {
+        if model.hasActiveListFilters {
+            // all list filters at once (#840); the period is a view choice and stays
+            Button { model.resetListFilters(inBackground: true) } label: {
+                Label("Filter zurücksetzen", systemImage: "xmark.circle")
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(.borderless)
+            .help("Alle Buchungsfilter zurücksetzen")
+        }
+    }
+    #endif
+
+    #if os(macOS)
+    private func headerIconButton(_ title: LocalizedStringResource, symbol: String, active: Bool = false,
+                                  action: @escaping () -> Void) -> some View {
+        Button {
+            hoveredHeaderButton = nil
+            action()
+        } label: {
+            Label { Text(title) } icon: { Image(systemName: symbol) }
+                .labelStyle(.iconOnly)
+                .appFont(.title3)
+                .frame(minWidth: 18 * textScale, minHeight: 18 * textScale)
+                .filterPill(active: active)
+        }
+        .buttonStyle(.plain)
+        .modifier(HeaderHoverHelp(title: String(localized: title), hint: $hoveredHeaderButton))
+    }
+    #endif
+
+    @ViewBuilder
+    private var documentsButton: some View {
+        if let a = account {
+            #if os(macOS)
+            headerIconButton("Dokumente", symbol: "doc.text") { showDocuments = true }
+                .capturableSheet(isPresented: $showDocuments) { AccountDocumentsSheet(account: a) }
+            #else
+            Button { showDocuments = true } label: {
+                Label("Dokumente", systemImage: "doc.text")
+                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(.borderless)
+            .capturableSheet(isPresented: $showDocuments) { AccountDocumentsSheet(account: a) }
+            #endif
+        }
+    }
+
+    @ViewBuilder
+    private var analyticsButton: some View {
+        if showStatistics, !model.showsOverview, !model.isOrderSelection, model.scope != .investments, !model.allAccounts.isEmpty {
+            #if os(macOS)
+            headerIconButton("Analyse", symbol: "chart.bar.xaxis", active: showAnalytics, action: toggleAnalytics)
+            #else
+            Button(action: toggleAnalytics) {
+                Label("Analysen", systemImage: "chart.bar.xaxis")
+                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(showAnalytics ? Color.accentColor : Theme.secondary)
+            .help("Cashflow und Budgets für dieses Konto ein-/ausblenden")
+            #endif
+        }
+    }
+
+    private func toggleAnalytics() {
+        withAnimation(Motion.animation(.easeInOut(duration: 0.25))) { showAnalytics.toggle() }
     }
 
     @ViewBuilder
@@ -851,6 +1065,71 @@ struct StreamHeaderCard: View {
         #endif
     }
 }
+
+#if os(macOS)
+/// Keep complete account details that fit, starting at the left. A divider belongs to the detail after it.
+struct BookingHeaderDetailsLayout: Layout {
+    let spacing: CGFloat
+
+    func visibleCount(widths: [CGFloat], availableWidth: CGFloat) -> Int {
+        var usedWidth: CGFloat = 0
+        for (index, width) in widths.enumerated() {
+            usedWidth += (index == 0 ? 0 : spacing) + width
+            if usedWidth > availableWidth { return index }
+        }
+        return widths.count
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let count = visibleCount(widths: sizes.map(\.width), availableWidth: proposal.width ?? .infinity)
+        let visible = sizes.prefix(count)
+        let width = visible.reduce(0) { $0 + $1.width } + CGFloat(max(0, count - 1)) * spacing
+        return CGSize(width: width, height: visible.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let widths = subviews.map { $0.sizeThatFits(.unspecified).width }
+        // The layout is clipped. Park the hidden details beyond the clipping edge.
+        let count = visibleCount(widths: widths, availableWidth: bounds.width)
+        var x = bounds.minX
+        for (index, subview) in subviews.enumerated() {
+            let origin = index < count ? x : bounds.maxX + 1
+            subview.place(at: CGPoint(x: origin, y: bounds.midY), anchor: .leading, proposal: .unspecified)
+            x += widths[index] + spacing
+        }
+    }
+}
+
+private struct HeaderHoverHint {
+    static let space = "booking-header-hover"
+    let title: String
+    let x: CGFloat
+}
+
+/// Draw the hint outside the horizontal scroll view so it can extend above the buttons.
+private struct HeaderHoverHelp: ViewModifier {
+    let title: String
+    @Binding var hint: HeaderHoverHint?
+
+    func body(content: Content) -> some View {
+        content
+            .onContinuousHover(coordinateSpace: .named(HeaderHoverHint.space)) { phase in
+                switch phase {
+                case .active(let position):
+                    if hint?.title != title { hint = HeaderHoverHint(title: title, x: position.x) }
+                case .ended:
+                    clearHint()
+                }
+            }
+            .onDisappear(perform: clearHint)
+    }
+
+    private func clearHint() {
+        if hint?.title == title { hint = nil }
+    }
+}
+#endif
 
 /// A filter control of the header row as a pill (Golden Gate): a quiet grey rounded tile, filled
 /// with the accent colour and drawn in white while the filter narrows the list.
