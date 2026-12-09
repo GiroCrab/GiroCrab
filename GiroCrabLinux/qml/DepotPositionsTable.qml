@@ -104,6 +104,11 @@ Rectangle {
     function editsPurchasePrice(p) { return table.purchasePriceEdit !== null && !!p && !p.isOwnItem && !!p.identifier }
     function toggle(id) { const e = Object.assign({}, expanded); if (e[id]) delete e[id]; else e[id] = true; expanded = e }
 
+    // column header and totals in the day band, alternating row tints between them (#2477)
+    TableBand { height: headLine.y }
+    TableStripes { rows: positionRows }
+    TableBand { atTop: false; y: footLine.y + 1; height: col.height - y }
+
     ColumnLayout {
         id: col
         width: parent.width
@@ -160,10 +165,11 @@ Rectangle {
             }
             Item { Layout.fillWidth: true }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+        Rectangle { id: headLine; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
 
         // MARK: rows
         Repeater {
+            id: positionRows
             model: table.positions
             ColumnLayout {
                 id: rowBox
@@ -296,11 +302,9 @@ Rectangle {
                         }
                     }
                 }
-                Rectangle { visible: rowBox.index < table.positions.length - 1; Layout.fillWidth: true; Layout.leftMargin: 14; implicitHeight: 1
-                            color: Theme.withAlpha(Theme.border, 0.7) }
             }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+        Rectangle { id: footLine; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
 
         // MARK: footer – totals under their columns
         ColumnLayout {

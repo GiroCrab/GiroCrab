@@ -107,6 +107,9 @@ ColumnLayout {
         implicitHeight: listCol.implicitHeight
         radius: 12; color: Theme.card; border.color: Theme.border
         clip: true
+        // column header in the day band, alternating row tints below it (#2477)
+        TableBand { visible: av.wide; height: activitiesHead.y }
+        TableStripes { rows: activityRows }
         ColumnLayout {
             id: listCol
             width: parent.width
@@ -127,8 +130,9 @@ ColumnLayout {
                 Head { title: qsTr("Steuern"); Layout.preferredWidth: av.costW }
                 Item { Layout.preferredWidth: av.linkW }
             }
-            Rectangle { visible: av.wide; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+            Rectangle { id: activitiesHead; visible: av.wide; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
             Repeater {
+                id: activityRows
                 model: av.shown
                 ColumnLayout {
                     id: row
@@ -209,8 +213,6 @@ ColumnLayout {
                         Line { visible: av.idText(row.t) !== ""; title: qsTr("ISIN / WKN"); value: av.idText(row.t); personal: true }
                         Line { visible: av.showsBankText(row.t); title: qsTr("Bankhinweis"); value: row.t.booking_text; personal: true }
                     }
-                    Rectangle { visible: row.index < av.shown.length - 1; Layout.fillWidth: true; Layout.leftMargin: 14; implicitHeight: 1
-                                color: Theme.withAlpha(Theme.border, 0.7) }
                 }
             }
         }
