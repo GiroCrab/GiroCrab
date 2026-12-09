@@ -119,6 +119,7 @@
 //!
 //! - 62: last bank-reported account balance and its retrieval time (#2602).
 //! - 63: stable bank connection keys and per-login edit stamps (#2864).
+//! - 64: creation identities shared by equivalent bank connections (#2864).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -198,6 +199,7 @@ const STEPS: &[Step] = &[
     Step::Hook(account_iban_stamp), // 61 (#2607)
     Step::Sql(crate::bank_balance::SCHEMA), // 62 (#2602)
     Step::Hook(bank_connection_keys), // 63 (#2864)
+    Step::Hook(bank_connection_origins), // 64 (#2864)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1253,6 +1255,25 @@ fn bank_connection_keys(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
+/// Freeze each pre-v64 row's existing key and creation stamp at upgrade.
+/// Copies agree, while separately created rows with different stamps remain
+/// distinguishable even if a login was already edited on v63. Identical
+/// legacy keys and stamps contain no evidence of independent creation.
+fn bank_connection_origins(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "bank_connections", "sync_origins")? {
+        conn.execute_batch(
+            "ALTER TABLE bank_connections ADD COLUMN sync_origins TEXT NOT NULL DEFAULT '[]'",
+        )?;
+        bank_connection_keys(conn)?;
+        // includes soft-deleted rows: stale snapshots must still match tombstones
+        conn.execute_batch(
+            "UPDATE bank_connections SET sync_origins =
+            json_array('v63:' || created_ms || ':' || sync_key)",
+        )?;
+    }
+    Ok(())
+}
+
 fn account_bank_label(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "accounts", "bank_label")? {
         conn.execute_batch("ALTER TABLE accounts ADD COLUMN bank_label TEXT;")?;
@@ -1542,7 +1563,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 63);
+        assert_eq!(SCHEMA_VERSION, 64);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose

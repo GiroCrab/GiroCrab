@@ -68,7 +68,8 @@ and `migrate` runs the missing ones in a single transaction.
 | 61 | `accounts.iban_ms`: sync stamp of an IBAN the user entered because the bank delivers none (#2607); 0 = from the bank or import |
 | 62 | Last bank-reported balance with retrieval time, date and currency for vault sync (#2602). Imports and derived balances do not create an observation. |
 | 63 | Bank connections keep their creation key across login edits. The latest login edit wins during sync, with the login text breaking ties (#2864). |
-| 64+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 64 | A newly added bank connection gets a creation ID. Copies share it. Independently added live connections with the same bank and login retain both IDs when matched. For earlier vaults, the upgrade freezes the stored key and creation stamp as the origin. Identical legacy values cannot distinguish separate creation events (#2864). |
+| 65+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 

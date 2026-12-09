@@ -32,6 +32,7 @@ use crate::schema::{has_column, has_table};
 mod accounts;
 mod bookings;
 mod categories;
+pub(crate) mod connection_ids;
 mod rules;
 pub(crate) mod twins;
 
@@ -578,10 +579,13 @@ pub(crate) fn new_connection_key(
         "SELECT EXISTS(SELECT 1 FROM bank_connections WHERE sync_key = ?1 AND login_ms > 0 AND login_name <> ?2)",
     )?;
     while occupied.query_row(params![key, login], |r| r.get::<_, bool>(0))? {
-        key =
-            Uuid::new_v5(&NAMESPACE, format!("connection-reuse{SEP}{key}").as_bytes()).to_string();
+        key = successor_connection_key(&key);
     }
     Ok(key)
+}
+
+fn successor_connection_key(key: &str) -> String {
+    Uuid::new_v5(&NAMESPACE, format!("connection-reuse{SEP}{key}").as_bytes()).to_string()
 }
 
 fn is_comdirect_route(connector: &str) -> bool {

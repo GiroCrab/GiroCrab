@@ -148,7 +148,7 @@ impl Vault {
         let bank_code = bank_code.unwrap_or(&info.bank_code);
         let sync_key = crate::sync_merge::new_connection_key(conn, key, &login_name, bank_code)?;
         conn.execute(
-            "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, created_ms, sync_key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, created_ms, sync_key, sync_origins) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, json_array(lower(hex(randomblob(16)))))",
             params![
                 key,
                 if display_name.trim().is_empty() { info.name.clone() } else { display_name },

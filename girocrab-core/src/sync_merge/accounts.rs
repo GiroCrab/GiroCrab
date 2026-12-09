@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{key_of_connection, twins};
+use super::{connection_ids, twins};
 use crate::error::{CoreError, CoreResult};
 use crate::secret::SecretJson;
 
@@ -58,38 +58,16 @@ fn recascade_account(
     Ok(())
 }
 
-/// Matches connections by their creation key. Life and the editable login
-/// merge independently. Returns other id -> local id.
+/// Match connections by origin or current login before mapping their accounts.
+/// Lifecycle and login edits merge independently. Returns other id -> local id.
 pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i64>> {
-    let mut by_key = HashMap::new();
-    {
-        // includes soft-deleted rows: prefer a live row, then the lowest id
-        let mut st = conn.prepare(
-            "SELECT id, connector, login_name, bank_code, sync_key FROM main.bank_connections
-             ORDER BY deleted_ms IS NULL, id DESC",
-        )?;
-        let mut rows = st.query([])?;
-        while let Some(row) = rows.next()? {
-            let connector: String = row.get(1)?;
-            let bank: String = row.get(3)?;
-            let key = match row.get::<_, Option<String>>(4)? {
-                Some(key) => key,
-                None => key_of_connection(&connector, &row.get::<_, String>(2)?, &bank),
-            };
-            by_key.insert(
-                key,
-                (
-                    row.get::<_, i64>(0)?,
-                    key_of_connection(&connector, "", &bank),
-                ),
-            );
-        }
-    }
+    let plan = connection_ids::plan(conn)?;
+    let mut imported = HashMap::new();
 
     // includes soft-deleted rows: their stable keys travel with the tombstones
     let mut st = conn.prepare(
         "SELECT id, connector, display_name, login_name, bank_code, sf_symbol, state_json,
-                last_sync_unix, created_ms, deleted_ms, sync_key, login_ms
+                last_sync_unix, created_ms, deleted_ms, login_ms
            FROM other.bank_connections ORDER BY id",
     )?;
     let mut rows = st.query([])?;
@@ -101,21 +79,11 @@ pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i6
         let bank: String = row.get(4)?;
         let created: i64 = row.get(8)?;
         let deleted: Option<i64> = row.get(9)?;
-        let key = row
-            .get::<_, Option<String>>(10)?
-            .unwrap_or_else(|| key_of_connection(&connector, &login, &bank));
-        let login_ms: i64 = row.get(11)?;
+        let planned = &plan[&oid];
+        let key = &planned.key;
+        let login_ms: i64 = row.get(10)?;
 
-        // A stored key can survive a login edit, but cannot move a connection
-        // to another bank. The two comdirect routes share this prefix.
-        let bank_scope = key_of_connection(&connector, "", &bank);
-        let id = if let Some((id, scope)) = by_key.get(&key) {
-            if *scope != bank_scope {
-                return Err(CoreError::invalid(
-                    "Conflicting banks for the same connection sync key",
-                ));
-            }
-            let id = *id;
+        let id = if let Some(id) = planned.local_id.or_else(|| imported.get(key).copied()) {
             let (lc, ld, local_login, local_ms): (i64, Option<i64>, String, i64) = conn
                 .prepare_cached("SELECT created_ms, deleted_ms, login_name, login_ms FROM bank_connections WHERE id = ?1")?
                 .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
@@ -143,16 +111,16 @@ pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i6
         } else {
             conn.execute(
                 "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol,
-                     state_json, last_sync_unix, created_ms, deleted_ms, sync_key, login_ms)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                     state_json, last_sync_unix, created_ms, deleted_ms, sync_key, login_ms, sync_origins)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
                 params![
                     connector, row.get::<_, String>(2)?, login, bank, row.get::<_, String>(5)?,
                     if deleted.is_some() { SecretJson::from_text("{}".into()) } else { row.get(6)? },
-                    row.get::<_, Option<i64>>(7)?, created, deleted, key, login_ms,
+                    row.get::<_, Option<i64>>(7)?, created, deleted, key, login_ms, planned.origins,
                 ],
             )?;
             let id = conn.last_insert_rowid();
-            by_key.insert(key, (id, bank_scope));
+            imported.insert(key, id);
             id
         };
         map.insert(oid, id);
