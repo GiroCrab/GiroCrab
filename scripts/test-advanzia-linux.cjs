@@ -18,13 +18,16 @@ const raw = (file, name) => dedent(read(ui + file).match(new RegExp('static let 
 
 test('the Linux flow runs exactly the scripts of the Swift files', () => {
   const session = read(ui + 'AdvanziaBrowserSession.swift');
+  const portalScript = name => read(ui + 'AdvanziaScripts.swift')
+    .match(new RegExp('static func ' + name + '\\(_ portal: AdvanziaPortal\\) -> String \\{\\n\\s*"([^"\\n]*)"\\n\\s*\\}'))[1]
+    .replace(/\\\(portal\.origin\)/g, 'https://mein.advanzia.com');
   const expected = {
     hook: raw('AdvanziaScripts.swift', 'hook'),
     inspect: raw('AdvanziaAuthentication.swift', 'inspect'),
-    discover: session.match(/let script = "([^"\n]*discover\(\)[^"\n]*)"/)[1],
-    openTransactions: session.match(/callAsyncJavaScript\("([^"\n]*openTransactions\(\)[^"\n]*)"/)[1],
-    collect: session.match(/let script = "([^"\n]*\.collect\(account\);)"/)[1],
-    statementScript: session.match(/static let statementScript = "([^"\n]*)"/)[1],
+    discover: portalScript('discover'),
+    openTransactions: portalScript('openTransactions'),
+    collect: portalScript('collect'),
+    statementScript: portalScript('statement'),
     cancelScript: session.match(/evaluateJavaScript\("([^"\n]*cancel\(\))"/)[1],
   };
   assert.deepEqual(Object.keys(linux).sort(), Object.keys(expected).sort());

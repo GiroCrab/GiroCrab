@@ -2135,6 +2135,8 @@ vault_methods! {
     preview_account_opening_balance(account_id, date)
     // --- documents ---
     list_documents_for_booking(booking_id) list_all_documents(filter)
+    // the accounts the list counts to a bank login, imported ones of its bank too (#2714)
+    document_connection_account_ids(connection_id) document_account_ids()
     link_document(doc_id, booking_id) delete_document(doc_id)
     export_document(doc_id, dest_path) export_all_documents(dest_dir)
     // read status and export of the filtered list (#934)
@@ -2781,6 +2783,18 @@ mod tests {
                 .iter()
                 .all(|d| of_conn.contains(&d["account_id"]))
         );
+        // the account menu of that filter offers at least the login's own accounts (#2816)
+        let counted = call_ok(
+            "document_connection_account_ids",
+            json!({ "connection_id": id }),
+        );
+        assert!(
+            of_conn
+                .iter()
+                .all(|a| counted.as_array().unwrap().contains(a))
+        );
+        // and keeps an archived account when it holds documents (#2015)
+        assert!(call_ok("document_account_ids", json!({})).is_array());
     }
 
     /// „TAN auslassen“ (#1827): a sync step says whether the fetch runs; a login question

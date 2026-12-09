@@ -281,7 +281,8 @@ WebLoginFlow {
     }
   };
 })();`
-    readonly property string inspect: `if (location.origin !== 'https://id.advanzia.com') return 'unknown';
+    readonly property string inspect: `const expectedOrigin = (typeof origin === 'string') ? origin : 'https://id.advanzia.com';
+if (location.origin !== expectedOrigin) return 'unknown';
 const visible = e => !e.disabled && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0;
 const inputs = Array.from(document.querySelectorAll('input')).filter(visible);
 const codes = inputs.filter(e => ['text','tel','number','password'].includes(e.type) &&
@@ -298,7 +299,7 @@ if (labels.some(t => ['sms-versand','sms','authentifizierung über app','authent
 if (labels.some(t => t.length < 300 && /(?:bitte|bestätigen|freigabe|anmeldung)/.test(t) && /(?:advanzia.?app|in der app|über die app)/.test(t))) return 'app';
 return 'unknown';`
     readonly property string discover: `if(location.origin !== 'https://mein.advanzia.com') return []; return window.__gcAdvanzia?.discover() ?? [];`
-    readonly property string openTransactions: `return window.__gcAdvanzia?.openTransactions() ?? false;`
+    readonly property string openTransactions: `if(location.origin !== 'https://mein.advanzia.com') return false; return window.__gcAdvanzia?.openTransactions() ?? false;`
     readonly property string collect: `if(location.origin !== 'https://mein.advanzia.com' || !window.__gcAdvanzia) return {error:'AUTH'}; return await window.__gcAdvanzia.collect(account);`
     readonly property string statementScript: `if(location.origin !== 'https://mein.advanzia.com' || !window.__gcAdvanzia) return {error:'AUTH'}; return await window.__gcAdvanzia.statement(account, statementID || null);`
     readonly property string cancelScript: `window.__gcAdvanzia?.cancel()`

@@ -26,6 +26,7 @@ pub(crate) use compatibility::is_hold as is_advanzia_hold;
 mod parser;
 mod settings;
 mod statements;
+mod tagesgeld;
 use parser::{parse_balance, parse_captures};
 #[cfg(test)]
 mod compatibility_tests;
@@ -75,7 +76,7 @@ pub(crate) fn bank_descriptor(kind: ConnectorKind) -> super::BankDescriptor {
         bank_code: String::new(), sf_symbol: "creditcard.fill".into(),
         login_label: tr("Advanzia-Benutzername").into(),
         secret_label: tr("(Anmeldung im Browser-Fenster)").into(), required_settings: vec![],
-        note: tr("Inoffizielle Web-Schnittstelle: Kontostand und Kartenumsätze. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Eine Karte je Zugang; getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen.").into(),
+        note: tr("Inoffizielle Web-Schnittstelle: Kreditkartenumsätze (mein.advanzia.com) oder Tagesgeldkonto (mein.advanziakonto.com). Beim Hinzufügen das Portal wählen. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen.").into(),
     }
 }
 
@@ -108,6 +109,8 @@ pub struct AdvanziaProfile {
     pub bank_account_id: Option<String>,
     pub has_account: bool,
     pub auth_method: String,
+    /// `card` (mein.advanzia.com) or `tagesgeld` (mein.advanziakonto.com).
+    pub portal: String,
     /// Existing legacy account requiring one explicit confirmation, never a guessed card.
     pub legacy_account_id: Option<i64>,
 }
@@ -117,6 +120,8 @@ struct State {
     profile_id: String,
     #[serde(default = "settings::default_method")]
     auth_method: String,
+    #[serde(default = "settings::default_portal")]
+    portal: String,
     #[serde(default)]
     login_scope: String,
     bank_account_id: Option<String>,
@@ -182,6 +187,14 @@ pub(crate) fn prepare_import(db: &Connection, id: i64, data: &mut FetchResult) -
             "Die Konto-Zuordnung hat sich geändert. Bitte erneut anmelden.",
         ));
     }
+    if settings::portal_or_default(&stored.portal) != settings::portal_or_default(&next.portal) {
+        return Err(invalid(
+            "Die Konto-Zuordnung hat sich geändert. Bitte erneut anmelden.",
+        ));
+    }
+    if settings::portal_or_default(&next.portal) == settings::PORTAL_TAGESGELD {
+        return prepare_tagesgeld_import(db, id, stored, &mut next, data);
+    }
     let bank = next
         .bank_account_id
         .as_deref()
@@ -232,6 +245,67 @@ pub(crate) fn prepare_import(db: &Connection, id: i64, data: &mut FetchResult) -
     Ok(())
 }
 
+/// The overnight savings portal has no legacy card identities. Its IBAN is the
+/// stable bank reference; an explicitly chosen target must be an unconnected
+/// EUR savings account.
+fn prepare_tagesgeld_import(
+    db: &Connection,
+    id: i64,
+    stored: State,
+    next: &mut State,
+    data: &mut FetchResult,
+) -> CoreResult<()> {
+    let bank = next
+        .bank_account_id
+        .as_deref()
+        .ok_or_else(|| invalid("Konto-Zuordnung fehlt."))?;
+    let bank = tagesgeld::normalize_account(bank)?;
+    let ref_id = tagesgeld::account_ref(&bank);
+    if data.accounts.len() != 1 || data.accounts[0].external_ref != ref_id {
+        return Err(invalid("Ungültige Konto-Zuordnung."));
+    }
+    if let Some(target) = next.target_account_id {
+        let eligible: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND connection_id IS NULL
+                            AND kind='savings' AND currency='EUR'
+                            AND deleted_ms IS NULL AND archived_unix IS NULL)",
+            [target],
+            |r| r.get(0),
+        )?;
+        let existing: i64 = db.query_row(
+            "SELECT count(*) FROM accounts
+              WHERE connection_id=?1 AND (deleted_ms IS NULL OR external_ref=?2)",
+            params![id, ref_id],
+            |r| r.get(0),
+        )?;
+        if !eligible || existing != 0 {
+            return Err(invalid(
+                "Nur ein unverbundenes aktives EUR-Tagesgeldkonto darf zugeordnet werden.",
+            ));
+        }
+        db.execute(
+            "UPDATE accounts SET connection_id=?1,external_ref=?2 WHERE id=?3",
+            params![id, ref_id, target],
+        )?;
+    }
+    let conflict: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts
+                        WHERE connection_id=?1 AND deleted_ms IS NULL AND external_ref<>?2)",
+        params![id, ref_id],
+        |r| r.get(0),
+    )?;
+    if conflict {
+        return Err(invalid(
+            "Das Advanzia-Tagesgeldkonto ist einem anderen Bankkonto zugeordnet. Bitte die Kontozuordnung prüfen; es wurden keine Daten verändert.",
+        ));
+    }
+    next.target_account_id = None;
+    next.import_aliases.clear();
+    next.settled_posts = stored.settled_posts;
+    data.state = Some(encode_state(next)?);
+    Ok(())
+}
+
 #[uniffi::export]
 impl Vault {
     /// Initializes only a random namespace in the encrypted vault. No bank access.
@@ -244,26 +318,42 @@ impl Vault {
             state.profile_id = uuid::Uuid::new_v4().to_string();
             store_state(&db, connection_id, &encode_state(&state)?)?;
         }
-        let has_account = db.query_row(
-            // Canonical references can be revived by store_fetch after re-adding
-            // the login. Deleted legacy references do not identify a bank card.
-            "SELECT EXISTS(SELECT 1 FROM accounts
-                            WHERE connection_id=?1 AND (deleted_ms IS NULL OR external_ref LIKE 'advanzia:%'))",
-            [connection_id],
-            |r| r.get(0),
-        )?;
-        let legacy = compatibility::legacy_account(&db, connection_id)?;
+        let portal = settings::portal_or_default(&state.portal).to_string();
+        let has_account = if portal == settings::PORTAL_TAGESGELD {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM accounts
+                                WHERE connection_id=?1 AND kind='savings'
+                                  AND (deleted_ms IS NULL OR external_ref LIKE 'advanzia-tagesgeld:%'))",
+                [connection_id],
+                |r| r.get(0),
+            )?
+        } else {
+            db.query_row(
+                // Canonical references can be revived by store_fetch after re-adding
+                // the login. Deleted legacy references do not identify a bank card.
+                "SELECT EXISTS(SELECT 1 FROM accounts
+                                WHERE connection_id=?1 AND (deleted_ms IS NULL OR external_ref LIKE 'advanzia:%'))",
+                [connection_id],
+                |r| r.get(0),
+            )?
+        };
+        let legacy = if portal == settings::PORTAL_TAGESGELD {
+            None
+        } else {
+            compatibility::legacy_account(&db, connection_id)?
+        };
         let awaiting_confirmation = legacy.is_some() && state.bank_account_id.is_none();
         Ok(AdvanziaProfile {
             profile_id: state.profile_id,
             bank_account_id: state.bank_account_id,
             has_account: has_account && !awaiting_confirmation,
-            legacy_account_id: legacy.map(|(id, _)| id),
             auth_method: if state.auth_method.is_empty() {
                 settings::default_method()
             } else {
                 state.auth_method
             },
+            portal,
+            legacy_account_id: legacy.map(|(id, _)| id),
         })
     }
 
@@ -315,6 +405,63 @@ impl Vault {
             state: Some(encode_state(&state)?),
             // Only the fresh last response contributes the complete open-hold inventory.
             hold_prefix: Some(HOLD_PREFIX.into()),
+            ..Default::default()
+        };
+        super::store_fetch(&self, ConnectorKind::Advanzia, connection_id, out)
+    }
+
+    /// Imports the overnight savings portal (`mein.advanziakonto.com`). The
+    /// details and transaction bodies are the portal's own JSON; the IBAN is
+    /// the stable account reference and the target, if any, is an unconnected
+    /// EUR savings account.
+    pub fn import_advanzia_tagesgeld_capture(
+        self: Arc<Self>,
+        connection_id: i64,
+        bank_account_id: String,
+        profile_id: String,
+        details_json: String,
+        transactions_json: String,
+        target_account_id: Option<i64>,
+    ) -> CoreResult<SyncSummary> {
+        crate::banking_gate::check_connector("advanzia")?;
+        let capture = tagesgeld::parse(&details_json, &transactions_json, &bank_account_id)?;
+        let (name, mut state) = {
+            let db = self.db()?;
+            let (name, state) = connection(&db, connection_id)?;
+            (name, state)
+        };
+        if state.profile_id.is_empty()
+            || state.profile_id != profile_id
+            || settings::portal_or_default(&state.portal) != settings::PORTAL_TAGESGELD
+        {
+            return Err(invalid("Bitte das Bankfenster erneut öffnen."));
+        }
+        state.bank_account_id = Some(capture.iban.clone());
+        state.target_account_id = target_account_id;
+        let reference = tagesgeld::account_ref(&capture.iban);
+        let out = FetchResult {
+            accounts: vec![RemoteAccount {
+                external_ref: reference.clone(),
+                name: if name.trim().is_empty() {
+                    "Advanzia Tagesgeld".into()
+                } else {
+                    name
+                },
+                owner: capture.owner,
+                iban: capture.iban,
+                account_number: capture.account_number,
+                currency: "EUR".into(),
+                kind: AccountKind::Savings,
+                balance_cents: capture.balance_cents,
+                balance_date: super::today(),
+            }],
+            transactions: capture
+                .transactions
+                .into_iter()
+                .map(|e| e.remote(&reference))
+                .collect(),
+            balances_reported: vec![reference],
+            state: Some(encode_state(&state)?),
             ..Default::default()
         };
         super::store_fetch(&self, ConnectorKind::Advanzia, connection_id, out)
