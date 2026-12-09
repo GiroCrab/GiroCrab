@@ -210,6 +210,7 @@ Rectangle {
                         anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         anchors.leftMargin: 14; anchors.rightMargin: 14
                         spacing: 10
+                        PositionLogo { p: rowBox.p }
                         NameBlock { p: rowBox.p; Layout.fillWidth: true; Layout.preferredWidth: 1 }
                         ColumnLayout { spacing: 1; Layout.preferredWidth: table.qtyW
                             Text { Layout.alignment: Qt.AlignRight; text: table.quantityText(rowBox.p); font.pixelSize: Theme.callout; font.features: { "tnum": 1 }; color: Theme.text
@@ -237,6 +238,7 @@ Rectangle {
                             id: narrowRow
                             Layout.fillWidth: true; Layout.minimumHeight: 44
                             spacing: 10
+                            PositionLogo { p: rowBox.p; Layout.alignment: Qt.AlignTop; Layout.topMargin: 2 }
                             ColumnLayout { spacing: 2; Layout.fillWidth: true
                                 Text { text: rowBox.p.displayName; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; wrapMode: rowBox.open ? Text.WordWrap : Text.NoWrap
                                        maximumLineCount: rowBox.open ? 3 : 1; font.pixelSize: Theme.body; font.weight: Font.DemiBold; color: Theme.text
@@ -415,6 +417,16 @@ Rectangle {
         Accessible.role: Accessible.ColumnHeader
         Accessible.name: title
         Accessible.description: active ? (table.sort.ascending ? qsTr("aufsteigend sortiert") : qsTr("absteigend sortiert")) : ""
+    }
+    /// PositionLogoIcon (#2231): the logo of the ETF issuer or company, else the symbol of the
+    /// class, so the rows keep their grid while a logo loads. With logos off no tile at all.
+    component PositionLogo: InstitutionLogo {
+        property var p
+        visible: MerchantLogos.positionLogos
+        domain: visible ? (MerchantLogos.positionDomain(p) || "") : ""
+        symbol: MerchantLogos.positionSymbol(p.asset.classification)
+        // like the name next to it: hidden when labels are requested
+        Sensitive { labels: true }
     }
     component NameBlock: ColumnLayout {
         id: nb
