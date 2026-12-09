@@ -59,6 +59,7 @@ pub mod sepa;
 mod standing;
 mod standing_order;
 pub(crate) use bpd::offered_tan_functions;
+mod statements_diagnostic;
 pub(crate) use standing_order::limits_from_state as standing_limits_from_state;
 mod statements;
 pub mod syntax;
