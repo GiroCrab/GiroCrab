@@ -67,13 +67,13 @@ RowLayout {
         Keys.onReturnPressed: modeMenu.popup(0, pieMenu.height)
         Keys.onEnterPressed: modeMenu.popup(0, pieMenu.height)
         Rectangle { visible: pieMenu.activeFocus; anchors.fill: parent; anchors.margins: -2
-                    radius: 4; color: "transparent"; border.width: 2; border.color: Theme.accent }
+                    radius: 4; color: "transparent"; border.width: 2; border.color: HeaderBand.accent }
         RowLayout {
             id: pieRow
             anchors.verticalCenter: parent.verticalCenter
             spacing: 3
-            Text { text: BalanceChartPrefs.pieValueModeTitle; font.pixelSize: Theme.caption2; color: Theme.secondary }
-            SFIcon { symbol: "chevron.down"; size: 8; color: Theme.secondary }
+            Text { text: BalanceChartPrefs.pieValueModeTitle; font.pixelSize: Theme.caption2; color: HeaderBand.secondary }
+            SFIcon { symbol: "chevron.down"; size: 8; color: HeaderBand.secondary }
         }
         MouseArea { id: pieArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: modeMenu.popup() }
         ToolTip.visible: pieArea.containsMouse && !modeMenu.visible; ToolTip.delay: 600; ToolTip.text: qsTr("Kreis zeigt")
@@ -103,13 +103,13 @@ RowLayout {
         Keys.onReturnPressed: barMenu.popup(0, unitMenu.height)
         Keys.onEnterPressed: barMenu.popup(0, unitMenu.height)
         Rectangle { visible: unitMenu.activeFocus; anchors.fill: parent; anchors.margins: -2
-                    radius: 4; color: "transparent"; border.width: 2; border.color: Theme.accent }
+                    radius: 4; color: "transparent"; border.width: 2; border.color: HeaderBand.accent }
         RowLayout {
             id: unitRow
             anchors.verticalCenter: parent.verticalCenter
             spacing: 3
-            Text { text: unitMenu.label; font.pixelSize: Theme.caption2; color: Theme.secondary }
-            SFIcon { symbol: "chevron.down"; size: 8; color: Theme.secondary }
+            Text { text: unitMenu.label; font.pixelSize: Theme.caption2; color: HeaderBand.secondary }
+            SFIcon { symbol: "chevron.down"; size: 8; color: HeaderBand.secondary }
         }
         MouseArea { id: unitArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: barMenu.popup() }
         ToolTip.visible: unitArea.containsMouse && !barMenu.visible; ToolTip.delay: 600; ToolTip.text: qsTr("Balken je")
