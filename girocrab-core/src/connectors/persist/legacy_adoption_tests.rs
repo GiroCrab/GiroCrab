@@ -131,7 +131,9 @@ fn taken_over(external_id: &str) -> RemoteTransaction {
 
 #[test]
 fn ibanless_redelivery_adopts_the_imported_row_by_the_original_name() {
-    use crate::importers::moneymoney_import::{adopt_import, adopt_import_or_original};
+    use crate::importers::moneymoney_import::{
+        TwinOutcome, adopt_import, adopt_import_or_original,
+    };
     let (_dir, v, account) = vault_with_imported_row();
     let conn = v.db().unwrap();
     let adopt = |original: &str| {
@@ -164,9 +166,9 @@ fn ibanless_redelivery_adopts_the_imported_row_by_the_original_name() {
         )
         .unwrap()
     );
-    assert!(!adopt(""));
+    assert_eq!(adopt(""), TwinOutcome::NoCandidate);
     // … the ordinary name takes it over instead of inserting a duplicate.
-    assert!(adopt("Zahlungsdienst GmbH"));
+    assert_eq!(adopt("Zahlungsdienst GmbH"), TwinOutcome::Done);
     let ext: String = conn
         .query_row(
             "SELECT external_id FROM transactions WHERE amount_cents = -999",
@@ -183,7 +185,7 @@ fn ibanless_redelivery_adopts_the_imported_row_by_the_original_name() {
 
 #[test]
 fn ibanless_duplicate_merges_into_the_imported_row_by_the_original_name() {
-    use crate::importers::moneymoney_import::merge_synced_twin_or_original;
+    use crate::importers::moneymoney_import::{TwinOutcome, merge_synced_twin_or_original};
     let (_dir, v, account) = vault_with_imported_row();
     let conn = v.db().unwrap();
     let bank_id = insert_row(&conn, account, "fints-1", "Shop am Markt");
@@ -200,9 +202,9 @@ fn ibanless_duplicate_merges_into_the_imported_row_by_the_original_name() {
         )
         .unwrap()
     };
-    assert!(!merge(""));
+    assert_eq!(merge(""), TwinOutcome::NoCandidate);
     assert_eq!(live_rows(&conn), 2);
-    assert!(merge("Zahlungsdienst GmbH"));
+    assert_eq!(merge("Zahlungsdienst GmbH"), TwinOutcome::Done);
     assert_eq!(live_rows(&conn), 1);
     // The surviving MoneyMoney row shows the ultimate party (#1721).
     rename_taken_over(&conn, account, &taken_over("fints-1")).unwrap();

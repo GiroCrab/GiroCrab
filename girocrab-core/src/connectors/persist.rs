@@ -1240,6 +1240,10 @@ fn match_days(t: &RemoteTransaction) -> impl Iterator<Item = &str> {
     )
 }
 
+use crate::importers::moneymoney_import::{
+    TwinOutcome, adopt_import_or_original, merge_synced_twin_or_original,
+};
+
 pub(crate) fn store_fetch(
     vault: &Vault,
     kind: ConnectorKind,
@@ -1895,13 +1899,10 @@ pub(crate) fn store_fetch(
                             && !t.purpose.is_empty()
                             && t.purpose != t.booking_text
                             && crate::text::is_clean(&t.purpose);
-                        if hold
-                            || (tr_transfer_reference && stored.text_ms != 0)
-                            || !match_days(t).try_fold(false, |merged, date| {
-                                if merged {
-                                    return Ok(true);
-                                }
-                                crate::importers::moneymoney_import::merge_synced_twin_or_original(
+                        let mut merged = false;
+                        if !(hold || (tr_transfer_reference && stored.text_ms != 0)) {
+                            for date in match_days(t) {
+                                match merge_synced_twin_or_original(
                                     &tx,
                                     stored.id,
                                     date,
@@ -1910,9 +1911,16 @@ pub(crate) fn store_fetch(
                                     &t.counterparty,
                                     &t.original_counterparty,
                                     &t.purpose,
-                                )
-                            })?
-                        {
+                                )? {
+                                    TwinOutcome::Done => merged = true,
+                                    TwinOutcome::NoCandidate => continue,
+                                    // ambiguous on the booking date: no guess on the value date
+                                    TwinOutcome::Ambiguous => {}
+                                }
+                                break;
+                            }
+                        }
+                        if !merged {
                             refresh_existing(&tx, &stored, t, tr_transfer_reference)?;
                         } else {
                             rename_taken_over(&tx, *acc_id, t)?;
@@ -1922,12 +1930,9 @@ pub(crate) fn store_fetch(
                     // note), else insert it.
                     None => {
                         let mut adopted = false;
-                        for date in match_days(t) {
-                            if hold || adopted {
-                                break;
-                            }
-                            adopted =
-                                crate::importers::moneymoney_import::adopt_import_or_original(
+                        if !hold {
+                            for date in match_days(t) {
+                                match adopt_import_or_original(
                                     &tx,
                                     *acc_id,
                                     &t.external_id,
@@ -1938,7 +1943,14 @@ pub(crate) fn store_fetch(
                                     &t.original_counterparty,
                                     &t.purpose,
                                     &t.booking_text,
-                                )?;
+                                )? {
+                                    TwinOutcome::Done => adopted = true,
+                                    TwinOutcome::NoCandidate => continue,
+                                    // ambiguous on the booking date: no guess on the value date
+                                    TwinOutcome::Ambiguous => {}
+                                }
+                                break;
+                            }
                         }
                         if adopted {
                             rename_taken_over(&tx, *acc_id, t)?;

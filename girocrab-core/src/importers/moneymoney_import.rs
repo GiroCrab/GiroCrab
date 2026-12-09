@@ -1909,7 +1909,7 @@ fn find_twin(
     iban: &str,
     name: &str,
     purpose: &str,
-) -> CoreResult<Option<i64>> {
+) -> CoreResult<TwinSearch> {
     let mut stmt = conn.prepare_cached(TWIN_CANDIDATES_SQL)?;
     let rows = stmt.query_map(
         params![account_id, cents, exclude_id.unwrap_or(-1), date],
@@ -1991,11 +1991,34 @@ struct Twin {
 /// The candidate to adopt: the only one, else the unique closest in date, else the
 /// first of equally close candidates that are interchangeable ([`same_twin`]).
 /// Candidates come ordered by id.
-fn pick_twin(hits: &[Twin]) -> Option<i64> {
-    let closest = hits.iter().map(|t| t.days).min()?;
+fn pick_twin(hits: &[Twin]) -> TwinSearch {
+    let Some(closest) = hits.iter().map(|t| t.days).min() else {
+        return TwinSearch::NoCandidate;
+    };
     let best: Vec<&Twin> = hits.iter().filter(|t| t.days == closest).collect();
     let first = best[0];
-    best.iter().all(|t| same_twin(first, t)).then_some(first.id)
+    if best.iter().all(|t| same_twin(first, t)) {
+        TwinSearch::Found(first.id)
+    } else {
+        TwinSearch::Ambiguous
+    }
+}
+
+/// Result of looking for the imported twin of a bank booking. `Ambiguous` (several
+/// candidates the bank cannot tell apart) differs from `NoCandidate`: a search on
+/// another date must not be tried after it, it could pick a wrong row.
+enum TwinSearch {
+    Found(i64),
+    NoCandidate,
+    Ambiguous,
+}
+
+/// Outcome of adopting an imported row or merging a synced twin, see [`TwinSearch`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TwinOutcome {
+    Done,
+    NoCandidate,
+    Ambiguous,
 }
 
 /// Two MoneyMoney rows the bank booking cannot tell apart: same date, counterparty,
@@ -2063,6 +2086,7 @@ const IMPORTED_BY_FP_SQL: &str = "SELECT id FROM transactions
 /// take over the row (category + note stay) instead of inserting a duplicate.
 /// Exact fingerprint first, then a unique fuzzy twin (see [`find_twin`]).
 /// Returns true when an imported row was adopted.
+#[cfg(test)]
 pub(crate) fn adopt_import(
     conn: &Connection,
     account_id: i64,
@@ -2074,6 +2098,31 @@ pub(crate) fn adopt_import(
     purpose: &str,
     booking_text: &str,
 ) -> CoreResult<bool> {
+    Ok(adopt_import_outcome(
+        conn,
+        account_id,
+        external_id,
+        date,
+        cents,
+        iban,
+        name,
+        purpose,
+        booking_text,
+    )? == TwinOutcome::Done)
+}
+
+/// [`adopt_import`] that tells "no candidate" from an ambiguous set.
+fn adopt_import_outcome(
+    conn: &Connection,
+    account_id: i64,
+    external_id: &str,
+    date: &str,
+    cents: i64,
+    iban: &str,
+    name: &str,
+    purpose: &str,
+    booking_text: &str,
+) -> CoreResult<TwinOutcome> {
     // store_fetch has checked this already; other callers rely on it here:
     // taking over another row would break the unique key.
     let taken = conn
@@ -2083,19 +2132,23 @@ pub(crate) fn adopt_import(
         )?
         .exists(params![account_id, external_id])?;
     if taken {
-        return Ok(false);
+        return Ok(TwinOutcome::NoCandidate);
     }
     let fp = fingerprint(date, cents, iban, name, purpose);
-    let mut row: Option<i64> = conn
+    let by_fp: Option<i64> = conn
         .prepare_cached(IMPORTED_BY_FP_SQL)?
         .query_row(params![account_id, fp], |r| r.get(0))
         .optional()?;
-    if row.is_none() {
-        row = find_twin(conn, account_id, None, date, cents, iban, name, purpose)?;
-    }
-    let Some(id) = row else { return Ok(false) };
+    let id = match by_fp {
+        Some(id) => id,
+        None => match find_twin(conn, account_id, None, date, cents, iban, name, purpose)? {
+            TwinSearch::Found(id) => id,
+            TwinSearch::NoCandidate => return Ok(TwinOutcome::NoCandidate),
+            TwinSearch::Ambiguous => return Ok(TwinOutcome::Ambiguous),
+        },
+    };
     take_over(conn, id, external_id, iban, booking_text)?;
-    Ok(true)
+    Ok(TwinOutcome::Done)
 }
 
 /// The names a bank booking can match an imported row by: the displayed one,
@@ -2121,9 +2174,10 @@ pub(crate) fn adopt_import_or_original(
     original: &str,
     purpose: &str,
     booking_text: &str,
-) -> CoreResult<bool> {
+) -> CoreResult<TwinOutcome> {
+    let mut result = TwinOutcome::NoCandidate;
     for n in names_to_match(name, original) {
-        if adopt_import(
+        match adopt_import_outcome(
             conn,
             account_id,
             external_id,
@@ -2134,10 +2188,12 @@ pub(crate) fn adopt_import_or_original(
             purpose,
             booking_text,
         )? {
-            return Ok(true);
+            TwinOutcome::Done => return Ok(TwinOutcome::Done),
+            TwinOutcome::Ambiguous => result = TwinOutcome::Ambiguous,
+            TwinOutcome::NoCandidate => {}
         }
     }
-    Ok(false)
+    Ok(result)
 }
 
 /// [`merge_synced_twin`] that also tries the ordinary counterparty `original`
@@ -2152,13 +2208,16 @@ pub(crate) fn merge_synced_twin_or_original(
     name: &str,
     original: &str,
     purpose: &str,
-) -> CoreResult<bool> {
+) -> CoreResult<TwinOutcome> {
+    let mut result = TwinOutcome::NoCandidate;
     for n in names_to_match(name, original) {
-        if merge_synced_twin(conn, bank_id, date, cents, iban, n, purpose)? {
-            return Ok(true);
+        match merge_synced_twin_outcome(conn, bank_id, date, cents, iban, n, purpose)? {
+            TwinOutcome::Done => return Ok(TwinOutcome::Done),
+            TwinOutcome::Ambiguous => result = TwinOutcome::Ambiguous,
+            TwinOutcome::NoCandidate => {}
         }
     }
-    Ok(false)
+    Ok(result)
 }
 
 /// Gives the MoneyMoney row the bank's external id and fills missing bank metadata;
@@ -2209,6 +2268,22 @@ pub(crate) fn merge_synced_twin(
     name: &str,
     purpose: &str,
 ) -> CoreResult<bool> {
+    Ok(
+        merge_synced_twin_outcome(conn, bank_id, date, cents, iban, name, purpose)?
+            == TwinOutcome::Done,
+    )
+}
+
+/// [`merge_synced_twin`] that tells "no candidate" from an ambiguous set.
+fn merge_synced_twin_outcome(
+    conn: &Connection,
+    bank_id: i64,
+    date: &str,
+    cents: i64,
+    iban: &str,
+    name: &str,
+    purpose: &str,
+) -> CoreResult<TwinOutcome> {
     let bank: Option<(i64, String, String, String)> = conn
         .prepare_cached(UNTOUCHED_BANK_ROW_SQL)?
         .query_row([bank_id], |r| {
@@ -2216,9 +2291,9 @@ pub(crate) fn merge_synced_twin(
         })
         .optional()?;
     let Some((account_id, external_id, bank_iban, bank_text)) = bank else {
-        return Ok(false);
+        return Ok(TwinOutcome::NoCandidate);
     };
-    let Some(mm_id) = find_twin(
+    let mm_id = match find_twin(
         conn,
         account_id,
         Some(bank_id),
@@ -2227,12 +2302,13 @@ pub(crate) fn merge_synced_twin(
         iban,
         name,
         purpose,
-    )?
-    else {
-        return Ok(false);
+    )? {
+        TwinSearch::Found(id) => id,
+        TwinSearch::NoCandidate => return Ok(TwinOutcome::NoCandidate),
+        TwinSearch::Ambiguous => return Ok(TwinOutcome::Ambiguous),
     };
     if !loan_link_kept(conn, bank_id, mm_id)? {
-        return Ok(false);
+        return Ok(TwinOutcome::NoCandidate);
     }
     // The twin continues under the bank's external id; the deleted copy
     // keeps the twin's old MoneyMoney id as a tombstone, so another device
@@ -2261,7 +2337,7 @@ pub(crate) fn merge_synced_twin(
     crate::document_links::hand_over(conn, bank_id, mm_id)?;
     crate::tags::hand_over_tags(conn, bank_id, mm_id)?;
     crate::sync_merge::soft_delete_booking(conn, bank_id)?;
-    Ok(true)
+    Ok(TwinOutcome::Done)
 }
 
 /// A loan link of the bank row `dup` survives its removal only when `keep` is linked to
@@ -3522,6 +3598,29 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         v.import_moneymoney_data(csv.into_bytes(), "t.csv".into(), Some(acc), true, true)
             .unwrap();
         assert_eq!(live(&v.db().unwrap(), acc).len(), 3);
+    }
+
+    #[test]
+    fn pick_twin_tells_no_candidate_from_ambiguous() {
+        let twin = |id: i64, purpose: &str| Twin {
+            id,
+            name: "REWE".into(),
+            iban: String::new(),
+            purpose: purpose.into(),
+            date: "2026-05-10".into(),
+            category: 0,
+            note: String::new(),
+            days: 0,
+        };
+        assert!(matches!(pick_twin(&[]), TwinSearch::NoCandidate));
+        assert!(matches!(
+            pick_twin(&[twin(1, "Brötchen"), twin(2, "Kuchen")]),
+            TwinSearch::Ambiguous
+        ));
+        assert!(matches!(
+            pick_twin(&[twin(1, "Brötchen"), twin(2, "Brötchen")]),
+            TwinSearch::Found(1)
+        ));
     }
 
     #[test]
