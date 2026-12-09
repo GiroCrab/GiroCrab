@@ -1378,10 +1378,15 @@ extension AppModel {
     }
 
     /// The read of the selected booking by its id is newer than its row (#2710): it comes after
-    /// every write in `runCore` and with every list load.
+    /// every write in `runCore` and with every list load, and takes the rows' optimistic patches
+    /// (`patchLoadedRows`), so both show an edit whose write still runs. The copy stands in for
+    /// the row or for a booking kept in the inspector; without either the booking left the list
+    /// (placeholder of a selection load, failed period change) and is not shown, as before.
     var selectedBooking: Booking? {
         guard let id = selectedBookingID else { return nil }
-        return heldBookings[id] ?? booking(withID: id)
+        let row = booking(withID: id)
+        guard row != nil || stickyBookingID == id else { return nil }
+        return heldBookings[id] ?? row
     }
 
     /// The booking kept in the inspector after it left the list; setting it holds its id (#2710).
@@ -1425,8 +1430,11 @@ extension AppModel {
         return try body()
     }
 
-    /// Reads the held bookings again (a few ms, #2712): after a write in `runCore` or
-    /// `rereadingHeld`, and after writes that run off the main thread.
+    /// Reads the held bookings again: after a write in `runCore` or `rereadingHeld`, and after
+    /// writes that run off the main thread. One row while the data is unchanged (#2712); right
+    /// after a write it rebuilds what the next list read would rebuild anyway (the finisher,
+    /// with refund links in the vault their projection over every booking), so on a big vault
+    /// this read costs what that costs.
     func refreshHeldBookings() {
         let ids = heldBookingIDs
         guard let vault, !ids.isEmpty else { return }

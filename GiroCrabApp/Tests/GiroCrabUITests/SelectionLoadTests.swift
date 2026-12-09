@@ -682,4 +682,66 @@ final class SelectionLoadTests: XCTestCase {
         model.publish(page, filter: filter, held: older)
         XCTAssertEqual(model.selectedBooking?.note, "neu")
     }
+
+    /// #2710: „Geprüft“ for a multiple selection writes off the main thread. The rows and the
+    /// inspector's booking (the state the Buchung menu's „Geprüft“ shows) change at once, not only
+    /// when the write ended; the read after the write shows the stored state.
+    func testInspectorShowsAnOptimisticPatchWhileItsWriteRuns() async throws {
+        model.reloadBookings()
+        let list = Array(model.bookings.prefix(3))
+        XCTAssertEqual(list.count, 3)
+        for b in list where b.checked { model.setChecked(false, for: b) }
+        let ids = list.map(\.id)
+        model.selectedBookingIDs = Set(ids)
+        model.selectedBookingID = list[0].id
+        model.reloadBookings()
+        XCTAssertNotNil(model.heldBookings[list[0].id], "the list load read the selected booking")
+        XCTAssertEqual(model.selectedBooking?.checked, false)
+
+        model.setChecked(true, for: list[1])
+        XCTAssertTrue(model.isMultiSelection, "the write runs off the main thread")
+        XCTAssertEqual(model.booking(withID: list[0].id)?.checked, true, "the row changes at once")
+        XCTAssertEqual(model.selectedBooking?.checked, true, "and the inspector's booking with it")
+
+        await model.checkedWriteTask?.value
+        let stored = try XCTUnwrap(model.vault).listBookingsByIds(ids: ids)
+        XCTAssertEqual(stored.count, 3)
+        XCTAssertTrue(stored.allSatisfy(\.checked))
+        XCTAssertEqual(model.selectedBooking?.checked, true)
+    }
+
+    /// #2710: the held copy stands in for a row or for a booking kept in the inspector
+    /// (`keepSticky`). While a new selection loads, the list is empty: nothing of the previous
+    /// selection shows, so its selected booking is not shown either.
+    func testHeldBookingIsNotShownWhileTheNewSelectionLoads() throws {
+        model.reloadBookings()
+        let b = try XCTUnwrap(model.bookings.first)
+        model.selectedBookingID = b.id
+        model.reloadBookings()
+        XCTAssertNotNil(model.heldBookings[b.id], "the list load read the selected booking")
+        XCTAssertEqual(model.selectedBooking?.id, b.id)
+        let account = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking })
+
+        model.interactiveSidebarSelection = .account(account.id)
+        XCTAssertTrue(model.isLoadingSelection)
+        XCTAssertTrue(model.bookings.isEmpty)
+        XCTAssertEqual(model.selectedBookingID, b.id, "the load decides over the selection")
+        XCTAssertNil(model.selectedBooking, "nothing of the previous selection shows while loading")
+    }
+
+    /// #2710: the same after a failed period change: the list shows nothing of the previous
+    /// period, and the inspector not its selected booking.
+    func testFailedPeriodChangeShowsNoHeldBooking() throws {
+        model.reloadBookings()
+        let b = try XCTUnwrap(model.bookings.first)
+        model.selectedBookingID = b.id
+        model.reloadBookings()
+        XCTAssertNotNil(model.heldBookings[b.id], "the list load read the selected booking")
+
+        model.interactivePeriod = .days(30)
+        model.failSelectionLoad(LoadFailure())
+        XCTAssertTrue(model.bookings.isEmpty)
+        XCTAssertEqual(model.selectedBookingID, b.id, "a period change keeps the id")
+        XCTAssertNil(model.selectedBooking)
+    }
 }

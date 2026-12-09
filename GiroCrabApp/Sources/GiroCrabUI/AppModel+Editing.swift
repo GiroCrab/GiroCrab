@@ -121,14 +121,25 @@ extension AppModel {
         patchLoadedRows(ids, patch)
     }
 
-    /// Shows an edit on the loaded rows before the background refresh brings the real data;
-    /// derived fields (merchant, flow) follow from the refresh. The inspector's booking is read
-    /// again after the write instead (`rereadingHeld`, #2710).
+    /// Shows an edit on the loaded rows and on the inspector's held copies of them before the
+    /// background refresh brings the real data; derived fields (merchant, flow) follow from the
+    /// refresh. After a write in `rereadingHeld` the held copy was read again before this and the
+    /// patch repeats what the core wrote; a write off the main thread („Geprüft“ for a multiple
+    /// selection) reaches the inspector only through the patch (#2710).
     func patchLoadedRows(_ ids: Set<Booking.ID>, _ change: (inout Booking) -> Void) {
         var rows = bookings
         var touched = false
         for i in rows.indices where ids.contains(rows[i].id) { change(&rows[i]); touched = true }
         if touched { bookings = rows }
+        var held = heldBookings
+        var heldTouched = false
+        for id in ids {
+            guard var b = held[id] else { continue }
+            change(&b)
+            held[id] = b
+            heldTouched = true
+        }
+        if heldTouched { heldBookings = held }
     }
 
     /// The synchronous reloads a category change needs (fallback when the write
@@ -397,7 +408,9 @@ extension AppModel {
         guard let vault else { return }
         runCore { try vault.updateTransactionNote(transactionId: booking.id, note: note) }
         // Search, flow and sums ignore the note: showing it on the rows is the whole refresh.
-        patchLoadedRows([booking.id]) { $0.note = note }
+        // Trimmed as the core stores it, so the held copy keeps what was read back.
+        let stored = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        patchLoadedRows([booking.id]) { $0.note = stored }
     }
 
     func createCategory(name: String, parent: Int64?, symbol: String, color: String,
