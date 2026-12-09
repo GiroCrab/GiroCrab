@@ -56,6 +56,8 @@ Sitzung) und enthält den `UniqueKey`.
 alle dauerhaften Cookies (ohne Sitzungs-, XSRF- und ARR-Cookies) im Verbindungszustand.
 Captcha möglich (`Request.NeedCaptcha`), dann Fehlermeldung mit Hinweis auf einen Login im Portal.
 Sitzungen enden nach kurzer Inaktivität (`/login?logoutReason=AutoLogout`).
+Scheitert der Abruf nach dem Login, bleiben die Cookies trotzdem gespeichert (`state_after_failed_fetch`, #2852):
+der nächste Versuch braucht keine neue SMS-TAN.
 
 ## Konten
 
@@ -67,6 +69,12 @@ Server-Kontext für `GetTransactions`) und liefert die Karten unter
 `CurrentBalance{Value,Currency.Code}`, `AvailableCreditLimit`, `CurrentCreditLimit`,
 `NextPaymentDate`, `NextPaymentAmount`, `TotalAmountDue`.
 Mapping: `AccountKind::CreditCard`, `external_ref` = `Number`, Saldo = `CurrentBalance.Value` (negativ = Schuld).
+`AccountType` kennt im Portal-Skript u. a. `Card`, `Loan`, `Dispo`, `Amazon` (#2852). Ratenkredite (`Loan`) stehen in derselben
+Liste; ihre Beträge (`TotalLoanAmount`, `RemainingLoanAmount`, …) kommen aus `GetOpenCycleInfoTransaction`, ihre Umsätze sind
+nicht untersucht. Sie werden daher übersprungen, ohne Umsatzabruf, mit einem Hinweis (der Abruf bleibt „ok“).
+Jedes Konto wird für sich gelesen: Fehlt einem Konto oder einer seiner Buchungen ein Pflichtfeld, entfällt nur dieses Konto,
+mit einer Warnung, die den Typ und den Feldnamen nennt (nie Werte oder die Nummer; Abruf „teilweise“). Lässt sich kein Konto
+lesen, scheitert der Abruf mit diesem Text statt der allgemeinen Meldung.
 `AvailableCreditLimit{Value,Currency.Code}` ist der Betrag, den die Bank als „noch verfügbar“ führt (Vormerkungen schon abgezogen,
 im Saldo nicht): wird je Karte gespeichert (`available_credit_cents`, #2626) und im Kartenkopf als „Verfügbar“ gezeigt.
 `OpenToBuyAmount`, `AvailableCash` und `AvailableBalanceInLocalCurrency` lieferten im Live-Test denselben Wert.
@@ -98,7 +106,9 @@ An einer echten Karte bestätigt: `CurrentCreditLimit` ist der Rahmen („von Y�
   (`OTPRequired: true` → `SendOTP` → erneut mit `TwoFactorAuthentication.Password = <mTAN>`).
   Zeitraum wie bei allen Banken: erster Abruf `sync.days_back` (Standard „max“, hier 730 Tage,
   `connectors/history.rs`), danach ab der neuesten Buchung − 10 Tage; Obergrenze 730 Tage (Portal). Bei `OTPRequired` fällt der Connector
-  auf 89 Tage zurück.
+  auf 89 Tage zurück. Meldet die Liste nach 60 Seiten (3000 Umsätze) noch `HasMore`, gilt das nur im vollständigen Abruf
+  (`full_fetch`, auch der erste Abruf eines neuen Logins); in einem gewöhnlichen Abruf würden die Umsätze dazwischen nie mehr
+  geholt. Dort, oder wenn auch die 89-Tage-Liste nicht endet, entfällt das Konto mit einer eigenen Warnung (Seitengrenze).
 
 ### Felder je Buchung → `RemoteTransaction`
 
