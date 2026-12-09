@@ -18,6 +18,17 @@ QtObject {
     /// `--header-band <#RRGGBB>` (demo and screenshots) wins over the setting; "" = the style's band.
     readonly property string hex: resolve(AppModel.launchValue("--header-band"), store.headerBandColor)
     function resolve(flag, stored) { return normalized(flag !== "" ? flag : stored) }
+    /// HeaderBand.presets: suggestions in the picker; "" is the colour style's band
+    readonly property var presets: [
+        { name: qsTr("Standard"), hex: "" },
+        { name: qsTr("Schieferblau"), hex: "#52627A" },
+        { name: qsTr("Anthrazit"), hex: "#3F4651" },
+        { name: qsTr("Petrol"), hex: "#2F6670" },
+        { name: qsTr("Tannengrün"), hex: "#3E6152" },
+        { name: qsTr("Aubergine"), hex: "#5B4A6B" },
+        { name: qsTr("Hellgrau"), hex: "#DDE1E6" }]
+    /// the picker's choice: a preset, a colour of the dialog, or "" for the style's band
+    function choose(h) { store.headerBandColor = normalized(h) }
     /// `#RRGGBB` in capitals, "" for anything else
     function normalized(h) {
         const t = String(h || "").trim().toUpperCase()
