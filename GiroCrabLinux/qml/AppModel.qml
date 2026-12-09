@@ -3941,12 +3941,13 @@ QtObject {
         if (run(() => { core("move_account_to_group", { account_id: accountID, group_uuid: target, index: index === undefined || index === null ? null : Math.max(0, index) }); return true }))
             afterGroupChange()
     }
+    /// Returns whether it moved.
     function setUserGroupParent(g, parent) {
-        if (g.is_ungrouped) return
-        if (run(() => { core("set_user_group_parent", { uuid: g.uuid, parent_uuid: parent }); return true })) {
-            if (parent && collapsedUserGroups[parent]) toggleCollapsedUserGroup(parent)
-            afterGroupChange()
-        }
+        if (g.is_ungrouped) return false
+        if (!run(() => { core("set_user_group_parent", { uuid: g.uuid, parent_uuid: parent }); return true })) return false
+        if (parent && collapsedUserGroups[parent]) toggleCollapsedUserGroup(parent)
+        afterGroupChange()
+        return true
     }
     function reorderUserGroups(uuids) { run(() => core("reorder_user_groups", { uuids: uuids.filter(u => u) })); reloadAccounts() }
     function canDropGroup(uuid, target, into) {
@@ -3958,7 +3959,8 @@ QtObject {
         const moving = userGroups.find(g => g.uuid === uuid)
         if (!uuid || uuid === target.uuid || !moving || userGroupSubtree(uuid).some(g => g.uuid === target.uuid)) return false
         const parent = target.is_ungrouped ? null : (before ? target.parent_uuid : target.uuid)
-        if ((moving.parent_uuid || null) !== parent) setUserGroupParent(moving, parent)
+        // a refused move (a sibling there has the name, #2627) changes nothing, not even the order
+        if ((moving.parent_uuid || null) !== parent && !setUserGroupParent(moving, parent)) return false
         if (target.is_ungrouped || before) {
             const order = namedUserGroups.map(g => g.uuid).filter(u => u !== uuid)
             const at = target.is_ungrouped ? order.length : (order.indexOf(target.uuid) < 0 ? order.length : order.indexOf(target.uuid))
