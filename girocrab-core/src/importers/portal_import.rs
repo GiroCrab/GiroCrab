@@ -360,8 +360,9 @@ pub(crate) struct Capture {
     pub pending: Vec<Parsed>,
     /// A pending list (possibly empty) was among the captured responses (diagnostics).
     pub pending_listed: bool,
-    /// The portal's own booking list was among the responses (Edenred): even when
-    /// none of its entries counts (all declined), the visible table is not read instead.
+    /// The portal's own booking list was among the responses (Edenred, Amex): even when
+    /// none of its entries counts (all declined, or none in the period), the visible
+    /// table is not read instead.
     pub bookings_listed: bool,
     pub balance: Option<(String, i64)>,
 }
@@ -650,6 +651,14 @@ fn text_of(v: &Value, key: &str) -> String {
     x.and_then(value_text).unwrap_or_default()
 }
 
+/// Amex: the answer of the portal's transaction list (`financials/transactions`),
+/// `{"status", "total_count", "transactions": [...]}`. Only this shape counts, so a
+/// summary that merely carries an empty `transactions` array is no verdict.
+fn amex_lists_bookings(v: &Value) -> bool {
+    v.get("transactions").is_some_and(Value::is_array)
+        && v.get("total_count").is_some_and(Value::is_number)
+}
+
 pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
     let mut c = Capture::default();
     let mut cards = HashMap::new();
@@ -674,6 +683,10 @@ pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
                 }
                 None => v,
             },
+            ConnectorKind::AmericanExpress => {
+                c.bookings_listed |= amex_lists_bookings(&v);
+                v
+            }
             _ => v,
         };
         walk(&v, kind, false, &mut c);
@@ -1881,11 +1894,18 @@ impl Vault {
         parsed: Vec<Parsed>,
         holds: Vec<Parsed>,
         balance: Option<i64>,
+        listed_empty: bool,
     ) -> Result<SyncSummary, CoreError> {
         let (kind, name) = self.portal_connection(connection_id)?;
         // Edenred: the balance alone is worth storing (a card without bookings)
         let balance_only = kind == ConnectorKind::Edenred && balance.is_some();
-        if parsed.is_empty() && !balance_only && (holds.is_empty() || balance.is_none()) {
+        // Amex: the portal's own list says there is nothing in the period, which is a
+        // complete fetch ("0 neue Buchungen"), not an unreadable page
+        if parsed.is_empty()
+            && !balance_only
+            && !listed_empty
+            && (holds.is_empty() || balance.is_none())
+        {
             return Err(CoreError::InvalidInput {
                 message: tr("Keine Umsätze erkannt.").into(),
             });
@@ -2027,7 +2047,8 @@ impl Vault {
             pending_listed,
             balance.is_some()
         ));
-        self.import_parsed(connection_id, parsed, pending, balance)
+        let listed_empty = bookings_listed && kind == ConnectorKind::AmericanExpress;
+        self.import_parsed(connection_id, parsed, pending, balance, listed_empty)
     }
 
     /// How many bookings `import_portal_capture` would extract right now (nothing is stored).
@@ -2054,6 +2075,11 @@ impl Vault {
         if n == 0 && kind == ConnectorKind::Edenred && c.balance.is_some() {
             n = 1;
         }
+        // Amex: an empty list of the period still completes the fetch, so the sheet
+        // imports and closes instead of waiting with "0 erkannt"
+        if n == 0 && kind == ConnectorKind::AmericanExpress && c.bookings_listed {
+            n = 1;
+        }
         Ok(n as u32)
     }
 
@@ -2068,7 +2094,7 @@ impl Vault {
     ) -> Result<SyncSummary, CoreError> {
         let (kind, _) = self.portal_connection(connection_id)?;
         let parsed = parse_statement_bytes(&file_name, &bytes, &pdf_text_hint, kind);
-        self.import_parsed(connection_id, parsed, Vec::new(), None)
+        self.import_parsed(connection_id, parsed, Vec::new(), None, false)
     }
 
     /// Pending charges (#629) the captured portal pages no longer list as open and whose
@@ -3385,6 +3411,51 @@ mod hold_tests {
         .unwrap();
         // login page / summary only: nothing posted captured yet, no verdict
         assert!(open_holds(&v, conn, &body(&[], Some(&[]))).is_empty());
+    }
+
+    /// The portal's transaction list of a period without charges is a complete fetch:
+    /// the sheet imports it (nothing new) instead of waiting with "0 erkannt".
+    #[test]
+    fn an_empty_amex_period_completes_the_fetch() {
+        let (v, conn, _dir) = vault();
+        sync(
+            &v,
+            conn,
+            &body(&[posted("R1", "2026-11-21", "31,82", "SHOP A")], None),
+        )
+        .unwrap();
+        let last_sync = |v: &Vault| -> Option<i64> {
+            v.db()
+                .unwrap()
+                .query_row(
+                    "SELECT last_sync_unix FROM bank_connections WHERE id = ?1",
+                    [conn],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        sql(&v, "UPDATE bank_connections SET last_sync_unix = 1");
+        let empty = r#"{"status":"success","total_count":0,"transactions":[]}"#;
+        assert_eq!(
+            v.clone()
+                .preview_portal_capture(conn, vec![empty.into()], "[]".into())
+                .unwrap(),
+            1,
+            "an empty period counts, so the sheet imports and closes"
+        );
+        let summary = sync(&v, conn, empty).expect("an empty period is no error");
+        assert_eq!(summary.transactions_imported, 0);
+        assert!(last_sync(&v) > Some(1), "the fetch is recorded");
+        assert_eq!(ids(&v).len(), 1, "earlier bookings stay");
+        // a summary with an empty array but without the list's own fields is no verdict
+        let summary_only = r#"{"summary":{},"transactions":[]}"#;
+        assert_eq!(
+            v.clone()
+                .preview_portal_capture(conn, vec![summary_only.into()], "[]".into())
+                .unwrap(),
+            0
+        );
+        assert!(sync(&v, conn, summary_only).is_err());
     }
 
     #[test]
