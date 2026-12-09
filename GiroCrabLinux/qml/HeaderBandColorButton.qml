@@ -43,6 +43,13 @@ IconButton {
                         HoverHandler { id: dotHover; cursorShape: Qt.PointingHandCursor }
                         ToolTip.visible: dotHover.hovered; ToolTip.delay: 600; ToolTip.text: modelData.name
                         TapHandler { onTapped: HeaderBand.choose(dot.modelData.hex) }
+                        // a button for the keyboard too: Tab reaches it, Space / Return picks it
+                        activeFocusOnTab: true
+                        Keys.onSpacePressed: HeaderBand.choose(dot.modelData.hex)
+                        Keys.onReturnPressed: HeaderBand.choose(dot.modelData.hex)
+                        Keys.onEnterPressed: HeaderBand.choose(dot.modelData.hex)
+                        Rectangle { visible: dot.activeFocus; anchors.fill: parent; anchors.margins: -3; radius: width / 2
+                                    color: "transparent"; border.width: 2; border.color: Theme.accent }
                         Accessible.role: Accessible.Button
                         Accessible.name: modelData.name
                         Accessible.checked: chosen
@@ -66,8 +73,7 @@ IconButton {
             title: qsTr("Eigene Farbe")
             onAccepted: {
                 const c = selectedColor
-                const h = x => ("0" + Math.round(x * 255).toString(16)).slice(-2)
-                HeaderBand.choose("#" + h(c.r) + h(c.g) + h(c.b))
+                HeaderBand.choose(HeaderBand.hexString([c.r, c.g, c.b]))
             }
         }
     }
