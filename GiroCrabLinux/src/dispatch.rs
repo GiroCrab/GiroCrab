@@ -322,6 +322,34 @@ fn reset_trade_republic_history(v: &Vault, a: &Value) -> R {
     ok(())
 }
 
+/// Konten › „Mögliche Doppel …“ (AppModel+Duplicates.swift, #1497): `vault_identity`
+/// (`refund_vault_identity` when the pairs were loaded) binds the booking ids to that vault
+/// like `duplicatesVault()` on the Mac: ids from another vault never reach a merge.
+fn merge_possible_duplicate(v: &Vault, a: &Value) -> R {
+    let identity: String = arg(a, "vault_identity")?;
+    if !is_pinned_vault(v, &identity) {
+        return Err(crate::i18n::tr("Tresor ist gesperrt"));
+    }
+    v.merge_possible_duplicate(
+        arg(a, "bank_booking_id")?,
+        arg(a, "imported_booking_id")?,
+        arg(a, "keep_bank")?,
+    )
+    .map_err(|e| e.to_string())?;
+    ok(())
+}
+
+/// „Kein Doppel“: the pair is no longer offered; bound to its vault like the merge.
+fn dismiss_possible_duplicate(v: &Vault, a: &Value) -> R {
+    let identity: String = arg(a, "vault_identity")?;
+    if !is_pinned_vault(v, &identity) {
+        return Err(crate::i18n::tr("Tresor ist gesperrt"));
+    }
+    v.dismiss_possible_duplicate(arg(a, "bank_booking_id")?, arg(a, "imported_booking_id")?)
+        .map_err(|e| e.to_string())?;
+    ok(())
+}
+
 /// Largest Finpension export read (a CSV/JSON of holdings and cash bookings is far smaller).
 const MAX_FINPENSION_FILE: u64 = 32 * 1024 * 1024;
 
@@ -852,6 +880,9 @@ fn call(method: &str, a: &Value) -> R {
         "import_finpension_file" => import_finpension_file(&vault()?, a),
         // Trade Republic: the next syncs read the history again
         "reset_trade_republic_history" => reset_trade_republic_history(&*vault()?, a),
+        // Konten › „Mögliche Doppel …“ (#1497, #2576)
+        "merge_possible_duplicate" => merge_possible_duplicate(&*vault()?, a),
+        "dismiss_possible_duplicate" => dismiss_possible_duplicate(&*vault()?, a),
         // catalog / directory (free functions of the core)
         "bank_catalog" => ok(girocrab_core::bank_catalog()),
         "fints_presets" => ok(girocrab_core::connectors::fints_presets::fints_presets()),
@@ -2085,6 +2116,8 @@ macro_rules! vault_methods {
 vault_methods! {
     // vault.rs / demo.rs
     is_empty() account_count() has_account_history() checkpoint()
+    // Konten › „Mögliche Doppel …“ (#1497): read only, merge/dismiss are pinned below
+    possible_duplicates()
     // accounts
     list_bank_connections() list_accounts() list_account_groups()
     connection_key(connection_id) add_bank_connection(connector, display_name, login_name)
@@ -5993,6 +6026,77 @@ mod tests {
         // confirmed before another vault came to the front: refused there
         call_ok("open_demo", json!({}));
         assert!(reset(&tr)["err"].is_string(), "a stale reset is refused");
+    }
+
+    /// Konten › „Mögliche Doppel …“ (#1497, #2576): a booking entered twice is offered as a
+    /// pair; dismiss and merge act only on the vault the pairs were loaded from.
+    #[test]
+    fn possible_duplicates_calls() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // a fresh demo vault with an offline account; the booking is entered with `purpose`
+        let open = || {
+            call_ok("open_demo", json!({}));
+            call_ok(
+                "create_offline_account",
+                json!({ "name": "Kasse", "kind": "Cash", "currency": "", "opening_cents": 0 }),
+            )
+        };
+        let add = |account: &Value, purpose: &str| {
+            call_ok(
+                "save_manual_booking",
+                json!({ "account_id": account, "booking_id": null, "setup": {
+                    "booking_date": "2026-11-01", "amount_cents": -350, "counterparty": "Bäcker",
+                    "purpose": purpose, "category_id": null, "note": "" } }),
+            )
+        };
+        let pairs = |account: &Value| -> Vec<Value> {
+            let all = call_ok("possible_duplicates", json!({}));
+            let all = all.as_array().unwrap();
+            all.iter()
+                .filter(|p| &p["account_id"] == account)
+                .cloned()
+                .collect()
+        };
+        let act = |method: &str, pair: &Value, identity: &Value| -> Value {
+            serde_json::from_str(&call_json(
+                method,
+                &json!({ "bank_booking_id": pair["bank"]["booking_id"],
+                         "imported_booking_id": pair["imported"]["booking_id"],
+                         "keep_bank": true, "vault_identity": identity })
+                .to_string(),
+            ))
+            .unwrap()
+        };
+        let account = open();
+        let (a, b) = (add(&account, "Brötchen"), add(&account, "Brötchen"));
+        let found = pairs(&account);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["kind"], json!("Bank"));
+        let ids = [
+            &found[0]["bank"]["booking_id"],
+            &found[0]["imported"]["booking_id"],
+        ];
+        assert!(ids.contains(&&a) && ids.contains(&&b));
+        // loaded before another vault came to the front: refused there
+        let stale = call_ok("refund_vault_identity", json!({}));
+        let account = open();
+        add(&account, "Brötchen");
+        add(&account, "Brötchen");
+        let pair = pairs(&account).remove(0);
+        assert!(act("dismiss_possible_duplicate", &pair, &stale)["err"].is_string());
+        assert!(act("merge_possible_duplicate", &pair, &stale)["err"].is_string());
+        assert_eq!(pairs(&account).len(), 1, "a stale request changes nothing");
+        let identity = call_ok("refund_vault_identity", json!({}));
+        assert!(act("dismiss_possible_duplicate", &pair, &identity)["err"].is_null());
+        assert!(
+            pairs(&account).is_empty(),
+            "a dismissed pair is not offered again"
+        );
+        add(&account, "Kaffee");
+        add(&account, "Kaffee");
+        let pair = pairs(&account).remove(0);
+        assert!(act("merge_possible_duplicate", &pair, &identity)["err"].is_null());
+        assert!(pairs(&account).is_empty(), "merged into one booking");
     }
 
     /// Einstellungen › Analyse (#136, AppModel+LocalApi.swift): the socket starts only for the
