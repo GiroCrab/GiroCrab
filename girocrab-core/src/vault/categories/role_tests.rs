@@ -1744,3 +1744,40 @@ fn seeded_salary_category_shows_its_role_in_the_picker() {
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].role, Some(CategoryRole::Salary));
 }
+
+#[test]
+fn card_payment_with_a_saveback_note_stays_consumption_in_the_starter_category() {
+    // #2583: the starter rule "Saveback|Round up" files a card payment whose
+    // text only notes the earned perk into "Saveback & Round up" (Investment
+    // role); the payment is still consumption.
+    let dir = crate::test_support::TempDir::new("roles-saveback-note");
+    let v = vault(&dir);
+    v.seed_demo_data().unwrap();
+    let booking = v
+        .list_transactions(BookingFilter::default())
+        .unwrap()
+        .transactions
+        .into_iter()
+        .find(|t| t.amount_cents < 0 && t.flow == crate::merchants::FlowKind::Consumption)
+        .unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET counterparty='Rewe', purpose='Saveback · 1%: 0,32 €',
+               booking_text='Saveback · 1%: 0,32 €', counterparty_iban='', category_id=NULL,
+               rule_id=NULL, category_source='none'
+             WHERE id=?1",
+            [booking.id],
+        )
+        .unwrap();
+    v.apply_rules(true).unwrap();
+    let after = v
+        .list_transactions(BookingFilter::default())
+        .unwrap()
+        .transactions
+        .into_iter()
+        .find(|t| t.id == booking.id)
+        .unwrap();
+    assert_eq!(after.category_name, "Saveback & Round up");
+    assert_eq!(after.flow, crate::merchants::FlowKind::Consumption);
+}
