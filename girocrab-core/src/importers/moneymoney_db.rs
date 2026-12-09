@@ -4027,6 +4027,8 @@ fn import(
     files: Option<StatementFiles>,
     observer: Option<&dyn MoneyMoneyImportObserver>,
 ) -> CoreResult<MoneyMoneyDbImportResult> {
+    // categories created from here on may start as income (#931)
+    let last_category = Vault::last_category_id(conn)?;
     // what there is to do, for the progress bar
     let mut plan = Vec::new();
     for choice in options.accounts.iter().filter(|c| c.import) {
@@ -4114,6 +4116,7 @@ fn import(
     Vault::apply_rules_inner(conn, true)?;
     // a category of the database next to an existing split (#1662)
     crate::planning::enforce_split_rules(conn)?;
+    Vault::seed_income_roles(conn, Some(last_category))?;
     Ok(cx.res)
 }
 
