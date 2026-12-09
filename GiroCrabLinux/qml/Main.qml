@@ -503,6 +503,7 @@ ApplicationWindow {
     // Settings & recurring: sheets of the main window, separate windows.
     RecurringSheet {}
     DuplicatesSheet {}
+    CashflowDetailSheet {}
     CustomDatesSheet {}
     CustomPeriodForm {}
     // Separate windows, created when opened (built eagerly they cost start-up time

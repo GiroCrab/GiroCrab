@@ -1960,6 +1960,18 @@ fn dispatch_vault(v: &Vault, method: &str, a: &Value) -> Option<R> {
         // overview card. Not in the macro below because it carries no
         // `respect_in_total` from QML.
         "cashflow_by_period" => Some(cashflow_by_period_totals(v, a)),
+        // PlanningUI.swift › CashflowBookingDetailSheet (#2272): the bookings behind one bar,
+        // with the same total set as the card above (`cashflow_by_period_totals`)
+        "cashflow_bookings" => Some((|| {
+            ok(v.cashflow_bookings(
+                arg(a, "granularity")?,
+                arg(a, "period_key")?,
+                arg(a, "income")?,
+                arg::<Option<Vec<i64>>>(a, "account_ids")?,
+                true,
+            )
+            .map_err(|e| e.to_string())?)
+        })()),
         "refund_sheet" => Some(crate::refunds::sheet(v, a)),
         "refund_card" => Some(crate::refunds::card(v, a)),
         "seed_refund_demo" | "edit_refund" => Some((|| {
@@ -6116,6 +6128,41 @@ mod tests {
         let pair = pairs(&account).remove(0);
         assert!(act("merge_possible_duplicate", &pair, &identity)["err"].is_null());
         assert!(pairs(&account).is_empty(), "merged into one booking");
+    }
+
+    /// Cashflow › a bar's bookings (#2272): their contributions add up to the bar of the card.
+    #[test]
+    fn cashflow_bookings_match_the_bars() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let bars = call_ok(
+            "cashflow_by_period",
+            json!({ "granularity": "Month", "count": 6, "account_ids": null }),
+        );
+        let mut checked = 0;
+        for bar in bars.as_array().unwrap() {
+            for (income, field) in [(true, "income_cents"), (false, "expense_cents")] {
+                let cents = bar[field].as_i64().unwrap();
+                if cents == 0 {
+                    continue;
+                }
+                let rows = call_ok(
+                    "cashflow_bookings",
+                    json!({ "granularity": "Month", "period_key": bar["key"], "income": income,
+                            "account_ids": null }),
+                );
+                let sum: i64 = rows
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["contribution_cents"].as_i64().unwrap())
+                    .sum();
+                assert_eq!(sum, cents, "{} {field}", bar["key"]);
+                assert!(rows[0]["booking"]["id"].is_i64());
+                checked += 1;
+            }
+        }
+        assert!(checked > 1, "the demo has bars to check");
     }
 
     /// Einstellungen › Analyse (#136, AppModel+LocalApi.swift): the socket starts only for the

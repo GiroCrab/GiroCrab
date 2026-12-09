@@ -46,6 +46,10 @@ Card {
     onVisibleChanged: if (visible) load()
     Connections { target: AppModel; function onBookingsChanged() { card.load() } }
     Component.onCompleted: load()
+    /// CashflowBarSelection: the bar keeps its period, kind and figure for the detail sheet.
+    function openBar(key, bar) {
+        CashflowDetail.open({ granularity: granularity, key: key, label: label(key), income: bar.income, expectedCents: bar.v })
+    }
     function label(key) {
         if (granularity !== "Month") return key
         const d = Fmt.date(key + "-01")
@@ -173,10 +177,20 @@ Card {
                             // the other periods' bars fade while one is hovered
                             opacity: card.hovered < 0 || card.hovered === period.index ? 1 : 0.4
                             Repeater {
-                                model: [{ v: modelData.income_cents, c: card.hexes.income }, { v: Math.abs(modelData.expense_cents), c: card.hexes.expense }]
+                                model: [{ v: modelData.income_cents, c: card.hexes.income, income: true }, { v: Math.abs(modelData.expense_cents), c: card.hexes.expense, income: false }]
                                 Rectangle {
+                                    id: bar
                                     required property var modelData
                                     anchors.bottom: parent.bottom
+                                    // a click shows the bookings behind the bar (#2272); an empty bar has none
+                                    HoverHandler { enabled: bar.modelData.v !== 0; cursorShape: Qt.PointingHandCursor }
+                                    TapHandler {
+                                        enabled: bar.modelData.v !== 0
+                                        onTapped: card.openBar(period.modelData.key, bar.modelData)
+                                    }
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: card.label(period.modelData.key) + ", " + (bar.modelData.income ? qsTr("Einnahmen") : qsTr("Ausgaben"))
+                                    Accessible.onPressAction: if (bar.modelData.v !== 0) card.openBar(period.modelData.key, bar.modelData)
                                     width: Math.min(46, parent.parent.width / 4)
                                     height: Math.max(0, modelData.v / card.maxValue * 140)
                                     radius: 5
