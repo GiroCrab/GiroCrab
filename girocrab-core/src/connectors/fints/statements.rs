@@ -224,6 +224,7 @@ impl FinTsConnector {
         // not pull a current account's request beyond the 90 days banks serve without a TAN.
         let since = stored_since(ctx.since_for(label), &today(), self.st.caz_storage_days);
         let (from, to) = request_period(&since);
+        super::pending_diagnostic::request(label, self.version("HKCAZ"), &format, &from, &to);
         let mut touchdown: Option<String> = None;
         let mut txs = Vec::new();
         let mut closing = None;
@@ -240,11 +241,18 @@ impl FinTsConnector {
             let seg = self.hkcaz(acc, &format, &from, &to, touchdown.as_deref());
             let r = self.request(ctx, "HKCAZ", seg).await?;
             for s in r.all("HICAZ") {
+                super::pending_diagnostic::reply_segment(label, &s.elements);
                 // element 3: booked camt documents (one or more binaries)
                 for v in s.element(3) {
                     if let syntax::Value::Binary(xml) = v {
                         // raw @len@ slice, decoded as the XML's own encoding (UTF-8) – never via the Latin-1 envelope
                         let (t, rep) = camt::parse(&crate::text::decode_xml_bytes(xml), label);
+                        super::pending_diagnostic::document(
+                            label,
+                            "Buchungsteil (Element 3)",
+                            t.len(),
+                            rep.pending.len(),
+                        );
                         txs.extend(t);
                         add_pending(rep.pending);
                         if let Some(cents) = rep.closing_balance_cents {
@@ -258,10 +266,14 @@ impl FinTsConnector {
                 // element 4: not yet booked entries (one camt document)
                 for v in s.element(4) {
                     if let syntax::Value::Binary(xml) = v {
-                        add_pending(camt::parse_notbooked(
-                            &crate::text::decode_xml_bytes(xml),
+                        let p = camt::parse_notbooked(&crate::text::decode_xml_bytes(xml), label);
+                        super::pending_diagnostic::document(
                             label,
-                        ));
+                            "Vormerkungsteil (Element 4)",
+                            0,
+                            p.len(),
+                        );
+                        add_pending(p);
                     }
                 }
             }
