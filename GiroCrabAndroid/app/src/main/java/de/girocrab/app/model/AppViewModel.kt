@@ -694,7 +694,9 @@ class AppViewModel(
      */
     private suspend fun runWrite(what: String, vault: OwnVault, write: (OwnVault) -> Unit): WriteOutcome =
         writeLock.withLock {
-            _state.update { it.copy(saving = true, error = null) }
+            // Same rule as runBankWrite: the reload behind a write keeps an undismissed error
+            // (#2862 review) — only a newer error or the close button removes it.
+            _state.update { it.copy(saving = true) }
             try {
                 // The write and the reload are separate steps (#2311 review): the core can commit and
                 // the snapshot still fail, and telling the user "failed" then invites a second write.
@@ -1607,7 +1609,9 @@ class AppViewModel(
         guard: ((List<BankConnection>) -> String?)? = null,
         write: (OwnVault) -> Unit,
     ): WriteOutcome = writeLock.withLock {
-        _state.update { it.copy(saving = true, error = null) }
+        // A reload behind a write must not wipe an error the user has not dismissed yet
+        // (#2862 review): the message stays until the user closes it or a newer error replaces it.
+        _state.update { it.copy(saving = true) }
         try {
             var committed = false
             // Die Prüfung läuft unter dem Halter und nach einem frischen Lesen (#2660 review): zwei
