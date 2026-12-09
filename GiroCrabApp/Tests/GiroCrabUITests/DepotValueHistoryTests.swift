@@ -131,4 +131,45 @@ import GiroCrabCore
         #expect(drawn.last?.date == "d2999")
         #expect(drawn.map(\.date) == drawn.map(\.date).sorted { Int($0.dropFirst())! < Int($1.dropFirst())! })
     }
+
+    // MARK: € / % switch and axis
+
+    @Test func thePercentLineIsTheChangeSinceTheFirstValue() throws {
+        let percent = try #require(DepotValueHistory.percentChange(Self.all))
+        #expect(percent.map { ($0 * 10).rounded() / 10 } == [0, 20, -10, 30])
+    }
+
+    @Test func aJoiningDepotIsNoJumpInPercent() throws {
+        // 100 → 110 (+10 %), then a second depot joins (250) and the sum moves on to 275 (+10 % of 250)
+        let points = [
+            Self.point("2026-03-01", 100, covered: 1, total: 2), Self.point("2026-03-02", 110, covered: 1, total: 2),
+            Self.point("2026-03-03", 250, covered: 2, total: 2), Self.point("2026-03-04", 275, covered: 2, total: 2),
+        ]
+        let percent = try #require(DepotValueHistory.percentChange(points))
+        #expect(percent.map { ($0 * 10).rounded() / 10 } == [0, 10, 10, 21])
+        // the amount change across the join is not offered (it would be the joining depot's value)
+        #expect(DepotValueHistory.change(of: points[3], since: points[0]) == nil)
+    }
+
+    @Test func withoutAPositiveStartThereIsNoPercentLine() {
+        #expect(DepotValueHistory.percentChange([Self.point("2026-03-01", 0), Self.point("2026-03-02", 50)]) == nil)
+        #expect(DepotValueHistory.percentChange([Self.point("2026-03-01", -10), Self.point("2026-03-02", 50)]) == nil)
+    }
+
+    @Test func theAxisGetsAFewRoundValuesInsideTheRange() {
+        #expect(DepotValueHistory.axisTicks(14_800, 17_400) == [15_000, 16_000, 17_000])
+        #expect(DepotValueHistory.axisTicks(-5.4, 16) == [-5, 0, 5, 10, 15])
+        #expect(DepotValueHistory.axisTicks(5, 5).isEmpty)
+        #expect(DepotValueHistory.axisTicks(-0.3, 0.3).contains(0))
+    }
+
+    @Test func theChipsNameTheirPeriodsAndADepotShowsSinceSalaryAsMax() throws {
+        let now = try #require(DateText.parseISODay("2026-12-09"))
+        #expect(ChartPeriodChips.chips(now: now).map(\.period) == [.days(30), .days(90), .year(2026), .months12, .days(1095), .all])
+        #expect(ChartPeriodChips.selected(.months12, forDepot: false, now: now)?.id == "1y")
+        #expect(ChartPeriodChips.selected(.sinceSalary, forDepot: true, now: now)?.id == "max")
+        #expect(ChartPeriodChips.selected(.sinceSalary, forDepot: false, now: now) == nil)
+        #expect(ChartPeriodChips.selected(.quarter(2026, 3), forDepot: true, now: now) == nil)
+        #expect(Period.days(1095).title == String(localized: "3 Jahre"))
+    }
 }

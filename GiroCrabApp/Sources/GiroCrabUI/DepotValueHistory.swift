@@ -125,4 +125,39 @@ enum DepotValueHistory {
         guard let worst = partial.min(by: { $0.coveredDepots < $1.coveredDepots }) else { return nil }
         return String(localized: "Teilsumme · \(Int(worst.coveredDepots)) von \(Int(worst.totalDepots)) Depots")
     }
+
+    // MARK: change since the start of the period (the € / % switch)
+
+    /// The change of every point since the first point of the period, in percent. A new stretch (another
+    /// depot joins) continues from where the previous one ended, so a joining depot's value is no jump:
+    /// the line shows how the value moved, never a return (purchases and transfers still move it).
+    /// nil when a stretch starts at zero or below (no percentage can be taken from it).
+    static func percentChange(_ points: [DepotValuePoint]) -> [Double]? {
+        var result: [Double] = []
+        var factor = 1.0
+        for segment in segments(points) {
+            guard let base = segment.points.first?.valueCents, base > 0 else { return nil }
+            for point in segment.points {
+                result.append((factor * Double(point.valueCents) / Double(base) - 1) * 100)
+            }
+            factor *= Double(segment.points.last?.valueCents ?? base) / Double(base)
+        }
+        return result
+    }
+
+    /// About `count` round values inside `lo...hi` for the value axis (1, 2, 2.5 or 5 times a power of ten).
+    static func axisTicks(_ lo: Double, _ hi: Double, count: Int = 3) -> [Double] {
+        guard hi > lo, count > 0 else { return [] }
+        let raw = (hi - lo) / Double(count)
+        let magnitude = pow(10, floor(log10(raw)))
+        // a round step a little below the raw one is fine too: a range rather gets one line more than one
+        let step = [1, 2, 2.5, 5, 10].map { $0 * magnitude }.first { $0 >= raw * 0.7 } ?? raw
+        var ticks: [Double] = []
+        var value = (lo / step).rounded(.up) * step
+        while value <= hi + step * 1e-9 {
+            ticks.append(abs(value) < step * 1e-9 ? 0 : value)
+            value += step
+        }
+        return ticks
+    }
 }

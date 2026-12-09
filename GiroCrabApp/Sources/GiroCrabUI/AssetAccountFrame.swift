@@ -296,11 +296,12 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         #endif
     }
 
-    /// Period and documents stay at hand; the kind-specific actions follow, on a second line if the
-    /// card is too narrow for one.
+    /// Documents (and, with the header minimised, the period) stay at hand; the kind-specific actions
+    /// follow, on a second line if the card is too narrow for one.
     private var footer: some View {
         let controls = HStack(spacing: 12) {
-            PeriodMenuButton(forDepot: periodForDepot)
+            // with the chart shown, the period chips above it choose the period (`AssetValueChart`)
+            if compactHeader { PeriodMenuButton(forDepot: periodForDepot) }
             Button { showDocuments = true } label: {
                 Label("Dokumente", systemImage: "doc.text").lineLimit(1).fixedSize(horizontal: true, vertical: false)
             }
@@ -322,6 +323,8 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
 /// host decides which series it shows (account, selected item, a future depot valuation history) and
 /// in which state. Missing valuations are never filled in: a single value is a sentence, not a line.
 /// The chart reads only with real values; the big total in the header is not touched by hovering.
+/// Above the chart: the change since the start of the period (or the hovered day), the € / % switch
+/// and the period chips. Layout and rules: `docs/DEPOT_UND_VERMOEGEN_UI.md`.
 struct AssetValueChart: View {
     enum Content {
         case loading
@@ -334,33 +337,140 @@ struct AssetValueChart: View {
         case depot([DepotValuePoint], from: String?, to: String?)
     }
 
-    /// iPhone: the chart grows with Dynamic Type, so the two axis labels never touch.
+    /// Which period chips sit above the chart.
+    enum PeriodControl {
+        /// The host has its own period control.
+        case none
+        /// A depot or a sum of depots: no pay cycle.
+        case depot
+        /// Other assets (Sachwerte): the app's period as it is.
+        case general
+    }
+
+    /// iPhone: the chart grows with Dynamic Type, so the axis labels never touch.
     @ScaledMetric(relativeTo: .caption2) private var scaledHeight: CGFloat = 44
+    @Environment(\.textScale) private var textScale
     let content: Content
     var currency = "EUR"
-    /// Small print under the chart (e.g. that a change in value is no return).
+    /// Why a change in value is no return: behind the info button next to the change.
     var footnote: LocalizedStringKey?
     /// What a sum leaves out (depots in another currency), shown like a partial sum.
     var excludedNote: String?
+    var periodControl: PeriodControl = .none
+
+    @AppStorage(ValueChartUnit.defaultsKey) private var unit: ValueChartUnit = .amount
+    /// The ISO day under the pointer (the line above the chart names it).
+    @State private var hoveredDay: String?
+    @State private var showsFootnote = false
 
     var body: some View {
-        switch content {
-        case .loading:
-            ProgressView().controlSize(.small).frame(maxWidth: .infinity)
-        case .unavailable(let text):
-            note(text)
-        case .failed(let message, let retry):
-            VStack(alignment: .leading, spacing: 4) {
-                Label("Verlauf konnte nicht geladen werden", systemImage: "exclamationmark.triangle")
-                    .appFont(.caption, weight: .semibold).foregroundStyle(Theme.warning)
-                Text(message).appFont(.caption2).foregroundStyle(BandText.tertiary).lineLimit(2)
-                if let retry { Button("Erneut versuchen", action: retry).buttonStyle(.borderless).appFont(.caption) }
+        VStack(alignment: .leading, spacing: 8) {
+            controls
+            switch content {
+            case .loading:
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+            case .unavailable(let text):
+                note(text)
+            case .failed(let message, let retry):
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Verlauf konnte nicht geladen werden", systemImage: "exclamationmark.triangle")
+                        .appFont(.caption, weight: .semibold).foregroundStyle(Theme.warning)
+                    Text(message).appFont(.caption2).foregroundStyle(BandText.tertiary).lineLimit(2)
+                    if let retry { Button("Erneut versuchen", action: retry).buttonStyle(.borderless).appFont(.caption) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            case .depot(let points, let from, let to):
+                depotChart(points, from: from, to: to)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        case .depot(let points, let from, let to):
-            depotChart(points, from: from, to: to)
         }
     }
+
+    /// A line to draw: at least two values.
+    private var drawnPoints: [DepotValuePoint]? {
+        if case .depot(let points, _, _) = content, points.count > 1 { return points }
+        return nil
+    }
+
+    // MARK: the row above the chart
+
+    /// Wide: the change on the left, switch and chips on the right. Narrow (iPhone): the chips over the
+    /// full width first, the change and the switch below.
+    @ViewBuilder
+    private var controls: some View {
+        let points = drawnPoints
+        let percentOK = points.flatMap { DepotValueHistory.percentChange($0) } != nil
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 12) {
+                if let points { changeLine(points) }
+                Spacer(minLength: 8)
+                if points != nil, percentOK { ValueChartUnitPicker(unit: $unit, currency: currency) }
+                chips
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                chips
+                if let points {
+                    HStack(alignment: .center, spacing: 8) {
+                        // the last layout: the line may wrap instead of running past the edge (large text)
+                        changeLine(points, fixed: false)
+                        Spacer(minLength: 8)
+                        if percentOK { ValueChartUnitPicker(unit: $unit, currency: currency) }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var chips: some View {
+        switch periodControl {
+        case .none: EmptyView()
+        case .depot: ChartPeriodChips(forDepot: true)
+        case .general: ChartPeriodChips()
+        }
+    }
+
+    /// At rest "+1.140,00 € · +7,4 % seit 01.06.2026", while hovering the day, its value and its change.
+    /// The amount change only between days with the same coverage (a joining depot is no gain); the
+    /// percentage continues across a join (`DepotValueHistory.percentChange`).
+    private func changeLine(_ points: [DepotValuePoint], fixed: Bool = true) -> some View {
+        let first = points[0]
+        let percents = DepotValueHistory.percentChange(points)
+        let hovered = hoveredDay.flatMap { day in points.lastIndex { $0.date <= day } }
+        let index = hovered ?? points.count - 1
+        let point = points[index]
+        let change = DepotValueHistory.change(of: point, since: first)
+        let percent = percents?[index]
+        let tint = DepotFormat.tint(change?.cents ?? Int64(((percent ?? 0) * 100).rounded()))
+        let parts = [change.map { Money.signed($0.cents, currency: currency) },
+                     percent.map { DepotFormat.percent($0, signed: true, digits: 1) }].compactMap { $0 }
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if let hoveredDay {
+                Text(DateText.medium(hoveredDay)).appFont(.caption).foregroundStyle(BandText.secondary)
+                Text(Money.format(point.valueCents, currency: currency)).sensitive(.amounts)
+                    .appFont(.callout, weight: .semibold, monospacedDigit: true).foregroundStyle(Theme.text)
+            }
+            if !parts.isEmpty {
+                Text(parts.joined(separator: " · ")).sensitive(.amounts)
+                    .appFont(.callout, weight: .semibold, monospacedDigit: true).foregroundStyle(tint)
+            }
+            Text(hoveredDay == nil ? "seit \(DateText.medium(first.date))" : "seit Beginn")
+                .appFont(.caption).foregroundStyle(BandText.secondary)
+            if hoveredDay == nil, let footnote {
+                Button { showsFootnote.toggle() } label: {
+                    Image(systemName: showsFootnote ? "info.circle.fill" : "info.circle")
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(BandText.secondary)
+                .appFont(.caption)
+                .help(footnote)
+                .accessibilityLabel(Text("Was die Veränderung bedeutet"))
+            }
+        }
+        .lineLimit(fixed ? 1 : 2)
+        .fixedSize(horizontal: fixed, vertical: true)
+    }
+
+    // MARK: chart
 
     @ViewBuilder
     private func depotChart(_ points: [DepotValuePoint], from: String?, to: String?) -> some View {
@@ -375,11 +485,14 @@ struct AssetValueChart: View {
             let period = from.flatMap { DateText.parseISODay($0) }.map { start in
                 start...(to.flatMap { DateText.parseISODay($0) } ?? Date())
             }
-            #if os(iOS)
-            DepotValueChart(points: points, currency: currency, period: period).frame(height: scaledHeight * 1.6).sensitive(.amounts)
-            #else
-            DepotValueChart(points: points, currency: currency, period: period).frame(height: 84).sensitive(.amounts)
-            #endif
+            let shownUnit = DepotValueHistory.percentChange(points) == nil ? ValueChartUnit.amount : unit
+            DepotValueChart(points: points, currency: currency, period: period, unit: shownUnit, hover: $hoveredDay)
+                #if os(iOS)
+                .frame(height: scaledHeight * 4)
+                #else
+                .frame(height: 150 * textScale)
+                #endif
+                .sensitive(.amounts)
             if let start = DepotValueHistory.startNote(points, from: from) {
                 Text(start).appFont(.caption2).foregroundStyle(BandText.secondary)
             }
@@ -391,8 +504,9 @@ struct AssetValueChart: View {
                 Label(excludedNote, systemImage: "dollarsign.circle")
                     .appFont(.caption2, weight: .semibold).foregroundStyle(Theme.warning)
             }
-            if let footnote {
-                Text(footnote).appFont(.caption2).foregroundStyle(BandText.tertiary)
+            if showsFootnote, let footnote {
+                Text(footnote).appFont(.caption2).foregroundStyle(BandText.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

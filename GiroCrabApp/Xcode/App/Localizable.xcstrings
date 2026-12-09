@@ -1165,6 +1165,17 @@
         }
       }
     },
+    "%lld Jahre" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld years"
+          }
+        }
+      }
+    },
     "%lld Kategorien: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3116,6 +3127,28 @@
         }
       }
     },
+    "1J" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1Y"
+          }
+        }
+      }
+    },
+    "1M" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1M"
+          }
+        }
+      }
+    },
     "2 Jahre" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3156,6 +3189,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "30 days"
+          }
+        }
+      }
+    },
+    "3J" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "3Y"
+          }
+        }
+      }
+    },
+    "3M" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "3M"
           }
         }
       }
@@ -3737,6 +3792,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fetch time"
+          }
+        }
+      }
+    },
+    "Abschnitt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Segment"
           }
         }
       }
@@ -8246,6 +8312,17 @@
         }
       }
     },
+    "Beginn" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start"
+          }
+        }
+      }
+    },
     "Bei Kontoauswahl" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9281,6 +9358,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Amount or share, e.g. “50%”"
+          }
+        }
+      }
+    },
+    "Betrag oder Veränderung seit Beginn des Zeitraums in Prozent (keine Rendite: Käufe, Verkäufe und Übertragungen verändern den Wert)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Amount or change since the start of the period in percent (not a return: purchases, sales and transfers change the value)"
           }
         }
       }
@@ -17782,6 +17870,17 @@
         }
       }
     },
+    "Fläche" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Area"
+          }
+        }
+      }
+    },
     "Flächen der Buchungsliste, Seitenleiste und Informationen in Hell und Dunkel. Eine eigene Farbe des Kopfbereichs bleibt erhalten." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25457,6 +25556,17 @@
         }
       }
     },
+    "Letzte 3 Jahre" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last 3 years"
+          }
+        }
+      }
+    },
     "Letzte 3 Monate" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25468,6 +25578,17 @@
         }
       }
     },
+    "Letzte 30 Tage" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last 30 days"
+          }
+        }
+      }
+    },
     "Letzte 5 Jahre" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25475,6 +25596,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Last 5 years"
+          }
+        }
+      }
+    },
+    "Letzte 90 Tage" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last 90 days"
           }
         }
       }
@@ -26157,6 +26289,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Market value (trading currency)"
+          }
+        }
+      }
+    },
+    "Max" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Max"
           }
         }
       }
@@ -33598,6 +33741,17 @@
         }
       }
     },
+    "Seit Jahresbeginn" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Year to date"
+          }
+        }
+      }
+    },
     "Seit letztem Gehalt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -38278,6 +38432,17 @@
         }
       }
     },
+    "Veränderung seit Beginn des Zeitraums in Prozent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change since the start of the period in percent"
+          }
+        }
+      }
+    },
     "Viele Banken begrenzen Echtzeitüberweisungen (oft auf 100.000 € oder ein eigenes Limit). Die Bank kann den Auftrag dann ablehnen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -38953,6 +39118,17 @@
         }
       }
     },
+    "Was die Veränderung bedeutet" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What the change means"
+          }
+        }
+      }
+    },
     "Was ist passiert?" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39212,6 +39388,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Other currencies are not converted and not included in the total."
+          }
+        }
+      }
+    },
+    "Weitere Zeiträume, aktuell: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More periods, currently: %@"
+          }
+        }
+      }
+    },
+    "Weitere Zeiträume: Monat, Quartal, Jahr oder eigener Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More periods: month, quarter, year or a custom range"
           }
         }
       }
@@ -40157,6 +40355,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Search literally"
+          }
+        }
+      }
+    },
+    "YTD" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "YTD"
           }
         }
       }
@@ -41144,6 +41353,17 @@
         }
       }
     },
+    "ab hier %lld von %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "from here %lld of %lld"
+          }
+        }
+      }
+    },
     "ab hier: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41812,6 +42032,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "closes the window. GiroCrab keeps running."
+          }
+        }
+      }
+    },
+    "seit %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "since %@"
+          }
+        }
+      }
+    },
+    "seit Beginn" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "since the start"
           }
         }
       }

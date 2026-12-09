@@ -143,7 +143,7 @@ struct TangibleAccountDetailView: View {
             valueLabel: item.map { $0.sold ? String(localized: "Verkauft") : String(localized: "Wert heute") } ?? String(localized: "Wert heute"),
             subtitle: { subtitle },
             valueNote: { EmptyView() },
-            accessory: { AssetValueChart(content: chartContent, currency: currency, footnote: DepotValueHistory.footnote) },
+            accessory: { AssetValueChart(content: chartContent, currency: currency, footnote: DepotValueHistory.footnote, periodControl: .general) },
             actions: { actions }
         )
     }
