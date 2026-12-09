@@ -90,7 +90,8 @@ Sheet {
             ColumnLayout {
                 Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16; Layout.topMargin: 10; Layout.bottomMargin: 10
                 spacing: 8
-                TextField { Layout.fillWidth: true; placeholderText: qsTr("Erkannte Buchungen durchsuchen"); text: sheet.search; onTextChanged: sheet.search = text }
+                TextField { Layout.fillWidth: true; placeholderText: qsTr("Erkannte Buchungen durchsuchen"); text: sheet.search; onTextChanged: sheet.search = text
+                            Sensitive { when: sheet.search !== "" } }
                 RowLayout {
                     spacing: 10
                     AppComboBox {
@@ -101,6 +102,7 @@ Sheet {
                         currentIndex: Math.max(0, choices.findIndex(c => c.id === sheet.shownAccount))
                         onActivated: i => sheet.accountFilter = choices[i].id
                         Accessible.name: qsTr("Konto")
+                        sensitiveFrom: 1
                         Sensitive { when: sheet.shownAccount !== null }
                     }
                     AppComboBox {
@@ -166,62 +168,76 @@ Sheet {
             visible: sheet.manualMode
             Layout.fillWidth: true
             spacing: 0
-            GridLayout {
-                Layout.fillWidth: true; Layout.margins: 16
-                columns: 2; columnSpacing: 12; rowSpacing: 10
-                Text { text: qsTr("Name"); color: Theme.text; font.pixelSize: Theme.body }
-                TextField { Layout.fillWidth: true; text: sheet.name; onTextEdited: sheet.name = text; Sensitive {} }
-                Text { text: qsTr("Art"); color: Theme.text; font.pixelSize: Theme.body }
-                Segmented { options: [{ id: "expense", title: qsTr("Ausgabe") }, { id: "income", title: qsTr("Einnahme") }]
-                            current: sheet.income ? "income" : "expense"; onActivated: id => sheet.income = id === "income" }
-                Text { text: qsTr("Betrag pro Zahlung"); color: Theme.text; font.pixelSize: Theme.body }
-                RowLayout {
-                    spacing: 6
-                    TextField { Layout.preferredWidth: 110; horizontalAlignment: Text.AlignRight; placeholderText: "0,00"; text: sheet.amountText
-                                onTextEdited: sheet.amountText = text.replace(/-/g, ""); Accessible.name: qsTr("Betrag pro Zahlung"); Sensitive { amounts: true } }
-                    AppComboBox { Layout.preferredWidth: 90; model: sheet.currencies; currentIndex: sheet.currencies.indexOf(sheet.currency)
-                                  onActivated: i => sheet.currency = sheet.currencies[i]; Accessible.name: qsTr("Währung") }
-                }
-                Text { text: qsTr("Turnus"); color: Theme.text; font.pixelSize: Theme.body }
-                AppComboBox { Layout.preferredWidth: 180; model: ["monthly", "quarterly", "halfYearly", "yearly"].map(g => Subscriptions.groupTitle(g))
-                              currentIndex: ["monthly", "quarterly", "halfYearly", "yearly"].indexOf(sheet.group)
-                              onActivated: i => sheet.group = ["monthly", "quarterly", "halfYearly", "yearly"][i] }
-                Text { text: qsTr("Eine Zahlung am"); color: Theme.text; font.pixelSize: Theme.body }
-                DateField { date: sheet.date; onPicked: d => sheet.date = d }
-                Text { text: qsTr("Symbol"); color: Theme.text; font.pixelSize: Theme.body }
-                SubscriptionSymbolPicker { symbol: sheet.symbol; onPicked: s => sheet.symbol = s }
+            // scrolls in small windows and with large text: the buttons below stay reachable
+            Flickable {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(form.implicitHeight, Math.max(160, sheet.maxBodyHeight - 130))
+                contentHeight: form.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                ColumnLayout {
+                    id: form
+                    width: parent.width
+                    spacing: 0
+                    GridLayout {
+                        Layout.fillWidth: true; Layout.margins: 16
+                        columns: 2; columnSpacing: 12; rowSpacing: 10
+                        Text { text: qsTr("Name"); color: Theme.text; font.pixelSize: Theme.body }
+                        TextField { Layout.fillWidth: true; text: sheet.name; onTextEdited: sheet.name = text; Sensitive {} }
+                        Text { text: qsTr("Art"); color: Theme.text; font.pixelSize: Theme.body }
+                        Segmented { options: [{ id: "expense", title: qsTr("Ausgabe") }, { id: "income", title: qsTr("Einnahme") }]
+                                    current: sheet.income ? "income" : "expense"; onActivated: id => sheet.income = id === "income" }
+                        Text { text: qsTr("Betrag pro Zahlung"); color: Theme.text; font.pixelSize: Theme.body }
+                        RowLayout {
+                            spacing: 6
+                            TextField { Layout.preferredWidth: 110; horizontalAlignment: Text.AlignRight; placeholderText: "0,00"; text: sheet.amountText
+                                        onTextEdited: sheet.amountText = text.replace(/-/g, ""); Accessible.name: qsTr("Betrag pro Zahlung"); Sensitive { amounts: true } }
+                            AppComboBox { Layout.preferredWidth: 90; model: sheet.currencies; currentIndex: sheet.currencies.indexOf(sheet.currency)
+                                          onActivated: i => sheet.currency = sheet.currencies[i]; Accessible.name: qsTr("Währung") }
+                        }
+                        Text { text: qsTr("Turnus"); color: Theme.text; font.pixelSize: Theme.body }
+                        AppComboBox { Layout.preferredWidth: 180; model: ["monthly", "quarterly", "halfYearly", "yearly"].map(g => Subscriptions.groupTitle(g))
+                                      currentIndex: ["monthly", "quarterly", "halfYearly", "yearly"].indexOf(sheet.group)
+                                      onActivated: i => sheet.group = ["monthly", "quarterly", "halfYearly", "yearly"][i] }
+                        Text { text: qsTr("Eine Zahlung am"); color: Theme.text; font.pixelSize: Theme.body }
+                        DateField { date: sheet.date; onPicked: d => sheet.date = d }
+                        Text { text: qsTr("Symbol"); color: Theme.text; font.pixelSize: Theme.body }
+                        SubscriptionSymbolPicker { symbol: sheet.symbol; onPicked: s => sheet.symbol = s }
 
-                Text { Layout.columnSpan: 2; Layout.topMargin: 8; text: qsTr("Vertrag (optional)"); font.pixelSize: Theme.callout; font.weight: Font.DemiBold; color: Theme.text }
-                Text { text: qsTr("Kündigungsfrist"); color: Theme.text; font.pixelSize: Theme.body }
-                RowLayout {
-                    spacing: 6
-                    TextField { Layout.preferredWidth: 64; horizontalAlignment: Text.AlignRight; validator: IntValidator { bottom: 0; top: 999 }
-                                text: sheet.noticeText; onTextEdited: sheet.noticeText = text; Accessible.name: qsTr("Kündigungsfrist") }
-                    AppComboBox { Layout.preferredWidth: 110; model: ["days", "weeks", "months"].map(u => Subscriptions.noticeUnitTitle(u))
-                                  currentIndex: ["days", "weeks", "months"].indexOf(sheet.noticeUnit)
-                                  onActivated: i => sheet.noticeUnit = ["days", "weeks", "months"][i]; Accessible.name: qsTr("Einheit") }
-                }
-                Text { text: qsTr("Vertragsende"); color: Theme.text; font.pixelSize: Theme.body }
-                RowLayout {
-                    CheckBox { text: qsTr("Endet am"); checked: sheet.hasEnd; onToggled: sheet.hasEnd = checked }
-                    DateField { visible: sheet.hasEnd; date: sheet.end; onPicked: d => sheet.end = d }
-                }
-                Text { text: qsTr("Verlängerung um"); color: Theme.text; font.pixelSize: Theme.body }
-                RowLayout {
-                    spacing: 6
-                    TextField { Layout.preferredWidth: 64; horizontalAlignment: Text.AlignRight; validator: IntValidator { bottom: 0; top: 999 }
-                                text: sheet.renewalText; onTextEdited: sheet.renewalText = text; Accessible.name: qsTr("Verlängerung") }
-                    Text { text: qsTr("Monate"); color: Theme.secondary; font.pixelSize: Theme.body }
-                }
-                Text { text: qsTr("Probezeit"); color: Theme.text; font.pixelSize: Theme.body }
-                RowLayout {
-                    CheckBox { text: qsTr("Endet am"); checked: sheet.hasTrial; onToggled: sheet.hasTrial = checked }
-                    DateField { visible: sheet.hasTrial; date: sheet.trialEnd; onPicked: d => sheet.trialEnd = d }
+                        Text { Layout.columnSpan: 2; Layout.topMargin: 8; text: qsTr("Vertrag (optional)"); font.pixelSize: Theme.callout; font.weight: Font.DemiBold; color: Theme.text }
+                        Text { text: qsTr("Kündigungsfrist"); color: Theme.text; font.pixelSize: Theme.body }
+                        RowLayout {
+                            spacing: 6
+                            TextField { Layout.preferredWidth: 64; horizontalAlignment: Text.AlignRight; validator: IntValidator { bottom: 0; top: 999 }
+                                        text: sheet.noticeText; onTextEdited: sheet.noticeText = text; Accessible.name: qsTr("Kündigungsfrist") }
+                            AppComboBox { Layout.preferredWidth: 110; model: ["days", "weeks", "months"].map(u => Subscriptions.noticeUnitTitle(u))
+                                          currentIndex: ["days", "weeks", "months"].indexOf(sheet.noticeUnit)
+                                          onActivated: i => sheet.noticeUnit = ["days", "weeks", "months"][i]; Accessible.name: qsTr("Einheit") }
+                        }
+                        Text { text: qsTr("Vertragsende"); color: Theme.text; font.pixelSize: Theme.body }
+                        RowLayout {
+                            CheckBox { text: qsTr("Endet am"); checked: sheet.hasEnd; onToggled: sheet.hasEnd = checked }
+                            DateField { visible: sheet.hasEnd; date: sheet.end; onPicked: d => sheet.end = d }
+                        }
+                        Text { text: qsTr("Verlängerung um"); color: Theme.text; font.pixelSize: Theme.body }
+                        RowLayout {
+                            spacing: 6
+                            TextField { Layout.preferredWidth: 64; horizontalAlignment: Text.AlignRight; validator: IntValidator { bottom: 0; top: 999 }
+                                        text: sheet.renewalText; onTextEdited: sheet.renewalText = text; Accessible.name: qsTr("Verlängerung") }
+                            Text { text: qsTr("Monate"); color: Theme.secondary; font.pixelSize: Theme.body }
+                        }
+                        Text { text: qsTr("Probezeit"); color: Theme.text; font.pixelSize: Theme.body }
+                        RowLayout {
+                            CheckBox { text: qsTr("Endet am"); checked: sheet.hasTrial; onToggled: sheet.hasTrial = checked }
+                            DateField { visible: sheet.hasTrial; date: sheet.trialEnd; onPicked: d => sheet.trialEnd = d }
+                        }
+                    }
+                    Text { Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20; Layout.bottomMargin: 12; wrapMode: Text.WordWrap
+                           font.pixelSize: Theme.caption; color: Theme.secondary
+                           text: qsTr("Aus dem Datum und dem Turnus berechnet GiroCrab die nächste Zahlung. Eine Notiz trägst du danach in der rechten Spalte ein.") }
                 }
             }
-            Text { Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20; Layout.bottomMargin: 12; wrapMode: Text.WordWrap
-                   font.pixelSize: Theme.caption; color: Theme.secondary
-                   text: qsTr("Aus dem Datum und dem Turnus berechnet GiroCrab die nächste Zahlung. Eine Notiz trägst du danach in der rechten Spalte ein.") }
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
             RowLayout {
                 Layout.fillWidth: true; Layout.margins: 12
