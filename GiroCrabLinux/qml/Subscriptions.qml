@@ -31,6 +31,8 @@ QtObject {
     property var bookings: ({})
     property var selectedID: null
     property int loadGeneration: 0
+    /// movedSubscriptionKeys: old key → new key of the entries `reconcile` moved this session.
+    property var movedKeys: ({})
 
     /// resetSubscriptionState: nothing of the previous vault stays (demo ↔ own vault, lock).
     property Connections vaultWatch: Connections {
@@ -41,6 +43,7 @@ QtObject {
             subs.data = { entries: {}, manual: [] }
             subs.bookings = {}
             subs.selectedID = null
+            subs.movedKeys = {}
         }
     }
 
@@ -69,15 +72,22 @@ QtObject {
         const d = raw || {}
         return { note: d.note || "", noticeValue: d.noticeValue ?? null, noticeUnit: d.noticeUnit || "months",
                  contractEnd: d.contractEnd ?? null, renewalMonths: d.renewalMonths ?? null, cancelled: !!d.cancelled,
-                 cancelledOn: d.cancelledOn ?? null, trialEnd: d.trialEnd ?? null }
+                 cancelledOn: d.cancelledOn ?? null, trialEnd: d.trialEnd ?? null,
+                 // identity of the series when it was last seen (reconcile) and its own name (#2026): the Mac
+                 // writes them too, a save here must keep them
+                 baseKey: d.baseKey ?? null, lastAmountCents: d.lastAmountCents ?? null, accountId: d.accountId ?? null,
+                 siblingKeys: Array.isArray(d.siblingKeys) ? d.siblingKeys.slice() : null, name: d.name ?? null }
     }
     /// Only the set fields, keys sorted like JSONEncoder(.sortedKeys) of the Mac.
     function encodeDetails(d) {
-        const out = { cancelled: !!d.cancelled }
-        for (const k of ["cancelledOn", "contractEnd"]) if (d[k] !== null && d[k] !== undefined) out[k] = d[k]
+        const out = {}
+        const set = k => { if (d[k] !== null && d[k] !== undefined) out[k] = d[k] }
+        for (const k of ["accountId", "baseKey"]) set(k)
+        out.cancelled = !!d.cancelled
+        for (const k of ["cancelledOn", "contractEnd", "lastAmountCents", "name"]) set(k)
         out.note = d.note || ""
         if (d.noticeUnit) out.noticeUnit = d.noticeUnit
-        for (const k of ["noticeValue", "renewalMonths", "trialEnd"]) if (d[k] !== null && d[k] !== undefined) out[k] = d[k]
+        for (const k of ["noticeValue", "renewalMonths", "siblingKeys", "trialEnd"]) set(k)
         return out
     }
     function decode(json, legacy) {
@@ -139,8 +149,11 @@ QtObject {
         if (!loaded) load()
         if (!loaded) return
         const v = copy()
-        if (marked) v.entries[s.series_key] = v.entries[s.series_key] || details(null)
-        else delete v.entries[s.series_key]
+        if (marked) {
+            const d = details(v.entries[s.series_key] || null)
+            remember(s, d)
+            v.entries[s.series_key] = d
+        } else delete v.entries[s.series_key]
         if (store(v) && marked) reloadBookings([s.account_id])
     }
     /// false when the change could not be stored (the inspector keeps its draft); an entry that is gone counts as done
@@ -149,14 +162,113 @@ QtObject {
         if (!loaded) return false
         const v = copy()
         if (item.series) {
-            if (v.entries[item.series.series_key] === undefined) return true
-            v.entries[item.series.series_key] = d
+            // reconcile may have moved the entry while the inspector still shows the old key
+            const key = currentKey(item.series.series_key, v)
+            const current = v.entries[key]
+            if (current === undefined) return true
+            // the identity is never edited there: the stored one may be newer than the draft
+            v.entries[key] = Object.assign({}, d, { baseKey: current.baseKey, lastAmountCents: current.lastAmountCents,
+                                                    accountId: current.accountId, siblingKeys: current.siblingKeys })
         } else if (item.manual) {
             const i = v.manual.findIndex(m => m.id === item.manual.id)
             if (i < 0) return true
             v.manual[i] = Object.assign({}, v.manual[i], { details: d })
         } else return true
         return store(v)
+    }
+    function remember(s, d) {
+        d.baseKey = s.base_key
+        d.lastAmountCents = s.amount_cents
+        d.accountId = s.account_id
+        // taken once: a successor of this series (price rise) shows up next to it too, and must stay a candidate
+        if (d.siblingKeys === null)
+            d.siblingKeys = AppModel.recurring.filter(r => r.base_key === s.base_key && r.series_key !== s.series_key).map(r => r.series_key)
+    }
+    /// The base key an entry belongs to: stored, else the series key without its amount suffix (`…#1299`).
+    function baseKeyOf(key, d) {
+        if (d.baseKey) return d.baseKey
+        const m = /#-?\d+$/.exec(key)
+        return m ? key.slice(0, m.index) : key
+    }
+    /// The amount a series key carries (the core writes it without a sign); null for keys without one.
+    function amountOf(key) { const m = /#-?\d+$/.exec(key); return m ? parseInt(m[0].slice(1), 10) : null }
+    /// Unmarked series that are a known sibling under a new key (its price changed too): their amount is at least
+    /// as near to that vanished sibling as to the entry's own. They must stay excluded like the sibling itself.
+    function renamedSiblings(d, base, value) {
+        const own = d.lastAmountCents, known = d.siblingKeys
+        if (own === null || known === null) return []
+        const live = new Set(AppModel.recurring.map(s => s.series_key))
+        const gone = known.filter(k => !live.has(k)).map(amountOf).filter(a => a !== null)
+        const mag = x => Math.abs(x)
+        return AppModel.recurring.filter(s => s.base_key === base && value.entries[s.series_key] === undefined
+            && known.indexOf(s.series_key) < 0 && (d.accountId === null || d.accountId === s.account_id)
+            // magnitudes: the keys carry no sign, the amounts of expenses are negative
+            && gone.some(g => mag(mag(s.amount_cents) - mag(g)) <= mag(mag(s.amount_cents) - mag(own)))).map(s => s.series_key)
+    }
+    /// reconcileSubscriptionKeys: the series key follows the typical amount, so a price rise gives a marked series
+    /// a new key and the entry would drop out with its contract fields. An entry whose key is gone moves to the
+    /// series with the same base key when that is unambiguous: one unmarked candidate within half of the last
+    /// known amount, no marked series in that window, claimed by no other entry. Keeps the identity of the live
+    /// entries current. Only what is visible now: `recurring` covers the selected accounts.
+    function reconcile() {
+        const recurring = AppModel.recurring
+        if (!loaded || !recurring.length) return
+        const v = copy()
+        const live = new Set(recurring.map(s => s.series_key))
+        // all claims first, then the moves: which entry wins never depends on the order of the keys
+        const claims = {}
+        for (const key in data.entries) {
+            if (live.has(key)) continue
+            const d = data.entries[key]
+            const base = baseKeyOf(key, d)
+            const excluded = (d.siblingKeys || []).concat(renamedSiblings(d, base, data))
+            // never by payee alone: the amount stays within half of the last known one (12.99 → 14.99 € is a price
+            // rise, 12.99 → 2.99 € another contract)
+            const last = d.lastAmountCents
+            if (last === null) continue
+            claims[key] = recurring.filter(s => s.base_key === base && excluded.indexOf(s.series_key) < 0
+                && (d.accountId === null || d.accountId === s.account_id) && Math.abs(s.amount_cents - last) * 2 <= Math.abs(last))
+        }
+        const claimed = {}
+        for (const key in claims) for (const s of claims[key]) claimed[s.series_key] = (claimed[s.series_key] || 0) + 1
+        const moves = {}
+        for (const key in claims) {
+            // one candidate claimed by no other entry; a marked series in the window makes it unclear too
+            const near = claims[key]
+            if (near.length !== 1) continue
+            const target = near[0]
+            if (claimed[target.series_key] !== 1 || v.entries[target.series_key] !== undefined || v.entries[key] === undefined) continue
+            const moved = details(v.entries[key])
+            // earlier siblings stay excluded, also those not visible right now; the current ones are added
+            const history = moved.siblingKeys || []
+            moved.siblingKeys = null
+            remember(target, moved)
+            moved.siblingKeys = history.concat(moved.siblingKeys.filter(k => history.indexOf(k) < 0))
+            delete v.entries[key]
+            v.entries[target.series_key] = moved
+            moves[key] = target.series_key
+        }
+        for (const s of recurring) {
+            if (v.entries[s.series_key] === undefined) continue
+            const d = details(v.entries[s.series_key])
+            remember(s, d)
+            const renamed = renamedSiblings(d, s.base_key, v)
+            if (renamed.length) d.siblingKeys = d.siblingKeys.concat(renamed)
+            v.entries[s.series_key] = d
+        }
+        if (encode(v) === encode(data)) return
+        const accounts = [...new Set(recurring.filter(s => v.entries[s.series_key] !== undefined).map(s => s.account_id))]
+        if (!store(v)) return
+        // only once stored: a failed write keeps the old keys, so the selection stays on them too
+        movedKeys = Object.assign({}, movedKeys, moves)
+        if (selectedID !== null && moves[selectedID] !== undefined) selectedID = moves[selectedID]
+        reloadBookings(accounts)
+    }
+    /// currentSubscriptionKey: where an entry is stored now (a text edit is saved after a pause).
+    function currentKey(key, value) {
+        const seen = {}
+        while (value.entries[key] === undefined && movedKeys[key] !== undefined && !seen[key]) { seen[key] = true; key = movedKeys[key] }
+        return key
     }
     /// changeSubscriptionRhythm: like the recurring list; a new rhythm can give the series another key.
     function changeRhythm(s, interval) {
@@ -464,13 +576,14 @@ QtObject {
     property Connections recurringWatch: Connections {
         target: AppModel
         enabled: subs.active
-        function onRecurringChanged() { subs.seedDemo(); subs.reloadBookings(null) }
+        function onRecurringChanged() { subs.reconcile(); subs.seedDemo(); subs.reloadBookings(null) }
     }
     /// SubscriptionsView.task: series, data, demo entries, bookings.
     function open() {
         active = true
         load()
         AppModel.refreshRecurring()
+        reconcile()
         seedDemo()
         reloadBookings(null)
     }
