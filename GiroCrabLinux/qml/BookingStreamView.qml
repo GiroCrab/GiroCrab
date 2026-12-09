@@ -219,7 +219,7 @@ Rectangle {
         // a booking checked while selected under „Neu“ stays at its row until the selection
         // moves (AppModel.lingeringBookingID, #470), like in the first page
         function onLingeringBookingIDChanged() {
-            const id = AppModel.lingeringBookingID, kept = AppModel.stickyBooking
+            const id = AppModel.lingeringBookingID, kept = id !== null ? AppModel.bookingByID(id) : null
             if (id === null) { pagedRows.clearLinger(); return }
             const r = stream.rowOfSelected(id)
             if (kept !== null && kept.id === id && r >= 0) pagedRows.setLinger(r, JSON.stringify(kept))
