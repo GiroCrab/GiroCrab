@@ -51,6 +51,7 @@ Aus dem Konnektor-Katalog erzeugt (`scripts/sync_docs.py`), bitte nicht von Hand
 | [Kontist](kontist-connector.md) | REST-API | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
 | PayPal | REST-API | ✓ | ✓ | – | – | – | – | – | ⚠️ Mit Einschränkungen [#156](https://github.com/GiroCrab/GiroCrab/issues/156) |
 | [Scalable Capital](scalable-capital-connector.md) | REST-API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Test gesucht [#45](https://github.com/GiroCrab/GiroCrab/issues/45) |
+| Trading 212 | REST-API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Test gesucht [#1784](https://github.com/GiroCrab/GiroCrab/issues/1784) |
 | [Amazon Visa](amazon-visa-connector.md) | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
 | American Express | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
 | Bank Norwegian | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
@@ -113,6 +114,7 @@ Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-
 | [Kontist](kontist-connector.md) | REST-API | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
 | PayPal | REST-API | ✓ | ✓ | – | – | – | – | – | ⚠️ Limited [#156](https://github.com/GiroCrab/GiroCrab/issues/156) |
 | [Scalable Capital](scalable-capital-connector.md) | REST-API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Testing wanted [#45](https://github.com/GiroCrab/GiroCrab/issues/45) |
+| Trading 212 | REST-API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Testing wanted [#1784](https://github.com/GiroCrab/GiroCrab/issues/1784) |
 | [Amazon Visa](amazon-visa-connector.md) | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
 | American Express | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
 | Bank Norwegian | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |

@@ -96,7 +96,8 @@ fn max_days(kind: ConnectorKind) -> i64 {
         | ConnectorKind::Bhw
         | ConnectorKind::Uberspace
         | ConnectorKind::Ibkr
-        | ConnectorKind::ScalableCapital => LONGEST_DAYS,
+        | ConnectorKind::ScalableCapital
+        | ConnectorKind::Trading212 => LONGEST_DAYS,
         // The start date goes to the bank; a refusal in the full fetch is tried
         // again with 90 days ([`retry_since`]).
         ConnectorKind::Comdirect
