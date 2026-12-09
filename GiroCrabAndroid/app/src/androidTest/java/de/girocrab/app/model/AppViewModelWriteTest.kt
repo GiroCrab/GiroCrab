@@ -281,6 +281,10 @@ class AppViewModelWriteTest {
         override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
             if (failOn != null && failOn.startsWith("beginQuietSync")) throw IllegalStateException("Schreibfehler im Test")
             quietSecrets += secret
+            // Sichtbarkeits-Marke statt gepolltem Feld (Review #2809): der Test wartet auf dieses
+            // Latch, bevor er die Sperre auslöst — der Schreibzugriff auf [quietSecrets] ist damit
+            // unter dem happens-before des Latches sicher angekommen.
+            quietSyncEntered.countDown()
             // Der Test kann den Kernaufruf hier anhalten: der Zeitraum, in dem ein Abbruch
             // (Sperre, Abriss) zwischen Kernaufruf und Übergabe an [activeSync] liegt.
             beginQuietSyncGate?.await()
@@ -289,6 +293,12 @@ class AppViewModelWriteTest {
 
         /** Blockiert [beginQuietSync], bis der Test die Sperre öffnet — für den Abbruch-Wettlauf. */
         var beginQuietSyncGate: java.util.concurrent.CountDownLatch? = null
+
+        /** Bestätigt: der Kernaufruf ist da (happens-before statt Überkreuz-Poll). */
+        var quietSyncEntered: java.util.concurrent.CountDownLatch = java.util.concurrent.CountDownLatch(1)
+
+        /** Bestätigt: der Lauf ist geschlossen — [close] zählt es runter, Überkreuz-Poll fällt weg. */
+        var syncClosedSignal: java.util.concurrent.CountDownLatch = java.util.concurrent.CountDownLatch(1)
 
         override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun {
             accountCalls += "beginAccountSync($accountId, $secret, $demo)"
@@ -325,6 +335,7 @@ class AppViewModelWriteTest {
                 }
                 override fun close() {
                     syncClosed = true
+                    syncClosedSignal.countDown()
                 }
             }
         }
@@ -1257,19 +1268,27 @@ class AppViewModelWriteTest {
         runBlocking { vm.banksLoad?.join() }
 
         vm.startQuietSyncAll()
-        val deadline = System.currentTimeMillis() + 5_000
-        while (vault.quietSecrets.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(10)
-        assertTrue("der Kernaufruf ist angekommen", vault.quietSecrets.isNotEmpty())
+        assertTrue(
+            "der Kernaufruf ist angekommen (Latch, kein Überkreuz-Poll)",
+            vault.quietSyncEntered.await(5, java.util.concurrent.TimeUnit.SECONDS),
+        )
 
-        // Der Tresor geht verloren (Sperre), während der Kernaufruf noch nicht zurück ist.
-        // `lock()` ersetzt [lastSync] durch null (retireSync), also nicht darauf warten —
-        // das Ende sieht man am Schließen der Sitzung.
-        vm.lock()
-        vault.beginQuietSyncGate!!.countDown()
-        val closedDeadline = System.currentTimeMillis() + 5_000
-        while (!vault.syncClosed && System.currentTimeMillis() < closedDeadline) Thread.sleep(10)
-
-        assertTrue("die Bank-Sitzung ist geschlossen", vault.syncClosed)
+        try {
+            // Der Tresor geht verloren (Sperre), während der Kernaufruf noch nicht zurück ist.
+            // `lock()` ersetzt [lastSync] durch null (retireSync), also nicht darauf warten —
+            // das Ende sieht man am Abschluss-Latch des Fakes.
+            vm.lock()
+            vault.beginQuietSyncGate!!.countDown()
+            assertTrue(
+                "die Bank-Sitzung ist geschlossen (Latch, kein Überkreuz-Poll)",
+                vault.syncClosedSignal.await(5, java.util.concurrent.TimeUnit.SECONDS),
+            )
+        } finally {
+            // Immer freigeben, auch wenn eine Assertion früher fiel: sonst läuft der gestoppte
+            // Kernaufruf in den Waiter weiter und der Test hängt am Gate statt sauber zu enden.
+            vault.beginQuietSyncGate?.countDown()
+        }
+        assertTrue(vault.syncClosed)
         assertFalse("kein Abruf hängt mehr", vm.state.value.syncBusy)
         assertNull("keine Frage des verlorenen Laufs", vm.state.value.syncChallenge)
     }
