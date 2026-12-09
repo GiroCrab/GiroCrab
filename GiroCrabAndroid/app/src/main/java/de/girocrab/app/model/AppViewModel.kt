@@ -699,7 +699,9 @@ class AppViewModel(
      */
     private suspend fun runWrite(what: String, vault: OwnVault, write: (OwnVault) -> Unit): WriteOutcome =
         writeLock.withLock {
-            _state.update { it.copy(saving = true, error = null) }
+            // Same rule as runBankWrite: the reload behind a write keeps an undismissed error
+            // (#2862 review) — only a newer error or the close button removes it.
+            _state.update { it.copy(saving = true) }
             try {
                 // The write and the reload are separate steps (#2311 review): the core can commit and
                 // the snapshot still fail, and telling the user "failed" then invites a second write.
@@ -1612,7 +1614,9 @@ class AppViewModel(
         guard: ((List<BankConnection>) -> String?)? = null,
         write: (OwnVault) -> Unit,
     ): WriteOutcome = writeLock.withLock {
-        _state.update { it.copy(saving = true, error = null) }
+        // A reload behind a write must not wipe an error the user has not dismissed yet
+        // (#2862 review): the message stays until the user closes it or a newer error replaces it.
+        _state.update { it.copy(saving = true) }
         try {
             var committed = false
             // Die Prüfung läuft unter dem Halter und nach einem frischen Lesen (#2660 review): zwei
@@ -1721,7 +1725,7 @@ class AppViewModel(
             return
         }
         _state.update {
-            it.copy(syncPinFor = connection, syncNotice = null, syncWarnings = emptyList(), error = null)
+            it.copy(syncPinFor = connection, syncNotice = null, syncWarnings = emptyList())
         }
     }
 
@@ -1748,11 +1752,12 @@ class AppViewModel(
         // Marke noch auf dem Aufrufer-Thread setzen: zwei Aufrufe hintereinander dürfen nicht beide
         // an der Prüfung oben vorbeikommen (#2660 review).
         syncStarting = true
+        // A new retrieval does not throw away an undismissed error: only a newer error or the close
+        // button removes it — otherwise a quick retry erases the message before it is read.
         _state.update {
             it.copy(
                 syncBusy = true,
                 syncPinFor = null,
-                error = null,
                 syncChallenge = null,
                 syncFetching = false,
                 syncNotice = null,
@@ -1788,7 +1793,8 @@ class AppViewModel(
     fun submitSyncCode(code: String) {
         val run = activeSync ?: return
         if (code.isBlank()) return
-        _state.update { it.copy(syncBusy = true, error = null) }
+        // Same rule as above: the current error stays until it is replaced or dismissed.
+        _state.update { it.copy(syncBusy = true) }
         val generation = syncGeneration
         lastSync = viewModelScope.launch {
             try {
@@ -1809,7 +1815,8 @@ class AppViewModel(
     fun skipSyncOrder() {
         val run = activeSync ?: return
         if (!_state.value.syncFetching) return
-        _state.update { it.copy(syncBusy = true, error = null) }
+        // Same rule as above: the current error stays until it is replaced or dismissed.
+        _state.update { it.copy(syncBusy = true) }
         val generation = syncGeneration
         lastSync = viewModelScope.launch {
             try {
