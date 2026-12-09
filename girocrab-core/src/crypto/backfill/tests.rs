@@ -162,6 +162,27 @@ fn a_holding_without_a_ticker_keeps_the_days_open() {
     assert!(plan(&db, id).is_err());
 }
 
+#[tokio::test]
+async fn a_depot_that_cannot_be_priced_is_an_error_in_the_sync_log() {
+    let (_d, v) = open();
+    let id = crypto_depot(&v);
+    v.db()
+        .unwrap()
+        .execute("UPDATE accounts SET currency = 'USD' WHERE id = ?1", [id])
+        .unwrap();
+    assert!(v.backfill_crypto_history(id).await.is_err());
+    let log = v
+        .list_sync_log(crate::sync_log::SyncLogFilter {
+            connection_id: None,
+            only_errors: true,
+            search: None,
+            limit: 0,
+        })
+        .unwrap();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(log[0].outcome, SyncLogOutcome::Error);
+}
+
 #[test]
 fn an_oversized_historical_value_is_an_error_not_a_clamp() {
     let (_d, v) = open();

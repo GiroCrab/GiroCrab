@@ -184,7 +184,9 @@ impl Vault {
         &self,
         account_id: i64,
     ) -> Result<CryptoBackfill, CoreError> {
-        let plan = plan(&*self.db()?, account_id)?;
+        // bound first: the vault guard is gone before a failure is logged
+        let planned = self.db().and_then(|db| plan(&db, account_id));
+        let plan = planned.map_err(|e| self.backfill_failed(e))?;
         let mut out = CryptoBackfill {
             remaining_days: plan.gap_days,
             ..Default::default()
@@ -231,13 +233,18 @@ impl Vault {
                 self.log_price_fetch(outcome, message, n);
                 Ok(out)
             }
-            Err(e) => {
-                // logged once the transaction is done and the vault free again
-                let message = trf("Crypto-Verlauf: {0}", &[&e.to_string()]);
-                self.log_price_fetch(SyncLogOutcome::Error, message, 0);
-                Err(e)
-            }
+            // logged once the transaction is done and the vault free again
+            Err(e) => Err(self.backfill_failed(e)),
         }
+    }
+}
+
+impl Vault {
+    /// A run that failed goes into the Abrufprotokoll as an error.
+    fn backfill_failed(&self, e: CoreError) -> CoreError {
+        let message = trf("Crypto-Verlauf: {0}", &[&e.to_string()]);
+        self.log_price_fetch(SyncLogOutcome::Error, message, 0);
+        e
     }
 }
 
