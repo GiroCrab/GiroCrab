@@ -9472,3 +9472,27 @@ fn revived_card_keeps_its_reference_even_without_connections() {
     assert_eq!(cards.len(), 1, "one card, not a twin");
     assert_eq!(bookings(&v, cards[0].id).len(), 1, "one booking, not two");
 }
+
+
+#[test]
+fn restoring_an_import_reference_rejects_an_existing_owner() {
+    let v = vault();
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO accounts(group_id, external_ref, name, bank_name, owner, currency, kind, balance_cents, balance_date, sf_symbol, sort_order, created_ms, include_in_total)
+         SELECT group_id, 'moneymoney-db:collision', name, bank_name, owner, currency, kind, 0, '', sf_symbol, sort_order + 1, created_ms, 1
+           FROM accounts ORDER BY id LIMIT 1",
+        [],
+    )
+    .unwrap();
+    let other_id = db.last_insert_rowid();
+
+    assert!(
+        ensure_external_ref_available(&db, "moneymoney-db:collision", other_id + 1).is_err(),
+        "a reference owned by another account must not be overwritten"
+    );
+    assert!(
+        ensure_external_ref_available(&db, "moneymoney-db:collision", other_id).is_ok(),
+        "the account may keep its own reference"
+    );
+}
