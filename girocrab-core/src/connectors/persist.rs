@@ -1229,6 +1229,17 @@ fn store_dates(t: &mut RemoteTransaction) {
     t.value_date = value.map(crate::dates::iso).unwrap_or_default();
 }
 
+/// The days a fetched booking is looked for among imported rows: its booking date and,
+/// only when that finds nothing, the payment day of a card payment (value date before
+/// the booking date). An import may carry the payment day as its booking date (#2878).
+/// Searching the booking date first leaves every match as it was; a later value date is
+/// no hint for a twin.
+fn match_days(t: &RemoteTransaction) -> impl Iterator<Item = &str> {
+    std::iter::once(t.booking_date.as_str()).chain(
+        Some(t.value_date.as_str()).filter(|v| !v.is_empty() && *v < t.booking_date.as_str()),
+    )
+}
+
 pub(crate) fn store_fetch(
     vault: &Vault,
     kind: ConnectorKind,
@@ -1886,16 +1897,21 @@ pub(crate) fn store_fetch(
                             && crate::text::is_clean(&t.purpose);
                         if hold
                             || (tr_transfer_reference && stored.text_ms != 0)
-                            || !crate::importers::moneymoney_import::merge_synced_twin_or_original(
-                                &tx,
-                                stored.id,
-                                &t.booking_date,
-                                t.amount_cents,
-                                &t.counterparty_iban,
-                                &t.counterparty,
-                                &t.original_counterparty,
-                                &t.purpose,
-                            )?
+                            || !match_days(t).try_fold(false, |merged, date| {
+                                if merged {
+                                    return Ok(true);
+                                }
+                                crate::importers::moneymoney_import::merge_synced_twin_or_original(
+                                    &tx,
+                                    stored.id,
+                                    date,
+                                    t.amount_cents,
+                                    &t.counterparty_iban,
+                                    &t.counterparty,
+                                    &t.original_counterparty,
+                                    &t.purpose,
+                                )
+                            })?
                         {
                             refresh_existing(&tx, &stored, t, tr_transfer_reference)?;
                         } else {
@@ -1905,19 +1921,25 @@ pub(crate) fn store_fetch(
                     // New: adopt the row imported from MoneyMoney (keeps category +
                     // note), else insert it.
                     None => {
-                        let adopted = !hold
-                            && crate::importers::moneymoney_import::adopt_import_or_original(
-                                &tx,
-                                *acc_id,
-                                &t.external_id,
-                                &t.booking_date,
-                                t.amount_cents,
-                                &t.counterparty_iban,
-                                &t.counterparty,
-                                &t.original_counterparty,
-                                &t.purpose,
-                                &t.booking_text,
-                            )?;
+                        let mut adopted = false;
+                        for date in match_days(t) {
+                            if hold || adopted {
+                                break;
+                            }
+                            adopted =
+                                crate::importers::moneymoney_import::adopt_import_or_original(
+                                    &tx,
+                                    *acc_id,
+                                    &t.external_id,
+                                    date,
+                                    t.amount_cents,
+                                    &t.counterparty_iban,
+                                    &t.counterparty,
+                                    &t.original_counterparty,
+                                    &t.purpose,
+                                    &t.booking_text,
+                                )?;
+                        }
                         if adopted {
                             rename_taken_over(&tx, *acc_id, t)?;
                         }
