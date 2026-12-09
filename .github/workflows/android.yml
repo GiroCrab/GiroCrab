@@ -74,7 +74,14 @@ jobs:
           fi
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
 
+      # The registration reaches `girocrab-core/build.rs` masked, exactly like the macOS
+      # releases: no secret value in the workflow file, in logs, or in the repository
+      # (#2870). Without the secret this step builds without an embedded ID — the app
+      # then reports honestly that this build carries none. Only the APK job sees the
+      # secret; the instrumented-test job never needs one.
       - name: Build native library and Kotlin bindings
+        env:
+          GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.FINTS_PRODUCT_ID }}
         run: ./GiroCrabAndroid/scripts/build-rust-android.sh
 
       - name: Setup Gradle
