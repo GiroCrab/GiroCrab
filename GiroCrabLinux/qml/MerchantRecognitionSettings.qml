@@ -243,6 +243,14 @@ Item {
                              onToggled: AppModel.saveSetting("logos.positions", checked ? "1" : "0")
                              Accessible.name: qsTr("Logos in der Depotansicht") }
                 }
+                // SettingsView.swift › „Bank-Logos in der Seitenleiste“ (#2614): vault setting `logos.accounts`
+                SettingsFormRow {
+                    label: qsTr("Bank-Logos in der Seitenleiste")
+                    Switch { enabled: MerchantLogos.onlineLogos
+                             checked: MerchantLogos.accountLogosSetting
+                             onToggled: AppModel.saveSetting("logos.accounts", checked ? "1" : "0")
+                             Accessible.name: qsTr("Bank-Logos in der Seitenleiste") }
+                }
                 Button {
                     text: qsTr("Logo-Cache leeren")
                     onClicked: MerchantLogos.clearLogoCache()

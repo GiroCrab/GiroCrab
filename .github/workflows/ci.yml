@@ -231,6 +231,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-duplicates.mjs
       - name: Test the depot logos of the Linux app (#2231)
         run: node --test GiroCrabLinux/scripts/test-position-logos.mjs
+      - name: Test the bank logos in the sidebar of the Linux app (#2614)
+        run: node --test GiroCrabLinux/scripts/test-account-logos.mjs
       - name: Test the loan links of split parts in the Linux app (#2345)
         run: node --test GiroCrabLinux/scripts/test-split-part-loan.mjs
       - name: Test Linux AppModel functions without the builtins QJSEngine lacks (#2853)

@@ -16,6 +16,8 @@ Item {
         MerchantLogos.version
         return MerchantLogos.domainLogo(domain)
     }
+    /// The logo is there: a caller with its own fallback (AccountRow) shows the tile only then.
+    readonly property bool loaded: !!logo
     /// `.task(id: domain + model.logoProvider)`
     readonly property string taskID: domain === "" ? "" : domain + "|" + MerchantLogos.provider + "|" + MerchantLogos.epoch
     onTaskIDChanged: if (taskID !== "") MerchantLogos.requestDomain(domain)
