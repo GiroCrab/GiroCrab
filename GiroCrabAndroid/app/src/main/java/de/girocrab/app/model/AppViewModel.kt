@@ -1716,7 +1716,7 @@ class AppViewModel(
             return
         }
         _state.update {
-            it.copy(syncPinFor = connection, syncNotice = null, syncWarnings = emptyList(), error = null)
+            it.copy(syncPinFor = connection, syncNotice = null, syncWarnings = emptyList())
         }
     }
 
@@ -1743,11 +1743,12 @@ class AppViewModel(
         // Marke noch auf dem Aufrufer-Thread setzen: zwei Aufrufe hintereinander dürfen nicht beide
         // an der Prüfung oben vorbeikommen (#2660 review).
         syncStarting = true
+        // A new retrieval does not throw away an undismissed error: only a newer error or the close
+        // button removes it — otherwise a quick retry erases the message before it is read.
         _state.update {
             it.copy(
                 syncBusy = true,
                 syncPinFor = null,
-                error = null,
                 syncChallenge = null,
                 syncFetching = false,
                 syncNotice = null,
@@ -1783,7 +1784,8 @@ class AppViewModel(
     fun submitSyncCode(code: String) {
         val run = activeSync ?: return
         if (code.isBlank()) return
-        _state.update { it.copy(syncBusy = true, error = null) }
+        // Same rule as above: the current error stays until it is replaced or dismissed.
+        _state.update { it.copy(syncBusy = true) }
         val generation = syncGeneration
         lastSync = viewModelScope.launch {
             try {
@@ -1804,7 +1806,8 @@ class AppViewModel(
     fun skipSyncOrder() {
         val run = activeSync ?: return
         if (!_state.value.syncFetching) return
-        _state.update { it.copy(syncBusy = true, error = null) }
+        // Same rule as above: the current error stays until it is replaced or dismissed.
+        _state.update { it.copy(syncBusy = true) }
         val generation = syncGeneration
         lastSync = viewModelScope.launch {
             try {

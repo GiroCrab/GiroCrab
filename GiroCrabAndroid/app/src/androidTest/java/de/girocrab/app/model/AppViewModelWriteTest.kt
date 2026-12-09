@@ -458,6 +458,29 @@ class AppViewModelWriteTest {
     }
 
     /**
+     * Ein offener Fehler bleibt stehen, bis er geschlossen oder ersetzt wird: ein neuer Abruf
+     * darf die Meldung nicht wegziehen, solange der Nutzer sie liest (Review zu #2862).
+     */
+    @Test
+    fun aNewRetrievalKeepsTheOldError() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(failOn = "beginSync")
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.startSync(6, "")
+        await(vm)
+        val before = vm.state.value.error
+        assertNotNull("der Abruf ist mit einer Meldung gescheitert", before)
+
+        vm.requestSync(
+            BankConnection(id = 6, connector = ConnectorKind.FinTS, connectorLabel = "FinTS", displayName = "Testbank", loginName = "demo"),
+        )
+        await(vm)
+
+        assertEquals("ein neuer Abruf löscht die alte Meldung nicht", before, vm.state.value.error)
+    }
+
+    /**
      * #2660-Review: die Prüfung auf gleiche Anmeldenamen lief im Aufrufer gegen `_state`. Zwei
      * Anfragen kurz hintereinander sahen dort beide eine leere Liste und legten den Zugang doppelt
      * an. Jetzt wird im Schreibzugriff gegen den Tresor geprüft.
