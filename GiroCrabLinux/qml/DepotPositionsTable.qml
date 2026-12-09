@@ -102,6 +102,9 @@ Rectangle {
     property var purchasePriceEdit: null
     /// Only securities with an ISIN or WKN, never a Sachwert (it has its own purchase data).
     function editsPurchasePrice(p) { return table.purchasePriceEdit !== null && !!p && !p.isOwnItem && !!p.identifier }
+    /// DepotPositionsTable.ownPositions(edit:delete:) (#1836): positions the user keeps by hand (crypto
+    /// holdings); { edit: p => …, remove: p => … } or null. The pencil and the context menu offer both.
+    property var ownPositionEdit: null
     function toggle(id) { const e = Object.assign({}, expanded); if (e[id]) delete e[id]; else e[id] = true; expanded = e }
 
     ColumnLayout {
@@ -375,6 +378,12 @@ Rectangle {
         AppMenuItem { text: qsTr("Einstandskurs bearbeiten …"); icon.name: SF.icon("eurosign")
                       visible: table.editsPurchasePrice(rowMenu.position); height: visible ? implicitHeight : 0
                       onTriggered: table.purchasePriceEdit(rowMenu.position) }
+        AppMenuItem { text: qsTr("Position bearbeiten …"); icon.name: SF.icon("pencil")
+                      visible: table.ownPositionEdit !== null; height: visible ? implicitHeight : 0
+                      onTriggered: table.ownPositionEdit.edit(rowMenu.position) }
+        AppMenuItem { text: qsTr("Position löschen …"); icon.name: SF.icon("trash")
+                      visible: table.ownPositionEdit !== null; height: visible ? implicitHeight : 0
+                      onTriggered: table.ownPositionEdit.remove(rowMenu.position) }
         AppMenuItem { text: qsTr("Position kopieren"); icon.name: SF.icon("doc.on.doc")
                       onTriggered: AppModel.copyToClipboard(DepotMetrics.clipboardLine(rowMenu.position.holding, table.currency)) }
         AppMenuItem { text: qsTr("Alle Positionen kopieren"); icon.name: SF.icon("doc.on.doc"); onTriggered: table.copyAll() }
@@ -478,15 +487,17 @@ Rectangle {
         property var p
         readonly property bool classifies: !!eb.p.asset.classification.security_key
         readonly property bool prices: table.editsPurchasePrice(eb.p)
+        readonly property bool own: table.ownPositionEdit !== null
+        readonly property bool menu: eb.prices || eb.own
         implicitWidth: 22; implicitHeight: 22
         IconButton {
             anchors.centerIn: parent
-            visible: eb.classifies || eb.prices
+            visible: eb.classifies || eb.menu
             symbol: "pencil"; symbolSize: 12
-            onClicked: eb.prices ? editMenu.popup(this, 0, height) : table.classify(eb.p)
+            onClicked: eb.menu ? editMenu.popup(this, 0, height) : table.classify(eb.p)
             ToolTip.visible: hovered; ToolTip.delay: 600
-            ToolTip.text: eb.prices ? qsTr("Position bearbeiten") : qsTr("Klassifizierung bearbeiten")
-            Accessible.name: eb.prices ? qsTr("Position bearbeiten") : qsTr("Klassifizierung bearbeiten")
+            ToolTip.text: eb.menu ? qsTr("Position bearbeiten") : qsTr("Klassifizierung bearbeiten")
+            Accessible.name: eb.menu ? qsTr("Position bearbeiten") : qsTr("Klassifizierung bearbeiten")
         }
         AppMenu {
             id: editMenu
@@ -494,7 +505,14 @@ Rectangle {
                           visible: eb.classifies; height: visible ? implicitHeight : 0
                           onTriggered: table.classify(eb.p) }
             AppMenuItem { text: qsTr("Einstandskurs bearbeiten …"); icon.name: SF.icon("eurosign")
+                          visible: eb.prices; height: visible ? implicitHeight : 0
                           onTriggered: table.purchasePriceEdit(eb.p) }
+            AppMenuItem { text: qsTr("Position bearbeiten …"); icon.name: SF.icon("pencil")
+                          visible: eb.own; height: visible ? implicitHeight : 0
+                          onTriggered: table.ownPositionEdit.edit(eb.p) }
+            AppMenuItem { text: qsTr("Position löschen …"); icon.name: SF.icon("trash")
+                          visible: eb.own; height: visible ? implicitHeight : 0
+                          onTriggered: table.ownPositionEdit.remove(eb.p) }
         }
     }
     component DetailLine: RowLayout {
