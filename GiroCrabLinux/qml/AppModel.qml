@@ -3491,11 +3491,19 @@ QtObject {
         for (const a of allAccounts) if (a.connection_id !== null) used[a.connection_id] = true
         return connections.filter(c => used[c.id])
     }
-    /// The account menu of „Belege & Postbox“, narrowed to the chosen bank login (#1042).
+    /// The account menu of „Belege & Postbox“, narrowed to the chosen bank login (#1042): its own
+    /// accounts and imported ones of the same bank, as the list counts them (#2714, #2816).
     readonly property var documentsAccountSections: {
         const cid = documentsConnectionFilter
         if (cid === null || cid === documentsWithoutAccount) return accountMenuSections
-        return accountMenuSections.map(s => ({ id: s.id, title: s.title, accounts: s.accounts.filter(a => a.connection_id === cid) }))
+        void documentsVersion
+        if (!isUnlocked) return []
+        const ofConnection = documentsConnectionAccountIDs(cid)
+        // an archived one only with documents or when selected (AppModel+Documents.swift, #2015)
+        const withDocuments = {}
+        for (const id of coreOrNull("document_account_ids", {}) || []) withDocuments[id] = true
+        const shown = a => ofConnection[a.id] && (a.archived_unix === null || a.id === documentsAccountFilter || withDocuments[a.id])
+        return accountMenuSections.map(s => ({ id: s.id, title: s.title, accounts: s.accounts.filter(shown) }))
                                   .filter(s => s.accounts.length > 0)
     }
     /// Picks the bank login of the document list. An account filter that does not belong to it
@@ -3504,8 +3512,16 @@ QtObject {
         documentsConnectionFilter = id
         const account = documentsAccountFilter
         if (id === null || account === null) return
-        if (id === documentsWithoutAccount || !accountsByID[account] || accountsByID[account].connection_id !== id)
+        if (id === documentsWithoutAccount || !documentsConnectionAccountIDs(id)[account])
             documentsAccountFilter = null
+    }
+    /// AppModel+Documents.swift › documentsConnectionAccountIDs: the accounts the list counts to
+    /// bank login `id`, as a set ({ id: true }).
+    function documentsConnectionAccountIDs(id) {
+        const ids = {}
+        if (!isUnlocked) return ids
+        for (const a of coreOrNull("document_connection_account_ids", { connection_id: id }) || []) ids[a] = true
+        return ids
     }
     function accountDocuments(accountID) { return allDocuments("", false, accountID) }
     function documentsChanged() { documentsVersion++; reloadBookings() }

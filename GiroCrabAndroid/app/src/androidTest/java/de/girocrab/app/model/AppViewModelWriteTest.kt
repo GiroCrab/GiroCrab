@@ -430,7 +430,7 @@ class AppViewModelWriteTest {
 
         val askedFor = vm.state.value.syncPinFor
         assertNotNull("nach dem Anlegen wartet die PIN-Abfrage", askedFor)
-        assertEquals("Testbank", askedFor.displayName)
+        assertEquals("Testbank", askedFor!!.displayName)
         assertNull(vm.state.value.error)
     }
 

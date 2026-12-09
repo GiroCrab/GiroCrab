@@ -14,6 +14,16 @@ final class AdvanziaTests: XCTestCase {
         XCTAssertFalse(AdvanziaSecurity.isPortalURL(URL(string: "https://id.advanzia.com/")))
         XCTAssertFalse(AdvanziaSecurity.isLoginURL(URL(string: "https://mein.advanzia.com/")))
     }
+    func testOnlyTheSelectedSavingsPortalIsTrusted() {
+        let portal = AdvanziaPortal.tagesgeld
+        XCTAssertTrue(AdvanziaSecurity.isPortalURL(URL(string: "https://mein.advanziakonto.com/"), portal: portal))
+        XCTAssertTrue(AdvanziaSecurity.isLoginURL(URL(string: "https://id.advanziakonto.com/Login"), portal: portal))
+        for value in ["http://mein.advanziakonto.com/", "https://mein.advanziakonto.com.evil.invalid/", "https://sub.mein.advanziakonto.com/", "https://mein.advanziakonto.com:444/"] {
+            XCTAssertFalse(AdvanziaSecurity.isPortalURL(URL(string: value), portal: portal))
+        }
+        XCTAssertFalse(AdvanziaSecurity.isPortalURL(URL(string: "https://mein.advanzia.com/"), portal: portal))
+        XCTAssertFalse(AdvanziaSecurity.isPortalURL(URL(string: "https://mein.advanziakonto.com/"), portal: .card))
+    }
     func testProfileNamespacesDoNotUseSequentialConnectionIDs() {
         let a = AdvanziaLocalSecrets.key("00000000-0000-4000-8000-000000000001")
         let b = AdvanziaLocalSecrets.key("00000000-0000-4000-8000-000000000002")
@@ -28,6 +38,13 @@ final class AdvanziaTests: XCTestCase {
     func testAccountUUIDValidation() {
         XCTAssertEqual(AdvanziaSecurity.account("00000000-0000-4000-8000-000000000001"), "00000000-0000-4000-8000-000000000001")
         XCTAssertNil(AdvanziaSecurity.account("not-an-account"))
+    }
+    func testSavingsAccountIsNormalizedAsIBAN() {
+        XCTAssertEqual(AdvanziaSecurity.account(" lu62 0012 3456 7890 1234 ", portal: .tagesgeld), "LU620012345678901234")
+        XCTAssertNil(AdvanziaSecurity.account("00000000-0000-4000-8000-000000000001", portal: .tagesgeld))
+        XCTAssertNil(AdvanziaSecurity.account("LU62001234567890123", portal: .tagesgeld))
+        XCTAssertEqual(AdvanziaPortal.tagesgeld.accountKind, .savings)
+        XCTAssertEqual(AdvanziaPortal.card.accountKind, .creditCard)
     }
     func testDemoDoesNotOpenABankPortal() {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
