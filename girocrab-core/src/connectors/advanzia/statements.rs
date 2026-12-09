@@ -27,29 +27,41 @@ pub struct AdvanziaStatement {
 fn statement_account(
     db: &Connection,
     id: i64,
-    bank: &str,
+    bank_raw: &str,
     profile: &str,
     expected: Option<i64>,
-) -> CoreResult<i64> {
+) -> CoreResult<(i64, String, bool)> {
     let (_, state) = connection(db, id)?;
+    let tagesgeld = settings::portal_or_default(&state.portal) == settings::PORTAL_TAGESGELD;
+    let bank = if tagesgeld {
+        tagesgeld::normalize_account(bank_raw)?
+    } else {
+        uuid(bank_raw)?
+    };
     if state.profile_id.is_empty()
         || state.profile_id != profile
         || state.login_scope != login_scope(db, id)?
-        || state.bank_account_id.as_deref() != Some(bank)
+        || state.bank_account_id.as_deref() != Some(bank.as_str())
     {
         return Err(invalid("Ungültige Konto-Zuordnung."));
     }
-    let (reference, _) = compatibility::reference(db, id, &state, bank, None)?;
+    let reference = if tagesgeld {
+        tagesgeld::account_ref(&bank)
+    } else {
+        compatibility::reference(db, id, &state, &bank, None)?.0
+    };
+    let kind = if tagesgeld { "savings" } else { "credit_card" };
     let account: Option<i64> = db
         .query_row(
             "SELECT id FROM accounts WHERE connection_id=?1 AND external_ref=?2 AND deleted_ms IS NULL
-             AND archived_unix IS NULL AND kind='credit_card' AND currency='EUR'",
-            params![id, reference],
+             AND archived_unix IS NULL AND kind=?3 AND currency='EUR'",
+            params![id, reference, kind],
             |r| r.get(0),
         )
         .optional()?;
     account
         .filter(|&account| expected.is_none_or(|expected| expected == account))
+        .map(|account| (account, bank, tagesgeld))
         .ok_or_else(|| invalid("Ungültige Konto-Zuordnung."))
 }
 
@@ -133,7 +145,7 @@ impl Vault {
         statement_account(
             &db,
             connection_id,
-            &uuid(&bank_account_id)?,
+            &bank_account_id,
             &profile_id,
             target_account_id,
         )?;
@@ -150,21 +162,31 @@ impl Vault {
         months: u8,
     ) -> CoreResult<Vec<AdvanziaStatement>> {
         crate::banking_gate::check_connector("advanzia")?;
-        let bank = uuid(&bank_account_id)?;
-        let mut items = parse_list(&listing, &bank, months, crate::dates::today())?;
         let db = self.db()?;
-        let account = statement_account(&db, connection_id, &bank, &profile_id, target_account_id)?;
+        let (account, bank, tagesgeld) = statement_account(
+            &db,
+            connection_id,
+            &bank_account_id,
+            &profile_id,
+            target_account_id,
+        )?;
+        let mut items = parse_list(&listing, &bank, months, crate::dates::today())?;
         if !documents_fetch_on(&db, connection_id)? {
             return Ok(Vec::new());
         }
+        let prefix = if tagesgeld {
+            tagesgeld::STATEMENT_PREFIX
+        } else {
+            "advanzia-statement:"
+        };
         let mut query = db.prepare(
             "SELECT source_url FROM booking_documents
-            WHERE account_id=?1 AND source_url LIKE 'advanzia-statement:%'",
+            WHERE account_id=?1 AND source_url LIKE ?2 || '%'",
         )?;
         let known = query
-            .query_map([account], |r| r.get::<_, String>(0))?
+            .query_map(params![account, prefix], |r| r.get::<_, String>(0))?
             .collect::<Result<HashSet<_>, _>>()?;
-        items.retain(|item| !known.contains(&format!("advanzia-statement:{}", item.key)));
+        items.retain(|item| !known.contains(&format!("{prefix}{}", item.key)));
         Ok(items)
     }
 
@@ -190,18 +212,28 @@ impl Vault {
         }
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        let bank = uuid(&bank_account_id)?;
-        let account = statement_account(&tx, connection_id, &bank, &profile_id, target_account_id)?;
+        let (account, _, tagesgeld) = statement_account(
+            &tx,
+            connection_id,
+            &bank_account_id,
+            &profile_id,
+            target_account_id,
+        )?;
         if !documents_fetch_on(&tx, connection_id)? {
             return Ok(false);
         }
+        let prefix = if tagesgeld {
+            tagesgeld::STATEMENT_PREFIX
+        } else {
+            "advanzia-statement:"
+        };
         let added = crate::importers::portal_statements::store_statement_pdf(
             &tx,
             account,
             "Advanzia",
             &statement.date,
             &pdf,
-            &format!("advanzia-statement:{}", statement.key),
+            &format!("{prefix}{}", statement.key),
         )?;
         tx.commit()?;
         Ok(added)
